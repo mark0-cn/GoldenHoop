@@ -1,5 +1,17 @@
 # Progress
 
+The prepared-origin runtime source d7c43ee now passes
+[full CI46178574773](evidence/m4-rootfs-origin-ci-46178574773.json):888 Rust/72 SDK
+aggregate passes across both jobs, with425 byte-verified inputs. A new targeted
+prepared-rootfs workflow uses the actual runsc converter and inspector, two
+prepared sources, original-image chunk GC, changed-resource independent boots,
+recapture after parent content GC, and manager/worker SIGKILL at four-VM capacity.
+It requires15 actual groups and positive native/provider/content/reference
+collection. [Preflight](evidence/m4-rootfs-prepared-fixture-preflight.json) passes
+syntax/imports, SDK method and fixed-config consistency, and CLI/dependency wiring
+only. Actual prepared-origin KVM acceptance remains pending; the baseline public
+rootfs acceptance and full M4-M6 scope are unchanged.
+
 The independent origin candidate distinguishes original configured/prepared
 image identity from the current writable or restored disk. Capturing a rootfs
 target preserves the admitted original origin; configured memory-restored
