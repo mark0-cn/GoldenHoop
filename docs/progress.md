@@ -15,6 +15,16 @@ the original store commits Ready. An original persisted source release remains
 idempotent after later source VM collection. Prepared-image origin is developed
 separately; full M4-M6 remains incomplete.
 
+The accepted source is [promoted to main](evidence/m4-rootfs-public-promotion.json)
+through e0a138b with all441 actual inputs unchanged. Its separate
+[main CI46178226454](evidence/m4-rootfs-public-main-ci-46178226454.json) passes both
+jobs with885 Rust/72 SDK checks. The
+[completed capability checkout is collected](evidence/m4-rootfs-capability-worktree-collection.json):
+its3835 tracked files remain reachable through the accepted merge parent, and
+three final delivery files are byte-exact in committed main. The checkout and
+Git registration are absent; its owned images, containers and volumes are absent.
+The independent prepared-origin checkout and useful caches remain available.
+
 The M4 native/worker rootfs bridge is [accepted](evidence/m4-rootfs-public-bridge-acceptance-summary.json)
 on source7beaa708. [Full CI46168892116](evidence/m4-rootfs-public-bridge-ci-46168892116.json)
 passes both jobs with421 verified inputs and878 Rust/72 SDK aggregate passes,
