@@ -51,7 +51,14 @@ actual REST/both SDK/CLI, full-capacity restart and physical collection acceptan
 remain pending. Earlier public allocation/cancellation fault coverage remains
 required separately.
 Full CI46170152091 passes880 Rust/72 SDK checks across two jobs with423 verified
-inputs; actual public run46170292083 remains pending.
+inputs. Public run46170292083 passes its actual configured capability probe but
+fails at the memory-only public admission route; final cleanup is Unknown. The
+gateway now selects capability by capture/stored restore kind and its original
+cleanup-owner reopen is corrected. New HTTP/SQLite coverage passes locally;
+corrected source needs its own CI and actual public gate. The extended actual
+gate adds pre-allocation target cancellation, worker death, permanent unused-ID
+closure, late-create refusal and independent source-content GC. See the
+[failure diagnosis](evidence/m4-rootfs-public-admission-diagnosis.json).
 
 ## Native and worker bridge accepted separately
 

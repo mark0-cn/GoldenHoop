@@ -1,5 +1,37 @@
 # Progress
 
+The first [public rootfs run46170292083](evidence/m4-rootfs-public-46170292083-archive.json)
+fails after its real capability probe completes. The original probe source and
+target are positively collected and its disk is absent, but public capture gets
+HTTP422 before admission. The [diagnosis and pinned OpenSandbox comparison](evidence/m4-rootfs-public-admission-diagnosis.json)
+identify a public handler still restricted to MemoryAndDisk and a restoration
+handler always selecting MemorySnapshot. The correction selects RootfsSnapshot
+for rootfs capture and from the stored restoration kind, preserves durable exact
+retry before current profile checks, and leaves volume operations unsupported.
+A new actual HTTP/SQLite rootfs-only profile regression covers capture, two fresh
+restoration requests with different resources, global creation authority, lost
+private reply, worker retirement, immutable retries and private-field stripping.
+It passes locally; its runtime observations remain synthetic.
+
+The failed run also leaves final cleanup Unknown: its post-drain helper called a
+cleanly closed manager, while its hard-kill recovery helper intentionally does
+not reopen ordinary clean exits. Recorded VM resources and provider containers/
+volumes are observed absent, but complete historical content/reference/fixture
+collection is not proved. The corrected finalizer explicitly reopens this same
+installation only for original-owner GC, then closes it. Raw REST error bodies
+and probe journals are now preserved before cleanup. The new actual fixture also
+cancels a target before VM allocation at full capacity, kills/restarts the worker,
+checks the original unused-ID closure and late-create refusal, and collects its
+source content. [Fixture preflight](evidence/m4-rootfs-public-admission-fixture-preflight.json)
+establishes syntax/help only. The new actual gate will require14 groups.
+[Frozen Windows checks](evidence/m4-rootfs-public-admission-windows.json) pass
+format, strict workspace/all-target clippy,350 Rust and36 SDK tests.
+[Frozen Linux checks](evidence/m4-rootfs-public-admission-linux.json) pass strict
+workspace/all-target clippy and510 Rust tests on the same424 unchanged inputs.
+The exact local test image is positively [collected](evidence/m4-rootfs-public-admission-image-collection.json).
+Corrected full CI and actual public acceptance remain pending; the earlier CI880
+below validates only its earlier exact source. Full M4-M6 remains incomplete.
+
 The active candidate implements a durable actual rootfs capability probe. It
 requires original source continuation, isolated pinned inspection, independent
 cold boot, fresh execution, post-content-GC disk independence and positive
@@ -18,15 +50,15 @@ See [the probe contract](rootfs-public.md).
 [Full CI46170152091](evidence/m4-rootfs-capability-ci-46170152091.json) passes both
 jobs on runtime source9707ae6, with423 byte-verified inputs and880 Rust/72 SDK
 aggregate passes, including the static guest ABI/musl checks. The dispatch-only
-follow-up93d6881 preserves those423 inputs. Actual public run46170292083 is live
-on that frozen source and has not established public acceptance yet.
+follow-up93d6881 preserves those423 inputs. Its first actual public run is the
+failed historical run diagnosed above; it does not establish public acceptance.
 
 The prerequisite bridge actual run46165685639 is terminal failed after18 groups:
 isolated disk inspection and original inspector collection passed, but the
 strict Ready retry equality exposed missing source status fields in `validate`.
 The shared correction preserves the equality requirement and records retry
-payloads. Source2eff8cf remains the base of this independent worktree; corrected
-bridge CI/KVM and probe/public REST/both SDK/CLI acceptance are still required.
+payloads. Source2eff8cf remains the base of this independent worktree; at that
+cut corrected bridge and public acceptance still required their separate gates.
 Corrected bridge source7beaa708 passes full CI46168892116 and actual
 KVM46168965034 with37 groups,424 inputs and Complete collection. It is
 [accepted and promoted to main](https://github.com/mark0-cn/GoldenHoop/commit/e79f69e6e9b1a7f2a9f1124eac2c0d482bf30f72).
