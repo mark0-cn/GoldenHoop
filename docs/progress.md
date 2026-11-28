@@ -1,5 +1,23 @@
 # Progress
 
+Both origin increments are [integrated with main CI](evidence/m4-origin-main-integration.json).
+Prepared-rootfs merge14a98c2 passes [main CI46187177364](evidence/m4-rootfs-prepared-main-ci-46187177364.json):888
+Rust/72 SDK checks on425 inputs, preserving446 inputs from its15-group actual
+gate. Memory-origin merge3932791 passes [main CI46187407932](evidence/m4-memory-origin-main-ci-46187407932.json):893
+Rust/72 SDK checks on426 inputs and preserves433 inputs from its14-group configured
+memory gate. These are individual source cuts; the prepared-rootfs hardware gate
+was not rerun on the later426-input runtime. Full combined M4 stage regression,
+prepared memory continuation, templates, volumes and M5-M6 remain unaccepted.
+Both completed origin checkouts and their owner resources are positively absent;
+source and all delivery evidence are retained in main/history.
+
+Both completed origin [worktrees are collected](evidence/m4-origin-worktrees-collection.json).
+Their immutable sources remain ancestors of main3932791; all four final delivery
+files are byte-exact in committed main. Both checkout directories and Git
+registrations are absent, and both owners' local images/containers/volumes are
+positively absent. Source, useful caches and validation evidence remain available.
+Full M4-M6 remains incomplete.
+
 The memory-origin metadata increment is [accepted](evidence/m4-memory-origin-main-acceptance-summary.json)
 on source0494b7f. [CI46184090758](evidence/m4-memory-origin-ci-46184090758.json) and
 [delivery CI46186038193](evidence/m4-memory-origin-delivery-ci-46186038193.json)
