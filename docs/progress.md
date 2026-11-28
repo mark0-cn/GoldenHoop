@@ -1,5 +1,28 @@
 # Progress
 
+[Actual bridge run46165685639](evidence/m4-rootfs-public-bridge-46165685639-archive.json)
+failed after18 completed groups at the inspector Ready retry equality check.
+The original isolated inspection passed, and its containers, volumes, host
+process and cgroup were positively collected. Fixture/native collection also
+completed. [The diagnosis](evidence/m4-rootfs-public-bridge-status-diagnosis.json)
+binds the archived failure to an inconsistent response projection: `inspect`
+includes original source release/collection, while the `validate` Ready retry
+omitted those fields. The production correction projects the same original
+source journal into all validate responses; the strict retry assertion remains.
+The [corrected Windows check](evidence/m4-rootfs-public-bridge-windows-status.json)
+passes format, strict workspace/all-target clippy,349 Rust and36 SDK tests.
+The [corrected Linux check](evidence/m4-rootfs-public-bridge-linux-status-serial.json)
+passes strict all-target clippy and all44 selected cases on the same421 inputs.
+An [earlier parallel attempt](evidence/m4-rootfs-public-bridge-linux-status-isolation.json)
+exceeded the existing15-second crash-child deadline; the complete serial rerun
+preserves Rust source, deadlines and assertions. Its exact owned image is
+positively [collected](evidence/m4-rootfs-public-bridge-status-image-collection.json).
+Corrected full CI and actual KVM acceptance remain pending. The earlier
+b85 CI success below is historical validation of its exact source, not acceptance
+of this production correction. The capability probe is developed in an independent
+worktree, so the hardware gate does not block that implementation. Full M4-M6
+remains incomplete.
+
 The next M4 increment bridges rootfs native operations and worker reconciliation.
 It adds permanent source-bound unused-capture closure, original-operation recovery,
 strict Ready/copy projections and native target collection, including the
@@ -17,7 +40,9 @@ pass format, strict workspace/all-target clippy,349 Rust and36 SDK tests.
 strict runtime/store/control/native/images all-target clippy and44 focused tests.
 Both reports bind the same421 unchanged inputs. The exact check image is
 positively [collected](evidence/m4-rootfs-public-bridge-image-collection.json).
-Full frozen-source CI is pending. Extended actual KVM closure/copy-observation/target-collection cases
+[Full CI46165135232](evidence/m4-rootfs-public-bridge-ci-46165135232.json) passes
+both jobs on frozen runtime source b85c95e, with421 verified inputs and878 Rust/72
+SDK aggregate passes including static guest ABI/musl checks. Extended actual KVM closure/copy-observation/target-collection cases
 are implemented but unverified. No public rootfs capability is advertised: the
 configured actual probe and public REST/both SDK/CLI acceptance remain required.
 See [the bridge contract](rootfs-public.md). Full M4-M6 scope is unchanged.
@@ -26,9 +51,10 @@ records cancellation of run46165181500 during its Rust build, before the actual
 VM test step. Owned-image collection passed. The fixture had omitted the existing
 BackendUnavailable mapping for an opaque foreign-generation handle; accepting
 that uncertainty does not grant collection authority. Original receipt/VM identity
-and absence-of-allocation assertions remain required. All421 runtime inputs are
-unchanged, so full CI46165135232 remains the frozen-runtime gate. A new actual
-run is required for the fixture correction; no hardware acceptance is claimed.
+and absence-of-allocation assertions remain required. All421 runtime inputs on
+source2eff8cf matched full CI46165135232. That corrected fixture ran as46165685639
+and terminated with the status-projection failure recorded above. The production
+correction now requires new frozen-source CI and actual KVM acceptance.
 
 The M4 public-rootfs store foundations now have identity-bound runtime types,
 schema22 and separate per-target independent-copy references. Rootfs source
