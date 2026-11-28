@@ -18,8 +18,10 @@ use std::{
 };
 mod boots;
 mod files;
+mod outcomes;
 pub use boots::RootfsBootTarget;
 use files::{Directory, DiskReceipt, Identity, record_name};
+pub(crate) use outcomes::RootfsRefusalReceipt;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -368,6 +370,13 @@ impl RootfsStore {
         self.root.current()?;
         let _quota = self.root.quota(true)?;
         self.root.recover_capture(intent.source.capture)?;
+        if self.root.refusal(intent.source.capture)?.is_some() {
+            return Err(goldenhoop_protocol::ApiError::new(
+                goldenhoop_protocol::ErrorCode::InvalidState,
+                "rootfs capture ID is permanently closed before reservation",
+            )
+            .into());
+        }
         let name = record_name(intent.source.capture);
         if self.root.exists(&name)? {
             return Err(
@@ -390,6 +399,8 @@ impl RootfsStore {
             )
             .into());
         }
+        self.root.require_history_room(intent.source.capture)?;
+        self.root.admit(&intent)?;
         let source_writer = Actor::observe(source_vmm_pid)?;
         if source_writer.process.executable_sha256 != intent.boot.firecracker_sha256 {
             return Err(invalid("rootfs source VMM executable differs").into());
@@ -484,12 +495,15 @@ impl RootfsStore {
     pub fn inspect(&self, id: Uuid) -> Result<serde_json::Value> {
         self.root.current()?;
         self.root.recover_capture(id)?;
+        if let Some(refusal) = self.root.refusal(id)? {
+            return Ok(refusal.status());
+        }
         let record = self.root.record(id)?;
         record.validate(&self.root)?;
         Ok(
             serde_json::json!({"capture":id,"phase":record.phase,"reserved_bytes":record.reserved_bytes(),
             "source_resumed":record.resumed.is_some(),"inspection_verified":record.inspection.is_some(),
-            "producer_settled":record.producer_settled,"reference":record.manifest.as_ref().map(RootfsManifest::reference).transpose().map_err(invalid)?,"error":record.error,
+            "producer_settled":record.producer_settled,"reference":record.manifest.as_ref().map(RootfsManifest::reference).transpose().map_err(invalid)?,"manifest":record.manifest,"error":record.error,
             "inspector":record.inspection_job.as_ref().map(|job|serde_json::json!({"phase":job.phase,"pending":job.pending,"result_observed":job.result.is_some(),"error":job.error}))}),
         )
     }

@@ -1,5 +1,27 @@
 # Progress
 
+The next M4 increment bridges rootfs native operations and worker reconciliation.
+It adds permanent source-bound unused-capture closure, original-operation recovery,
+strict Ready/copy projections and native target collection, including the
+pre-journal target window. The worker preserves source continuation, separates
+failure from cleanup, permits durable deletion during capture, and activates only
+the original fresh target after copy acknowledgement and ping. Ten focused
+Windows worker tests pass, including actual SQLite reopen, multi-target GC,
+late cancellation, lost replies, unsupported/foreign observations and cleanup
+uncertainty. The [native closure checks](evidence/m4-rootfs-public-native-linux-closure.json)
+and [initial capture projection checks](evidence/m4-rootfs-public-projection-linux-initial.json)
+cover earlier source cuts with26 and3 tests respectively; their images are
+positively collected. [Frozen Windows checks](evidence/m4-rootfs-public-bridge-windows-initial.json)
+pass format, strict workspace/all-target clippy,349 Rust and36 SDK tests.
+[Linux bridge checks](evidence/m4-rootfs-public-bridge-linux-initial.json) pass
+strict runtime/store/control/native/images all-target clippy and44 focused tests.
+Both reports bind the same421 unchanged inputs. The exact check image is
+positively [collected](evidence/m4-rootfs-public-bridge-image-collection.json).
+Full frozen-source CI is pending. Extended actual KVM closure/copy-observation/target-collection cases
+are implemented but unverified. No public rootfs capability is advertised: the
+configured actual probe and public REST/both SDK/CLI acceptance remain required.
+See [the bridge contract](rootfs-public.md). Full M4-M6 scope is unchanged.
+
 The M4 public-rootfs store foundations now have identity-bound runtime types,
 schema22 and separate per-target independent-copy references. Rootfs source
 release is distinct from content collection; memory's single restoration claim

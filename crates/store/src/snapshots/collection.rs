@@ -105,6 +105,7 @@ impl Store {
         }
         let complete = !stored.dispatched || stored.snapshot.cleanup == CleanupState::Complete;
         if !complete
+            && stored.snapshot.kind != SnapshotKind::Rootfs
             && (stored.source_fenced
                 || stored.snapshot.kind == SnapshotKind::MemoryAndDisk && !stored.source_collected)
         {
@@ -192,7 +193,19 @@ impl Store {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         let mut stored = load(&mut tx, id).await?;
         let source = stored.source_handle.clone();
-        collecting(&stored, &source)?;
+        if stored.snapshot.kind == SnapshotKind::Rootfs && stored.source_fenced {
+            if stored.snapshot.state != SnapshotState::Collecting
+                || stored.collect_operation.is_none()
+                || !stored.dispatched
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "rootfs cleanup uncertainty has no original deletion intent",
+                ));
+            }
+        } else {
+            collecting(&stored, &source)?;
+        }
         let mut op = collect_operation(&mut tx, &stored).await?;
         if op.state.is_terminal() {
             return Err(ApiError::new(

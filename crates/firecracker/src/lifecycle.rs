@@ -14,6 +14,7 @@ pub use rootfs_boot::RootfsBootRequest;
 pub(crate) use rootfs_boot::{CollectedRootfsBoot, RootfsBootBinding};
 mod manager;
 pub(crate) mod metadata;
+mod rootfs_snapshots;
 mod snapshots;
 pub(crate) use metadata::atomic_json;
 pub(crate) mod reaper;
@@ -493,6 +494,10 @@ pub enum DriverCall {
         handle: goldenhoop_runtime::RuntimeHandle,
         capture: Uuid,
     },
+    RootfsReconcile {
+        handle: goldenhoop_runtime::RuntimeHandle,
+        capture: Uuid,
+    },
     RootfsValidate {
         handle: goldenhoop_runtime::RuntimeHandle,
         capture: Uuid,
@@ -502,6 +507,12 @@ pub enum DriverCall {
         capture: Uuid,
     },
     RootfsBoot {
+        boot: Box<RootfsBootRequest>,
+    },
+    RootfsBootObservation {
+        boot: Box<RootfsBootRequest>,
+    },
+    RootfsBootCollect {
         boot: Box<RootfsBootRequest>,
     },
     CheckpointCapture {
@@ -578,6 +589,9 @@ pub async fn run_driver_call(config: PathBuf, request: PathBuf) -> Result<serde_
             DriverCall::RootfsInspect { handle, capture } => {
                 driver.rootfs_read(&handle, capture, false).await?
             }
+            DriverCall::RootfsReconcile { handle, capture } => {
+                driver.rootfs_reconcile(&handle, capture).await?
+            }
             DriverCall::RootfsValidate { handle, capture } => {
                 driver.rootfs_validate(&handle, capture).await?
             }
@@ -586,6 +600,13 @@ pub async fn run_driver_call(config: PathBuf, request: PathBuf) -> Result<serde_
             }
             DriverCall::RootfsBoot { boot } => {
                 serde_json::to_value(driver.rootfs_boot(&boot).await?).unwrap()
+            }
+            DriverCall::RootfsBootObservation { boot } => {
+                driver.rootfs_boot_observation(&boot).await?
+            }
+            DriverCall::RootfsBootCollect { boot } => {
+                driver.rootfs_boot_collect(&boot).await?;
+                serde_json::Value::Null
             }
             DriverCall::CheckpointCapture { handle, capture } => {
                 driver.checkpoint_capture(&handle, capture).await?

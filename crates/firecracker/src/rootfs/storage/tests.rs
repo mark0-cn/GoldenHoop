@@ -1,6 +1,7 @@
 //! Actual local files/processes with synthetic guest/inspector receipts. These
 //! tests do not establish KVM pause, guest thaw or actual isolated inspection.
 use super::*;
+mod outcomes;
 use goldenhoop_image_builder::{InspectedFile, RootfsInspectionReport};
 use std::{
     io::Write,

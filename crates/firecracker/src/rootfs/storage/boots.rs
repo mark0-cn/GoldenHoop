@@ -177,6 +177,24 @@ pub(super) fn validate_pending(root: &Directory, filename: &str, bytes: &[u8]) -
     Ok(())
 }
 impl RootfsStore {
+    pub(crate) fn has_boot_target(&self, target: Uuid) -> Result<bool> {
+        if target.is_nil() {
+            return Err(invalid("rootfs target is nil").into());
+        }
+        self.root.current()?;
+        self.root.recover(&[&name(target)])?;
+        self.root.exists(&name(target))
+    }
+    pub(crate) fn boot_materialization(
+        &self,
+        target: &RootfsBootTarget,
+    ) -> Result<Option<serde_json::Value>> {
+        let record = self.boot_record(target)?;
+        record
+            .copy
+            .map(|copy| serde_json::to_value(copy).map_err(Into::into))
+            .transpose()
+    }
     fn boot_records(&self) -> Result<Vec<BootRecord>> {
         self.root.recover(&[])?;
         let mut records = Vec::new();

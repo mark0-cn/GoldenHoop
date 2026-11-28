@@ -2,6 +2,7 @@
 use super::*;
 use crate::InternalSnapshotCall;
 use goldenhoop_store::StoredSnapshot;
+mod rootfs;
 
 fn inconsistent() -> ApiError {
     ApiError::new(
@@ -79,7 +80,17 @@ impl Worker {
                     "snapshot source profile is unavailable",
                 )
             })?;
-        require_capability(profile, Capability::MemorySnapshot)?;
+        let capability = match intent.kind {
+            SnapshotKind::Rootfs => Capability::RootfsSnapshot,
+            SnapshotKind::MemoryAndDisk => Capability::MemorySnapshot,
+            SnapshotKind::Volumes => {
+                return Err(ApiError::new(
+                    ErrorCode::UnsupportedCapability,
+                    "volume snapshot capture is not implemented",
+                ));
+            }
+        };
+        require_capability(profile, capability)?;
         let driver = self.drivers.get(&original.sandbox.profile).ok_or_else(|| {
             ApiError::new(
                 ErrorCode::BackendUnavailable,
@@ -93,12 +104,21 @@ impl Worker {
             )
         })?;
         // Pure local validation, before either a source fence or dispatch marker.
-        driver.validate_memory_capture(&MemoryCaptureRequest {
-            id: Uuid::new_v4(),
-            source: original.sandbox,
-            handle,
-            created_at: Utc::now(),
-        })?;
+        if intent.kind == SnapshotKind::Rootfs {
+            driver.validate_rootfs_capture(&RootfsCaptureRequest {
+                id: Uuid::new_v4(),
+                source: original.sandbox,
+                handle,
+                created_at: Utc::now(),
+            })?;
+        } else {
+            driver.validate_memory_capture(&MemoryCaptureRequest {
+                id: Uuid::new_v4(),
+                source: original.sandbox,
+                handle,
+                created_at: Utc::now(),
+            })?;
+        }
         self.store
             .create_snapshot(profile, source, intent, key)
             .await
@@ -117,6 +137,7 @@ impl Worker {
             .iter()
             .filter(|s| {
                 s.dispatched
+                    && (s.snapshot.kind != SnapshotKind::Rootfs || s.source_fenced)
                     && (matches!(
                         s.snapshot.state,
                         SnapshotState::Capturing | SnapshotState::Unknown
@@ -203,6 +224,9 @@ impl Worker {
                     "original snapshot driver is unavailable",
                 )
             })?;
+        if stored.snapshot.kind == SnapshotKind::Rootfs {
+            return self.reconcile_rootfs_snapshot(stored, source, driver).await;
+        }
         if stored.snapshot.state == SnapshotState::Collecting {
             self.store
                 .begin_snapshot_collection(id, &stored.source_handle)

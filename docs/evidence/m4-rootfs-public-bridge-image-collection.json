@@ -1,0 +1,12 @@
+{
+  "timestamp": "2026-11-28T16:24:38.641755+00:00",
+  "result": "passed",
+  "report": "m4-rootfs-public-bridge-linux-initial.json",
+  "image_id": "sha256:64ae0eaa9e274952ec328f62f0b2ebdbb1fe98f563fc1ac835dd82fc24cd9501",
+  "tag": "goldenhoop-rootfs-public-bridge:835b689d",
+  "owner": "835b689d-2a5b-4ba7-bb28-64ae2f73a04c",
+  "image_absent": true,
+  "containers_absent": true,
+  "other_owned_images_retained": [],
+  "scope": "Only the exact completed report-bound check image removed; source, evidence, useful caches and unrelated resources retained"
+}

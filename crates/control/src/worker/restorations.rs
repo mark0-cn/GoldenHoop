@@ -70,7 +70,21 @@ impl Worker {
                     "restoration profile is unavailable",
                 )
             })?;
-        require_capability(profile, Capability::MemorySnapshot)?;
+        let rootfs = snapshot.snapshot.kind == SnapshotKind::Rootfs;
+        if snapshot.snapshot.kind == SnapshotKind::Volumes {
+            return Err(ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "volume restoration is not implemented",
+            ));
+        }
+        require_capability(
+            profile,
+            if rootfs {
+                Capability::RootfsSnapshot
+            } else {
+                Capability::MemorySnapshot
+            },
+        )?;
         goldenhoop_core::validate_create(profile, &request.target)?;
         if !(1..=86400).contains(&request.target.ttl_seconds) {
             return Err(ApiError::new(
@@ -111,6 +125,31 @@ impl Worker {
             metadata: request.target.metadata.clone(),
             reason: None,
         };
+        if rootfs {
+            driver.validate_rootfs_restore(&RootfsRestoreRequest {
+                snapshot_id: id,
+                restoration: Uuid::new_v4(),
+                source: snapshot.source_handle,
+                target: provisional,
+                request: request.target.clone(),
+                manifest: snapshot.snapshot.manifest.ok_or_else(|| {
+                    ApiError::new(
+                        ErrorCode::InvalidState,
+                        "rootfs snapshot has no Ready manifest",
+                    )
+                })?,
+                reference: snapshot.runtime_reference.ok_or_else(|| {
+                    ApiError::new(
+                        ErrorCode::InvalidState,
+                        "rootfs snapshot has no retained content",
+                    )
+                })?,
+            })?;
+            return self
+                .store
+                .create_rootfs_restoration(profile, id, request, key)
+                .await;
+        }
         let preflight = MemoryRestoreRequest {
             snapshot_id: id,
             restoration: Uuid::new_v4(),
@@ -140,6 +179,13 @@ impl Worker {
         id: Uuid,
         driver: &dyn WorkerDriver,
     ) -> Result<(), ApiError> {
+        if let Some(r) = self.store.rootfs_restoration(id).await? {
+            if !r.collected {
+                driver.collect_rootfs_restore(&r.request).await?;
+                self.store.rootfs_restoration_collected(id).await?;
+            }
+            return Ok(());
+        }
         let Some(r) = self.store.restoration(id).await? else {
             return Ok(());
         };
