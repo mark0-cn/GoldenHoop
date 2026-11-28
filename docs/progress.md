@@ -1,5 +1,21 @@
 # Progress
 
+The second prepared-origin [actual run46182458503](evidence/m4-rootfs-prepared-46182458503-archive.json)
+passes11 of15 total groups, including two captures after original image GC,
+correct cross-image rejection and two independent targets with48/64 task limits.
+It then fails because the fixture reads physical `disk_absent` from the metadata
+inspection response. The [diagnosis](evidence/m4-rootfs-prepared-collection-diagnosis.json)
+binds the actual traceback, authoritative Rust response shapes and a pinned
+containerd synchronous-GC comparison. The fixture now calls idempotent native
+collection after public deletion and retains all physical-absence assertions.
+Seven native generations and all run-owned objects are positively collected;
+that cleanup does not turn the failed acceptance gate into a pass.
+[CI46182303059](evidence/m4-rootfs-prepared-rejection-ci-46182303059.json) passes888
+Rust/72 SDK checks on the unchanged425 runtime inputs. The new
+[preflight](evidence/m4-rootfs-prepared-collection-preflight.json) passes only its
+stated syntax/import/CLI checks. Recapture, content-GC independence, recovery and
+the full15-group actual gate remain required. Full M4-M6 remains incomplete.
+
 The first prepared-origin [actual run46180192465](evidence/m4-rootfs-prepared-46180192465-archive.json)
 fails a fixture error-code assertion after two real source VMs, original-image
 job/chunk GC and two Ready isolated rootfs captures succeed. The crossed-image

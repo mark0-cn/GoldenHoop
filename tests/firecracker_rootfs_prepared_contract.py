@@ -90,7 +90,8 @@ class Contract(Images):
         self.complete(self.client.delete_snapshot(snapshot['id'], str(uuid.uuid4())))
         value = self.client.snapshot(snapshot['id'])
         assert value['state'] == 'collected' and value['cleanup'] == 'complete', value
-        status = self.call(dict(operation='rootfs_inspect', handle=self.handle(source), capture=snapshot['id']))
+        # inspect projects metadata; idempotent collect re-observes physical absence.
+        status = self.call(dict(operation='rootfs_collect', handle=self.handle(source), capture=snapshot['id']))
         assert status['phase'] == 'collected' and status['disk_absent'] and status['reserved_bytes'] == 0
         self.report['observations'].setdefault('content_gc', []).append(status)
 

@@ -1,0 +1,30 @@
+{
+  "timestamp": "2026-11-28T19:58:17.336608+00:00",
+  "result": "diagnosed",
+  "actual_run": 46182458503,
+  "source_commit": "52b0ff55679cab3626c5be32ba8eec332fdb9a69",
+  "actual_report": "m4-rootfs-prepared-46182458503-actual.json",
+  "actual_sha256": "db88601683bff7b8eebe05355e0ddb61fd49aba7f2c6ef15af9b0d89367b9d57",
+  "acceptance": "failed; 11 of 15 total groups observed, no prepared-origin acceptance",
+  "cause": "The fixture requested disk_absent from rootfs_inspect, whose contract projects capture metadata and does not expose physical absence.",
+  "correction": "After successful public deletion, call idempotent rootfs_collect and retain phase=collected, disk_absent=true and reserved_bytes=0 assertions.",
+  "implementation": "crates/firecracker/src/rootfs/storage.rs: RootfsStore.inspect and RootfsStore.collect",
+  "runtime_inputs_unchanged": 425,
+  "preflight": "m4-rootfs-prepared-collection-preflight.json",
+  "observed_before_failure": {
+    "actual_groups": 11,
+    "public_groups": 5,
+    "prepared_captures": 2,
+    "independent_targets": 2,
+    "native_generations_positively_absent": 7,
+    "cleanup": "complete"
+  },
+  "upstream": {
+    "project": "containerd/containerd",
+    "revision": "610f299141ffb824cca52525f57a581cb8d637fd",
+    "url": "https://raw.githubusercontent.com/containerd/containerd/610f299141ffb824cca52525f57a581cb8d637fd/docs/garbage-collection.md",
+    "sha256": "1f6a3f97f4e3bc6a1850389d9d9f2a199700ec14de9bfac484566f36a5d16bcc",
+    "applicability": "The pinned documentation distinguishes scheduled collection from synchronous deletion that waits for collection. It motivates waiting for the physical collection result, but does not define GoldenHoop API fields or prove this run passed."
+  },
+  "next_gate": "One new source-frozen prepared-rootfs actual run; recapture, source-content GC, same-generation recovery and all final collection assertions remain required."
+}
