@@ -9,7 +9,7 @@ These internal foundations are accepted on source868d27f by
 verified inputs and850 Rust/72 SDK passes across two jobs. This is separate from
 actual public rootfs backend acceptance.
 
-## Native and worker bridge under validation
+## Accepted native and worker bridge
 
 The native source store now retains source-bound admission and refusal records.
 The admission precedes the capture mutex and reservation acknowledgement. A
@@ -50,9 +50,14 @@ Ten worker tests exercise actual SQLite and worker reconstruction with synthetic
 runtime observations. Four native projection tests use synthetic authenticated
 response shapes, and four store-outcome tests use actual local protected files
 and a fixture process. These do not establish KVM or public capability support.
-The extended hardware fixture will test native unused capture/target closure,
+The [actual bridge gate](evidence/m4-rootfs-public-bridge-acceptance-summary.json)
+passes37 groups on source7beaa708, including native unused capture/target closure,
 manager death, original copy observations and the new target collector alongside
-the retained independent-boot and partial-copy fault cases. It is pending.
+the retained independent-boot and partial-copy fault cases. Its424 inputs are
+byte-verified; original native/provider/content collection and three target
+reference closures are confirmed. Full CI46168892116 passes878 Rust/72 SDK tests
+across two jobs on421 verified runtime inputs. Public capability and actual
+REST/both SDK/CLI acceptance remain separate.
 
 Public capture/restore of prepared-image sources remains explicitly unsupported
 until its separate origin projection is implemented and accepted. This does not
