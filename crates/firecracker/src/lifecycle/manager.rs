@@ -139,10 +139,12 @@ fn deadline(call: &DriverCall) -> Duration {
         DriverCall::Probe => 660,
         DriverCall::Create { .. }
         | DriverCall::CheckpointRestore { .. }
-        | DriverCall::RootfsBoot { .. } => 150,
+        | DriverCall::RootfsBoot { .. }
+        | DriverCall::RootfsPin { .. } => 150,
         DriverCall::Remove { .. }
         | DriverCall::CheckpointRestoreCollect { .. }
-        | DriverCall::RootfsBootCollect { .. } => 45,
+        | DriverCall::RootfsBootCollect { .. }
+        | DriverCall::RootfsPinClose { .. } => 45,
         DriverCall::Reap => 240,
         _ => 20,
     })
@@ -345,6 +347,33 @@ impl FirecrackerDriver {
     ) -> std::result::Result<RuntimeHandle, ApiError> {
         self.call(DriverCall::RootfsBoot {
             boot: Box::new(boot.clone()),
+        })
+        .await
+    }
+    pub async fn rootfs_content_pin(
+        &self,
+        pin: &crate::rootfs::storage::RootfsContentPin,
+    ) -> std::result::Result<crate::rootfs::storage::RootfsContentPinStatus, ApiError> {
+        self.call(DriverCall::RootfsPin {
+            pin: Box::new(pin.clone()),
+        })
+        .await
+    }
+    pub async fn rootfs_content_pin_inspect(
+        &self,
+        pin: &crate::rootfs::storage::RootfsContentPin,
+    ) -> std::result::Result<crate::rootfs::storage::RootfsContentPinStatus, ApiError> {
+        self.call(DriverCall::RootfsPinInspect {
+            pin: Box::new(pin.clone()),
+        })
+        .await
+    }
+    pub async fn rootfs_content_pin_close(
+        &self,
+        pin: &crate::rootfs::storage::RootfsContentPin,
+    ) -> std::result::Result<crate::rootfs::storage::RootfsContentPinStatus, ApiError> {
+        self.call(DriverCall::RootfsPinClose {
+            pin: Box::new(pin.clone()),
         })
         .await
     }
@@ -827,6 +856,15 @@ async fn dispatch(
         DriverCall::RootfsBootCollect { boot } => {
             engine.rootfs_boot_collect(&boot).await?;
             Ok(serde_json::Value::Null)
+        }
+        DriverCall::RootfsPin { pin } => {
+            serde_json::to_value(engine.rootfs_content_pin(&pin).await?)
+        }
+        DriverCall::RootfsPinInspect { pin } => {
+            serde_json::to_value(engine.rootfs_content_pin_inspect(&pin)?)
+        }
+        DriverCall::RootfsPinClose { pin } => {
+            serde_json::to_value(engine.rootfs_content_pin_close(&pin)?)
         }
         DriverCall::CheckpointCapture { handle, capture } => {
             Ok(engine.checkpoint_capture(&handle, capture).await?)

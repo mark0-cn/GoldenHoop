@@ -18,6 +18,7 @@ mod restore_closure;
 mod restores;
 mod rootfs;
 mod rootfs_boot;
+mod rootfs_pins;
 mod rootfs_probe;
 
 struct Inner {
