@@ -6,6 +6,7 @@ mod driver;
 mod image;
 mod restore;
 mod rootfs_boot;
+mod rootfs_origin;
 pub use image::PreparedImagePolicy;
 pub use image::inherited_input;
 pub use restore::ManagedRestoreRequest;

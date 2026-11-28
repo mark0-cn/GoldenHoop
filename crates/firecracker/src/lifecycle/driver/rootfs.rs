@@ -94,6 +94,7 @@ impl NativeEngine {
                 .intent(capture)?
                 .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "rootfs capture not found"))?;
             bound(&intent, &original)?;
+            let policy = self.inner.cfg.rootfs_capture_policy(&intent.origin)?;
             let accepted = source_status(store.inspect(capture)?, &original, capture);
             if matches!(accepted["phase"].as_str(), Some("ready" | "collected")) {
                 return Ok(accepted);
@@ -219,11 +220,12 @@ impl NativeEngine {
             if record.capture_hold.is_some() || record.rootfs_hold.is_some_and(|id|id!=capture) {return Err(ApiError::new(ErrorCode::InvalidState,"source is fenced by another capture kind or operation").into());}
             let machine=Machine::recover(&self.inner.cfg,record.clone())?;
             let input=record.artifacts.clone();
-            let policy=self.inner.cfg.rootfs.as_ref().expect("validated rootfs policy").clone();
+            let origin=self.inner.cfg.rootfs_source_origin(&record)?;
+            let policy=self.inner.cfg.rootfs_capture_policy(&origin)?;
             let permit=self.inner.capture_slot.clone().try_acquire_owned().map_err(|_|ApiError::new(ErrorCode::QuotaExceeded,"native capture worker is reserved"))?;
             let mut session=if let Some(intent)=&original {bound(intent,&record)?;store.resume(intent)?} else {
                 self.live_agent(&record).await?;
-                machine.reserve_rootfs(&input,capture,&policy,&store).await?
+                machine.reserve_rootfs(&input,capture,&policy,&store,origin).await?
             };
             // A stored recovery receipt closes all guest/VMM effects. Finish a
             // lost final acknowledgement without taking a new source hold.

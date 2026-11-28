@@ -1,5 +1,34 @@
 # Progress
 
+The independent origin candidate distinguishes original configured/prepared
+image identity from the current writable or restored disk. Capturing a rootfs
+target preserves the admitted original origin; configured memory-restored
+sources retain the configured image identity. Prepared sources validate the
+immutable prepared manifest against the administrator's builder inventory and
+use the exact format1 guest-config bytes installed by the builder. Disk-only
+restore validates that original image name and its origin-specific protected
+boot contract without reopening a mutable preparation job or original content.
+Three new local regressions cover prepared public projection and fresh resource
+requests, recapture of independent configured/prepared targets without original
+content, and refusal of transposed prepared metadata.
+[Initial Linux validation](evidence/m4-rootfs-origin-linux-initial.json) passes
+compilation and strict workspace/all-target clippy, then identifies two fixture
+mismatches: an overlong synthetic Unix socket root and an old boot fixture using
+the captured digest as its configured base. Both fixtures are corrected while
+retaining the production checks; the old boot case additionally asserts refusal
+of that crossed origin. [Focused Linux validation](evidence/m4-rootfs-origin-linux-diagnostic.json)
+passes format, strict workspace/all-target clippy and all9 affected/new cases.
+Its exact image is positively [collected](evidence/m4-rootfs-origin-diagnostic-image-collection.json).
+The [frozen Windows check](evidence/m4-rootfs-origin-windows.json) passes format,
+strict workspace/all-target clippy,351 Rust and36 SDK tests on the same425 inputs.
+The [frozen Linux check](evidence/m4-rootfs-origin-linux-frozen.json) passes
+format, strict workspace/all-target clippy and515 Rust tests on those same425
+inputs. Its exact test image is positively
+[collected](evidence/m4-rootfs-origin-image-collection.json). Actual prepared-origin
+KVM acceptance remains pending. The inherited public finalization correction is
+accepted on [main](https://github.com/mark0-cn/GoldenHoop/commit/e0a138bb17aa06a93c0f3381484d406c2858b665)
+with885 Rust/72 SDK CI passes and14 actual groups. Full M4-M6 remains incomplete.
+
 The configured public rootfs increment is [accepted](evidence/m4-rootfs-public-acceptance-summary.json)
 on source7cbc3c0. [Full CI46176375139](evidence/m4-rootfs-public-finalization-ci-46176375139.json)
 passes885 Rust/72 SDK tests across both jobs with424 byte-verified inputs.

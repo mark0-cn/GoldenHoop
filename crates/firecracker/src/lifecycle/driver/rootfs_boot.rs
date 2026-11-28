@@ -125,9 +125,18 @@ impl NativeEngine {
             }
             return Ok(binding.clone());
         }
-        let manifest = cfg
-            .rootfs_store()?
-            .manifest_for_boot(&request.reference, &cfg.rootfs_boot_contract()?)?;
+        let store = cfg.rootfs_store()?;
+        let preview: crate::rootfs::RootfsManifest =
+            serde_json::from_value(store.inspect(request.reference.capture)?["manifest"].clone())?;
+        let boot = cfg.rootfs_boot_contract_for_origin(&preview.intent.origin)?;
+        let manifest = store.manifest_for_boot(&request.reference, &boot)?;
+        if cfg.rootfs_image_name(&manifest.intent.origin)? != request.request.image {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "rootfs boot image differs from its captured origin",
+            )
+            .into());
+        }
         let expected = native_handle(
             manifest.intent.source.installation,
             manifest.intent.source.sandbox,
@@ -162,7 +171,10 @@ impl NativeEngine {
         binding: &RootfsBootBinding,
     ) -> Result<File> {
         let store = self.inner.cfg.rootfs_store()?;
-        let boot = self.inner.cfg.rootfs_boot_contract()?;
+        let boot = self
+            .inner
+            .cfg
+            .rootfs_boot_contract_for_origin(&binding.manifest.intent.origin)?;
         // This acknowledged mutation runs before yielding to a read-only worker;
         // dropping an IPC future cannot leave a late reservation writer.
         store.reserve_boot(binding.target.clone(), &boot)?;

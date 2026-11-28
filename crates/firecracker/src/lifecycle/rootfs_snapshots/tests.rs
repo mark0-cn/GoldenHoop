@@ -1,6 +1,259 @@
 //! Synthetic authenticated-wire projection only; no runtime or cleanup claim.
 use super::*;
+use crate::rootfs::RootfsOrigin;
 use goldenhoop_image_builder::{Content, RootfsGuestConfig, RootfsInspectionInventory};
+
+fn prepared_fixture() -> (
+    DriverConfig,
+    RootfsCaptureRequest,
+    serde_json::Value,
+    goldenhoop_images::ReadyImageInfo,
+) {
+    use goldenhoop_image_builder::{BuilderInventory, PreparedImage};
+    use goldenhoop_images::{PreparedImageReference, ReadyImageInfo};
+    let (mut cfg, mut request, mut value) = fixture();
+    let inventory = &cfg.rootfs.as_ref().unwrap().inventory;
+    let builder = BuilderInventory {
+        format: 1,
+        builder_version: inventory.builder_version.clone(),
+        agent: inventory.agent.clone(),
+        init: inventory.init.clone(),
+        mke2fs: inventory.e2fsck.clone(),
+        e2fsck: inventory.e2fsck.clone(),
+    };
+    let image = PreparedImage {
+        format: 1,
+        generation: Uuid::new_v4(),
+        archive: Content {
+            sha256: "a".repeat(64),
+            size_bytes: 512,
+        },
+        agent: builder.agent.clone(),
+        init: builder.init.clone(),
+        disk: Content {
+            sha256: "d".repeat(64),
+            size_bytes: 64 * MIB,
+        },
+        mke2fs: builder.mke2fs.clone(),
+        e2fsck: builder.e2fsck.clone(),
+        created_at: request.created_at,
+        builder_version: builder.builder_version.clone(),
+    };
+    let info = ReadyImageInfo {
+        reference: PreparedImageReference::for_manifest(Uuid::new_v4(), &image).unwrap(),
+        manifest: image,
+    };
+    cfg.prepared_images = Some(PreparedImagePolicy {
+        inventory: builder,
+        max_disk_bytes: 128 * MIB,
+        disk_budget_bytes: 256 * MIB,
+        staging_root: "/synthetic-no-preparation-job".into(),
+        staging_bytes: 128 * MIB,
+        allow_runc_development: false,
+    });
+    let mut manifest: RootfsManifest = serde_json::from_value(value["manifest"].clone()).unwrap();
+    manifest.intent.origin = RootfsOrigin::Prepared {
+        image: info.reference.id,
+        generation: info.reference.generation,
+        manifest_sha256: info.reference.manifest_sha256.clone(),
+        disk: crate::rootfs::RootfsArtifact {
+            sha256: info.manifest.disk.sha256.clone(),
+            size_bytes: info.manifest.disk.size_bytes,
+        },
+    };
+    manifest.intent.boot = cfg
+        .rootfs_boot_contract_for_origin(&manifest.intent.origin)
+        .unwrap();
+    request.source.image = info.reference.to_string();
+    value["reference"] = serde_json::to_value(manifest.reference().unwrap()).unwrap();
+    value["manifest"] = serde_json::to_value(manifest).unwrap();
+    (cfg, request, value, info)
+}
+
+#[test]
+fn prepared_rootfs_projection_binds_original_image_and_fixed_guest_assets_without_image_job_io() {
+    let (cfg, capture, ready, _) = prepared_fixture();
+    validate(&cfg, &capture).unwrap();
+    assert_ne!(
+        ready["manifest"]["intent"]["boot"]["guest_config"],
+        serde_json::to_value(&cfg.rootfs.as_ref().unwrap().guest_config).unwrap()
+    );
+    let RootfsCaptureState::Ready {
+        manifest,
+        reference,
+    } = project(&cfg, &capture, ready.clone()).unwrap().state
+    else {
+        panic!("prepared Ready required")
+    };
+    assert_eq!(manifest.image_digest, capture.source.image);
+    let mut create = CreateSandbox::new(PROFILE, capture.source.image.clone());
+    create.ttl_seconds = 60;
+    create.resources = capture.source.resources.clone();
+    create.resources.pids = 64;
+    let mut target = capture.source.clone();
+    target.id = Uuid::new_v4();
+    target.state = SandboxState::Pending;
+    target.observed_at = None;
+    target.resources = create.resources.clone();
+    let restore = RootfsRestoreRequest {
+        snapshot_id: capture.id,
+        restoration: Uuid::new_v4(),
+        source: capture.handle.clone(),
+        target,
+        request: create,
+        manifest: *manifest,
+        reference,
+    };
+    assert_eq!(
+        restore_request(&cfg, &restore)
+            .unwrap()
+            .request
+            .resources
+            .pids,
+        64
+    );
+    let mut wrong = capture.clone();
+    wrong.source.image = cfg.image.clone();
+    assert!(project(&cfg, &wrong, ready.clone()).is_err());
+    let mut wrong = ready.clone();
+    wrong["manifest"]["intent"]["origin"]["generation"] = serde_json::json!(Uuid::new_v4());
+    let altered: RootfsManifest = serde_json::from_value(wrong["manifest"].clone()).unwrap();
+    wrong["reference"] = serde_json::to_value(altered.reference().unwrap()).unwrap();
+    assert!(project(&cfg, &capture, wrong).is_err());
+    let mut wrong = ready.clone();
+    wrong["manifest"]["intent"]["boot"]["guest_config"] =
+        serde_json::to_value(&cfg.rootfs.as_ref().unwrap().guest_config).unwrap();
+    let altered: RootfsManifest = serde_json::from_value(wrong["manifest"].clone()).unwrap();
+    wrong["reference"] = serde_json::to_value(altered.reference().unwrap()).unwrap();
+    assert!(project(&cfg, &capture, wrong).is_err());
+    let mut changed = cfg.clone();
+    changed
+        .prepared_images
+        .as_mut()
+        .unwrap()
+        .inventory
+        .agent
+        .sha256 = "c".repeat(64);
+    assert!(project(&changed, &capture, ready.clone()).is_err());
+    changed = cfg;
+    changed.prepared_images = None;
+    assert!(project(&changed, &capture, ready).is_err());
+    assert!(restore_request(&changed, &restore).is_err());
+}
+
+fn source_journal(cfg: &DriverConfig) -> VmJournal {
+    VmJournal {
+        format: 1,
+        owner: VmOwner {
+            installation_id: cfg.installation_id,
+            sandbox_id: Uuid::new_v4(),
+            generation: Uuid::new_v4(),
+            request_sha256: "f".repeat(64),
+            expires_at: Utc::now() + chrono::Duration::seconds(120),
+            host_boot_id: Uuid::new_v4().to_string(),
+            boot_deadline_ns: 1,
+        },
+        artifacts: cfg.artifacts.clone(),
+        selected_image: None,
+        rootfs_boot: None,
+        profile_probe_context_sha256: None,
+        capture_hold: None,
+        rootfs_hold: None,
+        restore: None,
+        resources: ResourceLimits {
+            cpu_millis: 500,
+            memory_bytes: 128 * MIB,
+            pids: 64,
+        },
+        supervisor: None,
+        supervisor_cgroup_identity: None,
+        vm_cgroup_identity: None,
+        vm_root: None,
+        root_collection_started: false,
+        supervisor_artifact: cfg.supervisor.clone(),
+        original_cgroup: "/sys/fs/cgroup".into(),
+        process: None,
+        phase: "reserved".into(),
+        ever_ready: false,
+        error: None,
+        console_tail: String::new(),
+        supervisor_stderr_tail: String::new(),
+        supervisor_cgroup_events: Default::default(),
+    }
+}
+
+#[test]
+fn recapturing_independent_rootfs_targets_preserves_image_origin_after_source_content_gc() {
+    // Metadata/path admission only; no VM or runtime recovery claim.
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    for prepared in [false, true] {
+        let (mut cfg, _, ready) = if prepared {
+            let (cfg, request, ready, _) = prepared_fixture();
+            (cfg, request, ready)
+        } else {
+            fixture()
+        };
+        let directory = tempfile::Builder::new()
+            .prefix("gho-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        cfg.data_root = directory.path().to_path_buf();
+        std::fs::create_dir(cfg.data_root.join("vm")).unwrap();
+        let manifest: RootfsManifest = serde_json::from_value(ready["manifest"].clone()).unwrap();
+        let mut record = source_journal(&cfg);
+        let target = crate::rootfs::storage::RootfsBootTarget::observe(
+            manifest.reference().unwrap(),
+            Uuid::new_v4(),
+            record.owner.sandbox_id,
+            record.owner.generation,
+            record.owner.request_sha256.clone(),
+            cfg.paths(record.owner.generation).unwrap().root,
+        )
+        .unwrap();
+        let binding = RootfsBootBinding {
+            target,
+            manifest: manifest.clone(),
+        };
+        record.artifacts = cfg.rootfs_boot_artifacts(&binding).unwrap();
+        record.rootfs_boot = Some(binding);
+        record.validate(&cfg, record.owner.sandbox_id).unwrap();
+        assert_ne!(record.artifacts.rootfs.sha256, cfg.artifacts.rootfs.sha256);
+        assert_eq!(
+            cfg.rootfs_source_origin(&record).unwrap(),
+            manifest.intent.origin
+        );
+        // Neither original capture content nor prepared staging exists here.
+        assert!(!cfg.data_root.join("rootfs").exists());
+        let path = directory.path().to_path_buf();
+        directory.close().unwrap();
+        assert!(!path.exists());
+    }
+}
+
+#[test]
+fn prepared_capture_source_rejects_manifest_transposition_without_querying_mutable_jobs() {
+    let (cfg, _, _, info) = prepared_fixture();
+    let mut record = source_journal(&cfg);
+    record.artifacts = cfg
+        .selected_artifacts(record.owner.generation, &info)
+        .unwrap();
+    record.selected_image = Some(info);
+    record.validate(&cfg, record.owner.sandbox_id).unwrap();
+    let origin = cfg.rootfs_source_origin(&record).unwrap();
+    assert_eq!(
+        cfg.rootfs_image_name(&origin).unwrap(),
+        record
+            .selected_image
+            .as_ref()
+            .unwrap()
+            .reference
+            .to_string()
+    );
+    record.selected_image.as_mut().unwrap().manifest.disk.sha256 = "a".repeat(64);
+    assert!(cfg.rootfs_source_origin(&record).is_err());
+}
 
 fn fixture() -> (DriverConfig, RootfsCaptureRequest, serde_json::Value) {
     let mut manifest = crate::rootfs::tests::fixture();
@@ -35,7 +288,7 @@ fn fixture() -> (DriverConfig, RootfsCaptureRequest, serde_json::Value) {
     };
     let cfg = DriverConfig {
         installation_id: manifest.intent.source.installation,
-        data_root: "/synthetic-rootfs-projection".into(),
+        data_root: "/synthetic-rfs".into(),
         artifacts: BootInput {
             firecracker: asset(&boot.firecracker_sha256, 512),
             jailer: asset(&boot.jailer_sha256, 512),
