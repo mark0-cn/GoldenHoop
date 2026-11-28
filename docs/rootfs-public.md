@@ -4,6 +4,10 @@ The internal types and store transactions in this increment do not enable a
 public rootfs capability. Native adapter projection, worker reconciliation,
 public REST/both SDK/CLI acceptance and immutable templates remain required.
 The accepted private native gates remain documented in [rootfs-coldboot.md](rootfs-coldboot.md).
+These internal foundations are accepted on source868d27f by
+[full CI46157959346](evidence/m4-rootfs-public-store-ci-46157959346.json):413
+verified inputs and850 Rust/72 SDK passes across two jobs. This is separate from
+actual public rootfs backend acceptance.
 
 Schema22 adds `rootfs_snapshot_restorations`, keyed by target, beside the existing
 single-use memory restoration table. Its frozen request includes the original

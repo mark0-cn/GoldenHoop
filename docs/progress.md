@@ -14,9 +14,14 @@ Both reports bind the same413 source inputs. The exact Linux check image is
 positively [collected](evidence/m4-rootfs-public-store-image-collection.json).
 See the [internal contract and pinned upstream comparisons](rootfs-public.md).
 All new backend support defaults to false; no public rootfs capability is
-registered by this increment. Full frozen-source CI is pending. Native adapter
-projection, worker reconciliation, public REST/both SDK/CLI and actual public
-backend acceptance remain required, alongside the other M4-M6 roadmap work.
+registered by this increment. [Full CI46157959346](evidence/m4-rootfs-public-store-ci-46157959346.json)
+passes both jobs on frozen source868d27f with413 verified inputs and850 Rust/72
+SDK passes across jobs, including the static guest ABI/musl checks. The
+[acceptance summary](evidence/m4-rootfs-public-store-acceptance-summary.json)
+accepts only these internal types and database semantics. Native adapter
+projection and durable pre-reservation closure, worker reconciliation, public
+REST/both SDK/CLI and actual public backend acceptance remain required, alongside
+the other M4-M6 roadmap work.
 
 The [copy-fault main promotion](evidence/m4-rootfs-copy-fault-promotion.json)
 fast-forwards0d1c6a8 after actual acceptance and unchanged-runtime CI binding.
