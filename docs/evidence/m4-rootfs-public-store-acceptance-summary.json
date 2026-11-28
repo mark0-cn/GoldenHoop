@@ -1,0 +1,32 @@
+{
+  "timestamp": "2026-11-28T15:18:28.422874+00:00",
+  "result": "passed",
+  "source_commit": "868d27f6a68dfe06d35229e4100a24da26b42465",
+  "ci_run": 46157959346,
+  "verified_source_inputs": 413,
+  "local_windows_rust_tests": 339,
+  "local_sdk_tests": 36,
+  "local_linux_runtime_store_tests": 98,
+  "ci_rust_passes_across_jobs": 850,
+  "ci_sdk_passes_across_jobs": 72,
+  "schema_version": 22,
+  "new_store_tests": 4,
+  "new_runtime_tests": 2,
+  "owned_local_test_resources_absent": true,
+  "public_rootfs_exposed": false,
+  "actual_public_rootfs_backend_accepted": false,
+  "scope": "Internal rootfs runtime types and actual SQLite multi-target reference/admission/GC/cancellation/reopen/migration semantics only. Synthetic backend observations in store tests; no new public backend or M4 acceptance.",
+  "remaining": [
+    "Native original-operation closure and public adapter projection",
+    "Worker reconciliation and public REST/both SDK/CLI actual acceptance",
+    "Acknowledged-result inspector death; immutable templates; volume snapshots; remaining memory/prepared-image/clock coverage and combined M4 acceptance",
+    "Complete M5-M6"
+  ],
+  "evidence_sha256": {
+    "m4-rootfs-public-store-windows-initial.json": "931c97005bd8811f7ab0cab47e12d2ca22054747de8bb1f60786429ba348fb42",
+    "m4-rootfs-public-store-linux-initial.json": "20c9171d10d58f7d1282ab9b675dd087fb9c8313aede1beb422abe84a314e7aa",
+    "m4-rootfs-public-store-ci-46157959346.json": "be7ecd68564a44c4755a0d67fc48d853cc2410932e9b56721817ad5c7c2cfc6e",
+    "m4-rootfs-public-store-image-collection.json": "090d734e276612bc596cfb86c9f1fa91793cf9ac911927fe5d149fff36a82aa6",
+    "m4-rootfs-public-store-upstream.json": "a3e404b08ee59167800e7fcec9561b199245070bc47a610dfcca6fad590f0344"
+  }
+}
