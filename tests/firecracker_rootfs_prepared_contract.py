@@ -170,8 +170,8 @@ class Contract(Images):
         references = set((self.native_root/'rootfs').glob('boot-*.json'))
         try: self.client.restore_snapshot(captures[0]['id'], wrong, str(uuid.uuid4()))
         except ApiError as error:
-            assert error.code == 'invalid_request', error
-            self.report['observations']['cross_image_refusal'] = dict(code=error.code, native_inventory_unchanged=True)
+            assert error.status == 409 and error.code == 'conflict', error
+            self.report['observations']['cross_image_refusal'] = dict(status=error.status, code=error.code, native_inventory_unchanged=True)
         else: raise AssertionError('cross-image restoration was admitted')
         assert before == set((self.native_root/'records').glob('*.json'))
         assert references == set((self.native_root/'rootfs').glob('boot-*.json'))

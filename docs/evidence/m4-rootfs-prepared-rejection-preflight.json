@@ -1,0 +1,40 @@
+{
+  "timestamp": "2026-11-28T19:37:05.103288+00:00",
+  "result": "passed",
+  "scope": "Python syntax/imports, SDK method existence, fixed Rust guest-config bytes, CLI flag/refusal wiring and workflow string checks only. Actual KVM/provider execution remains unverified.",
+  "source_files_sha256": {
+    "tests/firecracker_rootfs_prepared_contract.py": "8d19c3d2a86931c30632780830bae49f174c27d987cb7253b03da93a8c0286f2",
+    "tests/firecracker_guest_contract.py": "ca9bfe260bdb251516859c85cf3bfba16e5f1aad34dd6e506717a204ad63e338",
+    ".github/workflows/firecracker-rootfs-prepared.yml": "986196ee9dd45f0788b89f44c3c3b045697f7dec7f85734ec77a68d92f8a7c40",
+    ".github/workflows/firecracker-guest-barrier.yml": "4e5b863c6ed31cf672aaed12a32fc5a93714d861ca3840a0cc118ca08d2c75e1"
+  },
+  "helper_sha256": "a7160b08442b96723a0473e1182af6191d3bc9332abda099edefba897b41a24e",
+  "unchanged_runtime_inputs": 425,
+  "sdk_methods": [
+    "create_snapshot",
+    "delete_snapshot",
+    "profiles",
+    "read_file",
+    "restore_snapshot",
+    "sandbox",
+    "snapshot",
+    "start",
+    "terminate",
+    "wait_operation",
+    "write_file"
+  ],
+  "required_public_cases": [
+    "two_actual_runsc_prepared_images_have_distinct_pinned_origins_and_source_VM_generations",
+    "original_image_jobs_and_chunks_are_collected_new_consumers_refused_and_both_source_VMs_still_operate",
+    "rootfs_capture_after_original_image_GC_pins_prepared_origin_and_exact_builder_guest_config_while_source_writers_continue",
+    "cross_image_rootfs_restore_is_refused_before_any_native_allocation_or_boot_reference",
+    "two_fresh_targets_accept_distinct_task_limits_without_retained_executions_or_original_counter_writers",
+    "recapture_of_an_independent_target_after_parent_content_GC_preserves_original_prepared_identity_and_boots_a_new_resource_request",
+    "recaptured_content_GC_preserves_live_independent_target_and_exact_retry_but_refuses_a_new_copy",
+    "manager_and_worker_SIGKILL_at_four_VM_capacity_preserve_all_original_generations_without_original_image_or_capture_content",
+    "all_original_native_generations_provider_objects_content_and_four_target_references_are_positively_collected"
+  ],
+  "required_total_actual_groups": 15,
+  "missing_builder_and_images_binary_refused": true,
+  "no_preflight_output_allocated": true
+}
