@@ -1,5 +1,18 @@
 # Progress
 
+The memory-origin candidate is [validated](evidence/m4-memory-origin-validation-summary.json)
+on source0494b7f by [CI46184090758](evidence/m4-memory-origin-ci-46184090758.json):893
+Rust/72 SDK checks with426 byte-verified inputs, and
+[actual baseline memory46184210901](evidence/m4-memory-origin-46184210901-archive.json):14
+groups with433 byte-verified inputs and Complete collection. The gate observes
+configured origin in restored native intents, actual RAM/execution continuation,
+same-generation manager recovery, positive source absence, retained-command
+cancellation and all three backing-object collections. The
+[pinned Firecracker review](evidence/m4-memory-origin-upstream-review.json) records
+why disk identity and memory-backing lifetime remain separate. This candidate is
+not on main and does not enable prepared-memory admission. Prepared-rootfs
+acceptance and full M4-M6 remain separate work.
+
 The independent memory-origin increment seals optional rootfs provenance in
 the pre-dispatch capture intent, immutable memory manifest/reference and
 single-use restoration intent. New captures derive their origin from the
