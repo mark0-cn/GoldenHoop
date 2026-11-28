@@ -2,6 +2,7 @@
 //! physical collection are independently observed by a backend worker.
 use super::*;
 mod collection;
+mod rootfs;
 
 /// Private worker metadata. Only `snapshot` is a public resource.
 #[derive(Debug, Clone)]
@@ -252,20 +253,24 @@ impl Store {
             tx.commit().await.map_err(db)?;
             return self.snapshot_created(existing).await;
         }
-        if request.kind != SnapshotKind::MemoryAndDisk {
-            return Err(ApiError::new(
-                ErrorCode::UnsupportedCapability,
-                "this capture path requires explicit memory_and_disk kind",
-            ));
-        }
-        goldenhoop_core::require_capability(profile, Capability::MemorySnapshot)?;
+        let capability = match request.kind {
+            SnapshotKind::MemoryAndDisk => Capability::MemorySnapshot,
+            SnapshotKind::Rootfs => Capability::RootfsSnapshot,
+            SnapshotKind::Volumes => {
+                return Err(ApiError::new(
+                    ErrorCode::UnsupportedCapability,
+                    "volume capture is not implemented by this capture path",
+                ));
+            }
+        };
+        goldenhoop_core::require_capability(profile, capability)?;
         if profile.availability != Availability::Available {
             return Err(ApiError::new(
                 ErrorCode::BackendUnavailable,
                 "snapshot runtime profile has no current availability proof",
             ));
         }
-        super::isolated::require_work(&mut tx, source, Capability::MemorySnapshot).await?;
+        super::isolated::require_work(&mut tx, source, capability).await?;
         let original = super::isolated::source(&mut tx, source).await?;
         if original.sandbox.profile != profile.id || !original.ever_running {
             return Err(ApiError::new(
@@ -353,8 +358,10 @@ impl Store {
         sqlx::query("INSERT INTO snapshots(id,source_sandbox_id,state,payload,request,source_handle,create_operation) VALUES(?,?,'pending',?,?,?,?)")
             .bind(id.to_string()).bind(source.to_string()).bind(encode(&snapshot)?).bind(encode(request)?).bind(encode(&handle)?).bind(op.id.to_string()).execute(&mut *tx).await.map_err(db)?;
         sqlx::query("INSERT INTO operations(id,resource_id,kind,state,payload) VALUES(?,?,'snapshot_capture','pending',?)").bind(op.id.to_string()).bind(id.to_string()).bind(encode(&op)?).execute(&mut *tx).await.map_err(db)?;
-        sqlx::query("INSERT INTO snapshot_execution_candidates(snapshot_id,source_execution_id,payload,spec,cursor) SELECT ?,id,payload,spec,cursor FROM executions WHERE sandbox_id=? AND state='running'")
-            .bind(id.to_string()).bind(source.to_string()).execute(&mut *tx).await.map_err(db)?;
+        if request.kind == SnapshotKind::MemoryAndDisk {
+            sqlx::query("INSERT INTO snapshot_execution_candidates(snapshot_id,source_execution_id,payload,spec,cursor) SELECT ?,id,payload,spec,cursor FROM executions WHERE sandbox_id=? AND state='running'")
+                .bind(id.to_string()).bind(source.to_string()).execute(&mut *tx).await.map_err(db)?;
+        }
         tx.commit().await.map_err(db)?;
         Ok(SnapshotCreated {
             snapshot,
@@ -489,6 +496,11 @@ impl Store {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         let mut stored = load(&mut tx, id).await?;
         let original = super::isolated::source(&mut tx, stored.snapshot.source_sandbox_id).await?;
+        let roles: &[&str] = match stored.snapshot.kind {
+            SnapshotKind::Rootfs => &["disk"],
+            SnapshotKind::MemoryAndDisk => &["state", "memory", "disk"],
+            SnapshotKind::Volumes => &[],
+        };
         if !stored.dispatched
             || stored.capture_refusal.is_some()
             || !same_handle(source, &stored.source_handle)
@@ -502,8 +514,10 @@ impl Store {
             || manifest.runtime_version.len() > 64
             || manifest.architecture.is_empty()
             || manifest.architecture.len() > 64
-            || manifest.objects.len() != 3
-            || ["state", "memory", "disk"].iter().any(|role| {
+            || roles.is_empty()
+            || manifest.objects.len() != roles.len()
+            || stored.snapshot.kind == SnapshotKind::Rootfs && stored.source_fenced
+            || roles.iter().any(|role| {
                 !manifest.objects.get(*role).is_some_and(|value| {
                     value.strip_prefix("sha256:").is_some_and(|sha| {
                         sha.len() == 64

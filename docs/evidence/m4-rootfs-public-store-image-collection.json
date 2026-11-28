@@ -1,0 +1,12 @@
+{
+  "timestamp": "2026-11-28T15:01:48.405386+00:00",
+  "result": "passed",
+  "report": "m4-rootfs-public-store-linux-initial.json",
+  "image_id": "sha256:28c8f01deb7911d85aeb508b23a600045e11c20a2d907d2d72219fea4fbd7f6d",
+  "tag": "goldenhoop-rootfs-public-store:835b689d",
+  "owner": "835b689d-2a5b-4ba7-bb28-64ae2f73a04c",
+  "image_absent": true,
+  "containers_absent": true,
+  "volumes_absent": true,
+  "scope": "Only the exact report-bound completed check image removed; source, active public worktree, useful caches and unrelated resources retained"
+}

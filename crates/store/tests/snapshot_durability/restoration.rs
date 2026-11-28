@@ -87,7 +87,7 @@ async fn v20_upgrade_restoration_and_retained_binding_survive_reopen_without_sou
     let mut connection = sqlx::SqliteConnection::connect(&format!("sqlite:{}", path.display()))
         .await
         .unwrap();
-    let migrated=sqlx::raw_sql("DROP TABLE restored_execution_bindings;DROP TABLE snapshot_restorations;UPDATE meta SET value='20' WHERE key='schema_version';").execute(&mut connection).await;
+    let migrated=sqlx::raw_sql("DROP TRIGGER memory_restorations_separate_target;DROP TABLE rootfs_snapshot_restorations;DROP TABLE restored_execution_bindings;DROP TABLE snapshot_restorations;UPDATE meta SET value='20' WHERE key='schema_version';").execute(&mut connection).await;
     connection.close().await.unwrap();
     migrated.unwrap();
     let store = Store::open(&path).await.unwrap();
