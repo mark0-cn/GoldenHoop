@@ -94,7 +94,7 @@ impl NativeEngine {
                 .intent(capture)?
                 .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "rootfs capture not found"))?;
             bound(&intent, &original)?;
-            let accepted = store.inspect(capture)?;
+            let accepted = source_status(store.inspect(capture)?, &original, capture);
             if matches!(accepted["phase"].as_str(), Some("ready" | "collected")) {
                 return Ok(accepted);
             }
