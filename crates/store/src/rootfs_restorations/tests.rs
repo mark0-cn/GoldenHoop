@@ -410,6 +410,47 @@ async fn cancelled_or_failed_target_cannot_be_activated_by_a_late_copy_acknowled
 }
 
 #[tokio::test]
+async fn persisted_rootfs_source_release_survives_later_source_collection_but_rejects_foreign_handle()
+ {
+    let store = Store::memory().await.unwrap();
+    let (src, handle, _) = source(&store).await;
+    let capture = ready(&store, &src, &handle, SnapshotKind::Rootfs).await;
+    assert!(!store.snapshot(capture).await.unwrap().source_fenced);
+    store
+        .set_desired(src.id, DesiredState::Terminated, "collect-released-source")
+        .await
+        .unwrap();
+    let mut collected = store.sandbox(src.id).await.unwrap();
+    collected.sandbox.state = SandboxState::Stopping;
+    store.observe(collected.clone()).await.unwrap();
+    collected.sandbox.state = SandboxState::Terminated;
+    collected.sandbox.cleanup = CleanupState::Complete;
+    collected.handle = None;
+    store.observe(collected).await.unwrap(); // synthetic positive native GC
+    store
+        .rootfs_source_released(capture, &handle)
+        .await
+        .unwrap();
+    let mut foreign = handle.clone();
+    foreign.backend_ref.push_str("-foreign");
+    assert_eq!(
+        store
+            .rootfs_source_released(capture, &foreign)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    assert!(!store.snapshot(capture).await.unwrap().source_fenced);
+    assert!(store.sandbox(src.id).await.unwrap().handle.is_none());
+    assert_eq!(
+        store.sandbox(src.id).await.unwrap().sandbox.state,
+        SandboxState::Terminated
+    );
+    store.close().await;
+}
+
+#[tokio::test]
 async fn source_release_preserves_a_later_capture_fence_and_never_releases_memory_capture() {
     let store = Store::memory().await.unwrap();
     let (src, handle, _) = source(&store).await;
