@@ -1,0 +1,13 @@
+{
+  "timestamp": "2026-11-28T23:46:59.029151+00:00",
+  "result": "passed",
+  "source_report": "m4-template-bridge-linux-frozen-retry.json",
+  "image": {
+    "id": "sha256:d12faaae60653a52aaaa7ac621a4999bcbf3dff71b75c1beac0efd6ebb649b99",
+    "tag": "goldenhoop-template-bridge-check:1da5fea8",
+    "owner": "1da5fea8-ab91-4d5d-97bb-9d6f57bdbc3e",
+    "collection": "required"
+  },
+  "image_absent": true,
+  "containers_absent": true
+}

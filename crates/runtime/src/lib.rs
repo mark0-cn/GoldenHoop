@@ -5,8 +5,10 @@ use goldenhoop_protocol::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod rootfs_pins;
 mod rootfs_snapshots;
 mod snapshots;
+pub use rootfs_pins::{RootfsPinObservation, RootfsPinPhase, RootfsPinRequest};
 pub use rootfs_snapshots::{
     RootfsCaptureObservation, RootfsCaptureRequest, RootfsCaptureState, RootfsMaterialization,
     RootfsRestoreObservation, RootfsRestoreRequest,
@@ -43,6 +45,52 @@ pub struct RuntimeObservation {
 
 #[async_trait]
 pub trait RuntimeDriver: Send + Sync {
+    /// Private configured support, never a public template capability.
+    fn supports_rootfs_pins(&self) -> bool {
+        false
+    }
+    /// Pure preflight before the catalog records durable native dispatch.
+    fn validate_rootfs_pin(&self, request: &RootfsPinRequest) -> Result<(), ApiError> {
+        request.validate_identity()?;
+        if !self.supports_rootfs_pins() {
+            return Err(ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "rootfs content pins are not implemented by this driver",
+            ));
+        }
+        Ok(())
+    }
+    /// Hold the original content before yielding, then verify actual bytes.
+    /// An unknown result retains source usage until exact reconciliation/closure.
+    async fn pin_rootfs(
+        &self,
+        _request: &RootfsPinRequest,
+    ) -> Result<RootfsPinObservation, ApiError> {
+        Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "rootfs content pins are not implemented by this driver",
+        ))
+    }
+    /// Grants neither a new hold nor fresh content verification.
+    async fn inspect_rootfs_pin(
+        &self,
+        _request: &RootfsPinRequest,
+    ) -> Result<RootfsPinObservation, ApiError> {
+        Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "rootfs content pin inspection is not implemented by this driver",
+        ))
+    }
+    /// Permanently close the exact identity, even before its first dispatch.
+    async fn close_rootfs_pin(
+        &self,
+        _request: &RootfsPinRequest,
+    ) -> Result<RootfsPinObservation, ApiError> {
+        Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "rootfs content pin closure is not implemented by this driver",
+        ))
+    }
     fn supports_rootfs_capture(&self) -> bool {
         false
     }

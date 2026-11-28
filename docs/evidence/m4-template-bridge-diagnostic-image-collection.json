@@ -1,0 +1,13 @@
+{
+  "timestamp": "2026-11-28T23:38:59.445804+00:00",
+  "result": "passed",
+  "source_report": "m4-template-bridge-linux-diagnostic.json",
+  "image": {
+    "id": "sha256:b46468ffb6c2c8c648526c0ab825c036a99b2fd3a6137af4f5c0bc818e00790e",
+    "tag": "goldenhoop-template-bridge-diagnostic:1da5fea8",
+    "owner": "1da5fea8-ab91-4d5d-97bb-9d6f57bdbc3e",
+    "collection": "required"
+  },
+  "image_absent": true,
+  "containers_absent": true
+}

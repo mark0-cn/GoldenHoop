@@ -115,7 +115,10 @@ fn inconsistent() -> ApiError {
         "native rootfs observation differs from its original source",
     )
 }
-fn generation(cfg: &DriverConfig, handle: &RuntimeHandle) -> std::result::Result<Uuid, ApiError> {
+pub(super) fn generation(
+    cfg: &DriverConfig,
+    handle: &RuntimeHandle,
+) -> std::result::Result<Uuid, ApiError> {
     let id = handle
         .backend_ref
         .split(':')
