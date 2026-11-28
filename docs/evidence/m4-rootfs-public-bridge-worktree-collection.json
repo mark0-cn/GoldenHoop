@@ -1,0 +1,16 @@
+{
+  "timestamp": "2026-11-28T17:29:50.115013+00:00",
+  "result": "passed",
+  "owner": "835b689d-2a5b-4ba7-bb28-64ae2f73a04c",
+  "removed_worktree": "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\outputs\\GoldenHoop-rootfs-public",
+  "preserved_commit": "aeef80f66f0d49eb36ab86cfc460d1aeaf7e97e2",
+  "preserved_tree": "a066b579e595e5b5b2eece5d544d841a5ff3c835",
+  "tracked_files_preserved": 3819,
+  "byte_exact_files": 3486,
+  "utf8_line_ending_only_files": 333,
+  "checkout_absent": true,
+  "git_registration_absent": true,
+  "owned_images_containers_volumes_absent": true,
+  "active_capability_checkout_retained": true,
+  "useful_caches_and_unrelated_worktrees_retained": true
+}
