@@ -1,0 +1,43 @@
+{
+  "timestamp": "2026-11-28T17:25:52.354372+00:00",
+  "result": "passed",
+  "source_commit": "7beaa7087b144bc8c02d369fc7bd0f8833f962bd",
+  "ci_run": 46168892116,
+  "verified_source_inputs": 421,
+  "local_windows_rust_tests": 349,
+  "local_sdk_tests": 36,
+  "local_linux_selected_tests": 44,
+  "ci_rust_passes_across_jobs": 878,
+  "ci_sdk_passes_across_jobs": 72,
+  "schema_version": 22,
+  "worker_recovery_tests": 10,
+  "synthetic_native_projection_tests": 4,
+  "actual_kvm_run": 46168965034,
+  "actual_source_inputs": 424,
+  "actual_case_groups": 37,
+  "unused_capture_closures": 2,
+  "actual_independent_copy_observations": 2,
+  "closed_actual_target_references": 3,
+  "source_continues": true,
+  "original_provider_content_native_collection_complete": true,
+  "strict_Ready_retry_status_equality_verified": true,
+  "owned_local_test_resources_absent": true,
+  "public_rootfs_exposed": false,
+  "actual_public_rootfs_backend_accepted": false,
+  "scope": "Native rootfs original-operation closure, source/Ready/copy projections and worker reconciliation, with37 actual private KVM/isolated inspection/recovery/copy/collection groups. Worker/SQLite tests use synthetic backend observations. Public rootfs capability and full M4-M6 remain unaccepted.",
+  "remaining": [
+    "Configured actual rootfs capability probe and public REST/both SDK/CLI actual acceptance",
+    "Acknowledged-result inspector death; immutable templates; volume snapshots; remaining memory/prepared-image/clock coverage and combined M4 acceptance",
+    "Complete M5-M6"
+  ],
+  "evidence_sha256": {
+    "m4-rootfs-public-bridge-windows-status.json": "d7c7a131ab3f38d4f74bd80978de0818a0915f3468ae5baafc8a49ff1c85c759",
+    "m4-rootfs-public-bridge-linux-status-serial.json": "64c4d7c75f861df09f9c028e29924bceccc0f0f305c9baf12a07331114e018ac",
+    "m4-rootfs-public-bridge-ci-46168892116.json": "85dbe890836a249de8212a10baed4f9cc40b962304c431afd48677830ef3156d",
+    "m4-rootfs-public-bridge-status-image-collection.json": "9aca3f63ef7371f78928a36940bd3216975b21ebcbb354d67e56aea58fcba659",
+    "m4-rootfs-public-bridge-status-diagnosis.json": "1dc812250d4fd210040d25257fbf8c4a331a59ec124f63758f620ed5863f6ce1",
+    "m4-rootfs-public-bridge-linux-status-isolation.json": "b810c8bd9ae87f375b2c247384719bb7cf8c8e28af2a7ad60f307e1c2ceee796",
+    "m4-rootfs-public-bridge-46168965034-actual.json": "e8dd2869f52192a1a309e30fd565eae216b72e2413e14f86acea52ade4ee2455",
+    "m4-rootfs-public-bridge-46168965034-archive.json": "861a1fb72c0120b2843e4e276418b3a170b2858c6633f17896cd886961e9c801"
+  }
+}
