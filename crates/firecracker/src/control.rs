@@ -112,7 +112,7 @@ pub enum GuestBarrierPhase {
 }
 
 /// A private, current-generation observation, not a snapshot or restore permit.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GuestBarrierInfo {
     pub protocol: u16,

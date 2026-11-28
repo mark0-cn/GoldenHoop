@@ -4,6 +4,7 @@ pub(crate) mod cgroup;
 mod descriptor;
 mod driver;
 mod image;
+mod memory_images;
 mod restore;
 mod rootfs_boot;
 mod rootfs_origin;

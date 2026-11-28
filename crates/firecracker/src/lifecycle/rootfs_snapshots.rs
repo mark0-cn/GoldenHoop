@@ -9,7 +9,7 @@ use goldenhoop_runtime::{
 use goldenhoop_runtime::{RootfsMaterialization, RootfsRestoreObservation, RootfsRestoreRequest};
 use std::collections::BTreeMap;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub(super) fn restore_request(
     cfg: &DriverConfig,

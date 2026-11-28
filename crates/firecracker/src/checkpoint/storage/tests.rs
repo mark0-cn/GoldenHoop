@@ -785,6 +785,8 @@ fn real_native_collection_closes_lost_writer_ack_only_with_original_collected_re
         restore: Some(lifecycle::RestoreBinding {
             intent: intent.clone(),
             expected_source: None,
+            prepared_boot: None,
+            source_manifest: None,
         }),
         resources: f.manifest.resources.clone(),
         supervisor: Some(producer.clone()),

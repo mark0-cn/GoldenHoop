@@ -1,11 +1,11 @@
 # Rootfs snapshots and immutable templates: implementation contract
 
-This is the next M4 implementation contract, not implemented public support.
-The separate private [read-only inspector](rootfs-inspection.md) implements its
-disk-validation boundary; capture, restoration and templates remain pending. Rootfs and
-volume snapshots, templates, combined M4 acceptance and the complete M5-M6 work
-in [roadmap.md](roadmap.md) remain required. Existing memory continuation keeps its
-single-use source-termination and retained-execution rules.
+The public [configured/prepared rootfs lifecycle](rootfs-public.md) and
+[prepared-memory continuation](prepared-memory.md) have accepted component
+evidence. The immutable template/version behavior and separate volume snapshot
+path below remain implementation requirements. They, the full combined M4 stage
+and the M5-M6 work in [roadmap.md](roadmap.md) remain incomplete. Memory
+continuation retains its single-use source-termination and retained-execution rules.
 
 ## Public behavior
 
