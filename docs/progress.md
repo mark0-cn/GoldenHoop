@@ -22,6 +22,10 @@ accepts only these internal types and database semantics. Native adapter
 projection and durable pre-reservation closure, worker reconciliation, public
 REST/both SDK/CLI and actual public backend acceptance remain required, alongside
 the other M4-M6 roadmap work.
+The [store main promotion](evidence/m4-rootfs-public-store-main-promotion.json)
+fast-forwards9f897a2 after both frozen-source CI jobs. All413 runtime inputs are
+byte-exact in main. The active public-rootfs worktree is retained for its native
+adapter and worker integration; owned local test resources are absent.
 
 The [copy-fault main promotion](evidence/m4-rootfs-copy-fault-promotion.json)
 fast-forwards0d1c6a8 after actual acceptance and unchanged-runtime CI binding.
