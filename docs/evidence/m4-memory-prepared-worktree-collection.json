@@ -1,0 +1,23 @@
+{
+  "timestamp": "2026-11-28T22:02:35.682852+00:00",
+  "result": "passed",
+  "target": "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\outputs\\GoldenHoop-memory-prepared",
+  "owner": "74f713e6-3fb3-48eb-b9d3-5f8be1857ecd",
+  "source_commit": "dc67118ad9deb796405973b532f3e27b697d5e1e",
+  "accepted_main": "ef9604c37ed007dbb0d12aeec258f1c4cc8a42c8",
+  "tracked_files_preserved_through_ancestor": 3924,
+  "untracked_delivery_sha256": {
+    "docs/evidence/m4-memory-prepared-46192887494-actual.json": "954a6c6d148c407d0718db6de9d64792509f2dfe44b2b63cbf9ee476a16e3981",
+    "docs/evidence/m4-memory-prepared-46192887494-archive.json": "707cb37efafd2a876a16e2f8e1fcb2f2782eff963b37ac1f331401e341d0aaa1",
+    "docs/evidence/m4-memory-prepared-ci-46192854052.json": "631dc534bd4dc8678dfa3e78354c1ac555c046bb8447cd27a7757826dd78d3ac"
+  },
+  "resources": {
+    "images": "positively_absent",
+    "containers": "positively_absent",
+    "volumes": "positively_absent"
+  },
+  "retained": "Git sources/branch, committed validation evidence, useful Cargo/vendor/BuildKit caches, work helpers and unrelated resources",
+  "checkout_absent": true,
+  "git_registration_absent": true,
+  "unrelated_worktrees_unchanged": true
+}
