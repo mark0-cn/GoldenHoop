@@ -1,18 +1,21 @@
 {
-  "timestamp": "2026-11-28T17:20:00.921821+00:00",
+  "timestamp": "2026-11-28T17:23:41.388775+00:00",
   "result": "syntax_and_cli_help_passed",
   "source_files_sha256": {
     "tests/firecracker_rootfs_public_contract.py": "ce043411317a226edd0e91bd7b079789612d73d5324798171675db9dc172f3a8",
     "tests/firecracker_public_contract.py": "e1d85cabf73e3600c1c9dd701d4a6bf242b25f3ef34527153278682f037a2ad2",
     "tests/firecracker_guest_contract.py": "fbb83fa366940953d9eca5a03ca0a4125baebe88fb7d3f12aff590f7aa1605d5",
     "tests/firecracker_rootfs_inspector_parent_contract.py": "5b293c26e9633cddec8bdc5a314d4d14689641974bdd1df16b9e92ddb58175a6",
-    ".github/workflows/firecracker-rootfs-public.yml": "5b018994a657642fa0ed0d3adfc8b402f754c1ed0cbf57d86ccafdb63b049798"
+    ".github/workflows/firecracker-rootfs-public.yml": "5b018994a657642fa0ed0d3adfc8b402f754c1ed0cbf57d86ccafdb63b049798",
+    ".github/workflows/firecracker-guest-barrier.yml": "4f894d6135ad62da0ffb54f8df457a71755d517d54a1b52f2f5260f12e063708"
   },
   "checks": [
     "Python AST parses all four modules",
     "Harness exposes targeted --rootfs-public-contract",
-    "New workflow copied from existing isolated inspector gate and reviewed; YAML parser unavailable locally"
+    "New workflow copied from existing isolated inspector gate and reviewed; YAML parser unavailable locally",
+    "Existing workflow dispatch routes public-rootfs to the new reusable targeted gate"
   ],
   "actual_public_rootfs_acceptance": false,
-  "scope": "Fixture syntax/help only; actual KVM, provider, REST, both Python SDKs and Rust SDK via CLI remain unverified"
+  "scope": "Fixture syntax/help only; actual KVM, provider, REST, both Python SDKs and Rust SDK via CLI remain unverified",
+  "dispatch_entry": "firecracker-guest-barrier.yml component=public-rootfs"
 }
