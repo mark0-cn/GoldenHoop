@@ -1,0 +1,19 @@
+{
+  "timestamp": "2026-11-28T23:55:13.570145+00:00",
+  "result": "passed",
+  "target": "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\outputs\\GoldenHoop-template-bridge",
+  "owner": "1da5fea8-ab91-4d5d-97bb-9d6f57bdbc3e",
+  "source_commit": "56ba6df1647bd0fbd469e3d740bcfd67200b0b49",
+  "accepted_main": "56ba6df1647bd0fbd469e3d740bcfd67200b0b49",
+  "tracked_files_preserved_through_ancestor": 3968,
+  "untracked_delivery_files": 0,
+  "resources": {
+    "images": "positively_absent",
+    "containers": "positively_absent",
+    "volumes": "positively_absent"
+  },
+  "retained": "Immutable Git source and branch, committed checks/failure evidence, useful Cargo/vendor/BuildKit caches, work helpers and unrelated resources",
+  "checkout_absent": true,
+  "git_registration_absent": true,
+  "unrelated_worktrees_unchanged": true
+}
