@@ -1,5 +1,21 @@
 # Progress
 
+The memory-origin metadata increment is [accepted](evidence/m4-memory-origin-main-acceptance-summary.json)
+on source0494b7f. [CI46184090758](evidence/m4-memory-origin-ci-46184090758.json) and
+[delivery CI46186038193](evidence/m4-memory-origin-delivery-ci-46186038193.json)
+pass893 Rust/72 SDK checks on the same426 inputs.
+[Actual memory46184210901](evidence/m4-memory-origin-46184210901-archive.json)
+passes14 configured-baseline groups with433 verified inputs and Complete
+collection. Origin is sealed before effects and bound into the immutable memory
+reference and single-use restoration intent; crossed/stripped origins fail.
+Known legacy absent-origin references retain their exact serialization/digest.
+Actual RAM/execution continuation, positive source absence, same-generation
+manager recovery, cancellation and all three backing-object collections pass.
+All426 runtime and433 actual-gate inputs remain byte-identical through this
+merge. Prepared-memory admission remains disabled; no new capability is exposed.
+The prepared-rootfs cut below remains separately recorded. Combined M4 stage
+acceptance, prepared memory continuation, templates, volumes and M5-M6 remain open.
+
 Prepared-origin public rootfs is [accepted](evidence/m4-rootfs-prepared-acceptance-summary.json)
 on sourced79f001 by [CI46185935792](evidence/m4-rootfs-prepared-source-recovery-ci-46185935792.json):888
 Rust/72 SDK checks with425 verified inputs. [Actual KVM46186056851](evidence/m4-rootfs-prepared-46186056851-archive.json)

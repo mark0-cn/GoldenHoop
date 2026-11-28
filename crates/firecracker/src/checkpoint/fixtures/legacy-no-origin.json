@@ -1,0 +1,46 @@
+{
+  "format": 1,
+  "source": {
+    "installation": "00000000-0000-0000-0000-000000000001",
+    "sandbox": "00000000-0000-0000-0000-000000000002",
+    "source_generation": "00000000-0000-0000-0000-000000000003",
+    "capture": "00000000-0000-0000-0000-000000000004",
+    "request_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "runtime": {
+    "firecracker_version": "1.18.0",
+    "firecracker_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "jailer_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "kernel_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "architecture": "x86_64",
+    "host_compatibility_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  },
+  "resources": {
+    "cpu_millis": 1000,
+    "memory_bytes": 134217728,
+    "pids": 32
+  },
+  "barrier": {
+    "protocol": 3,
+    "generation": "00000000-0000-0000-0000-000000000003",
+    "barrier": "00000000-0000-0000-0000-000000000005",
+    "phase": "quiesced",
+    "workload_frozen": true,
+    "rootfs_synced": true
+  },
+  "state": {
+    "id": "00000000-0000-0000-0000-000000000006",
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "size_bytes": 1024
+  },
+  "memory": {
+    "id": "00000000-0000-0000-0000-000000000007",
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "size_bytes": 134217728
+  },
+  "disk": {
+    "id": "00000000-0000-0000-0000-000000000008",
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "size_bytes": 67108864
+  }
+}

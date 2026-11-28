@@ -66,6 +66,11 @@ impl RestoreBinding {
     pub(crate) fn validate(&self, cfg: &DriverConfig, record: &VmJournal) -> Result<()> {
         let intent = &self.intent;
         let runtime = &intent.runtime;
+        if let Some(origin) = &intent.rootfs_origin {
+            origin
+                .validate_for_disk(record.artifacts.rootfs.size)
+                .map_err(invalid)?;
+        }
         if let Some(source) = &self.expected_source {
             let generation = source
                 .backend_ref
@@ -348,6 +353,7 @@ mod tests {
                 expected_source: operation.expected_source.clone(),
                 intent: RestoreIntent {
                     reference: operation.reference.clone(),
+                    rootfs_origin: None,
                     runtime: crate::checkpoint::CheckpointRuntime {
                         firecracker_version: crate::api::SUPPORTED_VMM_VERSION.into(),
                         firecracker_sha256: artifact.sha256.clone(),

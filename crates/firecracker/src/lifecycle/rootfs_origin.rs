@@ -85,6 +85,14 @@ impl DriverConfig {
             self.rootfs_image_name(&binding.manifest.intent.origin)?;
             return Ok(binding.manifest.intent.origin.clone());
         }
+        if let Some(origin) = record
+            .restore
+            .as_ref()
+            .and_then(|b| b.intent.rootfs_origin.as_ref())
+        {
+            self.rootfs_image_name(origin)?;
+            return Ok(origin.clone());
+        }
         // Ordinary and configured memory-restored VMs share this original image
         // identity. Their current writable disk digest need not equal it.
         Ok(RootfsOrigin::Configured {
