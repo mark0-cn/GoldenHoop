@@ -153,6 +153,7 @@ impl NativeEngine {
             intent: RestoreIntent {
                 reference: request.reference.clone(),
                 runtime: manifest.runtime,
+                rootfs_origin: manifest.rootfs_origin,
                 restoration: request.restoration,
                 sandbox: target,
                 generation,

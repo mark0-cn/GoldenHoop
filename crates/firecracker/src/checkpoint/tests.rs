@@ -1,5 +1,92 @@
 use super::*;
 
+pub(crate) fn prepared_origin() -> crate::rootfs::RootfsOrigin {
+    crate::rootfs::RootfsOrigin::Prepared {
+        image: Uuid::new_v4(),
+        generation: Uuid::new_v4(),
+        manifest_sha256: "9".repeat(64),
+        disk: crate::rootfs::RootfsArtifact {
+            sha256: "8".repeat(64),
+            size_bytes: 64 * MIB,
+        },
+    }
+}
+
+#[test]
+fn legacy_origin_absence_keeps_the_original_private_reference() {
+    let manifest: CheckpointManifest =
+        serde_json::from_str(include_str!("fixtures/legacy-no-origin.json")).unwrap();
+    assert!(manifest.rootfs_origin.is_none());
+    assert_eq!(
+        manifest.reference().unwrap().manifest_sha256,
+        "7530d48bd5203fd2ae0c09dcf90a1920710c592d474bb97f76f65c54d6558698"
+    );
+    assert!(
+        serde_json::to_value(&manifest)
+            .unwrap()
+            .get("rootfs_origin")
+            .is_none()
+    );
+}
+
+#[test]
+fn memory_reference_seals_origin_and_rejects_crossed_image_or_disk_size() {
+    use crate::rootfs::RootfsOrigin;
+    let mut manifest = fixture();
+    manifest.rootfs_origin = Some(prepared_origin());
+    let reference = manifest.reference().unwrap();
+    for field in 0..4 {
+        let mut changed = manifest.clone();
+        let Some(RootfsOrigin::Prepared {
+            image,
+            generation,
+            manifest_sha256,
+            disk,
+        }) = &mut changed.rootfs_origin
+        else {
+            unreachable!()
+        };
+        match field {
+            0 => *image = Uuid::new_v4(),
+            1 => *generation = Uuid::new_v4(),
+            2 => *manifest_sha256 = "7".repeat(64),
+            _ => disk.sha256 = "6".repeat(64),
+        }
+        assert!(
+            changed
+                .admit(&reference, &manifest.runtime, u64::MAX)
+                .is_err()
+        );
+    }
+    let mut changed = manifest.clone();
+    changed.rootfs_origin = None;
+    assert!(
+        changed
+            .admit(&reference, &manifest.runtime, u64::MAX)
+            .is_err()
+    );
+    let Some(RootfsOrigin::Prepared { disk, .. }) = &manifest.rootfs_origin else {
+        unreachable!()
+    };
+    changed.rootfs_origin = Some(RootfsOrigin::Configured { disk: disk.clone() });
+    assert!(
+        changed
+            .admit(&reference, &manifest.runtime, u64::MAX)
+            .is_err()
+    );
+    let Some(RootfsOrigin::Prepared { disk, .. }) = &mut manifest.rootfs_origin else {
+        unreachable!()
+    };
+    disk.size_bytes += 4096;
+    assert!(manifest.reference().is_err());
+    let Some(RootfsOrigin::Prepared { image, disk, .. }) = &mut manifest.rootfs_origin else {
+        unreachable!()
+    };
+    disk.size_bytes -= 4096;
+    *image = Uuid::nil();
+    assert!(manifest.reference().is_err());
+}
+
 pub(crate) fn fixture() -> CheckpointManifest {
     let source = CaptureIdentity {
         installation: Uuid::new_v4(),
@@ -15,6 +102,7 @@ pub(crate) fn fixture() -> CheckpointManifest {
     };
     CheckpointManifest {
         format: 1,
+        rootfs_origin: None,
         barrier: GuestBarrierInfo {
             protocol: GUEST_CONTROL_VERSION,
             generation: source.source_generation,

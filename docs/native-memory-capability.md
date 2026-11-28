@@ -1,5 +1,18 @@
 # Native memory capability
 
+Original rootfs provenance is [sealed through memory restoration](evidence/m4-memory-origin-main-acceptance-summary.json).
+New captures reserve their validated configured/prepared origin before effects,
+store it in the immutable memory manifest/reference and require the same origin
+at publication and single-use restore claim. Original image identity remains
+separate from the current captured disk digest. Legacy absent-origin records keep
+their original private reference. This metadata does not authorize a prepared
+memory source; prepared-memory admission remains disabled.
+
+The increment passes893 Rust/72 SDK CI checks and14 actual configured-baseline
+KVM groups with Complete collection. Actual restoration retains configured
+origin while continuing RAM/commands and preserving backing lifetime. Prepared
+memory continuation and combined M4 stage acceptance remain separate gates.
+
 `local-firecracker` advertises `memory_snapshot` only when checkpoint storage is
 configured and an actual native continuation probe has passed for the exact
 configuration, host boot and PID namespace. Basic command/file/pause support does

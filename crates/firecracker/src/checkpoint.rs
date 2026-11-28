@@ -65,6 +65,8 @@ pub struct CheckpointManifest {
     pub source: CaptureIdentity,
     pub runtime: CheckpointRuntime,
     pub resources: ResourceLimits,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rootfs_origin: Option<crate::rootfs::RootfsOrigin>,
     pub barrier: GuestBarrierInfo,
     pub state: CheckpointContent,
     pub memory: CheckpointContent,
@@ -114,6 +116,9 @@ impl CheckpointManifest {
             || self.barrier.phase != GuestBarrierPhase::Quiesced
         {
             return Err("checkpoint identity, compatibility, resources or barrier differs");
+        }
+        if let Some(origin) = &self.rootfs_origin {
+            origin.validate_for_disk(self.disk.size_bytes)?;
         }
         self.barrier
             .validate(source.source_generation, self.barrier.barrier)?;

@@ -86,6 +86,17 @@ pub enum RootfsOrigin {
     },
 }
 impl RootfsOrigin {
+    pub(crate) fn validate_for_disk(&self, bytes: u64) -> Result<(), &'static str> {
+        self.validate()?;
+        let disk = match self {
+            Self::Configured { disk } | Self::Prepared { disk, .. } => disk,
+        };
+        if disk.size_bytes != bytes {
+            return Err("original rootfs image size differs from captured disk");
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<(), &'static str> {
         let disk = match self {
             Self::Configured { disk } => disk,
