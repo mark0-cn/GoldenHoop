@@ -300,9 +300,13 @@ pub async fn validate_restore(cfg: RestoreProbeConfig) -> RestoreProbeReport {
             return Err(invalid("restore probe identity/oracle differs").into());
         }
         let store = CheckpointStore::open_or_initialize(&cfg.checkpoint)?;
+        let rootfs_origin = store.verify(&cfg.reference, |manifest, _| {
+            Ok(manifest.rootfs_origin.clone())
+        })?;
         let intent = RestoreIntent {
             reference: cfg.reference.clone(),
             runtime: runtime(&cfg.artifacts)?,
+            rootfs_origin,
             restoration: cfg.restoration,
             sandbox: cfg.target_sandbox,
             generation: cfg.target_generation,

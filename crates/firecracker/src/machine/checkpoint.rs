@@ -178,6 +178,39 @@ impl Machine {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
+    fn checkpoint_rootfs_origin(&self, input: &BootInput) -> crate::rootfs::RootfsOrigin {
+        use crate::rootfs::{RootfsArtifact, RootfsOrigin};
+        if let Some((_, record)) = &self.persistent {
+            if let Some(info) = &record.selected_image {
+                return RootfsOrigin::Prepared {
+                    image: info.reference.id,
+                    generation: info.reference.generation,
+                    manifest_sha256: info.reference.manifest_sha256.clone(),
+                    disk: RootfsArtifact {
+                        sha256: info.manifest.disk.sha256.clone(),
+                        size_bytes: info.manifest.disk.size_bytes,
+                    },
+                };
+            }
+            if let Some(binding) = &record.rootfs_boot {
+                return binding.manifest.intent.origin.clone();
+            }
+            if let Some(origin) = record
+                .restore
+                .as_ref()
+                .and_then(|b| b.intent.rootfs_origin.as_ref())
+            {
+                return origin.clone();
+            }
+        }
+        RootfsOrigin::Configured {
+            disk: RootfsArtifact {
+                sha256: input.rootfs.sha256.clone(),
+                size_bytes: input.rootfs.size,
+            },
+        }
+    }
+
     pub(crate) async fn reserve_capture(
         &self,
         input: &BootInput,
@@ -239,6 +272,7 @@ impl Machine {
             source: source.clone(),
             runtime: runtime.clone(),
             resources: self.resources.clone(),
+            rootfs_origin: Some(self.checkpoint_rootfs_origin(input)),
             barrier: Uuid::new_v4(),
             disk_bytes: input.rootfs.size,
             writer: Writer::observe(api.peer_identity().pid)?,
@@ -334,6 +368,7 @@ impl Machine {
                 source,
                 runtime: runtime.clone(),
                 resources: self.resources.clone(),
+                rootfs_origin: session.intent().rootfs_origin.clone(),
                 barrier: receipt,
                 state: content(&inputs.state)?,
                 memory: content(&inputs.memory)?,

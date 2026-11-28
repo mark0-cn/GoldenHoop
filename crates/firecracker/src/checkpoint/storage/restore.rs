@@ -9,6 +9,8 @@ use crate::control::{
 pub(crate) struct RestoreIntent {
     pub reference: CheckpointReference,
     pub runtime: CheckpointRuntime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rootfs_origin: Option<crate::rootfs::RootfsOrigin>,
     pub restoration: Uuid,
     pub sandbox: Uuid,
     pub generation: Uuid,
@@ -26,6 +28,7 @@ impl RestoreIntent {
             || self.sandbox == record.intent.source.sandbox
             || record.reference.as_ref() != Some(&self.reference)
             || self.runtime != record.intent.runtime
+            || self.rootfs_origin != record.intent.rootfs_origin
         {
             return Err(invalid("restore identity, reference or runtime differs").into());
         }

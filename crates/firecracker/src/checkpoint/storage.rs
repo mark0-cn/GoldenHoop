@@ -190,6 +190,8 @@ pub(crate) struct Intent {
     pub source: CaptureIdentity,
     pub runtime: CheckpointRuntime,
     pub resources: ResourceLimits,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rootfs_origin: Option<crate::rootfs::RootfsOrigin>,
     pub barrier: Uuid,
     pub disk_bytes: u64,
     pub writer: Writer,
@@ -228,6 +230,9 @@ impl Intent {
             || !self.disk_bytes.is_multiple_of(4096)
         {
             return Err(invalid("checkpoint capture intent is invalid").into());
+        }
+        if let Some(origin) = &self.rootfs_origin {
+            origin.validate_for_disk(self.disk_bytes).map_err(invalid)?;
         }
         self.writer.validate()?;
         if self.writer.process.executable_sha256 != r.firecracker_sha256 {
@@ -320,6 +325,7 @@ impl Record {
                     .map_err(invalid)?;
                 if m.source != self.intent.source
                     || m.resources != self.intent.resources
+                    || m.rootfs_origin != self.intent.rootfs_origin
                     || m.barrier.barrier != self.intent.barrier
                     || m.disk.size_bytes != self.intent.disk_bytes
                 {
