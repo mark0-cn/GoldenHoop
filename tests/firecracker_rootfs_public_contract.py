@@ -32,14 +32,14 @@ def exercise(client, endpoint, token, cli, native, config, fixture, root,
         return dict(sandbox_id=owner['sandbox_id'], profile='local-firecracker',
                     backend_ref='fc1:'+owner['installation_id']+':'+owner['generation'])
 
-    def native_call(value):
+    def native_call(value, expected=True):
         path = fixture/'rootfs-public-native-request.json'
         path.write_text(json.dumps(value)); path.chmod(0o600)
         answer = subprocess.run([str(native), 'driver-call', '--config', str(config), '--request', str(path)],
                                 capture_output=True, timeout=160)
         response = json.loads(answer.stdout)
-        assert answer.returncode == 0 and response['ok'], response
-        return response['data']
+        assert answer.returncode == (0 if expected else 2) and response['ok'] is expected, response
+        return response['data'] if expected else response['error']
 
     def command(*args):
         result = subprocess.run([str(cli), *args], env=environment, capture_output=True,
@@ -92,6 +92,7 @@ def exercise(client, endpoint, token, cli, native, config, fixture, root,
     response = httpx.post(endpoint+f'/v1/sandboxes/{source}/snapshots',
         headers={'authorization':'Bearer '+token, 'idempotency-key':'rootfs-public-capture'},
         json={'kind':'rootfs'}, timeout=30, trust_env=False)
+    seen['REST_capture_response'] = dict(status=response.status_code, body=response.json())
     response.raise_for_status()
     captured = response.json()
     snapshot = captured['snapshot']['id']; snapshots.append(snapshot)
@@ -212,6 +213,50 @@ def exercise(client, endpoint, token, cli, native, config, fixture, root,
     assert int(client.read_file(source, 'rootfs-public-counter')) > counter
     report['cases'].append('worker_and_manager_SIGKILL_preserve_same_original_source_two_targets_collected_probe_and_exact_restore_retries_without_spare_VM_capacity')
 
+    # All three original VMs still occupy the installation. A fresh target
+    # cannot acquire a VM before cancellation, including across worker death.
+    second = client.create_snapshot(source, {'kind':'rootfs'}, 'rootfs-public-cancel-source')
+    cancel_snapshot = second['snapshot']['id']; snapshots.append(cancel_snapshot)
+    complete(second['operation'])
+    assert client.snapshot(cancel_snapshot)['state'] == 'ready'
+    request = targets[1]['request']
+    pending = client.restore_snapshot(cancel_snapshot, request, 'rootfs-public-cancel-target')
+    pending_id = pending['sandbox']['id']; sandboxes.append(pending_id)
+    cancellation = seen['pending_target_cancellation'] = dict(admission=pending)
+    assert pending['executions'] == []
+    assert not (root/'records'/f'{pending_id}.json').exists()
+    termination = client.terminate(pending_id, 'rootfs-public-cancel')
+    stop('worker', kill=True)
+    start('worker')
+    complete(termination)
+    value = client.sandbox(pending_id)
+    assert value['state'] == 'terminated' and value['cleanup'] == 'complete', value
+    old = client.operation(pending['operation']['id'])
+    assert old['state'] == 'cancelled', old
+    assert not (root/'records'/f'{pending_id}.json').exists()
+    assert not (root/'rootfs'/f'boot-{pending_id}.json').exists()
+    closure_path = root/'restore-closures'/f'{pending_id}.json'
+    closure = json.loads(closure_path.read_bytes())
+    assert closure['target'] == pending_id and closure['restoration'] == pending['operation']['id']
+    assert closure['installation'] == cfg['installation_id']
+    native_request = copy.deepcopy(request['target'])
+    native_request['required_capabilities'] = [cap for cap in native_request['required_capabilities'] if cap != 'artifacts']
+    late = native_call(dict(operation='create', sandbox=pending['sandbox'], request=native_request), expected=False)
+    assert late['code'] == 'invalid_state', late
+    assert json.loads(closure_path.read_bytes()) == closure
+    repeated = client.restore_snapshot(cancel_snapshot, request, 'rootfs-public-cancel-target')
+    assert repeated['sandbox']['id'] == pending_id and repeated['sandbox']['state'] == 'terminated'
+    assert repeated['executions'] == [] and not (root/'records'/f'{pending_id}.json').exists()
+    complete(client.delete_snapshot(cancel_snapshot, 'rootfs-public-cancel-content-gc'))
+    collected = client.snapshot(cancel_snapshot)
+    assert collected['state'] == 'collected' and collected['cleanup'] == 'complete'
+    cancellation.update(collected_target=value, cancelled_operation=old, original_closure=closure,
+        late_native_create_error=late, collected_snapshot=collected,
+        no_native_journal=True, no_source_boot_reference=True)
+    assert client.execution(execution['id'])['state'] == 'running'
+    assert all(client.sandbox(target['id'])['state'] == 'running' for target in targets)
+    report['cases'].append('public_rootfs_target_cancellation_before_VM_allocation_survives_worker_SIGKILL_closes_original_ID_refuses_late_create_and_releases_source_content')
+
 
 def collect(cfg, manager, native, config, fixture):
     """After native drain, collect only original probe/public content owners."""
@@ -233,7 +278,13 @@ def collect(cfg, manager, native, config, fixture):
 
     result = dict(result='failed')
     try:
-        manager.ensure_collection_owner()
+        # The ordinary public finalizer already drained and closed this manager.
+        # Reopen the same installation explicitly for original-owner GC; the
+        # hard-kill recovery helper intentionally does not reopen clean exits.
+        if manager.process is None or manager.process.poll() is not None:
+            manager.start()
+        else:
+            manager.ensure_collection_owner()
         for path in sorted((root/'records').glob('*.json')):
             value = json.loads(path.read_bytes()); owner = value['owner']
             assert owner['installation_id'] == cfg['installation_id']

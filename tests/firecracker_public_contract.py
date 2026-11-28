@@ -297,6 +297,11 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
         cleanup_errors = []
         collection_attempt_errors = []
         records = []
+        if rootfs_contract:
+            # Preserve probe failure/collection diagnostics even if profile
+            # admission fails before the public rootfs exercise can begin.
+            report['observations']['rootfs_probe_receipts'] = [
+                json.loads(path.read_bytes()) for path in sorted((root/'rootfs-probes').glob('*.json'))]
         if (memory_contract or rootfs_contract) and client:
             # Use public desired state while the worker is still alive. This
             # also closes an admitted target that never acquired a VM journal.
