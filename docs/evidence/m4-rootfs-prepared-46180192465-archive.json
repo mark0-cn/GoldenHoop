@@ -1,0 +1,29 @@
+{
+  "timestamp": "2026-11-28T19:34:59.174749+00:00",
+  "result": "failed",
+  "run_id": 46180192465,
+  "url": "https://github.com/mark0-cn/GoldenHoop/actions/runs/46180192465",
+  "head_sha": "5e89c9e1e03a6040c53f5734165f33c5d7a24833",
+  "conclusion": "failure",
+  "workflow": ".github/workflows/firecracker-guest-barrier.yml",
+  "artifact_id": 15277368182,
+  "artifact_zip_sha256": "ec4d3675021b0e3db4e91b5e7f58169ac8c83154ef4fed5265e3d97e23315aa1",
+  "log_sha256": "51b5db4e1fa0a2026941fa2441af2153199d45f0854678e1af47a4137d0e0b06",
+  "file": "m4-rootfs-prepared-46180192465-actual.json",
+  "sha256": "8dbce72511e2b50f040284f8e7e0939b47f3a089e5d00601976a5f06a7004cb7",
+  "verified_source_files": 446,
+  "cases": [
+    "corrupt_kernel_digest_refused_before_launch_with_confirmed_collection",
+    "bounded_digest_verified_artifact_copies",
+    "actual_guest_ping_over_authenticated_vsock",
+    "jailed_uid_pid_namespace_cgroup_seccomp_observed",
+    "guest_file_write_read_remove_nonce",
+    "actual_uid1000_command_nnp_caps_pids_no_nic_and_no_host_authority",
+    "public:two_actual_runsc_prepared_images_have_distinct_pinned_origins_and_source_VM_generations",
+    "public:original_image_jobs_and_chunks_are_collected_new_consumers_refused_and_both_source_VMs_still_operate",
+    "public:rootfs_capture_after_original_image_GC_pins_prepared_origin_and_exact_builder_guest_config_while_source_writers_continue"
+  ],
+  "cleanup": "complete",
+  "error": "HTTP 409: conflict: rootfs restoration differs from its immutable source or target",
+  "scope": "Actual prepared-origin rootfs capture after original image GC, independent fresh boots, recapture, content GC and same-generation recovery; prepared memory continuation, templates, volumes and full M4-M6 remain unaccepted"
+}

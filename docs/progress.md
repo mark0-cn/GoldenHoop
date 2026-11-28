@@ -1,5 +1,21 @@
 # Progress
 
+The first prepared-origin [actual run46180192465](evidence/m4-rootfs-prepared-46180192465-archive.json)
+fails a fixture error-code assertion after two real source VMs, original-image
+job/chunk GC and two Ready isolated rootfs captures succeed. The crossed-image
+restore correctly returns HTTP409/conflict; the test expected invalid_request.
+[Diagnosis](evidence/m4-rootfs-prepared-rejection-diagnosis.json) binds the exact
+Rust contract and pinned OpenSandbox restore-configuration comparison. The
+correction requires exactly409/conflict and retains record/reference no-allocation
+checks. All five native generations, three disk objects, the one probe target
+reference and provider/fixture objects are positively collected. Independent
+prepared boot/recapture/recovery remain unverified.
+[Full CI46180110060](evidence/m4-rootfs-prepared-ci-46180110060.json) passes888 Rust/72
+SDK checks with425 byte-verified runtime inputs. Those inputs remain unchanged.
+The [corrected preflight](evidence/m4-rootfs-prepared-rejection-preflight.json)
+establishes syntax/imports/SDK/CLI wiring only; the corrected15-group actual gate
+still needs its own run. Full M4-M6 remains incomplete.
+
 The prepared-origin runtime source d7c43ee now passes
 [full CI46178574773](evidence/m4-rootfs-origin-ci-46178574773.json):888 Rust/72 SDK
 aggregate passes across both jobs, with425 byte-verified inputs. A new targeted
