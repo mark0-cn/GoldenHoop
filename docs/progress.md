@@ -1,5 +1,23 @@
 # Progress
 
+The M4 public-rootfs store foundations now have identity-bound runtime types,
+schema22 and separate per-target independent-copy references. Rootfs source
+release is distinct from content collection; memory's single restoration claim
+and retained-execution foreign keys remain intact. Target resource admission,
+late-result cancellation, original reference identity, source GC fencing and
+actual SQLite upgrade/reopen are covered by four new store tests and two runtime
+binding tests. [Windows checks](evidence/m4-rootfs-public-store-windows-initial.json)
+pass format, strict workspace/all-target clippy,339 Rust and36 SDK tests.
+[Linux checks](evidence/m4-rootfs-public-store-linux-initial.json) pass format,
+strict runtime/store/native/images all-target clippy and98 runtime/store tests.
+Both reports bind the same413 source inputs. The exact Linux check image is
+positively [collected](evidence/m4-rootfs-public-store-image-collection.json).
+See the [internal contract and pinned upstream comparisons](rootfs-public.md).
+All new backend support defaults to false; no public rootfs capability is
+registered by this increment. Full frozen-source CI is pending. Native adapter
+projection, worker reconciliation, public REST/both SDK/CLI and actual public
+backend acceptance remain required, alongside the other M4-M6 roadmap work.
+
 The [copy-fault main promotion](evidence/m4-rootfs-copy-fault-promotion.json)
 fast-forwards0d1c6a8 after actual acceptance and unchanged-runtime CI binding.
 The completed cold-boot [worktree is collected](evidence/m4-rootfs-copy-fault-worktree-collection.json):

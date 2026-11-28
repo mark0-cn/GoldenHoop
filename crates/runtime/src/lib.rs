@@ -5,7 +5,12 @@ use goldenhoop_protocol::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod rootfs_snapshots;
 mod snapshots;
+pub use rootfs_snapshots::{
+    RootfsCaptureObservation, RootfsCaptureRequest, RootfsCaptureState, RootfsMaterialization,
+    RootfsRestoreObservation, RootfsRestoreRequest,
+};
 pub use snapshots::{
     MemoryCaptureObservation, MemoryCaptureRequest, MemoryCaptureState, MemoryRestoreRequest,
 };
@@ -38,6 +43,79 @@ pub struct RuntimeObservation {
 
 #[async_trait]
 pub trait RuntimeDriver: Send + Sync {
+    fn supports_rootfs_capture(&self) -> bool {
+        false
+    }
+    fn supports_rootfs_restore(&self) -> bool {
+        false
+    }
+    fn validate_rootfs_capture(&self, request: &RootfsCaptureRequest) -> Result<(), ApiError> {
+        request.validate_identity()?;
+        if !self.supports_rootfs_capture() {
+            return Err(ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "rootfs capture is not implemented by this driver",
+            ));
+        }
+        Ok(())
+    }
+    fn validate_rootfs_restore(&self, request: &RootfsRestoreRequest) -> Result<(), ApiError> {
+        request.validate_identity()?;
+        if !self.supports_rootfs_restore() {
+            return Err(ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "rootfs restoration is not implemented by this driver",
+            ));
+        }
+        Ok(())
+    }
+    async fn capture_rootfs(
+        &self,
+        _request: &RootfsCaptureRequest,
+    ) -> Result<RootfsCaptureObservation, ApiError> {
+        Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "rootfs capture is not implemented by this driver",
+        ))
+    }
+    async fn inspect_rootfs_capture(
+        &self,
+        _request: &RootfsCaptureRequest,
+    ) -> Result<RootfsCaptureObservation, ApiError> {
+        Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "rootfs capture inspection is not implemented by this driver",
+        ))
+    }
+    /// Confirm original content/quota absence and durable refusal of any late
+    /// dispatch, even if this ID never acknowledged a reservation.
+    async fn collect_rootfs_capture(
+        &self,
+        _request: &RootfsCaptureRequest,
+    ) -> Result<RootfsCaptureObservation, ApiError> {
+        Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "rootfs capture collection is not implemented by this driver",
+        ))
+    }
+    async fn restore_rootfs(
+        &self,
+        _request: &RootfsRestoreRequest,
+    ) -> Result<RootfsRestoreObservation, ApiError> {
+        Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "rootfs restoration is not implemented by this driver",
+        ))
+    }
+    async fn collect_rootfs_restore(
+        &self,
+        _request: &RootfsRestoreRequest,
+    ) -> Result<(), ApiError> {
+        Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "rootfs restoration collection is not implemented by this driver",
+        ))
+    }
     fn supports_memory_restore(&self) -> bool {
         false
     }

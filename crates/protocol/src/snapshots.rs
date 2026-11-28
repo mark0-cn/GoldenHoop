@@ -48,7 +48,8 @@ pub struct SnapshotPage {
     pub next_cursor: Option<Uuid>,
 }
 
-/// A memory continuation creates one new sandbox. It never reuses source authority.
+/// A restore creates a new sandbox. Memory continuation retains explicitly bound
+/// executions; a filesystem-only boot creates fresh execution state.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RestoreSnapshot {

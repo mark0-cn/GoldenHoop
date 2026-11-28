@@ -36,7 +36,7 @@ fn collecting(stored: &StoredSnapshot, source: &RuntimeHandle) -> Result<(), Api
         || !same_handle(source, &stored.source_handle)
         || stored.collect_operation.is_none()
         || !stored.dispatched
-        || !stored.source_collected
+        || stored.snapshot.kind == SnapshotKind::MemoryAndDisk && !stored.source_collected
         || stored.source_fenced
     {
         return Err(ApiError::new(
@@ -104,10 +104,13 @@ impl Store {
             return Ok(previous);
         }
         let complete = !stored.dispatched || stored.snapshot.cleanup == CleanupState::Complete;
-        if !complete && (!stored.source_collected || stored.source_fenced) {
+        if !complete
+            && (stored.source_fenced
+                || stored.snapshot.kind == SnapshotKind::MemoryAndDisk && !stored.source_collected)
+        {
             return Err(ApiError::new(
                 ErrorCode::InvalidState,
-                "memory snapshot deletion requires explicit collection of its original source sandbox",
+                "snapshot deletion requires original source release and memory-source collection",
             ));
         }
         if !stored.dispatched

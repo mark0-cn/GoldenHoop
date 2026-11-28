@@ -108,6 +108,7 @@ pub(super) async fn require_unreferenced(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     snapshot: Uuid,
 ) -> Result<(), ApiError> {
+    super::rootfs_restorations::require_unreferenced(tx, snapshot).await?;
     let retained: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM snapshot_restorations WHERE snapshot_id=? AND collected=0)",
     )
@@ -127,6 +128,7 @@ pub(super) async fn observe(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     stored: &StoredSandbox,
 ) -> Result<(), ApiError> {
+    super::rootfs_restorations::observe(tx, stored).await?;
     let Some(value) = sqlx::query("SELECT * FROM snapshot_restorations WHERE target_id=?")
         .bind(stored.sandbox.id.to_string())
         .fetch_optional(&mut **tx)
@@ -201,6 +203,9 @@ impl Store {
         }
     }
     pub async fn restored(&self, target: Uuid) -> Result<SnapshotRestored, ApiError> {
+        if self.rootfs_restoration(target).await?.is_some() {
+            return self.rootfs_restored(target).await;
+        }
         let r = self
             .restoration(target)
             .await?

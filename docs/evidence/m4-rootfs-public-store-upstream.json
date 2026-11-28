@@ -1,0 +1,23 @@
+{
+  "scope": "Pinned upstream source/documentation checked through GitHub contents API; applicability is independently tested in GoldenHoop SQLite and private native gates",
+  "sources": [
+    {
+      "repository": "opensandbox-group/OpenSandbox",
+      "commit": "ed0135592d34955b62ceadae90dbc336df7564df",
+      "path": "server/opensandbox_server/services/snapshot_restore.py",
+      "sha256": "28c4d9bc42a0fa8d5444cdd4c0fd3d0028592a0583eb9503e957aefc0c2bfa51",
+      "url": "https://github.com/opensandbox-group/OpenSandbox/blob/ed0135592d34955b62ceadae90dbc336df7564df/server/opensandbox_server/services/snapshot_restore.py",
+      "relevant_lines": [82, 107, 108],
+      "applicability": "Ready admission and independent restore configuration; no claim that OpenSandbox uses GoldenHoop reference records, pids defaults or hardware faults"
+    },
+    {
+      "repository": "containerd/containerd",
+      "commit": "610f299141ffb824cca52525f57a581cb8d637fd",
+      "path": "docs/garbage-collection.md",
+      "sha256": "1f6a3f97f4e3bc6a1850389d9d9f2a199700ec14de9bfac484566f36a5d16bcc",
+      "url": "https://github.com/containerd/containerd/blob/610f299141ffb824cca52525f57a581cb8d637fd/docs/garbage-collection.md",
+      "relevant_line_ranges": [[1, 18], [85, 113], [154, 169]],
+      "applicability": "Explicit references/leases retain in-use content; metadata deletion and physical cleanup are distinct. No reuse of containerd implementation or timing guarantees"
+    }
+  ]
+}
