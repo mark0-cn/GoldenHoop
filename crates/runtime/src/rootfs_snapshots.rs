@@ -43,6 +43,7 @@ pub struct RootfsCaptureObservation {
 #[derive(Debug, Clone)]
 pub enum RootfsCaptureState {
     Pending,
+    Unknown(ApiError),
     Ready {
         manifest: Box<SnapshotManifest>,
         reference: serde_json::Value,

@@ -629,7 +629,9 @@ impl Store {
         if !matches!(
             stored.snapshot.state,
             SnapshotState::Capturing | SnapshotState::Unknown
-        ) {
+        ) && !(stored.snapshot.kind == SnapshotKind::Rootfs
+            && stored.snapshot.state == SnapshotState::Failed)
+        {
             return Err(ApiError::new(
                 ErrorCode::InvalidState,
                 "snapshot has no uncertain capture to close",
@@ -718,14 +720,14 @@ impl Store {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         let mut stored = load(&mut tx, id).await?;
         if !stored.dispatched
-            || !stored.source_collected
+            || stored.snapshot.kind == SnapshotKind::MemoryAndDisk && !stored.source_collected
             || stored.source_fenced
             || !same_handle(source, &stored.source_handle)
             || stored.snapshot.state != SnapshotState::Failed
         {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
-                "snapshot collection lacks its original source collection binding",
+                "snapshot collection lacks its original source release/collection binding",
             ));
         }
         stored.snapshot.cleanup = CleanupState::Complete;

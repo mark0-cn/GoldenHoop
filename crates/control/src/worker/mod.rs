@@ -14,6 +14,7 @@ pub use network_bootstrap::{NetworkOptions, NetworkSetup};
 mod network_policy;
 mod networks;
 mod restorations;
+mod rootfs_restorations;
 mod sessions;
 mod snapshots;
 

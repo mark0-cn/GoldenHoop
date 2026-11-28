@@ -65,7 +65,7 @@ pub(super) struct Directory {
 pub(super) fn record_name(id: Uuid) -> String {
     format!("capture-{id}.json")
 }
-fn job_name(id: Uuid) -> String {
+pub(super) fn job_name(id: Uuid) -> String {
     format!("capture-{id}.lock")
 }
 fn disk_name(id: Uuid) -> String {
@@ -341,6 +341,7 @@ impl Directory {
     pub fn record(&self, id: Uuid) -> Result<Record> {
         let record: Record = self.read_json(&record_name(id))?;
         record.validate(self)?;
+        self.validate_admission(&record)?;
         if id.is_nil() || record.intent.source.capture != id {
             return Err(invalid("rootfs record does not belong to the requested capture").into());
         }
@@ -369,6 +370,10 @@ impl Directory {
                 }
             } else if name.starts_with("boot-") && name.ends_with(".json") {
                 super::boots::validate_pending(self, name, bytes)?;
+            } else if (name.starts_with("admission-") || name.starts_with("refusal-"))
+                && name.ends_with(".json")
+            {
+                super::outcomes::validate_pending(self, name, bytes)?;
             } else {
                 let record: Record = serde_json::from_slice(bytes)?;
                 record.validate(self)?;
@@ -384,7 +389,12 @@ impl Directory {
         Ok(())
     }
     pub fn recover_capture(&self, id: Uuid) -> Result<()> {
-        self.recover(&[&record_name(id), &job_name(id)])
+        self.recover(&[
+            &record_name(id),
+            &job_name(id),
+            &super::outcomes::admission_name(id),
+            &super::outcomes::refusal_name(id),
+        ])
     }
     pub fn job(
         &self,
@@ -440,8 +450,7 @@ impl Directory {
                 if id.is_nil() || record_name(id) != name || records.len() >= 8192 {
                     return Err(invalid("rootfs record inventory differs or exceeds bound").into());
                 }
-                let record: Record = self.read_json(name)?;
-                record.validate(self)?;
+                let record = self.record(id)?;
                 if record.intent.source.capture != id {
                     return Err(invalid("rootfs record filename differs").into());
                 }

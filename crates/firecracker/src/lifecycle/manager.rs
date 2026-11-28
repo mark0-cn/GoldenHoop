@@ -140,7 +140,9 @@ fn deadline(call: &DriverCall) -> Duration {
         DriverCall::Create { .. }
         | DriverCall::CheckpointRestore { .. }
         | DriverCall::RootfsBoot { .. } => 150,
-        DriverCall::Remove { .. } | DriverCall::CheckpointRestoreCollect { .. } => 45,
+        DriverCall::Remove { .. }
+        | DriverCall::CheckpointRestoreCollect { .. }
+        | DriverCall::RootfsBootCollect { .. } => 45,
         DriverCall::Reap => 240,
         _ => 20,
     })
@@ -153,6 +155,34 @@ pub struct FirecrackerDriver {
     profile: Arc<RwLock<RuntimeProfile>>,
 }
 impl FirecrackerDriver {
+    pub async fn rootfs_reconcile(
+        &self,
+        handle: &RuntimeHandle,
+        capture: Uuid,
+    ) -> std::result::Result<serde_json::Value, ApiError> {
+        self.call(DriverCall::RootfsReconcile {
+            handle: handle.clone(),
+            capture,
+        })
+        .await
+    }
+    async fn rootfs_original_observation(
+        &self,
+        request: &RootfsCaptureRequest,
+    ) -> std::result::Result<serde_json::Value, ApiError> {
+        let value = match self.rootfs_read(&request.handle, request.id, false).await {
+            Ok(value) => value,
+            Err(error) if error.code == ErrorCode::NotFound => {
+                return self.rootfs_reconcile(&request.handle, request.id).await;
+            }
+            Err(error) => return Err(error),
+        };
+        if value["source_released"] != true {
+            self.rootfs_reconcile(&request.handle, request.id).await
+        } else {
+            Ok(value)
+        }
+    }
     pub async fn rootfs_validate(
         &self,
         handle: &RuntimeHandle,
@@ -321,6 +351,24 @@ impl FirecrackerDriver {
     pub fn prepared_image_policy(&self) -> Option<&PreparedImagePolicy> {
         self.cfg.prepared_images.as_ref()
     }
+    pub async fn rootfs_boot_observation(
+        &self,
+        boot: &RootfsBootRequest,
+    ) -> std::result::Result<serde_json::Value, ApiError> {
+        self.call(DriverCall::RootfsBootObservation {
+            boot: Box::new(boot.clone()),
+        })
+        .await
+    }
+    pub async fn rootfs_boot_collect(
+        &self,
+        boot: &RootfsBootRequest,
+    ) -> std::result::Result<(), ApiError> {
+        self.call(DriverCall::RootfsBootCollect {
+            boot: Box::new(boot.clone()),
+        })
+        .await
+    }
     pub async fn checkpoint_restore_collect(
         &self,
         restore: &ManagedRestoreRequest,
@@ -452,6 +500,131 @@ impl FirecrackerDriver {
 
 #[async_trait]
 impl RuntimeDriver for FirecrackerDriver {
+    fn supports_rootfs_restore(&self) -> bool {
+        self.supports_rootfs_capture()
+    }
+    fn validate_rootfs_restore(
+        &self,
+        request: &RootfsRestoreRequest,
+    ) -> std::result::Result<(), ApiError> {
+        super::rootfs_snapshots::restore_request(&self.cfg, request).map(|_| ())
+    }
+    async fn restore_rootfs(
+        &self,
+        request: &RootfsRestoreRequest,
+    ) -> std::result::Result<RootfsRestoreObservation, ApiError> {
+        let boot = super::rootfs_snapshots::restore_request(&self.cfg, request)?;
+        let handle: RuntimeHandle = self
+            .call(DriverCall::RootfsBoot {
+                boot: Box::new(boot.clone()),
+            })
+            .await?;
+        let value = self
+            .call(DriverCall::RootfsBootObservation {
+                boot: Box::new(boot),
+            })
+            .await?;
+        super::rootfs_snapshots::project_restore(&self.cfg, request, &handle, value)
+    }
+    async fn collect_rootfs_restore(
+        &self,
+        request: &RootfsRestoreRequest,
+    ) -> std::result::Result<(), ApiError> {
+        let boot = super::rootfs_snapshots::restore_request(&self.cfg, request)?;
+        self.call(DriverCall::RootfsBootCollect {
+            boot: Box::new(boot),
+        })
+        .await
+    }
+    fn supports_rootfs_capture(&self) -> bool {
+        self.cfg
+            .rootfs
+            .as_ref()
+            .is_some_and(|p| p.inspector_image.is_some())
+    }
+    fn validate_rootfs_capture(
+        &self,
+        request: &RootfsCaptureRequest,
+    ) -> std::result::Result<(), ApiError> {
+        super::rootfs_snapshots::validate(&self.cfg, request)
+    }
+    async fn capture_rootfs(
+        &self,
+        request: &RootfsCaptureRequest,
+    ) -> std::result::Result<RootfsCaptureObservation, ApiError> {
+        self.validate_rootfs_capture(request)?;
+        let value = self.rootfs_capture(&request.handle, request.id).await?;
+        super::rootfs_snapshots::project(&self.cfg, request, value)
+    }
+    async fn inspect_rootfs_capture(
+        &self,
+        request: &RootfsCaptureRequest,
+    ) -> std::result::Result<RootfsCaptureObservation, ApiError> {
+        request.validate_identity()?;
+        let value = self.rootfs_original_observation(request).await?;
+        let mut observation = super::rootfs_snapshots::project(&self.cfg, request, value.clone())?;
+        if value["phase"] == "captured"
+            && observation.source_released
+            && value["producer_settled"] == true
+            && !matches!(observation.state, RootfsCaptureState::Failed(_))
+        {
+            if let Err(error) = self.rootfs_validate(&request.handle, request.id).await {
+                let reason = ApiError::new(
+                    error.code,
+                    "original rootfs inspection is unconfirmed; retain its operation and content",
+                );
+                observation.state = if matches!(
+                    error.code,
+                    ErrorCode::Conflict
+                        | ErrorCode::InvalidState
+                        | ErrorCode::UnsupportedCapability
+                        | ErrorCode::Forbidden
+                ) {
+                    RootfsCaptureState::Failed(reason)
+                } else {
+                    RootfsCaptureState::Unknown(reason)
+                };
+                return Ok(observation);
+            }
+            let value = self.rootfs_read(&request.handle, request.id, false).await?;
+            return super::rootfs_snapshots::project(&self.cfg, request, value);
+        }
+        Ok(observation)
+    }
+    async fn collect_rootfs_capture(
+        &self,
+        request: &RootfsCaptureRequest,
+    ) -> std::result::Result<RootfsCaptureObservation, ApiError> {
+        request.validate_identity()?;
+        let value = self.rootfs_original_observation(request).await?;
+        let mut observation = super::rootfs_snapshots::project(&self.cfg, request, value.clone())?;
+        if !observation.source_released {
+            return Ok(observation);
+        }
+        // Collect only an existing inspector job; deleting uninspected content
+        // never grants authority to start a new inspection.
+        if value
+            .get("inspector")
+            .is_some_and(|i| !i.is_null() && i["phase"] != "collected")
+            && let Err(error) = self.rootfs_validate(&request.handle, request.id).await
+        {
+            observation.state = RootfsCaptureState::Unknown(ApiError::new(
+                error.code,
+                "original rootfs inspector collection remains unconfirmed",
+            ));
+            return Ok(observation);
+        }
+        match self.rootfs_read(&request.handle, request.id, true).await {
+            Ok(value) => super::rootfs_snapshots::project(&self.cfg, request, value),
+            Err(error) => {
+                observation.state = RootfsCaptureState::Unknown(ApiError::new(
+                    error.code,
+                    "original rootfs content or reference collection remains unconfirmed",
+                ));
+                Ok(observation)
+            }
+        }
+    }
     fn supports_memory_restore(&self) -> bool {
         self.cfg.checkpoints.is_some()
     }
@@ -638,6 +811,9 @@ async fn dispatch(
         DriverCall::RootfsInspect { handle, capture } => {
             Ok(engine.rootfs_read(&handle, capture, false).await?)
         }
+        DriverCall::RootfsReconcile { handle, capture } => {
+            Ok(engine.rootfs_reconcile(&handle, capture).await?)
+        }
         DriverCall::RootfsValidate { handle, capture } => {
             Ok(engine.rootfs_validate(&handle, capture).await?)
         }
@@ -645,6 +821,13 @@ async fn dispatch(
             Ok(engine.rootfs_read(&handle, capture, true).await?)
         }
         DriverCall::RootfsBoot { boot } => serde_json::to_value(engine.rootfs_boot(&boot).await?),
+        DriverCall::RootfsBootObservation { boot } => {
+            Ok(engine.rootfs_boot_observation(&boot).await?)
+        }
+        DriverCall::RootfsBootCollect { boot } => {
+            engine.rootfs_boot_collect(&boot).await?;
+            Ok(serde_json::Value::Null)
+        }
         DriverCall::CheckpointCapture { handle, capture } => {
             Ok(engine.checkpoint_capture(&handle, capture).await?)
         }

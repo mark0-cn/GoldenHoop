@@ -161,6 +161,8 @@ def main():
             sources += [root/'tests/firecracker_rootfs_inspector_parent_contract.py',root/'.github/workflows/firecracker-rootfs-inspector-parent.yml']
         if args.rootfs_coldboot_contract:
             sources += [root/'tests/firecracker_rootfs_coldboot_contract.py',root/'tests/firecracker_rootfs_copy_fault_contract.py',root/'.github/workflows/firecracker-rootfs-coldboot.yml']
+        if args.rootfs_producer_contract:
+            sources += [root/'tests/firecracker_rootfs_unused_contract.py']
     if args.guest_authority_contract:
         sources += [root/'tests/firecracker_authority_contract.py',root/'.github/workflows/firecracker-guest-authority.yml']
     if args.checkpoint_contract:

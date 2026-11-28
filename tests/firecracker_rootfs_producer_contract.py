@@ -78,6 +78,8 @@ def exercise(handle, initial, runtime, cfg, manager, call, rpc, record, report,
     assert refused['code'] == 'invalid_request' and not (root/f'capture-{nil}.json').exists()
     assert rpc(handle, dict(method='inspect', id=execution), 'execution')['state'] == 'running'
     report['cases'].append('rootfs_nil_capture_refused_before_source_or_store_effects')
+    from firecracker_rootfs_unused_contract import exercise as unused_native
+    unused_native(handle, initial, cfg, manager, call, rpc, record, read_counter, counter, execution, report)
     unused = str(uuid.uuid4())
     closed = guest_exchange(initial, runtime, dict(guest_control='rootfs_thaw', generation=generation, barrier=unused))
     assert closed['phase'] == 'resumed' and closed['filesystem'] == 'not_dispatched' and closed['root'] is None
@@ -114,7 +116,7 @@ def exercise(handle, initial, runtime, cfg, manager, call, rpc, record, report,
     assert refused['code'] == 'invalid_state'
     assert record(handle['sandbox_id'])['rootfs_hold'] == interrupted
     report['cases'].append('actual_durable_rootfs_hold_blocks_pause_resume_and_workload_dispatch_after_manager_death')
-    call(dict(operation='rootfs_capture', handle=handle, capture=interrupted))
+    call(dict(operation='rootfs_reconcile', handle=handle, capture=interrupted))
     deadline = time.monotonic()+45
     while True:
         status = call(dict(operation='rootfs_inspect', handle=handle, capture=interrupted))

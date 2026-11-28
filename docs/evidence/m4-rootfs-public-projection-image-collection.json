@@ -1,0 +1,12 @@
+{
+  "timestamp": "2026-11-28T15:49:49.023674+00:00",
+  "result": "passed",
+  "report": "m4-rootfs-public-projection-linux-initial.json",
+  "image_id": "sha256:5822bac823408d9a5b85c6ab2b84e66496d95be40a0fed94388fb78cfe677123",
+  "tag": "goldenhoop-rootfs-public-projection:835b689d",
+  "owner": "835b689d-2a5b-4ba7-bb28-64ae2f73a04c",
+  "image_absent": true,
+  "containers_absent": true,
+  "other_owned_images_retained": [],
+  "scope": "Only the exact completed report-bound check image removed; source, evidence, useful caches and unrelated resources retained"
+}

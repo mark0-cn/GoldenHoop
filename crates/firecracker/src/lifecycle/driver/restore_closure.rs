@@ -29,6 +29,67 @@ impl ClosedRestore {
     }
 }
 impl NativeEngine {
+    /// All launch kinds share the same per-target creation guard. The digest's
+    /// domain separates rootfs cold boots from memory continuations.
+    pub(super) fn rootfs_target_already_closed(&self, request: &RootfsBootRequest) -> Result<bool> {
+        if let Some(closed) = self.restore_closure(request.sandbox.id)? {
+            if closed.restoration != request.operation
+                || closed.request_sha256 != request.digest()?
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "native rootfs target closure belongs to another intent",
+                )
+                .into());
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    /// Caller owns the original VM mutex and has excluded both a VM journal
+    /// and a durable rootfs source reference. No source/target is allocated.
+    pub(super) async fn close_unallocated_rootfs_target(
+        &self,
+        request: &RootfsBootRequest,
+    ) -> Result<()> {
+        let cfg = &self.inner.cfg;
+        if self.rootfs_target_already_closed(request)? {
+            return Ok(());
+        }
+        if cfg.record_path(request.sandbox.id).try_exists()?
+            || cfg.rootfs_store()?.has_boot_target(request.sandbox.id)?
+        {
+            return Err(invalid(
+                "rootfs unused target closure has an existing original journal/reference",
+            )
+            .into());
+        }
+        let _admission = self.inner.operations.lock().await;
+        let directory = cfg.data_root.join("restore-closures");
+        let count =
+            std::fs::read_dir(&directory)?.try_fold(0usize, |n, item| -> io::Result<usize> {
+                Ok(n + usize::from(item?.file_name().to_string_lossy().ends_with(".json")))
+            })?;
+        if count >= 2048 {
+            return Err(ApiError::new(
+                ErrorCode::QuotaExceeded,
+                "native restoration closure history limit reached",
+            )
+            .into());
+        }
+        let closed = ClosedRestore {
+            format: 1,
+            installation: cfg.installation_id,
+            target: request.sandbox.id,
+            restoration: request.operation,
+            request_sha256: request.digest()?,
+        };
+        closed.validate(cfg, request.sandbox.id)?;
+        metadata::initial_json(
+            &directory.join(format!("{}.json", request.sandbox.id)),
+            &closed,
+        )
+    }
     fn restore_closure(&self, target: Uuid) -> Result<Option<ClosedRestore>> {
         if target.is_nil() {
             return Err(invalid("native restoration target is nil").into());

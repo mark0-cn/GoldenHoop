@@ -45,6 +45,13 @@ impl Worker {
                     "worker has no matching runtime driver",
                 )
             })?;
+        if let Some(restoration) = self.store.rootfs_restoration(id).await?
+            && !restoration.active
+        {
+            return self
+                .reconcile_rootfs_restoration(stored, restoration, driver.as_ref())
+                .await;
+        }
         if let Some(restoration) = self.store.restoration(id).await?
             && !restoration.active
         {
