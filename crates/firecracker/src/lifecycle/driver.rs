@@ -876,6 +876,8 @@ impl NativeEngine {
             }
             let expected_image = if let Some(binding) = &record.rootfs_boot {
                 cfg.rootfs_image_name(&binding.manifest.intent.origin)?
+            } else if let Some(binding) = &record.restore {
+                cfg.memory_image_name(binding.intent.rootfs_origin.as_ref())?
             } else {
                 record
                     .selected_image
@@ -951,7 +953,7 @@ impl NativeEngine {
                 .into());
             }
             self.check_input(input).await?;
-        } else if request.image != cfg.image && rootfs_boot.is_none() {
+        } else if request.image != cfg.image && rootfs_boot.is_none() && restore.is_none() {
             return Err(ApiError::new(
                 ErrorCode::InvalidRequest,
                 "native new image requires a verified private input",
@@ -965,6 +967,19 @@ impl NativeEngine {
             )
             .into());
         }
+        if let Some(binding) = &restore
+            && (input.is_some()
+                || request.image != cfg.memory_image_name(binding.intent.rootfs_origin.as_ref())?)
+        {
+            return Err(invalid(
+                "memory restoration cannot mix an ordinary prepared input or another image",
+            )
+            .into());
+        }
+        let restored_artifacts = restore
+            .as_ref()
+            .map(|binding| cfg.memory_restore_artifacts(binding))
+            .transpose()?;
         if probe_kvm().state != KvmState::Ready {
             return Err(invalid("actual KVM is unavailable").into());
         }
@@ -996,6 +1011,11 @@ impl NativeEngine {
                 rootfs_boot
                     .as_ref()
                     .map(|binding| binding.manifest.disk.size_bytes)
+            })
+            .or_else(|| {
+                restored_artifacts
+                    .as_ref()
+                    .map(|artifacts| artifacts.rootfs.size)
             })
             .unwrap_or(cfg.artifacts.rootfs.size);
         self.admit(&request.resources, disk_bytes)?;
@@ -1034,7 +1054,9 @@ impl NativeEngine {
                 Some(input) => cfg.selected_artifacts(generation, &input.info)?,
                 None => match &rootfs_boot {
                     Some(binding) => cfg.rootfs_boot_artifacts(binding)?,
-                    None => cfg.artifacts.clone(),
+                    None => restored_artifacts
+                        .clone()
+                        .unwrap_or_else(|| cfg.artifacts.clone()),
                 },
             },
             selected_image: input.as_ref().map(|input| input.info.clone()),

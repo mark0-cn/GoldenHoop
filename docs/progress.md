@@ -1,5 +1,21 @@
 # Progress
 
+The [prepared-memory candidate](prepared-memory.md) now passes
+[local frozen-source validation](evidence/m4-memory-prepared-local-validation.json):
+353 Windows Rust/36 SDK checks and522 GNU Rust checks, format and strict
+workspace/all-target clippy on the same428 inputs. The19 affected Linux cases
+also pass; both exact local test images are positively collected. A
+[Cargo/BuildKit source-backed dependency correction](evidence/m4-memory-prepared-offline-dependency-diagnosis.json)
+provides352 checksum-verified vendored packages to the offline GNU check with
+Cargo.lock unchanged. Prepared targets retain sealed source/boot proofs, exact
+source resources, positive source absence and permanent single-use identity;
+original image jobs/chunks are not reopened. Legacy configured bindings retain
+their original serialization. The separate17-group targeted KVM fixture passes
+[static/interface preflight](evidence/m4-memory-prepared-recorded-recovery-preflight.json)
+only. Actual direct/rootfs-derived prepared RAM continuation, original-image GC,
+manager recovery, later rootfs recapture, cancellation and backing collection
+remain unverified. Full combined M4 stage, templates/volumes and M5-M6 remain open.
+
 Both origin increments are [integrated with main CI](evidence/m4-origin-main-integration.json).
 Prepared-rootfs merge14a98c2 passes [main CI46187177364](evidence/m4-rootfs-prepared-main-ci-46187177364.json):888
 Rust/72 SDK checks on425 inputs, preserving446 inputs from its15-group actual

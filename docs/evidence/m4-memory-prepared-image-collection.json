@@ -1,0 +1,13 @@
+{
+  "timestamp": "2026-11-28T21:40:04.846793+00:00",
+  "result": "passed",
+  "source_report": "m4-memory-prepared-linux-frozen.json",
+  "image": {
+    "id": "sha256:ec96fb4ad0f6aaa3a6061827ba0d96a22aa8bb9b55821ad8f46ea2193c70f4f8",
+    "tag": "goldenhoop-memory-prepared-check:74f713e6",
+    "owner": "74f713e6-3fb3-48eb-b9d3-5f8be1857ecd",
+    "collection": "required"
+  },
+  "image_absent": true,
+  "containers_absent": true
+}

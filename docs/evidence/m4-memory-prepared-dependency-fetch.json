@@ -1,0 +1,16 @@
+{
+  "timestamp": "2026-11-28T21:06:06.007594+00:00",
+  "result": "passed",
+  "command": [
+    "cargo",
+    "fetch",
+    "--locked"
+  ],
+  "exit_code": 0,
+  "cargo_lock_sha256": "34651477cf0550d3fe28517bde6c23db9f4d8c5e420341e85512dda9aed0a5ab",
+  "lock_unchanged": true,
+  "output_sha256": "c575d1aa5219b2d571bb64799e2221fbbadfc39c4859866caac277c0e6d51e3d",
+  "timeout_seconds": 90,
+  "diagnostic_tail": " Downloading crates ...\n  Downloaded filetime v0.2.30\n  Downloaded bumpalo v3.20.4\n  Downloaded webpki-root-certs v1.0.12\n  Downloaded zerocopy-derive v0.8.64\n",
+  "scope": "Populate only locked dependency inputs; no compilation or functional acceptance"
+}

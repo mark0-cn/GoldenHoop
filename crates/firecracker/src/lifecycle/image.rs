@@ -153,7 +153,10 @@ impl DriverConfig {
         }
         let expected = match &record.selected_image {
             Some(info) => self.selected_artifacts(record.owner.generation, info)?,
-            None => self.artifacts.clone(),
+            None => match &record.restore {
+                Some(binding) => self.memory_restore_artifacts(binding)?,
+                None => self.artifacts.clone(),
+            },
         };
         if record.artifacts != expected || record.supervisor_artifact != self.supervisor {
             return Err(invalid("native generation image or executable artifacts differ").into());
@@ -186,4 +189,4 @@ pub fn inherited_input(descriptor: u32) -> Result<File> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
