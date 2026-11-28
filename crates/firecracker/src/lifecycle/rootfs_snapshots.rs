@@ -253,10 +253,12 @@ pub(super) fn project(
             }
         }
         "reserved" | "capturing" | "publishing" | "captured" => {
-            let failed_inspection = status
-                .inspector
-                .as_ref()
-                .is_some_and(|i| i["phase"] == "collected" && !status.inspection_verified);
+            let failed_inspection = status.inspector.as_ref().is_some_and(|i| {
+                i["phase"] == "collected" && (i["result_observed"] != true || !i["error"].is_null())
+            });
+            // The parent saves its collected, validated result before the disk
+            // store commits Ready. A read in between those two durable writes
+            // must remain pending; it neither failed nor authorizes a boot.
             if status.reserved_bytes == 0 || status.inspection_verified {
                 return Err(inconsistent());
             }

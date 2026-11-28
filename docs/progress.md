@@ -1,5 +1,30 @@
 # Progress
 
+The corrected public [run46173136002](evidence/m4-rootfs-public-46173136002-archive.json)
+passes its actual capability probe and admits public capture, then fails during
+inspection publication. Unlike the older failed run, this run has positive
+Complete native/provider/content/reference/fixture collection. Its original
+inspector journal contains a validated successful result and no error. The
+[diagnosis and pinned Kubernetes Job comparison](evidence/m4-rootfs-public-finalization-diagnosis.json)
+identify a read between the inspector's Collected journal write and the enclosing
+disk-store Ready commit: public projection incorrectly made that intermediate
+state Failed. The correction keeps it Pending, while missing results and errors
+still fail; only the original outer Ready commit can authorize restoration.
+An additional SQLite regression makes an already persisted original-source
+release idempotent after later source GC, retaining original handle/kind/dispatch
+checks and protection of any later capture fence. The first new SQLite fixture
+was corrected to use the required Stopping transition before Terminated; failed
+checks are retained. A later all-pass run changed a source comment during its
+frozen interval and is not acceptance. The unchanged
+[final Windows check](evidence/m4-rootfs-public-finalization-windows-frozen.json)
+passes format, strict workspace/all-target clippy,351 Rust and36 SDK tests on424
+inputs. The [frozen Linux check](evidence/m4-rootfs-public-finalization-linux.json)
+passes format, strict workspace/all-target clippy and512 Rust tests on the same424
+inputs. Its exact local image is positively
+[collected](evidence/m4-rootfs-public-finalization-image-collection.json).
+Corrected full CI and the14-group actual public gate remain pending. Full M4-M6
+remains incomplete.
+
 The first [public rootfs run46170292083](evidence/m4-rootfs-public-46170292083-archive.json)
 fails after its real capability probe completes. The original probe source and
 target are positively collected and its disk is absent, but public capture gets
@@ -29,8 +54,11 @@ format, strict workspace/all-target clippy,350 Rust and36 SDK tests.
 [Frozen Linux checks](evidence/m4-rootfs-public-admission-linux.json) pass strict
 workspace/all-target clippy and510 Rust tests on the same424 unchanged inputs.
 The exact local test image is positively [collected](evidence/m4-rootfs-public-admission-image-collection.json).
-Corrected full CI and actual public acceptance remain pending; the earlier CI880
-below validates only its earlier exact source. Full M4-M6 remains incomplete.
+[Corrected full CI46173046552](evidence/m4-rootfs-public-admission-ci-46173046552.json)
+passes both jobs with882 Rust/72 SDK aggregate passes and424 verified inputs.
+Its actual public run is the failed finalization cut above; it establishes no
+public acceptance. The earlier CI880 below validates only its earlier source.
+Full M4-M6 remains incomplete.
 
 The active candidate implements a durable actual rootfs capability probe. It
 requires original source continuation, isolated pinned inspection, independent
