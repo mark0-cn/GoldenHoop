@@ -6,7 +6,7 @@ on:
         description: Private guest barrier to validate
         type: choice
         default: memory
-        options: [memory, rootfs, producer, inspector, coldboot, public-rootfs, prepared-rootfs]
+        options: [memory, rootfs, producer, inspector, coldboot, public-rootfs, prepared-rootfs, prepared-memory]
 permissions:
   contents: read
 env:
@@ -93,3 +93,6 @@ jobs:
   prepared-rootfs:
     if: inputs.component == 'prepared-rootfs'
     uses: ./.github/workflows/firecracker-rootfs-prepared.yml
+  prepared-memory:
+    if: inputs.component == 'prepared-memory'
+    uses: ./.github/workflows/firecracker-memory-prepared.yml

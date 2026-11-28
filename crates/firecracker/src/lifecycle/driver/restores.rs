@@ -85,15 +85,14 @@ impl NativeEngine {
             }
             return Ok(binding);
         }
-        if request.reference.installation != cfg.installation_id
-            || request.request.image != cfg.image
-        {
+        if request.reference.installation != cfg.installation_id {
             return Err(ApiError::new(
                 ErrorCode::UnsupportedCapability,
-                "private native restoration currently requires this installation baseline image",
+                "private native restoration requires this installation",
             )
             .into());
         }
+        cfg.validate_memory_image_name(&request.request.image)?;
         let checkpoint = cfg.checkpoint_config(request.reference.capture)?;
         let reference = request.reference.clone();
         let permit = self
@@ -116,6 +115,11 @@ impl NativeEngine {
         })
         .await??;
         let source = self.load(manifest.source.sandbox)?;
+        cfg.validate_memory_source_image(
+            &source,
+            manifest.rootfs_origin.as_ref(),
+            &request.request.image,
+        )?;
         let actual_source = native_handle(
             manifest.source.installation,
             manifest.source.sandbox,
@@ -136,10 +140,8 @@ impl NativeEngine {
             || source.owner.generation != manifest.source.source_generation
             || source.owner.request_sha256 != manifest.source.request_sha256
             || source.capture_hold != Some(request.reference.capture)
-            || source.selected_image.is_some()
             || source.resources != request.request.resources
             || manifest.resources != request.request.resources
-            || source.artifacts != cfg.artifacts
             || !self.physical_absence(&source)?
         {
             return Err(invalid(
@@ -149,6 +151,17 @@ impl NativeEngine {
         }
         let generation = Uuid::new_v4();
         Ok(RestoreBinding {
+            source_manifest: matches!(
+                &manifest.rootfs_origin,
+                Some(crate::rootfs::RootfsOrigin::Prepared { .. })
+            )
+            .then(|| manifest.clone()),
+            prepared_boot: match &manifest.rootfs_origin {
+                Some(crate::rootfs::RootfsOrigin::Prepared { .. }) => {
+                    Some(cfg.memory_prepared_boot()?)
+                }
+                _ => None,
+            },
             expected_source: request.expected_source.clone(),
             intent: RestoreIntent {
                 reference: request.reference.clone(),

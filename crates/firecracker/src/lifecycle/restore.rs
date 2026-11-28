@@ -61,6 +61,12 @@ pub(crate) struct RestoreBinding {
     pub intent: RestoreIntent,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_source: Option<RuntimeHandle>,
+    /// Administrator-pinned protected guest assets. Captured RAM/disk comes
+    /// from the checkpoint; no ordinary prepared input is inherited by a target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared_boot: Option<crate::rootfs::RootfsBoot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_manifest: Option<crate::checkpoint::CheckpointManifest>,
 }
 impl RestoreBinding {
     pub(crate) fn validate(&self, cfg: &DriverConfig, record: &VmJournal) -> Result<()> {
@@ -70,6 +76,22 @@ impl RestoreBinding {
             origin
                 .validate_for_disk(record.artifacts.rootfs.size)
                 .map_err(invalid)?;
+        }
+        if let Some(manifest) = &self.source_manifest
+            && (manifest.resources != record.resources
+                || self.expected_source.as_ref().is_some_and(|source| {
+                    source
+                        != &driver::native_handle(
+                            manifest.source.installation,
+                            manifest.source.sandbox,
+                            manifest.source.source_generation,
+                        )
+                }))
+        {
+            return Err(invalid(
+                "memory target resources or source differ from its sealed manifest",
+            )
+            .into());
         }
         if let Some(source) = &self.expected_source {
             let generation = source
@@ -90,6 +112,9 @@ impl RestoreBinding {
             }
         }
         if cfg.checkpoints.is_none()
+            || record.selected_image.is_some()
+            || record.rootfs_boot.is_some()
+            || record.artifacts != cfg.memory_restore_artifacts(self)?
             || intent.reference.installation != cfg.installation_id
             || intent.reference.capture.is_nil()
             || intent.reference.manifest_sha256.len() != 64
@@ -350,6 +375,8 @@ mod tests {
             let generation = Uuid::new_v4();
             let paths = cfg.paths(generation).unwrap();
             let binding = RestoreBinding {
+                prepared_boot: None,
+                source_manifest: None,
                 expected_source: operation.expected_source.clone(),
                 intent: RestoreIntent {
                     reference: operation.reference.clone(),

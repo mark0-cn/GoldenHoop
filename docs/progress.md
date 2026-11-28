@@ -1,5 +1,21 @@
 # Progress
 
+Prepared-image memory continuation is [accepted](evidence/m4-memory-prepared-acceptance-summary.json)
+on sourcedc67118. [CI46192854052](evidence/m4-memory-prepared-ci-46192854052.json)
+passes897 Rust/72 SDK checks on428 inputs. [Actual KVM46192887494](evidence/m4-memory-prepared-46192887494-archive.json)
+passes17 groups with Complete collection: direct and rootfs-derived prepared
+sources restore after original image/content GC, keep exact40/64-task resources,
+sealed source/boot proofs and the original RAM jobs, and survive manager/worker
+SIGKILL at two-VM capacity with unchanged VMM/supervisor/execution start identity
+and advancing counters. The original nonces complete or cancel with confirmed
+descendant cleanup. Later rootfs recapture boots an independent72-task target.
+Cross-image requests allocate nothing; exact retries retain permanent single-use
+identity after content GC. All11 native generations, three rootfs disks/references
+and three memory backing sets are positively collected. All428 runtime inputs
+and all actual-gate inputs remain byte-identical through this merge. The earlier
+configured-memory and prepared-rootfs cuts remain separately recorded. Templates,
+volume snapshots, the full combined M4 stage and M5-M6 remain incomplete.
+
 Both origin increments are [integrated with main CI](evidence/m4-origin-main-integration.json).
 Prepared-rootfs merge14a98c2 passes [main CI46187177364](evidence/m4-rootfs-prepared-main-ci-46187177364.json):888
 Rust/72 SDK checks on425 inputs, preserving446 inputs from its15-group actual
