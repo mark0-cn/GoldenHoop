@@ -1,5 +1,20 @@
 # Progress
 
+The configured public rootfs increment is [accepted](evidence/m4-rootfs-public-acceptance-summary.json)
+on source7cbc3c0. [Full CI46176375139](evidence/m4-rootfs-public-finalization-ci-46176375139.json)
+passes885 Rust/72 SDK tests across both jobs with424 byte-verified inputs.
+[Actual KVM46176413002](evidence/m4-rootfs-public-46176413002-archive.json) passes14
+groups with441 byte-verified inputs and Complete native/provider/content/reference/
+fixture collection. It verifies the actual optional capability probe, REST,
+both Python SDKs and Rust CLI, two independent resource requests, source content
+GC, same-generation worker/manager SIGKILL recovery at full VM capacity, and
+pre-allocation cancellation with a permanent unused-target closure. Six native
+generations are absent and three original target references are positively closed.
+The successful-inspector/outer-Ready publication interval remains Pending until
+the original store commits Ready. An original persisted source release remains
+idempotent after later source VM collection. Prepared-image origin is developed
+separately; full M4-M6 remains incomplete.
+
 The M4 native/worker rootfs bridge is [accepted](evidence/m4-rootfs-public-bridge-acceptance-summary.json)
 on source7beaa708. [Full CI46168892116](evidence/m4-rootfs-public-bridge-ci-46168892116.json)
 passes both jobs with421 verified inputs and878 Rust/72 SDK aggregate passes,
@@ -21,31 +36,142 @@ differences only), its checkout and Git registration are absent, and its owner83
 images/containers/volumes are absent. The independent capability checkout, useful
 caches and unrelated worktrees remain available.
 
-Ten worker tests exercise real SQLite/reopen with synthetic runtime observations;
-four native projection tests use synthetic wire shapes. These remain distinct
-from hardware evidence and do not establish actual public Worker/SDK support.
-[Corrected Windows checks](evidence/m4-rootfs-public-bridge-windows-status.json)
+## Earlier development cuts
+
+The following records retain the validation state at their original cuts.
+
+The corrected public [run46173136002](evidence/m4-rootfs-public-46173136002-archive.json)
+passes its actual capability probe and admits public capture, then fails during
+inspection publication. Unlike the older failed run, this run has positive
+Complete native/provider/content/reference/fixture collection. Its original
+inspector journal contains a validated successful result and no error. The
+[diagnosis and pinned Kubernetes Job comparison](evidence/m4-rootfs-public-finalization-diagnosis.json)
+identify a read between the inspector's Collected journal write and the enclosing
+disk-store Ready commit: public projection incorrectly made that intermediate
+state Failed. The correction keeps it Pending, while missing results and errors
+still fail; only the original outer Ready commit can authorize restoration.
+An additional SQLite regression makes an already persisted original-source
+release idempotent after later source GC, retaining original handle/kind/dispatch
+checks and protection of any later capture fence. The first new SQLite fixture
+was corrected to use the required Stopping transition before Terminated; failed
+checks are retained. A later all-pass run changed a source comment during its
+frozen interval and is not acceptance. The unchanged
+[final Windows check](evidence/m4-rootfs-public-finalization-windows-frozen.json)
+passes format, strict workspace/all-target clippy,351 Rust and36 SDK tests on424
+inputs. The [frozen Linux check](evidence/m4-rootfs-public-finalization-linux.json)
+passes format, strict workspace/all-target clippy and512 Rust tests on the same424
+inputs. Its exact local image is positively
+[collected](evidence/m4-rootfs-public-finalization-image-collection.json).
+Corrected full CI and the14-group actual public gate remain pending. Full M4-M6
+remains incomplete.
+
+The first [public rootfs run46170292083](evidence/m4-rootfs-public-46170292083-archive.json)
+fails after its real capability probe completes. The original probe source and
+target are positively collected and its disk is absent, but public capture gets
+HTTP422 before admission. The [diagnosis and pinned OpenSandbox comparison](evidence/m4-rootfs-public-admission-diagnosis.json)
+identify a public handler still restricted to MemoryAndDisk and a restoration
+handler always selecting MemorySnapshot. The correction selects RootfsSnapshot
+for rootfs capture and from the stored restoration kind, preserves durable exact
+retry before current profile checks, and leaves volume operations unsupported.
+A new actual HTTP/SQLite rootfs-only profile regression covers capture, two fresh
+restoration requests with different resources, global creation authority, lost
+private reply, worker retirement, immutable retries and private-field stripping.
+It passes locally; its runtime observations remain synthetic.
+
+The failed run also leaves final cleanup Unknown: its post-drain helper called a
+cleanly closed manager, while its hard-kill recovery helper intentionally does
+not reopen ordinary clean exits. Recorded VM resources and provider containers/
+volumes are observed absent, but complete historical content/reference/fixture
+collection is not proved. The corrected finalizer explicitly reopens this same
+installation only for original-owner GC, then closes it. Raw REST error bodies
+and probe journals are now preserved before cleanup. The new actual fixture also
+cancels a target before VM allocation at full capacity, kills/restarts the worker,
+checks the original unused-ID closure and late-create refusal, and collects its
+source content. [Fixture preflight](evidence/m4-rootfs-public-admission-fixture-preflight.json)
+establishes syntax/help only. The new actual gate will require14 groups.
+[Frozen Windows checks](evidence/m4-rootfs-public-admission-windows.json) pass
+format, strict workspace/all-target clippy,350 Rust and36 SDK tests.
+[Frozen Linux checks](evidence/m4-rootfs-public-admission-linux.json) pass strict
+workspace/all-target clippy and510 Rust tests on the same424 unchanged inputs.
+The exact local test image is positively [collected](evidence/m4-rootfs-public-admission-image-collection.json).
+[Corrected full CI46173046552](evidence/m4-rootfs-public-admission-ci-46173046552.json)
+passes both jobs with882 Rust/72 SDK aggregate passes and424 verified inputs.
+Its actual public run is the failed finalization cut above; it establishes no
+public acceptance. The earlier CI880 below validates only its earlier source.
+Full M4-M6 remains incomplete.
+
+The active candidate implements a durable actual rootfs capability probe. It
+requires original source continuation, isolated pinned inspection, independent
+cold boot, fresh execution, post-content-GC disk independence and positive
+source/target/inspector/content collection. Cache reuse checks the current
+provider/image/runtime context and re-observes original resource absence.
+Interrupted checks authorize cleanup only, and optional failure keeps basic
+native lifecycle available without rootfs support. The initial protected root
+Linux run passes format, strict workspace/all-target clippy and509 Rust tests,
+including two new probe recovery/identity cases. The shared validation status
+correction is now incorporated. [Final Linux checks](evidence/m4-rootfs-capability-linux-status.json)
+pass strict workspace/all-target clippy and509 Rust tests; the [Windows check](evidence/m4-rootfs-capability-windows-initial.json)
+passes format, strict workspace/all-target clippy,349 Rust and36 SDK tests.
+Both reports bind the same423 unchanged inputs. Both exact local check images
+are positively collected, including [the final image](evidence/m4-rootfs-capability-status-image-collection.json).
+See [the probe contract](rootfs-public.md).
+[Full CI46170152091](evidence/m4-rootfs-capability-ci-46170152091.json) passes both
+jobs on runtime source9707ae6, with423 byte-verified inputs and880 Rust/72 SDK
+aggregate passes, including the static guest ABI/musl checks. The dispatch-only
+follow-up93d6881 preserves those423 inputs. Its first actual public run is the
+failed historical run diagnosed above; it does not establish public acceptance.
+
+The prerequisite bridge actual run46165685639 is terminal failed after18 groups:
+isolated disk inspection and original inspector collection passed, but the
+strict Ready retry equality exposed missing source status fields in `validate`.
+The shared correction preserves the equality requirement and records retry
+payloads. Source2eff8cf remains the base of this independent worktree; at that
+cut corrected bridge and public acceptance still required their separate gates.
+Corrected bridge source7beaa708 passes full CI46168892116 and actual
+KVM46168965034 with37 groups,424 inputs and Complete collection. It is
+[accepted and promoted to main](https://github.com/mark0-cn/GoldenHoop/commit/e79f69e6e9b1a7f2a9f1124eac2c0d482bf30f72).
+Its completed checkout is positively collected after preserving3819 tracked
+files in main. This independent candidate still starts from source2eff8cf;
+integration must preserve the accepted bridge evidence and frozen423 inputs.
+The new targeted public rootfs workflow submits actual REST, synchronous and
+asynchronous Python SDK and Rust client/CLI operations, creates two targets with
+different task ceilings, checks fresh execution tables/counters, deletes source
+content while targets remain writable, and kills/reconnects worker and manager
+at full VM capacity. It collects original native/provider/content/reference
+owners after drain. Its [preflight](evidence/m4-rootfs-public-fixture-preflight.json)
+establishes Python syntax and CLI flag wiring only; actual execution is pending.
+Public cancellation/earlier allocation faults remain separate required coverage.
+No full M4-M6 acceptance is claimed.
+
+The next M4 increment bridges rootfs native operations and worker reconciliation.
+It adds permanent source-bound unused-capture closure, original-operation recovery,
+strict Ready/copy projections and native target collection, including the
+pre-journal target window. The worker preserves source continuation, separates
+failure from cleanup, permits durable deletion during capture, and activates only
+the original fresh target after copy acknowledgement and ping. Ten focused
+Windows worker tests pass, including actual SQLite reopen, multi-target GC,
+late cancellation, lost replies, unsupported/foreign observations and cleanup
+uncertainty. The [native closure checks](evidence/m4-rootfs-public-native-linux-closure.json)
+and [initial capture projection checks](evidence/m4-rootfs-public-projection-linux-initial.json)
+cover earlier source cuts with26 and3 tests respectively; their images are
+positively collected. [Frozen Windows checks](evidence/m4-rootfs-public-bridge-windows-initial.json)
 pass format, strict workspace/all-target clippy,349 Rust and36 SDK tests.
-[Corrected Linux checks](evidence/m4-rootfs-public-bridge-linux-status-serial.json)
-pass strict all-target clippy and44 selected cases on the same421 inputs.
-The [earlier parallel attempt](evidence/m4-rootfs-public-bridge-linux-status-isolation.json)
-exceeded the existing15-second child deadline. The complete serial rerun retains
-Rust source, deadlines and assertions. The exact owned image is positively
-[collected](evidence/m4-rootfs-public-bridge-status-image-collection.json).
-
-[Run46165685639](evidence/m4-rootfs-public-bridge-46165685639-archive.json) failed
-after18 groups despite successful original inspection and collection: `validate`
-omitted the source fields returned by `inspect`. The [production correction](evidence/m4-rootfs-public-bridge-status-diagnosis.json)
-preserves strict equality, now proved in the accepted actual run. Earlier cancelled
-run46165181500 and its [opaque-handle preflight](evidence/m4-rootfs-public-bridge-handle-preflight.json)
-remain historical evidence, not hardware acceptance.
-
-No public rootfs capability is advertised by this accepted source. An independent
-candidate implements its actual capability probe and public REST/both SDK/CLI gate;
-its CI46170152091 and actual public run46170292083 require separate acceptance.
-See [the bridge contract](rootfs-public.md). Public allocation/cancellation faults,
-acknowledged-result inspector death, templates, volumes and the remaining M4-M6
-scope remain required.
+[Linux bridge checks](evidence/m4-rootfs-public-bridge-linux-initial.json) pass
+strict runtime/store/control/native/images all-target clippy and44 focused tests.
+Both reports bind the same421 unchanged inputs. The exact check image is
+positively [collected](evidence/m4-rootfs-public-bridge-image-collection.json).
+Full frozen-source CI is pending. Extended actual KVM closure/copy-observation/target-collection cases
+are implemented but unverified. No public rootfs capability is advertised: the
+configured actual probe and public REST/both SDK/CLI acceptance remain required.
+See [the bridge contract](rootfs-public.md). Full M4-M6 scope is unchanged.
+The [opaque-handle preflight](evidence/m4-rootfs-public-bridge-handle-preflight.json)
+records cancellation of run46165181500 during its Rust build, before the actual
+VM test step. Owned-image collection passed. The fixture had omitted the existing
+BackendUnavailable mapping for an opaque foreign-generation handle; accepting
+that uncertainty does not grant collection authority. Original receipt/VM identity
+and absence-of-allocation assertions remain required. All421 runtime inputs are
+unchanged, so full CI46165135232 remains the frozen-runtime gate. A new actual
+run is required for the fixture correction; no hardware acceptance is claimed.
 
 The M4 public-rootfs store foundations now have identity-bound runtime types,
 schema22 and separate per-target independent-copy references. Rootfs source

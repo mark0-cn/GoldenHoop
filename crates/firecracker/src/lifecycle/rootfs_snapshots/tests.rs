@@ -141,6 +141,35 @@ fn rootfs_ready_requires_recovered_source_collected_inspector_and_exact_boot_inv
 }
 
 #[test]
+fn collected_inspector_result_waits_for_outer_ready_commit_instead_of_failing_capture() {
+    let (cfg, request, ready) = fixture();
+    let mut intermediate = ready.clone();
+    intermediate["phase"] = serde_json::json!("captured");
+    intermediate["inspection_verified"] = serde_json::json!(false);
+    // This is the actual interval between save_inspection_job(Collected) and
+    // confirm_parent_inspection(), including a lost final acknowledgement.
+    assert!(matches!(
+        project(&cfg, &request, intermediate.clone()).unwrap().state,
+        RootfsCaptureState::Pending
+    ));
+    assert!(matches!(
+        project(&cfg, &request, ready).unwrap().state,
+        RootfsCaptureState::Ready { .. }
+    ));
+    intermediate["inspector"]["error"] = serde_json::json!("original inspector failed");
+    assert!(matches!(
+        project(&cfg, &request, intermediate.clone()).unwrap().state,
+        RootfsCaptureState::Failed(_)
+    ));
+    intermediate["inspector"]["error"] = serde_json::Value::Null;
+    intermediate["inspector"]["result_observed"] = serde_json::json!(false);
+    assert!(matches!(
+        project(&cfg, &request, intermediate).unwrap().state,
+        RootfsCaptureState::Failed(_)
+    ));
+}
+
+#[test]
 fn disk_gc_is_distinct_from_source_collection_and_failed_inspection_never_becomes_ready() {
     let (cfg, request, mut value) = fixture();
     value["phase"] = serde_json::json!("captured");

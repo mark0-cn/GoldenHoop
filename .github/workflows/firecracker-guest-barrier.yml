@@ -6,7 +6,7 @@ on:
         description: Private guest barrier to validate
         type: choice
         default: memory
-        options: [memory, rootfs, producer, inspector, coldboot]
+        options: [memory, rootfs, producer, inspector, coldboot, public-rootfs]
 permissions:
   contents: read
 env:
@@ -87,3 +87,6 @@ jobs:
   coldboot:
     if: inputs.component == 'coldboot'
     uses: ./.github/workflows/firecracker-rootfs-coldboot.yml
+  public-rootfs:
+    if: inputs.component == 'public-rootfs'
+    uses: ./.github/workflows/firecracker-rootfs-public.yml

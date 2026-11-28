@@ -18,6 +18,7 @@ mod restore_closure;
 mod restores;
 mod rootfs;
 mod rootfs_boot;
+mod rootfs_probe;
 
 struct Inner {
     cfg: DriverConfig,
@@ -806,16 +807,13 @@ impl NativeEngine {
             Capability::Pause,
             Capability::NetworkIsolation,
         ]);
-        if self
-            .inner
-            .profile
-            .read()
-            .await
-            .capabilities
-            .contains(&Capability::MemorySnapshot)
-        {
-            supported.insert(Capability::MemorySnapshot);
+        let observed = self.inner.profile.read().await;
+        for capability in [Capability::MemorySnapshot, Capability::RootfsSnapshot] {
+            if observed.capabilities.contains(&capability) {
+                supported.insert(capability);
+            }
         }
+        drop(observed);
         if request
             .required_capabilities
             .iter()
@@ -1401,6 +1399,15 @@ impl RuntimeDriver for NativeEngine {
                 .await,
                 Ok(Ok(()))
             );
+        let rootfs_recovered = self.inner.cfg.rootfs.is_some()
+            && matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(90),
+                    self.collect_interrupted_rootfs_probes(),
+                )
+                .await,
+                Ok(Ok(()))
+            );
         let mut result = profile(&self.inner.cfg);
         let id = Uuid::new_v4();
         let now = Utc::now();
@@ -1567,6 +1574,22 @@ impl RuntimeDriver for NativeEngine {
                     "basic native lifecycle verified; an interrupted memory probe still requires collection"
                         .into(),
                 );
+            }
+            if self.inner.cfg.rootfs.is_some() {
+                let checked = rootfs_recovered && self.probe_rootfs().await.is_ok();
+                if checked {
+                    result.capabilities.insert(Capability::RootfsSnapshot);
+                } else {
+                    let reason = if rootfs_recovered {
+                        "actual rootfs capture/inspection/independent boot or its collection is unconfirmed"
+                    } else {
+                        "an interrupted rootfs probe still requires collection"
+                    };
+                    result.reason = Some(match result.reason.take() {
+                        Some(previous) => format!("{previous}; {reason}"),
+                        None => format!("basic native lifecycle verified; {reason}"),
+                    });
+                }
             }
         } else {
             let lock = self.vm_lock(id).await;
