@@ -1,5 +1,26 @@
 # Progress
 
+The independent memory-origin increment seals optional rootfs provenance in
+the pre-dispatch capture intent, immutable memory manifest/reference and
+single-use restoration intent. New captures derive their origin from the
+validated native selected-image/rootfs-boot/restored metadata before effects.
+Publication and restoration reject a crossed origin or a downgrade to absent
+legacy provenance. A known pre-origin vector keeps its exact private reference;
+absent optional fields preserve legacy serialization.
+[Focused root Linux checks](evidence/m4-memory-origin-linux-diagnostic.json) pass
+format, strict workspace/all-target clippy and6 cases, including physical
+file/process-backed publication/claim checks. Its exact image is positively
+[collected](evidence/m4-memory-origin-diagnostic-image-collection.json).
+[Frozen Windows checks](evidence/m4-memory-origin-windows.json) pass format, strict
+workspace/all-target clippy,353 Rust and36 SDK tests. The
+[frozen Linux check](evidence/m4-memory-origin-linux-frozen.json) passes format,
+strict workspace/all-target clippy and518 Rust tests on the same426 inputs.
+Its exact image is positively [collected](evidence/m4-memory-origin-image-collection.json).
+Prepared-memory API/native admission guards remain unchanged; this
+metadata increment does not establish prepared memory continuation or any new
+hardware capability. The prepared-rootfs actual gate remains frozen separately,
+and full M4-M6 remains incomplete.
+
 The second prepared-origin [actual run46182458503](evidence/m4-rootfs-prepared-46182458503-archive.json)
 passes11 of15 total groups, including two captures after original image GC,
 correct cross-image rejection and two independent targets with48/64 task limits.

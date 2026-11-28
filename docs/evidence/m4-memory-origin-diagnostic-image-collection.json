@@ -1,0 +1,13 @@
+{
+  "timestamp": "2026-11-28T19:34:48.126768+00:00",
+  "result": "passed",
+  "source_report": "m4-memory-origin-linux-diagnostic.json",
+  "image": {
+    "id": "sha256:72c22dcf7fbf89de6e9f969cad13aab4418f375c3c96058bf01531f5d34c22e5",
+    "tag": "goldenhoop-memory-origin-diagnostic:1654c589",
+    "owner": "1654c589-6fb4-41a0-9e0c-7df2bfa9a076",
+    "collection": "required"
+  },
+  "image_absent": true,
+  "containers_absent": true
+}

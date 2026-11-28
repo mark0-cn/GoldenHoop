@@ -70,6 +70,7 @@ impl Fixture {
             source: manifest.source.clone(),
             runtime: manifest.runtime.clone(),
             resources: manifest.resources.clone(),
+            rootfs_origin: manifest.rootfs_origin.clone(),
             barrier: manifest.barrier.barrier,
             disk_bytes: manifest.disk.size_bytes,
             writer: observed,
@@ -496,10 +497,67 @@ fn continuation(f: &Fixture) -> RestoreIntent {
     RestoreIntent {
         reference: f.manifest.reference().unwrap(),
         runtime: f.manifest.runtime.clone(),
+        rootfs_origin: f.manifest.rootfs_origin.clone(),
         restoration: Uuid::new_v4(),
         sandbox: Uuid::new_v4(),
         generation,
         destination: Destination::observe(&f.directory.path().join("target"), generation).unwrap(),
+    }
+}
+
+#[test]
+fn origin_is_reserved_before_publication_and_cannot_change_at_restore_claim() {
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    for crossed_publication in [true, false] {
+        let mut f = Fixture::new();
+        f.manifest.rootfs_origin = Some(crate::checkpoint::tests::prepared_origin());
+        f.intent.rootfs_origin = f.manifest.rootfs_origin.clone();
+        let store = f.store();
+        let mut session = store.reserve(f.intent.clone()).unwrap();
+        session.begin().unwrap();
+        if crossed_publication {
+            f.manifest.rootfs_origin = Some(crate::checkpoint::tests::prepared_origin());
+        }
+        let published = session.publish(f.staged());
+        if crossed_publication {
+            assert!(
+                published.is_err(),
+                "publication replaced the pre-dispatch origin"
+            );
+            f.collect_source();
+        } else {
+            published.unwrap();
+            f.collect_source();
+            let original = continuation(&f);
+            let mut wrong = original.clone();
+            wrong.rootfs_origin = None;
+            assert!(
+                store.claim_restore(wrong).is_err(),
+                "origin-bearing capture downgraded to legacy None"
+            );
+            assert!(!store.root.continuation_exists(f.cfg.capture).unwrap());
+            let mut wrong = original.clone();
+            wrong.rootfs_origin = Some(crate::checkpoint::tests::prepared_origin());
+            assert!(
+                store.claim_restore(wrong).is_err(),
+                "a foreign image acquired the single-use claim"
+            );
+            assert!(!store.root.continuation_exists(f.cfg.capture).unwrap());
+            let RestoreAdmission::Granted(mut restored) = store.claim_restore(original).unwrap()
+            else {
+                panic!("matching origin must acquire the original claim")
+            };
+            assert_eq!(restored.manifest().rootfs_origin, f.manifest.rootfs_origin);
+            restored
+                .fail("synthetic settled unused claim; no VMM launched")
+                .unwrap();
+            drop(restored);
+            store.close_restore(f.cfg.capture).unwrap();
+        }
+        store.collect(f.cfg.capture).unwrap();
+        f.close();
     }
 }
 #[test]
