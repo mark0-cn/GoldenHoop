@@ -1,5 +1,16 @@
 # Progress
 
+Native template content references are [integrated and verified on main](evidence/m4-template-pins-main-integration.json).
+Merge fb049a7 passes [main CI 46200291255](evidence/m4-template-pins-main-ci-46200291255.json):
+904 Rust/72 SDK checks on the same 431 runtime inputs. All 454 inputs from
+the 17-group actual KVM gate remain unchanged. The completed candidate
+[checkout and owner resources are positively absent](evidence/m4-template-pins-worktree-collection.json);
+3947 tracked files remain in the immutable ancestor source and all three
+final delivery files are byte-exact in committed main. Useful caches and
+validation evidence remain available. Public template catalog, normalized
+spec validation, version publication/allocation, volume snapshots, final
+combined M4 stage and M5-M6 remain required.
+
 Native template content references are [accepted](evidence/m4-template-pins-acceptance-summary.json)
 on sourceaf95b18. [CI46198551500](evidence/m4-template-pins-ci-46198551500.json)
 passes904 Rust/72 SDK checks on431 inputs. [Actual KVM46198609433](evidence/m4-template-pins-46198609433-archive.json)
