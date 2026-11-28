@@ -517,6 +517,15 @@ pub enum DriverCall {
     RootfsBootCollect {
         boot: Box<RootfsBootRequest>,
     },
+    RootfsPin {
+        pin: Box<crate::rootfs::storage::RootfsContentPin>,
+    },
+    RootfsPinInspect {
+        pin: Box<crate::rootfs::storage::RootfsContentPin>,
+    },
+    RootfsPinClose {
+        pin: Box<crate::rootfs::storage::RootfsContentPin>,
+    },
     CheckpointCapture {
         handle: goldenhoop_runtime::RuntimeHandle,
         capture: Uuid,
@@ -609,6 +618,15 @@ pub async fn run_driver_call(config: PathBuf, request: PathBuf) -> Result<serde_
             DriverCall::RootfsBootCollect { boot } => {
                 driver.rootfs_boot_collect(&boot).await?;
                 serde_json::Value::Null
+            }
+            DriverCall::RootfsPin { pin } => {
+                serde_json::to_value(driver.rootfs_content_pin(&pin).await?).unwrap()
+            }
+            DriverCall::RootfsPinInspect { pin } => {
+                serde_json::to_value(driver.rootfs_content_pin_inspect(&pin).await?).unwrap()
+            }
+            DriverCall::RootfsPinClose { pin } => {
+                serde_json::to_value(driver.rootfs_content_pin_close(&pin).await?).unwrap()
             }
             DriverCall::CheckpointCapture { handle, capture } => {
                 driver.checkpoint_capture(&handle, capture).await?

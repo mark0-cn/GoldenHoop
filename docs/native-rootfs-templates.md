@@ -1,5 +1,10 @@
 # Rootfs snapshots and immutable templates: implementation contract
 
+The [native template content-reference foundation](native-template-content-pins.md)
+is accepted with17 actual groups. It supplies permanent held/closed references
+and source GC protection; public catalog/spec validation/version publication/
+allocation and the remaining contract below are still required.
+
 The public [configured/prepared rootfs lifecycle](rootfs-public.md) and
 [prepared-memory continuation](prepared-memory.md) have accepted component
 evidence. The immutable template/version behavior and separate volume snapshot

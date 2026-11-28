@@ -19,9 +19,11 @@ use std::{
 mod boots;
 mod files;
 mod outcomes;
+mod pins;
 pub use boots::RootfsBootTarget;
 use files::{Directory, DiskReceipt, Identity, record_name};
 pub(crate) use outcomes::RootfsRefusalReceipt;
+pub use pins::{RootfsContentPin, RootfsContentPinPhase, RootfsContentPinStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -608,6 +610,7 @@ impl RootfsStore {
         self.root.current()?;
         let _quota = self.root.quota(true)?;
         self.require_no_pending_boots(id)?;
+        self.require_no_content_pins(id)?;
         self.root.recover_capture(id)?;
         let before = self.root.record(id)?;
         before.validate(&self.root)?;
