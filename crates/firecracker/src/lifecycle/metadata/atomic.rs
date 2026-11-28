@@ -560,7 +560,12 @@ fn recover_locked(
 pub(super) fn write(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
     write_observed(path, bytes, replace, |_| {})
 }
-fn write_observed(path: &Path, bytes: &[u8], replace: bool, observe: impl Fn(&str)) -> Result<()> {
+pub(super) fn write_observed(
+    path: &Path,
+    bytes: &[u8],
+    replace: bool,
+    observe: impl Fn(&str),
+) -> Result<()> {
     if bytes.len() > LIMIT {
         return Err(invalid("private metadata exceeds limit").into());
     }

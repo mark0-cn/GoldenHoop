@@ -1,0 +1,178 @@
+{
+  "timestamp": "2026-11-28T22:39:38.977981+00:00",
+  "result": "passed",
+  "scope": "Python syntax/imports, inherited method and SDK existence, fixed Rust guest-config bytes, CLI dependency/refusal and workflow wiring only. Actual KVM/provider execution remains unverified.",
+  "source_files_sha256": {
+    "tests/firecracker_template_pins_contract.py": "e923471dbfc02bd1da5f3a13490f2fe1436ebef2c0b455135dbee8bd40b364a9",
+    "tests/firecracker_guest_contract.py": "67d561e4d11be61206fd293ad08bcb179038aee9798a78754323663ec1039250",
+    ".github/workflows/firecracker-template-pins.yml": "ba0be818580f2a95c969d68e97799db1e03ffe504adc805db6fe569fdfea80fd",
+    ".github/workflows/firecracker-guest-barrier.yml": "34a35ffe55631ba63dce263d6c2850e482934176f562a68545e274fca5838198"
+  },
+  "helper_sha256": "f2afcfa9909e3959783f7461e53caec901947b5bebc58460f0315f03b8616c06",
+  "unchanged_runtime_inputs": 431,
+  "sdk_methods": [
+    "profiles",
+    "read_file",
+    "restore_snapshot",
+    "sandbox",
+    "terminate",
+    "write_file"
+  ],
+  "required_public_cases": [
+    "actual_rootfs_probe_and_prepared_source_operate_after_original_image_job_and_chunk_collection",
+    "two_actual_ready_captures_keep_distinct_immutable_content_and_original_prepared_boot_identity",
+    "two_verified_version_holds_and_a_predispatch_closed_key_upgrade_the_durable_store_without_reusing_identity",
+    "transposed_ready_content_template_publication_digest_and_installation_are_refused_before_reference_or_VM_changes",
+    "held_versions_block_only_their_original_content_while_unrelated_capture_and_original_source_are_collected",
+    "two_fresh_resource_requests_materialize_independent_disks_from_the_pinned_version_without_original_VM_or_image",
+    "manager_and_worker_SIGKILL_at_two_VM_capacity_preserve_original_guests_and_held_logical_version_references",
+    "retiring_one_version_keeps_content_held_until_the_second_closes_and_physical_GC_preserves_both_independent_guests",
+    "closed_and_never_dispatched_version_keys_remain_spent_after_GC_while_exact_SDK_and_Rust_CLI_target_retry_survives",
+    "a_second_full_capacity_recovery_retains_all_permanent_pin_closures_and_both_original_independent_guests_after_content_GC",
+    "all_original_native_generations_logical_version_holds_content_references_and_provider_objects_are_positively_collected"
+  ],
+  "required_total_actual_groups": 17,
+  "refusals": [
+    {
+      "arguments": [],
+      "exit_code": 2,
+      "stderr_sha256": "2f203236cdaf0f32fb54060dbe0c9c7d565f71e57450372f06535d58071550f0"
+    },
+    {
+      "arguments": [
+        "--images-binary",
+        "unused"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "2f203236cdaf0f32fb54060dbe0c9c7d565f71e57450372f06535d58071550f0"
+    },
+    {
+      "arguments": [
+        "--builder-image",
+        "unused",
+        "--builder-owner",
+        "1-1"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "2f203236cdaf0f32fb54060dbe0c9c7d565f71e57450372f06535d58071550f0"
+    },
+    {
+      "arguments": [
+        "--images-binary",
+        "unused",
+        "--builder-image",
+        "unused",
+        "--builder-owner",
+        "1-1",
+        "--driver-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "2f203236cdaf0f32fb54060dbe0c9c7d565f71e57450372f06535d58071550f0"
+    },
+    {
+      "arguments": [
+        "--images-binary",
+        "unused",
+        "--builder-image",
+        "unused",
+        "--builder-owner",
+        "1-1",
+        "--memory-public-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "2f203236cdaf0f32fb54060dbe0c9c7d565f71e57450372f06535d58071550f0"
+    },
+    {
+      "arguments": [
+        "--images-binary",
+        "unused",
+        "--builder-image",
+        "unused",
+        "--builder-owner",
+        "1-1",
+        "--rootfs-public-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "2f203236cdaf0f32fb54060dbe0c9c7d565f71e57450372f06535d58071550f0"
+    },
+    {
+      "arguments": [
+        "--images-binary",
+        "unused",
+        "--builder-image",
+        "unused",
+        "--builder-owner",
+        "1-1",
+        "--rootfs-prepared-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "2f203236cdaf0f32fb54060dbe0c9c7d565f71e57450372f06535d58071550f0"
+    },
+    {
+      "arguments": [
+        "--images-binary",
+        "unused",
+        "--builder-image",
+        "unused",
+        "--builder-owner",
+        "1-1",
+        "--memory-prepared-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "9fc5d8202b89e13c9d6084932dde703aa8e96296e98c3f5cd0cb369a99dade5d"
+    },
+    {
+      "arguments": [
+        "--images-binary",
+        "unused",
+        "--builder-image",
+        "unused",
+        "--builder-owner",
+        "1-1",
+        "--manager-recovery-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "2f203236cdaf0f32fb54060dbe0c9c7d565f71e57450372f06535d58071550f0"
+    },
+    {
+      "arguments": [
+        "--images-binary",
+        "unused",
+        "--builder-image",
+        "unused",
+        "--builder-owner",
+        "1-1",
+        "--managed-restore-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "2f203236cdaf0f32fb54060dbe0c9c7d565f71e57450372f06535d58071550f0"
+    },
+    {
+      "arguments": [
+        "--images-binary",
+        "unused",
+        "--builder-image",
+        "unused",
+        "--builder-owner",
+        "1-1",
+        "--rootfs-coldboot-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "6c27fbab19cc7650a3c18b002bb7ae339e31527db2affcb6f74d01ad5139aea5"
+    },
+    {
+      "arguments": [
+        "--images-binary",
+        "unused",
+        "--builder-image",
+        "unused",
+        "--builder-owner",
+        "1-1",
+        "--prepared-image-placement"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "2f203236cdaf0f32fb54060dbe0c9c7d565f71e57450372f06535d58071550f0"
+    }
+  ],
+  "no_preflight_output_allocated": true
+}

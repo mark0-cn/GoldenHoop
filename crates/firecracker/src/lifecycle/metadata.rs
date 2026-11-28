@@ -23,6 +23,16 @@ pub(crate) fn initial_json(path: &Path, value: &impl Serialize) -> Result<()> {
     json(path, value, false)
 }
 
+#[cfg(test)]
+pub(crate) fn json_observed(
+    path: &Path,
+    value: &impl Serialize,
+    replace: bool,
+    observe: impl Fn(&str),
+) -> Result<()> {
+    atomic::write_observed(path, &serde_json::to_vec(value)?, replace, observe)
+}
+
 fn marker(root: &Path, installation: Uuid) -> Result<bool> {
     let path = root.join("installation.json");
     match std::fs::symlink_metadata(&path) {

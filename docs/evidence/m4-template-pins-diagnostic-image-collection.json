@@ -1,0 +1,13 @@
+{
+  "timestamp": "2026-11-28T22:30:36.645826+00:00",
+  "result": "passed",
+  "source_report": "m4-template-pins-linux-diagnostic-typed.json",
+  "image": {
+    "id": "sha256:f8ce6f808f147ebd940855555e83b0f188712d93f59be32f09c25f5eafe19e33",
+    "tag": "goldenhoop-template-pins-diagnostic:21be0415",
+    "owner": "21be0415-8a0e-41c1-a4cd-980f89109196",
+    "collection": "required"
+  },
+  "image_absent": true,
+  "containers_absent": true
+}

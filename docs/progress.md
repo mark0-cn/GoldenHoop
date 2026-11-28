@@ -1,5 +1,21 @@
 # Progress
 
+Native template content references are [accepted](evidence/m4-template-pins-acceptance-summary.json)
+on sourceaf95b18. [CI46198551500](evidence/m4-template-pins-ci-46198551500.json)
+passes904 Rust/72 SDK checks on431 inputs. [Actual KVM46198609433](evidence/m4-template-pins-46198609433-archive.json)
+passes17 groups with Complete collection. Two immutable version holds retain
+prepared rootfs content after original image/source collection; unrelated content
+can be collected. Two48/64-task guests get independent disks and keep their
+original VMM/supervisor identities across two manager/worker SIGKILL recoveries
+at full capacity. Held references block GC until each closes; original content
+GC preserves both independent guests and exact SDK/CLI retry. Closed and never-
+dispatched version keys remain permanently spent. All six native generations,
+three disks/target references, four logical pins and provider objects are
+positively collected. All431 runtime and all actual-gate inputs remain unchanged
+through this merge. The native layer binds an opaque normalized-version digest;
+public template catalog/spec validation/version publication/allocation remains
+required, together with volume snapshots, final combined M4 stage and M5-M6.
+
 Prepared-memory is [integrated and verified on main](evidence/m4-memory-prepared-main-integration.json).
 Mergeef9604c passes [main CI46194495664](evidence/m4-memory-prepared-main-ci-46194495664.json):897
 Rust/72 SDK checks on the same428 inputs. All452 inputs from the17-group actual
