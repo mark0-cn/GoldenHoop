@@ -21,6 +21,14 @@ Full frozen-source CI is pending. Extended actual KVM closure/copy-observation/t
 are implemented but unverified. No public rootfs capability is advertised: the
 configured actual probe and public REST/both SDK/CLI acceptance remain required.
 See [the bridge contract](rootfs-public.md). Full M4-M6 scope is unchanged.
+The [opaque-handle preflight](evidence/m4-rootfs-public-bridge-handle-preflight.json)
+records cancellation of run46165181500 during its Rust build, before the actual
+VM test step. Owned-image collection passed. The fixture had omitted the existing
+BackendUnavailable mapping for an opaque foreign-generation handle; accepting
+that uncertainty does not grant collection authority. Original receipt/VM identity
+and absence-of-allocation assertions remain required. All421 runtime inputs are
+unchanged, so full CI46165135232 remains the frozen-runtime gate. A new actual
+run is required for the fixture correction; no hardware acceptance is claimed.
 
 The M4 public-rootfs store foundations now have identity-bound runtime types,
 schema22 and separate per-target independent-copy references. Rootfs source

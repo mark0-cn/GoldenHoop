@@ -36,7 +36,9 @@ def exercise(handle, initial, cfg, manager, call, rpc, record, read_counter, cou
         foreign = copy.deepcopy(handle)
         foreign['backend_ref'] = foreign['backend_ref'].rsplit(':', 1)[0]+':'+str(uuid.uuid4())
         refused = call(dict(operation='rootfs_reconcile', handle=foreign, capture=capture), expect=False)
-        assert refused['code'] in ['conflict', 'not_found', 'invalid_state'], refused
+        # Native opaque-handle mismatch is conservatively mapped to uncertainty.
+        # It grants no authority; verify the original receipt remains unchanged.
+        assert refused['code'] in ['conflict', 'not_found', 'invalid_state', 'backend_unavailable'], refused
         assert json.loads((root/f'refusal-{capture}.json').read_bytes()) == receipt
         observations.append(dict(capture=capture, status=closed, receipt=receipt, foreign_refused=refused))
     report['cases'].append('actual_unused_native_rootfs_capture_ids_close_source_bound_without_reservation_and_refuse_reallocation_or_foreign_generation')
