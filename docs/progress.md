@@ -1,5 +1,15 @@
 # Progress
 
+Prepared-memory is [integrated and verified on main](evidence/m4-memory-prepared-main-integration.json).
+Mergeef9604c passes [main CI46194495664](evidence/m4-memory-prepared-main-ci-46194495664.json):897
+Rust/72 SDK checks on the same428 inputs. All452 inputs from the17-group actual
+prepared-memory gate remain unchanged. The completed candidate [checkout and
+its owner resources are positively absent](evidence/m4-memory-prepared-worktree-collection.json);
+3924 tracked files remain in its immutable ancestor source and all three final
+untracked evidence files are byte-exact in committed main. Useful Cargo/vendor/
+BuildKit caches remain available. Immutable template/content references, separate
+volume snapshots, the final combined M4 stage and M5-M6 remain required.
+
 Prepared-image memory continuation is [accepted](evidence/m4-memory-prepared-acceptance-summary.json)
 on sourcedc67118. [CI46192854052](evidence/m4-memory-prepared-ci-46192854052.json)
 passes897 Rust/72 SDK checks on428 inputs. [Actual KVM46192887494](evidence/m4-memory-prepared-46192887494-archive.json)
