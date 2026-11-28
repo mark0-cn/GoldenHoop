@@ -211,19 +211,45 @@ class Contract(Images):
         live = sources+[targets[1]['id'], replacement['id']]
         original = {sid:self.record(sid) for sid in live}
         inventory = set((self.native_root/'records').glob('*.json'))
+        source_before = {}
+        for sid, eid in zip(sources, executions):
+            execution = self.client.execution(eid)
+            assert execution['sandbox_id'] == sid and execution['state'] == 'running' and execution['started_at']
+            marker = uuid.uuid4().hex.encode()
+            self.client.write_file(sid,'recovery-marker',marker)
+            source_before[sid] = dict(execution=execution,
+                counter=int(self.client.read_file(sid,'origin-counter')), marker=marker.decode())
         self.stop('worker',hard=True); death = self.manager.hard_kill()
         self.manager.start(); self.start('worker')
         assert self.client.profiles() == profiles
         assert inventory == set((self.native_root/'records').glob('*.json')), 'recovery allocated an extra VM at full capacity'
-        recovered = []
+        recovered = []; source_recovery = []
+        self.report['observations']['recovery'] = dict(death=death, current_owner=self.manager.diagnostics(),
+            generations=recovered, source_before=source_before, source_recovery=source_recovery)
         for sid, marker in zip(live,['A','B','B','A']):
             current = self.record(sid)
             for field in ['owner','process','supervisor','selected_image','rootfs_boot']:
                 assert current.get(field) == original[sid].get(field), field
-            self.check_guest(sid,marker)
+            if sid in source_before:
+                # A source already occupies its sandbox's serialized command slot.
+                # Observe that same job and file RPCs instead of queuing another Start.
+                before = source_before[sid]; until = time.monotonic()+15
+                while True:
+                    counter = int(self.client.read_file(sid,'origin-counter'))
+                    if counter > before['counter']: break
+                    assert time.monotonic() < until, 'original source writer stopped after manager recovery'
+                    time.sleep(.05)
+                assert self.client.read_file(sid,'recovery-marker') == before['marker'].encode()
+                execution = self.client.execution(before['execution']['id'])
+                for field in ['id','sandbox_id','started_at']:
+                    assert execution[field] == before['execution'][field], field
+                assert execution['state'] == 'running'
+                source_recovery.append(dict(sandbox=sid, counter=counter, execution=execution,
+                    marker=before['marker'], original_execution_continued=True))
+            else:
+                self.check_guest(sid,marker)
             recovered.append(dict(record=current, observation=self.manager.observe(current)))
         assert self.client.restore_snapshot(recaptured['id'],replacement['request'],replacement['key'])['sandbox']['id'] == replacement['id']
-        self.report['observations']['recovery'] = dict(death=death, current_owner=self.manager.diagnostics(), generations=recovered)
         self.report['cases'].append('manager_and_worker_SIGKILL_at_four_VM_capacity_preserve_all_original_generations_without_original_image_or_capture_content')
         self.free_staging()
         self.report['result'] = 'passed'

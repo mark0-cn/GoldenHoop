@@ -1,0 +1,39 @@
+{
+  "timestamp": "2026-11-28T20:20:50.561761+00:00",
+  "result": "diagnosed",
+  "actual_run": 46183965752,
+  "source_commit": "37f5fa39146a0322af119a8cc082f669404489f4",
+  "actual_report": "m4-rootfs-prepared-46183965752-actual.json",
+  "actual_sha256": "0ec11ad460e2c00db2357cd7ab8ccfdf72373d4d76226e1eb3a119d9ba08f5e2",
+  "observed": {
+    "groups": 13,
+    "public_groups": 7,
+    "rootfs_captures": 3,
+    "independent_targets": 3,
+    "physically_collected_content": 3,
+    "final_native_generations_absent": 8,
+    "closed_target_references": 4,
+    "final_disks_collected": 4,
+    "cleanup": "complete",
+    "acceptance": "failed"
+  },
+  "diagnosis": "A normal command probe was submitted to a source already running its counter command. The agent serializes normal commands with a one-permit semaphore; the observed SDK deadline is consistent with queuing behind that original writer. The failed report does not itself record the queued execution state.",
+  "correction": "Before recovery, seal each original source execution ID/start time and counter/marker. After manager/worker restart, require the same running execution and increasing counter through file/status RPCs, and the same native generation/process/supervisor. Run new UID/network/environment command probes on the independent targets. Record partial recovery observations before the loop.",
+  "timeouts_changed": false,
+  "runtime_inputs_unchanged": 425,
+  "preflight": "m4-rootfs-prepared-source-recovery-preflight.json",
+  "authoritative_local_contract": [
+    "docs/agent.md",
+    "crates/agent/src/service.rs",
+    "sdk/python/src/goldenhoop/client.py"
+  ],
+  "upstream": {
+    "project": "Jupyter jupyter_client",
+    "revision": "e8043c08887a26ae1186b7547512e9c8ad8706e2",
+    "url": "https://raw.githubusercontent.com/jupyter/jupyter_client/e8043c08887a26ae1186b7547512e9c8ad8706e2/docs/messaging.rst",
+    "sha256": "467769f430e6600c4886a70775241aaba32e631e0ccb3618316fcb788142bc13",
+    "kind": "pinned authoritative protocol documentation",
+    "applicability": "Jupyter places control and heartbeat traffic outside the shell execution queue so a long execution cannot delay control observations. This motivates observing existing source work through independent RPCs; it does not define GoldenHoop scheduling or prove the new test passed."
+  },
+  "next_gate": "A new exact-source15-group prepared-rootfs actual run is required. No prepared-origin acceptance or main promotion is granted by this diagnosis."
+}

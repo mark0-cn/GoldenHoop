@@ -1,5 +1,22 @@
 # Progress
 
+The third prepared-origin [actual run46183965752](evidence/m4-rootfs-prepared-46183965752-archive.json)
+passes13 of15 groups: parent-content GC, recapture, the72-task independent
+replacement and all three physical content collections now succeed. Recovery
+checking then queues a new normal command behind a still-running source counter,
+consistent with the agent's documented one-slot command execution and the SDK
+wait deadline. The [source-backed diagnosis and Jupyter comparison](evidence/m4-rootfs-prepared-source-recovery-diagnosis.json)
+retain that inference boundary. The corrected fixture checks original source
+execution identity/start time, counter progress and file RPCs across restart;
+independent targets still execute fresh UID/network/environment probes. Partial
+recovery observations are retained before each check. No timeout or Rust guard
+changes. All eight native generations, four target references, four disks and
+provider/fixture objects are positively collected. [CI46183924859](evidence/m4-rootfs-prepared-collection-ci-46183924859.json)
+passes888 Rust/72 SDK checks on the unchanged425 inputs. The new
+[preflight](evidence/m4-rootfs-prepared-source-recovery-preflight.json) passes
+its stated fixture-only checks; a new15-group actual gate remains required.
+Full M4-M6 remains incomplete.
+
 The second prepared-origin [actual run46182458503](evidence/m4-rootfs-prepared-46182458503-archive.json)
 passes11 of15 total groups, including two captures after original image GC,
 correct cross-image rejection and two independent targets with48/64 task limits.
