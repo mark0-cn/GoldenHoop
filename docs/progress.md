@@ -13,6 +13,14 @@ observations and the native target collector. All three actual target references
 are positively closed. Strict Ready retry equality includes original source
 release/collection status.
 
+The accepted bridge is [promoted](evidence/m4-rootfs-public-bridge-promotion.json)
+to main through aeef80f without a forced update, with421 runtime inputs preserved
+byte-for-byte. The [completed bridge worktree is collected](evidence/m4-rootfs-public-bridge-worktree-collection.json):
+all3819 tracked files are preserved in main (3486 exact bytes,333 UTF-8 line-ending
+differences only), its checkout and Git registration are absent, and its owner835
+images/containers/volumes are absent. The independent capability checkout, useful
+caches and unrelated worktrees remain available.
+
 Ten worker tests exercise real SQLite/reopen with synthetic runtime observations;
 four native projection tests use synthetic wire shapes. These remain distinct
 from hardware evidence and do not establish actual public Worker/SDK support.
