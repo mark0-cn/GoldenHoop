@@ -395,7 +395,7 @@ pub async fn run_supervisor_with_input(
             let store = cfg.rootfs_store()?;
             let lease = store.boot_reader_inherited(
                 &binding.target,
-                &cfg.rootfs_boot_contract()?,
+                &cfg.rootfs_boot_contract_for_origin(&binding.manifest.intent.origin)?,
                 input.take().expect("inherited rootfs mutex"),
             )?;
             Some((store, lease))

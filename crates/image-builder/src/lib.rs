@@ -21,6 +21,10 @@ pub const MAX_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 pub const MAX_DISK_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub const MAX_ENTRIES: usize = 200_000;
 
+/// Format1 preparation installs these protected bytes, independently of the
+/// exported workload archive. Rootfs snapshots pin this exact contract.
+pub const PREPARED_GUEST_CONFIG: &[u8] = b"{\"control_port\":52,\"pids\":256}\n";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Content {

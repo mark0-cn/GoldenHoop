@@ -18,12 +18,12 @@ Runtime support is declared per profile and checked against the host. Missing is
 
 The opt-in [basic local Firecracker profile](docs/m4-delivery.md) passes actual jailed bootstrap and the shared API/Python SDK/Rust CLI contract, including worker SIGKILL recovery and independent expiry. Basic commands, files, pause, no-NIC isolation and retained artifacts are published after actual probes. [The trusted image parent](docs/image-preparation.md) connects immutable source acquisition, host resource checks, isolated offline conversion and private disk storage. Additional image, snapshot and template work and combined M4 acceptance remain required.
 
-The [public rootfs lifecycle](docs/rootfs-public.md) passes14 actual KVM groups
-on the configured baseline image, including two independent targets, content GC,
-worker/manager recovery and pending-target cancellation with Complete collection.
-Each installation publishes RootfsSnapshot only after its configured actual
-pinned-inspector probe. Prepared origins, templates, volumes and combined M4
-acceptance remain separate work.
+The [public rootfs lifecycle](docs/rootfs-public.md) passes14 configured-image
+and15 prepared-origin actual KVM groups. Prepared captures retain original image
+identity after image GC through independent boots, content GC, recapture and
+manager/worker recovery, with Complete collection. Each installation publishes
+RootfsSnapshot only after its actual pinned-inspector probe. Prepared memory
+continuation, templates, volumes and combined M4 acceptance remain separate work.
 
 [Public snapshot interfaces](docs/public-snapshot-api.md) now include gateway
 capture admission, stored reads, pagination and durable deletion, with source

@@ -1,0 +1,13 @@
+{
+  "timestamp": "2026-11-28T18:55:05.573925+00:00",
+  "result": "passed",
+  "source_report": "m4-rootfs-origin-linux-frozen.json",
+  "image": {
+    "id": "sha256:69a24d0530fb2e8eee9530a2cc1f374a9d65f8709dcee7be484171f9dc3d729b",
+    "tag": "goldenhoop-rootfs-origin-check:f851ed17",
+    "owner": "f851ed17-82d1-489c-9200-b4b2f9fb6c11",
+    "collection": "required"
+  },
+  "image_absent": true,
+  "containers_absent": true
+}

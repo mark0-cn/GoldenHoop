@@ -874,11 +874,15 @@ impl NativeEngine {
                 )
                 .into());
             }
-            let expected_image = record
-                .selected_image
-                .as_ref()
-                .map(|image| image.reference.to_string())
-                .unwrap_or_else(|| cfg.image.clone());
+            let expected_image = if let Some(binding) = &record.rootfs_boot {
+                cfg.rootfs_image_name(&binding.manifest.intent.origin)?
+            } else {
+                record
+                    .selected_image
+                    .as_ref()
+                    .map(|image| image.reference.to_string())
+                    .unwrap_or_else(|| cfg.image.clone())
+            };
             if record.owner.request_sha256 != digest
                 || record.owner.expires_at != sandbox.expires_at
                 || request.image != expected_image
@@ -947,7 +951,7 @@ impl NativeEngine {
                 .into());
             }
             self.check_input(input).await?;
-        } else if request.image != cfg.image {
+        } else if request.image != cfg.image && rootfs_boot.is_none() {
             return Err(ApiError::new(
                 ErrorCode::InvalidRequest,
                 "native new image requires a verified private input",

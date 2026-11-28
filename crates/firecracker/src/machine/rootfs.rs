@@ -86,6 +86,7 @@ impl Machine {
         capture: Uuid,
         policy: &RootfsCapturePolicy,
         store: &RootfsStore,
+        origin: RootfsOrigin,
     ) -> Result<RootfsCaptureSession> {
         policy.validate()?;
         let record = self.record();
@@ -107,26 +108,29 @@ impl Machine {
         if control.pids != record.resources.pids {
             return Err(invalid("rootfs source guest task ceiling differs").into());
         }
-        let origin = if let Some(image) = &record.selected_image {
+        if let Some(image) = &record.selected_image {
             if image.manifest.agent != policy.inventory.agent
                 || image.manifest.init != policy.inventory.init
             {
                 return Err(invalid("rootfs prepared-source protected boot assets differ").into());
             }
-            RootfsOrigin::Prepared {
+            let expected = RootfsOrigin::Prepared {
                 image: image.reference.id,
                 generation: image.reference.generation,
                 manifest_sha256: image.reference.manifest_sha256.clone(),
                 disk: artifact(&image.manifest.disk),
+            };
+            if origin != expected {
+                return Err(invalid(
+                    "rootfs prepared source origin differs from its original journal",
+                )
+                .into());
             }
-        } else {
-            RootfsOrigin::Configured {
-                disk: RootfsArtifact {
-                    sha256: input.rootfs.sha256.clone(),
-                    size_bytes: input.rootfs.size,
-                },
-            }
-        };
+        } else if let Some(binding) = &record.rootfs_boot
+            && origin != binding.manifest.intent.origin
+        {
+            return Err(invalid("rootfs restored source lost its original image origin").into());
+        }
         let intent = RootfsCaptureIntent {
             source: CaptureIdentity {
                 installation: record.owner.installation_id,

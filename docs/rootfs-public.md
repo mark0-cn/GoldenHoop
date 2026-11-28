@@ -1,12 +1,22 @@
 # Rootfs public lifecycle foundations
 
+Prepared origins are [accepted](evidence/m4-rootfs-prepared-acceptance-summary.json)
+on sourced79f001 by888 Rust/72 SDK CI checks and15 actual KVM groups. Captures pin
+the admitted original prepared reference, disk identity and protected guest boot
+contract. Independent targets and recaptures do not reopen collected image jobs
+or chunks. Task limits may differ within the protected image ceiling. Targets
+receive fresh execution tables; crossed images are refused before allocation.
+Original-generation manager/worker recovery and Complete physical/reference/
+provider collection are verified. Prepared memory continuation and templates
+remain separate work.
+
 The configured baseline public lifecycle is [accepted](evidence/m4-rootfs-public-acceptance-summary.json)
 on source7cbc3c0 by full CI885 Rust/72 SDK checks and14 actual KVM groups.
 The public gate covers REST, both Python SDKs, Rust CLI, independent targets,
 content GC, original-generation recovery and pre-allocation cancellation, with
 Complete physical and reference collection. Each installation still requires
 the configured actual pinned capability probe before publishing RootfsSnapshot.
-Prepared origins, immutable templates and full M4-M6 remain separate work.
+Prepared memory continuation, immutable templates and full M4-M6 remain separate work.
 The accepted private native gates remain documented in [rootfs-coldboot.md](rootfs-coldboot.md).
 These internal foundations are accepted on source868d27f by
 [full CI46157959346](evidence/m4-rootfs-public-store-ci-46157959346.json):413
@@ -99,9 +109,15 @@ collection are preserved in [main](https://github.com/mark0-cn/GoldenHoop/tree/e
 The configured public capability probe and REST/both SDK/CLI gate are accepted
 separately by actual run46176413002 above.
 
-Public capture/restore of prepared-image sources remains explicitly unsupported
-until its separate origin projection is implemented and accepted. This does not
-remove prepared images, templates, volumes or the remaining M4-M6 roadmap work.
+This independent candidate implements prepared-image origin projection, but it
+is not accepted or advertised on main. It pins the canonical original prepared
+reference, the administrator's agent/init inventory and the exact guest-config
+bytes installed by the format1 builder. Recapturing a restored independent disk
+preserves that original configured/prepared origin instead of treating its
+current disk digest as a new configured image. Original preparation jobs and
+source blobs are not restore authority. Prepared memory continuation, actual
+prepared-origin KVM validation, templates, volumes and the remaining M4-M6 work
+remain separate requirements.
 
 Schema22 adds `rootfs_snapshot_restorations`, keyed by target, beside the existing
 single-use memory restoration table. Its frozen request includes the original

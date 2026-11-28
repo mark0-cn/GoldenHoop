@@ -2,7 +2,7 @@
 //! manifest, missing record or source intent is a materialization/cleanup receipt.
 use super::*;
 use crate::checkpoint::CaptureIdentity;
-use crate::rootfs::{RootfsManifest, RootfsOrigin, RootfsReference, storage::RootfsRefusalReceipt};
+use crate::rootfs::{RootfsManifest, RootfsReference, storage::RootfsRefusalReceipt};
 use goldenhoop_runtime::{
     RootfsCaptureObservation, RootfsCaptureRequest, RootfsCaptureState, RuntimeHandle,
 };
@@ -23,16 +23,17 @@ pub(super) fn restore_request(
         .rootfs
         .as_ref()
         .is_none_or(|p| p.inspector_image.is_none())
-        || request.request.image != cfg.image
         || request.request.child_budget.is_some()
         || request.request.feature_limit.is_some()
         || request.request.network != NetworkPolicy::default()
     {
         return Err(ApiError::new(
             ErrorCode::UnsupportedCapability,
-            "native public rootfs restoration requires the configured baseline and isolated feature set",
+            "native public rootfs restoration requires a pinned inspector and isolated feature set",
         ));
     }
+    cfg.validate_rootfs_image_name(&request.request.image)
+        .map_err(|_| inconsistent())?;
     if request.target.profile != PROFILE
         || reference.installation != cfg.installation_id
         || reference.capture != request.snapshot_id
@@ -161,12 +162,13 @@ pub(super) fn validate(
             "native rootfs capture requires a configured pinned isolated inspector",
         ));
     }
-    if request.source.image != cfg.image {
-        return Err(ApiError::new(
-            ErrorCode::UnsupportedCapability,
-            "public rootfs capture of a prepared-image source requires its separate origin projection",
-        ));
-    }
+    cfg.validate_rootfs_image_name(&request.source.image)
+        .map_err(|_| {
+            ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "native rootfs source image is outside the configured origin policy",
+            )
+        })?;
     cfg.rootfs_boot_contract().map_err(|_| inconsistent())?;
     Ok(())
 }
@@ -290,7 +292,8 @@ pub(super) fn project(
             manifest
                 .admit(
                     &reference,
-                    &cfg.rootfs_boot_contract().map_err(|_| inconsistent())?,
+                    &cfg.rootfs_boot_contract_for_origin(&manifest.intent.origin)
+                        .map_err(|_| inconsistent())?,
                     manifest.intent.disk_bytes,
                 )
                 .map_err(|_| inconsistent())?;
@@ -300,7 +303,10 @@ pub(super) fn project(
             .map_err(|_| inconsistent())?;
             if status.reserved_bytes != manifest.disk.size_bytes
                 || inventory != manifest.intent.inspector_inventory_sha256
-                || !matches!(&manifest.intent.origin,RootfsOrigin::Configured {disk} if disk.sha256==cfg.artifacts.rootfs.sha256 && disk.size_bytes==cfg.artifacts.rootfs.size)
+                || cfg
+                    .rootfs_image_name(&manifest.intent.origin)
+                    .map_err(|_| inconsistent())?
+                    != request.source.image
                 || !status
                     .inspector
                     .as_ref()
