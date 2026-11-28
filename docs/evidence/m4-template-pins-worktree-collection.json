@@ -1,0 +1,23 @@
+{
+  "timestamp": "2026-11-28T23:11:14.703322+00:00",
+  "result": "passed",
+  "target": "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\outputs\\GoldenHoop-template-pins",
+  "owner": "21be0415-8a0e-41c1-a4cd-980f89109196",
+  "source_commit": "af95b18997ea02ecf508a57fcd6b0cf766c58455",
+  "accepted_main": "fb049a71359ffe2dc9b31d850aff96e50762ce31",
+  "tracked_files_preserved_through_ancestor": 3947,
+  "untracked_delivery_sha256": {
+    "docs/evidence/m4-template-pins-46198609433-actual.json": "ae98eef9645b5c205f25799edd37614e4b64233fdb6e0d1ccc7c55098df98b2b",
+    "docs/evidence/m4-template-pins-46198609433-archive.json": "fe06e9c6a086afdf9874fc20fbf978efb8791b8e4c55cea0c8465e15e8df6f6f",
+    "docs/evidence/m4-template-pins-ci-46198551500.json": "e9d74652fdc88af119758f9c1a5e2a8413fd92fc7cbd9cd556e0690a4ce8186f"
+  },
+  "resources": {
+    "images": "positively_absent",
+    "containers": "positively_absent",
+    "volumes": "positively_absent"
+  },
+  "retained": "Git sources/branch, committed validation evidence, useful Cargo/vendor/BuildKit caches, work helpers and unrelated resources",
+  "checkout_absent": true,
+  "git_registration_absent": true,
+  "unrelated_worktrees_unchanged": true
+}
