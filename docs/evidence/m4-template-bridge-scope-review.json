@@ -1,0 +1,22 @@
+{
+  "timestamp": "2026-11-28T23:46:59.979801+00:00",
+  "result": "source_review_only",
+  "base": "1a5fa4da8e7ff71c1d55f2061be0ba169d9ad50b",
+  "unchanged_native_storage_and_engine_and_build_inputs": [
+    "Cargo.toml",
+    "Cargo.lock",
+    "crates/runtime/Cargo.toml",
+    "crates/firecracker/src/rootfs/storage/pins.rs",
+    "crates/firecracker/src/lifecycle/driver/rootfs_pins.rs",
+    "images/agent/Dockerfile",
+    "images/host/Dockerfile"
+  ],
+  "generic_runtime_has_no_firecracker_dependency": true,
+  "public_capability_or_api_added": false,
+  "public_template_catalog_implemented": false,
+  "observation_deserialization_available": false,
+  "scope": "Private typed request/response binding and authenticated manager delegation. Synthetic tests are not actual IPC, content, guest, recovery or cleanup evidence.",
+  "actual_bridge_execution": "unverified; required before public catalog admission",
+  "previous_native_kvm_source": "af95b18997ea02ecf508a57fcd6b0cf766c58455",
+  "previous_native_kvm_run": 46198609433
+}

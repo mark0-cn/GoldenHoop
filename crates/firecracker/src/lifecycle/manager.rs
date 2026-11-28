@@ -529,6 +529,52 @@ impl FirecrackerDriver {
 
 #[async_trait]
 impl RuntimeDriver for FirecrackerDriver {
+    fn supports_rootfs_pins(&self) -> bool {
+        self.supports_rootfs_capture()
+    }
+    fn validate_rootfs_pin(&self, request: &RootfsPinRequest) -> std::result::Result<(), ApiError> {
+        super::rootfs_pins::native_pin(&self.cfg, request).map(|_| ())
+    }
+    async fn pin_rootfs(
+        &self,
+        request: &RootfsPinRequest,
+    ) -> std::result::Result<RootfsPinObservation, ApiError> {
+        let pin = super::rootfs_pins::native_pin(&self.cfg, request)?;
+        let value = self
+            .call(DriverCall::RootfsPin { pin: Box::new(pin) })
+            .await?;
+        super::rootfs_pins::project(
+            &self.cfg,
+            request,
+            super::rootfs_pins::Action::Verify,
+            value,
+        )
+    }
+    async fn inspect_rootfs_pin(
+        &self,
+        request: &RootfsPinRequest,
+    ) -> std::result::Result<RootfsPinObservation, ApiError> {
+        let pin = super::rootfs_pins::native_pin(&self.cfg, request)?;
+        let value = self
+            .call(DriverCall::RootfsPinInspect { pin: Box::new(pin) })
+            .await?;
+        super::rootfs_pins::project(
+            &self.cfg,
+            request,
+            super::rootfs_pins::Action::Inspect,
+            value,
+        )
+    }
+    async fn close_rootfs_pin(
+        &self,
+        request: &RootfsPinRequest,
+    ) -> std::result::Result<RootfsPinObservation, ApiError> {
+        let pin = super::rootfs_pins::native_pin(&self.cfg, request)?;
+        let value = self
+            .call(DriverCall::RootfsPinClose { pin: Box::new(pin) })
+            .await?;
+        super::rootfs_pins::project(&self.cfg, request, super::rootfs_pins::Action::Close, value)
+    }
     fn supports_rootfs_restore(&self) -> bool {
         self.supports_rootfs_capture()
     }

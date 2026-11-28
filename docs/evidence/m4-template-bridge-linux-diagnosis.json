@@ -1,0 +1,50 @@
+{
+  "timestamp": "2026-11-28T23:39:54.166847+00:00",
+  "result": "focused_retest_passed_original_failure_retained",
+  "original_full_report": "m4-template-bridge-linux-frozen.json",
+  "original_failure": {
+    "test": "durable_gateway_retry_survives_lost_private_reply_and_worker_retirement_without_private_leak",
+    "path": "crates/control/tests/snapshots_http.rs",
+    "line": 245,
+    "actual_http_status": 503,
+    "expected_http_status": 422
+  },
+  "root_cause": "unconfirmed; the original assertion keeps only status and does not retain the response body.",
+  "hypotheses": [
+    "Profile lookup calls Store.worker before capability rejection; it returns BackendUnavailable when the single fixture registration is over10seconds old. A long local HTTP/SQLite path can expire that one-shot registration.",
+    "The original503 could also come from another backend-unavailable path, including a store query failure. The captured assertion alone cannot distinguish these."
+  ],
+  "source_observations": [
+    "crates/control/tests/snapshots_http.rs registers one worker at lines197-204 before requests; it deliberately retires and refreshes that registration later.",
+    "crates/control/src/api.rs profile lookup calls worker before capability validation.",
+    "crates/store/src/lib.rs worker checks a10second past and5second future heartbeat bound."
+  ],
+  "focused_report": "m4-template-bridge-linux-diagnostic.json",
+  "focused_passed": 8,
+  "focused_scope": [
+    "original failing HTTP gateway retry/worker retirement contract",
+    "three generic pin request and observation contracts",
+    "four configured/prepared native pin projection contracts"
+  ],
+  "unchanged_source_inputs": 435,
+  "runtime_source_changed_between_attempts": false,
+  "timeouts_heartbeats_and_assertions_changed": false,
+  "full_retry": {
+    "session": 47520,
+    "report": "m4-template-bridge-linux-frozen-retry.json",
+    "scope": "Same full workspace format, strict all-target clippy and workspace tests with test-threads=1.",
+    "cache": "First full attempt force-compiled the frozen source. Retry reuses that exact named Cargo cache; frozen input maps are rechecked, without touching all source files again."
+  },
+  "diagnostic_image_collection": "m4-template-bridge-diagnostic-image-collection.json",
+  "evidence_sha256": {
+    "m4-template-bridge-windows-frozen.json": "08f4c759c29f4dd611287998b473d07b22e754729ea7da50be62c8ff87701881",
+    "m4-template-bridge-linux-frozen.json": "d694f91287b080b0ad38381296694a81713c7f741fc77fa17b6ea243b44a283d",
+    "m4-template-bridge-linux-diagnostic.json": "3e10d8df2eb2f090dcabb012bc0733abbe7c6e734f62a8325b9cfbe7fc147ea5"
+  },
+  "upstream_clock_note": {
+    "url": "https://docs.rs/tokio/latest/tokio/time/fn.pause.html",
+    "finding": "Tokio virtual time only changes its Instant; it is not an assumed fix for the UTC heartbeat comparison.",
+    "scope": "Documentation review only; virtual time was not enabled."
+  },
+  "scope": "Diagnosis and exact-source retest evidence only. No claim of a confirmed root cause or successful original full run."
+}

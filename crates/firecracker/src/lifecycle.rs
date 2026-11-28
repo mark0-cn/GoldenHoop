@@ -16,6 +16,7 @@ pub use rootfs_boot::RootfsBootRequest;
 pub(crate) use rootfs_boot::{CollectedRootfsBoot, RootfsBootBinding};
 mod manager;
 pub(crate) mod metadata;
+mod rootfs_pins;
 mod rootfs_snapshots;
 mod snapshots;
 pub(crate) use metadata::atomic_json;

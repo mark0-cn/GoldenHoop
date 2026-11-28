@@ -1,5 +1,19 @@
 # Progress
 
+The [private template content-pin runtime boundary](template-runtime-pins.md)
+is implemented and [locally validated](evidence/m4-template-bridge-local-validation.json)
+on 435 identical frozen inputs: Windows 356 Rust/36 SDK and Linux 536 Rust
+checks, format and strict workspace/all-target Clippy. Three generic and four
+native projection contracts reject crossed publication/source identities,
+unverified Held replies and unconfirmed closure. Ordinary inspection grants
+no fresh verification; a closed key cannot publish Ready. The owned local
+test image is positively collected. These synthetic contracts do not prove
+actual bridge IPC or catalog-to-native publication. The earlier 17-group
+native KVM result remains bound to source af95b18. No public template capability
+is enabled; catalog transactions, normalized specs, version CAS, source
+reservations, allocations, startup ownership and public interfaces remain
+required, together with volumes, combined M4 stage and M5-M6.
+
 Native template content references are [integrated and verified on main](evidence/m4-template-pins-main-integration.json).
 Merge fb049a7 passes [main CI 46200291255](evidence/m4-template-pins-main-ci-46200291255.json):
 904 Rust/72 SDK checks on the same 431 runtime inputs. All 454 inputs from

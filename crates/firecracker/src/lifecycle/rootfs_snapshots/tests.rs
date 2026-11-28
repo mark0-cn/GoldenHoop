@@ -255,7 +255,7 @@ fn prepared_capture_source_rejects_manifest_transposition_without_querying_mutab
     assert!(cfg.rootfs_source_origin(&record).is_err());
 }
 
-fn fixture() -> (DriverConfig, RootfsCaptureRequest, serde_json::Value) {
+pub(in crate::lifecycle) fn fixture() -> (DriverConfig, RootfsCaptureRequest, serde_json::Value) {
     let mut manifest = crate::rootfs::tests::fixture();
     let content = |a: &crate::rootfs::RootfsArtifact| Content {
         sha256: a.sha256.clone(),
