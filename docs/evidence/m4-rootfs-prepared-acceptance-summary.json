@@ -1,0 +1,22 @@
+{
+  "timestamp": "2026-11-28T20:33:53.613403+00:00",
+  "result": "passed",
+  "source_commit": "d79f0011afe523f3764116df9aec19928c469681",
+  "source_tree": "73b3991d641ac29b53a64c845fc42d544ffc3691",
+  "prior_main": "753d00f25ac173f6f430cbc19fe4f11b3210825c",
+  "ci_run": 46185935792,
+  "actual_run": 46186056851,
+  "ci_archive": "m4-rootfs-prepared-source-recovery-ci-46185935792.json",
+  "actual_archive": "m4-rootfs-prepared-46186056851-archive.json",
+  "actual_report": "m4-rootfs-prepared-46186056851-actual.json",
+  "ci_rust_tests": 888,
+  "ci_sdk_tests": 72,
+  "actual_groups": 15,
+  "ci_verified_inputs": 425,
+  "actual_verified_inputs": 446,
+  "cleanup": "complete",
+  "native_generations_collected": 8,
+  "original_target_references_closed": 4,
+  "rootfs_disks_collected": 4,
+  "scope": "Prepared-image rootfs capture and independent boot/recapture after original image and capture-content GC, with same-generation recovery. Prepared memory continuation, templates, volumes and full M4-M6 remain unaccepted."
+}

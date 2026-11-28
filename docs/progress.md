@@ -1,5 +1,20 @@
 # Progress
 
+Prepared-origin public rootfs is [accepted](evidence/m4-rootfs-prepared-acceptance-summary.json)
+on sourced79f001 by [CI46185935792](evidence/m4-rootfs-prepared-source-recovery-ci-46185935792.json):888
+Rust/72 SDK checks with425 verified inputs. [Actual KVM46186056851](evidence/m4-rootfs-prepared-46186056851-archive.json)
+passes15 groups with446 byte-verified inputs and Complete collection. Original
+image jobs/chunks can be collected before capture; two48/64-task independent
+targets and a72-task recaptured replacement retain the original prepared identity
+and protected guest configuration. Cross-image restoration allocates nothing.
+Across manager/worker SIGKILL at four-VM capacity, both original source executions
+continue with unchanged IDs/start times and increasing counters; all four VM
+generations/processes/supervisors remain unchanged. Independent targets still
+execute fresh UID/network/environment probes. Eight native generations, four
+target references and four disks are positively collected. Configured public
+rootfs acceptance remains valid. Prepared memory continuation, templates, volumes
+and full M4-M6 remain incomplete.
+
 The configured public rootfs increment is [accepted](evidence/m4-rootfs-public-acceptance-summary.json)
 on source7cbc3c0. [Full CI46176375139](evidence/m4-rootfs-public-finalization-ci-46176375139.json)
 passes885 Rust/72 SDK tests across both jobs with424 byte-verified inputs.
@@ -2232,3 +2247,95 @@ passes both platforms at 6085bda and cannot accept this failed runtime gate.
 - The actual mount test refuses a real bind mount while preserving its source sentinel, then removes the same original root after verified unmount; independent observation confirms fixture/mount absence. The actual release pre-ack cut leaves a real unrecorded root, refuses remove and same-intent create, keeps its capacity reservation, admits an independent VM and refuses a third request. The observer separately removes only its witnessed still-empty fixture object after producer absence; this is not production auto-adoption or a cleanup pass for the refused operation.
 - Actual pending-journal recovery retains the original pending journal inode and root inode, then collects through the normal release manager without replaying create. Actual partial deletion recovers after marker unlink with the original VMM identity still recorded. A separate actual copied-marker/xattr replacement is refused with both directories preserved; restoring the original permits normal collection. Every cut authenticates the actual source processes, uses pidfd SIGKILL and confirms original writer/manager absence before restart. All four release cases finish with scoped generation/control collection.
 - All 41 retained groups also pass. The separate successful build-only report verifies 325 inputs and makes no runtime claim; the ignored test binary binds 321 compiled Cargo/crate inputs. The final workflow confirms exact image and temporary build-manifest absence. Host power loss/migration, earlier irreducible ownership gaps, public prepared-image placement, snapshots/restore/templates, combined M4 and all M5-M6 remain active.
+
+## Prepared-origin development cuts
+
+The third prepared-origin [actual run46183965752](evidence/m4-rootfs-prepared-46183965752-archive.json)
+passes13 of15 groups: parent-content GC, recapture, the72-task independent
+replacement and all three physical content collections now succeed. Recovery
+checking then queues a new normal command behind a still-running source counter,
+consistent with the agent's documented one-slot command execution and the SDK
+wait deadline. The [source-backed diagnosis and Jupyter comparison](evidence/m4-rootfs-prepared-source-recovery-diagnosis.json)
+retain that inference boundary. The corrected fixture checks original source
+execution identity/start time, counter progress and file RPCs across restart;
+independent targets still execute fresh UID/network/environment probes. Partial
+recovery observations are retained before each check. No timeout or Rust guard
+changes. All eight native generations, four target references, four disks and
+provider/fixture objects are positively collected. [CI46183924859](evidence/m4-rootfs-prepared-collection-ci-46183924859.json)
+passes888 Rust/72 SDK checks on the unchanged425 inputs. The new
+[preflight](evidence/m4-rootfs-prepared-source-recovery-preflight.json) passes
+its stated fixture-only checks; a new15-group actual gate remains required.
+Full M4-M6 remains incomplete.
+
+The second prepared-origin [actual run46182458503](evidence/m4-rootfs-prepared-46182458503-archive.json)
+passes11 of15 total groups, including two captures after original image GC,
+correct cross-image rejection and two independent targets with48/64 task limits.
+It then fails because the fixture reads physical `disk_absent` from the metadata
+inspection response. The [diagnosis](evidence/m4-rootfs-prepared-collection-diagnosis.json)
+binds the actual traceback, authoritative Rust response shapes and a pinned
+containerd synchronous-GC comparison. The fixture now calls idempotent native
+collection after public deletion and retains all physical-absence assertions.
+Seven native generations and all run-owned objects are positively collected;
+that cleanup does not turn the failed acceptance gate into a pass.
+[CI46182303059](evidence/m4-rootfs-prepared-rejection-ci-46182303059.json) passes888
+Rust/72 SDK checks on the unchanged425 runtime inputs. The new
+[preflight](evidence/m4-rootfs-prepared-collection-preflight.json) passes only its
+stated syntax/import/CLI checks. Recapture, content-GC independence, recovery and
+the full15-group actual gate remain required. Full M4-M6 remains incomplete.
+
+The first prepared-origin [actual run46180192465](evidence/m4-rootfs-prepared-46180192465-archive.json)
+fails a fixture error-code assertion after two real source VMs, original-image
+job/chunk GC and two Ready isolated rootfs captures succeed. The crossed-image
+restore correctly returns HTTP409/conflict; the test expected invalid_request.
+[Diagnosis](evidence/m4-rootfs-prepared-rejection-diagnosis.json) binds the exact
+Rust contract and pinned OpenSandbox restore-configuration comparison. The
+correction requires exactly409/conflict and retains record/reference no-allocation
+checks. All five native generations, three disk objects, the one probe target
+reference and provider/fixture objects are positively collected. Independent
+prepared boot/recapture/recovery remain unverified.
+[Full CI46180110060](evidence/m4-rootfs-prepared-ci-46180110060.json) passes888 Rust/72
+SDK checks with425 byte-verified runtime inputs. Those inputs remain unchanged.
+The [corrected preflight](evidence/m4-rootfs-prepared-rejection-preflight.json)
+establishes syntax/imports/SDK/CLI wiring only; the corrected15-group actual gate
+still needs its own run. Full M4-M6 remains incomplete.
+
+The prepared-origin runtime source d7c43ee now passes
+[full CI46178574773](evidence/m4-rootfs-origin-ci-46178574773.json):888 Rust/72 SDK
+aggregate passes across both jobs, with425 byte-verified inputs. A new targeted
+prepared-rootfs workflow uses the actual runsc converter and inspector, two
+prepared sources, original-image chunk GC, changed-resource independent boots,
+recapture after parent content GC, and manager/worker SIGKILL at four-VM capacity.
+It requires15 actual groups and positive native/provider/content/reference
+collection. [Preflight](evidence/m4-rootfs-prepared-fixture-preflight.json) passes
+syntax/imports, SDK method and fixed-config consistency, and CLI/dependency wiring
+only. Actual prepared-origin KVM acceptance remains pending; the baseline public
+rootfs acceptance and full M4-M6 scope are unchanged.
+
+The independent origin candidate distinguishes original configured/prepared
+image identity from the current writable or restored disk. Capturing a rootfs
+target preserves the admitted original origin; configured memory-restored
+sources retain the configured image identity. Prepared sources validate the
+immutable prepared manifest against the administrator's builder inventory and
+use the exact format1 guest-config bytes installed by the builder. Disk-only
+restore validates that original image name and its origin-specific protected
+boot contract without reopening a mutable preparation job or original content.
+Three new local regressions cover prepared public projection and fresh resource
+requests, recapture of independent configured/prepared targets without original
+content, and refusal of transposed prepared metadata.
+[Initial Linux validation](evidence/m4-rootfs-origin-linux-initial.json) passes
+compilation and strict workspace/all-target clippy, then identifies two fixture
+mismatches: an overlong synthetic Unix socket root and an old boot fixture using
+the captured digest as its configured base. Both fixtures are corrected while
+retaining the production checks; the old boot case additionally asserts refusal
+of that crossed origin. [Focused Linux validation](evidence/m4-rootfs-origin-linux-diagnostic.json)
+passes format, strict workspace/all-target clippy and all9 affected/new cases.
+Its exact image is positively [collected](evidence/m4-rootfs-origin-diagnostic-image-collection.json).
+The [frozen Windows check](evidence/m4-rootfs-origin-windows.json) passes format,
+strict workspace/all-target clippy,351 Rust and36 SDK tests on the same425 inputs.
+The [frozen Linux check](evidence/m4-rootfs-origin-linux-frozen.json) passes
+format, strict workspace/all-target clippy and515 Rust tests on those same425
+inputs. Its exact test image is positively
+[collected](evidence/m4-rootfs-origin-image-collection.json). Actual prepared-origin
+KVM acceptance remains pending. The inherited public finalization correction is
+accepted on [main](https://github.com/mark0-cn/GoldenHoop/commit/e0a138bb17aa06a93c0f3381484d406c2858b665)
+with885 Rust/72 SDK CI passes and14 actual groups. Full M4-M6 remains incomplete.

@@ -63,6 +63,7 @@ def main():
     parser.add_argument('--public-contract', action='store_true')
     parser.add_argument('--memory-public-contract', action='store_true')
     parser.add_argument('--rootfs-public-contract', action='store_true')
+    parser.add_argument('--rootfs-prepared-contract', action='store_true')
     parser.add_argument('--manager-recovery-contract', action='store_true')
     parser.add_argument('--metadata-recovery-contract', action='store_true')
     parser.add_argument('--cgroup-test-manifest', type=Path)
@@ -89,13 +90,17 @@ def main():
         parser.error('Rust inspector parent requires the original Rust producer contract')
     if args.rootfs_coldboot_contract and not args.rootfs_inspector_parent_contract:
         parser.error('Rootfs cold boot requires the Rust inspector parent contract')
-    if args.public_contract and (not (args.driver_contract or args.memory_public_contract or args.rootfs_public_contract) or not args.control or not args.cli):
+    if args.public_contract and (not (args.driver_contract or args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract) or not args.control or not args.cli):
         parser.error('public contract requires a driver or snapshot-public contract, --control and --cli')
     if args.memory_public_contract and (not args.public_contract or args.driver_contract or args.manager_recovery_contract):
         parser.error('public memory restoration is a separate targeted public gate')
     if args.rootfs_public_contract and (not args.public_contract or args.driver_contract or args.memory_public_contract
                                        or args.manager_recovery_contract or not args.builder_image or not args.builder_owner):
         parser.error('public rootfs requires its separate public gate and pinned inspector image/owner')
+    if args.rootfs_prepared_contract and (not args.public_contract or args.driver_contract or args.rootfs_public_contract
+            or args.memory_public_contract or args.manager_recovery_contract or args.prepared_image_placement
+            or not args.images_binary or not args.builder_image or not args.builder_owner):
+        parser.error('prepared rootfs requires its separate public gate and actual images binary/pinned builder')
     if args.manager_recovery_contract and not args.public_contract:
         parser.error('manager recovery requires the actual public contract')
     if args.metadata_recovery_contract and not args.manager_recovery_contract:
@@ -141,7 +146,7 @@ def main():
         sources += sorted((root / 'sdk/python').rglob('*.py')) + [root / 'sdk/python/pyproject.toml']
     if args.memory_public_contract:
         sources += [root / 'tests/firecracker_memory_public_contract.py', root / '.github/workflows/firecracker-memory-public.yml']
-    if args.rootfs_public_contract:
+    if args.rootfs_public_contract or args.rootfs_prepared_contract:
         sources += [root/'tests'/name for name in [
             'firecracker_rootfs_public_contract.py', 'firecracker_rootfs_producer_contract.py',
             'firecracker_rootfs_inspector_parent_contract.py', 'firecracker_rootfs_coldboot_contract.py',
@@ -149,6 +154,9 @@ def main():
             'rootfs_inspection_contract.py', 'rootfs_host_fixture.py', 'image_builder_contract.py']]
         sources += [root/'.github/workflows/firecracker-rootfs-public.yml', root/'images/host/Dockerfile',
                     root/'images/microvm/guest.json', root/'tests/fixtures/rootfs-preflight.Dockerfile']
+    if args.rootfs_prepared_contract:
+        sources += [root/'tests/firecracker_rootfs_prepared_contract.py', root/'tests/firecracker_image_placement_contract.py',
+                    root/'.github/workflows/firecracker-rootfs-prepared.yml', root/'.github/workflows/firecracker-guest-barrier.yml']
     if args.manager_recovery_contract:
         sources += [root/'tests/firecracker_manager_recovery_contract.py',root/'.github/workflows/firecracker-manager-recovery.yml']
     if args.metadata_recovery_contract:
@@ -355,14 +363,21 @@ def main():
                 tools.append(target)
             report['public_binaries_sha256'] = {tool.name: digest(tool) for tool in tools}
             guest_collected = False
-            public = public_suite(*tools, binary, boot, fixture, manager_recovery=args.manager_recovery_contract,
-                                  memory_contract=args.memory_public_contract, rootfs_contract=args.rootfs_public_contract,
-                                  inspector_image=args.builder_image, inspector_owner=args.builder_owner)
+            if args.rootfs_prepared_contract:
+                from firecracker_rootfs_prepared_contract import suite as prepared_suite
+                images = fixture/'goldenhoop-images'
+                shutil.copyfile(args.images_binary.resolve(strict=True),images); images.chmod(0o500)
+                report['images_binary_sha256'] = digest(images)
+                public = prepared_suite(tools[0],binary,images,boot,fixture,args.image,args.builder_image,args.builder_owner)
+            else:
+                public = public_suite(*tools, binary, boot, fixture, manager_recovery=args.manager_recovery_contract,
+                                      memory_contract=args.memory_public_contract, rootfs_contract=args.rootfs_public_contract,
+                                      inspector_image=args.builder_image, inspector_owner=args.builder_owner)
             report['public'] = public
             guest_collected = public['cleanup'] == 'complete'
             report['cases'] += ['public:' + case for case in public['cases']]
             report['scope'] = 'actual basic native public API/SDK/CLI lifecycle; snapshots/templates and full M4 remain unaccepted'
-            if args.memory_public_contract or args.rootfs_public_contract:
+            if args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract:
                 report['scope'] = public['scope']
             assert public['result'] == 'passed' and guest_collected, public.get('error', 'native public collection unconfirmed')
             report['runtime_capabilities_verified'] = True

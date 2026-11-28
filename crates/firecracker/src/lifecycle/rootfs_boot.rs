@@ -83,7 +83,7 @@ impl DriverConfig {
             .manifest
             .admit(
                 &binding.target.reference,
-                &self.rootfs_boot_contract()?,
+                &self.rootfs_boot_contract_for_origin(&binding.manifest.intent.origin)?,
                 binding.manifest.intent.disk_bytes,
             )
             .map_err(invalid)?;
