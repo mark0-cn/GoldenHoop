@@ -1,5 +1,39 @@
 # Progress
 
+The active candidate implements a durable actual rootfs capability probe. It
+requires original source continuation, isolated pinned inspection, independent
+cold boot, fresh execution, post-content-GC disk independence and positive
+source/target/inspector/content collection. Cache reuse checks the current
+provider/image/runtime context and re-observes original resource absence.
+Interrupted checks authorize cleanup only, and optional failure keeps basic
+native lifecycle available without rootfs support. The initial protected root
+Linux run passes format, strict workspace/all-target clippy and509 Rust tests,
+including two new probe recovery/identity cases. The shared validation status
+correction is now incorporated. [Final Linux checks](evidence/m4-rootfs-capability-linux-status.json)
+pass strict workspace/all-target clippy and509 Rust tests; the [Windows check](evidence/m4-rootfs-capability-windows-initial.json)
+passes format, strict workspace/all-target clippy,349 Rust and36 SDK tests.
+Both reports bind the same423 unchanged inputs. Both exact local check images
+are positively collected, including [the final image](evidence/m4-rootfs-capability-status-image-collection.json).
+See [the probe contract](rootfs-public.md).
+
+The prerequisite bridge actual run46165685639 is terminal failed after18 groups:
+isolated disk inspection and original inspector collection passed, but the
+strict Ready retry equality exposed missing source status fields in `validate`.
+The shared correction preserves the equality requirement and records retry
+payloads. Source2eff8cf remains the base of this independent worktree; corrected
+bridge CI/KVM and probe/public REST/both SDK/CLI acceptance are still required.
+Corrected bridge source7beaa708 has passed full CI46168892116 and actual
+KVM46168965034 is live; follow that original run before integration.
+The new targeted public rootfs workflow submits actual REST, synchronous and
+asynchronous Python SDK and Rust client/CLI operations, creates two targets with
+different task ceilings, checks fresh execution tables/counters, deletes source
+content while targets remain writable, and kills/reconnects worker and manager
+at full VM capacity. It collects original native/provider/content/reference
+owners after drain. Its [preflight](evidence/m4-rootfs-public-fixture-preflight.json)
+establishes Python syntax and CLI flag wiring only; actual execution is pending.
+Public cancellation/earlier allocation faults remain separate required coverage.
+No full M4-M6 acceptance is claimed.
+
 The next M4 increment bridges rootfs native operations and worker reconciliation.
 It adds permanent source-bound unused-capture closure, original-operation recovery,
 strict Ready/copy projections and native target collection, including the

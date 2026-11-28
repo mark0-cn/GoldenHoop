@@ -1,13 +1,55 @@
 # Rootfs public lifecycle foundations
 
-The internal types, native adapter and worker transactions do not yet advertise
-a public rootfs capability. A configured actual capability probe and public
-REST/both SDK/CLI acceptance remain required, alongside immutable templates.
+The accepted internal foundations do not yet establish public rootfs support.
+This candidate adds a configured actual capability probe; its real KVM/provider
+gate and public REST/both SDK/CLI acceptance remain required, alongside immutable
+templates. Production support cannot come from configuration or synthetic tests.
 The accepted private native gates remain documented in [rootfs-coldboot.md](rootfs-coldboot.md).
 These internal foundations are accepted on source868d27f by
 [full CI46157959346](evidence/m4-rootfs-public-store-ci-46157959346.json):413
 verified inputs and850 Rust/72 SDK passes across two jobs. This is separate from
 actual public rootfs backend acceptance.
+
+## Configured actual capability probe under validation
+
+The native profile adds `rootfs_snapshot` only after an actual disk capture,
+original source recovery, pinned isolated inspection, independent target boot,
+completed guest execution and physical collection. The probe keeps its source
+command running while the target receives a fresh agent execution table. It
+checks independent source/target writes after source content collection and an
+exact target retry. Where installation limits permit, the source uses32 workload
+tasks and the target64; the protected image configuration remains separately
+pinned. No memory restoration claim or retained execution binding is created.
+
+A private durable intent records the original source, target, requests, capture,
+operation and execution IDs before effects. Recovery only collects those original
+owners. It never resumes an interrupted check or starts another target using an
+adopted reference. Missing original ownership cannot prove absence. The collector
+separately checks source VM absence, original target/reference closure, existing
+inspector resource collection, independent disk absence and zero reserved bytes.
+Errors remain recorded and cannot promote failed cleanup into capability support.
+
+Successful probe receipts can be reused only within the same configuration,
+host boot and PID namespace, with a current read-only daemon/image/runtime
+preflight. Reuse also re-observes the original resource absence and closures.
+The provider fingerprint includes its identity, host boot, pinned image ID,
+server version and configured runc/runsc entries. That preflight alone does not
+prove inspection. History is bounded; original IDs are retained rather than
+evicted for reuse. Optional probe or cleanup failure leaves the verified basic
+native lifecycle available while omitting rootfs support and recording a reason.
+
+Two protected local tests exercise durable intent reconstruction, cleanup of an
+unstarted check, source/target resource identity, missing original ownership and
+foreign source/reference rejection. They close and verify their temporary paths
+on both success and assertion failure. They exercise no KVM or provider and grant
+no hardware acceptance. The initial root Linux format/strict workspace/all-target
+clippy/full workspace run passes509 Rust tests on its frozen source, including
+these two cases. The final source including the shared status correction also
+passes509 on Linux and349 Rust/36 SDK tests on Windows, with423 identical inputs.
+The new public workflow and fixtures have passed syntax/help preflight only;
+actual REST/both SDK/CLI, full-capacity restart and physical collection acceptance
+remain pending. Earlier public allocation/cancellation fault coverage remains
+required separately.
 
 ## Native and worker bridge under validation
 

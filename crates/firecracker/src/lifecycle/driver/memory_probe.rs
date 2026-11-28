@@ -406,7 +406,12 @@ impl NativeEngine {
         Ok(())
     }
 
-    async fn probe_write(&self, handle: &RuntimeHandle, path: &str, value: &[u8]) -> Result<()> {
+    pub(super) async fn probe_write(
+        &self,
+        handle: &RuntimeHandle,
+        path: &str,
+        value: &[u8],
+    ) -> Result<()> {
         if !matches!(
             self.rpc(
                 handle,
@@ -422,7 +427,7 @@ impl NativeEngine {
         }
         Ok(())
     }
-    async fn probe_read(&self, handle: &RuntimeHandle, path: &str) -> Result<Vec<u8>> {
+    pub(super) async fn probe_read(&self, handle: &RuntimeHandle, path: &str) -> Result<Vec<u8>> {
         let AgentResponse::File { data_base64 } = self
             .rpc(
                 handle,
@@ -437,7 +442,7 @@ impl NativeEngine {
         };
         Ok(STANDARD.decode(data_base64)?)
     }
-    async fn probe_stdout(&self, handle: &RuntimeHandle, job: Uuid) -> Result<String> {
+    pub(super) async fn probe_stdout(&self, handle: &RuntimeHandle, job: Uuid) -> Result<String> {
         let AgentResponse::Events(events) = self
             .rpc(handle, &AgentRequest::Events { id: job, after: 0 })
             .await?
