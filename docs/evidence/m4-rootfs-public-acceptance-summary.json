@@ -1,0 +1,21 @@
+{
+  "timestamp": "2026-11-28T18:51:15.876710+00:00",
+  "result": "passed",
+  "source_commit": "7cbc3c0e692ba2bdb498f7b206d9796ef1cd424d",
+  "source_tree": "c0e62ad59fffda8662ea5a0f3be576f8bb1ca40d",
+  "prior_main": "e79f69e6e9b1a7f2a9f1124eac2c0d482bf30f72",
+  "ci_run": 46176375139,
+  "actual_run": 46176413002,
+  "ci_archive": "m4-rootfs-public-finalization-ci-46176375139.json",
+  "actual_archive": "m4-rootfs-public-46176413002-archive.json",
+  "actual_report": "m4-rootfs-public-46176413002-actual.json",
+  "ci_rust_tests": 885,
+  "ci_sdk_tests": 72,
+  "actual_groups": 14,
+  "ci_verified_inputs": 424,
+  "actual_verified_inputs": 441,
+  "cleanup": "complete",
+  "native_generations_collected": 6,
+  "original_target_references_closed": 3,
+  "scope": "Configured baseline image public RootfsSnapshot after the actual pinned capability probe. Prepared-image origin, prepared memory continuation, templates, volumes and full M4-M6 remain unaccepted."
+}

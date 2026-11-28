@@ -1,0 +1,13 @@
+{
+  "timestamp": "2026-11-28T18:30:32.963527+00:00",
+  "result": "passed",
+  "source_report": "m4-rootfs-public-finalization-linux.json",
+  "image": {
+    "id": "sha256:7f0d7254d7f6851c161241cbcc339021e354413fa6dd1a90f49d7fd17b0b332e",
+    "tag": "goldenhoop-rootfs-public-finalization-check:67b4f1e9",
+    "owner": "67b4f1e9-edcd-4028-8e5b-bc77db2987c3",
+    "collection": "required"
+  },
+  "image_absent": true,
+  "containers_absent": true
+}

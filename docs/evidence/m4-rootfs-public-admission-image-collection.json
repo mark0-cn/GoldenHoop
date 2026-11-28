@@ -1,0 +1,13 @@
+{
+  "timestamp": "2026-11-28T17:54:53.299142+00:00",
+  "result": "passed",
+  "source_report": "m4-rootfs-public-admission-linux.json",
+  "image": {
+    "id": "sha256:fad99e7ca64aa975ae8cae3489b1107f54ea84e90b5d5385949d5330985765a1",
+    "tag": "goldenhoop-rootfs-admission-check:67b4f1e9",
+    "owner": "67b4f1e9-edcd-4028-8e5b-bc77db2987c3",
+    "collection": "required"
+  },
+  "image_absent": true,
+  "containers_absent": true
+}

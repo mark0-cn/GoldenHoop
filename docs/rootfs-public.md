@@ -1,15 +1,57 @@
 # Rootfs public lifecycle foundations
 
-The internal types, native adapter and worker transactions do not yet advertise
-a public rootfs capability. A configured actual capability probe and public
-REST/both SDK/CLI acceptance remain required, alongside immutable templates.
+The configured baseline public lifecycle is [accepted](evidence/m4-rootfs-public-acceptance-summary.json)
+on source7cbc3c0 by full CI885 Rust/72 SDK checks and14 actual KVM groups.
+The public gate covers REST, both Python SDKs, Rust CLI, independent targets,
+content GC, original-generation recovery and pre-allocation cancellation, with
+Complete physical and reference collection. Each installation still requires
+the configured actual pinned capability probe before publishing RootfsSnapshot.
+Prepared origins, immutable templates and full M4-M6 remain separate work.
 The accepted private native gates remain documented in [rootfs-coldboot.md](rootfs-coldboot.md).
 These internal foundations are accepted on source868d27f by
 [full CI46157959346](evidence/m4-rootfs-public-store-ci-46157959346.json):413
 verified inputs and850 Rust/72 SDK passes across two jobs. This is separate from
 actual public rootfs backend acceptance.
 
-## Accepted native and worker bridge
+## Configured actual capability probe
+
+The native profile adds `rootfs_snapshot` only after an actual disk capture,
+original source recovery, pinned isolated inspection, independent target boot,
+completed guest execution and physical collection. The probe keeps its source
+command running while the target receives a fresh agent execution table. It
+checks independent source/target writes after source content collection and an
+exact target retry. Where installation limits permit, the source uses32 workload
+tasks and the target64; the protected image configuration remains separately
+pinned. No memory restoration claim or retained execution binding is created.
+
+A private durable intent records the original source, target, requests, capture,
+operation and execution IDs before effects. Recovery only collects those original
+owners. It never resumes an interrupted check or starts another target using an
+adopted reference. Missing original ownership cannot prove absence. The collector
+separately checks source VM absence, original target/reference closure, existing
+inspector resource collection, independent disk absence and zero reserved bytes.
+Errors remain recorded and cannot promote failed cleanup into capability support.
+
+Successful probe receipts can be reused only within the same configuration,
+host boot and PID namespace, with a current read-only daemon/image/runtime
+preflight. Reuse also re-observes the original resource absence and closures.
+The provider fingerprint includes its identity, host boot, pinned image ID,
+server version and configured runc/runsc entries. That preflight alone does not
+prove inspection. History is bounded; original IDs are retained rather than
+evicted for reuse. Optional probe or cleanup failure leaves the verified basic
+native lifecycle available while omitting rootfs support and recording a reason.
+
+The accepted source passes frozen Windows351 Rust/36 SDK and Linux512 Rust
+checks on424 identical inputs, followed by full CI885/72 and the441-input actual
+public gate. The first failed public run46170292083 exposed memory-only routing
+and retains historical Unknown final cleanup. The second46173136002 exposed the
+inspector-Collected/outer-Ready race and has Complete cleanup. Both diagnoses are
+preserved. A validated successful result awaiting the outer Ready write remains
+Pending; a missing result or inspector error still fails. Only Ready can authorize
+restoration. Original-source release retries remain bound to their original
+handle even after later source collection, and cannot release a later fence.
+
+## Native and worker bridge accepted separately
 
 The native source store now retains source-bound admission and refusal records.
 The admission precedes the capture mutex and reservation acknowledgement. A
@@ -50,14 +92,12 @@ Ten worker tests exercise actual SQLite and worker reconstruction with synthetic
 runtime observations. Four native projection tests use synthetic authenticated
 response shapes, and four store-outcome tests use actual local protected files
 and a fixture process. These do not establish KVM or public capability support.
-The [actual bridge gate](evidence/m4-rootfs-public-bridge-acceptance-summary.json)
-passes37 groups on source7beaa708, including native unused capture/target closure,
-manager death, original copy observations and the new target collector alongside
-the retained independent-boot and partial-copy fault cases. Its424 inputs are
-byte-verified; original native/provider/content collection and three target
-reference closures are confirmed. Full CI46168892116 passes878 Rust/72 SDK tests
-across two jobs on421 verified runtime inputs. Public capability and actual
-REST/both SDK/CLI acceptance remain separate.
+The bridge on source7beaa708 is accepted separately by full CI46168892116 and
+actual KVM46168965034:37 groups,424 verified inputs, Complete collection and
+three closed target references. The exact accepted evidence and checkout
+collection are preserved in [main](https://github.com/mark0-cn/GoldenHoop/tree/e79f69e6e9b1a7f2a9f1124eac2c0d482bf30f72/docs/evidence).
+The configured public capability probe and REST/both SDK/CLI gate are accepted
+separately by actual run46176413002 above.
 
 Public capture/restore of prepared-image sources remains explicitly unsupported
 until its separate origin projection is implemented and accepted. This does not
