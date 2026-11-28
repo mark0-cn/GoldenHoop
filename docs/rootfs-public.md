@@ -50,8 +50,10 @@ The new public workflow and fixtures have passed syntax/help preflight only;
 actual REST/both SDK/CLI, full-capacity restart and physical collection acceptance
 remain pending. Earlier public allocation/cancellation fault coverage remains
 required separately.
+Full CI46170152091 passes880 Rust/72 SDK checks across two jobs with423 verified
+inputs; actual public run46170292083 remains pending.
 
-## Native and worker bridge under validation
+## Native and worker bridge accepted separately
 
 The native source store now retains source-bound admission and refusal records.
 The admission precedes the capture mutex and reservation acknowledgement. A
@@ -92,9 +94,12 @@ Ten worker tests exercise actual SQLite and worker reconstruction with synthetic
 runtime observations. Four native projection tests use synthetic authenticated
 response shapes, and four store-outcome tests use actual local protected files
 and a fixture process. These do not establish KVM or public capability support.
-The extended hardware fixture will test native unused capture/target closure,
-manager death, original copy observations and the new target collector alongside
-the retained independent-boot and partial-copy fault cases. It is pending.
+The bridge on source7beaa708 is accepted separately by full CI46168892116 and
+actual KVM46168965034:37 groups,424 verified inputs, Complete collection and
+three closed target references. The exact accepted evidence and checkout
+collection are preserved in [main](https://github.com/mark0-cn/GoldenHoop/tree/e79f69e6e9b1a7f2a9f1124eac2c0d482bf30f72/docs/evidence).
+The new capability probe and public REST/both SDK/CLI gate require their own
+actual acceptance.
 
 Public capture/restore of prepared-image sources remains explicitly unsupported
 until its separate origin projection is implemented and accepted. This does not
