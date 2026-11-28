@@ -149,6 +149,91 @@ fn restore_preflight_refuses_unconfigured_prepared_or_widened_feature_inputs() {
 }
 
 #[test]
+fn prepared_capture_projection_and_restore_admission_pin_the_original_name_without_job_io() {
+    let (mut cfg, mut capture, mut manifest) = fixture();
+    let (prepared, info) = super::super::image::tests::fixture();
+    cfg.prepared_images = prepared.prepared_images;
+    let image = info.reference.to_string();
+    capture.source.image = image.clone();
+    manifest.rootfs_origin = Some(crate::rootfs::RootfsOrigin::Prepared {
+        image: info.reference.id,
+        generation: info.reference.generation,
+        manifest_sha256: info.reference.manifest_sha256.clone(),
+        disk: crate::rootfs::RootfsArtifact {
+            sha256: info.manifest.disk.sha256,
+            size_bytes: info.manifest.disk.size_bytes,
+        },
+    });
+    validate(&cfg, &capture).unwrap();
+    let MemoryCaptureState::Ready {
+        manifest: public,
+        reference,
+    } = project(&cfg, &capture, ready(&manifest)).unwrap().state
+    else {
+        panic!("not Ready")
+    };
+    let mut target = capture.source.clone();
+    target.id = Uuid::new_v4();
+    target.state = SandboxState::Pending;
+    target.observed_at = None;
+    let mut request = CreateSandbox::new(PROFILE, image.clone());
+    request.resources = target.resources.clone();
+    request.ttl_seconds = 300;
+    let restoration = goldenhoop_runtime::MemoryRestoreRequest {
+        snapshot_id: capture.id,
+        restoration: Uuid::new_v4(),
+        source: capture.handle.clone(),
+        target,
+        request,
+        manifest: *public,
+        reference,
+    };
+    assert_eq!(
+        restore_request(&cfg, &restoration).unwrap().request.image,
+        image
+    );
+    for field in 0..3 {
+        let mut altered = manifest.clone();
+        if field == 0 {
+            altered.rootfs_origin = None;
+        } else if let Some(crate::rootfs::RootfsOrigin::Prepared {
+            image,
+            manifest_sha256,
+            ..
+        }) = &mut altered.rootfs_origin
+        {
+            if field == 1 {
+                *image = Uuid::new_v4();
+            } else {
+                *manifest_sha256 = "f".repeat(64);
+            }
+        }
+        assert!(project(&cfg, &capture, ready(&altered)).is_err());
+    }
+    let mut widened = restoration.clone();
+    widened.request.feature_limit = Some(Default::default());
+    assert_eq!(
+        restore_request(&cfg, &widened).unwrap_err().code,
+        ErrorCode::UnsupportedCapability
+    );
+    widened = restoration.clone();
+    widened.request.child_budget = Some(Default::default());
+    assert_eq!(
+        restore_request(&cfg, &widened).unwrap_err().code,
+        ErrorCode::UnsupportedCapability
+    );
+    cfg.prepared_images = None;
+    assert_eq!(
+        validate(&cfg, &capture).unwrap_err().code,
+        ErrorCode::UnsupportedCapability
+    );
+    assert_eq!(
+        restore_request(&cfg, &restoration).unwrap_err().code,
+        ErrorCode::UnsupportedCapability
+    );
+}
+
+#[test]
 fn verified_ready_projection_binds_full_manifest_and_omits_private_native_data() {
     let (cfg, request, manifest) = fixture();
     let observed = project(&cfg, &request, ready(&manifest)).unwrap();

@@ -3,7 +3,7 @@ use super::*;
 use crate::rootfs::RootfsOrigin;
 use goldenhoop_image_builder::{Content, RootfsGuestConfig, RootfsInspectionInventory};
 
-fn prepared_fixture() -> (
+pub(in crate::lifecycle) fn prepared_fixture() -> (
     DriverConfig,
     RootfsCaptureRequest,
     serde_json::Value,
@@ -141,7 +141,7 @@ fn prepared_rootfs_projection_binds_original_image_and_fixed_guest_assets_withou
     assert!(restore_request(&changed, &restore).is_err());
 }
 
-fn source_journal(cfg: &DriverConfig) -> VmJournal {
+pub(in crate::lifecycle) fn source_journal(cfg: &DriverConfig) -> VmJournal {
     VmJournal {
         format: 1,
         owner: VmOwner {

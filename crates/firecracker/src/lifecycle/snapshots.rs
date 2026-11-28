@@ -24,14 +24,16 @@ pub(super) fn restore_request(
         .and_then(|id| Uuid::parse_str(id).ok())
         .ok_or_else(inconsistent)?;
     if cfg.checkpoints.is_none()
-        || request.target.image != cfg.image
+        || cfg
+            .validate_memory_image_name(&request.target.image)
+            .is_err()
         || request.request.child_budget.is_some()
         || request.request.feature_limit.is_some()
         || request.request.network != NetworkPolicy::default()
     {
         return Err(ApiError::new(
             ErrorCode::UnsupportedCapability,
-            "native memory restoration requires the configured baseline and isolated source feature set",
+            "native memory restoration requires a configured image policy and isolated source feature set",
         ));
     }
     if source_generation.is_nil()
@@ -72,7 +74,11 @@ pub(super) fn validate(
     request: &MemoryCaptureRequest,
 ) -> std::result::Result<(), ApiError> {
     request.validate_identity()?;
-    if cfg.checkpoints.is_none() || request.source.image.starts_with("prepared:") {
+    if cfg.checkpoints.is_none()
+        || cfg
+            .validate_memory_image_name(&request.source.image)
+            .is_err()
+    {
         return Err(ApiError::new(
             ErrorCode::UnsupportedCapability,
             "native memory continuation is unavailable for this configured source",
@@ -196,6 +202,10 @@ pub(super) fn project(
                 .backend_ref
                     != request.handle.backend_ref
                 || manifest.resources != request.source.resources
+                || cfg
+                    .memory_image_name(manifest.rootfs_origin.as_ref())
+                    .map_err(|_| inconsistent())?
+                    != request.source.image
                 || manifest.reference().map_err(|_| inconsistent())? != reference
             {
                 return Err(inconsistent());

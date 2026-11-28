@@ -1,0 +1,21 @@
+{
+  "timestamp": "2026-11-28T21:05:08.550698+00:00",
+  "result": "failed",
+  "command": [
+    "cargo",
+    "vendor",
+    "--quiet",
+    "--locked",
+    "--offline",
+    "--versioned-dirs",
+    "--no-delete",
+    "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\work\\goldenhoop-cargo-vendor-34651477cf05"
+  ],
+  "exit_code": 101,
+  "cargo_lock_sha256": "34651477cf0550d3fe28517bde6c23db9f4d8c5e420341e85512dda9aed0a5ab",
+  "path": "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\work\\goldenhoop-cargo-vendor-34651477cf05",
+  "log_sha256": "5285fbc4a9641a3abcac15a2bdb149cc1065c7e4678e9a1420785f03744dc1c0",
+  "source": "Existing local Cargo cache; no network permitted by this command",
+  "scope": "Dependency-input setup only; no compilation or runtime acceptance",
+  "diagnostic_tail": "error: failed to sync\n\nCaused by:\n  failed to download packages for C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\outputs\\GoldenHoop-memory-prepared\n\nCaused by:\n  failed to download `bumpalo v3.20.4`\n\nCaused by:\n  attempting to make an HTTP request, but --offline was specified\n"
+}

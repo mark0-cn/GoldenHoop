@@ -1,7 +1,7 @@
 use super::*;
 use goldenhoop_image_builder::{Content, PreparedImage};
 
-fn fixture() -> (DriverConfig, ReadyImageInfo) {
+pub(in crate::lifecycle) fn fixture() -> (DriverConfig, ReadyImageInfo) {
     let content = Content {
         sha256: "a".repeat(64),
         size_bytes: 512,

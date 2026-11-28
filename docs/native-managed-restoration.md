@@ -2,8 +2,10 @@
 
 This increment wires the already accepted private continuation loader into the
 durable native manager and per-generation supervisor. It does not register the
-public MemorySnapshot capability. Baseline images in the same installation are
-the current input; prepared images are refused explicitly.
+public MemorySnapshot capability. The later [prepared-memory candidate](prepared-memory.md)
+also binds policy-backed prepared sources to their sealed manifest and protected
+boot proof. Its actual prepared-image gate remains separate from the accepted
+configured-baseline continuation evidence below.
 
 The private root manager call is `checkpoint_restore` with a `restore` object
 containing `sandbox`, `request`, `reference` and `restoration`. The request binds
