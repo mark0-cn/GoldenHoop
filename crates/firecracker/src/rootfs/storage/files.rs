@@ -29,6 +29,10 @@ impl Identity {
 #[serde(deny_unknown_fields)]
 struct Binding {
     format: u16,
+    /// Written before any durable content pin. Older strict readers refuse this
+    /// field instead of silently collecting content they do not know is held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content_pins: Option<u16>,
     installation: Uuid,
     store: Uuid,
     path: PathBuf,
@@ -239,6 +243,7 @@ impl Directory {
         metadata_file(&quota)?;
         let binding = Binding {
             format: 1,
+            content_pins: None,
             installation,
             store,
             path: path.to_owned(),
@@ -263,6 +268,7 @@ impl Directory {
             || m.uid() != 0
             || m.mode() & 0o7777 != 0o700
             || binding.format != 1
+            || binding.content_pins.is_some_and(|version| version != 1)
             || installation.is_nil()
             || binding.installation != installation
             || binding.store.is_nil()
@@ -295,14 +301,56 @@ impl Directory {
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&self.path)?;
         let m = file.metadata()?;
+        let current: Binding = attribute(&file, ROOT)?;
+        let mut expected = self.binding.clone();
+        // A new logical reference may upgrade an already open legacy handle.
+        // Every original inode/path/quota binding must still be identical.
+        expected.content_pins = current.content_pins;
         if !m.is_dir()
             || m.uid() != 0
             || m.mode() & 0o7777 != 0o700
             || Identity::of(&parent)? != self.binding.parent
             || Identity::of(&file)? != self.binding.directory
-            || attribute::<Binding>(&file, ROOT)? != self.binding
+            || current != expected
+            || current.content_pins.is_some_and(|version| version != 1)
+            || self.binding.content_pins.is_some() && current.content_pins.is_none()
         {
             return Err(invalid("rootfs store was replaced").into());
+        }
+        Ok(())
+    }
+    /// The caller holds the original exclusive quota mutex. The directory
+    /// capability is durable before a pin or its closed tombstone is published.
+    pub(super) fn enable_content_pins(&self) -> Result<()> {
+        self.current()?;
+        let mut binding: Binding = attribute(&self.file, ROOT)?;
+        if binding.content_pins == Some(1) {
+            return Ok(());
+        }
+        binding.content_pins = Some(1);
+        let bytes = serde_json::to_vec(&binding)?;
+        if unsafe {
+            libc::fsetxattr(
+                self.file.as_raw_fd(),
+                ROOT.as_ptr(),
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                libc::XATTR_REPLACE,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error().into());
+        }
+        self.file.sync_all()?;
+        if attribute::<Binding>(&self.file, ROOT)? != binding {
+            return Err(invalid("rootfs content-pin capability publication differs").into());
+        }
+        Ok(())
+    }
+    pub(super) fn require_content_pins(&self) -> Result<()> {
+        self.current()?;
+        if attribute::<Binding>(&self.file, ROOT)?.content_pins != Some(1) {
+            return Err(invalid("rootfs content-pin capability is absent").into());
         }
         Ok(())
     }
@@ -370,6 +418,8 @@ impl Directory {
                 }
             } else if name.starts_with("boot-") && name.ends_with(".json") {
                 super::boots::validate_pending(self, name, bytes)?;
+            } else if name.starts_with("pin-") && name.ends_with(".json") {
+                super::pins::validate_pending(self, name, bytes)?;
             } else if (name.starts_with("admission-") || name.starts_with("refusal-"))
                 && name.ends_with(".json")
             {

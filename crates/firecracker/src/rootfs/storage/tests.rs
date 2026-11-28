@@ -2,6 +2,7 @@
 //! tests do not establish KVM pause, guest thaw or actual isolated inspection.
 use super::*;
 mod outcomes;
+mod pins;
 use goldenhoop_image_builder::{InspectedFile, RootfsInspectionReport};
 use std::{
     io::Write,

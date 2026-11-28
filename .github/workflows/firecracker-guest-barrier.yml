@@ -6,7 +6,7 @@ on:
         description: Private guest barrier to validate
         type: choice
         default: memory
-        options: [memory, rootfs, producer, inspector, coldboot, public-rootfs, prepared-rootfs, prepared-memory]
+        options: [memory, rootfs, producer, inspector, coldboot, public-rootfs, prepared-rootfs, prepared-memory, template-pins]
 permissions:
   contents: read
 env:
@@ -96,3 +96,6 @@ jobs:
   prepared-memory:
     if: inputs.component == 'prepared-memory'
     uses: ./.github/workflows/firecracker-memory-prepared.yml
+  template-pins:
+    if: inputs.component == 'template-pins'
+    uses: ./.github/workflows/firecracker-template-pins.yml

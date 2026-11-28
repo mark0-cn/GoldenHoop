@@ -1,5 +1,22 @@
 # Progress
 
+The [native template content-reference candidate](native-template-content-pins.md)
+passes [local frozen-source validation](evidence/m4-template-pins-local-validation.json):
+353 Windows Rust/36 SDK and529 GNU Rust checks, format and strict workspace/
+all-target clippy on431 identical inputs. All26 affected storage cases are covered,
+including real SIGKILL during pending pin publication/closure, immutable identity,
+independent-copy handoff, active-reference quotas and a missing capability marker.
+Both exact local test images are positively collected. The
+[containerd/OpenSandbox/Serde review](evidence/m4-template-pins-upstream-review.json)
+records applicability and the legacy-decoder inference boundary. Private native
+pins bind version/publication/source/digest, hold content independently of a
+manager process and close permanently. A synced capability marker prevents
+legacy strict decoders from ignoring these references. The separate17-group
+KVM fixture passes [static/interface preflight](evidence/m4-template-pins-observation-preflight.json)
+only; actual native reference/guest/GC/recovery acceptance remains required.
+Public immutable template/version catalog and allocations, separate volume
+snapshots, final combined M4 stage and M5-M6 remain incomplete.
+
 Prepared-memory is [integrated and verified on main](evidence/m4-memory-prepared-main-integration.json).
 Mergeef9604c passes [main CI46194495664](evidence/m4-memory-prepared-main-ci-46194495664.json):897
 Rust/72 SDK checks on the same428 inputs. All452 inputs from the17-group actual
