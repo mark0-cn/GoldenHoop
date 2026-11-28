@@ -427,7 +427,7 @@ fn overlay_assets(
     install(
         &root,
         "etc/goldenhoop/guest.json",
-        &b"{\"control_port\":52,\"pids\":256}\n"[..],
+        crate::PREPARED_GUEST_CONFIG,
         0o644,
     )?;
     install(&root, "etc/machine-id", io::empty(), 0o644)?;

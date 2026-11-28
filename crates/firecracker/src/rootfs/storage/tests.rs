@@ -187,6 +187,9 @@ fn native_rootfs_boot_keeps_file_default_pids_separate_from_target_limits() {
     std::fs::set_permissions(&vm, std::fs::Permissions::from_mode(0o700)).unwrap();
     let manifest = fixture.manifest.clone();
     let boot = &manifest.intent.boot;
+    let RootfsOrigin::Configured { disk: original } = &manifest.intent.origin else {
+        panic!("configured origin required")
+    };
     let asset = |sha: &str, size| Artifact {
         path: fixture.source.clone(),
         sha256: sha.into(),
@@ -199,10 +202,10 @@ fn native_rootfs_boot_keeps_file_default_pids_separate_from_target_limits() {
             firecracker: asset(&boot.firecracker_sha256, 512),
             jailer: asset(&boot.jailer_sha256, 512),
             kernel: asset(&boot.kernel.sha256, boot.kernel.size_bytes),
-            rootfs: asset(&manifest.disk.sha256, manifest.disk.size_bytes),
+            rootfs: asset(&original.sha256, original.size_bytes),
         },
         supervisor: asset(&boot.firecracker_sha256, 512),
-        image: format!("sha256:{}", manifest.disk.sha256),
+        image: format!("sha256:{}", original.sha256),
         prepared_images: None,
         checkpoints: None,
         rootfs: Some(RootfsCapturePolicy {
@@ -252,6 +255,9 @@ fn native_rootfs_boot_keeps_file_default_pids_separate_from_target_limits() {
     binding.validate(&cfg, &record).unwrap();
     let mut changed = cfg.clone();
     changed.rootfs.as_mut().unwrap().guest.pids = 512;
+    assert!(binding.validate(&changed, &record).is_err());
+    let mut changed = cfg.clone();
+    changed.artifacts.rootfs.sha256 = manifest.disk.sha256.clone();
     assert!(binding.validate(&changed, &record).is_err());
     let mut changed = cfg;
     changed.rootfs.as_mut().unwrap().guest_config.sha256 = "f".repeat(64);

@@ -99,9 +99,15 @@ collection are preserved in [main](https://github.com/mark0-cn/GoldenHoop/tree/e
 The configured public capability probe and REST/both SDK/CLI gate are accepted
 separately by actual run46176413002 above.
 
-Public capture/restore of prepared-image sources remains explicitly unsupported
-until its separate origin projection is implemented and accepted. This does not
-remove prepared images, templates, volumes or the remaining M4-M6 roadmap work.
+This independent candidate implements prepared-image origin projection, but it
+is not accepted or advertised on main. It pins the canonical original prepared
+reference, the administrator's agent/init inventory and the exact guest-config
+bytes installed by the format1 builder. Recapturing a restored independent disk
+preserves that original configured/prepared origin instead of treating its
+current disk digest as a new configured image. Original preparation jobs and
+source blobs are not restore authority. Prepared memory continuation, actual
+prepared-origin KVM validation, templates, volumes and the remaining M4-M6 work
+remain separate requirements.
 
 Schema22 adds `rootfs_snapshot_restorations`, keyed by target, beside the existing
 single-use memory restoration table. Its frozen request includes the original
