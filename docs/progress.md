@@ -15,6 +15,11 @@ passes format, strict workspace/all-target clippy,349 Rust and36 SDK tests.
 Both reports bind the same423 unchanged inputs. Both exact local check images
 are positively collected, including [the final image](evidence/m4-rootfs-capability-status-image-collection.json).
 See [the probe contract](rootfs-public.md).
+[Full CI46170152091](evidence/m4-rootfs-capability-ci-46170152091.json) passes both
+jobs on runtime source9707ae6, with423 byte-verified inputs and880 Rust/72 SDK
+aggregate passes, including the static guest ABI/musl checks. The dispatch-only
+follow-up93d6881 preserves those423 inputs. Actual public run46170292083 is live
+on that frozen source and has not established public acceptance yet.
 
 The prerequisite bridge actual run46165685639 is terminal failed after18 groups:
 isolated disk inspection and original inspector collection passed, but the
@@ -22,8 +27,12 @@ strict Ready retry equality exposed missing source status fields in `validate`.
 The shared correction preserves the equality requirement and records retry
 payloads. Source2eff8cf remains the base of this independent worktree; corrected
 bridge CI/KVM and probe/public REST/both SDK/CLI acceptance are still required.
-Corrected bridge source7beaa708 has passed full CI46168892116 and actual
-KVM46168965034 is live; follow that original run before integration.
+Corrected bridge source7beaa708 passes full CI46168892116 and actual
+KVM46168965034 with37 groups,424 inputs and Complete collection. It is
+[accepted and promoted to main](https://github.com/mark0-cn/GoldenHoop/commit/e79f69e6e9b1a7f2a9f1124eac2c0d482bf30f72).
+Its completed checkout is positively collected after preserving3819 tracked
+files in main. This independent candidate still starts from source2eff8cf;
+integration must preserve the accepted bridge evidence and frozen423 inputs.
 The new targeted public rootfs workflow submits actual REST, synchronous and
 asynchronous Python SDK and Rust client/CLI operations, creates two targets with
 different task ceilings, checks fresh execution tables/counters, deletes source
