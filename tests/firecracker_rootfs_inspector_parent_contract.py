@@ -73,7 +73,8 @@ def exercise(handle, primary, cfg, manager, call, rpc, record, report):
     assert first['result']['inspection']['inventory'] == cfg['rootfs']['inventory']
     assert first['result']['inspection']['guest_config']['content'] == cfg['rootfs']['guest_config']
     seen['ready'] = dict(status=ready, journal=first, collection=resources_absent(first))
-    assert call(dict(operation='rootfs_validate', handle=handle, capture=primary)) == ready
+    seen['ready_retry'] = call(dict(operation='rootfs_validate', handle=handle, capture=primary))
+    assert seen['ready_retry'] == ready
     assert meta(primary)['inspection_job'] == first
     report['cases'].append('actual_Rust_parent_streams_original_disk_and_authorizes_pinned_runsc_only_after_host_enforcement_then_collects_before_Ready')
     report['cases'].append('rootfs_ready_inspector_exact_retry_preserves_original_journal_and_never_reauthorizes_or_recreates_resources')

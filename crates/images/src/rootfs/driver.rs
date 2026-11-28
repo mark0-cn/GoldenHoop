@@ -71,6 +71,41 @@ impl RootfsInspector {
     pub fn reserve(&self, intent: InspectionIntent) -> io::Result<InspectionState> {
         InspectionState::reserve(intent, self.engine.clone(), self.boot)
     }
+    /// Read-only cache binding. A configured image or runtime name alone never
+    /// proves inspection; the caller still needs a previously completed probe.
+    pub async fn capability_context(&self, image: &str) -> io::Result<String> {
+        if !image_id(image) {
+            return Err(invalid("rootfs inspector image is not immutable"));
+        }
+        let info = bounded(self.docker.info()).await?;
+        let runtimes = info
+            .runtimes
+            .ok_or_else(|| invalid("rootfs inspector runtimes are absent"))?;
+        if info.id.as_deref() != Some(self.engine.as_str())
+            || !runtimes.contains_key("runc")
+            || !runtimes.contains_key("runsc")
+        {
+            return Err(invalid("rootfs inspector provider or runtimes differ"));
+        }
+        let actual = bounded(self.docker.inspect_image(image)).await?;
+        if actual.id.as_deref() != Some(image) {
+            return Err(invalid("rootfs inspector pinned image is absent"));
+        }
+        let mut digest = Sha256::new();
+        digest.update(b"goldenhoop.rootfs-inspector-provider.v1\0");
+        digest.update(
+            serde_json::to_vec(&(
+                &self.engine,
+                self.boot,
+                image,
+                info.server_version,
+                &runtimes["runc"],
+                &runtimes["runsc"],
+            ))
+            .map_err(io::Error::other)?,
+        );
+        Ok(format!("{:x}", digest.finalize()))
+    }
     async fn container(
         &self,
         state: &InspectionState,

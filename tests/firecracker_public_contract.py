@@ -23,7 +23,8 @@ def recovery_program(nonce, workspace='/workspace'):
             "print('once',end='')")
 
 
-def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_contract=False):
+def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_contract=False,
+          rootfs_contract=False, inspector_image=None, inspector_owner=None):
     report = {'result': 'failed', 'cleanup': 'unknown', 'cases': [], 'observations': {},
               'scope': 'basic native public lifecycle only; full M4 remains unaccepted'}
     database = fixture / 'public.db'
@@ -67,7 +68,7 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
         with logs[name].open('ab') as output:
             processes[name] = subprocess.Popen(args, stdin=subprocess.DEVNULL,
                                                stdout=output, stderr=subprocess.STDOUT, env=env)
-        until = time.monotonic() + (720 if memory_contract else 180)
+        until = time.monotonic() + (720 if memory_contract or rootfs_contract else 180)
         while len(event_lines(name, event)) <= before:
             assert processes[name].poll() is None, f'public {name} exited before readiness'
             assert time.monotonic() < until, f'public {name} readiness deadline'
@@ -126,6 +127,10 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
                'max_ttl_seconds': 300}
         if memory_contract:
             cfg['checkpoints'] = {'max_bytes': 4 * 1024**3, 'max_checkpoints': 2}
+        if rootfs_contract:
+            from firecracker_rootfs_producer_contract import policy
+            cfg['rootfs'] = policy(inspector_image, inspector_owner, boot['rootfs']['size'], inspector_parent=True)
+            cfg['capacity'].update(memory_bytes=4*1024**3, max_vms=3)
         config.write_text(json.dumps(cfg)); config.chmod(0o600)
         manager = Manager(native, config, cfg)
         manager.start()
@@ -137,9 +142,19 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
         expected = {'commands', 'files', 'pause', 'network_isolation', 'artifacts'}
         if memory_contract:
             expected.add('memory_snapshot')
+        if rootfs_contract:
+            expected.add('rootfs_snapshot')
         assert set(profiles[0]['capabilities']) == expected, (profiles, [json.loads(path.read_text()) for path in (root / 'memory-probes').glob('*.json')])
         report['observations']['profiles'] = profiles
-        report['cases'].append('native_only_worker_probes_real_KVM_with_no_Docker_profiles_or_connection')
+        report['cases'].append('native_only_worker_rootfs_probe_requires_real_KVM_and_pinned_runsc_inspection'
+                               if rootfs_contract else 'native_only_worker_probes_real_KVM_with_no_Docker_profiles_or_connection')
+        if rootfs_contract:
+            from firecracker_rootfs_public_contract import exercise
+            exercise(client, endpoint, token, cli, native, config, fixture, root,
+                     manager, start, stop, report, sandboxes, memory_snapshots)
+            report['scope'] = 'actual native public rootfs capture, two independent targets, content GC and same-generation recovery; full M4-M6 remain unaccepted'
+            report['result'] = 'passed'
+            return report
         if memory_contract:
             from firecracker_memory_public_contract import exercise
             exercise(client, endpoint, token, cli, native, config, fixture, root,
@@ -282,7 +297,7 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
         cleanup_errors = []
         collection_attempt_errors = []
         records = []
-        if memory_contract and client:
+        if (memory_contract or rootfs_contract) and client:
             # Use public desired state while the worker is still alive. This
             # also closes an admitted target that never acquired a VM journal.
             for sid in sandboxes:
@@ -398,6 +413,17 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
             report['observations']['checkpoints_after_final_collection'] = captures
         if collection_attempt_errors:
             report['collection_attempt_errors']=collection_attempt_errors
+        if rootfs_contract and manager:
+            try:
+                from firecracker_rootfs_public_contract import collect
+                report['observations']['rootfs_final_collection'] = collect(manager.cfg, manager, native, config, fixture)
+            except Exception as error:
+                cleanup_errors.append(f'final rootfs original-owner collection: {type(error).__name__}: {error}')
+                try:
+                    from firecracker_rootfs_inspector_parent_contract import observe_owned
+                    report['observations']['rootfs_remaining_provider_resources'] = observe_owned(manager.cfg)
+                except Exception as observation_error:
+                    report['observations']['rootfs_provider_observation_error'] = str(observation_error)
         report['observations']['service_log_tails'] = {name: path.read_text(errors='replace')[-5000:]
                                                        for name, path in logs.items() if path.exists()}
         report['cleanup'] = 'complete' if not cleanup_errors else 'unknown'
