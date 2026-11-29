@@ -36,6 +36,14 @@ pub struct InternalRestoreCall {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct InternalTemplateAllocationCall {
+    pub template_id: uuid::Uuid,
+    pub request: goldenhoop_protocol::AllocateTemplateVersion,
+    pub idempotency_key: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InternalArtifactCall {
     pub artifact_id: uuid::Uuid,
 }

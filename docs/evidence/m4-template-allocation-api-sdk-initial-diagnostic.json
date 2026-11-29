@@ -1,0 +1,13 @@
+{
+  "timestamp": "2026-11-29T03:41:56.504830+00:00",
+  "result": "failed",
+  "scope": "New SDK wire contracts: one passed, one incorrect retry-fixture expectation; actual CLI contract passed",
+  "owner": "76b3e42a-8bac-4114-84ac-017c1a432093",
+  "source_files_sha256": {
+    "crates/client/tests/template_allocations.rs": "72e9d4c05b9cbcac4acbfac41c3de62d924e330912d6ef86ad95ad339dd7a861"
+  },
+  "error": "SDK correctly surfaced a structured BackendUnavailable503 ApiError; test incorrectly expected transport-level automatic retry",
+  "source_review": "crates/client/src/lib.rs send automatically retries transport failures with original key; HTTP errors are returned for explicit caller retry, matching existing catalog wire contracts",
+  "correction": "Assert structured error first, then explicitly retry the same version and key; verify identical wire bytes and original target/operation",
+  "production_transport_policy_changed": false
+}

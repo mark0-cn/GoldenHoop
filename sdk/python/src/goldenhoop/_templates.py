@@ -12,6 +12,32 @@ def uid(value):
     return result
 
 
+def allocation_request(value):
+    try:
+        result = body(value)
+        if set(result) != {"version_id"}:
+            raise ProtocolError("allocation requires one explicit immutable version")
+        result["version_id"] = uid(result["version_id"])
+        return result
+    except (TypeError, ValueError, KeyError, AttributeError):
+        raise ProtocolError("invalid template allocation request") from None
+
+
+def allocation(value, template_id=None, version_id=None, target_id=None):
+    try:
+        template, version, target = uid(value["template_id"]), uid(value["version_id"]), uid(value["sandbox"]["id"])
+        digest = value["version_sha256"]
+        operation(value["operation"], target)
+        if (template_id is not None and template != template_id or version_id is not None and version != version_id
+                or target_id is not None and target != target_id or not isinstance(digest, str) or len(digest) != 64
+                or any(c not in "0123456789abcdef" for c in digest)
+                or any(not isinstance(value["sandbox"].get(k), str) or not value["sandbox"][k] for k in ("profile", "image"))):
+            raise ProtocolError("template allocation differs from original version or target")
+    except (KeyError, TypeError, AttributeError):
+        raise ProtocolError("invalid template allocation response") from None
+    return value
+
+
 def create_request(value):
     try:
         result = body(value)

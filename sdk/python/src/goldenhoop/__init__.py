@@ -5,7 +5,7 @@ from ._protocol import (
     SessionSpec, SessionControl, SessionControlError,
     CodeContextSpec, CodeRunSpec, CodeRunOutput, CodeObservationError,
     CreateIsolatedSession, CreateSnapshot, RestoreSnapshot,
-    CreateTemplate, TemplateSpec, PublishTemplateVersion,
+    CreateTemplate, TemplateSpec, PublishTemplateVersion, AllocateTemplateVersion,
 )
 from .client import Client, SandboxLease
 from .async_client import AsyncClient, AsyncSandboxLease
@@ -17,5 +17,5 @@ __all__ = [
     "SessionSpec", "SessionControl", "SessionControlError",
     "CodeContextSpec", "CodeRunSpec", "CodeRunOutput", "CodeObservationError",
     "CreateIsolatedSession", "CreateSnapshot", "RestoreSnapshot",
-    "CreateTemplate", "TemplateSpec", "PublishTemplateVersion",
+    "CreateTemplate", "TemplateSpec", "PublishTemplateVersion", "AllocateTemplateVersion",
 ]

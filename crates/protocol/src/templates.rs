@@ -1,5 +1,5 @@
 //! Public catalog resources. Native references and receipts never cross this API.
-use crate::{ApiError, CommandSpec, CreateSandbox, Operation};
+use crate::{ApiError, CommandSpec, CreateSandbox, Operation, Sandbox};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -26,6 +26,22 @@ pub struct PublishTemplateVersion {
     pub definition: TemplateSpec,
     /// None means there must be no current version, including on exact retries.
     pub expected_current: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AllocateTemplateVersion {
+    /// Always explicit. A moving current pointer cannot redirect an exact retry.
+    pub version_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TemplateAllocation {
+    pub template_id: Uuid,
+    pub version_id: Uuid,
+    pub version_sha256: String,
+    pub sandbox: Sandbox,
+    pub operation: Operation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

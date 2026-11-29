@@ -15,6 +15,8 @@ pub enum KeyPermission {
     /// Explicit catalog management authority; public routes also require All
     /// resources and ordinary Read/Write. Does not grant sandbox allocation.
     Templates,
+    /// Global template-to-sandbox allocation; separate from catalog management.
+    TemplateUse,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +88,7 @@ pub enum AuditAction {
     Artifact,
     Credential,
     Template,
+    TemplateAllocate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -100,6 +100,40 @@ fn page(
     Ok(())
 }
 impl Client {
+    pub async fn allocate_template_version(
+        &self,
+        template: Uuid,
+        request: &AllocateTemplateVersion,
+        key: &str,
+    ) -> Result<TemplateAllocation> {
+        identity(template)?;
+        identity(request.version_id)?;
+        let value: TemplateAllocation = Self::json(
+            self.send(
+                Method::POST,
+                &format!("v1/templates/{template}/allocations"),
+                Some(
+                    serde_json::to_value(request)
+                        .map_err(|_| Error::Protocol("invalid allocation request"))?,
+                ),
+                Some(key),
+            )
+            .await?,
+        )
+        .await?;
+        allocation(&value, Some(template), Some(request.version_id), None)?;
+        Ok(value)
+    }
+
+    pub async fn template_allocation(&self, target: Uuid) -> Result<TemplateAllocation> {
+        identity(target)?;
+        let value: TemplateAllocation = self
+            .get(&format!("v1/sandboxes/{target}/template-allocation"))
+            .await?;
+        allocation(&value, None, None, Some(target))?;
+        Ok(value)
+    }
+
     pub async fn create_template(
         &self,
         request: &CreateTemplate,
@@ -260,4 +294,32 @@ impl Client {
         operation(&value, version_id, None)?;
         Ok(value)
     }
+}
+
+fn allocation(
+    value: &TemplateAllocation,
+    template: Option<Uuid>,
+    version: Option<Uuid>,
+    target: Option<Uuid>,
+) -> Result<()> {
+    identity(value.template_id)?;
+    identity(value.version_id)?;
+    identity(value.sandbox.id)?;
+    operation(&value.operation, value.sandbox.id, None)?;
+    if template.is_some_and(|id| id != value.template_id)
+        || version.is_some_and(|id| id != value.version_id)
+        || target.is_some_and(|id| id != value.sandbox.id)
+        || value.version_sha256.len() != 64
+        || !value
+            .version_sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || value.sandbox.profile.is_empty()
+        || value.sandbox.image.is_empty()
+    {
+        return Err(Error::Protocol(
+            "template allocation differs from its original version or target",
+        ));
+    }
+    Ok(())
 }

@@ -127,6 +127,18 @@ enum KeyCommand {
 
 #[derive(Subcommand)]
 enum TemplateCommand {
+    Allocate {
+        id: Uuid,
+        #[arg(long)]
+        version: Uuid,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+        #[arg(long)]
+        no_wait: bool,
+    },
+    Allocation {
+        sandbox: Uuid,
+    },
     Create {
         name: String,
         #[arg(long)]
@@ -627,6 +639,59 @@ async fn run(args: Args) -> CliResult<u8> {
     match args.command {
         Command::Profiles => print_json(&client.profiles().await?)?,
         Command::Templates { command } => match command {
+            TemplateCommand::Allocate {
+                id,
+                version,
+                idempotency_key,
+                no_wait,
+            } => {
+                let key = key(idempotency_key);
+                eprintln!("idempotency_key={key}");
+                let created = client
+                    .allocate_template_version(
+                        id,
+                        &AllocateTemplateVersion {
+                            version_id: version,
+                        },
+                        &key,
+                    )
+                    .await?;
+                eprintln!(
+                    "template_id={id} version_id={version} sandbox_id={} operation_id={}",
+                    created.sandbox.id, created.operation.id
+                );
+                if no_wait {
+                    print_json(&created)?;
+                } else {
+                    client
+                        .wait_operation(created.operation.id, Duration::from_secs(300))
+                        .await?;
+                    let value = client.template_allocation(created.sandbox.id).await?;
+                    let now_millis = i64::try_from(
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)?
+                            .as_millis(),
+                    )?;
+                    if value.template_id != id
+                        || value.version_id != version
+                        || value.version_sha256 != created.version_sha256
+                        || value.operation.id != created.operation.id
+                        || value.operation.state != OperationState::Succeeded
+                        || value.sandbox.state != SandboxState::Running
+                        || value.sandbox.cleanup != CleanupState::Pending
+                        || value.sandbox.expires_at.timestamp_millis() <= now_millis
+                    {
+                        return Err(Error::Protocol(
+                            "original template target is not confirmed Running",
+                        )
+                        .into());
+                    }
+                    print_json(&value)?;
+                }
+            }
+            TemplateCommand::Allocation { sandbox } => {
+                print_json(&client.template_allocation(sandbox).await?)?
+            }
             TemplateCommand::Create {
                 name,
                 idempotency_key,

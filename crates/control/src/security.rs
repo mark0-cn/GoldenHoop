@@ -131,6 +131,9 @@ fn permission(pattern: &str, method: &Method) -> Option<KeyPermission> {
 }
 
 fn action(pattern: &str, method: &Method) -> AuditAction {
+    if pattern == "/v1/templates/{id}/allocations" && method == Method::POST {
+        return AuditAction::TemplateAllocate;
+    }
     if pattern.starts_with("/v1/templates") {
         return AuditAction::Template;
     }
@@ -152,6 +155,7 @@ fn action(pattern: &str, method: &Method) -> AuditAction {
         Some(KeyPermission::Execute) => AuditAction::Execute,
         Some(KeyPermission::Network) => AuditAction::Network,
         Some(KeyPermission::Templates) => AuditAction::Template,
+        Some(KeyPermission::TemplateUse) => AuditAction::TemplateAllocate,
         None => AuditAction::Unknown,
     }
 }
@@ -172,7 +176,9 @@ async fn resource(store: &Store, namespace: &str, id: Uuid) -> Result<Uuid, ApiE
         "snapshots" => store.snapshot(id).await?.snapshot.source_sandbox_id,
         "operations" => {
             let target = store.operation(id).await?.resource_id;
-            if let Some(source) = store.snapshot_operation_source(id).await? {
+            if let Some(original) = store.template_allocation_operation_target(id).await? {
+                original
+            } else if let Some(source) = store.snapshot_operation_source(id).await? {
                 source
             } else if store.sandbox(target).await.is_ok() {
                 target
@@ -196,9 +202,12 @@ async fn authorize(
         return Err(denied());
     }
     if pattern.starts_with("/v1/templates") {
-        if !key.permissions.contains(&KeyPermission::Templates)
-            || !matches!(key.resources, KeyResources::All)
-        {
+        let grant = if pattern == "/v1/templates/{id}/allocations" && method == Method::POST {
+            KeyPermission::TemplateUse
+        } else {
+            KeyPermission::Templates
+        };
+        if !key.permissions.contains(&grant) || !matches!(key.resources, KeyResources::All) {
             return Err(denied());
         }
         let target = uri

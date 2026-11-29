@@ -1,0 +1,42 @@
+{
+  "timestamp": "2026-11-29T03:55:02.141510+00:00",
+  "result": "passed",
+  "windows_rust": 404,
+  "windows_sdk": 43,
+  "linux_changed_component_rust": 204,
+  "verified_inputs": 466,
+  "linux_components": [
+    "goldenhoop-store",
+    "goldenhoop-control",
+    "goldenhoop-client",
+    "goldenhoop-cli"
+  ],
+  "strict_format_and_workspace_all_target_lint": "passed",
+  "new_worker_contracts": 4,
+  "new_http_contracts": 3,
+  "new_rust_sdk_contracts": 2,
+  "new_actual_cli_contracts": 1,
+  "new_python_contracts": 3,
+  "initial_fixture_failures_retained_and_corrected": true,
+  "owner_resources": {
+    "images": "positively_absent",
+    "containers": "positively_absent",
+    "volumes": "positively_absent"
+  },
+  "public_allocation_routes_implemented": true,
+  "public_template_execution_capability_advertised": false,
+  "actual_public_template_target_acceptance": "unverified",
+  "unchanged_privileged_native_inputs": 110,
+  "baseline_full_native_fault_source": "28b24e9343fa75ddc1720458581aabc7b979db7d",
+  "baseline_full_linux_rust": 575,
+  "full_privileged_native_fault_regression": "retained for combined template stage acceptance",
+  "scope": "Public explicit-version allocation and target reads, separate global TemplateUse grant, exact original-pin preflight and durable retry, redacted views, SDK/CLI; synthetic native receipts. Actual allocation targets/startup/volumes and complete M4-M6 remain required.",
+  "evidence_sha256": {
+    "m4-template-allocation-api-windows-frozen.json": "9e7872ac687b50f70c5929ebb23a73640c8e865b4dc211832ffa9cb407ccc779",
+    "m4-template-allocation-api-linux-components.json": "8622f03dec42c49f8b30ee002918d23a419294827dbf202a38bd3f79b4dce879",
+    "m4-template-allocation-api-image-collection.json": "d3881af75bb0d39bca8089553e7a75663812509e4cef56a034269e8a5fef75b9",
+    "m4-template-allocation-api-http-initial-diagnostic.json": "1ce8535f7427ca7287d40bf2b6e48302cc5577255aedc7740a0f2832d47d3447",
+    "m4-template-allocation-api-sdk-initial-diagnostic.json": "1338ad9a6030c050b3a47f8f4a1f0232d98bc80c952726ff0b5c3e1ab62fb75c",
+    "m4-template-allocations-main-ci-46219830199.json": "fc8410d6705fd62773f5507c9b3273eb141066cd0b40471fb1ec85850679e220"
+  }
+}

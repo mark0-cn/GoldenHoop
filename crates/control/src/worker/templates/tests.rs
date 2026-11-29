@@ -1,5 +1,6 @@
 //! Real SQLite/worker reopen and scheduling with synthetic native pin replies.
 //! No content, VM, guest, inspector or actual manager IPC acceptance is claimed.
+mod allocation;
 use super::*;
 use async_trait::async_trait;
 use futures_util::FutureExt;
@@ -67,6 +68,9 @@ impl Backend {
 }
 #[async_trait]
 impl RuntimeDriver for Backend {
+    fn validate_rootfs_restore(&self, request: &RootfsRestoreRequest) -> Result<(), ApiError> {
+        request.validate_identity()
+    }
     fn supports_rootfs_pins(&self) -> bool {
         true
     }

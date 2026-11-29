@@ -18,6 +18,8 @@ use sqlx::{
 use std::{future::Future, panic::AssertUnwindSafe};
 use tower::ServiceExt;
 use uuid::Uuid;
+#[path = "templates_http/allocations.rs"]
+mod allocations;
 #[path = "templates_http/versions.rs"]
 mod versions;
 const ADMIN: &str = "template-http-admin-fixture-token-0123456789";

@@ -17,6 +17,7 @@ mod restorations;
 mod rootfs_restorations;
 mod sessions;
 mod snapshots;
+mod template_allocations;
 mod templates;
 
 use std::{
@@ -318,6 +319,10 @@ impl Worker {
             .route(
                 "/internal/restorations",
                 post(restorations::create).layer(DefaultBodyLimit::max(64 * 1024)),
+            )
+            .route(
+                "/internal/template-allocations",
+                post(template_allocations::create).layer(DefaultBodyLimit::max(8192)),
             )
             .route("/internal/diagnostics", post(diagnostics))
             .route("/internal/artifact-content", post(artifacts::content))

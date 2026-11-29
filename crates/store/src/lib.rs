@@ -32,7 +32,7 @@ pub use snapshots::{SnapshotCaptureDispatch, SnapshotExecutionCandidate, StoredS
 mod templates;
 pub use templates::{
     FrozenTemplateDefinition, StoredTemplate, StoredTemplateAllocation, StoredTemplateVersion,
-    TemplateDefinition, TemplateVersionPhase,
+    TemplateDefinition, TemplateVersionPhase, template_public_error,
 };
 
 use std::{path::Path, time::Duration};
