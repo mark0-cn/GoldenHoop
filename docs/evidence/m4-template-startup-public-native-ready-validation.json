@@ -1,13 +1,13 @@
 {
-  "timestamp": "2026-11-29T10:09:25.020555+00:00",
+  "timestamp": "2026-11-29T10:30:35.492197+00:00",
   "result": "passed_software_only",
-  "scope": "Host Artifacts composition and observed native startup request admission with a source-bound public lifecycle/RAM gate; corrected actual public startup acceptance remains unverified.",
+  "scope": "Unchanged validated native startup implementation with corrected raw guest/host identity assertions in the actual lifecycle/RAM gate. Corrected public startup acceptance remains unverified.",
   "windows_workspace_tests": 430,
   "windows_sdk_tests": 43,
   "GNU_component_and_native_tests": 297,
   "source_inputs": 481,
   "format_strict_workspace_all_target_lint_schema": "passed",
-  "actual_gate_preflight": "m4-template-startup-native-admission-preflight.json",
+  "actual_gate_preflight": "m4-template-startup-guest-identity-preflight.json",
   "preflight_files": 9,
   "expected_actual_groups": 19,
   "main_public_startup_enabled": false,
@@ -16,7 +16,7 @@
   "reports_sha256": {
     "m4-template-startup-native-admission-windows.json": "98cd5372db9530efb78a492ecf92f8d4d9e9e32a9578ddc077ea9dcba4d64263",
     "m4-template-startup-native-admission-linux.json": "9171e5c4621c17b687688a3e57da5c80117ea3f8306aabda076b6b65576e018e",
-    "m4-template-startup-native-admission-preflight.json": "dfce848701edb313b74beba9d7c758a3a3ed37b775a2d110d11ae47376208df6"
+    "m4-template-startup-guest-identity-preflight.json": "2ed29ae8493e8944282e1ae48c59f9dd19aa722e6fcae6508529e7489ece982d"
   },
   "previous_private_acceptance": "m4-template-startup-native-acceptance.json",
   "product_source_reports": [
@@ -39,6 +39,16 @@
       "result": "failed",
       "cleanup": "Complete",
       "cause": "Native create request feature allowlist omitted already observed TemplateStartup; publication and API allocation admission passed, before target VMM reservation"
+    },
+    {
+      "run": 46250989420,
+      "source": "5a3e511eadd3d6d7f8912a7a8709e725e3347acf",
+      "archive": "m4-template-startup-public-native-46250989420-archive.json",
+      "result": "failed",
+      "cleanup": "Complete",
+      "cause": "The private raw AgentResponse execution uses a nil sandbox UUID; host Worker::normalize validates its task and projects the public target UUID. The fixture wrongly required the raw guest value to already contain that host identity.",
+      "total_groups_passed": 11,
+      "public_groups_passed": 5
     }
   ],
   "corrected_behavior": "Native create admits TemplateStartup only from its current actually-probed profile. Unsupported features and resource guards remain unchanged. Host Artifacts composition and admitted exact-retry identity are retained.",
@@ -57,5 +67,8 @@
     "input_contract": "startup",
     "ref": "codex/m4-template-startup-public-native-gate-20261129",
     "main_capability_unchanged": true
-  }
+  },
+  "fixture_only_correction": "m4-template-startup-guest-identity-diagnosis.json",
+  "verified_unchanged_product_inputs": 481,
+  "previous_actual_gate_preflight": "m4-template-startup-native-admission-preflight.json"
 }

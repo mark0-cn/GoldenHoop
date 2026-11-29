@@ -1,5 +1,29 @@
 # Progress
 
+The native-admission source5a3e511 passes
+[CI46250959130](evidence/m4-template-startup-public-native-candidate-ci-46250959130.json):
+1079 Rust/86 SDK checks on481 Git-exact inputs. Its
+[original KVM46250989420](evidence/m4-template-startup-public-native-46250989420-archive.json)
+passes11 of19 total groups, including five public groups for finite exit0,
+nonzero/timeout failure, cancellation and paused absolute expiry. All13 native
+generations are physically absent after Complete collection. The gate then
+fails its raw execution sandbox-identity assertion during the unacknowledged
+Start cut, before that recovery case can be accepted.
+
+The [fixture diagnosis](evidence/m4-template-startup-guest-identity-diagnosis.json)
+identifies the protocol mismatch: the guest execution has a nil sandbox UUID;
+host Worker::normalize supplies the admitted public target identity. The original
+assertion omitted its raw reply, so that missing value is not presented as a
+recorded observation. The corrected fixture requires the exact task UUID, nil
+raw guest identity, authenticated original runtime handle and SQLite target,
+then original public execution/target/start time after actual worker SIGKILL.
+Raw replies are retained before assertions. All481 validated product inputs
+remain byte-identical, so the existing430 Windows Rust/43 SDK and297 GNU checks
+remain applicable. The refreshed nine-file preflight passes for the same19
+groups. No Rust runtime or public contract changes in this correction. Public
+startup acceptance remains pending; main235cae9 stays disabled. Volumes, combined
+M4 and M5-M6 remain required.
+
 The corrected Artifacts candidate a1e897f passes
 [CI46248397690](evidence/m4-template-startup-public-native-candidate-ci-46248397690.json):
 1078 Rust/86 SDK checks on481 Git-exact product inputs. Its

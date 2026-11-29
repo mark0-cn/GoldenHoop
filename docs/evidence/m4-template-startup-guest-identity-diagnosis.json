@@ -1,0 +1,41 @@
+{
+  "timestamp": "2026-11-29T10:30:35.492197+00:00",
+  "result": "confirmed_raw_guest_identity_fixture_mismatch_corrected",
+  "original_run": 46250989420,
+  "source": "5a3e511eadd3d6d7f8912a7a8709e725e3347acf",
+  "raw_sha256": "d05353320aa5c8d2f1ab1a43430fc5b41e8a27edc87886d7ddcd0854e31f988a",
+  "original_result": "failed",
+  "original_cleanup": "complete",
+  "original_total_groups_passed": 11,
+  "original_public_groups_passed": 5,
+  "original_native_absence_observations": 13,
+  "cause": "The private raw AgentResponse execution uses a nil sandbox UUID; host Worker::normalize validates its task and projects the public target UUID. The fixture wrongly required the raw guest value to already contain that host identity.",
+  "evidence_limitation": "The original combined assertion did not preserve its raw reply. The producer and transport/normalization source establish the incompatible expectation; no missing original wire value is reconstructed as an observation.",
+  "correction": "Require the exact execution UUID and strictly nil raw guest sandbox identity, independently validate the authenticated original runtime handle/SQLite target, preserve the raw reply before assertions, then require the same public execution/target/start time after the actual worker SIGKILL.",
+  "local_source_proof": {
+    "crates/agent/src/service.rs": "ea050dffdc89f043d073bbb10594f26b2fa0fccf186544bd5680cd83a16f08f2",
+    "crates/firecracker/src/lifecycle.rs": "c275262c3bd342f9cd6de21b52c76ac0d060ccba725bf2efcc22ffed2b7bddc6",
+    "crates/firecracker/src/lifecycle/manager.rs": "2eeb81fed3c7e2ea0672dd348decedf8116354ce7937716d254d9920efb7b2bc",
+    "crates/control/src/worker/executions.rs": "62564c3742f17d6df4e529402f23306ecdf1234b3e1eb6b1b2a2c60f6d1b5ff1"
+  },
+  "upstream_comparison": {
+    "project": "OpenSandbox",
+    "commit": "a4f445319d4c60894c031fe15e5f4ff829abc750",
+    "path": "components/execd/pkg/runtime/types.go",
+    "blob_sha": "8ed26187156876fc5b95644b7d55a5ff43355977",
+    "sha256": "cbd1c5860de7390489c73065efe24094bdb3e49a63fc57559306eb995bdab433",
+    "url": "https://github.com/opensandbox-group/OpenSandbox/blob/a4f445319d4c60894c031fe15e5f4ff829abc750/components/execd/pkg/runtime/types.go",
+    "observed": "A command-allocation hook binds execution correlation before other hooks or response initialization.",
+    "applicability": "Comparison only: execution correlation and lifecycle identity have separate owners. GoldenHoop nil/public UUID expectations are established by its own Rust protocol, not inferred from OpenSandbox."
+  },
+  "verified_unchanged_product_inputs": 481,
+  "reused_software_reports": [
+    "m4-template-startup-native-admission-windows.json",
+    "m4-template-startup-native-admission-linux.json"
+  ],
+  "preflight": "m4-template-startup-guest-identity-preflight.json",
+  "expected_actual_groups": 19,
+  "public_actual_acceptance": "unverified",
+  "main_startup_enabled": false,
+  "all_original_native_absence_observations_verified": true
+}

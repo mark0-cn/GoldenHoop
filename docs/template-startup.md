@@ -1,5 +1,18 @@
 # Template startup execution and continuation
 
+The [third actual public run](evidence/m4-template-startup-public-native-46250989420-archive.json)
+passes11 total/five public groups through finite success, nonzero/timeout,
+cancellation and paused expiry, with Complete collection of13 native generations.
+The unacknowledged Start case then fails a fixture assertion that treats a raw
+guest sandbox UUID as an already-normalized public host identity. The
+[correction](evidence/m4-template-startup-guest-identity-diagnosis.json) requires
+the exact task UUID and nil guest identity together with the original host handle
+and SQLite target, then checks the public execution/target after actual recovery.
+It retains the raw reply before assertions. The original reply was not recorded;
+the diagnosis follows the exact Rust producer/transport/normalization sources.
+All481 validated product inputs are unchanged. Fresh gate preflight passes;
+corrected19-group actual acceptance remains required and main remains disabled.
+
 Template publication/new allocation now combine the live native runtime profile
 with the same worker's separately probed host storage support. Artifacts requires
 registered available storage and live Files/Available; this composition grants
