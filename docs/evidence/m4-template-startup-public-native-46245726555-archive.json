@@ -1,0 +1,28 @@
+{
+  "timestamp": "2026-11-29T09:20:51.036191+00:00",
+  "run_id": 46245726555,
+  "url": "https://github.com/mark0-cn/GoldenHoop/actions/runs/46245726555",
+  "head_sha": "277fcf8050bac53ed22dd94c94d48f913e896348",
+  "conclusion": "failure",
+  "workflow": ".github/workflows/firecracker-template-allocation.yml",
+  "artifact_id": 15304281855,
+  "artifact_zip_sha256": "eb833d09acd662862b3c521ddab83a54fbf2564bdc51feec614f075c0adb5a8d",
+  "file": "m4-template-startup-public-native-46245726555-actual.json",
+  "sha256": "05618d5834d2dd364a07495323d14b9619db8f80045d33fc2b4a6fd793cc9127",
+  "result": "failed",
+  "scope": "Actual public template startup/RAM gate; volumes and complete M4-M6 remain separate.",
+  "verified_source_files": 510,
+  "verified_product_inputs": 481,
+  "cleanup": "complete",
+  "cases": [
+    "corrupt_kernel_digest_refused_before_launch_with_confirmed_collection",
+    "bounded_digest_verified_artifact_copies",
+    "actual_guest_ping_over_authenticated_vsock",
+    "jailed_uid_pid_namespace_cgroup_seccomp_observed",
+    "guest_file_write_read_remove_nonce",
+    "actual_uid1000_command_nnp_caps_pids_no_nic_and_no_host_authority",
+    "public:actual_configured_probes_and_prepared_capture_bind_public_startup_authority_after_original_image_GC"
+  ],
+  "error": "{'id': '2881c414-f8cc-4b6a-bcd2-0d2db3e197a3', 'template_id': '459ac535-bada-4f31-b626-e99a2fe3dc59', 'snapshot_id': '1a1543b3-473f-42ba-abbb-c3e9868a80da', 'definition': {'defaults': {'profile': 'local-firecracker', 'image': 'prepared:bfadc03d-14de-40f1-b933-3007dd8f477e:49cf223d-3433-4593-b71e-93d6b6a0f7ca:15e135144d53b1eb0f96ea908069363aed4da93795471041d0b40f98b7c1b815', 'resources': {'cpu_millis': 500, 'memory_bytes': 268435456, 'pids': 64}, 'ttl_seconds': 600, 'required_capabilities': ['commands', 'files', 'pause', 'rootfs_snapshot', 'memory_snapshot', 'network_isolation', 'artifacts', 'template_startup'], 'network': {'default_action': 'deny', 'rules': []}, 'metadata': {}}, 'startup': {'argv': ['python3', '-c', \"print('finite-startup',flush=True)\"], 'cwd': '/workspace', 'env': {}, 'timeout_seconds': 60, 'max_output_bytes': 2048}}, 'version_sha256': '7878d6756460de231482c133c992b924d7790944fe3c66881b0fbbe6fa9cb231', 'expected_current': None, 'state': 'closed', 'created_at': '2026-11-29T09:19:16.137502513Z', 'publication_operation': '183b3de5-6c1d-495e-a8b4-43a3188f5db3', 'retire_operation': '84929623-54e3-48b7-b274-546dd6162cd2', 'error': {'code': 'unsupported_capability', 'message': 'template requests an unavailable feature', 'request_id': None, 'retryable': False}}",
+  "log_sha256": "b6ccf5dcc83f7ba3450873a2cf6d3c75de23dcee01c0c1c4f6b97e23fb6d7837"
+}

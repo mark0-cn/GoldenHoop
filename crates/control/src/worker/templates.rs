@@ -7,6 +7,24 @@ use goldenhoop_store::{StoredTemplateVersion, TemplateVersionPhase};
 mod tests;
 
 impl Worker {
+    /// Templates validate the live backend together with this worker's probed
+    /// storage service, just as ordinary sandbox admission does. Backend state
+    /// remains authoritative for every runtime capability.
+    pub(super) fn template_runtime_profile(&self, mut profile: RuntimeProfile) -> RuntimeProfile {
+        profile.capabilities.remove(&Capability::Artifacts);
+        if profile.availability == Availability::Available
+            && profile.capabilities.contains(&Capability::Files)
+            && self.registration.profiles.iter().any(|registered| {
+                registered.id == profile.id
+                    && registered.availability == Availability::Available
+                    && registered.capabilities.contains(&Capability::Artifacts)
+            })
+        {
+            profile.capabilities.insert(Capability::Artifacts);
+        }
+        profile
+    }
+
     pub(super) async fn schedule_template_work(
         self: &Arc<Self>,
         tasks: &mut JoinSet<()>,
@@ -101,7 +119,7 @@ impl Worker {
                     "legacy content-only version has no bound machine defaults",
                 ));
             }
-            let profile = driver.profile_snapshot().await;
+            let profile = self.template_runtime_profile(driver.profile_snapshot().await);
             require_capability(&profile, Capability::RootfsSnapshot)?;
             if value.definition.definition.startup.is_some() {
                 require_capability(&profile, Capability::TemplateStartup)?;

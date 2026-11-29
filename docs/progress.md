@@ -1,5 +1,31 @@
 # Progress
 
+The first public-startup candidate277fcf8 passes
+[CI46245669041](evidence/m4-template-startup-public-native-candidate-ci-46245669041.json):
+1076 Rust/86 SDK checks on481 inputs. Its
+[original KVM46245726555](evidence/m4-template-startup-public-native-46245726555-archive.json)
+fails the first template publication before pin dispatch: the public profile
+includes probed host Artifacts, while template preflight used the raw backend
+profile. Both actual private probes pass; all six native generations and the
+original content/references/provider objects are positively collected. This
+failure does not accept public startup.
+
+The [capability-composition correction](evidence/m4-template-startup-public-native-artifacts-diagnosis.json)
+uses the worker's probed storage registration together with current native
+Files/Available support in publication and new allocation. All other backend
+capabilities remain live checks. Missing storage refuses new effects; accepted
+retries keep the original target/execution. The new regression uses separate
+synthetic host/backend profiles and covers storage loss without replay.
+[Corrected software checks](evidence/m4-template-startup-public-native-ready-validation.json)
+pass430 Windows Rust/43 SDK and296 GNU component/native cases with481 matching
+inputs, format, strict workspace/all-target lint and schema equality. An initial
+GNU fresh-Store::open failure occurred before its test body; the same-source
+16-case diagnostic and full GNU recheck pass without changing production SQLite
+settings. Its [underlying cause remains unconfirmed](evidence/m4-template-startup-public-native-artifacts-init-review.json).
+Both fresh check images are positively collected. The current nine-file gate
+preflight is unchanged; corrected actual public acceptance remains pending.
+Main235cae9 retains startup disabled, with volumes/combined M4/M5-M6 outstanding.
+
 The isolated `codex/m4-template-startup-public-native-gate-20261129` candidate
 adds guarded native TemplateStartup advertisement. It requires the current
 protected rootfs-probe context, format2, checked independent tasks, exact full

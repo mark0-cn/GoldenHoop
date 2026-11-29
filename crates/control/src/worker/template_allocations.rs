@@ -76,7 +76,7 @@ impl Worker {
                 "original template driver is unavailable",
             )
         })?;
-        let profile = driver.profile_snapshot().await;
+        let profile = self.template_runtime_profile(driver.profile_snapshot().await);
         require_capability(&profile, Capability::RootfsSnapshot)?;
         if value.definition.definition.startup.is_some() {
             require_capability(&profile, Capability::TemplateStartup)?;

@@ -2,6 +2,108 @@
 use super::*;
 
 #[tokio::test]
+async fn startup_template_artifacts_use_registered_storage_and_live_backend_without_replaying_admission()
+ {
+    checked(|w, backend, _, _| async move {
+        backend.startup_capable.store(true, Ordering::SeqCst);
+        backend.startup_evidence.store(true, Ordering::SeqCst);
+        assert!(profile().capabilities.contains(&Capability::Artifacts));
+        assert!(
+            !backend
+                .profile_snapshot()
+                .await
+                .capabilities
+                .contains(&Capability::Artifacts)
+        );
+        let mut defaults = CreateSandbox::new(profile().id, "sha256:synthetic-template-image");
+        defaults.required_capabilities.insert(Capability::Artifacts);
+        let published = version_with_startup(
+            &w.store,
+            defaults.clone(),
+            Some(CommandSpec::new(["sh", "-c", "exec sleep 300"])),
+        )
+        .await;
+        w.reconcile_template(published.pin.version).await.unwrap();
+        assert_eq!(
+            w.store
+                .template_version(published.pin.version)
+                .await
+                .unwrap()
+                .phase,
+            goldenhoop_store::TemplateVersionPhase::Ready
+        );
+        let original = w
+            .admit_template_allocation(
+                published.pin.template,
+                published.pin.version,
+                "with-storage",
+            )
+            .await
+            .unwrap();
+        assert!(
+            w.store
+                .sandbox(original.sandbox.id)
+                .await
+                .unwrap()
+                .request
+                .required_capabilities
+                .contains(&Capability::Artifacts)
+        );
+        let mut without_storage = worker(w.store.clone(), backend.clone(), w.artifacts.clone());
+        Arc::get_mut(&mut without_storage)
+            .unwrap()
+            .registration
+            .profiles[0]
+            .capabilities
+            .remove(&Capability::Artifacts);
+        let retry = without_storage
+            .admit_template_allocation(
+                published.pin.template,
+                published.pin.version,
+                "with-storage",
+            )
+            .await
+            .unwrap();
+        assert_eq!(retry.sandbox.id, original.sandbox.id);
+        assert_eq!(retry.startup.unwrap().id, original.startup.unwrap().id);
+        let verifications = backend.verifications.load(Ordering::SeqCst);
+        assert_eq!(
+            without_storage
+                .admit_template_allocation(
+                    published.pin.template,
+                    published.pin.version,
+                    "without-storage"
+                )
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::UnsupportedCapability
+        );
+        assert_eq!(backend.verifications.load(Ordering::SeqCst), verifications);
+        let refused = version_with_startup(
+            &w.store,
+            defaults,
+            Some(CommandSpec::new(["sh", "-c", "exec sleep 300"])),
+        )
+        .await;
+        without_storage
+            .reconcile_template(refused.pin.version)
+            .await
+            .unwrap();
+        assert_eq!(
+            w.store
+                .template_version(refused.pin.version)
+                .await
+                .unwrap()
+                .phase,
+            goldenhoop_store::TemplateVersionPhase::Closed
+        );
+        assert_eq!(backend.verifications.load(Ordering::SeqCst), verifications);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn startup_publication_and_new_allocation_require_fresh_original_content_evidence_but_exact_retry_keeps_identity()
  {
     checked(|w, backend, _, _| async move {

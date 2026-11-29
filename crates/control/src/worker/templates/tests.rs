@@ -16,7 +16,7 @@ use std::{
 };
 
 fn profile() -> RuntimeProfile {
-    serde_json::from_value(serde_json::json!({"id":"template-worker-fixture","placement":"local","isolation":"firecracker","availability":"available","capabilities":["commands","files","pause","network_isolation","rootfs_snapshot"],"max_resources":{"cpu_millis":4000,"memory_bytes":4294967296_u64,"pids":1024},"max_ttl_seconds":3600})).unwrap()
+    serde_json::from_value(serde_json::json!({"id":"template-worker-fixture","placement":"local","isolation":"firecracker","availability":"available","capabilities":["commands","files","pause","network_isolation","rootfs_snapshot","artifacts"],"max_resources":{"cpu_millis":4000,"memory_bytes":4294967296_u64,"pids":1024},"max_ttl_seconds":3600})).unwrap()
 }
 fn uncertain() -> ApiError {
     ApiError::new(ErrorCode::BackendUnavailable, "synthetic lost pin reply")
@@ -197,6 +197,8 @@ impl AgentTransport for Backend {
 impl WorkerDriver for Backend {
     async fn profile_snapshot(&self) -> RuntimeProfile {
         let mut value = profile();
+        // Host storage support is registered separately from the VM backend.
+        value.capabilities.remove(&Capability::Artifacts);
         if self.startup_capable.load(Ordering::SeqCst) {
             value.capabilities.insert(Capability::TemplateStartup);
         }
