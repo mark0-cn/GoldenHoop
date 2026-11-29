@@ -2,7 +2,9 @@
 
 The Rust agent runs as the sandbox supervisor. Its root-owned Unix socket is under /run/goldenhoop (0700 directory, 0600 socket). The worker uses a root Docker exec bridge to issue a bounded JSON request. No agent TCP port or host daemon socket is mounted in the workload.
 
-Normal commands use literal argv, a cleared environment with a small baseline, a workspace directory capability, UID/GID 1000, empty supplementary groups, and no-new-privileges from the runtime. Commands and interactive sessions serialize within each sandbox, while distinct sandboxes run independently. This preserves ordinary file ownership and enables complete descendant collection by workload UID, including children that change process groups.
+Normal commands use literal argv, a cleared environment with a small baseline, a workspace directory capability, UID/GID 1000, empty supplementary groups, and no-new-privileges from the runtime. Container commands and interactive sessions serialize within each sandbox, while distinct sandboxes run independently. This preserves ordinary file ownership and enables complete descendant collection by workload UID, including children that change process groups.
+
+Guest-init now explicitly selects [per-command cgroup ownership](guest-task-ownership.md), retaining UID1000 and shared file access while independently collecting up to four concurrent commands. The agent refuses missing task interfaces or changed ownership and never uses UID-wide cleanup after a task group is admitted. Software checks pass; its18-group actual KVM gate remains unverified, and template startup scheduling is not enabled.
 
 The runtime must provide a private PID namespace, drop all capabilities except SETUID, SETGID, KILL, CHOWN, FOWNER and DAC_OVERRIDE for the trusted supervisor, limit CPU/memory/PIDs, deny networking, protect the rootfs, and mount dedicated runtime/workspace tmpfs filesystems. Ownership and file access capabilities allow the file broker to operate on workload-owned directories. Commands drop to UID 1000 with zero effective capabilities. The environment marker prevents accidental host invocation; it is not an isolation boundary.
 

@@ -1,0 +1,57 @@
+{
+  "timestamp": "2026-11-29T04:41:52.551661+00:00",
+  "result": "source_review_and_initial_compiler_feedback_only",
+  "upstream": [
+    {
+      "project": "runc",
+      "revision": "d0d6f097adccfb5ae23c894c811fd4bacc3e213a",
+      "path": "man/runc-exec.8.md",
+      "blob_sha": "6cd4429256add98561ca181d2f24dd6404112447",
+      "sha256": "5c32f736628ab05f6d6410b9d52c48e210a982da4f852e04e4def82f59994e6a",
+      "url": "https://github.com/opencontainers/runc/blob/d0d6f097adccfb5ae23c894c811fd4bacc3e213a/man/runc-exec.8.md"
+    },
+    {
+      "project": "Linux kernel documentation",
+      "url": "https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html",
+      "sections": [
+        "cgroup.procs",
+        "cgroup.events",
+        "cgroup.kill"
+      ],
+      "scope": "Current web documentation read; no pinned kernel source or actual guest observation is claimed."
+    },
+    {
+      "project": "OpenSandbox",
+      "revision": "4d808c9802f0e8e6aac091da5158467fd5c49b3d",
+      "path": "components/execd/pkg/runtime/initmode_linux.go",
+      "blob_sha": "3771132c25fe16013b8f4c3e291f3a7011d181ee",
+      "sha256": "50f74d34e049de88ff255c1ee82d82d76e69fa1ca9541417e8504f6e8be8bc52",
+      "url": "https://github.com/alibaba/OpenSandbox/blob/4d808c9802f0e8e6aac091da5158467fd5c49b3d/components/execd/pkg/runtime/initmode_linux.go"
+    },
+    {
+      "project": "OpenSandbox",
+      "revision": "4d808c9802f0e8e6aac091da5158467fd5c49b3d",
+      "path": "components/execd/pkg/runtime/command_wait_linux.go",
+      "blob_sha": "dbbfde80331c4478b1281928f899f2ad24b39166",
+      "sha256": "0313a38dd67bbfadef85b4b2f473c1aea46d1c13be5b2ece0e2214b774b4091f"
+    }
+  ],
+  "findings": [
+    "OpenSandbox coordinates ownership, signal delivery and reaping to avoid targeting a recycled PID/PGID. It is not proof of GoldenHoop task cgroup behavior.",
+    "runc documents explicit exec sub-cgroups; GoldenHoop task ownership refuses missing interfaces rather than applying a UID-wide fallback.",
+    "Kernel cgroup.kill kills the subtree and handles concurrent forks/migration; populated0 proves no live members, while tracked PID/start absence and direct child wait separately prove observed reaping.",
+    "The pinned guest kernel is6.18.62; actual guest availability of task interfaces and kernel permissions still requires hardware observations."
+  ],
+  "candidate": [
+    "Explicit guest-init flag enables rooted cgroup2 groups; container legacy command serialization is unchanged.",
+    "Commands keep UID1000 and file ownership. Descriptor membership precedes privilege drop and exec, with CLOEXEC.",
+    "A command group is frozen, original member PID/start identities sampled, killed, root child waited and sampled members observed absent; remove only the original device/inode and verify absence.",
+    "Admission is bounded to4 concurrent commands only in task-group mode. Any unconfirmed group creation/collection stays Unknown and requires whole-sandbox collection.",
+    "Template startup scheduling/capability, volumes and complete M4-M6 remain unimplemented."
+  ],
+  "initial_validation": {
+    "gnu_agent_and_init_all_targets": "passed compilation only",
+    "tests_executed": 0,
+    "initial_command_failure": "Package selector goldenhoop-guest-init did not match; corrected to actual Cargo name goldenhoop-init; original failure retained"
+  }
+}

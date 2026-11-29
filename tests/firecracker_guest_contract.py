@@ -61,6 +61,7 @@ def main():
     parser.add_argument('--source-commit', required=True)
     parser.add_argument('--driver-contract', action='store_true')
     parser.add_argument('--public-contract', action='store_true')
+    parser.add_argument('--agent-task-contract', action='store_true')
     parser.add_argument('--memory-public-contract', action='store_true')
     parser.add_argument('--rootfs-public-contract', action='store_true')
     parser.add_argument('--rootfs-prepared-contract', action='store_true')
@@ -94,8 +95,14 @@ def main():
         parser.error('Rust inspector parent requires the original Rust producer contract')
     if args.rootfs_coldboot_contract and not args.rootfs_inspector_parent_contract:
         parser.error('Rootfs cold boot requires the Rust inspector parent contract')
-    if args.public_contract and (not (args.driver_contract or args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract) or not args.control or not args.cli):
+    if args.public_contract and (not (args.driver_contract or args.agent_task_contract or args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract) or not args.control or not args.cli):
         parser.error('public contract requires a driver or snapshot-public contract, --control and --cli')
+    if args.agent_task_contract:
+        other = [name for name, value in vars(args).items() if name.endswith('_contract')
+                 and name not in ['public_contract', 'agent_task_contract'] and value]
+        if (not args.public_contract or other or args.cgroup_test_manifest or args.prepared_image_placement
+                or args.images_binary or args.builder_image or args.builder_owner):
+            parser.error('guest task ownership requires its separate public gate without other hardware or builder selectors')
     if args.memory_public_contract and (not args.public_contract or args.driver_contract or args.manager_recovery_contract):
         parser.error('public memory restoration is a separate targeted public gate')
     if args.rootfs_public_contract and (not args.public_contract or args.driver_contract or args.memory_public_contract
@@ -185,6 +192,9 @@ def main():
         sources += sorted(p for p in (root / 'crates').rglob('*') if p.is_file() and '__pycache__' not in p.parts)
         sources += sorted((root / 'sdk/python').rglob('*.py')) + [root / 'sdk/python/pyproject.toml']
         sources += [root / 'sdk/python/src/goldenhoop/py.typed']
+    if args.agent_task_contract:
+        sources += [root/'tests/firecracker_agent_task_contract.py', root/'images/host/Dockerfile',
+                    root/'.github/workflows/firecracker-agent-tasks.yml']
     if args.memory_public_contract:
         sources += [root / 'tests/firecracker_memory_public_contract.py', root / '.github/workflows/firecracker-memory-public.yml']
     if args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract:
@@ -437,12 +447,13 @@ def main():
             else:
                 public = public_suite(*tools, binary, boot, fixture, manager_recovery=args.manager_recovery_contract,
                                       memory_contract=args.memory_public_contract, rootfs_contract=args.rootfs_public_contract,
-                                      inspector_image=args.builder_image, inspector_owner=args.builder_owner)
+                                      inspector_image=args.builder_image, inspector_owner=args.builder_owner,
+                                      task_contract=args.agent_task_contract)
             report['public'] = public
             guest_collected = public['cleanup'] == 'complete'
             report['cases'] += ['public:' + case for case in public['cases']]
             report['scope'] = 'actual basic native public API/SDK/CLI lifecycle; snapshots/templates and full M4 remain unaccepted'
-            if args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract:
+            if args.agent_task_contract or args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract:
                 report['scope'] = public['scope']
             assert public['result'] == 'passed' and guest_collected, public.get('error', 'native public collection unconfirmed')
             report['runtime_capabilities_verified'] = True

@@ -24,7 +24,7 @@ def recovery_program(nonce, workspace='/workspace'):
 
 
 def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_contract=False,
-          rootfs_contract=False, inspector_image=None, inspector_owner=None):
+          rootfs_contract=False, inspector_image=None, inspector_owner=None, task_contract=False):
     report = {'result': 'failed', 'cleanup': 'unknown', 'cases': [], 'observations': {},
               'scope': 'basic native public lifecycle only; full M4 remains unaccepted'}
     database = fixture / 'public.db'
@@ -214,6 +214,13 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
         complete(client.resume(sid, str(uuid.uuid4())))
         assert client.read_file(sid, 'native-public.bin') == binary
         report['cases'].append('public_pause_resume_preserves_guest_file')
+
+        if task_contract:
+            from firecracker_agent_task_contract import exercise
+            exercise(client, sid, report, manager, start, stop, record)
+            report['scope'] = ('Actual root-owned per-command guest task groups, same-UID concurrent commands, scoped cancellation/timeout, '
+                'pause and same-generation worker/manager recovery, positive original process/group collection and retained basic public lifecycle. '
+                'Template startup scheduling, volumes and complete M4-M6 remain unaccepted.')
 
         # Keep the actual execution live until the post-restart release, so a
         # transient three-second state cannot be missed by control-plane polls.

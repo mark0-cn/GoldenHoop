@@ -1,0 +1,235 @@
+{
+  "timestamp": "2026-11-29T05:20:04.829897+00:00",
+  "result": "passed",
+  "scope": "Syntax/import/explicit guest and test wiring, generated script compilation and strict mode refusal only; no guest/native effect, task isolation or startup acceptance",
+  "source_files_sha256": {
+    "tests/firecracker_guest_contract.py": "3d2f63a3bf6891347a225329302dd8d8d6c00e33975d3ca7789d411daf68f614",
+    "tests/firecracker_public_contract.py": "72c62ebe1b3df3a265c1da24c5db8219abd6d87499be4e561fe113107494ea5a",
+    "tests/firecracker_agent_task_contract.py": "b6afa850e3a9392717512cbe7338a1d8aa1bd0c911ffeefa6de5148622c67838",
+    ".github/workflows/firecracker-agent-tasks.yml": "90e1efeb5a68d8653b82c2aa14563fbac3a012d01583eb927a8ac8f5c41fba73"
+  },
+  "helper_sha256": "01026809b0cdcd797fdf52f7438b2ce4189ed422f95a8f7f1b52ba989e6b9cce",
+  "generated_program_sha256": [
+    "57fca1f3697e0e65d01d813e339d473f26a907b3271ba0a2ea5f6cb2bc9dd284",
+    "4a216841530b519a488d81643e58105bcc9f992db42e755a68c6f19a2a60d047",
+    "b232c7c510efb3a1acb0761d3068f286b21936a3a8aff86516dfdbb1307e7028",
+    "4d4fb0df81859b76203553a5d76682064f265e956333c345a41156abaccfb1f3"
+  ],
+  "generated_programs_executed": 0,
+  "syntax_placeholder_identities_are_not_runtime_evidence": true,
+  "frozen_runtime_report": "m4-agent-tasks-windows-kernfs-frozen.json",
+  "frozen_runtime_inputs": 467,
+  "required_public_cases": [
+    "native_only_worker_probes_real_KVM_with_no_Docker_profiles_or_connection",
+    "public_admission_refuses_unverified_features_and_network_without_runtime_fallback",
+    "Python_SDK_idempotent_create_actual_file_and_command_stdout",
+    "Rust_CLI_and_Rust_client_observe_same_generation_and_actual_stdout",
+    "public_pause_resume_preserves_guest_file",
+    "public_worker_SIGKILL_recovers_same_VM_and_execution_without_replay",
+    "native_file_artifact_survives_VM_collection_then_confirms_storage_collection",
+    "paused_VM_expires_with_worker_dead_and_public_recovery_confirms_physical_collection",
+    "root_owned_task_membership_precedes_UID1000_exec_with_CLOEXEC_no_migration_authority_and_shared_0600_file_access",
+    "one_long_same_UID_task_survives_concurrent_command_exit_timeout_and_scoped_setsid_descendant_cancellation",
+    "original_task_group_and_guest_processes_survive_pause_worker_and_manager_SIGKILL_without_execution_replay",
+    "every_original_task_group_and_root_and_setsid_descendant_PID_start_identity_has_positive_collection"
+  ],
+  "required_total_actual_groups": 18,
+  "refusals": [
+    {
+      "arguments": [
+        "--driver-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--memory-public-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--rootfs-public-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--rootfs-prepared-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--memory-prepared-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--template-pins-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--template-catalog-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--template-allocation-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--manager-recovery-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--metadata-recovery-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--root-recovery-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--guest-barrier-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--rootfs-barrier-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--guest-authority-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--checkpoint-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--managed-checkpoint-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--managed-restore-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--managed-restore-cut-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--rootfs-producer-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--rootfs-inspector-parent-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "61013aa429fa8678027612e116b2bd2528b8d105a6ca8ca745d8fc98ff0ed68e"
+    },
+    {
+      "arguments": [
+        "--rootfs-coldboot-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e8d6e422b692cf83b3923e305d498569f0b016162036457234ef2b90085c2d4c"
+    },
+    {
+      "arguments": [
+        "--continuation-contract"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--cgroup-test-manifest",
+        "unused"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--prepared-image-placement"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--images-binary",
+        "unused"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--builder-image",
+        "unused"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    },
+    {
+      "arguments": [
+        "--builder-owner",
+        "1-1"
+      ],
+      "exit_code": 2,
+      "stderr_sha256": "e2974ef6c624dfaf9433e1f72ab618a2e9ccfa1d62503e092382f5efaee6932e"
+    }
+  ],
+  "no_preflight_output_allocated": true,
+  "actual_task_ownership": "unverified",
+  "template_startup_scheduling": "unimplemented"
+}

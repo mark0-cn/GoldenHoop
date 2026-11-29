@@ -20,6 +20,8 @@ enum Action {
         socket: std::path::PathBuf,
         #[arg(long, default_value = "/workspace")]
         workspace: std::path::PathBuf,
+        #[arg(long)]
+        task_cgroups: bool,
     },
     Rpc {
         #[arg(long, default_value = "/run/goldenhoop/agent.sock")]
@@ -33,13 +35,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     match args.command {
         Action::ResolverConfig { gateway } => goldenhoop_agent::resolver::configure(gateway)?,
-        Action::Serve { socket, workspace } => {
+        Action::Serve {
+            socket,
+            workspace,
+            task_cgroups,
+        } => {
             if std::env::var("GOLDENHOOP_ISOLATED_AGENT").as_deref() != Ok("1") {
                 return Err(
                     "refusing host execution: isolated worker environment is required".into(),
                 );
             }
-            goldenhoop_agent::service::serve(&socket, &workspace).await?;
+            goldenhoop_agent::service::serve_with_task_groups(&socket, &workspace, task_cgroups)
+                .await?;
         }
         Action::Rpc { socket } => {
             goldenhoop_agent::service::rpc_stdio(&socket).await?;
