@@ -1,0 +1,61 @@
+# Managed volumes
+
+This increment implements private Rust intent and SQLite lease accounting only.
+It supplies no native backing provider, guest mount, public volume API or volume
+snapshot capability. Existing unsupported snapshot kinds retain their refusal.
+Real attachment and independent snapshot/restore remain required M4 work; M5
+Kubernetes/PVC placement remains separate.
+
+[Matching frozen checks](evidence/m4-managed-volume-local-validation.json) pass
+441 Windows Rust/43 SDK and308 GNU cases on487 product inputs. Eleven new cases
+exercise actual SQLite transactions and synthetic provider ACKs. The owned check
+image is collected. These results do not establish native volume behavior.
+
+A volume has permanent installation, volume, generation and creation UUIDs. Its
+profile and aligned capacity (4 MiB through16 GiB) are immutable. The complete
+request has a versioned fingerprint. One transaction reserves the original IDs,
+idempotency key and capacity. Exact retries keep these IDs after quota changes or
+collection; changed content conflicts. Both pending and uncertain native effects
+retain quota. Provisioning dispatch is spent before effects and never reissued
+after restart. Saved metadata cannot be deserialized into a fresh provider ACK.
+
+An attachment binds the full original volume request, protected backing identity,
+target UUID, mount component and read-only setting. A future guest implementation
+will map that component beneath `/workspace/volumes`; callers supply no host path.
+New intents require an unstarted, unexpired matching target. A writer excludes
+all other open leases. Readers can share a volume while no writer holds it;
+duplicate backing aliases and occupied target mount names are refused. Admission
+and single dispatch are committed under `BEGIN IMMEDIATE`, with SQL constraints
+as a second fence. Outstanding rows preserve original recovery identities and do
+not authorize another creation or attachment.
+
+Deletion closes admission and all attachment intents. An intent never dispatched
+can close in the same transaction without claiming a native absence observation.
+An uncertain dispatched attachment holds its lease until a fresh provider
+observation confirms closure. A late attachment or provisioning ACK can identify
+the original effect for collection, but cannot reopen admission. Backing deletion
+waits for all original leases to close. Capacity is released only after its own
+dispatched collection receives a matching provider observation. Permanent SQL
+guards retain original requests, spent dispatches, backing references and closure
+receipts. Reads validate hashes, scalar identities and receipt bindings.
+
+Schema27 adds these tables and guards through a forward migration. Published
+schema25/26 and all existing no-volume public wire formats remain unchanged.
+Lower-schema migration fixtures remove the new tables before reconstructing
+their old schema; a dedicated26-to27 reopen preserves the original installation,
+sandbox and creation operation.
+
+The [upstream comparison](evidence/m4-managed-volume-upstream-review.json) uses
+OpenSandbox's explicit typed volume/mount identities and early backend validation.
+Its proposal leaves shared-volume locking outside that API's scope. GoldenHoop
+adds durable leases for its owned writable backings. Docker container commit
+excludes mounted volume data, and the pinned Firecracker snapshot documentation
+leaves backing-disk packaging to the caller. These observations motivate separate
+volume snapshot ownership; a rootfs snapshot does not establish that feature.
+
+Before public support, the remaining implementation must provide protected owned
+backings, exact jailed extra-drive bindings, authenticated guest mount validation,
+target creation fencing, writer quiescence, independent verified snapshot copies,
+recovery/collection after process death, REST/Rust/Python/CLI contracts and actual
+hardware acceptance. Synthetic provider observations in the current tests verify
+metadata fencing only.

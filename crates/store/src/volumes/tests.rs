@@ -1,0 +1,753 @@
+//! Actual SQLite fencing/concurrency/migration; all native provider ACKs below
+//! are deliberately synthetic and establish no mounted disk or cleanup proof.
+use super::*;
+use futures_util::FutureExt;
+use std::{collections::BTreeSet, future::Future, panic::AssertUnwindSafe, path::PathBuf};
+
+fn spec() -> ManagedVolumeSpec {
+    ManagedVolumeSpec {
+        profile: "volume-store-fixture".into(),
+        capacity_bytes: 4 * 1024 * 1024,
+    }
+}
+fn quota(count: u32) -> ManagedVolumeQuota {
+    ManagedVolumeQuota {
+        count,
+        capacity_bytes: u64::from(count) * spec().capacity_bytes,
+    }
+}
+async fn checked<F, Fut>(test: F)
+where
+    F: FnOnce(Store, PathBuf) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let directory = tempfile::Builder::new()
+        .prefix("gh-volume-store-")
+        .tempdir()
+        .unwrap();
+    let path = directory.path().join("control.db");
+    let store = Store::open(&path).await.unwrap();
+    let result = AssertUnwindSafe(test(store.clone(), path))
+        .catch_unwind()
+        .await;
+    store.close().await;
+    let root = directory.path().to_owned();
+    directory.close().unwrap();
+    assert!(!root.exists());
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
+}
+async fn target(store: &Store) -> Uuid {
+    let profile = RuntimeProfile {
+        id: spec().profile,
+        placement: Placement::Local,
+        isolation: Isolation::Firecracker,
+        availability: Availability::Available,
+        capabilities: BTreeSet::from([
+            Capability::Commands,
+            Capability::Files,
+            Capability::Pause,
+            Capability::NetworkIsolation,
+        ]),
+        code_languages: Default::default(),
+        max_resources: ResourceLimits {
+            cpu_millis: 4000,
+            memory_bytes: 4 * 1024 * 1024 * 1024,
+            pids: 1024,
+        },
+        max_ttl_seconds: 3600,
+        reason: None,
+    };
+    store
+        .create_sandbox(
+            &profile,
+            &CreateSandbox::new(&profile.id, "synthetic-volume-image"),
+            &Uuid::new_v4().to_string(),
+        )
+        .await
+        .unwrap()
+        .sandbox
+        .id
+}
+fn backing(value: &StoredManagedVolume) -> ManagedVolumeProvisioned {
+    ManagedVolumeProvisioned::from_provider(
+        &value.request,
+        serde_json::json!({"synthetic_backing":value.request.generation}),
+    )
+    .unwrap()
+}
+fn closure(value: &StoredManagedVolume) -> ManagedVolumeCollected {
+    ManagedVolumeCollected::from_provider(
+        &value.request,
+        serde_json::json!({"synthetic_absence":value.request.generation}),
+    )
+    .unwrap()
+}
+fn attachment_observation(
+    value: &StoredVolumeAttachment,
+    closed: bool,
+) -> ManagedVolumeAttachmentObservation {
+    ManagedVolumeAttachmentObservation::from_provider(
+        &value.request,
+        closed,
+        serde_json::json!({"synthetic_attachment":value.request.attachment,"closed":closed}),
+    )
+    .unwrap()
+}
+async fn ready(store: &Store, key: &str) -> StoredManagedVolume {
+    let value = store
+        .create_managed_volume(&spec(), quota(8), key)
+        .await
+        .unwrap();
+    store
+        .begin_managed_volume_creation(value.request.volume)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .managed_volume_ready(value.request.volume, &backing(&value))
+        .await
+        .unwrap();
+    store.managed_volume(value.request.volume).await.unwrap()
+}
+
+#[tokio::test]
+async fn concurrent_quota_exact_retry_unknown_and_late_ack_keep_the_original_reservation() {
+    checked(|store, _| async move {
+        let specification = spec();
+        let (left, right) = tokio::join!(
+            store.create_managed_volume(&specification, quota(1), "left"),
+            store.create_managed_volume(&specification, quota(1), "right")
+        );
+        let (value, key) = match (left, right) {
+            (Ok(value), Err(error)) => {
+                assert_eq!(error.code, ErrorCode::QuotaExceeded);
+                (value, "left")
+            }
+            (Err(error), Ok(value)) => {
+                assert_eq!(error.code, ErrorCode::QuotaExceeded);
+                (value, "right")
+            }
+            other => panic!("quota was not exclusive: {other:?}"),
+        };
+        let id = value.request.volume;
+        assert_eq!(
+            store
+                .create_managed_volume(&spec(), quota(0), key)
+                .await
+                .unwrap()
+                .request,
+            value.request
+        );
+        let (a, b) = tokio::join!(
+            store.begin_managed_volume_creation(id),
+            store.begin_managed_volume_creation(id)
+        );
+        assert_ne!(a.unwrap().is_some(), b.unwrap().is_some());
+        store.managed_volume_unknown(id).await.unwrap();
+        assert_eq!(
+            store.managed_volume(id).await.unwrap().phase,
+            ManagedVolumePhase::Unknown
+        );
+        assert_eq!(
+            store
+                .create_managed_volume(&spec(), quota(1), "other")
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::QuotaExceeded
+        );
+        store.delete_managed_volume(id).await.unwrap();
+        store
+            .managed_volume_ready(id, &backing(&value))
+            .await
+            .unwrap();
+        let deleting = store.managed_volume(id).await.unwrap();
+        assert_eq!(deleting.phase, ManagedVolumePhase::Deleting);
+        assert!(deleting.reserved);
+        assert!(
+            store
+                .managed_volume_collected(id, &closure(&value))
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .begin_managed_volume_collection(id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .begin_managed_volume_collection(id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        store
+            .managed_volume_collected(id, &closure(&value))
+            .await
+            .unwrap();
+        store
+            .managed_volume_collected(id, &closure(&value))
+            .await
+            .unwrap();
+        assert!(!store.managed_volume(id).await.unwrap().reserved);
+        assert!(
+            store
+                .managed_volume_ready(id, &backing(&value))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .create_managed_volume(&spec(), quota(0), key)
+                .await
+                .unwrap()
+                .request,
+            value.request
+        );
+        let mut different = spec();
+        different.capacity_bytes *= 2;
+        assert_eq!(
+            store
+                .create_managed_volume(&different, quota(8), key)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        store
+            .create_managed_volume(&spec(), quota(1), "other")
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn undispatched_cancellation_closes_without_provider_authority_or_replay() {
+    checked(|store, _| async move {
+        let value = store
+            .create_managed_volume(&spec(), quota(1), "never-dispatched")
+            .await
+            .unwrap();
+        let id = value.request.volume;
+        assert!(
+            store
+                .managed_volume_ready(id, &backing(&value))
+                .await
+                .is_err()
+        );
+        assert_eq!(store.outstanding_managed_volumes().await.unwrap().len(), 1);
+        store.delete_managed_volume(id).await.unwrap();
+        let after = store.managed_volume(id).await.unwrap();
+        assert_eq!(after.phase, ManagedVolumePhase::Collected);
+        assert!(!after.dispatched && !after.delete_dispatched && !after.reserved);
+        assert_eq!(
+            after.collection,
+            Some(never_dispatched(&value.request.fingerprint().unwrap()))
+        );
+        assert!(
+            store
+                .begin_managed_volume_creation(id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .begin_managed_volume_collection(id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .managed_volume_collected(id, &closure(&value))
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .outstanding_managed_volumes()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .create_managed_volume(&spec(), quota(0), "never-dispatched")
+                .await
+                .unwrap()
+                .request,
+            value.request
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn readonly_leases_and_uncertain_writer_hold_exclusion_until_original_closure() {
+    checked(|store, _| async move {
+        let volume = ready(&store, "data").await;
+        let id = volume.request.volume;
+        let a = target(&store).await;
+        let b = target(&store).await;
+        let c = target(&store).await;
+        let first = store
+            .create_managed_volume_attachment(id, a, "data", true, "attach")
+            .await
+            .unwrap();
+        let second = store
+            .create_managed_volume_attachment(id, b, "data", true, "attach")
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .create_managed_volume_attachment(id, c, "data", false, "writer")
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        let first_id = first.request.attachment;
+        assert!(
+            store
+                .begin_managed_volume_attachment(first_id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .begin_managed_volume_attachment(first_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        store
+            .close_managed_volume_attachment(first_id)
+            .await
+            .unwrap();
+        store
+            .managed_volume_attached(first_id, &attachment_observation(&first, false))
+            .await
+            .unwrap();
+        let pending = store.managed_volume_attachment(first_id).await.unwrap();
+        assert!(pending.closing && pending.attached && !pending.closed);
+        assert!(
+            store
+                .managed_volume_attachment_collected(
+                    first_id,
+                    &attachment_observation(&first, false)
+                )
+                .await
+                .is_err()
+        );
+        store
+            .managed_volume_attachment_collected(first_id, &attachment_observation(&first, true))
+            .await
+            .unwrap();
+        store
+            .close_managed_volume_attachment(second.request.attachment)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .managed_volume_attachment(second.request.attachment)
+                .await
+                .unwrap()
+                .closed
+        );
+        let writer = store
+            .create_managed_volume_attachment(id, c, "data", false, "writer")
+            .await
+            .unwrap();
+        assert!(
+            store
+                .create_managed_volume_attachment(id, b, "other", true, "next-reader")
+                .await
+                .is_err()
+        );
+        let exact = store
+            .create_managed_volume_attachment(id, a, "data", true, "attach")
+            .await
+            .unwrap();
+        assert_eq!(exact.request, first.request);
+        assert!(exact.closed);
+        assert!(
+            store
+                .managed_volume_attached(first_id, &attachment_observation(&first, false))
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .begin_managed_volume_attachment(first_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        store
+            .close_managed_volume_attachment(writer.request.attachment)
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn deleting_volume_closes_pending_leases_and_waits_for_dispatched_attachments() {
+    checked(|store, _| async move {
+        let volume = ready(&store, "delete").await;
+        let id = volume.request.volume;
+        let a = target(&store).await;
+        let b = target(&store).await;
+        let first = store
+            .create_managed_volume_attachment(id, a, "data", true, "first")
+            .await
+            .unwrap();
+        let second = store
+            .create_managed_volume_attachment(id, b, "data", true, "second")
+            .await
+            .unwrap();
+        store
+            .begin_managed_volume_attachment(first.request.attachment)
+            .await
+            .unwrap()
+            .unwrap();
+        store.delete_managed_volume(id).await.unwrap();
+        assert!(
+            store
+                .managed_volume_attachment(second.request.attachment)
+                .await
+                .unwrap()
+                .closed
+        );
+        assert!(store.begin_managed_volume_collection(id).await.is_err());
+        assert!(store.managed_volume(id).await.unwrap().reserved);
+        let mut foreign = volume.request.clone();
+        foreign.generation = Uuid::new_v4();
+        let wrong =
+            ManagedVolumeProvisioned::from_provider(&foreign, serde_json::json!({"wrong":true}))
+                .unwrap();
+        assert!(store.managed_volume_ready(id, &wrong).await.is_err());
+        let changed = ManagedVolumeProvisioned::from_provider(
+            &volume.request,
+            serde_json::json!({"changed_backing":true}),
+        )
+        .unwrap();
+        assert!(store.managed_volume_ready(id, &changed).await.is_err());
+        store
+            .managed_volume_ready(id, &backing(&volume))
+            .await
+            .unwrap();
+        assert!(
+            store
+                .create_managed_volume_attachment(id, b, "fresh", true, "new")
+                .await
+                .is_err()
+        );
+        store
+            .managed_volume_attachment_collected(
+                first.request.attachment,
+                &attachment_observation(&first, true),
+            )
+            .await
+            .unwrap();
+        store
+            .begin_managed_volume_collection(id)
+            .await
+            .unwrap()
+            .unwrap();
+        let wrong =
+            ManagedVolumeCollected::from_provider(&foreign, serde_json::json!({"absent":true}))
+                .unwrap();
+        assert!(store.managed_volume_collected(id, &wrong).await.is_err());
+        store
+            .managed_volume_collected(id, &closure(&volume))
+            .await
+            .unwrap();
+        assert!(
+            store
+                .managed_volume_attachment(first.request.attachment)
+                .await
+                .unwrap()
+                .closed
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_guards_reject_identity_changes_reopened_leases_and_uncollected_quota_release() {
+    checked(|store, _| async move {
+        let volume = ready(&store, "guards").await;
+        let id = volume.request.volume;
+        let target = target(&store).await;
+        let attachment = store
+            .create_managed_volume_attachment(id, target, "data", false, "attach")
+            .await
+            .unwrap();
+        store
+            .begin_managed_volume_attachment(attachment.request.attachment)
+            .await
+            .unwrap()
+            .unwrap();
+        store.delete_managed_volume(id).await.unwrap();
+        for statement in [
+            "UPDATE managed_volumes SET request_sha256='changed' WHERE id=?",
+            "UPDATE managed_volumes SET dispatched=0 WHERE id=?",
+            "UPDATE managed_volumes SET delete_requested=0,phase='ready' WHERE id=?",
+            "UPDATE managed_volumes SET reserved=0,phase='collected',collection='{}' WHERE id=?",
+            "DELETE FROM managed_volumes WHERE id=?",
+        ] {
+            assert!(
+                sqlx::query(statement)
+                    .bind(id.to_string())
+                    .execute(&store.pool)
+                    .await
+                    .is_err(),
+                "{statement}"
+            );
+        }
+        store
+            .managed_volume_attachment_collected(
+                attachment.request.attachment,
+                &attachment_observation(&attachment, true),
+            )
+            .await
+            .unwrap();
+        for statement in [
+            "UPDATE managed_volume_attachments SET closed=0 WHERE id=?",
+            "UPDATE managed_volume_attachments SET request_sha256='changed' WHERE id=?",
+            "DELETE FROM managed_volume_attachments WHERE id=?",
+        ] {
+            assert!(
+                sqlx::query(statement)
+                    .bind(attachment.request.attachment.to_string())
+                    .execute(&store.pool)
+                    .await
+                    .is_err(),
+                "{statement}"
+            );
+        }
+        sqlx::raw_sql("DROP TRIGGER managed_volume_attachment_identity;")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE managed_volume_attachments SET request_sha256=? WHERE id=?")
+            .bind("b".repeat(64))
+            .bind(attachment.request.attachment.to_string())
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .managed_volume_attachment(attachment.request.attachment)
+                .await
+                .is_err()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn attachment_admission_rejects_host_paths_duplicate_backings_and_started_targets() {
+    checked(|store, _| async move {
+        let volume = ready(&store, "mounts").await;
+        let id = volume.request.volume;
+        let target = target(&store).await;
+        for mount in ["/etc", "../data", "a/b", "_data"] {
+            assert!(
+                store
+                    .create_managed_volume_attachment(id, target, mount, false, "invalid")
+                    .await
+                    .is_err()
+            );
+        }
+        let attachment = store
+            .create_managed_volume_attachment(id, target, "data", true, "valid")
+            .await
+            .unwrap();
+        assert!(
+            store
+                .create_managed_volume_attachment(id, target, "alias", true, "alias")
+                .await
+                .is_err()
+        );
+        let other = ready(&store, "other-volume").await;
+        assert!(
+            store
+                .create_managed_volume_attachment(
+                    other.request.volume,
+                    target,
+                    "data",
+                    true,
+                    "same-mount"
+                )
+                .await
+                .is_err()
+        );
+        let mut row = store.sandbox(target).await.unwrap();
+        row.sandbox.state = SandboxState::Starting;
+        store.observe(row).await.unwrap();
+        assert!(
+            store
+                .begin_managed_volume_attachment(attachment.request.attachment)
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .create_managed_volume_attachment(
+                    other.request.volume,
+                    target,
+                    "new",
+                    true,
+                    "started"
+                )
+                .await
+                .is_err()
+        );
+        store
+            .close_managed_volume_attachment(attachment.request.attachment)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .managed_volume_attachment(attachment.request.attachment)
+                .await
+                .unwrap()
+                .closed
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn delete_racing_creation_cannot_reissue_or_revive_an_unacknowledged_effect() {
+    checked(|store, _| async move {
+        let value = store
+            .create_managed_volume(&spec(), quota(1), "race")
+            .await
+            .unwrap();
+        let id = value.request.volume;
+        let (begin, delete) = tokio::join!(
+            store.begin_managed_volume_creation(id),
+            store.delete_managed_volume(id)
+        );
+        delete.unwrap();
+        let begin = begin.unwrap();
+        let after = store.managed_volume(id).await.unwrap();
+        assert!(after.delete_requested);
+        assert!(
+            store
+                .begin_managed_volume_creation(id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        if begin.is_some() {
+            assert!(after.dispatched && after.reserved);
+            store
+                .managed_volume_ready(id, &backing(&value))
+                .await
+                .unwrap();
+            assert_eq!(
+                store.managed_volume(id).await.unwrap().phase,
+                ManagedVolumePhase::Deleting
+            );
+        } else {
+            assert_eq!(after.phase, ManagedVolumePhase::Collected);
+            assert!(!after.reserved);
+            assert!(
+                store
+                    .managed_volume_ready(id, &backing(&value))
+                    .await
+                    .is_err()
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn concurrent_writers_reserve_one_original_lease_and_reopen_preserves_dispatch() {
+    checked(|store, path| async move {
+        let volume = ready(&store, "reopen").await;
+        let id = volume.request.volume;
+        let a = target(&store).await;
+        let b = target(&store).await;
+        let (left, right) = tokio::join!(
+            store.create_managed_volume_attachment(id, a, "data", false, "writer"),
+            store.create_managed_volume_attachment(id, b, "data", false, "writer")
+        );
+        let attachment = match (left, right) {
+            (Ok(value), Err(_)) | (Err(_), Ok(value)) => value,
+            other => panic!("writer lease was not exclusive: {other:?}"),
+        };
+        store
+            .begin_managed_volume_attachment(attachment.request.attachment)
+            .await
+            .unwrap()
+            .unwrap();
+        store.close().await;
+        let reopened = Store::open(&path).await.unwrap();
+        let result = AssertUnwindSafe(async {
+            let row = reopened
+                .managed_volume_attachment(attachment.request.attachment)
+                .await
+                .unwrap();
+            assert_eq!(row.request, attachment.request);
+            assert!(row.dispatched && !row.closed);
+            assert_eq!(
+                reopened
+                    .outstanding_volume_attachments()
+                    .await
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert!(
+                reopened
+                    .begin_managed_volume_attachment(attachment.request.attachment)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            reopened.delete_managed_volume(id).await.unwrap();
+            assert!(reopened.begin_managed_volume_collection(id).await.is_err());
+            assert!(reopened.managed_volume(id).await.unwrap().reserved);
+        })
+        .catch_unwind()
+        .await;
+        reopened.close().await;
+        if let Err(error) = result {
+            std::panic::resume_unwind(error);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn forward_migration_from_schema26_preserves_installation_sandbox_and_exact_retry() {
+    checked(|store,path| async move {
+        let id=target(&store).await; let original=store.sandbox(id).await.unwrap(); let installation=store.installation_id;
+        sqlx::raw_sql("DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;UPDATE meta SET value='26' WHERE key='schema_version';").execute(&store.pool).await.unwrap();
+        store.close().await;
+        let reopened=Store::open(&path).await.unwrap();
+        let result=AssertUnwindSafe(async {
+            assert_eq!(reopened.installation_id,installation);
+            let after=reopened.sandbox(id).await.unwrap(); assert_eq!(encode(&after.sandbox).unwrap(),encode(&original.sandbox).unwrap()); assert_eq!(after.create_operation,original.create_operation);
+            let schema:String=sqlx::query_scalar("SELECT value FROM meta WHERE key='schema_version'").fetch_one(&reopened.pool).await.unwrap(); assert_eq!(schema,"27");
+            let volume=reopened.create_managed_volume(&spec(),quota(1),"migrated").await.unwrap();
+            assert_eq!(reopened.create_managed_volume(&spec(),quota(0),"migrated").await.unwrap().request,volume.request);
+        }).catch_unwind().await;
+        reopened.close().await;
+        if let Err(error)=result { std::panic::resume_unwind(error); }
+    }).await;
+}
