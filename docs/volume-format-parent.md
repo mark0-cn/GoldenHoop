@@ -64,17 +64,23 @@ useful build/vendor caches are retained.
 d65d77f also passes 1,114 Rust / 86 SDK checks, strict all-target lint, format and
 static guest ABI/musl checks on those 496 Git-exact inputs. The
 [accepted scope](evidence/m4-volume-format-parent-software-acceptance.json) is
-private parent software. Actual runsc and fault-cut acceptance remains required.
+private parent software. The subsequent corrected original
+[actual run 46265533646](evidence/m4-volume-format-parent-46265533646-archive.json)
+passes all eight runsc/fault groups with positive original resource and fixture
+collection. [CI 46265510087](evidence/m4-volume-format-parent-ci-46265510087.json)
+passes the same 1,114 Rust / 86 SDK checks on the workflow-corrected source.
+[Component acceptance](evidence/m4-volume-format-parent-actual-acceptance.json)
+binds both results. The earlier failed auxiliary-receipt run is preserved.
 
 The [actual Linux contract](../tests/volume_format_parent_contract.py) uses the
-real Rust parent, real runsc and the real Docker daemon. Its eight planned groups
+real Rust parent, real runsc and the real Docker daemon. Its eight actual groups
 cover independent handoff, same-byte/different-inode refusal, existing namespace
 preservation, original parent SIGKILL before authorization and after output seal,
 lost create ACK adoption, changed tools and explicit development-runtime refusal.
 The owner-private response proxy holds actual API boundaries without editing the
 journal or synthesizing an ACK. A [dedicated workflow](../.github/workflows/volume-format-parent.yml)
-builds the parent and formatter from the same immutable source. Actual runsc and
-fault-cut results remain unverified until that original run completes.
+builds the parent and formatter from the same immutable source. That original passing run establishes this private parent contract only;
+native persistent-volume and KVM drive/mount acceptance remain separate.
 
 The [upstream review](evidence/m4-volume-format-parent-upstream-review.json)
 checks the installed Bollard 0.21.1 source for the private Unix transport and
