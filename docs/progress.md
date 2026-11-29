@@ -1,5 +1,40 @@
 # Progress
 
+The independent managed-volume increment adds private Rust intent and SQLite
+lease accounting, documented in [managed volumes](managed-volumes.md). Original
+installation/volume/generation/creation IDs, bounded capacity and versioned hashes
+are immutable. Atomic reservations keep exact retry identity after quota changes
+or collection. Unknown dispatched effects retain quota; creation/attachment
+dispatch is never reissued from stored metadata. Multiple readers exclude a
+writer, and one writer excludes every other open lease. Duplicate backing aliases
+and occupied target mount names reject before dispatch. Deletion fences new work,
+closes undispatched intents and waits for fresh closure of dispatched attachments
+before original backing collection can release quota. Late ACKs cannot reopen
+admission. Native provider observations cannot be deserialized from saved rows.
+
+Forward schema27 preserves the published older migrations and no-volume public
+wire formats. Reads validate scalar/request/hash/receipt bindings. Permanent SQL
+guards retain original identities, spent dispatches, references and closure
+receipts. Recovery listings retain original pending/unknown/deleting IDs without
+granting another effect permit. The [upstream comparison](evidence/m4-managed-volume-upstream-review.json)
+uses OpenSandbox's typed mount model and keeps independent mounted-volume
+snapshot ownership separate from Docker commit and Firecracker memory snapshots.
+
+[Frozen software validation](evidence/m4-managed-volume-local-validation.json)
+passes441 full-workspace Windows Rust/43 SDK and308 GNU component/native cases
+on487 matching product inputs, format, strict workspace/all-target lint and
+generated schema equality. Eleven new cases cover bounds, original observation
+identity, concurrent quotas/writers, exact retries, unknown/late ACKs, deletion,
+SQL guards/corruption, unstarted targets, recovery and26-to27 migration. All19
+older-schema reconstruction fixtures remove the new tables before replaying
+their original migrations. The initial diagnostic's temporary-borrow compilation
+error is preserved; its fixture uses a named specification, then the ten-case
+focused check and final full suites pass. The exact owned check image is
+positively collected with no owned containers/volumes. This accepts private
+metadata/software behavior only. Real backing provisioning, guest mounts, volume
+snapshot/restore, public API/SDK/CLI, actual volume acceptance, combined M4 and all
+M5-M6 remain required. No volume capability is advertised.
+
 Public native startup is [accepted on main at a2ce7f7](evidence/m4-template-startup-public-native-acceptance.json).
 [CI46254083593](evidence/m4-template-startup-public-native-candidate-ci-46254083593.json)
 passes1079 Rust/86 SDK checks on481 Git-exact product inputs.

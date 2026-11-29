@@ -1,0 +1,283 @@
+//! Private intent/lease accounting. Synthetic provider ACKs in tests prove only
+//! SQLite fencing; no public volume capability or native effect is implemented.
+use super::*;
+use goldenhoop_runtime::volumes::{
+    ManagedVolumeAttachment, ManagedVolumeAttachmentObservation, ManagedVolumeCollected,
+    ManagedVolumeProvisioned, ManagedVolumeRequest, ManagedVolumeSpec,
+};
+mod attachments;
+mod records;
+use records::*;
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedVolumePhase {
+    Pending,
+    Provisioning,
+    Ready,
+    Unknown,
+    Deleting,
+    Collected,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ManagedVolumeQuota {
+    pub count: u32,
+    pub capacity_bytes: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct StoredManagedVolume {
+    pub request: ManagedVolumeRequest,
+    pub phase: ManagedVolumePhase,
+    pub dispatched: bool,
+    pub reference: Option<serde_json::Value>,
+    pub delete_requested: bool,
+    pub delete_dispatched: bool,
+    pub reserved: bool,
+    pub collection: Option<serde_json::Value>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StoredVolumeAttachment {
+    pub request: ManagedVolumeAttachment,
+    pub dispatched: bool,
+    pub attached: bool,
+    pub closing: bool,
+    pub closed: bool,
+    pub receipt: Option<serde_json::Value>,
+    pub collection: Option<serde_json::Value>,
+    pub created_at: DateTime<Utc>,
+}
+
+fn conflict(message: &str) -> ApiError {
+    ApiError::new(ErrorCode::Conflict, message)
+}
+
+impl Store {
+    pub async fn create_managed_volume(
+        &self,
+        spec: &ManagedVolumeSpec,
+        quota: ManagedVolumeQuota,
+        key: &str,
+    ) -> Result<StoredManagedVolume, ApiError> {
+        let fingerprint = spec.fingerprint()?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let id = Uuid::new_v4();
+        if let Some(previous) =
+            reserve(&mut tx, "managed_volumes:create", key, &fingerprint, id).await?
+        {
+            let value = load_volume(&mut tx, previous, self.installation_id).await?;
+            tx.commit().await.map_err(db)?;
+            return Ok(value);
+        }
+        let row = sqlx::query("SELECT COUNT(*) AS total,COALESCE(SUM(reserved),0) AS active,COALESCE(SUM(CASE WHEN reserved=1 THEN capacity_bytes ELSE 0 END),0) AS capacity FROM managed_volumes")
+            .fetch_one(&mut *tx).await.map_err(db)?;
+        let active: i64 = row.try_get("active").map_err(db)?;
+        let capacity: i64 = row.try_get("capacity").map_err(db)?;
+        if row.try_get::<i64, _>("total").map_err(db)? >= 65536
+            || active >= i64::from(quota.count)
+            || u64::try_from(capacity)
+                .ok()
+                .and_then(|value| value.checked_add(spec.capacity_bytes))
+                .is_none_or(|value| value > quota.capacity_bytes.min(i64::MAX as u64))
+        {
+            return Err(ApiError::new(
+                ErrorCode::QuotaExceeded,
+                "managed volume reservation quota exceeded",
+            ));
+        }
+        let request = ManagedVolumeRequest {
+            installation: self.installation_id,
+            volume: id,
+            generation: Uuid::new_v4(),
+            creation: Uuid::new_v4(),
+            spec: spec.clone(),
+        };
+        sqlx::query("INSERT INTO managed_volumes(id,installation_id,generation,creation_id,profile,capacity_bytes,request_sha256,request,phase,created_at) VALUES(?,?,?,?,?,?,?,?,'pending',?)")
+            .bind(id.to_string()).bind(request.installation.to_string()).bind(request.generation.to_string())
+            .bind(request.creation.to_string()).bind(&spec.profile).bind(spec.capacity_bytes as i64)
+            .bind(request.fingerprint()?).bind(encode(&request)?).bind(Utc::now().to_rfc3339())
+            .execute(&mut *tx).await.map_err(db)?;
+        let value = load_volume(&mut tx, id, self.installation_id).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(value)
+    }
+
+    pub async fn managed_volume(&self, id: Uuid) -> Result<StoredManagedVolume, ApiError> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let value = load_volume(&mut tx, id, self.installation_id).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(value)
+    }
+
+    /// Recovery candidates retain unknown/deleting effects and original IDs.
+    /// Reading these rows supplies no fresh provider observation or permit.
+    pub async fn outstanding_managed_volumes(&self) -> Result<Vec<StoredManagedVolume>, ApiError> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM managed_volumes WHERE reserved=1 ORDER BY created_at,id",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+        let mut values = Vec::with_capacity(ids.len());
+        for id in ids {
+            values.push(
+                load_volume(
+                    &mut tx,
+                    Uuid::parse_str(&id).map_err(|_| internal())?,
+                    self.installation_id,
+                )
+                .await?,
+            );
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(values)
+    }
+
+    /// Returned once, before any provisioning effect. Recovery inspects the
+    /// original request; uncertainty never creates another generation.
+    pub async fn begin_managed_volume_creation(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<ManagedVolumeRequest>, ApiError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let value = load_volume(&mut tx, id, self.installation_id).await?;
+        let request = if !value.dispatched && !value.delete_requested {
+            sqlx::query("UPDATE managed_volumes SET dispatched=1,phase='provisioning' WHERE id=?")
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            Some(value.request)
+        } else {
+            None
+        };
+        tx.commit().await.map_err(db)?;
+        Ok(request)
+    }
+
+    pub async fn managed_volume_unknown(&self, id: Uuid) -> Result<(), ApiError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let value = load_volume(&mut tx, id, self.installation_id).await?;
+        if value.dispatched && !value.delete_requested {
+            sqlx::query("UPDATE managed_volumes SET phase='unknown' WHERE id=?")
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(())
+    }
+
+    /// A late ACK during deletion can identify the original backing for cleanup
+    /// but cannot reopen attachment admission or release reserved capacity.
+    pub async fn managed_volume_ready(
+        &self,
+        id: Uuid,
+        observed: &ManagedVolumeProvisioned,
+    ) -> Result<(), ApiError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let value = load_volume(&mut tx, id, self.installation_id).await?;
+        observed.validate_for(&value.request)?;
+        if !value.dispatched
+            || !value.reserved
+            || value
+                .reference
+                .as_ref()
+                .is_some_and(|reference| reference != observed.reference())
+        {
+            return Err(conflict(
+                "volume ACK cannot replace or revive the original backing",
+            ));
+        }
+        sqlx::query("UPDATE managed_volumes SET reference=?,phase=CASE WHEN delete_requested=1 THEN 'deleting' ELSE 'ready' END WHERE id=?")
+            .bind(encode(observed.reference())?).bind(id.to_string()).execute(&mut *tx).await.map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(())
+    }
+
+    pub async fn delete_managed_volume(&self, id: Uuid) -> Result<(), ApiError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let value = load_volume(&mut tx, id, self.installation_id).await?;
+        if !value.delete_requested {
+            sqlx::query(
+                "UPDATE managed_volumes SET delete_requested=1,phase='deleting' WHERE id=?",
+            )
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            close_volume_attachments(&mut tx, id, self.installation_id).await?;
+            if !value.dispatched {
+                let receipt = never_dispatched(&value.request.fingerprint()?);
+                sqlx::query("UPDATE managed_volumes SET phase='collected',reserved=0,collection=? WHERE id=?")
+                    .bind(encode(&receipt)?).bind(id.to_string()).execute(&mut *tx).await.map_err(db)?;
+            }
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(())
+    }
+
+    pub async fn begin_managed_volume_collection(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<ManagedVolumeRequest>, ApiError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let value = load_volume(&mut tx, id, self.installation_id).await?;
+        let request = if value.delete_requested
+            && value.dispatched
+            && value.reserved
+            && !value.delete_dispatched
+        {
+            require_closed_attachments(&mut tx, id, self.installation_id).await?;
+            sqlx::query("UPDATE managed_volumes SET delete_dispatched=1 WHERE id=?")
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            Some(value.request)
+        } else {
+            None
+        };
+        tx.commit().await.map_err(db)?;
+        Ok(request)
+    }
+
+    pub async fn managed_volume_collected(
+        &self,
+        id: Uuid,
+        observed: &ManagedVolumeCollected,
+    ) -> Result<(), ApiError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let value = load_volume(&mut tx, id, self.installation_id).await?;
+        observed.validate_for(&value.request)?;
+        if !value.delete_requested || !value.delete_dispatched {
+            return Err(conflict(
+                "volume collection lacks its original dispatched deletion",
+            ));
+        }
+        require_closed_attachments(&mut tx, id, self.installation_id).await?;
+        let receipt = provider_receipt(&value.request.fingerprint()?, observed.receipt());
+        if value.collection.as_ref().is_some_and(|old| old != &receipt) {
+            return Err(conflict(
+                "volume collection cannot replace its permanent receipt",
+            ));
+        }
+        sqlx::query(
+            "UPDATE managed_volumes SET phase='collected',reserved=0,collection=? WHERE id=?",
+        )
+        .bind(encode(&receipt)?)
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(())
+    }
+}

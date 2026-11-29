@@ -1,0 +1,41 @@
+{
+  "timestamp": "2026-11-29T10:23:43.110826+00:00",
+  "scope": "Pinned upstream source comparison; no GoldenHoop volume hardware acceptance",
+  "opensandbox": {
+    "commit": "a4f445319d4c60894c031fe15e5f4ff829abc750",
+    "sources": [
+      {
+        "path": "oseps/0003-volume-and-volumebinding-support.md",
+        "blob_sha": "61c1928ead462ed07b5afb363d11dc065b064af5",
+        "sha256": "3f19098210edec3eaa72f0b48de4366a219c9f681309bd73a6de57750006488f",
+        "url": "https://github.com/opensandbox-group/OpenSandbox/blob/a4f445319d4c60894c031fe15e5f4ff829abc750/oseps/0003-volume-and-volumebinding-support.md"
+      },
+      {
+        "path": "server/opensandbox_server/services/docker/snapshot_runtime.py",
+        "blob_sha": "caa2f4875a4b7c93215379e6fab0e7f242f5ace7",
+        "sha256": "47ea321756036bb8c3936871fbf169ae932c7c235754a7dc5b7aec855d8ec9de",
+        "url": "https://github.com/opensandbox-group/OpenSandbox/blob/a4f445319d4c60894c031fe15e5f4ff829abc750/server/opensandbox_server/services/docker/snapshot_runtime.py"
+      },
+      {
+        "path": "server/opensandbox_server/services/fast_sandbox/snapshot_runtime.py",
+        "blob_sha": "acf8c2cd3c91991871e593e2b5bfed7ad17f185e",
+        "sha256": "53d7e716f35569896c26d4f5e93780307f5579fb13514d6748e0c88f9dcb96f1",
+        "url": "https://github.com/opensandbox-group/OpenSandbox/blob/a4f445319d4c60894c031fe15e5f4ff829abc750/server/opensandbox_server/services/fast_sandbox/snapshot_runtime.py"
+      }
+    ],
+    "applicability": "Explicit typed volume and mount identities plus early provider validation; the proposal does not implement shared-volume locking. Snapshot runtime code using container commit does not establish mounted-volume snapshot contents."
+  },
+  "firecracker": {
+    "commit": "eaf83bb718a559d324613d566eaf776b31a62340",
+    "tag": "v1.18.0",
+    "url": "https://github.com/firecracker-microvm/firecracker/blob/eaf83bb718a559d324613d566eaf776b31a62340/docs/snapshotting/snapshot-support.md",
+    "applicability": "Backing disk packaging and ownership remain caller responsibilities."
+  },
+  "docker": {
+    "url": "https://docs.docker.com/reference/cli/docker/container/commit/",
+    "applicability": "Container commit excludes mounted-volume contents."
+  },
+  "goldenhoop_design_inference": "Bind each original backing and attachment lease separately; later freeze writers and capture independent immutable volume contents. Existing rootfs capture and these private metadata tests grant no volume snapshot capability.",
+  "native_volume_provider": "unimplemented",
+  "public_volume_capability": false
+}
