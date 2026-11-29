@@ -1,0 +1,46 @@
+{
+  "timestamp": "2026-11-29T11:08:18.271116+00:00",
+  "result": "accepted_public_native_startup_component",
+  "source": "a2ce7f751082e3c8c4253ba036666659a807c34b",
+  "main_runtime_source": "a2ce7f751082e3c8c4253ba036666659a807c34b",
+  "CI": 46254083593,
+  "CI_rust_tests": 1079,
+  "CI_sdk_tests": 86,
+  "actual_KVM": 46254150962,
+  "actual_groups": 19,
+  "public_actual_groups": 13,
+  "verified_source_files": 510,
+  "verified_product_inputs": 481,
+  "software_validation": "m4-template-startup-public-native-ready-validation.json",
+  "reports_sha256": {
+    "m4-template-startup-public-native-candidate-ci-46254083593.json": "3e759492248a76f173b958b2e39ade7cb6e065b270ff7d9dcc4e709089edc25b",
+    "m4-template-startup-public-native-46254150962-archive.json": "1996765c81af4df083e0aff0a9116746bf05047fc9ea6ae90a042dcbba51b3a5"
+  },
+  "raw_report": "m4-template-startup-public-native-46254150962-actual.json",
+  "raw_sha256": "c6e44253c7f5274f9ee41c8bebd3c29358bf63d7df0797970bd4e362495d5042",
+  "scope": "Actual configured probes and prepared rootfs startup publication/allocation, original execution/SSE/CLI/auth, ordinary same-UID work, finite/failure/timeout/cancel/paused absolute expiry, unacknowledged original Start recovery, independent residents after source/image/content/pin GC, full-capacity manager/worker recovery and captured startup RAM continuation/recovery/exit17 without replay.",
+  "template_startup_advertisement": "Only when the current protected format2 independent-task/full-boot probe is actually checked and positively collected. Legacy/failed/crossed/uncollected contexts cannot enable it. Docker serial ownership grants no startup support.",
+  "collection": {
+    "generations_collected": 16,
+    "references_collected": 8,
+    "disks_collected": 2,
+    "checkpoints_collected": 2,
+    "pins_closed": 6
+  },
+  "actual_cleanup": "complete",
+  "integration_receipt_sha256": "de4daabc02ce17f1252b1d18e372c1034d0b65f953b930b245ce475d9b768140",
+  "original_failed_runs_preserved": [
+    46245726555,
+    46248478303,
+    46250989420,
+    46252801050
+  ],
+  "earlier_GNU_open_failure": "Underlying cause remains unconfirmed; same-source focused/full rechecks passed without production SQLite changes.",
+  "historical_local_policy_retained_directories": 6,
+  "denied_deletion_actions_retried": false,
+  "ordinary_launch_is_application_health": false,
+  "public_volume_capability": false,
+  "complete_M4_M6_accepted": false,
+  "remaining": "Volume backing/attachment/snapshot/independent restore and full M4 combined acceptance; full Rust Kubernetes/operator/PostgreSQL/placement/pool/batch/volume M5 scope and M6 installation/upgrades/benchmarks/support matrix/release audit remain required.",
+  "integration_receipt": "m4-template-startup-public-native-main-integration.json"
+}
