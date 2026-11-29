@@ -1,0 +1,20 @@
+{
+  "timestamp": "2026-11-29T06:38:25.256277+00:00",
+  "result": "not_executed_policy_refusal",
+  "action": "Remove exactly two verified task-created startup-worker crash fixture directories after archiving",
+  "paths": [
+    "C:\\Users\\75741\\AppData\\Local\\Temp\\gh-startup-worker-5LbNCM",
+    "C:\\Users\\75741\\AppData\\Local\\Temp\\gh-startup-worker-iHjTXq"
+  ],
+  "reason": "automatic approval review: blocked by policy",
+  "paths_retained": true,
+  "retry_allowed": false,
+  "archive": "m4-template-startup-stack-abort-fixtures.zip",
+  "archive_sha256": "46940c0c6aca040f43074a4b33925af70ce992edb449a088fe35d39188e88fd3",
+  "frame_measurements_before_any_stack_fix": {
+    "reconcile": 27808,
+    "startup": 20760,
+    "failed": 16808
+  },
+  "diagnosis_status": "Frame sizes alone do not establish the stack-overflow cause; original default-stack test aborted before startup dispatch. Narrow runtime tracing is required."
+}

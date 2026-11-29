@@ -22,6 +22,7 @@ impl BridgeDiagnostics {
     pub(super) fn new(request: &AgentRequest) -> Self {
         let request_kind = match request {
             AgentRequest::Ping => "ping",
+            AgentRequest::TaskOwnership {} => "task_ownership",
             AgentRequest::Start { .. } => "command_start",
             AgentRequest::StartSession { .. } => "session_start",
             AgentRequest::SessionControl { .. } => "session_control",

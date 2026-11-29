@@ -1,5 +1,31 @@
 # Progress
 
+[Private startup dispatch and captured memory continuation](template-startup.md)
+are implemented with forward schema26. Dispatch is durable before RPC; lost
+replies inspect the same execution and a spent missing execution is never
+restarted. Activation waits for persisted original Running or finite
+Succeeded/exit0/Complete status. Failed/cancelled/timed-out startup collects its
+original target and retries unconfirmed collection. Memory continuation preserves
+original agent/start/cursor authority under a v2 hash and never reruns a retained
+or already completed startup. Explicit TaskOwnership refuses serial/old guests.
+
+[Current frozen software checks](evidence/m4-template-startup-dispatch-local-validation.json)
+pass424 Windows Rust/43 SDK,245 GNU component and23 musl agent/init tests plus
+four static guest builds on477 inputs. Strict workspace/all-target lint passes.
+Default-stack worker tests cover lost replies, ordinary-command coexistence,
+finite startup, cancellation/timeout, paused expiry, memory continuation and
+collection retry. The [Tokio-backed stack correction](evidence/m4-template-startup-dispatch-upstream-review.json)
+retains original failures; extra frame diagnostics are counted separately.
+Both owned check images are collected. Six archived crash fixture directories
+remain after automatic approval refused collection; exact paths/no-retry rules
+are retained in the two refusal receipts. Public startup remains unavailable
+pending exact-content native probes, response/SDK/CLI integration and actual
+KVM acceptance. Volumes, combined M4 and full M5-M6 remain required.
+
+The prior schema25 source58c9ae3 [main CI](evidence/m4-template-startup-bindings-main-ci-46232340189.json)
+passes1031 Rust/86 SDK checks with470 byte-verified inputs. This original run was
+observed and archived without redispatch. Previous component results follow.
+
 [Actual guest task ownership is accepted atb979254](evidence/m4-agent-tasks-native-acceptance.json).
 [Original KVM run46230814025](evidence/m4-agent-tasks-native-46230814025-reverified-archive.json)
 passes18 groups with476 Git-exact inputs and Complete collection of eight

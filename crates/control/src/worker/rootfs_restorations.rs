@@ -56,6 +56,9 @@ impl Worker {
                     "fresh rootfs target agent did not acknowledge ping",
                 ));
             }
+            if !Box::pin(self.sync_template_startup(&observed.handle, driver)).await? {
+                return Ok(());
+            }
             self.store
                 .activate_rootfs_restoration(id, &observed.handle)
                 .await

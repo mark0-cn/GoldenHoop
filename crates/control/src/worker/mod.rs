@@ -18,6 +18,7 @@ mod rootfs_restorations;
 mod sessions;
 mod snapshots;
 mod template_allocations;
+mod template_startup;
 mod templates;
 
 use std::{

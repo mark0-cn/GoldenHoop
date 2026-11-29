@@ -59,6 +59,19 @@ impl Worker {
                 .reconcile_restoration(stored, restoration, driver.as_ref())
                 .await;
         }
+        if let Some(startup) = self.store.template_startup(id).await? {
+            let execution = self.store.execution(startup.execution).await?.execution;
+            if execution.state.is_terminal() && execution.state != ExecutionState::Succeeded {
+                return self
+                    .stop(
+                        stored,
+                        driver.as_ref(),
+                        "startup failed; retry original target collection",
+                        ExecutionState::Failed,
+                    )
+                    .await;
+            }
+        }
         // Only explicitly staged complete allocations enter live control.
         // Partial/legacy journals cannot fall through to none-network creation.
         match self.store.network_allocation(id).await {

@@ -2,13 +2,13 @@
 //! The private fixture capability is not a live-driver availability claim.
 use super::*;
 
-fn startup_profile() -> RuntimeProfile {
+pub(super) fn startup_profile() -> RuntimeProfile {
     let mut value = profile();
     value.capabilities.insert(Capability::TemplateStartup);
     value
 }
 
-async fn ready(store: &Store) -> StoredTemplateVersion {
+pub(super) async fn ready(store: &Store) -> StoredTemplateVersion {
     let (snapshot, mut definition) = snapshot(store, SnapshotKind::Rootfs).await;
     definition.startup = Some(CommandSpec::new(["sh", "-c", "exec sleep 300"]));
     let catalog = store
@@ -320,7 +320,7 @@ async fn schema24_upgrade_preserves_existing_targets_without_inventing_startup_e
         let version=allocations::ready(&store).await;
         let target=store.create_template_allocation(version.pin.template,version.pin.version,&profile(),"before").await.unwrap();
         assert!(target.startup.is_none());
-        sqlx::raw_sql("DROP TRIGGER sandbox_startup_execution_identity;DROP TABLE sandbox_startups;UPDATE meta SET value='24' WHERE key='schema_version'").execute(&store.pool).await.unwrap();
+        sqlx::raw_sql("DROP TRIGGER sandbox_startup_execution_identity;DROP TRIGGER sandbox_startup_execution_started;DROP TABLE sandbox_startups;UPDATE meta SET value='24' WHERE key='schema_version'").execute(&store.pool).await.unwrap();
         store.close().await;
         let reopened=Store::open(&path).await.unwrap();
         let outcome=AssertUnwindSafe(async {
@@ -329,7 +329,7 @@ async fn schema24_upgrade_preserves_existing_targets_without_inventing_startup_e
             assert!(kept.startup.is_none());
             assert!(reopened.execution_work(kept.restoration.request.target.id).await.unwrap().is_empty());
             let schema: String=sqlx::query_scalar("SELECT value FROM meta WHERE key='schema_version'").fetch_one(&reopened.pool).await.unwrap();
-            assert_eq!(schema,"25");
+            assert_eq!(schema,"26");
         }).catch_unwind().await;
         reopened.close().await;
         if let Err(error)=outcome { std::panic::resume_unwind(error); }

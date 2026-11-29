@@ -41,7 +41,77 @@ impl Worker {
         driver: &dyn WorkerDriver,
         stored: StoredExecution,
     ) -> Result<bool, ApiError> {
+        let startup = self
+            .store
+            .template_startup(handle.sandbox_id)
+            .await?
+            .filter(|value| value.execution == stored.execution.id);
+        // Keep the new status/cleanup branch off callers' nested poll frames.
+        let result =
+            Box::pin(self.sync_execution_bound(handle, driver, stored, startup.as_ref())).await;
+        match result {
+            Err(error)
+                if startup.is_some()
+                    && matches!(
+                        error.code,
+                        ErrorCode::InvalidRequest
+                            | ErrorCode::InvalidState
+                            | ErrorCode::UnsupportedCapability
+                            | ErrorCode::Forbidden
+                            | ErrorCode::Conflict
+                            | ErrorCode::NotFound
+                    ) =>
+            {
+                report("template_startup_refused", &error);
+                self.fail_template_startup(handle, driver, "original startup execution or task ownership was refused; target requires collection").await
+            }
+            Err(error) if startup.is_some() => {
+                report("template_startup_transport_unconfirmed", &error);
+                let recovery = self
+                    .store
+                    .execution(startup.as_ref().unwrap().execution)
+                    .await?;
+                if recovery.execution.state.is_terminal()
+                    && recovery.execution.state != ExecutionState::Succeeded
+                {
+                    self.save(self.store.sandbox(handle.sandbox_id).await?, SandboxState::Failed, CleanupState::Unknown,
+                        Some("startup failed; original target collection is unconfirmed and must be retried".into())).await?;
+                    return Ok(false);
+                }
+                self.save(self.store.sandbox(handle.sandbox_id).await?, SandboxState::Unknown, CleanupState::Unknown,
+                    Some("startup transport is unconfirmed; retain original execution without replay".into())).await?;
+                if recovery.execution.state.is_terminal() {
+                    return Ok(false);
+                }
+                self.execution_unknown(handle, driver, recovery, &error)
+                    .await
+            }
+            other => other,
+        }
+    }
+
+    async fn sync_execution_bound(
+        &self,
+        handle: &RuntimeHandle,
+        driver: &dyn WorkerDriver,
+        stored: StoredExecution,
+        startup: Option<&goldenhoop_store::StoredTemplateStartup>,
+    ) -> Result<bool, ApiError> {
         let id = stored.execution.id;
+        if startup.is_some() {
+            match self
+                .rpc(driver, handle, &AgentRequest::TaskOwnership {})
+                .await?
+            {
+                AgentResponse::TaskOwnership(info) => info.require_independent()?,
+                _ => {
+                    return Err(ApiError::new(
+                        ErrorCode::Conflict,
+                        "agent task ownership response differs",
+                    ));
+                }
+            }
+        }
         let binding = self.store.restored_execution_binding(id).await?;
         if binding
             .as_ref()
@@ -69,6 +139,15 @@ impl Worker {
             Ok(AgentResponse::Execution(record)) => normalize(record, &stored, binding.as_ref())?,
             Ok(_) => return Err(unexpected()),
             Err(error) if error.code == ErrorCode::NotFound => {
+                if startup.is_some_and(|value| value.dispatched) {
+                    return self
+                        .fail_template_startup(
+                            handle,
+                            driver,
+                            "previously dispatched startup is absent; refusing to replay Start",
+                        )
+                        .await;
+                }
                 if binding.is_some() {
                     self.stop(
                         self.store.sandbox(handle.sandbox_id).await?,
@@ -109,6 +188,15 @@ impl Worker {
                         )
                         .await?;
                     self.cancellations.lock().await.remove(&id);
+                    if startup.is_some() {
+                        return self
+                            .fail_template_startup(
+                                handle,
+                                driver,
+                                "startup was cancelled before launch",
+                            )
+                            .await;
+                    }
                     return Ok(true);
                 }
                 let feature = if session.is_some() {
@@ -116,7 +204,17 @@ impl Worker {
                 } else {
                     Capability::Commands
                 };
-                if let Err(error) = self.store.authorize_work(handle.sandbox_id, feature).await {
+                if startup.is_some() {
+                    if !self
+                        .store
+                        .begin_template_startup(handle.sandbox_id, handle)
+                        .await?
+                    {
+                        return Ok(false);
+                    }
+                } else if let Err(error) =
+                    self.store.authorize_work(handle.sandbox_id, feature).await
+                {
                     if error.code == ErrorCode::InvalidState {
                         return Ok(false);
                     }
@@ -165,6 +263,15 @@ impl Worker {
                         self.store
                             .finish_execution(id, ExecutionState::Failed, &error.message)
                             .await?;
+                        if startup.is_some() {
+                            return self
+                                .fail_template_startup(
+                                    handle,
+                                    driver,
+                                    "startup launch was definitively refused",
+                                )
+                                .await;
+                        }
                         return Ok(true);
                     }
                     Err(error) => {
@@ -273,6 +380,15 @@ impl Worker {
             record.cleanup = CleanupState::Unknown;
             record.finished_at = None;
         }
+        if startup
+            .and_then(|value| value.started_at)
+            .is_some_and(|expected| record.started_at != Some(expected))
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "startup changed its original start identity",
+            ));
+        }
         self.store.persist_execution(&record, &events).await?;
         if escalate {
             self.stop(
@@ -286,8 +402,25 @@ impl Worker {
         }
         if record.state.is_terminal() {
             self.cancellations.lock().await.remove(&id);
+            if startup.is_some() && record.state != ExecutionState::Succeeded {
+                return self
+                    .fail_template_startup(
+                        handle,
+                        driver,
+                        "startup exited unsuccessfully; original target requires collection",
+                    )
+                    .await;
+            }
         } else if stored.cancel_requested && !terminated && self.cancel_overdue(id).await {
             return self.escalate_cancel(handle, driver, id).await;
+        }
+        if startup.is_some_and(|value| !value.acknowledged)
+            && (record.state == ExecutionState::Running
+                || record.state == ExecutionState::Succeeded)
+        {
+            self.store
+                .acknowledge_template_startup(handle.sandbox_id, handle)
+                .await?;
         }
         Ok(true)
     }
@@ -310,6 +443,23 @@ impl Worker {
         record.reason = Some(error.message.clone());
         record.finished_at = None;
         self.store.persist_execution(&record, &[]).await?;
+        if self
+            .store
+            .template_startup(handle.sandbox_id)
+            .await?
+            .is_some_and(|value| value.execution == id)
+        {
+            self.save(
+                self.store.sandbox(handle.sandbox_id).await?,
+                SandboxState::Unknown,
+                CleanupState::Unknown,
+                Some(
+                    "startup execution is unconfirmed; retain original dispatch without replay"
+                        .into(),
+                ),
+            )
+            .await?;
+        }
         if cancel && self.cancel_overdue(id).await {
             return self.escalate_cancel(handle, driver, id).await;
         }
@@ -337,12 +487,12 @@ impl Worker {
                 &format!("cancel-escalation-{id}"),
             )
             .await?;
-        self.stop(
+        Box::pin(self.stop(
             self.store.sandbox(handle.sandbox_id).await?,
             driver,
             "whole sandbox terminated because command cancellation could not be confirmed",
             ExecutionState::Cancelled,
-        )
+        ))
         .await?;
         Ok(false)
     }

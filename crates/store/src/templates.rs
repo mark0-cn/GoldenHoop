@@ -17,6 +17,7 @@ mod retirement;
 mod startups;
 use retirement::retire_version;
 pub use startups::StoredTemplateStartup;
+pub(crate) use startups::copy_continuation as copy_startup_continuation;
 pub(crate) use startups::require_activation as require_startup_activation;
 #[cfg(test)]
 mod tests;

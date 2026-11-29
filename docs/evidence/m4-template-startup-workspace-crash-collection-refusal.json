@@ -1,0 +1,16 @@
+{
+  "timestamp": "2026-11-29T06:51:12.241483+00:00",
+  "result": "not_executed_policy_refusal",
+  "action": "Individually remove only archived marker/hash-verified files and then empty workspace fixture directories; no recursive deletion",
+  "reason": "automatic approval review: blocked by policy",
+  "paths": [
+    "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\outputs\\GoldenHoop-template-startup\\.test-work\\m4-startup-82c81233\\gh-startup-worker-eAXNM3",
+    "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\outputs\\GoldenHoop-template-startup\\.test-work\\m4-startup-82c81233\\gh-startup-worker-LAmfuT",
+    "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\outputs\\GoldenHoop-template-startup\\.test-work\\m4-startup-82c81233\\gh-startup-worker-LUKESe",
+    "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\outputs\\GoldenHoop-template-startup\\.test-work\\m4-startup-82c81233\\gh-startup-worker-wvZXcx"
+  ],
+  "paths_retained": true,
+  "retry_allowed": false,
+  "intent_sha256": "491f5bcefabbe63f4874ed6dca7f4615bd8e4a7363555c7e951c7b7949d5615d",
+  "archive_sha256": "8c048b53a3a6b01dc4c30f98bf4b306e40d857f12611722cdd766737eada0c0e"
+}

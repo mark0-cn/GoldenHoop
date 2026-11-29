@@ -1,0 +1,41 @@
+{
+  "timestamp": "2026-11-29T07:00:29.744608+00:00",
+  "result": "source_review_and_targeted_default_stack_recovery",
+  "scope": "New private startup async boundaries; actual guest startup acceptance remains unverified",
+  "upstream": {
+    "project": "Tokio",
+    "version": "1.54.1",
+    "source": "Cargo.lock-bound vendored package, verified against its checksum manifest",
+    "source_files_sha256": {
+      "src/runtime/mod.rs": "746c7fd1d9606a4f44be301f0d92ff96a1818d0f0d9d4c6776301791ff9b8085",
+      "src/task/spawn.rs": "fe3766186931c4080de743f617faf585a540867a0d842c98b048163d17400111"
+    },
+    "source_url": "https://docs.rs/tokio/1.54.1/src/tokio/task/spawn.rs.html",
+    "findings": "Tokio AutoBox selects heap boxing for large futures (2048 bytes in debug and16384 in release). The new direct nested awaits needed explicit boundaries; existing GoldenHoop network bootstrap/probes already use Box::pin."
+  },
+  "observed_failure": {
+    "initial_exit_code": "0xc00000fd STATUS_STACK_OVERFLOW",
+    "first_narrow_trace": "Original target reached Ping; no startup dispatch was recorded. After initial boxing it reached status/events before overflowing.",
+    "initial_future_bytes": {
+      "reconcile": 27808,
+      "startup": 20760,
+      "failed": 16808
+    },
+    "measurement_limit": "Type size alone did not establish safe nested poll stack use; the initial512KiB size-only check passed while the behavioral test still aborted."
+  },
+  "correction": "Heap-bound new startup/status, failed whole-target collection and cancel-escalation futures at composition boundaries. No stack size override, state/cleanup guard relaxation or protocol fallback.",
+  "verified_targeted_checks": {
+    "default_thread_stack_worker_tests": 9,
+    "store_startup_tests": 9,
+    "strict_new_protocol_input_test": 1,
+    "final_future_bytes": {
+      "reconcile": 24712,
+      "startup": 3544,
+      "failed": 3824
+    },
+    "RUST_MIN_STACK": null
+  },
+  "protocol_fixture_correction": "The new internally tagged request uses an empty struct variant. The initial unit variant accepted extra fields despite enum deny_unknown_fields; the corrected method rejects them and retains its original method-only wire object.",
+  "source_collection_fixture_correction": "Synthetic memory source closure now traverses Stopping before Terminated; actual production transitions were retained.",
+  "cleanup": "Six archived crash fixture directories are retained after automatic approval refusals. Both refusal receipts prohibit further deletion attempts; normal fresh fixtures close and verify absence."
+}

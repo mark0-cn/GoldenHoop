@@ -1,0 +1,36 @@
+{
+  "timestamp": "2026-11-29T06:36:33.228654+00:00",
+  "owner": "82c81233-1892-4f44-a148-40ee9160e340",
+  "scope": "Two uniquely prefixed directories created by the initial startup worker test process, which exited0xc00000fd at2026-11-29T06:32:55Z; only current synthetic schema26 fixture data",
+  "source_file_sha256": "1a75f6f170eff8f50f77711dd1b1bcfb6940debe32dd47d40d41513e090221ca",
+  "archive": "m4-template-startup-stack-abort-fixtures.zip",
+  "archive_sha256": "46940c0c6aca040f43074a4b33925af70ce992edb449a088fe35d39188e88fd3",
+  "targets": [
+    {
+      "path": "C:\\Users\\75741\\AppData\\Local\\Temp\\gh-startup-worker-5LbNCM",
+      "schema": "26",
+      "profiles": [
+        "startup-worker-fixture"
+      ],
+      "files_sha256": {
+        "state.db": "89a2318c76452be80e1d743f163f3dd96623b2b05604aa06985c6b5501238362",
+        "state.db-shm": "26dd831869060c23098fc9b9aa57c010a0b025527b01ac5f2b14dd6fb4504d9d",
+        "state.db-wal": "e7ba7e2dbbdd02125c7ceb032a42fa64d7092882e08e6a3fb859e0359919365d"
+      },
+      "collection": "required"
+    },
+    {
+      "path": "C:\\Users\\75741\\AppData\\Local\\Temp\\gh-startup-worker-iHjTXq",
+      "schema": "26",
+      "profiles": [
+        "startup-worker-fixture"
+      ],
+      "files_sha256": {
+        "state.db": "89a2318c76452be80e1d743f163f3dd96623b2b05604aa06985c6b5501238362",
+        "state.db-shm": "b44d1da53290c7988284075a27ca58dd83ef2ffa7205e318a2960ec5ca44601b",
+        "state.db-wal": "4901b564ac90bedba697f7ab0f8e283186352952b8715901d2ef193fa44449a5"
+      },
+      "collection": "required"
+    }
+  ]
+}

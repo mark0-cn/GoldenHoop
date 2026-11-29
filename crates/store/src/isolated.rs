@@ -157,7 +157,8 @@ pub(super) async fn require_work(
     capability: Capability,
 ) -> Result<(), ApiError> {
     require_feature_limit(tx, id, capability).await?;
-    require_running_tree(tx, id).await
+    require_running_tree(tx, id).await?;
+    super::templates::require_startup_activation(tx, id).await
 }
 pub(super) async fn terminate_descendants(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
