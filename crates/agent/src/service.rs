@@ -23,6 +23,7 @@ use crate::filesystem::Workspace;
 mod contexts;
 mod interactive;
 mod process;
+mod tasks;
 mod terminal;
 use interactive::{InputSink, SessionInput};
 
@@ -46,9 +47,10 @@ struct Job {
 struct Agent {
     workspace: Workspace,
     jobs: Mutex<HashMap<Uuid, Arc<Job>>>,
-    // Commands and interactive sessions share one workload identity and serialize.
-    // This allows complete UID-based descendant collection, including setsid().
+    // Legacy container commands serialize for UID-scoped collection. The guest
+    // explicitly supplies per-task ownership before admitting parallel commands.
     commands: Arc<Semaphore>,
+    task_groups: Option<tasks::TaskGroups>,
     buffered: AtomicUsize,
     contexts: contexts::Contexts,
 }
@@ -365,20 +367,51 @@ impl Agent {
             .env("LANG", "C.UTF-8")
             .envs(&spec.env)
             .kill_on_drop(true);
-        let (mut child, pty) = match process::spawn(&mut command, terminal, job.input.is_some()) {
-            Ok(value) => value,
-            Err(error) => {
-                self.finish(
-                    &job,
-                    ExecutionState::Failed,
-                    None,
-                    CleanupState::Complete,
-                    Some(format!("process launch failed: {error}")),
-                )
-                .await;
-                return;
+        let mut task = if let Some(groups) = &self.task_groups {
+            match groups.create(job.record.lock().await.id) {
+                Ok(value) => Some(value),
+                Err(error) => {
+                    self.finish(
+                        &job,
+                        ExecutionState::Unknown,
+                        None,
+                        CleanupState::Unknown,
+                        Some(format!("task ownership creation is unconfirmed: {error}")),
+                    )
+                    .await;
+                    return;
+                }
             }
+        } else {
+            None
         };
+        let (mut child, pty) =
+            match process::spawn(&mut command, terminal, job.input.is_some(), task.as_ref()) {
+                Ok(value) => value,
+                Err(error) => {
+                    let clean = match &mut task {
+                        Some(task) => task.collect(None).await.is_ok(),
+                        None => true,
+                    };
+                    self.finish(
+                        &job,
+                        if clean {
+                            ExecutionState::Failed
+                        } else {
+                            ExecutionState::Unknown
+                        },
+                        None,
+                        if clean {
+                            CleanupState::Complete
+                        } else {
+                            CleanupState::Unknown
+                        },
+                        Some(format!("process launch failed: {error}")),
+                    )
+                    .await;
+                    return;
+                }
+            };
         // Release parent copies of slave descriptors before observing terminal EOF.
         drop(command);
         drop(cwd);
@@ -430,11 +463,16 @@ impl Agent {
             _ = tokio::time::sleep(Duration::from_secs(spec.timeout_seconds)) =>
                 (ExecutionState::TimedOut, None, Some("command deadline exceeded".into())),
         };
-        // Workload descendants cannot change their real UID: setuid privilege and
-        // privilege-gaining execs are disabled by the worker's container policy.
-        let clean = collect_workload_processes().await;
-        let _ = child.start_kill();
-        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        let clean = if let Some(task) = &mut task {
+            // No UID-wide fallback is allowed once a per-task group is admitted.
+            task.collect(Some(&mut child)).await.is_ok()
+        } else {
+            // The explicit legacy mode admits one shared-UID command at a time.
+            let clean = collect_workload_processes().await;
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            clean
+        };
         if let Some(input) = &job.input {
             input.lock().await.sink.take();
         }
@@ -542,6 +580,14 @@ async fn read_frame<R: AsyncRead + Unpin>(reader: R) -> Result<Vec<u8>, ApiError
 }
 
 pub async fn serve(socket: &Path, workspace: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    serve_with_task_groups(socket, workspace, false).await
+}
+
+pub async fn serve_with_task_groups(
+    socket: &Path,
+    workspace: &Path,
+    task_groups: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: querying the effective UID has no preconditions.
     if unsafe { libc::geteuid() } != 0 {
         return Err(
@@ -558,12 +604,19 @@ pub async fn serve(socket: &Path, workspace: &Path) -> Result<(), Box<dyn std::e
     let parent = socket.parent().ok_or("socket needs a parent")?;
     std::fs::create_dir_all(parent)?;
     std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+    let task_groups = if task_groups {
+        Some(tasks::TaskGroups::guest().await?)
+    } else {
+        None
+    };
+    let command_limit = if task_groups.is_some() { 4 } else { 1 };
     let listener = UnixListener::bind(socket)?;
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
     let agent = Arc::new(Agent {
         workspace: Workspace::open(workspace, Some((WORKLOAD_UID, WORKLOAD_UID)))?,
         jobs: Mutex::new(HashMap::new()),
-        commands: Arc::new(Semaphore::new(1)),
+        commands: Arc::new(Semaphore::new(command_limit)),
+        task_groups,
         buffered: AtomicUsize::new(0),
         contexts: contexts::Contexts::new()?,
     });

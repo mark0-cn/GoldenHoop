@@ -1,0 +1,66 @@
+name: Firecracker actual guest task ownership
+on:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+env:
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+  CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
+  M4_IMAGE: goldenhoop-agent-tasks-guest:${{ github.run_id }}-${{ github.run_attempt }}
+  M4_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
+jobs:
+  tasks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install httpx==0.28.1
+      - name: Build checked API worker CLI driver supervisor and manager
+        run: cargo build --locked --release -p goldenhoop-firecracker -p goldenhoop-control -p goldenhoop-cli
+      - name: Set up the owned cached guest builder
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build identical pinned KVM guest assets
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: images/agent/Dockerfile
+          target: microvm-rootfs
+          build-args: VALIDATE_WORKSPACE=0
+          load: true
+          tags: ${{ env.M4_IMAGE }}
+          labels: |
+            dev.goldenhoop.task=m4-guest
+            dev.goldenhoop.run=${{ env.M4_OWNER }}
+          cache-from: type=gha,scope=goldenhoop-m4-coldboot-guest-v1
+          cache-to: type=gha,scope=goldenhoop-m4-coldboot-guest-v1,mode=max,timeout=2m,ignore-error=true
+      - name: Require independent task cancellation and original live guest recovery
+        run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --public-contract --agent-task-contract --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --control "$PWD/target/release/goldenhoopd" --cli "$PWD/target/release/goldenhoop" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-agent-tasks.json"
+      - name: Collect exact owned guest image and confirm absence
+        if: always()
+        shell: python
+        run: |
+          import json, os, subprocess
+          tag, owner = os.environ['M4_IMAGE'], os.environ['M4_OWNER']
+          def listed():
+              return subprocess.check_output(['docker','image','ls','--quiet','--filter','reference='+tag]).strip()
+          if listed():
+              value=json.loads(subprocess.check_output(['docker','image','inspect',tag]))[0]
+              assert value['Config']['Labels']['dev.goldenhoop.run']==owner
+              assert value['Config']['Labels']['dev.goldenhoop.task']=='m4-guest'
+              subprocess.run(['docker','image','rm',tag],check=True)
+          assert not listed()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: firecracker-agent-tasks
+          path: evidence/*.json
+          if-no-files-found: error

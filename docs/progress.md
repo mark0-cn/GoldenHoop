@@ -1,5 +1,21 @@
 # Progress
 
+The guest now explicitly selects [per-command task cgroup ownership](guest-task-ownership.md),
+the prerequisite for long-lived template startup alongside ordinary commands.
+Commands retain UID1000/0600 access while independently collecting their own
+setsid descendants; the explicit guest mode admits up to four commands and
+never falls back to UID-wide collection. [Current software checks](evidence/m4-agent-tasks-local-validation.json)
+pass405 Windows Rust/43 SDK and23 GNU agent/init tests plus strict workspace
+lint on467 exact inputs. [Pinned kernfs review](evidence/m4-agent-tasks-kernfs-upstream-review.json)
+corrects the initial ordinary-directory link-count assumption before hardware
+execution: original name and original control-interface absence are required
+after inode-bound removal. [Static preflight](evidence/m4-agent-tasks-native-kernfs-preflight.json)
+compiles generated scripts and refuses mixed modes without executing workloads.
+The dedicated18-group actual guest/task/public lifecycle gate remains unverified.
+Startup scheduling, volumes and full M4-M6 remain required. The completed
+template-allocation checkout is [collected](evidence/m4-template-allocation-worktree-collection.json)
+with4091 tracked files preserved in main ancestry and useful caches retained.
+
 [Actual public template allocation is accepted at652a0de](evidence/m4-template-allocation-native-acceptance.json):
 [run46226607177](evidence/m4-template-allocation-native-46226607177-archive.json)
 passes all19 actual groups, with491 Git-exact hardware inputs including466

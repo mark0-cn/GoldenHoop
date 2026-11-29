@@ -271,7 +271,14 @@ fn spawn_agent(tasks: &File) -> io::Result<Child> {
     let descriptor = tasks.as_raw_fd();
     let mut command = Command::new(AGENT);
     command
-        .args(["serve", "--socket", SOCKET, "--workspace", WORKSPACE])
+        .args([
+            "serve",
+            "--socket",
+            SOCKET,
+            "--workspace",
+            WORKSPACE,
+            "--task-cgroups",
+        ])
         .env_clear()
         .env("GOLDENHOOP_ISOLATED_AGENT", "1")
         .env(

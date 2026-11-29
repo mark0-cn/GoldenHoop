@@ -1,0 +1,14 @@
+{
+  "timestamp": "2026-11-29T05:13:00.480052+00:00",
+  "result": "passed",
+  "owned_image": {
+    "id": "sha256:e9cfb4d04e3e694852e710df5511d85f5836ce72df7e700780959f981b4e64c5",
+    "tag": "goldenhoop-agent-tasks-check:f6e2c3f2",
+    "owner": "f6e2c3f2-4416-44c5-ad3b-696369c726e2",
+    "collection": "required"
+  },
+  "tag_absent": true,
+  "owned_containers_absent": true,
+  "owned_volumes_absent": true,
+  "useful_caches_preserved": true
+}
