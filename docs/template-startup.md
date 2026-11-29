@@ -1,5 +1,25 @@
 # Template startup execution and continuation
 
+The isolated public-native candidate advertises TemplateStartup only after the
+current protected rootfs probe has checked independent tasks against the full
+configured boot contract and positively collected its original effects. Old
+format1/basic-only, failed task, changed-context/boot and uncollected proofs
+cannot enable it. Native publication defaults accept an explicit startup feature
+request; immutable publication/allocation still require fresh capture-bound
+independent-task evidence and per-allocation authenticated task checks.
+
+Its separate [actual public workflow](../.github/workflows/firecracker-template-startup.yml)
+requires19 groups covering startup state/ordinary work, failure/cancel/timeout,
+paused absolute expiry, unacknowledged original execution, full-capacity recovery
+after source/content GC, and captured RAM continuation/recovery/terminal failure.
+[Software and current gate preflight](evidence/m4-template-startup-public-native-ready-validation.json)
+pass on481 product inputs; these do not establish actual public acceptance.
+This candidate stays on its independent branch. Main235cae9 still has startup
+disabled until actual public acceptance. Volumes and complete M4-M6 remain required.
+Dispatch the existing allocation workflow with `contract=startup` and the exact
+candidate branch ref; its reusable startup workflow runs at the same commit.
+The default allocation gate remains selected for existing stage callers.
+
 [Actual private captured-task acceptance](evidence/m4-template-startup-native-acceptance.json)
 now passes15 KVM groups and503 immutable source checks at e9e89bf. Configured
 independent tasks and all three prepared cold boots match the captured mode;

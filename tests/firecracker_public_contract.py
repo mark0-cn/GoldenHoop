@@ -144,6 +144,7 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
             expected.add('memory_snapshot')
         if rootfs_contract:
             expected.add('rootfs_snapshot')
+            expected.add('template_startup')
         assert set(profiles[0]['capabilities']) == expected, (profiles, [json.loads(path.read_text()) for path in (root / 'memory-probes').glob('*.json')])
         report['observations']['profiles'] = profiles
         report['cases'].append('native_only_worker_rootfs_probe_requires_real_KVM_and_pinned_runsc_inspection'

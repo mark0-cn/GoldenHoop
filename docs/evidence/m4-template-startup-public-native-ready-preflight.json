@@ -1,0 +1,36 @@
+{
+  "timestamp": "2026-11-29T09:04:41.159736+00:00",
+  "result": "passed",
+  "scope": "Syntax/imports, SDK/helper existence, exclusive CLI selectors and copied workflow wiring only. No actual KVM startup acceptance.",
+  "source_files_sha256": {
+    "tests/firecracker_template_startup_contract.py": "06b846b9b2d0ba41a4a2a093a70ba251716b59d57d55202ade8405e72d5c621d",
+    "tests/firecracker_guest_contract.py": "ed49ca746280a34e91b06b39e715bef2fc6bd5f8f4a5a26d7fa209166381b1b8",
+    "tests/firecracker_template_catalog_contract.py": "762c444aee77659144e09ed4064b3a935cab42d1fc2f2979c4e3bea7ef1674f3",
+    "tests/firecracker_template_allocation_contract.py": "735db650f343939161d554322dc5b4febc62f23b20bf63b7ffaaff541ae6c48c",
+    "tests/firecracker_memory_prepared_contract.py": "3144b59ac2c633483aee490abd419211aaad8909167338ad63b0f2cebaa5e817",
+    "tests/firecracker_memory_public_contract.py": "212443beb56332fb1f4d6e7779eea779bcf996f9155587af84b66c1e51508ff3",
+    "tests/firecracker_rootfs_prepared_contract.py": "f55641c603c6c0f8e0dd8110d36dd76f810589184cd0a3b630f60d5171de6fb3",
+    ".github/workflows/firecracker-template-allocation.yml": "12eba046ee1178d95a08dbcf4e9576f58f27cbd855500aaf966821c13337f64a",
+    ".github/workflows/firecracker-template-startup.yml": "03be3e92e4e7c3c236912f1e9198dc7cfe25f89b46e54a1d97369b448f4a4137"
+  },
+  "helper_sha256": "e60bec234871b448d69a8a083f263881a65ade0a937115183527a6a3695b2665",
+  "public_cases": [
+    "worker_SIGKILL_after_actual_Start_before_durable_ack_recovers_original_execution_and_one_side_effect",
+    "actual_configured_probes_and_prepared_capture_bind_public_startup_authority_after_original_image_GC",
+    "finite_exit0_startup_is_observed_with_original_SSE_and_keeps_target_available_for_ordinary_work",
+    "nonzero_and_timeout_startup_preserve_terminal_execution_and_collect_only_their_original_targets",
+    "public_startup_cancellation_closes_ordinary_admission_and_physically_collects_the_original_VM",
+    "paused_startup_expires_at_original_absolute_deadline_with_worker_and_manager_dead_and_positive_collection",
+    "resident_survives_same_UID_ordinary_work_and_scoped_setsid_cancellation_with_original_SDK_CLI_SSE_and_target_authority",
+    "two_independent_residents_and_exact_retry_survive_all_six_version_pins_source_VM_and_original_capture_content_collection",
+    "manager_and_worker_SIGKILL_at_full_capacity_preserve_both_original_startups_after_source_image_and_capture_GC",
+    "captured_startup_RAM_continues_under_fresh_public_execution_with_original_agent_lineage_and_start_time_without_replay",
+    "continued_startup_survives_manager_and_worker_SIGKILL_with_original_RAM_task_generation_cursor_and_one_side_effect",
+    "post_continuation_startup_failure_keeps_terminal_result_and_collects_original_VM_before_backing_GC",
+    "all_original_startup_generations_six_pins_eight_references_memory_and_disk_backings_and_provider_objects_have_positive_collection"
+  ],
+  "expected_total_actual_groups": 19,
+  "missing_builder_and_combined_selectors_refused": true,
+  "no_fixture_or_output_allocated": true,
+  "main_public_startup_enabled": false
+}

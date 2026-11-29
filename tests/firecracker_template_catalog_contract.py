@@ -163,7 +163,7 @@ class Contract(Rootfs):
         self.start('worker')
         profiles = self.client.profiles()
         assert len(profiles) == 1 and profiles[0]['availability'] == 'available'
-        assert set(profiles[0]['capabilities']) == {'commands', 'files', 'pause', 'network_isolation', 'artifacts', 'rootfs_snapshot'}
+        assert set(profiles[0]['capabilities']) == {'commands', 'files', 'pause', 'network_isolation', 'artifacts', 'rootfs_snapshot', 'template_startup'}
         source = self.create(image)
         self.check_guest(source, 'A')
         collected = self.image_call(['collect-image', '--id', preparation['id']])
@@ -197,14 +197,16 @@ class Contract(Rootfs):
         bad_row = next(row for row in self.rows() if row['id'] == bad_version)
         assert not bad_row['dispatched'] and failed['retire_operation']
         before = sorted(self.versions)
+        unsupported = copy.deepcopy(defaults)
+        unsupported['required_capabilities'].append('volume_snapshot')
         try:
             self.client.publish_template_version(template, dict(snapshot_id=first['id'],
-                definition=dict(defaults=defaults, startup=dict(argv=['python3', '-c', 'print("unsupported startup")'])),
+                definition=dict(defaults=unsupported, startup=dict(argv=['python3', '-c', 'print("unsupported volume")'])),
                 expected_current=None), 'unsupported-startup')
         except ApiError as error:
             assert error.code == 'unsupported_capability', error
         else:
-            raise AssertionError('unsupported startup acquired template authority')
+            raise AssertionError('unsupported volume capability acquired template authority')
         assert sorted(row['id'] for row in self.rows()) == before
         self.report['observations']['native_preflight_rejection'] = dict(version=failed, operation=operation, row=bad_row)
         self.case('native_machine_defaults_fail_before_pin_dispatch_and_original_closed_ack_releases_source_without_startup_fallback')

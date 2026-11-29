@@ -83,6 +83,46 @@ fn fixture(directory: &Path) -> (DriverConfig, RootfsProbe) {
 }
 
 #[test]
+fn startup_advertisement_needs_matching_task_boot_and_positive_collection() {
+    let directory = tempfile::tempdir().unwrap();
+    let (_, mut probe) = fixture(directory.path());
+    let context = probe.context_sha256.clone();
+    let boot = "a".repeat(64);
+    probe.checked = true;
+    probe.collected = true;
+    assert!(!probe.supports_startup(&context, &boot));
+    probe.format = 2;
+    probe.startup = Some(StartupProbe {
+        resident: Uuid::new_v4(),
+        cancelled: Uuid::new_v4(),
+        ordinary: Uuid::new_v4(),
+        boot_sha256: Some(boot.clone()),
+        checked: true,
+        error: None,
+    });
+    assert!(probe.supports_startup(&context, &boot));
+    assert!(!probe.supports_startup(&"b".repeat(64), &boot));
+    assert!(!probe.supports_startup(&context, &"c".repeat(64)));
+    probe.collected = false;
+    assert!(!probe.supports_startup(&context, &boot));
+    probe.collected = true;
+    probe.checked = false;
+    assert!(!probe.supports_startup(&context, &boot));
+    probe.checked = true;
+    probe.startup.as_mut().unwrap().checked = false;
+    assert!(!probe.supports_startup(&context, &boot));
+    probe.startup.as_mut().unwrap().checked = true;
+    probe.startup.as_mut().unwrap().error = Some("collection uncertain".into());
+    assert!(!probe.supports_startup(&context, &boot));
+    probe.startup.as_mut().unwrap().error = None;
+    probe.error = Some("basic rootfs proof failed".into());
+    assert!(!probe.supports_startup(&context, &boot));
+    let path = directory.path().to_owned();
+    directory.close().unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
 fn old_rootfs_proofs_and_boolean_startup_claims_cannot_gain_independent_task_authority() {
     let directory = tempfile::tempdir().unwrap();
     let (cfg, mut probe) = fixture(directory.path());

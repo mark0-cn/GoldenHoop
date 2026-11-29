@@ -1,0 +1,8 @@
+{
+  "timestamp": "2026-11-29T09:02:49.911773+00:00",
+  "project": "SQLite",
+  "primary_source": "https://www.sqlite.org/lang_transaction.html",
+  "upstream_mechanism": "BEGIN IMMEDIATE acquires the single writer transaction; WAL readers can continue. SQLite refuses concurrent writers with SQLITE_BUSY.",
+  "local_applicability": "GoldenHoop uses WAL and5second busy timeout. Test only reserves/rolls back a write transaction and SELECTs the original persisted startup; it never INSERTs, UPDATEs or DELETEs product rows. Actual manager/guest work is independently observed before killing the worker.",
+  "scope": "Fault-injection design reference; actual reproduction is still pending the original source-bound KVM run."
+}

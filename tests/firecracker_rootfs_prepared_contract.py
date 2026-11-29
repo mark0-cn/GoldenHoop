@@ -127,7 +127,7 @@ class Contract(Images):
         self.manager = Manager(self.native, self.config, cfg); self.manager.start(); self.start('worker')
         profiles = self.client.profiles()
         assert len(profiles) == 1 and profiles[0]['availability'] == 'available'
-        assert set(profiles[0]['capabilities']) == {'commands','files','pause','network_isolation','artifacts','rootfs_snapshot'}
+        assert set(profiles[0]['capabilities']) == {'commands','files','pause','network_isolation','artifacts','rootfs_snapshot','template_startup'}
         probes = [json.loads(p.read_bytes()) for p in (self.native_root/'rootfs-probes').glob('*.json')]
         assert len(probes) == 1 and probes[0]['checked'] and probes[0]['collected']
         task_probe = probes[0]['startup']

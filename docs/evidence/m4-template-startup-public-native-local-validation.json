@@ -1,0 +1,22 @@
+{
+  "timestamp": "2026-11-29T09:01:32.548186+00:00",
+  "result": "passed_software_only",
+  "scope": "Guarded native startup candidate and public lifecycle/RAM gate; actual public startup acceptance is unverified.",
+  "windows_workspace_tests": 429,
+  "windows_sdk_tests": 43,
+  "GNU_component_and_native_tests": 295,
+  "source_inputs": 481,
+  "format_strict_workspace_all_target_lint_schema": "passed",
+  "actual_gate_preflight": "m4-template-startup-public-native-final-preflight.json",
+  "preflight_files": 8,
+  "expected_actual_groups": 19,
+  "main_public_startup_enabled": false,
+  "candidate_advertisement": "Only after current actual private rootfs/task/boot and positive collection proof.",
+  "collection_receipt": "m4-template-startup-public-native-image-collection.json",
+  "reports_sha256": {
+    "m4-template-startup-public-native-windows.json": "cddaf17c8530017a2891a5522873e616116c7dab62cc5390cdce458d4f2c7db1",
+    "m4-template-startup-public-native-linux.json": "3dd7f25946429cb98d97b035a20b718aa55e67bddfc52b7e230d89a8cefdf860",
+    "m4-template-startup-public-native-final-preflight.json": "ee68faeaf105304c263d14d1dffaade2d3a2524f89cd60d955900fe821bbcd5e"
+  },
+  "previous_private_acceptance": "m4-template-startup-native-acceptance.json"
+}
