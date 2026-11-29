@@ -506,7 +506,7 @@ async fn actual_v17_database_migration_preserves_installation_and_existing_sourc
     )
     .await
     .unwrap();
-    sqlx::raw_sql("DROP TRIGGER template_source_collection_fence;DROP TABLE template_versions;DROP TABLE templates;DROP TRIGGER memory_restorations_separate_target;DROP TABLE rootfs_snapshot_restorations;DROP TABLE restored_execution_bindings;DROP TABLE snapshot_restorations;DROP TABLE snapshot_execution_candidates; DROP TABLE snapshots; UPDATE meta SET value='17' WHERE key='schema_version';")
+    sqlx::raw_sql("DROP TRIGGER template_allocation_retirement_fence;DROP TRIGGER template_target_immutable;DROP TRIGGER template_target_release_permanent;DROP TABLE template_allocations;DROP TRIGGER template_source_collection_fence;DROP TABLE template_versions;DROP TABLE templates;DROP TRIGGER memory_restorations_separate_target;DROP TABLE rootfs_snapshot_restorations;DROP TABLE restored_execution_bindings;DROP TABLE snapshot_restorations;DROP TABLE snapshot_execution_candidates; DROP TABLE snapshots; UPDATE meta SET value='17' WHERE key='schema_version';")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -578,7 +578,7 @@ async fn v18_migration_and_durable_refusal_release_only_original_dispatch_withou
     )
     .await
     .unwrap();
-    sqlx::raw_sql("DROP TRIGGER template_source_collection_fence;DROP TABLE template_versions;DROP TABLE templates;DROP TRIGGER memory_restorations_separate_target;DROP TABLE rootfs_snapshot_restorations;DROP TABLE restored_execution_bindings;DROP TABLE snapshot_restorations;ALTER TABLE snapshots DROP COLUMN collect_operation; ALTER TABLE snapshots DROP COLUMN capture_refusal; UPDATE meta SET value='18' WHERE key='schema_version';").execute(&mut connection).await.unwrap();
+    sqlx::raw_sql("DROP TRIGGER template_allocation_retirement_fence;DROP TRIGGER template_target_immutable;DROP TRIGGER template_target_release_permanent;DROP TABLE template_allocations;DROP TRIGGER template_source_collection_fence;DROP TABLE template_versions;DROP TABLE templates;DROP TRIGGER memory_restorations_separate_target;DROP TABLE rootfs_snapshot_restorations;DROP TABLE restored_execution_bindings;DROP TABLE snapshot_restorations;ALTER TABLE snapshots DROP COLUMN collect_operation; ALTER TABLE snapshots DROP COLUMN capture_refusal; UPDATE meta SET value='18' WHERE key='schema_version';").execute(&mut connection).await.unwrap();
     connection.close().await.unwrap();
     let store = Store::open(&path).await.unwrap();
     assert_eq!(store.installation_id(), installation);
@@ -690,7 +690,7 @@ async fn v18_migration_and_durable_refusal_release_only_original_dispatch_withou
         .fetch_one(&mut connection)
         .await
         .unwrap();
-    assert_eq!(version, "23");
+    assert_eq!(version, "24");
     connection.close().await.unwrap();
     directory.close().unwrap();
     assert!(!path.exists());

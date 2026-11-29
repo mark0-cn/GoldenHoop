@@ -1,6 +1,8 @@
 //! Immutable catalog intent and source reservations. Native effects are observed
 //! separately; failure, process death or missing replies never release content.
 use super::*;
+mod allocations;
+pub use allocations::StoredTemplateAllocation;
 mod public;
 mod publication;
 mod records;

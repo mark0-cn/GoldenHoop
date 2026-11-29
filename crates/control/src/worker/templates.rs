@@ -41,6 +41,13 @@ impl Worker {
     }
 
     async fn close_template_pin(&self, value: &StoredTemplateVersion) -> Result<(), ApiError> {
+        if !self
+            .store
+            .template_version_can_close(value.pin.version)
+            .await?
+        {
+            return Ok(());
+        }
         let driver = self.drivers.get(&value.pin.source.profile).ok_or_else(|| {
             ApiError::new(
                 ErrorCode::BackendUnavailable,

@@ -133,9 +133,8 @@ impl Store {
         tx.commit().await.map_err(db)?;
         Ok(op)
     }
-    /// No allocation API exists yet. Before adding one, retirement must retain
-    /// the version hold until every accepted allocation has its own independent
-    /// materialization or permanent original-target cancellation acknowledgement.
+    /// Retain the version hold until every accepted allocation has its own
+    /// independent copy or positive original-target collection acknowledgement.
     pub async fn template_version_closed(
         &self,
         version: Uuid,
@@ -152,6 +151,12 @@ impl Store {
             return Err(ApiError::new(
                 ErrorCode::InvalidState,
                 "template pin has no original retirement intent",
+            ));
+        }
+        if super::allocations::pending(&mut tx, version).await? {
+            return Err(ApiError::new(
+                ErrorCode::InvalidState,
+                "template version still has pending independent target copies",
             ));
         }
         value.phase = TemplateVersionPhase::Closed;

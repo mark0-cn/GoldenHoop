@@ -1,0 +1,33 @@
+{
+  "timestamp": "2026-11-29T03:18:41.0004224Z",
+  "result": "passed",
+  "owner": "05792d11-095b-474b-828a-fed0e4bd528b",
+  "scope": "Completed task-created source-transform and stale checkpoint helpers only; source, check/archive/collection helpers, useful caches and evidence retained",
+  "files": [
+    {
+      "path": "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\work\\goldenhoop-template-allocations-factor.py",
+      "sha256": "3802ab196749678f6ca54b22d1a18efae55c179fefddda11bea00ad7a516ef8d",
+      "absent": true
+    },
+    {
+      "path": "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\work\\goldenhoop-template-allocations-prepare-checks.py",
+      "sha256": "8457579cbbfda3957335777d81f7d4f317b39cf78bae696f52156e771fbeda12",
+      "absent": true
+    },
+    {
+      "path": "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\work\\goldenhoop-template-allocations-migration-fixtures.py",
+      "sha256": "383b8690f47dada13498367631137c785f3cd36ada49a52406e71dab92933d50",
+      "absent": true
+    },
+    {
+      "path": "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\work\\goldenhoop-template-allocations-migration-diagnosis.py",
+      "sha256": "8d68d600e959d1911be36618b6a7287f27e731fefd430d68dd106aed42e0182a",
+      "absent": true
+    },
+    {
+      "path": "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\work\\goldenhoop-template-allocations-checkpoint.py",
+      "sha256": "122ad9fd5ca59cbd49493f56ecc85e5d008cee0c57f9d15a329325275de759ba",
+      "absent": true
+    }
+  ]
+}
