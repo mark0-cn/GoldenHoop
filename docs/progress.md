@@ -1,5 +1,19 @@
 # Progress
 
+The trusted formatter parent now passes its corrected original
+[runsc run 46265533646](evidence/m4-volume-format-parent-46265533646-archive.json):
+all eight actual groups, positive original provider/process/cgroup and private
+fixture collection, plus the auxiliary image/collection receipt. The same source
+b2789df passes [CI 46265510087](evidence/m4-volume-format-parent-ci-46265510087.json)
+with 1,114 Rust / 86 SDK checks on 496 Git-exact product inputs; the actual run
+separately binds 476 inputs including its exact workflow and fault fixture.
+[Component acceptance](evidence/m4-volume-format-parent-actual-acceptance.json)
+accepts this private trusted-parent prerequisite. The earlier failed run and its
+ownership diagnostic remain unchanged. No public volume capability is enabled;
+native backings/leases/drives/mounts, independent volume snapshots/restores, public
+interfaces, combined M4 and full M5-M6 remain outstanding. Older pending status
+below records the historical sequence and is superseded by this acceptance.
+
 The original [runsc run 46264099955](evidence/m4-volume-format-parent-46264099955-archive.json)
 passes all eight formatter-parent groups on 476 Git-exact runtime inputs, with
 the contract's original containers/volumes, host processes/cgroups and private
