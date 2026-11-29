@@ -37,5 +37,31 @@
   },
   "goldenhoop_design_inference": "Bind each original backing and attachment lease separately; later freeze writers and capture independent immutable volume contents. Existing rootfs capture and these private metadata tests grant no volume snapshot capability.",
   "native_volume_provider": "unimplemented",
-  "public_volume_capability": false
+  "public_volume_capability": false,
+  "native_block_identity_review": {
+    "commit": "eaf83bb718a559d324613d566eaf776b31a62340",
+    "sources": [
+      {
+        "path": "docs/snapshotting/snapshot-support.md",
+        "blob_sha": "8de5ab35d4bc7e9ca43535e5336a7598b3f9e2a1",
+        "sha256": "923daaeb8068d483fed5a39439bb309c18553b60f59bdbd38bb328844c54b72d",
+        "url": "https://github.com/firecracker-microvm/firecracker/blob/eaf83bb718a559d324613d566eaf776b31a62340/docs/snapshotting/snapshot-support.md"
+      },
+      {
+        "path": "src/firecracker/swagger/firecracker.yaml",
+        "blob_sha": "54a6e909dc67c245771dd8836522f6855f33566d",
+        "sha256": "3693a55005be2b9c81bf14e9908bd894e361adedff4abcf8c1ac24a8c40adb0c",
+        "url": "https://github.com/firecracker-microvm/firecracker/blob/eaf83bb718a559d324613d566eaf776b31a62340/src/firecracker/swagger/firecracker.yaml"
+      },
+      {
+        "path": "src/vmm/src/devices/virtio/block/virtio/device.rs",
+        "blob_sha": "dc2d018ac4959296daa50eded487136e71fc50f5",
+        "sha256": "faca37beea7a1a90a8673d1bad0c211e58c820b1a166b419321ec1be34ea5c14",
+        "url": "https://github.com/firecracker-microvm/firecracker/blob/eaf83bb718a559d324613d566eaf776b31a62340/src/vmm/src/devices/virtio/block/virtio/device.rs"
+      }
+    ],
+    "observed": "Firecracker derives bounded guest block image identity from backing device/inode metadata separately from API drive_id. Snapshot disk files remain caller-owned; read-only sharing is supported.",
+    "goldenhoop_design_inference": "Validate real guest device identity and reject collisions across root/attached disks. Evaluate protected regular-file jail aliases and a non-replaceable fixed guest mount boundary only with actual provider/guest/collection tests.",
+    "implementation_status": "design constraints only; native volume effects unimplemented"
+  }
 }
