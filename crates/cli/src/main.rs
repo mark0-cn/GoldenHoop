@@ -80,6 +80,10 @@ impl ScopeArgs {
 #[derive(Subcommand)]
 enum Command {
     Profiles,
+    Templates {
+        #[command(subcommand)]
+        command: TemplateCommand,
+    },
     Snapshots {
         #[command(subcommand)]
         command: SnapshotCommand,
@@ -119,6 +123,60 @@ enum KeyCommand {
     Create { request: PathBuf },
     Get { id: Uuid },
     Revoke { id: Uuid },
+}
+
+#[derive(Subcommand)]
+enum TemplateCommand {
+    Create {
+        name: String,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+    },
+    Get {
+        id: Uuid,
+    },
+    List {
+        #[arg(long)]
+        after: Option<Uuid>,
+        #[arg(long, default_value_t = 100)]
+        limit: u32,
+    },
+    Publish {
+        id: Uuid,
+        /// JSON PublishTemplateVersion with source, defaults and expected current.
+        #[arg(long)]
+        request: PathBuf,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+        #[arg(long)]
+        no_wait: bool,
+    },
+    Version {
+        id: Uuid,
+        version: Uuid,
+    },
+    Versions {
+        id: Uuid,
+        #[arg(long)]
+        after: Option<Uuid>,
+        #[arg(long, default_value_t = 100)]
+        limit: u32,
+    },
+    Retire {
+        id: Uuid,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+        #[arg(long)]
+        no_wait: bool,
+    },
+    RetireVersion {
+        id: Uuid,
+        version: Uuid,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+        #[arg(long)]
+        no_wait: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -568,6 +626,120 @@ async fn run(args: Args) -> CliResult<u8> {
     let client = Client::new(&args.endpoint, &token)?;
     match args.command {
         Command::Profiles => print_json(&client.profiles().await?)?,
+        Command::Templates { command } => match command {
+            TemplateCommand::Create {
+                name,
+                idempotency_key,
+            } => {
+                let key = key(idempotency_key);
+                eprintln!("idempotency_key={key}");
+                let result = client
+                    .create_template(&CreateTemplate { name }, &key)
+                    .await?;
+                eprintln!(
+                    "template_id={} operation_id={}",
+                    result.template.id, result.operation.id
+                );
+                print_json(&result)?;
+            }
+            TemplateCommand::Get { id } => print_json(&client.template(id).await?)?,
+            TemplateCommand::List { after, limit } => {
+                print_json(&client.list_templates(after, limit).await?)?
+            }
+            TemplateCommand::Version { id, version } => {
+                print_json(&client.template_version(id, version).await?)?
+            }
+            TemplateCommand::Versions { id, after, limit } => {
+                print_json(&client.list_template_versions(id, after, limit).await?)?
+            }
+            TemplateCommand::Publish {
+                id,
+                request,
+                idempotency_key,
+                no_wait,
+            } => {
+                let mut data = Vec::new();
+                std::fs::File::open(request)?
+                    .take(131_073)
+                    .read_to_end(&mut data)?;
+                if data.len() > 131_072 {
+                    return Err("template publication request exceeds size limit".into());
+                }
+                let request: PublishTemplateVersion = serde_json::from_slice(&data)?;
+                let key = key(idempotency_key);
+                eprintln!("idempotency_key={key}");
+                let created = client.publish_template_version(id, &request, &key).await?;
+                eprintln!(
+                    "template_id={id} version_id={} operation_id={}",
+                    created.version.id, created.operation.id
+                );
+                if no_wait {
+                    print_json(&created)?;
+                } else {
+                    client
+                        .wait_operation(created.operation.id, Duration::from_secs(300))
+                        .await?;
+                    let value = client.template_version(id, created.version.id).await?;
+                    if value.state != TemplateVersionState::Ready {
+                        return Err(Error::Protocol(
+                            "template version is not validated Ready after publication",
+                        )
+                        .into());
+                    }
+                    print_json(&value)?;
+                }
+            }
+            TemplateCommand::Retire {
+                id,
+                idempotency_key,
+                no_wait,
+            } => {
+                let key = key(idempotency_key);
+                eprintln!("idempotency_key={key}");
+                let op = client.retire_template(id, &key).await?;
+                eprintln!("template_id={id} operation_id={}", op.id);
+                if no_wait {
+                    print_json(&op)?;
+                } else {
+                    client
+                        .wait_operation(op.id, Duration::from_secs(300))
+                        .await?;
+                    let value = client.template(id).await?;
+                    if value.state != TemplateState::Retired {
+                        return Err(Error::Protocol("template retirement is not confirmed").into());
+                    }
+                    print_json(&value)?;
+                }
+            }
+            TemplateCommand::RetireVersion {
+                id,
+                version,
+                idempotency_key,
+                no_wait,
+            } => {
+                let key = key(idempotency_key);
+                eprintln!("idempotency_key={key}");
+                let op = client.retire_template_version(id, version, &key).await?;
+                eprintln!(
+                    "template_id={id} version_id={version} operation_id={}",
+                    op.id
+                );
+                if no_wait {
+                    print_json(&op)?;
+                } else {
+                    client
+                        .wait_operation(op.id, Duration::from_secs(300))
+                        .await?;
+                    let value = client.template_version(id, version).await?;
+                    if value.state != TemplateVersionState::Closed {
+                        return Err(
+                            Error::Protocol("template version closure is not confirmed").into()
+                        );
+                    }
+                    print_json(&value)?;
+                }
+            }
+        },
         Command::Snapshots { command } => match command {
             SnapshotCommand::Restore {
                 id,

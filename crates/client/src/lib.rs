@@ -12,6 +12,7 @@ pub use goldenhoop_credentials::{
 };
 mod sessions;
 mod snapshots;
+mod templates;
 pub use contexts::{CodeContextEventStream, CodeRunOutput};
 pub use events::{EventStream, RunOutput};
 pub use sessions::SessionSocket;

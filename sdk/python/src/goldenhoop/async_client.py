@@ -18,6 +18,7 @@ from ._protocol import (
 from ._protocol import ArtifactError, CreateArtifact, check_artifact_bytes, check_artifact_created
 from ._protocol import SessionSpec, SessionControl, SessionControlError, check_session, check_session_receipt
 from ._code_async import AsyncCodeClientMixin
+from ._template_clients import AsyncTemplateClientMixin
 from ._protocol import CreateIsolatedSession
 from ._isolated import check_scope, check_isolated_created
 from ._network import policy_state, policy_request, policy_change
@@ -25,7 +26,7 @@ from . import _credentials, _snapshots
 from ._protocol import CreateSnapshot, RestoreSnapshot
 
 
-class AsyncClient(AsyncCodeClientMixin):
+class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
     def __init__(self, base_url: str, token: str):
         self._http = httpx.AsyncClient(base_url=endpoint(base_url, token),
                                        headers={"authorization": "Bearer " + token},

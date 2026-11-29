@@ -1,5 +1,25 @@
 # Progress
 
+Public [template catalog management](template-management.md) is implemented with
+explicit global `templates` grants, typed operation authorization, public-only
+DTOs, bounded pages, exact retries, REST/Rust/Python and CLI. Targeted synthetic
+checks pass five HTTP/SQLite, three Rust SDK, one actual CLI and four Python
+contracts. [Matching frozen local checks](evidence/m4-template-public-local-validation.json)
+pass 387 Rust/40 SDK on Windows and 568 Rust on Linux, format and strict
+workspace/all-target Clippy on 455 inputs. The owned test image is collected;
+corrected initial diagnostics remain retained. Earlier content-only
+keys project `legacy_unverified`, never validated Ready; source reservations
+still require original permanent closure. Actual catalog-to-native IPC,
+independent allocation/startup, template hardware acceptance, volumes and
+combined M4-M6 remain required. No template execution capability is advertised.
+
+The [targeted native catalog fixture](evidence/m4-template-public-catalog-native-refined-preflight.json)
+passes static syntax/import/SDK, CLI dependency/mixing refusal and workflow
+wiring checks without allocating resources. It requires nine catalog cases
+and six retained guest groups in the separate KVM workflow. Actual execution
+and positive collection are still unverified; instance allocation/startup,
+volumes and full M4-M6 requirements remain unchanged.
+
 Private template publication reconciliation is [integrated on main](evidence/m4-template-worker-main-integration.json)
 at source d4eacd9. [Main CI 46211098327](evidence/m4-template-worker-main-ci-46211098327.json)
 passes 959 Rust/72 SDK checks on the same 444 frozen inputs. Its

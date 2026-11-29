@@ -1,6 +1,7 @@
 //! Immutable catalog intent and source reservations. Native effects are observed
 //! separately; failure, process death or missing replies never release content.
 use super::*;
+mod public;
 mod publication;
 mod records;
 use records::*;
