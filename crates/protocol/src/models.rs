@@ -24,6 +24,7 @@ pub enum Capability {
     Gpu,
     Artifacts,
     Diagnostics,
+    TemplateStartup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

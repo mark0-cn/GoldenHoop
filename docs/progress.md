@@ -1,30 +1,31 @@
 # Progress
 
-The first task gate [46229061659](evidence/m4-agent-tasks-native-46229061659-archive.json)
-failed before runtime execution: musl exposes an unsigned filesystem type while
-the cgroup magic constant is signed. The [source-bound correction](evidence/m4-agent-tasks-musl-diagnosis.json)
-uses the existing exact i128 conversion and expands normal musl CI to include
-the agent. Fresh matching467-input checks pass405 Windows Rust/43 SDK,23 GNU
-agent/init and23 actual musl agent/init tests, strict lint, and all four static
-guest release builds. The original failure is retained; both owned check images
-are positively collected. The corrected18-group KVM gate remains required.
-Startup, volumes and full M4-M6 remain incomplete.
+[Actual guest task ownership is accepted atb979254](evidence/m4-agent-tasks-native-acceptance.json).
+[Original KVM run46230814025](evidence/m4-agent-tasks-native-46230814025-reverified-archive.json)
+passes18 groups with476 Git-exact inputs and Complete collection of eight
+execution receipts and six native generations. Three original same-UID tasks,
+scoped setsid cancellation/timeout, shared0600 access, protected membership and
+CLOEXEC, pause and worker/manager SIGKILL retain exact guest/process/group
+identities. [Main CI1023 Rust/86 SDK](evidence/m4-agent-tasks-musl-ci-46230778982.json)
+passes467 matching inputs. The first musl build failure and the independent
+archive's mistaken32-vs40 probe ceiling remain retained; the same original raw
+artifact passes a source-derived offline revalidation without rerunning KVM.
+The completed task checkout is [collected](evidence/m4-agent-tasks-worktree-collection.json)
+with4120 tracked files preserved in main ancestry and all owner resources absent.
 
-The guest now explicitly selects [per-command task cgroup ownership](guest-task-ownership.md),
-the prerequisite for long-lived template startup alongside ordinary commands.
-Commands retain UID1000/0600 access while independently collecting their own
-setsid descendants; the explicit guest mode admits up to four commands and
-never falls back to UID-wide collection. [Current software checks](evidence/m4-agent-tasks-local-validation.json)
-pass405 Windows Rust/43 SDK and23 GNU agent/init tests plus strict workspace
-lint on467 exact inputs. [Pinned kernfs review](evidence/m4-agent-tasks-kernfs-upstream-review.json)
-corrects the initial ordinary-directory link-count assumption before hardware
-execution: original name and original control-interface absence are required
-after inode-bound removal. [Static preflight](evidence/m4-agent-tasks-native-kernfs-preflight.json)
-compiles generated scripts and refuses mixed modes without executing workloads.
-The dedicated18-group actual guest/task/public lifecycle gate remains unverified.
-Startup scheduling, volumes and full M4-M6 remain required. The completed
-template-allocation checkout is [collected](evidence/m4-template-allocation-worktree-collection.json)
-with4091 tracked files preserved in main ancestry and useful caches retained.
+[Private startup execution binding](template-startup.md) now uses schema25 to
+admit the original target and a fresh immutable command execution atomically.
+Exact retries retain both IDs; current capability rejection rolls back all
+reservations. SQL and read-side checks retain the original command, and activation
+refuses missing/unacknowledged/foreign execution state. [Matching software checks](evidence/m4-template-startup-bindings-local-validation.json)
+pass409 Windows Rust/43 SDK and142 GNU store/core/protocol tests with format and
+strict workspace/all-target lint on470 inputs, including four new SQLite cases.
+The initial migration fixture failures and17 historical downgrade corrections
+are [retained](evidence/m4-template-startup-bindings-migration-diagnosis.json).
+The owned GNU image is [collected](evidence/m4-template-startup-bindings-image-collection.json).
+Startup worker scheduling, recovery, failure/TTL/cancel and memory continuation,
+public startup status/clients and actual startup acceptance still need completion.
+No live profile advertises startup. Volumes, combined M4 and all M5-M6 remain required.
 
 [Actual public template allocation is accepted at652a0de](evidence/m4-template-allocation-native-acceptance.json):
 [run46226607177](evidence/m4-template-allocation-native-46226607177-archive.json)

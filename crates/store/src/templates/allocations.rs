@@ -10,6 +10,7 @@ pub struct StoredTemplateAllocation {
     pub pin_request_sha256: String,
     pub request_sha256: String,
     pub restoration: StoredRootfsRestoration,
+    pub startup: Option<StoredTemplateStartup>,
 }
 
 fn require_original(
@@ -52,6 +53,7 @@ pub(super) async fn load(
         pin_request_sha256: row.try_get("pin_request_sha256").map_err(db)?,
         request_sha256: row.try_get("request_sha256").map_err(db)?,
         restoration,
+        startup: super::startups::load(tx, target).await?,
     };
     if value.version_sha256 != original.pin.version_sha256
         || value.pin_request_sha256 != original.pin.fingerprint()?
@@ -59,6 +61,11 @@ pub(super) async fn load(
     {
         return Err(conflict(
             "template target reference differs from its immutable original intent",
+        ));
+    }
+    if value.startup.is_some() != original.definition.definition.startup.is_some() {
+        return Err(conflict(
+            "template allocation lost its original startup execution binding",
         ));
     }
     Ok(value)
@@ -153,6 +160,10 @@ impl Store {
             ));
         }
         original.definition.validate()?;
+        if original.definition.definition.startup.is_some() {
+            goldenhoop_core::require_capability(profile, Capability::TemplateStartup)?;
+            goldenhoop_core::require_capability(profile, Capability::Commands)?;
+        }
         let request = RestoreSnapshot {
             target: original.definition.definition.defaults.clone(),
         };
@@ -170,6 +181,7 @@ impl Store {
             .bind(target.to_string()).bind(version.to_string()).bind(&original.pin.version_sha256)
             .bind(original.pin.fingerprint()?).bind(restoration.request.fingerprint()?)
             .bind(Utc::now().to_rfc3339()).execute(&mut *tx).await.map_err(db)?;
+        super::startups::admit(&mut tx, target, &original).await?;
         let value = load(&mut tx, target).await?;
         tx.commit().await.map_err(db)?;
         Ok(value)

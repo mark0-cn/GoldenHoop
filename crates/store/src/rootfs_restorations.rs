@@ -383,6 +383,7 @@ impl Store {
             ));
         }
         if !r.active {
+            super::templates::require_startup_activation(&mut tx, target).await?;
             stored.sandbox.state = SandboxState::Running;
             stored.sandbox.cleanup = CleanupState::Pending;
             stored.sandbox.observed_at = Some(Utc::now());
