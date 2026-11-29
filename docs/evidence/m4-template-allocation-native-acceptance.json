@@ -1,0 +1,46 @@
+{
+  "timestamp": "2026-11-29T05:13:00.480052+00:00",
+  "result": "passed",
+  "source_commit": "652a0dec8ae3ef5d49fd1138731425f4278501ca",
+  "main_ci": 46226501343,
+  "ci_rust": 1013,
+  "ci_sdk": 86,
+  "native_run": 46226607177,
+  "native_groups": 19,
+  "public_groups": 13,
+  "verified_hardware_inputs": 491,
+  "frozen_runtime_inputs": 466,
+  "actual_public_allocations": "accepted on tested Firecracker profile",
+  "explicit_versions": [
+    "5cd82af6-1eca-4b48-b7c0-bf7f44b1cad7",
+    "add718a3-911d-49a1-9d06-a84c8fcc0443"
+  ],
+  "public_targets": 2,
+  "physical_collection": {
+    "result": "complete",
+    "native_generations": 7,
+    "rootfs_target_references": 3,
+    "content_disks": 3,
+    "closed_catalog_pins": 5,
+    "original_public_targets": 2,
+    "provider_and_fixture_objects_absent": true
+  },
+  "preserved_original_failure": 46223960325,
+  "correction_scope": "Ordered admission respects bounded native content verifier; existing native ownership/effect algorithms are unchanged; bounded host diagnostics and authenticated Worker router contract added",
+  "exact_original_failure_cause": "Original private error was not retained; bounded verifier contention remains source-supported inference",
+  "capabilities": [
+    "commands",
+    "files",
+    "pause",
+    "rootfs_snapshot",
+    "network_isolation",
+    "artifacts"
+  ],
+  "template_startup": "unimplemented",
+  "volumes_and_combined_M4_M6": "unaccepted",
+  "evidence_sha256": {
+    "m4-template-allocation-admission-main-ci-46226501343.json": "a943b52704aeec313785a872784cc7525aae72bcf9fcd8b1fe4cfd4e0071b494",
+    "m4-template-allocation-native-46226607177-actual.json": "ca54cabf4e8620cc3e34fb3cb2a88258e5f161e933874fb28b0ccea7dfa519de",
+    "m4-template-allocation-native-46226607177-archive.json": "7c84b95e581664a337764240ba4f24bd27ceaba618e0057f08f252eeeef640a2"
+  }
+}
