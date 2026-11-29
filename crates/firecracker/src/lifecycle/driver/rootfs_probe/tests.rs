@@ -2,7 +2,9 @@
 use super::*;
 
 fn fixture(directory: &Path) -> (DriverConfig, RootfsProbe) {
-    let binary = PathBuf::from("/usr/bin/true");
+    // Distribution layouts may make this known fixture tool a symlink.
+    // Production inputs still pass unchanged through the strict reader below.
+    let binary = std::fs::canonicalize("/usr/bin/true").unwrap();
     let (sha256, size) = digest(trusted_file(&binary).unwrap()).unwrap();
     let artifact = Artifact {
         path: binary,
