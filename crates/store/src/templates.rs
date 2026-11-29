@@ -14,7 +14,10 @@ mod publication;
 mod records;
 use records::*;
 mod retirement;
+mod startups;
 use retirement::retire_version;
+pub use startups::StoredTemplateStartup;
+pub(crate) use startups::require_activation as require_startup_activation;
 #[cfg(test)]
 mod tests;
 mod types;

@@ -65,11 +65,13 @@ impl FrozenTemplateDefinition {
     pub fn validate(&self) -> Result<(), ApiError> {
         goldenhoop_core::validate_create(&self.profile_ceiling, &self.definition.defaults)?;
         goldenhoop_core::require_capability(&self.profile_ceiling, Capability::RootfsSnapshot)?;
-        if self.definition.startup.is_some() {
-            return Err(ApiError::new(
-                ErrorCode::UnsupportedCapability,
-                "template startup requires independent task ownership and actual guest validation",
-            ));
+        if let Some(startup) = &self.definition.startup {
+            goldenhoop_core::require_capability(
+                &self.profile_ceiling,
+                Capability::TemplateStartup,
+            )?;
+            goldenhoop_core::require_capability(&self.profile_ceiling, Capability::Commands)?;
+            goldenhoop_core::validate_command(startup)?;
         }
         if self.definition.defaults.child_budget.is_some()
             || self.definition.defaults.feature_limit.is_some()

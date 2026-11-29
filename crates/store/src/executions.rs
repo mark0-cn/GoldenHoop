@@ -14,6 +14,51 @@ fn execution_row(row: &sqlx::sqlite::SqliteRow) -> Result<StoredExecution, ApiEr
     })
 }
 
+/// Insert under an already authorized admission transaction. Ordinary commands
+/// still require Running scope; template startup uses its immutable allocation.
+pub(super) async fn insert_pending(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    sandbox_id: Uuid,
+    id: Uuid,
+    spec: &CommandSpec,
+) -> Result<Execution, ApiError> {
+    validate_command(spec)?;
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM executions WHERE sandbox_id=?")
+        .bind(sandbox_id.to_string())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+    if count >= 256 {
+        return Err(ApiError::new(
+            ErrorCode::QuotaExceeded,
+            "sandbox execution history limit reached",
+        ));
+    }
+    let record = Execution {
+        id,
+        sandbox_id,
+        state: ExecutionState::Pending,
+        exit_code: None,
+        created_at: Utc::now(),
+        started_at: None,
+        finished_at: None,
+        output_truncated: false,
+        cleanup: CleanupState::NotRequired,
+        reason: None,
+    };
+    sqlx::query(
+        "INSERT INTO executions(id,sandbox_id,state,payload,spec) VALUES(?,?,'pending',?,?)",
+    )
+    .bind(id.to_string())
+    .bind(sandbox_id.to_string())
+    .bind(encode(&record)?)
+    .bind(encode(spec)?)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(record)
+}
+
 impl Store {
     pub async fn execution(&self, id: Uuid) -> Result<StoredExecution, ApiError> {
         execution_row(
@@ -70,39 +115,7 @@ impl Store {
         if session.is_some_and(|spec| spec.terminal.is_some()) {
             super::isolated::require_feature_limit(&mut tx, sandbox_id, Capability::Pty).await?;
         }
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM executions WHERE sandbox_id=?")
-            .bind(sandbox_id.to_string())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db)?;
-        if count >= 256 {
-            return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "sandbox execution history limit reached",
-            ));
-        }
-        let record = Execution {
-            id,
-            sandbox_id,
-            state: ExecutionState::Pending,
-            exit_code: None,
-            created_at: Utc::now(),
-            started_at: None,
-            finished_at: None,
-            output_truncated: false,
-            cleanup: CleanupState::NotRequired,
-            reason: None,
-        };
-        sqlx::query(
-            "INSERT INTO executions(id,sandbox_id,state,payload,spec) VALUES(?,?,'pending',?,?)",
-        )
-        .bind(id.to_string())
-        .bind(sandbox_id.to_string())
-        .bind(encode(&record)?)
-        .bind(encode(spec)?)
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?;
+        let record = insert_pending(&mut tx, sandbox_id, id, spec).await?;
         if let Some(session) = session {
             sqlx::query("INSERT INTO sessions(execution_id,spec) VALUES(?,?)")
                 .bind(id.to_string())

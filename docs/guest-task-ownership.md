@@ -1,16 +1,21 @@
 # Guest command task ownership
 
+Actual task ownership is [accepted atb979254](evidence/m4-agent-tasks-native-acceptance.json):
+the original46230814025 gate passes18 groups with476 Git-exact inputs and
+Complete collection. Main CI passes1023 Rust/86 SDK checks at the same source.
+The completed task checkout and its local resources are positively collected.
+
 The first actual gate failed during the musl guest build, before task execution.
 The [diagnosis and matching corrected checks](evidence/m4-agent-tasks-musl-diagnosis.json)
 bind the libc ABI difference and exact conversion,405 Windows Rust/43 SDK,
 23 GNU and23 musl agent/init tests, and four static guest release builds.
 Normal musl CI now also compiles/lints the agent and runs its library tests.
-A corrected-source actual gate is still required; build success is not runtime
-task isolation acceptance.
+The corrected actual gate above establishes task isolation independently of
+these build checks. The original failed build remains retained.
 
-This candidate supplies the process ownership prerequisite for template startup.
-[Windows full checks](evidence/m4-agent-tasks-windows-kernfs-frozen.json) pass405 Rust/43
-SDK tests; [GNU component checks](evidence/m4-agent-tasks-linux-kernfs-components.json)
+This implementation supplies the process ownership prerequisite for template startup.
+[Windows full checks](evidence/m4-agent-tasks-windows-musl-corrected.json) pass405 Rust/43
+SDK tests; [GNU component checks](evidence/m4-agent-tasks-linux-musl-corrected.json)
 pass23 agent/init tests plus workspace format and strict all-target Clippy on467
 exact inputs. Two new Linux tests reject ordinary directories/redirects and
 ambiguous kernel event observations. These software checks do not establish
@@ -50,7 +55,7 @@ records the runc explicit subgroup interface, kernel kill/events semantics and
 OpenSandbox ownership/signal/reaper coordination; their implementations are not
 substitutes for observations of this guest.
 
-The [static gate preflight](evidence/m4-agent-tasks-native-kernfs-preflight.json) checks
+The [static gate preflight](evidence/m4-agent-tasks-native-musl-corrected-preflight.json) checks
 generated guest script syntax, strict mode mixing refusal and467 frozen runtime
 inputs. It runs no generated workload and supplies no native identities. The
 dedicated `firecracker-agent-tasks.yml` gate requires18 actual groups: six guest,
@@ -59,7 +64,13 @@ live same-UID tasks, denied migration/control access and no leaked membership
 descriptor, ordinary-command completion while another task remains live,
 scoped setsid descendant cancellation/timeout, pause and same-generation hard
 worker/manager recovery without replay, and positive original process/group
-collection. Actual KVM acceptance remains unverified.
+collection. The accepted original raw artifact records eight Complete execution
+receipts, three original task groups and six original root/descendant PID/start
+identities, same-generation recovery and six positively collected native
+generations. The initial independent audit mistook the separate probe's32 pids
+for this public target's40; the retained artifact passes a source-derived
+revalidation against the original/recovered native resource records.
 
-Template startup scheduling, public startup readiness/failure policy, durable
-startup execution binding, volumes and complete M4-M6 remain required.
+[Private durable startup binding](template-startup.md) is a separate software
+increment. Startup scheduling, public startup readiness/failure policy, actual
+startup and memory continuation, volumes and complete M4-M6 remain required.

@@ -1,0 +1,26 @@
+{
+  "timestamp": "2026-11-29T06:09:15.688417+00:00",
+  "result": "passed",
+  "scope": "Private original startup binding and activation fence only; no live startup capability or scheduling",
+  "source_parent": "b97925431a60aa990bbb2822f8e7338172b636dd",
+  "verified_runtime_inputs": 470,
+  "windows_rust": 409,
+  "windows_sdk": 43,
+  "gnu_store_core_protocol_tests": 142,
+  "new_SQLite_tests": 4,
+  "format_and_strict_workspace_all_target_lint": "passed on both platforms",
+  "schema": 25,
+  "legacy_fixture_downgrades_corrected": 17,
+  "initial_failed_reports_retained": true,
+  "current_startup_scheduler": "unimplemented",
+  "actual_startup_acceptance": "unverified",
+  "actual_task_isolation_baseline": "b979254,original KVM46230814025,18 groups/476 inputs,Complete",
+  "full_M4_M6": "incomplete",
+  "evidence_sha256": {
+    "m4-template-startup-bindings-windows-corrected.json": "c8a9d5972e23ffeeeaeca7e7a0a665b8b80371a7df0d305a3115f75bd72b8009",
+    "m4-template-startup-bindings-linux-corrected.json": "c4aec1d2034ce07f7d7dd25a4f2f2c1aaa8b2f1d69b83c8a44e7235f30e81273",
+    "m4-template-startup-bindings-upstream-review.json": "57921b2edef0b4ad718ff01fdb85589220fa2adf4b6c447b09f57b025e328ff1",
+    "m4-template-startup-bindings-migration-diagnosis.json": "2d28c9c42dfc522d59cb55166172826671e48871a8197e2b0a4f6325ec5e5dd8",
+    "m4-template-startup-bindings-image-collection.json": "e414878cf045eed3ec558ced2abc6c52bc9017b16128511a2aaa1054590ff45c"
+  }
+}

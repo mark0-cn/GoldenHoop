@@ -39,9 +39,10 @@
     "m4-agent-tasks-linux-musl-corrected.json": "5bff742159925edb59160fcaf6c605e90be7b22f5805225c2acf11b22242946f",
     "m4-agent-tasks-musl-corrected.json": "e41c4ff07ad6d434994be6b24747c62934efbd8ae45656ba4d9de788110dccb8",
     "m4-agent-tasks-native-musl-corrected-preflight.json": "84df09b5584fd62b94ed44d9d3c189db9a85e8be5348f4fde8ba3250595ac108",
-    "m4-agent-tasks-musl-corrected-collection.json": "5750bf774c9610b8b8557dcc9d10bbcd21dd6948ddea19b72eb8417ef7d0d38c"
+    "m4-agent-tasks-musl-corrected-collection.json": "8979d0cbfc17b2ef364fad90abd74436aa0fdcfa1c3ab99161bfa93c3c37a5ab"
   },
   "actual_task_ownership": "unverified; a corrected-source run is required",
   "template_startup": "unimplemented",
-  "volumes_and_full_M4_M6": "unaccepted"
+  "volumes_and_full_M4_M6": "unaccepted",
+  "collection_digest_note": "Corrected to committed LF bytes; the initial producer hashed Windows text-mode CRLF bytes. Runtime inputs/check results and collection observations are unchanged."
 }
