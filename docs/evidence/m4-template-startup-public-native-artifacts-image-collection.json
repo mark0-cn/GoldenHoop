@@ -1,0 +1,17 @@
+{
+  "timestamp": "2026-11-29T09:36:22.710725+00:00",
+  "result": "owned_public_native_check_image_collected",
+  "image": {
+    "id": "sha256:5cffe1df4bdc5d17f20eb942baae47afdfd50cc9642fa2da0b5db2e1947ec200",
+    "tag": "goldenhoop-template-startup-public-native-artifacts-recheck:82c81233",
+    "owner": "82c81233-1892-4f44-a148-40ee9160e340",
+    "collection": "required"
+  },
+  "exact_id_and_tag_absent": true,
+  "owned_containers_absent": true,
+  "owned_volumes_absent": true,
+  "remove_stdout": "Untagged: goldenhoop-template-startup-public-native-artifacts-recheck:82c81233\nDeleted: sha256:5cffe1df4bdc5d17f20eb942baae47afdfd50cc9642fa2da0b5db2e1947ec200\n",
+  "useful_Cargo_vendor_BuildKit_caches_preserved": true,
+  "policy_retained_crash_directories": 6,
+  "denied_paths_retried": false
+}

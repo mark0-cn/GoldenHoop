@@ -1,5 +1,21 @@
 # Template startup execution and continuation
 
+Template publication/new allocation now combine the live native runtime profile
+with the same worker's separately probed host storage support. Artifacts requires
+registered available storage and live Files/Available; this composition grants
+no additional runtime/startup authority. Original immutable defaults remain
+bound to their publication and target. Without storage, new work is refused;
+already admitted exact retries still return their original IDs.
+
+The [first actual public failure](evidence/m4-template-startup-public-native-46245726555-archive.json)
+exposed this raw-backend/public-profile mismatch before native pin dispatch.
+Its original result is retained with Complete collection of six generations.
+[Corrected software validation](evidence/m4-template-startup-public-native-ready-validation.json)
+passes430 Windows Rust/43 SDK and296 GNU cases on481 inputs. An initial GNU
+database-open failure remains recorded with unconfirmed cause; focused and full
+same-source rechecks pass without production SQLite changes. Corrected actual
+startup acceptance is pending and main remains disabled.
+
 The isolated public-native candidate advertises TemplateStartup only after the
 current protected rootfs probe has checked independent tasks against the full
 configured boot contract and positively collected its original effects. Old

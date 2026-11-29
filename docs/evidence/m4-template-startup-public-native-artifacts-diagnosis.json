@@ -1,0 +1,62 @@
+{
+  "timestamp": "2026-11-29T09:25:44.897252+00:00",
+  "result": "confirmed_capability_composition_failure_corrected_candidate_in_validation",
+  "original_run": 46245726555,
+  "source": "277fcf8050bac53ed22dd94c94d48f913e896348",
+  "raw_sha256": "05618d5834d2dd364a07495323d14b9619db8f80045d33fc2b4a6fd793cc9127",
+  "cause": {
+    "code": "unsupported_capability",
+    "message": "Artifacts is not supported by profile local-firecracker",
+    "request_id": null,
+    "retryable": false
+  },
+  "observed_public_profile": {
+    "id": "local-firecracker",
+    "placement": "local",
+    "isolation": "firecracker",
+    "availability": "available",
+    "capabilities": [
+      "commands",
+      "files",
+      "pause",
+      "rootfs_snapshot",
+      "memory_snapshot",
+      "network_isolation",
+      "artifacts",
+      "template_startup"
+    ],
+    "max_resources": {
+      "cpu_millis": 2000,
+      "memory_bytes": 536870912,
+      "pids": 256
+    },
+    "max_ttl_seconds": 600,
+    "reason": null
+  },
+  "before_native_dispatch": true,
+  "original_publication_closed_and_source_released": true,
+  "private_memory_and_task_probes": "actual checked and collected",
+  "original_actual_public_cases": [
+    "actual_configured_probes_and_prepared_capture_bind_public_startup_authority_after_original_image_GC"
+  ],
+  "positive_native_generation_collection": 6,
+  "new_public_startup_acceptance": "unverified",
+  "correction": "Compose current native runtime capabilities with only the same worker registration's actually probed Artifacts support, requiring live Files and Available. Use the same helper in publication and new allocation. Keep original immutable defaults and all live runtime/startup/task/content checks; missing storage rejects before fresh native effects and exact accepted retries preserve IDs.",
+  "local_reference": [
+    "crates/control/src/worker/mod.rs storage probe and profile composition",
+    "crates/control/src/worker/lifecycle.rs project_runtime_request"
+  ],
+  "upstream_review": {
+    "project": "OpenSandbox",
+    "source": "a4f445319d4c60894c031fe15e5f4ff829abc750",
+    "path": "server/opensandbox_server/services/snapshot_service.py",
+    "blob_sha": "a7665a25ef3ecc755efba975c17d9225095e9e9d",
+    "url": "https://github.com/opensandbox-group/OpenSandbox/blob/a4f445319d4c60894c031fe15e5f4ff829abc750/server/opensandbox_server/services/snapshot_service.py",
+    "applicability": "Retain runtime-specific support and preflight checks before committing success; storage persistence and runtime implementation have distinct authority."
+  },
+  "focused_tests": 16,
+  "full_checks": "running; do not infer actual public startup acceptance",
+  "main_startup_enabled": false,
+  "policy_retained_directories": 6,
+  "denied_cleanup_paths_retried": false
+}
