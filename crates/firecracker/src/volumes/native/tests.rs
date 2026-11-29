@@ -608,3 +608,73 @@ fn full_identity_history_refuses_new_tombstones_without_blocking_an_original_req
     crossed.creation = fresh.creation;
     assert!(admit_history(&crossed, &history).is_err());
 }
+
+#[tokio::test]
+async fn detached_preparation_refuses_missing_crossed_and_closed_original_leases_before_kernel_effects()
+ {
+    let Some((directory, store)) = fixture() else {
+        return;
+    };
+    let req = request(&store);
+    let reference = ready_fixture(&store, &req);
+    let original = attachment(&req, &reference, true);
+    assert!(store.prepare_attachment(&original).is_err());
+    store.reserve_attachment(&original).unwrap();
+    let mut crossed = original.clone();
+    crossed.read_only = false;
+    assert!(store.prepare_attachment(&crossed).is_err());
+    store.close_attachment(&original).unwrap();
+    assert!(store.prepare_attachment(&original).is_err());
+    assert!(
+        store
+            .root
+            .scope(original.attachment)
+            .unwrap()
+            .read::<LeaseRecord>(&lease_record(original.attachment))
+            .unwrap()
+            .unwrap()
+            .closed
+    );
+    store.collect(&req).await.unwrap();
+    close(directory);
+}
+
+#[tokio::test]
+async fn opaque_detached_preparation_holds_its_original_lease_and_never_publishes_a_named_mount() {
+    let Some((directory, store)) = fixture() else {
+        return;
+    };
+    let req = request(&store);
+    let reference = ready_fixture(&store, &req);
+    let original = attachment(&req, &reference, true);
+    store.reserve_attachment(&original).unwrap();
+    let result = store.prepare_attachment(&original);
+    match result {
+        Ok(prepared) => {
+            let observed = serde_json::to_value(prepared.observe().unwrap()).unwrap();
+            assert_eq!(observed["alias_dispatched"], false);
+            assert_eq!(observed["descriptor_exported"], false);
+            assert_eq!(observed["read_only"], true);
+            assert_ne!(
+                observed["detached_mount_unique_id"],
+                observed["source_mount_unique_id"]
+            );
+            assert!(store.close_attachment(&original).is_err());
+            drop(prepared);
+        }
+        Err(error) => {
+            // Root without SYS_ADMIN or unique mount IDs exercises refusal only.
+            // A successful software check here is not actual mount acceptance.
+            let error = error
+                .downcast_ref::<goldenhoop_protocol::ApiError>()
+                .unwrap();
+            assert_eq!(
+                error.code,
+                goldenhoop_protocol::ErrorCode::UnsupportedCapability
+            );
+        }
+    }
+    assert!(store.close_attachment(&original).unwrap().closed);
+    store.collect(&req).await.unwrap();
+    close(directory);
+}

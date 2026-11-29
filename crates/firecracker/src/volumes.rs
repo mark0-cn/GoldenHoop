@@ -8,7 +8,10 @@ use uuid::Uuid;
 #[cfg(target_os = "linux")]
 mod native;
 #[cfg(target_os = "linux")]
-pub use native::{NativeVolumePolicy, NativeVolumeStore};
+pub use native::{
+    NativeMountPreparationObservation, NativePreparedAttachment, NativeVolumePolicy,
+    NativeVolumeStore,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

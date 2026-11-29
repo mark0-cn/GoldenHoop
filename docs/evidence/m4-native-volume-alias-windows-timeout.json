@@ -1,0 +1,59 @@
+{
+  "timestamp": "2026-11-29T15:11:02.760635+00:00",
+  "result": "original_test_retired",
+  "original": {
+    "timestamp": "2026-11-29T15:11:02.760635+00:00",
+    "original_check": 123728,
+    "observations": [
+      {
+        "pid": 123728,
+        "parent": 41464,
+        "name": "python.exe",
+        "created_ticks": 134404377816971571,
+        "command": "python  -X utf8 -B C:/Users/75741/Documents/Codex/2026-11-24/sh/work/goldenhoop-native-volume-alias-check.py windows m4-native-volume-alias-windows-final.json",
+        "kernel_cpu_seconds": 0.25,
+        "user_cpu_seconds": 0.0625
+      },
+      {
+        "pid": 39492,
+        "parent": 123728,
+        "name": "cargo.exe",
+        "created_ticks": 134404378291512671,
+        "command": "cargo test --locked --offline --workspace -- --test-threads=2",
+        "kernel_cpu_seconds": 0.015625,
+        "user_cpu_seconds": 0.015625
+      },
+      {
+        "pid": 127148,
+        "parent": 39492,
+        "name": "cargo.exe",
+        "created_ticks": 134404378292121831,
+        "command": "\"C:\\Users\\75741\\.rustup\\toolchains\\stable-x86_64-pc-windows-msvc\\bin\\cargo.exe\" test --locked --offline --workspace -- --test-threads=2",
+        "kernel_cpu_seconds": 1.8125,
+        "user_cpu_seconds": 0.5
+      },
+      {
+        "pid": 134700,
+        "parent": 127148,
+        "name": "tls_http-c7175f06459458ce.exe",
+        "created_ticks": 134404382491934699,
+        "command": "\"C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\outputs\\goldenhoop-target-windows\\debug\\deps\\tls_http-c7175f06459458ce.exe\" --test-threads=2",
+        "kernel_cpu_seconds": 0.03125,
+        "user_cpu_seconds": 0.03125
+      }
+    ],
+    "diagnosis": "Original process observations only; TLS waiting cause remains unconfirmed"
+  },
+  "elapsed_seconds": 413.568167924881,
+  "reason": "Existing real_tls_h1_h2_upstream_verification_and_host_sni_mismatch remains blocked beyond six minutes despite its asynchronous deadline; exact original owned test only is retired, full check must record failure.",
+  "upstream": [
+    {
+      "url": "https://github.com/rustls/rustls-platform-verifier/issues/237",
+      "finding": "Windows native certificate verification can synchronously block on retrieval. This is a candidate explanation, not confirmed local causation."
+    }
+  ],
+  "scope": "No production credential/TLS behavior or verification policy changed. Full unchanged CI remains required before main integration.",
+  "original_process_gone": true,
+  "retirement_exit_code": 124,
+  "updated_at": "2026-11-29T15:11:02.765636+00:00"
+}

@@ -26,6 +26,10 @@ enum Action {
     Collect,
     ReserveAttachment,
     CloseAttachment,
+    PrepareAttachment {
+        #[arg(long)]
+        hold: bool,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -37,7 +41,7 @@ async fn execute(
     use serde_json::json;
     use std::{
         fs::OpenOptions,
-        io::{self, Read},
+        io::{self, Read, Write},
         os::unix::fs::{MetadataExt, OpenOptionsExt},
         path::Path,
     };
@@ -79,9 +83,26 @@ async fn execute(
         .ok_or_else(|| io::Error::other("original request required"))?;
     if matches!(
         args.action,
-        Action::ReserveAttachment | Action::CloseAttachment
+        Action::ReserveAttachment | Action::CloseAttachment | Action::PrepareAttachment { .. }
     ) {
         let request: ManagedVolumeAttachment = read(&path)?;
+        if let Action::PrepareAttachment { hold } = args.action {
+            let prepared = store.prepare_attachment(&request)?;
+            let observation = prepared.observe()?;
+            if hold {
+                println!(
+                    "{}",
+                    json!({"result":"prepared","pid":std::process::id(),"observation":observation})
+                );
+                std::io::stdout().flush()?;
+                // The actual fixture owns this original process and kills it
+                // via pidfd. The opaque mount and lease stay in this frame.
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+            }
+            return Ok(json!({"result":"prepared","observation":observation}));
+        }
         let status = if matches!(args.action, Action::ReserveAttachment) {
             store.reserve_attachment(&request)?
         } else {
@@ -113,7 +134,10 @@ async fn execute(
                 json!({"result":"collected","receipt":collected.receipt(),"status":store.inspect(&request)?}),
             )
         }
-        Action::Initialize | Action::ReserveAttachment | Action::CloseAttachment => unreachable!(),
+        Action::Initialize
+        | Action::ReserveAttachment
+        | Action::CloseAttachment
+        | Action::PrepareAttachment { .. } => unreachable!(),
     }
 }
 
