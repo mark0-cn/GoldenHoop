@@ -1,5 +1,21 @@
 # Progress
 
+The original native-evidence [main CI46242541920](evidence/m4-template-startup-native-main-ci-46242541920-failure.json)
+failed on Ubuntu: the metadata regression opened the known `/usr/bin/true`
+fixture through the production no-symlink reader and received ELOOP. The
+test-only fixture now resolves this known tool's canonical path before opening
+it; production trust checks and O_NOFOLLOW remain unchanged. The failed raw log
+and cancelled Windows job remain recorded as their original outcomes.
+[Corrected software checks](evidence/m4-template-startup-native-fixture-local-validation.json)
+pass429 Windows Rust/43 SDK and294 GNU component/native tests, workspace format,
+strict all-target lint and schema equality on481 matching product inputs.
+The four static guest builds and24 musl tests remain the e9e89bf baseline;
+this correction changes only cfg(test) Rust. Its one owned check image is
+[collected](evidence/m4-template-startup-native-fixture-image-collection.json),
+with no owned containers/volumes. Six earlier policy-refused directories remain
+retained without retry. Original source-e9e89bf KVM46242764177 continues without
+redispatch; actual acceptance and public TemplateStartup remain unverified.
+
 [Capture-bound task ownership](template-startup.md) is implemented as private
 startup evidence. PID1 obtains the actual original agent mode before freezing;
 forward barrier format2 retains it in the hashed manifest, while old format1
@@ -14,7 +30,7 @@ cancellation. The child emits readiness after setsid. Its bounded result is
 separate from basic rootfs support; original VM collection remains required.
 This private increment still does not advertise TemplateStartup.
 
-[Current software validation](evidence/m4-template-startup-native-local-validation.json)
+[Native candidate e9e89bf software validation](evidence/m4-template-startup-native-local-validation.json)
 passes429 Windows Rust/43 SDK,294 GNU component/native tests and24 musl agent/init
 tests plus four static guest builds. All481 product inputs match. The current
 five-file actual-gate preflight supplements the original frozen reports after

@@ -1,5 +1,15 @@
 # Template startup execution and continuation
 
+The native-evidence candidate's original Ubuntu CI refused a symlinked
+`/usr/bin/true` fixture through the strict trusted-file reader. The cfg(test)
+fixture now canonicalizes that known tool; all production path/ownership checks
+and O_NOFOLLOW remain unchanged. [The original failure](evidence/m4-template-startup-native-main-ci-46242541920-failure.json)
+is retained. [Corrected local checks](evidence/m4-template-startup-native-fixture-local-validation.json)
+pass429 Windows Rust/43 SDK and294 GNU component/native tests with481 frozen
+product inputs, format, strict lint and schema equality. The original e9e89bf
+KVM46242764177 remains the actual source-bound check without redispatch.
+No public startup acceptance follows from these software results.
+
 Allocation responses now include an optional `startup` Execution from the
 original immutable allocation. Content-only responses omit this field and older
 responses still decode. Exact retries preserve its execution UUID along with
