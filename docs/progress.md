@@ -1,5 +1,15 @@
 # Progress
 
+The private native backing source98b7665 passes original
+[CI46271846062](evidence/m4-native-volume-ci-46271846062.json):1131 Rust/86 SDK
+checks, workspace format, strict all-target lint and static guest ABI/musl checks
+on502 Git-exact product inputs. [Software acceptance](evidence/m4-native-volume-software-acceptance.json)
+binds the16 local native root cases and exact ten-group actual fixture. This
+accepts private backing/undispatched lease software only. Actual native provider
+integration remains unverified and must use its own original run. Public volume
+capabilities, VMM aliases, drives/mounts, independent volume snapshots/restores,
+combined M4 and full M5-M6 remain outstanding.
+
 The final [native software snapshot](evidence/m4-native-volume-final-validation.json)
 adds complete original-volume admission checks and permanent-history bounds to
 closure-before-creation, while retaining closure for existing requests at the
