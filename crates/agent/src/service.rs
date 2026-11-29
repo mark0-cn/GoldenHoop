@@ -130,6 +130,11 @@ impl Agent {
             AgentRequest::Ping => Ok(AgentResponse::Pong {
                 version: env!("CARGO_PKG_VERSION").into(),
             }),
+            AgentRequest::TaskOwnership {} => Ok(AgentResponse::TaskOwnership(TaskOwnershipInfo {
+                protocol: 1,
+                rooted_cgroup2: self.task_groups.is_some(),
+                max_parallel_commands: if self.task_groups.is_some() { 4 } else { 1 },
+            })),
             AgentRequest::Start { id, command } => {
                 self.start_job(
                     id,

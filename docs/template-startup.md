@@ -1,45 +1,72 @@
-# Template startup execution binding
+# Template startup execution and continuation
 
-This private increment fixes a fresh startup execution in the same SQLite
-transaction as the original template target and restoration operation. It does
-not schedule startup or enable it on any live runtime profile. Public requests
-containing startup remain UnsupportedCapability until the worker, clients and
-actual acceptance are complete.
+Private startup dispatch and recovery are implemented with [matching frozen
+software checks](evidence/m4-template-startup-dispatch-local-validation.json):
+477 inputs,424 Windows Rust/43 SDK tests,245 GNU component tests, and23 musl
+agent/init tests plus four static guest binaries. Format and strict workspace /
+all-target Clippy pass. Each platform's extra one-test frame diagnostic is
+reported separately. These are software and synthetic runtime results; no live
+profile advertises startup until exact-content native probes and actual startup
+acceptance are complete. Public startup requests remain UnsupportedCapability.
 
-[Matching frozen software checks](evidence/m4-template-startup-bindings-local-validation.json)
-pass409 Windows Rust/43 SDK and142 GNU store/core/protocol tests, formatting
-and strict workspace/all-target lint on470 inputs. The GNU check image is
-positively collected. Four new SQLite contracts cover the binding; the initial
-schema-assertion failure and corrected historical downgrade fixtures are retained.
+Schema25 fixed the original target and startup execution in one transaction.
+Forward schema26 preserves those UUIDs and v1 hashes, then adds captured execution
+lineage and the original observed start time. SQL guards retain identity/spec,
+spent dispatch, acknowledgement and start time. Reads check original version,
+allocation, execution payload, state and command. An ordinary command still needs
+a Running sandbox and an acknowledged eligible startup state. Cancellation or
+unknown startup state closes new work admission.
 
-Schema25 adds a retained binding between the original target, explicit frozen
-version, fresh execution UUID, version hash, command hash and a domain-separated
-binding hash. Each allocation key resolves its original target and execution
-before current availability or retirement checks. A different key receives a
-different target and execution. A rejected current capability ceiling rolls back
-the target, command and idempotency reservation together.
+The private authenticated TaskOwnership request derives its result from the
+agent's actually opened/probed task-group mode. It carries no host identity or
+credential. The empty struct request rejects unknown fields. Only protocol1,
+rooted cgroup2 ownership and four parallel commands satisfy this implementation;
+a version-only Ping, serial container agent or unknown old method grants no
+startup authority. Public runtime availability remains a separate actual probe.
 
-The existing execution table holds the original pending CommandSpec. The
-ordinary command path still requires a Running sandbox before using the shared
-transaction-local insertion helper. SQL guards prevent startup identity/command
-mutation, deletion and regression of future dispatch/acknowledgement flags.
-Reads revalidate the frozen version, original allocation and execution binding.
-Neither a copied runtime disk nor a successful ping can bypass the activation
-fence: a startup-bearing version needs its original acknowledged execution and
-observed Running or Succeeded/exit0/Complete status. A missing binding refuses
-activation even after its SQL retention trigger is deliberately removed.
+Before the initial Start RPC, an immediate transaction verifies the original
+independent copy/handle, pending command, lifetime, desired state and snapshot
+fence, then permanently records dispatch. Exactly one caller receives that
+initial permit. A lost reply is reconciled by Inspect on the same execution ID.
+A missing previously dispatched execution, including a crash before the RPC was
+sent, fails and collects the original target. It never authorizes another Start.
 
-The [pinned OpenSandbox source review](evidence/m4-template-startup-bindings-upstream-review.json)
-informs preservation of the original command and separation of entrypoint launch
-from endpoint/health waiting. Its Docker/SDK implementation does not establish
-GoldenHoop's SQLite, cgroup or guest behavior. Local tests exercise actual SQLite
-concurrent retries, reopen after retirement, full admission rollback, original
-command retention, activation refusal and schema24 upgrade; backend receipts are
-synthetic and no startup workload executes.
+Rootfs activation waits for authenticated original status/events to be persisted
+and acknowledged. Pending launch acceptance or Ping does not activate a target.
+A resident startup may be Running; a finite startup may already be Succeeded with
+exit0 and Complete collection. Neither state establishes application health.
+Later startup Failed, Cancelled or TimedOut collects the whole original target.
+Its terminal execution result remains immutable even while physical collection
+is unconfirmed. Reconciliation retries that original collection, preserving its
+reservation until positive closure. Paused startup remains subject to the
+original absolute sandbox deadline.
 
-Required next work is worker dispatch fencing before RPC, inspection after lost
-replies without replay, startup status in public responses and clients, explicit
-failure/cancellation/TTL policy, pause/rootfs/memory continuation integration and
-actual guest startup acceptance. Memory-retained execution IDs must never grant
-a fresh Start. Application health needs an explicit future contract; process
-launch alone cannot establish it. Volumes and full M4-M6 remain required.
+Memory continuation uses snapshot execution candidates and existing retained
+agent bindings. Its public execution UUID is fresh; original agent UUID, agent
+sandbox identity, start time and event offset remain captured authority. A v2
+binding hash includes that retained authority and the original allocation/version
+lineage. Chained continuation preserves it; altered cursor/identity refuses.
+The worker inspects and synchronizes actual retained status before activation
+and never Starts a retained execution. A startup that completed successfully
+before capture is historical and is not recreated. Runtime failure after
+continuation still collects the original continuation target.
+
+The [Tokio source review and default-stack regression](evidence/m4-template-startup-dispatch-upstream-review.json)
+record the initial Windows stack abort and the explicit heap boundaries added to
+startup/status and cleanup/cancel futures. Default-stack worker cases now pass;
+no stack override or lifecycle guard was removed. The [earlier pinned OpenSandbox
+review](evidence/m4-template-startup-bindings-upstream-review.json) informs original
+command retention and separation of launch from endpoint/health waiting.
+
+The two owned check images are [positively collected](evidence/m4-template-startup-dispatch-image-collection.json).
+Six archived crash fixture directories remain after automatic approval refused
+both the original recursive collection and the later bounded per-file collection.
+Their two refusal receipts retain exact paths and prohibit retries. Successful
+fresh fixtures close their stores/directories and confirm absence.
+
+Remaining work is native startup capability evidence for the exact captured /
+prepared image, public startup status and Rust/Python/CLI integration, and an
+actual KVM gate covering parallel work, failure/cancel/TTL, pause, lost replies,
+worker/manager recovery, source/content GC and memory continuation. Logical pin
+verification is not a guest startup probe. Volumes, combined M4 and full M5-M6
+remain required.

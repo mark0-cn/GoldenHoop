@@ -1,6 +1,9 @@
 //! Private original execution admission. No live profile advertises startup
 //! until scheduling, recovery, memory continuation and actual tests are complete.
 use super::*;
+mod continuation;
+mod dispatch;
+pub(crate) use continuation::copy_continuation;
 
 #[derive(Debug, Clone)]
 pub struct StoredTemplateStartup {
@@ -8,6 +11,9 @@ pub struct StoredTemplateStartup {
     pub origin_target: Uuid,
     pub version: Uuid,
     pub execution: Uuid,
+    pub source_execution: Option<Uuid>,
+    pub retained: Option<super::super::RestoredExecutionBinding>,
+    pub started_at: Option<DateTime<Utc>>,
     pub version_sha256: String,
     pub command_sha256: String,
     pub binding_sha256: String,
@@ -18,7 +24,11 @@ pub struct StoredTemplateStartup {
 impl StoredTemplateStartup {
     fn fingerprint(&self) -> Result<String, ApiError> {
         let mut digest = Sha256::new();
-        digest.update(b"goldenhoop.template-startup.binding.v1\0");
+        digest.update(if self.source_execution.is_some() {
+            b"goldenhoop.template-startup.binding.v2\0"
+        } else {
+            b"goldenhoop.template-startup.binding.v1\0"
+        });
         digest.update(encode(&(
             self.target,
             self.origin_target,
@@ -27,6 +37,22 @@ impl StoredTemplateStartup {
             &self.version_sha256,
             &self.command_sha256,
         ))?);
+        if let Some(source) = self.source_execution {
+            let retained = self
+                .retained
+                .as_ref()
+                .ok_or_else(|| conflict("retained startup has no original agent binding"))?;
+            digest.update(encode(&(
+                source,
+                retained.target_id,
+                retained.source_execution_id,
+                retained.agent_id,
+                retained.agent_sandbox_id,
+                retained.event_offset,
+                self.started_at
+                    .ok_or_else(|| conflict("retained startup has no original start time"))?,
+            ))?);
+        }
         Ok(format!("{:x}", digest.finalize()))
     }
 }
@@ -50,6 +76,26 @@ pub(super) async fn load(
         version: Uuid::parse_str(row.try_get("version_id").map_err(db)?).map_err(|_| internal())?,
         execution: Uuid::parse_str(row.try_get("execution_id").map_err(db)?)
             .map_err(|_| internal())?,
+        source_execution: row
+            .try_get::<Option<&str>, _>("source_execution_id")
+            .map_err(db)?
+            .map(Uuid::parse_str)
+            .transpose()
+            .map_err(|_| internal())?,
+        retained: sqlx::query("SELECT * FROM restored_execution_bindings WHERE execution_id=?")
+            .bind(row.try_get::<&str, _>("execution_id").map_err(db)?)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db)?
+            .as_ref()
+            .map(super::super::restorations::binding)
+            .transpose()?,
+        started_at: row
+            .try_get::<Option<&str>, _>("started_at")
+            .map_err(db)?
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| internal())?,
         version_sha256: row.try_get("version_sha256").map_err(db)?,
         command_sha256: row.try_get("command_sha256").map_err(db)?,
         binding_sha256: row.try_get("binding_sha256").map_err(db)?,
@@ -69,13 +115,13 @@ pub(super) async fn load(
             .fetch_one(&mut **tx)
             .await
             .map_err(db)?;
-    let execution = sqlx::query("SELECT sandbox_id,spec FROM executions WHERE id=?")
+    let execution = sqlx::query("SELECT sandbox_id,spec,payload,state FROM executions WHERE id=?")
         .bind(value.execution.to_string())
         .fetch_one(&mut **tx)
         .await
         .map_err(db)?;
-    if value.target != value.origin_target
-        || value.version != version.pin.version
+    let payload: Execution = decode(execution.try_get("payload").map_err(db)?)?;
+    if value.version != version.pin.version
         || value.version_sha256 != version.pin.version_sha256
         || allocation.try_get::<&str, _>("version_id").map_err(db)? != value.version.to_string()
         || allocation
@@ -87,11 +133,19 @@ pub(super) async fn load(
         || value.command_sha256 != fingerprint(command)?
         || value.binding_sha256 != value.fingerprint()?
         || value.acknowledged && !value.dispatched
+        || value.acknowledged && value.started_at.is_none()
+        || payload.id != value.execution
+        || payload.sandbox_id != value.target
+        || execution.try_get::<&str, _>("state").map_err(db)? != tag(&payload.state)?
+        || value
+            .started_at
+            .is_some_and(|expected| payload.started_at != Some(expected))
     {
         return Err(conflict(
             "startup differs from its original immutable allocation",
         ));
     }
+    continuation::validate(tx, &value).await?;
     Ok(Some(value))
 }
 
@@ -110,6 +164,9 @@ pub(super) async fn admit(
         origin_target: target,
         version: original.pin.version,
         execution,
+        source_execution: None,
+        retained: None,
+        started_at: None,
         version_sha256: original.pin.version_sha256.clone(),
         command_sha256: fingerprint(command)?,
         binding_sha256: String::new(),
@@ -139,13 +196,14 @@ pub(crate) async fn require_activation(
             Ok(())
         };
     };
-    let payload: String = sqlx::query_scalar("SELECT payload FROM executions WHERE id=?")
+    let row = sqlx::query("SELECT payload,cancel_requested FROM executions WHERE id=?")
         .bind(value.execution.to_string())
         .fetch_one(&mut **tx)
         .await
         .map_err(db)?;
-    let execution: Execution = decode(&payload)?;
+    let execution: Execution = decode(row.try_get("payload").map_err(db)?)?;
     let observed = execution.started_at.is_some()
+        && execution.started_at == value.started_at
         && match execution.state {
             ExecutionState::Running => execution.cleanup == CleanupState::Pending,
             ExecutionState::Succeeded => {
@@ -156,6 +214,7 @@ pub(crate) async fn require_activation(
     if execution.id != value.execution
         || execution.sandbox_id != target
         || !value.acknowledged
+        || row.try_get::<bool, _>("cancel_requested").map_err(db)?
         || !observed
     {
         return Err(conflict(

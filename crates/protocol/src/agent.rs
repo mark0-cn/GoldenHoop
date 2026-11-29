@@ -11,6 +11,7 @@ use crate::{
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentRequest {
     Ping,
+    TaskOwnership {},
     Start {
         id: Uuid,
         command: CommandSpec,
@@ -84,6 +85,7 @@ pub enum AgentRequest {
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum AgentResponse {
     Pong { version: String },
+    TaskOwnership(TaskOwnershipInfo),
     Execution(Execution),
     Events(Vec<ExecutionEvent>),
     SessionControl(SessionControlReceipt),
@@ -93,6 +95,27 @@ pub enum AgentResponse {
     File { data_base64: String },
     Files(Vec<FileInfo>),
     Ok,
+}
+
+/// Private authenticated agent information, never a public availability claim.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskOwnershipInfo {
+    pub protocol: u16,
+    pub rooted_cgroup2: bool,
+    pub max_parallel_commands: u16,
+}
+
+impl TaskOwnershipInfo {
+    pub fn require_independent(&self) -> Result<(), ApiError> {
+        if self.protocol != 1 || !self.rooted_cgroup2 || self.max_parallel_commands != 4 {
+            return Err(ApiError::new(
+                crate::ErrorCode::UnsupportedCapability,
+                "agent has no verified independent command ownership contract",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -57,7 +57,9 @@ async fn load(
             .ok_or_else(|| not_found("restoration"))?,
     )
 }
-fn binding(value: &sqlx::sqlite::SqliteRow) -> Result<RestoredExecutionBinding, ApiError> {
+pub(super) fn binding(
+    value: &sqlx::sqlite::SqliteRow,
+) -> Result<RestoredExecutionBinding, ApiError> {
     Ok(RestoredExecutionBinding {
         target_id: uuid(value, "target_id")?,
         source_execution_id: uuid(value, "source_execution_id")?,
@@ -365,6 +367,13 @@ impl Store {
             };
             sqlx::query("INSERT INTO executions(id,sandbox_id,state,payload,spec) VALUES(?,?,'unknown',?,?)").bind(execution.id.to_string()).bind(target.to_string()).bind(encode(&execution)?).bind(value.try_get::<&str,_>("spec").map_err(db)?).execute(&mut *tx).await.map_err(db)?;
             sqlx::query("INSERT INTO restored_execution_bindings(execution_id,target_id,source_execution_id,agent_id,agent_sandbox_id,event_offset) VALUES(?,?,?,?,?,?)").bind(execution.id.to_string()).bind(target.to_string()).bind(source_id.to_string()).bind(agent_id.to_string()).bind(agent_sandbox.to_string()).bind(offset).execute(&mut *tx).await.map_err(db)?;
+            super::templates::copy_startup_continuation(
+                &mut tx,
+                source.sandbox.id,
+                source_id,
+                &execution,
+            )
+            .await?;
         }
         tx.commit().await.map_err(db)?;
         self.restored(target).await
@@ -461,6 +470,7 @@ impl Store {
             tx.commit().await.map_err(db)?;
             return Ok(());
         }
+        super::templates::require_startup_activation(&mut tx, target).await?;
         stored.sandbox.state = SandboxState::Running;
         stored.sandbox.cleanup = CleanupState::Pending;
         stored.sandbox.observed_at = Some(Utc::now());
@@ -474,6 +484,9 @@ impl Store {
         let rows=sqlx::query("SELECT e.payload FROM executions e JOIN restored_execution_bindings b ON b.execution_id=e.id WHERE b.target_id=?").bind(target.to_string()).fetch_all(&mut *tx).await.map_err(db)?;
         for value in rows {
             let mut e: Execution = decode(value.try_get("payload").map_err(db)?)?;
+            if e.state.is_terminal() {
+                continue;
+            }
             e.state = ExecutionState::Running;
             e.reason = None;
             sqlx::query("UPDATE executions SET state='running',payload=? WHERE id=?")

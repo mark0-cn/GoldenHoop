@@ -246,6 +246,17 @@ impl Worker {
                 ));
             }
             for execution in self.store.execution_work(id).await? {
+                if self
+                    .store
+                    .template_startup(id)
+                    .await?
+                    .is_some_and(|value| value.execution == execution.execution.id)
+                {
+                    if !Box::pin(self.sync_template_startup(&handle, driver)).await? {
+                        return Ok(());
+                    }
+                    continue;
+                }
                 let binding = self
                     .store
                     .restored_execution_binding(execution.execution.id)

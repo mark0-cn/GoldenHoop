@@ -1,0 +1,26 @@
+{
+  "timestamp": "2026-11-29T07:05:50.547435+00:00",
+  "result": "owned_check_images_collected",
+  "owner": "82c81233-1892-4f44-a148-40ee9160e340",
+  "images": [
+    {
+      "id": "sha256:9a6215a3c97ac053ed3bfeca54a6d7494ff491406ca05c53aaaf6e9e6122e2f5",
+      "tag": "goldenhoop-template-startup-dispatch:82c81233",
+      "owner": "82c81233-1892-4f44-a148-40ee9160e340",
+      "collection": "required",
+      "tag_absent": true
+    },
+    {
+      "id": "sha256:f424680a0e258026314171b887130516292bf17686f57655319d9b594a225315",
+      "tag": "goldenhoop-template-startup-dispatch-musl:82c81233",
+      "owner": "82c81233-1892-4f44-a148-40ee9160e340",
+      "collection": "required",
+      "tag_absent": true
+    }
+  ],
+  "useful_caches_preserved": true,
+  "policy_retained_directories": 6,
+  "directory_cleanup": "Not completed: two explicit policy refusals retained; no retries",
+  "owned_containers_absent": true,
+  "owned_volumes_absent": true
+}

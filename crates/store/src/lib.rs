@@ -301,7 +301,7 @@ impl Store {
                 .await
                 .map_err(db)?;
         let version: u32 = version.parse().map_err(|_| internal())?;
-        if !(1..=25).contains(&version) {
+        if !(1..=26).contains(&version) {
             return Err(ApiError::new(
                 ErrorCode::UnsupportedCapability,
                 "database schema version is unsupported",
@@ -332,6 +332,7 @@ impl Store {
             (23, include_str!("schema-v23.sql")),
             (24, include_str!("schema-v24.sql")),
             (25, include_str!("schema-v25.sql")),
+            (26, include_str!("schema-v26.sql")),
         ];
         for (target, migration) in migrations {
             if version < target {

@@ -75,3 +75,44 @@ fn code_context_contract_does_not_accept_host_identities_or_claim_process_exit()
     assert!(!CodeRunState::Unknown.is_terminal());
     assert!(CodeRunState::KernelFailed.is_terminal());
 }
+
+#[test]
+fn task_ownership_is_explicit_and_cannot_be_inferred_from_a_version_ping() {
+    assert_eq!(
+        serde_json::to_value(AgentRequest::Ping).unwrap(),
+        serde_json::json!({"method":"ping"})
+    );
+    assert_eq!(
+        serde_json::to_value(AgentRequest::TaskOwnership {}).unwrap(),
+        serde_json::json!({"method":"task_ownership"})
+    );
+    assert!(
+        serde_json::from_str::<AgentRequest>(r#"{"method":"task_ownership","host_pid":1}"#)
+            .is_err()
+    );
+    let pong = serde_json::to_value(AgentResponse::Pong {
+        version: "9999".into(),
+    })
+    .unwrap();
+    assert!(serde_json::from_value::<TaskOwnershipInfo>(pong).is_err());
+    for (protocol, rooted_cgroup2, max_parallel_commands) in
+        [(1, false, 1), (2, true, 4), (1, true, 1), (1, true, 65535)]
+    {
+        let info = TaskOwnershipInfo {
+            protocol,
+            rooted_cgroup2,
+            max_parallel_commands,
+        };
+        assert_eq!(
+            info.require_independent().unwrap_err().code,
+            ErrorCode::UnsupportedCapability
+        );
+    }
+    TaskOwnershipInfo {
+        protocol: 1,
+        rooted_cgroup2: true,
+        max_parallel_commands: 4,
+    }
+    .require_independent()
+    .unwrap();
+}
