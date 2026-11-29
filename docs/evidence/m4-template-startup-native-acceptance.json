@@ -1,0 +1,47 @@
+{
+  "timestamp": "2026-11-29T08:46:43.785263+00:00",
+  "result": "accepted_private_captured_task_evidence",
+  "actual_source": "e9e89bf34cb4c0d04c9c85bf217c1eb3917c4580",
+  "corrected_CI_source": "a7ddac57b29acaeef164eddc434f1b385b30015b",
+  "product_or_gate_changes_between_sources": [
+    "crates/firecracker/src/lifecycle/driver/rootfs_probe/tests.rs"
+  ],
+  "source_difference_scope": "Only a cfg(test) canonical fixture path changes; release guest/host and hardware gate sources are identical.",
+  "actual_groups": 15,
+  "actual_source_inputs": 503,
+  "actual_capture_count": 3,
+  "actual_prepared_coldboots": 3,
+  "actual_task_mode": {
+    "protocol": 1,
+    "rooted_cgroup2": true,
+    "max_parallel_commands": 4
+  },
+  "configured_full_boot_sha256": "c46e47d86b377247a9588ab57783e250df01416441c8db11fd4eaa724adef8d5",
+  "configured_probe_independent_tasks_and_scoped_cancellation": "passed",
+  "corrected_CI": {
+    "run": 46243720608,
+    "rust_tests": 1075,
+    "sdk_tests": 86,
+    "byte_exact_inputs": 481
+  },
+  "positive_collection": {
+    "generations": 8,
+    "disks": 4,
+    "target_references": 4,
+    "provider_objects": "complete",
+    "workflow_images": "complete"
+  },
+  "source_reports_sha256": {
+    "m4-template-startup-native-rootfs-46242764177-archive.json": "12fd6de7be5bd1af2a3b0d8d5df36423eb626d17c70e6e50c46f1baa168cbf51",
+    "m4-template-startup-native-fixture-main-ci-46243720608.json": "ed278f82b525804cc3fed6fd1f1e34aa4c0bb58c5622e1bb20cc992b85ad554d"
+  },
+  "public_startup_enabled": false,
+  "remaining": [
+    "Full public startup lifecycle and memory-continuation actual gate",
+    "Volumes",
+    "Combined M4 acceptance",
+    "M5",
+    "M6"
+  ],
+  "cleanup_limit": "Six earlier automatically refused crash directories retained without retry; current successful gates do not collect them."
+}

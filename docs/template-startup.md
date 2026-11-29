@@ -1,5 +1,14 @@
 # Template startup execution and continuation
 
+[Actual private captured-task acceptance](evidence/m4-template-startup-native-acceptance.json)
+now passes15 KVM groups and503 immutable source checks at e9e89bf. Configured
+independent tasks and all three prepared cold boots match the captured mode;
+eight VM generations, four content disks and four target references are
+positively collected. Corrected CI at a7ddac5 passes1075 Rust/86 SDK checks on481
+inputs; only its cfg(test) fixture differs from the hardware source. This
+accepts private native evidence. Public startup lifecycle/memory acceptance,
+volumes and complete M4-M6 remain pending; no live profile advertises startup.
+
 The native-evidence candidate's original Ubuntu CI refused a symlinked
 `/usr/bin/true` fixture through the strict trusted-file reader. The cfg(test)
 fixture now canonicalizes that known tool; all production path/ownership checks
