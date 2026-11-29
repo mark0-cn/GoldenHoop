@@ -299,9 +299,18 @@ class Contract(Rootfs):
         self.delete_content(second, source)
         self.terminate_source(source)
         pins = {path.name: digest(path) for path in (self.native_root/'rootfs').glob('pin-*.json')}
+        original_records = {name: json.loads((self.native_root/'records'/name).read_bytes()) for name in self.initial_inventory}
+        original_probes = {path.name: digest(path) for path in (self.native_root/'rootfs-probes').glob('*.json')}
+        assert len(original_probes) == 1
         self.stop('worker', hard=True)
         death = self.manager.hard_kill()
         self.manager.start()
+        # Manager recovery itself must preserve every original generation. A
+        # restarted worker then explicitly runs the actual basic profile probe;
+        # unlike full-capacity recovery, this fixture has room for that probe.
+        manager_inventory = sorted(p.name for p in (self.native_root/'records').glob('*.json'))
+        assert manager_inventory == self.initial_inventory
+        assert {path.name: digest(path) for path in (self.native_root/'rootfs').glob('pin-*.json')} == pins
         self.start('worker')
         owner = self.manager.owner
         assert death['exit_status'] == -9 and death['actual_process_absent']
@@ -309,15 +318,39 @@ class Contract(Rootfs):
         assert owner['config_sha256'] == death['owner']['config_sha256'] and owner['installation_id'] == death['owner']['installation_id']
         assert owner['recovery']['previous_epoch'] == death['owner']['epoch']
         assert self.client.profiles() == profiles
-        assert sorted(p.name for p in (self.native_root/'records').glob('*.json')) == self.initial_inventory
+        self.recovered_inventory = sorted(p.name for p in (self.native_root/'records').glob('*.json'))
+        assert set(self.initial_inventory).issubset(self.recovered_inventory)
+        added = set(self.recovered_inventory).difference(self.initial_inventory)
+        assert len(added) == 1, self.recovered_inventory
+        probe_record = json.loads((self.native_root/'records'/added.pop()).read_bytes())
+        context = probe_record.get('profile_probe_context_sha256')
+        assert isinstance(context, str) and len(context) == 64
+        assert any(record.get('profile_probe_context_sha256') == context for record in original_records.values())
+        assert probe_record['phase'] == 'collected' and probe_record['ever_ready']
+        assert probe_record['owner']['installation_id'] == cfg['installation_id']
+        assert probe_record['artifacts'] == cfg['artifacts']
+        assert probe_record['resources'] == dict(cpu_millis=1000, memory_bytes=256*1024**2, pids=32)
+        assert not any(probe_record.get(field) for field in ['selected_image', 'rootfs_boot', 'restore', 'capture_hold', 'rootfs_hold'])
+        probe_absence = self.manager.observe(probe_record)
+        assert not any(probe_absence['paths'].values()) and probe_absence['processes']
+        assert all(not p['present'] or p.get('identity_start_matches') is False for p in probe_absence['processes'].values())
+        for name, previous in original_records.items():
+            current = json.loads((self.native_root/'records'/name).read_bytes())
+            for field in ['owner', 'selected_image', 'rootfs_boot', 'restore', 'profile_probe_context_sha256', 'resources']:
+                assert current.get(field) == previous.get(field), (name, field)
+        assert {path.name: digest(path) for path in (self.native_root/'rootfs-probes').glob('*.json')} == original_probes
         assert {path.name: digest(path) for path in (self.native_root/'rootfs').glob('pin-*.json')} == pins
         assert self.client.template(template)['current_version'] == winner['id']
         for version in [base_version, winner['id']]:
             assert self.client.template_version(template, version)['state'] == 'ready'
             assert self.native_pin(version)['phase'] == 'held'
         self.report['observations']['manager_worker_recovery'] = dict(death=death, owner=owner, original_pin_files=pins,
-            original_native_inventory=self.initial_inventory, after_native_inventory=sorted(p.name for p in (self.native_root/'records').glob('*.json')))
-        self.case('worker_and_manager_SIGKILL_preserve_original_catalog_holds_after_source_and_image_GC_without_new_generation')
+            original_native_inventory=self.initial_inventory, manager_native_inventory=manager_inventory,
+            after_native_inventory=self.recovered_inventory, original_records=original_records,
+            recovered_records={name: json.loads((self.native_root/'records'/name).read_bytes()) for name in self.initial_inventory},
+            collected_worker_profile_probe=dict(record=probe_record, observation=probe_absence),
+            original_rootfs_probe_files=original_probes)
+        self.case('worker_and_manager_SIGKILL_preserve_original_catalog_holds_after_source_and_image_GC_and_collect_the_exact_worker_profile_probe')
 
         self.complete(self.client.retire_template_version(template, base_version, 'retire-old-version'))
         self.closed(template, base_version)
@@ -338,7 +371,7 @@ class Contract(Rootfs):
         for version in self.versions:
             status = self.native_pin(version, 'rootfs_pin')
             assert status['phase'] == 'closed' and not status['content_verified']
-        assert sorted(p.name for p in (self.native_root/'records').glob('*.json')) == self.initial_inventory
+        assert sorted(p.name for p in (self.native_root/'records').glob('*.json')) == self.recovered_inventory
         assert not list((self.native_root/'rootfs').glob('capture-*.disk'))
         self.report['observations']['final_catalog'] = self.client.template(template)
         self.report['observations']['final_rows'] = self.rows()
@@ -390,7 +423,7 @@ class Contract(Rootfs):
         elif self.report['result'] == 'passed' and self.report['cleanup'] == 'complete':
             collection = self.report['observations']['rootfs_final_collection']
             assert collection['result'] == 'passed'
-            assert len(collection['generations']) == 4 and len(collection['references']['references']) == 1
+            assert len(collection['generations']) == 5 and len(collection['references']['references']) == 1
             assert len(collection['content']['disks']) == 3
             assert len(self.report['observations']['pins_after_final_collection']) == 5
             assert all(value['phase'] == 'closed' and not value['content_verified'] for value in self.report['observations']['pins_after_final_collection'])

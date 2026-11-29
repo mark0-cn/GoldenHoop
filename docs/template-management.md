@@ -1,5 +1,29 @@
 # Template catalog management
 
+The [first actual gate](evidence/m4-template-catalog-native-46215771433-archive.json)
+passed six public groups before a recovery inventory assertion failed; physical
+collection completed. The [diagnosis](evidence/m4-template-catalog-probe-recovery-diagnosis.json)
+and [corrected preflight](evidence/m4-template-catalog-probe-recovery-preflight.json)
+preserve that failure and distinguish unchanged manager recovery from the one
+positively collected basic profile-probe VM created by worker startup with spare
+capacity. No production runtime input changed. Corrected native acceptance is
+still required; this does not grant template allocation or startup authority.
+
+Public template catalog management is [integrated on main](evidence/m4-template-public-main-integration.json)
+at source 594ef5d. [Main CI 46215647833](evidence/m4-template-public-main-ci-46215647833.json)
+passes 977 Rust/80 SDK checks on the same 455 frozen inputs. Its
+[completed checkout and owner resources are positively absent](evidence/m4-template-public-worktree-collection.json);
+all 4032 tracked files remain in immutable main ancestry. Public DTOs,
+explicit global template grants, typed operation authorization, bounded pages,
+exact retries and REST/Rust/Python/CLI management are implemented. Five HTTP/
+SQLite, three Rust SDK, one actual CLI and four Python contracts cover lost
+replies, UUID collisions, redaction, legacy keys, pages and confirmed closure.
+Windows socket fixture source review and delayed-header verification, initial
+failures and corrected checks remain retained. Actual catalog-to-native IPC,
+independent version-to-target references, allocation/startup, actual template
+acceptance, volumes and combined M4-M6 remain required. No template execution
+capability is advertised.
+
 Catalog management provides stable template IDs, immutable rootfs versions,
 asynchronous publication and confirmed retirement. It does not allocate a
 sandbox from a template. Independent target references, allocation, startup
