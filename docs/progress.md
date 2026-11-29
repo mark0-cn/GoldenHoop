@@ -1,15 +1,32 @@
 # Progress
 
-Public allocation source a473a32 is [accepted by main CI](evidence/m4-template-allocation-api-main-ci-46222597892.json):
-1011 Rust/86 SDK checks bind all 466 runtime inputs. Its active checkout and
-build caches are reused for the [targeted native preflight](evidence/m4-template-allocation-native-refined-preflight.json),
-which verifies the separate workflow, SDK/CLI wiring, inherited catalog checks
-and dependency/mixing refusals without creating native resources. The new
-19-group gate requires two public targets, a stopped owned VMM/live retirement
-barrier, lost worker replies, independent source-GC survival and full-capacity
-recovery, then positive collection of seven generations/three target references/
-three disks/five pins. Actual execution, startup, volumes and full M4-M6 remain
-unverified; passing static preflight supplies no hardware acceptance.
+Source952ea0e passes [main CI1011 Rust/86 SDK](evidence/m4-template-allocation-native-main-ci-46223660667.json),
+but [actual allocation run46223960325](evidence/m4-template-allocation-native-46223960325-archive.json)
+fails at its first parallel admissions with HTTP503 after seven inherited
+catalog groups. Its 491 Git-exact inputs include all466 software inputs.
+No public target was admitted; [independent collection checks](evidence/m4-template-allocation-native-admission-failure-diagnosis.json)
+confirm all five original generations, one probe target reference, three disks,
+five pins and provider/fixture objects collected. This failed run supplies no
+allocation acceptance.
+
+The original fixture assumed simultaneous native pin verification, whereas
+the backend has one verification slot and nonblocking source/quota reservations.
+That source-supported contention path explains a possible503; the original
+private error was not retained, so its exact cause remains unconfirmed. The
+fixture now admits the old version once, stops its original VMM before copy
+acknowledgement, then admits the current version once. Both original targets,
+the live retirement barrier, original lost reply, full-capacity recovery and
+positive final collection remain required. Host-only bounded diagnostics retain
+native exchange/stage failures while public projections remain redacted, following
+the [upstream source review](evidence/m4-template-allocation-admission-upstream-review.json).
+
+[Windows405 Rust/43 SDK and GNU205 component checks](evidence/m4-template-allocation-admission-local-validation.json)
+pass on466 identical inputs, including a new public API -> real authenticated
+Worker router contract. It verifies durable exact replay and native refusal
+propagation with synthetic backend replies. The [ordered-admission static preflight](evidence/m4-template-allocation-native-ordered-admission-preflight.json)
+retains19 actual groups and strict seven-generation/three-reference/three-disk/
+five-pin/two-target collection. Actual allocation, startup, volumes and complete
+M4-M6 remain unaccepted; the hardware gate must validate the corrected source.
 
 Public [explicit-version allocation](template-allocations.md) is implemented with
 separate global TemplateUse grants, original-pin preflight, immutable target
