@@ -29,6 +29,11 @@ pub use networks::{
 };
 pub use restorations::{RestoredExecutionBinding, StoredRestoration};
 pub use snapshots::{SnapshotCaptureDispatch, SnapshotExecutionCandidate, StoredSnapshot};
+mod templates;
+pub use templates::{
+    FrozenTemplateDefinition, StoredTemplate, StoredTemplateVersion, TemplateDefinition,
+    TemplateVersionPhase,
+};
 
 use std::{path::Path, time::Duration};
 
@@ -264,6 +269,23 @@ impl Store {
                 .max_lifetime(None);
         }
         let pool = pool.connect_with(options).await.map_err(db)?;
+        let installation_id = match Self::initialize(&pool).await {
+            Ok(id) => id,
+            Err(error) => {
+                // A failed transaction can still be returning its connection.
+                // Wait for rollback and closure before returning a failed open;
+                // callers must be able to preserve/move their database at once.
+                pool.close().await;
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            pool,
+            installation_id,
+        })
+    }
+
+    async fn initialize(pool: &SqlitePool) -> Result<Uuid, ApiError> {
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         sqlx::raw_sql(include_str!("schema.sql"))
             .execute(&mut *tx)
@@ -279,7 +301,7 @@ impl Store {
                 .await
                 .map_err(db)?;
         let version: u32 = version.parse().map_err(|_| internal())?;
-        if !(1..=22).contains(&version) {
+        if !(1..=23).contains(&version) {
             return Err(ApiError::new(
                 ErrorCode::UnsupportedCapability,
                 "database schema version is unsupported",
@@ -307,6 +329,7 @@ impl Store {
             (20, include_str!("schema-v20.sql")),
             (21, include_str!("schema-v21.sql")),
             (22, include_str!("schema-v22.sql")),
+            (23, include_str!("schema-v23.sql")),
         ];
         for (target, migration) in migrations {
             if version < target {
@@ -328,10 +351,7 @@ impl Store {
                 .map_err(db)?;
         let installation_id = Uuid::parse_str(&value).map_err(|_| internal())?;
         tx.commit().await.map_err(db)?;
-        Ok(Self {
-            pool,
-            installation_id,
-        })
+        Ok(installation_id)
     }
 
     pub fn installation_id(&self) -> Uuid {

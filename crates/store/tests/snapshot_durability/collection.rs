@@ -129,7 +129,7 @@ async fn actual_v19_migration_and_collection_reopen_retain_ready_reference_until
     )
     .await
     .unwrap();
-    sqlx::raw_sql("DROP TRIGGER memory_restorations_separate_target;DROP TABLE rootfs_snapshot_restorations;DROP TABLE restored_execution_bindings;DROP TABLE snapshot_restorations;ALTER TABLE snapshots DROP COLUMN collect_operation; UPDATE meta SET value='19' WHERE key='schema_version';").execute(&mut connection).await.unwrap();
+    sqlx::raw_sql("DROP TRIGGER template_source_collection_fence;DROP TABLE template_versions;DROP TABLE templates;DROP TRIGGER memory_restorations_separate_target;DROP TABLE rootfs_snapshot_restorations;DROP TABLE restored_execution_bindings;DROP TABLE snapshot_restorations;ALTER TABLE snapshots DROP COLUMN collect_operation; UPDATE meta SET value='19' WHERE key='schema_version';").execute(&mut connection).await.unwrap();
     connection.close().await.unwrap();
     let store = Store::open(&path).await.unwrap();
     assert_eq!(store.installation_id(), installation);

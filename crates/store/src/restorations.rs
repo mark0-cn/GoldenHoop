@@ -109,6 +109,7 @@ pub(super) async fn require_unreferenced(
     snapshot: Uuid,
 ) -> Result<(), ApiError> {
     super::rootfs_restorations::require_unreferenced(tx, snapshot).await?;
+    super::templates::require_unreferenced(tx, snapshot).await?;
     let retained: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM snapshot_restorations WHERE snapshot_id=? AND collected=0)",
     )
