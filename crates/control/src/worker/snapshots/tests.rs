@@ -263,6 +263,7 @@ fn worker(
         artifacts,
         artifact_concurrency: Arc::new(Semaphore::new(2)),
         snapshot_concurrency: Arc::new(Semaphore::new(1)),
+        template_concurrency: Arc::new(Semaphore::new(2)),
         network_controller_image: None,
         network_options: None,
         credentials: None,

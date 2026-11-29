@@ -30,6 +30,7 @@ fn request() -> RootfsPinRequest {
         },
         source,
         reference: serde_json::json!({"capture":snapshot_id,"manifest_sha256":"d".repeat(64)}),
+        defaults: None,
     }
 }
 fn observation(request: &RootfsPinRequest) -> RootfsPinObservation {
@@ -146,4 +147,51 @@ fn inspected_holds_and_closed_keys_are_neither_fresh_ready_nor_unconfirmed_relea
         observed.validate_for(&request).unwrap_err().code,
         ErrorCode::Conflict
     );
+}
+
+#[test]
+fn machine_defaults_bind_every_retry_but_legacy_content_only_encoding_stays_unchanged() {
+    let legacy = request();
+    let encoded = serde_json::to_value(&legacy).unwrap();
+    assert!(encoded.get("defaults").is_none());
+    let decoded: RootfsPinRequest = serde_json::from_value(encoded.clone()).unwrap();
+    assert!(decoded.defaults.is_none());
+    let mut digest = Sha256::new();
+    digest.update(b"goldenhoop.runtime-rootfs-pin.v1\0");
+    digest.update(serde_json::to_vec(&legacy).unwrap());
+    assert_eq!(
+        decoded.fingerprint().unwrap(),
+        format!("{:x}", digest.finalize())
+    );
+
+    let mut bound = legacy.clone();
+    bound.defaults = Some(Box::new(CreateSandbox::new(
+        bound.source.profile.clone(),
+        bound.manifest.image_digest.clone(),
+    )));
+    let observed = observation(&bound);
+    assert_ne!(legacy.fingerprint().unwrap(), bound.fingerprint().unwrap());
+    assert!(observed.validate_for(&legacy).is_err());
+    for edit in [
+        |r: &mut CreateSandbox| r.resources.cpu_millis += 1,
+        |r: &mut CreateSandbox| r.resources.memory_bytes += 1,
+        |r: &mut CreateSandbox| r.resources.pids += 1,
+        |r: &mut CreateSandbox| r.ttl_seconds += 1,
+        |r: &mut CreateSandbox| {
+            r.metadata.insert("changed".into(), "value".into());
+        },
+    ] {
+        let mut changed = bound.clone();
+        edit(changed.defaults.as_mut().unwrap());
+        changed.validate_identity().unwrap();
+        assert!(observed.validate_for(&changed).is_err());
+    }
+    for edit in [
+        |r: &mut CreateSandbox| r.profile = "another-profile".into(),
+        |r: &mut CreateSandbox| r.image = "another-image".into(),
+    ] {
+        let mut changed = bound.clone();
+        edit(changed.defaults.as_mut().unwrap());
+        assert!(changed.validate_identity().is_err());
+    }
 }

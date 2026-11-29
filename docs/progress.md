@@ -1,5 +1,17 @@
 # Progress
 
+Private [template publication reconciliation](template-publication-reconciliation.md)
+is implemented. The worker reuses the original pin for fresh verification,
+retains uncertain references, closes cancelled/losing publication keys and
+binds native machine defaults before Ready. [Matching local checks](evidence/m4-template-worker-local-validation.json)
+pass on 444 frozen inputs: Windows 378 Rust/36 SDK and Linux 559 Rust,
+format and strict workspace/all-target Clippy. Eight worker, twelve catalog,
+four generic and five native projection contracts include cancellation,
+reopen, late replies, invalid defaults and bounded fair scheduling. The
+owned local test image is collected. Actual catalog-to-native
+IPC, public interfaces, allocations/startup, volumes and combined M4-M6
+remain required. No public template capability is enabled.
+
 Private template catalog persistence is [integrated on main](evidence/m4-template-catalog-main-integration.json)
 at source 14c8517. [Main CI 46207697666](evidence/m4-template-catalog-main-ci-46207697666.json)
 passes 936 Rust/72 SDK checks on the same 442 frozen inputs. Its

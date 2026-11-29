@@ -27,6 +27,7 @@ fn fixture(prepared: bool) -> (DriverConfig, RootfsPinRequest, serde_json::Value
         source: capture.handle,
         manifest: *manifest,
         reference,
+        defaults: None,
     };
     let pin = native_pin(&cfg, &request).unwrap();
     let value = serde_json::json!({"pin":pin,"phase":"held","content_verified":true,"manifest":ready["manifest"]});
@@ -159,5 +160,54 @@ fn missing_unverified_or_contradictory_replies_never_become_ready_or_closed() {
     changed["phase"] = serde_json::json!("closed");
     for action in [Action::Verify, Action::Inspect, Action::Close] {
         assert!(project(&cfg, &request, action, changed.clone()).is_err());
+    }
+}
+
+#[test]
+fn native_machine_constraints_reject_before_verification_but_never_block_original_closure() {
+    for prepared in [false, true] {
+        let (cfg, mut request, value) = fixture(prepared);
+        let mut defaults = CreateSandbox::new(PROFILE, request.manifest.image_digest.clone());
+        defaults.resources.memory_bytes = 128 * MIB;
+        defaults.resources.pids = 16;
+        defaults.ttl_seconds = 60;
+        request.defaults = Some(Box::new(defaults));
+        validate_defaults(&cfg, &request).unwrap();
+        project(&cfg, &request, Action::Verify, value.clone()).unwrap();
+        for edit in [
+            |d: &mut CreateSandbox| d.resources.cpu_millis = 0,
+            |d: &mut CreateSandbox| d.resources.cpu_millis = u32::MAX,
+            |d: &mut CreateSandbox| d.resources.memory_bytes = 127 * MIB,
+            |d: &mut CreateSandbox| d.resources.memory_bytes += 1,
+            |d: &mut CreateSandbox| d.resources.memory_bytes = u64::MAX,
+            |d: &mut CreateSandbox| d.resources.pids = 15,
+            |d: &mut CreateSandbox| d.resources.pids = u32::MAX,
+            |d: &mut CreateSandbox| d.ttl_seconds = 0,
+            |d: &mut CreateSandbox| d.ttl_seconds = u64::MAX,
+            |d: &mut CreateSandbox| {
+                d.required_capabilities.insert(Capability::Pty);
+            },
+            |d: &mut CreateSandbox| {
+                d.required_capabilities.insert(Capability::MemorySnapshot);
+            },
+            |d: &mut CreateSandbox| d.child_budget = Some(ResourceLimits::default()),
+            |d: &mut CreateSandbox| d.feature_limit = Some(Default::default()),
+            |d: &mut CreateSandbox| d.network.default_action = NetworkAction::Allow,
+        ] {
+            let mut changed = request.clone();
+            edit(changed.defaults.as_mut().unwrap());
+            assert!(validate_defaults(&cfg, &changed).is_err());
+            assert!(project(&cfg, &changed, Action::Verify, value.clone()).is_err());
+            let mut inspected = value.clone();
+            inspected["content_verified"] = serde_json::json!(false);
+            project(&cfg, &changed, Action::Inspect, inspected.clone()).unwrap();
+            inspected["phase"] = serde_json::json!("closed");
+            for action in [Action::Verify, Action::Inspect, Action::Close] {
+                project(&cfg, &changed, action, inspected.clone())
+                    .unwrap()
+                    .require_closed(&changed)
+                    .unwrap();
+            }
+        }
     }
 }

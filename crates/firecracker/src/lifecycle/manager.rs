@@ -533,12 +533,13 @@ impl RuntimeDriver for FirecrackerDriver {
         self.supports_rootfs_capture()
     }
     fn validate_rootfs_pin(&self, request: &RootfsPinRequest) -> std::result::Result<(), ApiError> {
-        super::rootfs_pins::native_pin(&self.cfg, request).map(|_| ())
+        super::rootfs_pins::validate_defaults(&self.cfg, request)
     }
     async fn pin_rootfs(
         &self,
         request: &RootfsPinRequest,
     ) -> std::result::Result<RootfsPinObservation, ApiError> {
+        self.validate_rootfs_pin(request)?;
         let pin = super::rootfs_pins::native_pin(&self.cfg, request)?;
         let value = self
             .call(DriverCall::RootfsPin { pin: Box::new(pin) })

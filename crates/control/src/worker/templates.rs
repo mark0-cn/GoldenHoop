@@ -1,0 +1,199 @@
+//! Reconcile the original immutable publication or close key. Native IO never
+//! runs inside a SQLite transaction and cannot grant source-VM launch authority.
+use super::*;
+use goldenhoop_store::{StoredTemplateVersion, TemplateVersionPhase};
+
+#[cfg(test)]
+mod tests;
+
+impl Worker {
+    pub(super) async fn schedule_template_work(
+        self: &Arc<Self>,
+        tasks: &mut JoinSet<()>,
+        offset: &mut usize,
+    ) -> Result<(), ApiError> {
+        let mut work = self.store.template_version_work().await?;
+        if !work.is_empty() {
+            let start = *offset % work.len();
+            work.rotate_left(start);
+            *offset = offset.wrapping_add(1);
+        }
+        for stored in work {
+            let Ok(template_permit) = self.template_concurrency.clone().try_acquire_owned() else {
+                break;
+            };
+            let Ok(permit) = self.concurrency.clone().try_acquire_owned() else {
+                break;
+            };
+            let id = stored.pin.version;
+            let Ok(guard) = self.lock(id).await.try_lock_owned() else {
+                continue;
+            };
+            let worker = self.clone();
+            tasks.spawn(async move {
+                let (_guard, _permit, _template_permit) = (guard, permit, template_permit);
+                if let Err(error) = worker.reconcile_template(id).await {
+                    report("template_reconciliation_failed", &error);
+                }
+            });
+        }
+        Ok(())
+    }
+
+    async fn close_template_pin(&self, value: &StoredTemplateVersion) -> Result<(), ApiError> {
+        let driver = self.drivers.get(&value.pin.source.profile).ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::BackendUnavailable,
+                "original template source driver is unavailable",
+            )
+        })?;
+        let observed = driver.close_rootfs_pin(&value.pin).await?;
+        observed.require_closed(&value.pin)?;
+        self.store
+            .template_version_closed(value.pin.version, &observed)
+            .await
+    }
+
+    /// Caller holds this version's worker lock. Inspection is reconciliation,
+    /// never fresh verification; exact pin_rootfs revalidation retains the same
+    /// native version/publication key and cannot create a second content object.
+    pub(super) async fn reconcile_template(&self, version: Uuid) -> Result<(), ApiError> {
+        let outcome = self.reconcile_template_inner(version).await;
+        if let Err(error) = &outcome
+            && let Err(persist) = self
+                .store
+                .template_reconciliation_error(version, error)
+                .await
+        {
+            report("template_error_persist_failed", &persist);
+        }
+        outcome
+    }
+    async fn reconcile_template_inner(&self, version: Uuid) -> Result<(), ApiError> {
+        let mut value = self.store.template_version(version).await?;
+        if matches!(
+            value.phase,
+            TemplateVersionPhase::Ready | TemplateVersionPhase::Closed
+        ) {
+            return Ok(());
+        }
+        if value.phase == TemplateVersionPhase::Retiring {
+            return self.close_template_pin(&value).await;
+        }
+        let driver = self.drivers.get(&value.pin.source.profile).ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::BackendUnavailable,
+                "original template source driver is unavailable",
+            )
+        })?;
+        let preflight = async {
+            value.definition.validate()?;
+            if value.pin.defaults.is_none() {
+                return Err(ApiError::new(
+                    ErrorCode::UnsupportedCapability,
+                    "legacy content-only version has no bound machine defaults",
+                ));
+            }
+            let profile = driver.profile_snapshot().await;
+            require_capability(&profile, Capability::RootfsSnapshot)?;
+            goldenhoop_core::validate_create(&profile, &value.definition.definition.defaults)?;
+            driver.validate_rootfs_pin(&value.pin)
+        }
+        .await;
+        if let Err(error) = preflight {
+            if error.code == ErrorCode::BackendUnavailable || error.retryable {
+                return Err(error);
+            }
+            self.store
+                .fail_template_publication(version, &error)
+                .await?;
+            value = self.store.template_version(version).await?;
+            return self.close_template_pin(&value).await;
+        }
+        value = self.store.begin_template_publication(version).await?;
+        if value.phase == TemplateVersionPhase::Retiring {
+            return self.close_template_pin(&value).await;
+        }
+        // A previously dispatched hold may already have a permanent closure.
+        // Never treat NotFound as a closure, or an inspected Held as verified.
+        match driver.inspect_rootfs_pin(&value.pin).await {
+            Ok(observed) => {
+                observed.validate_for(&value.pin)?;
+                if observed.content_verified {
+                    return Err(ApiError::new(
+                        ErrorCode::Conflict,
+                        "template inspection incorrectly grants fresh verification",
+                    ));
+                }
+                if observed.phase == RootfsPinPhase::Closed {
+                    self.store
+                        .fail_template_publication(
+                            version,
+                            &ApiError::new(
+                                ErrorCode::Conflict,
+                                "original template pin is permanently closed",
+                            ),
+                        )
+                        .await?;
+                    self.store
+                        .template_version_closed(version, &observed)
+                        .await?;
+                    return Ok(());
+                }
+            }
+            Err(error) if error.code == ErrorCode::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let observed = match driver.pin_rootfs(&value.pin).await {
+            Ok(observed) => observed,
+            Err(error) => {
+                if matches!(
+                    error.code,
+                    ErrorCode::InvalidRequest
+                        | ErrorCode::UnsupportedCapability
+                        | ErrorCode::Conflict
+                        | ErrorCode::InvalidState
+                        | ErrorCode::QuotaExceeded
+                ) {
+                    self.store
+                        .fail_template_publication(version, &error)
+                        .await?;
+                }
+                return Err(error);
+            }
+        };
+        observed.validate_for(&value.pin)?;
+        if observed.phase == RootfsPinPhase::Closed {
+            self.store
+                .fail_template_publication(
+                    version,
+                    &ApiError::new(
+                        ErrorCode::Conflict,
+                        "original template pin is permanently closed",
+                    ),
+                )
+                .await?;
+            return self.store.template_version_closed(version, &observed).await;
+        }
+        match self
+            .store
+            .template_publication_ready(version, &observed)
+            .await
+        {
+            Ok(latest) if latest.phase == TemplateVersionPhase::Retiring => {
+                self.close_template_pin(&latest).await
+            }
+            Ok(_) => Ok(()),
+            Err(error) => {
+                // A cancellation committed during verification keeps its own
+                // close intent. A late Held reply cannot reopen the version.
+                let latest = self.store.template_version(version).await?;
+                match latest.phase {
+                    TemplateVersionPhase::Retiring => self.close_template_pin(&latest).await,
+                    TemplateVersionPhase::Closed => Ok(()),
+                    _ => Err(error),
+                }
+            }
+        }
+    }
+}

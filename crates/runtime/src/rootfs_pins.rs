@@ -1,7 +1,7 @@
 //! Private future-use content references. Inspection is not fresh verification,
 //! and a missing/failed reply is never a confirmed permanent closure.
 use crate::RuntimeHandle;
-use goldenhoop_protocol::{ApiError, ErrorCode, SnapshotKind, SnapshotManifest};
+use goldenhoop_protocol::{ApiError, CreateSandbox, ErrorCode, SnapshotKind, SnapshotManifest};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -19,6 +19,10 @@ pub struct RootfsPinRequest {
     pub source: RuntimeHandle,
     pub manifest: SnapshotManifest,
     pub reference: serde_json::Value,
+    /// Public template publication binds native machine defaults as well as
+    /// content. Absent only in the legacy private content-only pin format.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<Box<CreateSandbox>>,
 }
 
 fn conflict(message: &str) -> ApiError {
@@ -61,6 +65,10 @@ impl RootfsPinRequest {
                 .and_then(|value| value.strip_prefix("sha256:"))
                 .is_some_and(sha256)
             || self.reference.as_object().is_none_or(|r| r.is_empty())
+            || self.defaults.as_ref().is_some_and(|defaults| {
+                defaults.profile != self.source.profile
+                    || defaults.image != self.manifest.image_digest
+            })
         {
             return Err(conflict(
                 "rootfs pin differs from its immutable version or source",

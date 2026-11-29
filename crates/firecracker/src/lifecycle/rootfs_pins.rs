@@ -58,6 +58,50 @@ pub(super) fn native_pin(
     Ok(pin)
 }
 
+/// Pure configured checks before native reservation; closure deliberately uses
+/// only native_pin so an invalid/obsolete machine spec cannot strand a hold.
+pub(super) fn validate_defaults(
+    cfg: &DriverConfig,
+    request: &RootfsPinRequest,
+) -> std::result::Result<(), ApiError> {
+    native_pin(cfg, request)?;
+    let Some(defaults) = &request.defaults else {
+        return Ok(());
+    };
+    if defaults.child_budget.is_some()
+        || defaults.feature_limit.is_some()
+        || defaults.network != NetworkPolicy::default()
+        || defaults.required_capabilities.iter().any(|capability| {
+            !matches!(
+                capability,
+                Capability::Commands
+                    | Capability::Files
+                    | Capability::Pause
+                    | Capability::NetworkIsolation
+                    | Capability::RootfsSnapshot
+                    | Capability::Artifacts
+            ) && !(*capability == Capability::MemorySnapshot && cfg.checkpoints.is_some())
+        })
+    {
+        return Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "native template defaults request an unsupported feature",
+        ));
+    }
+    if defaults.ttl_seconds == 0 || defaults.ttl_seconds > cfg.max_ttl_seconds {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "native template TTL exceeds configured bounds",
+        ));
+    }
+    super::validate_resources(&defaults.resources, &cfg.max_resources).map_err(|_| {
+        ApiError::new(
+            ErrorCode::InvalidRequest,
+            "native template resource bounds or memory granularity are invalid",
+        )
+    })
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Verify,
@@ -73,6 +117,9 @@ pub(super) fn project(
     let expected = native_pin(cfg, request)?;
     let observed: RootfsContentPinStatus =
         serde_json::from_value(value.clone()).map_err(|_| inconsistent())?;
+    if matches!(action, Action::Verify) && observed.phase == RootfsContentPinPhase::Held {
+        validate_defaults(cfg, request)?;
+    }
     let manifest = &observed.manifest;
     manifest
         .admit(

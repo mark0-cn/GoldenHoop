@@ -1,0 +1,31 @@
+{
+  "timestamp": "2026-11-29T01:24:29.815661+00:00",
+  "result": "passed",
+  "base": "3189cea1e78b49011fb9a2aac50b7058a5a00269",
+  "verified_source_inputs": 444,
+  "local_windows_rust": 378,
+  "local_windows_sdk": 36,
+  "local_linux_rust": 559,
+  "worker_contracts": 8,
+  "generic_pin_contracts": 4,
+  "native_projection_contracts": 5,
+  "catalog_contracts": 12,
+  "scheduler_template_bound": 2,
+  "original_key_reconciliation": true,
+  "fresh_content_verification_required": true,
+  "machine_defaults_bound_to_new_pin_requests": true,
+  "legacy_original_encoding_preserved_for_closure": true,
+  "preemptive_closure_required_before_source_release": true,
+  "owned_local_test_image_collected": true,
+  "initial_failure": "Two synthetic worker fixture lints were corrected; original diagnostic report retained. No production or runtime failure was identified by that diagnostic.",
+  "actual_catalog_to_native_execution": "unverified",
+  "public_template_capability_enabled": false,
+  "scope": "Private worker/native pin reconciliation, machine preflight, durable uncertainty and permanent closure/source references. Native observations are synthetic. Public DTO/grants/pages/REST/Rust/Python/CLI, version-to-target references, independent allocations/startup and actual template gate remain required, followed by volumes, full M4 stage and M5-M6.",
+  "evidence_sha256": {
+    "m4-template-worker-windows-frozen.json": "9b387795f2f63f5169cd083f3ff037f4ceabef06c71575af2d31e0034e638e9c",
+    "m4-template-worker-linux-frozen.json": "0e7acb94c5043a391ad92de272a183801aae522795444e01e5b8f2923b0de6d1",
+    "m4-template-worker-image-collection.json": "85d03c0fb842f09f53c21d56d7e5d9207ae907ab366b764933379f1e2998d524",
+    "m4-template-worker-windows-diagnostic-refined.json": "ab50c163e513e92175d8462fd4c4878142b9887aa9f7c26d37a9f83bd39da539",
+    "m4-template-worker-windows-diagnostic.json": "4f960b0932d0fe802eb964b31353a11e252da5a339b0165107967ec39bfa0058"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "timestamp": "2026-11-29T01:24:29.148785+00:00",
+  "result": "passed",
+  "source_report": "m4-template-worker-linux-frozen.json",
+  "image": {
+    "id": "sha256:cfdf030aa8272191595cc256c3987dc6a78b098de4a1225937fe601a8824106c",
+    "tag": "goldenhoop-template-worker-check:1ac95e1d",
+    "owner": "1ac95e1d-6d89-4628-96db-3c69d0742bf1",
+    "collection": "required"
+  },
+  "image_absent": true,
+  "containers_absent": true
+}

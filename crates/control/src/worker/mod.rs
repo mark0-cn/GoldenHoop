@@ -17,6 +17,7 @@ mod restorations;
 mod rootfs_restorations;
 mod sessions;
 mod snapshots;
+mod templates;
 
 use std::{
     collections::HashMap,
@@ -56,6 +57,7 @@ pub struct Worker {
     artifacts: goldenhoop_artifacts::BlobStore,
     artifact_concurrency: Arc<Semaphore>,
     snapshot_concurrency: Arc<Semaphore>,
+    template_concurrency: Arc<Semaphore>,
     network_controller_image: Option<String>,
     network_options: Option<NetworkOptions>,
     credentials: Option<Arc<CredentialSetup>>,
@@ -258,6 +260,7 @@ impl Worker {
             artifacts,
             artifact_concurrency: Arc::new(Semaphore::new(2)),
             snapshot_concurrency: Arc::new(Semaphore::new(1)),
+            template_concurrency: Arc::new(Semaphore::new(2)),
             network_controller_image,
             network_options,
             credentials,
@@ -341,6 +344,7 @@ impl Worker {
         let mut offset = 0_usize;
         let mut artifact_offset = 0_usize;
         let mut snapshot_offset = 0_usize;
+        let mut template_offset = 0_usize;
         loop {
             if *shutdown.borrow() {
                 break;
@@ -350,6 +354,12 @@ impl Worker {
                 .await
             {
                 report("snapshot_work_scan_failed", &error);
+            }
+            if let Err(error) = self
+                .schedule_template_work(&mut tasks, &mut template_offset)
+                .await
+            {
+                report("template_work_scan_failed", &error);
             }
             match self.store.work().await {
                 Ok(mut work) => {
