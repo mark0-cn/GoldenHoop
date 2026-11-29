@@ -1,11 +1,21 @@
 # Allocation from immutable template versions
 
 Source a473a32 passes [main CI1011 Rust/86 SDK](evidence/m4-template-allocation-api-main-ci-46222597892.json)
-on 466 exact runtime inputs. A [separate native gate preflight](evidence/m4-template-allocation-native-refined-preflight.json)
-checks inherited catalog and new allocation wiring, with explicit original
-VMM stop/resume, lost worker replies, full-capacity recovery and scoped commands.
-Its 19 actual groups and physical collection remain unverified until the
-original hardware run and source-bound artifact audit complete.
+on466 exact runtime inputs. The first [actual allocation gate](evidence/m4-template-allocation-native-46223960325-archive.json)
+at952ea0e fails before target admission with HTTP503 after seven catalog groups;
+its original objects have independently verified Complete collection. Native pin
+verification is bounded to one worker with nonblocking reservations, so the
+fixture now orders the two admissions and stops the first original VMM before
+its copy acknowledgement. The original private cause remains unconfirmed.
+
+[Current software validation](evidence/m4-template-allocation-admission-local-validation.json)
+passes405 Windows Rust/43 SDK and205 GNU component checks, including public API
+transport through the real authenticated Worker router. Bounded host-side native
+and worker errors are retained while public projections remain redacted. The
+[new static preflight](evidence/m4-template-allocation-native-ordered-admission-preflight.json)
+retains all19 actual groups, original lost-reply recovery, independent scoped
+commands, source-GC survival and strict positive collection. Corrected hardware
+acceptance is still required.
 
 The public contract allocates the exact defaults of one explicitly selected
 Ready version. It never resolves a moving current pointer or accepts source,

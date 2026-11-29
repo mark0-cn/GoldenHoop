@@ -1,0 +1,32 @@
+{
+  "timestamp": "2026-11-29T04:41:52.551661+00:00",
+  "result": "source_review_only",
+  "upstream": [
+    {
+      "project": "OpenSandbox",
+      "revision": "4d808c9802f0e8e6aac091da5158467fd5c49b3d",
+      "path": "server/opensandbox_server/services/templates/template_service.py",
+      "blob_sha": "43636a65749fcaf55991b08af18614baa22c5b94",
+      "sha256": "af68d583037d4e37175c38ee6893189d6e39e9c4f0efcbd88998cfd5927194c0",
+      "url": "https://github.com/alibaba/OpenSandbox/blob/4d808c9802f0e8e6aac091da5158467fd5c49b3d/server/opensandbox_server/services/templates/template_service.py#L362-L401"
+    },
+    {
+      "project": "OpenSandbox",
+      "revision": "4d808c9802f0e8e6aac091da5158467fd5c49b3d",
+      "path": "server/opensandbox_server/services/snapshot_restore.py",
+      "blob_sha": "fcade6581c93d9fa17f12e58bb13074184fef013",
+      "sha256": "28c4d9bc42a0fa8d5444cdd4c0fd3d0028592a0583eb9503e957aefc0c2bfa51"
+    }
+  ],
+  "findings": [
+    "The template service logs the original API or transport exception before returning a bounded public HTTP503; client-state validation errors retain separate codes.",
+    "Its create-path row rollback belongs to that catalog admission operation. GoldenHoop original allocation identities and independently dispatched effects must remain durable after ambiguous replies.",
+    "Its snapshot restore resolver checks original Ready state and frozen configuration; it does not establish the cause of this native IPC failure."
+  ],
+  "application": [
+    "Retain bounded host-only worker stage/native exchange diagnostics while keeping public error redaction.",
+    "Order the two admissions to respect the single nonblocking native content verifier; retain each original request outcome/duration without replaying POSTs.",
+    "On failed fixture execution retire its own catalogs before the final read-only known-key resolution, fencing late target admission before positive collection.",
+    "Exercise the real authenticated Worker router through public API transport with synthetic backend replies; actual native cause and19-group acceptance remain unverified."
+  ]
+}

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import sqlite3
 import subprocess
@@ -71,7 +72,7 @@ class Contract(Catalog):
                 path = self.native_root/'records'/(target + '.json')
                 if path.exists():
                     records[target] = json.loads(path.read_bytes())
-            if len(records) == 2:
+            if len(records) == len(self.targets):
                 return records
             assert time.monotonic() < until, records
             time.sleep(.002)
@@ -129,18 +130,40 @@ class Contract(Catalog):
         self.allocation_requests = [dict(template=template, version=value['id'], key='allocate-' + suffix)
             for value, suffix in [(base, 'old-version'), (winner, 'current-version')]]
 
-        async def allocate():
+        async def allocate(intent):
             async with AsyncClient(self.endpoint, self.use_token) as client:
-                return await asyncio.gather(*(client.allocate_template_version(intent['template'],
-                    AllocateTemplateVersion(intent['version']), intent['key']) for intent in self.allocation_requests))
+                return await client.allocate_template_version(intent['template'],
+                    AllocateTemplateVersion(intent['version']), intent['key'])
 
-        accepted = asyncio.run(allocate())
+        # Native content verification has one bounded worker and nonblocking
+        # source/quota reservations. Finish each admission once, stopping the
+        # first original VMM before its acknowledgement, before admitting the
+        # other version. This preserves two live original copies and the live
+        # retirement barrier without assuming simultaneous verifier capacity.
+        accepted, stopped, base_target = [], None, None
+        outcomes = observed['public_allocation_outcomes'] = []
+        for index, intent in enumerate(self.allocation_requests):
+            started = time.monotonic()
+            try:
+                reply = asyncio.run(allocate(intent))
+            except Exception as error:
+                outcomes.append(dict(intent=intent, error=str(error),
+                    code=error.code if isinstance(error, ApiError) else None,
+                    duration_seconds=round(time.monotonic() - started, 3)))
+                raise
+            outcomes.append(dict(intent=intent, reply=reply, duration_seconds=round(time.monotonic() - started, 3)))
+            accepted.append(reply)
+            self.remember_targets()
+            if index == 0:
+                assert len(self.targets) == 1 and reply['version_id'] == base['id']
+                base_target = reply['sandbox']['id']
+                self.wait_native_targets()
+                stopped = self.stop_original_vmm(base_target)
+                assert not self.remember_targets()[base_target]['materialized']
         observed['public_allocations_accepted'] = accepted
-        self.remember_targets()
         assert len(self.targets) == 2
         self.wait_native_targets()
-        base_target = next(target for target, value in self.targets.items() if value['intent']['version'] == base['id'])
-        stopped = self.stop_original_vmm(base_target)
+        assert base_target is not None and stopped is not None
         rows = self.remember_targets()
         assert not rows[base_target]['materialized'], 'actual unacknowledged original-version copy window was not observed'
         retirement = self.client.retire_template_version(template, base['id'], 'retire-during-copy')
@@ -210,7 +233,7 @@ class Contract(Catalog):
         observed.update(allocation_copy_recovery=dict(killed_worker=dict(pid=worker.pid, exit_status=worker.returncode,
             actual_process_absent=True), inventory=inventory, ready=ready, rows=list(rows.values())),
             allocation_target_disks=disks, allocation_source_disk=dict(device=original.st_dev, inode=original.st_ino))
-        self.case('worker_SIGKILL_loses_original_copy_replies_and_recovers_same_targets_receipts_and_generations_at_full_capacity')
+        self.case('worker_SIGKILL_loses_an_original_copy_reply_and_recovers_same_targets_receipts_and_generations_at_full_capacity')
 
     def after_catalog_source_collection(self):
         observed = self.report['observations']
@@ -307,6 +330,12 @@ class Contract(Catalog):
                 self.manager.ensure_collection_owner()
                 if not worker or worker.poll() is not None:
                     self.start('worker')
+                if self.report['result'] != 'passed':
+                    # Close admission before the last read-only resolution of
+                    # known keys. An in-flight verification cannot create a late
+                    # target after this retirement transaction has committed.
+                    for template in self.catalogs:
+                        self.client.retire_template(template, 'failed-allocation-admission-close-' + template)
                 # Resolve only already-admitted original keys from read-only
                 # storage; cleanup never retries POST to create a new target.
                 self.remember_targets()
@@ -316,10 +345,42 @@ class Contract(Catalog):
         except Exception as failure:
             error = str(failure)
             self.report.update(result='failed', cleanup='unknown')
+        try:
+            self.retain_service_diagnostics()
+        except Exception as failure:
+            self.report['observations']['host_diagnostic_capture_error'] = str(failure)
         super().cleanup()
         if error is not None:
             self.report.update(result='failed', cleanup='unknown')
             self.report.setdefault('cleanup_errors', []).append('original allocation collection: ' + error)
+
+    def retain_service_diagnostics(self):
+        diagnostics = {}
+        for service in ['api', 'worker']:
+            path = self.root/(service + '.log')
+            if not path.exists():
+                continue
+            events = []
+            with path.open('rb') as source:
+                size = source.seek(0, os.SEEK_END)
+                source.seek(max(0, size - 65536))
+                tail = source.read(65536).decode(errors='replace')
+            for line in tail.splitlines()[-128:]:
+                try:
+                    value = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(value, dict) or not isinstance(value.get('event'), str):
+                    continue
+                value = {key: value[key] for key in ['event', 'stage', 'message', 'error', 'installation_id'] if key in value}
+                text = json.dumps(value)
+                for token in [self.token, getattr(self, 'use_token', '')]:
+                    if token:
+                        text = text.replace(token, '[redacted]')
+                text = re.sub(r'[0-9a-fA-F]{64,}', '[redacted-opaque-value]', text)
+                events.append(json.loads(text))
+            diagnostics[service] = events
+        self.report['observations']['host_service_diagnostics'] = diagnostics
 
 
 def suite(control, cli, native, images, boot, fixture, source_base, builder, builder_owner):

@@ -134,6 +134,14 @@ fn unavailable() -> ApiError {
     error.retryable = false;
     error
 }
+fn unconfirmed(stage: &'static str, error: impl std::fmt::Display) -> ApiError {
+    let message: String = error.to_string().chars().take(1024).collect();
+    eprintln!(
+        "{}",
+        serde_json::json!({"event":"native_manager_exchange_unconfirmed", "stage":stage, "message":message})
+    );
+    unavailable()
+}
 fn deadline(call: &DriverCall) -> Duration {
     Duration::from_secs(match call {
         DriverCall::Probe => 660,
@@ -310,8 +318,8 @@ impl FirecrackerDriver {
         };
         tokio::time::timeout(duration, exchange)
             .await
-            .map_err(|_| unavailable())?
-            .map_err(|_| unavailable())?
+            .map_err(|error| unconfirmed("deadline", error))?
+            .map_err(|error| unconfirmed("exchange", error))?
     }
     async fn call<T: serde::de::DeserializeOwned>(
         &self,
@@ -327,7 +335,7 @@ impl FirecrackerDriver {
                 None,
             )
             .await?;
-        serde_json::from_value(value).map_err(|_| unavailable())
+        serde_json::from_value(value).map_err(|error| unconfirmed("reply_projection", error))
     }
     pub async fn profile_snapshot(&self) -> RuntimeProfile {
         self.profile.read().await.clone()

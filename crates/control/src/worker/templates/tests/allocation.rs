@@ -2,6 +2,119 @@
 use super::*;
 
 #[tokio::test]
+async fn public_allocation_reaches_the_authenticated_actual_worker_router_and_preserves_native_refusals()
+ {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt;
+
+    checked(|w, backend, _, _| async move {
+        let version = version(&w.store).await;
+        w.reconcile_template(version.pin.version).await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut registration = w.registration.clone();
+        registration.endpoint = format!("http://{}", listener.local_addr().unwrap());
+        w.store.register_worker(&registration).await.unwrap();
+        let router = w.router().unwrap();
+        let (shutdown, stop) = tokio::sync::oneshot::channel();
+        let mut server = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async {
+                    let _ = stop.await;
+                })
+                .await
+                .unwrap();
+        });
+        let outcome = AssertUnwindSafe(async {
+            let bootstrap = "allocation-router-fixture-bootstrap-token-0123456789";
+            let api = crate::api::router(w.store.clone(), bootstrap).unwrap();
+            let request = |key: &str| {
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/v1/templates/{}/allocations",
+                        version.pin.template
+                    ))
+                    .header("authorization", format!("Bearer {bootstrap}"))
+                    .header("content-type", "application/json")
+                    .header("idempotency-key", key)
+                    .body(Body::from(
+                        serde_json::to_vec(&AllocateTemplateVersion {
+                            version_id: version.pin.version,
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap()
+            };
+            let response = api
+                .clone()
+                .oneshot(request("original-route"))
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+            assert_eq!(
+                status,
+                StatusCode::ACCEPTED,
+                "{}",
+                String::from_utf8_lossy(&bytes)
+            );
+            let accepted: TemplateAllocation = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(accepted.version_id, version.pin.version);
+            assert_eq!(accepted.version_sha256, version.pin.version_sha256);
+            assert_eq!(accepted.operation.resource_id, accepted.sandbox.id);
+            let response = api
+                .clone()
+                .oneshot(request("original-route"))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::ACCEPTED);
+            let retry: TemplateAllocation =
+                serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap())
+                    .unwrap();
+            assert_eq!(retry.sandbox.id, accepted.sandbox.id);
+            assert_eq!(retry.operation.id, accepted.operation.id);
+            assert_eq!(backend.verifications.load(Ordering::SeqCst), 2);
+            backend.inspected_verified.store(true, Ordering::SeqCst);
+            let response = api.oneshot(request("refused-route")).await.unwrap();
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            let error: ApiError =
+                serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap())
+                    .unwrap();
+            assert_eq!(error.code, ErrorCode::InvalidState);
+            assert!(!error.message.contains("pin"));
+            assert!(
+                w.store
+                    .prior_template_allocation(
+                        version.pin.template,
+                        version.pin.version,
+                        "refused-route"
+                    )
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        })
+        .catch_unwind()
+        .await;
+        let _ = shutdown.send(());
+        if tokio::time::timeout(Duration::from_secs(3), &mut server)
+            .await
+            .is_err()
+        {
+            server.abort();
+            let _ = server.await;
+        }
+        if let Err(error) = outcome {
+            std::panic::resume_unwind(error);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn explicit_allocation_rechecks_original_native_hold_and_replays_target_after_retirement_and_worker_reopen()
  {
     checked(|w, backend, path, pools| async move {

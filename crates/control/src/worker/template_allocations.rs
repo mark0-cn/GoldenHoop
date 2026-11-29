@@ -6,15 +6,19 @@ pub(super) async fn create(
     State(worker): State<Arc<Worker>>,
     ApiJson(call): ApiJson<crate::InternalTemplateAllocationCall>,
 ) -> Result<Json<TemplateAllocation>, HttpError> {
-    Ok(Json(
-        worker
-            .admit_template_allocation(
-                call.template_id,
-                call.request.version_id,
-                &call.idempotency_key,
-            )
-            .await?,
-    ))
+    let result = worker
+        .admit_template_allocation(
+            call.template_id,
+            call.request.version_id,
+            &call.idempotency_key,
+        )
+        .await;
+    if let Err(error) = &result {
+        // Host-side diagnostics retain the typed cause. Public allocation
+        // projections continue to redact backend details and private references.
+        report("template_allocation_admission_failed", error);
+    }
+    Ok(Json(result?))
 }
 
 impl Worker {
@@ -112,7 +116,10 @@ impl Worker {
             reference: value.pin.reference.clone(),
         };
         driver.validate_rootfs_restore(&provisional)?;
-        let inspected = driver.inspect_rootfs_pin(&value.pin).await?;
+        let inspected = driver
+            .inspect_rootfs_pin(&value.pin)
+            .await
+            .inspect_err(|error| report("template_allocation_pin_inspection_failed", error))?;
         inspected.validate_for(&value.pin)?;
         if inspected.phase != RootfsPinPhase::Held || inspected.content_verified {
             return Err(ApiError::new(
@@ -120,7 +127,10 @@ impl Worker {
                 "original template pin is not held",
             ));
         }
-        let verified = driver.pin_rootfs(&value.pin).await?;
+        let verified = driver
+            .pin_rootfs(&value.pin)
+            .await
+            .inspect_err(|error| report("template_allocation_pin_verification_failed", error))?;
         verified.validate_for(&value.pin)?;
         if verified.phase != RootfsPinPhase::Held || !verified.content_verified {
             return Err(ApiError::new(

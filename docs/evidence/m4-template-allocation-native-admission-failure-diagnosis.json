@@ -1,0 +1,37 @@
+{
+  "timestamp": "2026-11-29T04:36:55.540378+00:00",
+  "result": "failed",
+  "run": 46223960325,
+  "source_commit": "952ea0efd377612970b1fff4aa7355d437a75ee4",
+  "source_verified_inputs": 491,
+  "frozen_runtime_inputs": 466,
+  "public_catalog_groups_passed": 7,
+  "first_failed_action": "concurrent explicit old/current-version public allocation",
+  "error": "HTTP 503: backend_unavailable: original runtime has not confirmed the template state",
+  "actual_admitted_targets": 0,
+  "cleanup": {
+    "result": "complete",
+    "native_generations": 5,
+    "rootfs_target_references": 1,
+    "disks": 3,
+    "closed_catalog_pins": 5,
+    "public_targets": 0,
+    "fixture_absent": true,
+    "provider_objects_absent": true
+  },
+  "root_cause": "unconfirmed: public projection redacts native/worker diagnostics and original fixture did not retain host service log events",
+  "readiness_observation": "Fixture start requires a new worker_started event rather than a stale ready file; source-bound evidence has available profiles and original Held native pins after recovery",
+  "timing": "Actual failed contract lasted about123s; failure followed recovered catalog group within about4s including complete collection. This does not identify a timeout cause.",
+  "next": "Preserve original failed artifact; add bounded host-only diagnostic events and retain both original allocation outcomes before the corrected source run. No retry/re-dispatch of the failed source.",
+  "source_supported_explanation": {
+    "classification": "inference, requires corrected actual gate",
+    "paths": [
+      "crates/firecracker/src/lifecycle/driver.rs: capture_slot Semaphore1",
+      "crates/firecracker/src/lifecycle/driver/rootfs_pins.rs: nonblocking verification slot acquisition",
+      "crates/firecracker/src/rootfs/storage/pins.rs: exclusive reserve and shared verify quota guards",
+      "tests/firecracker_template_allocation_contract.py at952ea0e: simultaneous gather admissions"
+    ],
+    "finding": "Parallel pin revalidation can receive native capacity or quota-lock refusal. Original gather unwinds the client on its first error. No original private error body is retained, so the precise failing branch cannot be proved."
+  },
+  "corrected_fixture": "Admit old version once, wait original process and stop it before copy ACK, then admit current version once; no POST retry, no new VM on retry, no receipt injection or product-state writes. Keep19 groups and all final counts."
+}
