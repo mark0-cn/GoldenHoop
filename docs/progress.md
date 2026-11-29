@@ -1,5 +1,41 @@
 # Progress
 
+The isolated [volume formatter](volume-format.md) adds Rust inventory/request/
+manifest types and `format-volume` / `await-format-volume` to the existing trusted
+builder. Full original UUID/request/tool bindings,4 MiB..16 GiB aligned bounds,
+fixed workload UID/GID1000/0700, independent fsck/root metadata/whole-file readback,
+no-clobber manifest publication and scoped cancellation/collection are implemented.
+No caller filesystem path/debugfs command, host mount or workload-disk repair is
+accepted. Its private host permit is not self-attested host enforcement; original
+parent placement/image/namespace/cgroup observations remain required.
+
+[Reusable actual conformance](evidence/m4-volume-format-reusable-actual-runc.json)
+passes nine runc-development groups, including4 MiB/64 MiB data disks, preserved
+original-generation content/inode, authorization/inventory/bounds/isolation
+refusals and TERM after an owned4 GiB disk is observed. Test ownership is fresh
+and separate from the supplied image owner; all original containers/volumes are
+positively absent. The same control logic also passes its earlier fixed-owner
+run. The reusable fixture requires explicit development opt-in, immutable image
+and new evidence; its three pre-effect refusals preserve existing evidence.
+
+[Frozen software checks](evidence/m4-volume-format-local-validation.json) pass444
+Windows Rust/43 SDK and326 GNU cases on489 matching product inputs, workspace
+format/strict all-target lint and schema equality. Eighteen formatter/library
+cases are included in the GNU total. Strict musl formatter lint and all four
+static guest release builds pass. The [pinned upstream diagnostic](evidence/m4-volume-format-root-upstream-review.json)
+confirms e2fsprogs1.47.0's0755 root default despite root_owner1000:1000; a fixed
+new-file inode2 mode update reaches0700 and independent fsck passes. The original
+compile missing-import and actual root-mode refusal remain failed records. Their
+resources, both completed actual/check images and diagnostic container are
+positively collected. Source, useful Cargo/vendor/BuildKit caches and validation
+evidence remain. No denied directory deletion is retried.
+
+This is a private formatter prerequisite. Native volume backing/provisioning,
+guest drive/mount, volume snapshots/independent restore, public API/SDK/CLI,
+gVisor/KVM volume acceptance, combined M4 and full M5-M6 remain required. No public
+volume capability is advertised. Public native startup has separate accepted
+main evidence at a2ce7f7; these formatter results do not broaden that scope.
+
 The private volume source f4d14dd now passes
 [CI46253024844](evidence/m4-managed-volume-ci-46253024844.json):1101 Rust/86 SDK
 checks across Windows/Ubuntu, with all487 product inputs verified against the

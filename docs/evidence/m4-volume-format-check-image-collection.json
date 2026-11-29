@@ -1,0 +1,19 @@
+{
+  "timestamp": "2026-11-29T11:39:36.494646+00:00",
+  "result": "owned_check_image_collected",
+  "image": {
+    "id": "sha256:013f339c9b923ceb515781e3f9af7c6541f5d1f2dd4a7efd656cf578e1c31919",
+    "tag": "goldenhoop-managed-volume-format-check:ad9c9669",
+    "owner": "ad9c9669-3216-4c9b-945a-b1b7963cd57a",
+    "collection": "required"
+  },
+  "denied_directory_paths_retried": false,
+  "earlier_policy_retained_directories": 6,
+  "remove_exit_code": 0,
+  "remove_stdout": "Untagged: goldenhoop-managed-volume-format-check:ad9c9669\nDeleted: sha256:013f339c9b923ceb515781e3f9af7c6541f5d1f2dd4a7efd656cf578e1c31919\n",
+  "remove_stderr": "",
+  "exact_id_and_tag_absent": true,
+  "owned_containers_absent": true,
+  "owned_volumes_absent": true,
+  "useful_Cargo_vendor_BuildKit_caches_preserved": true
+}

@@ -73,3 +73,8 @@ target creation fencing, writer quiescence, independent verified snapshot copies
 recovery/collection after process death, REST/Rust/Python/CLI contracts and actual
 hardware acceptance. Synthetic provider observations in the current tests verify
 metadata fencing only.
+
+The separate [isolated data-disk formatter](volume-format.md) now implements the
+fresh ext4 production/inspection prerequisite. Its actual development-runc scope
+does not supply a native backing provider or guest mount, and does not enable
+public volume/snapshot support.

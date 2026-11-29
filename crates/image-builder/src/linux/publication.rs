@@ -9,13 +9,26 @@ use std::{
 };
 
 pub(super) fn publish(source: &Path, destination: &Path) -> io::Result<()> {
+    publish_files(
+        source,
+        destination,
+        ["owner.json", "rootfs.ext4", "manifest.json"],
+    )
+}
+pub(super) fn publish_volume(source: &Path, destination: &Path) -> io::Result<()> {
+    publish_files(
+        source,
+        destination,
+        ["owner.json", "volume.ext4", "manifest.json"],
+    )
+}
+fn publish_files(source: &Path, destination: &Path, names: [&str; 3]) -> io::Result<()> {
     let parent = destination
         .parent()
         .ok_or_else(|| invalid("publication has no parent"))?;
     if source == destination || source.parent() != Some(parent) {
         return Err(invalid("publication requires sibling directories"));
     }
-    let names = ["owner.json", "rootfs.ext4", "manifest.json"];
     let mut files = Vec::new();
     for name in names {
         let file = trusted(&source.join(name))?;

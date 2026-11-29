@@ -12,6 +12,8 @@ enum Action {
     Inventory,
     /// Read baked assets and the tools used by read-only rootfs inspection.
     RootfsInventory,
+    /// Read the tools used to format and independently inspect new data volumes.
+    VolumeInventory,
     /// Convert /input/source.tar using /input/prepare.json in an isolated builder.
     Prepare,
     /// Wait for a trusted host decision on private stdin before conversion.
@@ -20,12 +22,17 @@ enum Action {
     InspectRootfs,
     /// Wait for a trusted host decision before read-only rootfs inspection.
     AwaitInspectRootfs,
+    /// Format /input/format-volume.json as a new independent ext4 data disk.
+    FormatVolume,
+    /// Wait for the trusted host decision before formatting a volume.
+    AwaitFormatVolume,
 }
 
 #[cfg(target_os = "linux")]
 enum Request {
     Prepare(goldenhoop_image_builder::PrepareRequest),
     Rootfs(goldenhoop_image_builder::RootfsInspectionRequest),
+    Volume(goldenhoop_image_builder::volume::VolumeFormatRequest),
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -41,23 +48,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             "{}",
             serde_json::to_string(&goldenhoop_image_builder::linux::rootfs::inventory()?)?
         ),
+        Action::VolumeInventory => println!(
+            "{}",
+            serde_json::to_string(&goldenhoop_image_builder::linux::volume::inventory()?)?
+        ),
         Action::Prepare
         | Action::AwaitPrepare
         | Action::InspectRootfs
-        | Action::AwaitInspectRootfs => {
+        | Action::AwaitInspectRootfs
+        | Action::FormatVolume
+        | Action::AwaitFormatVolume => {
             use std::sync::{
                 Arc,
                 atomic::{AtomicBool, Ordering},
             };
             let authorized = matches!(
                 args.command,
-                Action::AwaitPrepare | Action::AwaitInspectRootfs
+                Action::AwaitPrepare | Action::AwaitInspectRootfs | Action::AwaitFormatVolume
             );
             goldenhoop_image_builder::linux::verify_isolation()?;
             if !authorized {
                 goldenhoop_image_builder::linux::verify_context()?;
             }
             let request = match args.command {
+                Action::FormatVolume | Action::AwaitFormatVolume => {
+                    Request::Volume(goldenhoop_image_builder::linux::volume::read_request()?)
+                }
                 Action::InspectRootfs | Action::AwaitInspectRootfs => {
                     Request::Rootfs(goldenhoop_image_builder::linux::rootfs::read_request()?)
                 }
@@ -102,6 +118,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                         .await
                     } else {
                         goldenhoop_image_builder::linux::rootfs::inspect(request, flag).await
+                    };
+                    (report.passed, serde_json::to_string(&report)?)
+                }
+                (Request::Volume(request), permit) => {
+                    let report = if let Some(permit) = permit {
+                        goldenhoop_image_builder::linux::volume::format_authorized(
+                            request, permit, flag,
+                        )
+                        .await
+                    } else {
+                        goldenhoop_image_builder::linux::volume::format(request, flag).await
                     };
                     (report.passed, serde_json::to_string(&report)?)
                 }

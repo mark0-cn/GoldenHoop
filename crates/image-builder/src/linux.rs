@@ -4,6 +4,7 @@ use crate::{
 };
 mod publication;
 pub mod rootfs;
+pub mod volume;
 use cap_std::{
     ambient_authority,
     fs::{Dir, OpenOptions as CapOptions},

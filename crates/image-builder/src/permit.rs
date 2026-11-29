@@ -87,6 +87,15 @@ impl HostPermit {
         request.validate()?;
         self.validate_binding(request.generation, &request.fingerprint()?)
     }
+    pub fn validate_volume(&self, request: &crate::volume::VolumeFormatRequest) -> io::Result<()> {
+        request.validate()?;
+        if self.installation_id != request.installation || self.job_id != request.creation {
+            return Err(invalid(
+                "host permit belongs to another original volume creation",
+            ));
+        }
+        self.validate_binding(request.generation, &request.fingerprint()?)
+    }
     fn validate_binding(&self, generation: Uuid, fingerprint: &str) -> io::Result<()> {
         self.limits.validate()?;
         if self.format != 1
