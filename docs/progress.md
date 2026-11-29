@@ -1,5 +1,23 @@
 # Progress
 
+Original configured-volume KVM run
+[46288448870](evidence/m4-native-volume-mount-46288448870-archive.json) fails before
+the first volume case: the new inventory fixture omitted CPU quota/period, so
+the strict host-envelope observer correctly rejected `cpu.max=max`. Its cleanup
+also depended on that observer succeeding. The original raw report remains
+unchanged with zero passed groups and unknown cleanup; no KVM result is inferred.
+
+The fixture now uses the same finite CPU envelope as the accepted native backing
+gate, captures original host identity before checking limits, and retains the
+creator-returned container ID for failure collection. A
+[local development Docker check](evidence/m4-native-volume-mount-inventory-fixture-local.json)
+reproduces the missing-CPU rejection, accepts the corrected envelope, and proves
+original target process/cgroup absence and exact container removal in both cases.
+Its scope is fixture validation only; runsc/KVM remain unverified. Production
+Rust and all 508 complete-CI inputs are unchanged. A new source-bound KVM gate
+is required after this tested fixture correction; the failed original is not
+replaced or accepted.
+
 Configured native volume boot source d6236f8 passes original
 [complete CI 46287568327](evidence/m4-native-volume-mount-ci-46287568327.json): 1,153 Rust / 86 SDK
 tests, unchanged Windows/Linux formatting, strict all-target Clippy and static

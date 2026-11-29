@@ -22,6 +22,30 @@ def ticks(pid):
     return int(value[19])
 
 
+def identity(cid, pid):
+    """Capture only original process/cgroup identity, before limit assertions.
+
+    This authorizes observation of that original object, never a limits pass.
+    A rejected envelope still needs its own identity for failure-path collection.
+    """
+    assert re.fullmatch(r'[0-9a-f]{64}', cid)
+    start = ticks(pid)
+    placement = Path(f'/proc/{pid}/cgroup').read_text().splitlines()
+    assert len(placement) == 1 and placement[0].startswith('0::/')
+    relative = placement[0][3:]
+    parts = relative[1:].split('/')
+    assert 0 < len(parts) <= 32 and all(re.fullmatch(r'[A-Za-z0-9_.-]+', p) and p not in {'.', '..'} for p in parts)
+    owned = [i for i, part in enumerate(parts) if part in {cid, 'docker-' + cid, 'docker-' + cid + '.scope'}]
+    assert len(owned) == 1
+    directory = Path('/sys/fs/cgroup')
+    for part in parts[:owned[0] + 1]:
+        directory /= part
+        metadata = directory.lstat()
+        assert directory.is_dir() and not directory.is_symlink() and metadata.st_uid == 0 and not metadata.st_mode & 0o022
+    assert ticks(pid) == start
+    return dict(pid=pid, start_ticks=start, process_cgroup=relative, owned_cgroup=str(directory))
+
+
 def observe(cid, pid):
     start = ticks(pid)
     placement = Path(f'/proc/{pid}/cgroup').read_text().splitlines()
