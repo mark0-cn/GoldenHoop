@@ -40,7 +40,7 @@ pub fn read_request() -> io::Result<RootfsInspectionRequest> {
     Ok(request)
 }
 
-fn clean_superblock(bytes: &[u8; 1024], disk_bytes: u64) -> io::Result<()> {
+pub(super) fn clean_superblock(bytes: &[u8; 1024], disk_bytes: u64) -> io::Result<()> {
     let short = |offset| u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap());
     let word = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
     let flags = word(0x60);
@@ -186,6 +186,23 @@ async fn stat(path: &str, cancel: Arc<AtomicBool>, collected: &mut bool) -> io::
         std::str::from_utf8(&bytes)
             .map_err(|_| invalid("rootfs inode observation is not UTF-8"))?,
     )
+}
+pub(super) fn volume_root_metadata(text: &str) -> io::Result<()> {
+    let value = parse_stat(text)?;
+    if value.number != 2
+        || value.kind != "directory"
+        || value.uid != 1000
+        || value.gid != 1000
+        || value.mode != 0o700
+        || value.links < 2
+        || value.target.is_some()
+    {
+        return Err(invalid(format!(
+            "volume root differs: inode={}, type={}, uid={}, gid={}, mode={:o}, links={}",
+            value.number, value.kind, value.uid, value.gid, value.mode, value.links
+        )));
+    }
+    Ok(())
 }
 async fn directory(path: &str, cancel: Arc<AtomicBool>, collected: &mut bool) -> io::Result<()> {
     let value = stat(path, cancel, collected).await?;

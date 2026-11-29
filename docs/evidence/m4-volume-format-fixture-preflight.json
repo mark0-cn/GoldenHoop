@@ -1,0 +1,42 @@
+{
+  "timestamp": "2026-11-29T11:42:32.473525+00:00",
+  "result": "passed",
+  "scope": "Explicit development opt-in, immutable image and existing-evidence no-replay refusals before Docker effects; actual formatter proof is separate.",
+  "fixture_sha256": "c68143e8386ac8a0301b2ea15854e57fa5f4baf21435e4c65d4b4c995fc15145",
+  "checks": [
+    {
+      "arguments": [
+        "--image",
+        "sha256:4192bb5048a9b19e0cd091972430ab4c99466ee9607c5ce47fd06a9781113b85",
+        "--output",
+        "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\outputs\\GoldenHoop-volumes\\docs\\evidence\\m4-volume-format-guard-unused.json"
+      ],
+      "exit_code": 2,
+      "output_sha256": "5acd7296ab5000100c1901d692a5cb7a0b75a2ad34c8826005546e62231aab9f"
+    },
+    {
+      "arguments": [
+        "--image",
+        "mutable:tag",
+        "--allow-runc-development",
+        "--output",
+        "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\outputs\\GoldenHoop-volumes\\docs\\evidence\\m4-volume-format-guard-unused.json"
+      ],
+      "exit_code": 2,
+      "output_sha256": "ac1e6656772b67b31f8ef6b041273730bf19d163850170a4889de41c30003fee"
+    },
+    {
+      "arguments": [
+        "--image",
+        "sha256:4192bb5048a9b19e0cd091972430ab4c99466ee9607c5ce47fd06a9781113b85",
+        "--allow-runc-development",
+        "--output",
+        "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\outputs\\GoldenHoop-volumes\\docs\\evidence\\m4-volume-format-reusable-actual-runc.json"
+      ],
+      "exit_code": 1,
+      "output_sha256": "29e953ea35c19ac66a1335132fbd69b528687a83578beca4bedf04165a2908f9"
+    }
+  ],
+  "no_output_created": true,
+  "existing_evidence_unchanged": true
+}

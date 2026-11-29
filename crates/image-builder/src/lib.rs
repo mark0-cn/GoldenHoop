@@ -12,6 +12,7 @@ pub use rootfs::{
     InspectedFile, RootfsGuestConfig, RootfsInspection, RootfsInspectionInventory,
     RootfsInspectionReport, RootfsInspectionRequest,
 };
+pub mod volume;
 
 use serde::{Deserialize, Serialize};
 use std::io;
