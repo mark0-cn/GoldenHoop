@@ -1,5 +1,33 @@
 # Progress
 
+The isolated `codex/m4-template-startup-public-native-gate-20261129` candidate
+adds guarded native TemplateStartup advertisement. It requires the current
+protected rootfs-probe context, format2, checked independent tasks, exact full
+configured boot digest, and confirmed original VM/content collection. Legacy,
+failed, crossed or uncollected proofs cannot enable it. Main remains at235cae9
+with startup disabled until the candidate's actual public acceptance passes.
+
+The new separate [public startup/RAM gate](../tests/firecracker_template_startup_contract.py)
+requires19 actual groups, including ordinary same-UID work and setsid-scoped
+cancellation beside a resident, finite/nonzero/timeout/cancel/paused expiry,
+durable unacknowledged original Start recovery, exact SDK/CLI/SSE identity,
+two-resident full-capacity SIGKILL recovery after image/source/content GC and
+captured startup continuation/recovery/failure under a fresh public UUID.
+It requires all original generations, six version pins, eight rootfs target
+references, memory/disk backings and provider objects to be positively collected.
+The [SQLite design reference](evidence/m4-template-startup-public-native-upstream-review.json)
+informs fault injection through a real writer-lock transaction without changing
+product rows; actual runtime observations remain mandatory.
+
+[Candidate software checks](evidence/m4-template-startup-public-native-ready-validation.json)
+pass429 Windows Rust/43 SDK and295 GNU component/native tests on481 exact
+product inputs, full workspace format/strict all-target lint and schema equality.
+The current nine-file preflight verifies only gate syntax/imports/SDK/CLI and
+workflow wiring. Additional test-only assertions preserve those product bytes.
+Its one owned check image is [positively collected](evidence/m4-template-startup-public-native-image-collection.json).
+Actual public startup acceptance, volumes, combined M4 and M5-M6 remain pending;
+six earlier policy-refused directories remain retained without retry.
+
 [Private captured task evidence is accepted](evidence/m4-template-startup-native-acceptance.json).
 [Original KVM46242764177](evidence/m4-template-startup-native-rootfs-46242764177-archive.json)
 passes15 groups at e9e89bf with503 Git-exact inputs: configured independent-task

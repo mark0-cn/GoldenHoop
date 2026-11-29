@@ -174,7 +174,7 @@ class Contract(Rootfs):
         self.manager = Manager(self.native,self.config,cfg); self.manager.start(); self.start('worker')
         profiles = self.client.profiles()
         assert len(profiles) == 1 and profiles[0]['availability'] == 'available'
-        assert set(profiles[0]['capabilities']) == {'commands','files','pause','network_isolation','artifacts','memory_snapshot','rootfs_snapshot'}
+        assert set(profiles[0]['capabilities']) == {'commands','files','pause','network_isolation','artifacts','memory_snapshot','rootfs_snapshot','template_startup'}
         proofs = {}
         for kind in ['memory','rootfs']:
             values = [json.loads(p.read_bytes()) for p in (self.native_root/(kind+'-probes')).glob('*.json')]

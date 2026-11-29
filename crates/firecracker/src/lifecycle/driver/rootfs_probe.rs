@@ -52,6 +52,19 @@ fn sha(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 impl RootfsProbe {
+    fn supports_startup(&self, context: &str, boot: &str) -> bool {
+        self.format == 2
+            && self.context_sha256 == context
+            && self.checked
+            && self.collected
+            && self.error.is_none()
+            && self.startup.as_ref().is_some_and(|startup| {
+                startup.checked
+                    && startup.error.is_none()
+                    && startup.boot_sha256.as_deref() == Some(boot)
+            })
+    }
+
     fn validate(&self, cfg: &DriverConfig, id: Uuid) -> Result<()> {
         let mut ids = vec![
             self.id,
@@ -178,6 +191,23 @@ impl RootfsProbe {
 }
 
 impl NativeEngine {
+    /// Read only protected, validated journals after probe_rootfs has freshly
+    /// confirmed original VM/content collection. A basic/legacy proof alone
+    /// never grants independent startup authority.
+    pub(super) async fn template_startup_probed(&self) -> Result<bool> {
+        let context = self.rootfs_probe_context().await?;
+        let boot = self
+            .inner
+            .cfg
+            .rootfs_boot_contract()?
+            .fingerprint()
+            .map_err(invalid)?;
+        Ok(self
+            .rootfs_probes()?
+            .iter()
+            .any(|probe| probe.supports_startup(&context, &boot)))
+    }
+
     async fn rootfs_probe_context(&self) -> Result<String> {
         let image = self
             .inner

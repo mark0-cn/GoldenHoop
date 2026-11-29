@@ -1606,6 +1606,9 @@ impl RuntimeDriver for NativeEngine {
                 let checked = rootfs_recovered && self.probe_rootfs().await.is_ok();
                 if checked {
                     result.capabilities.insert(Capability::RootfsSnapshot);
+                    if self.template_startup_probed().await.unwrap_or(false) {
+                        result.capabilities.insert(Capability::TemplateStartup);
+                    }
                 } else {
                     let reason = if rootfs_recovered {
                         "actual rootfs capture/inspection/independent boot or its collection is unconfirmed"

@@ -79,6 +79,7 @@ pub(super) fn validate_defaults(
                     | Capability::Pause
                     | Capability::NetworkIsolation
                     | Capability::RootfsSnapshot
+                    | Capability::TemplateStartup
                     | Capability::Artifacts
             ) && !(*capability == Capability::MemorySnapshot && cfg.checkpoints.is_some())
         })

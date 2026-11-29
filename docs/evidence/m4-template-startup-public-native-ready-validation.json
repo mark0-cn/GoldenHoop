@@ -1,0 +1,31 @@
+{
+  "timestamp": "2026-11-29T09:02:49.911773+00:00",
+  "result": "passed_software_only",
+  "scope": "Guarded native startup candidate and public lifecycle/RAM gate; actual public startup acceptance is unverified.",
+  "windows_workspace_tests": 429,
+  "windows_sdk_tests": 43,
+  "GNU_component_and_native_tests": 295,
+  "source_inputs": 481,
+  "format_strict_workspace_all_target_lint_schema": "passed",
+  "actual_gate_preflight": "m4-template-startup-public-native-ready-preflight.json",
+  "preflight_files": 9,
+  "expected_actual_groups": 19,
+  "main_public_startup_enabled": false,
+  "candidate_advertisement": "Only after current actual private rootfs/task/boot and positive collection proof.",
+  "collection_receipt": "m4-template-startup-public-native-image-collection.json",
+  "reports_sha256": {
+    "m4-template-startup-public-native-windows.json": "cddaf17c8530017a2891a5522873e616116c7dab62cc5390cdce458d4f2c7db1",
+    "m4-template-startup-public-native-linux.json": "3dd7f25946429cb98d97b035a20b718aa55e67bddfc52b7e230d89a8cefdf860",
+    "m4-template-startup-public-native-final-preflight.json": "ee68faeaf105304c263d14d1dffaade2d3a2524f89cd60d955900fe821bbcd5e",
+    "m4-template-startup-public-native-ready-preflight.json": "813f4645bb47dcb654def1d8deba6ccb5b15a87d0502dd88f9b5c3cd1dc6c152"
+  },
+  "previous_private_acceptance": "m4-template-startup-native-acceptance.json",
+  "static_only_change_after_software_checks": "Actual-gate-only scoped ordinary setsid cancellation, post-GC full-capacity twin startup and restored-startup manager/worker recovery plus observed twin readiness. All481 product inputs remain identical.",
+  "candidate_dispatch": {
+    "workflow": "firecracker-template-allocation.yml",
+    "input_contract": "startup",
+    "ref": "codex/m4-template-startup-public-native-gate-20261129",
+    "main_capability_unchanged": true,
+    "primary_reference": "https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch"
+  }
+}

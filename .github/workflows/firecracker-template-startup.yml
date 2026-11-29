@@ -1,0 +1,104 @@
+name: Firecracker public template startup and memory continuation
+on:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+env:
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+  CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
+  M4_IMAGE: goldenhoop-template-startup-guest:${{ github.run_id }}-${{ github.run_attempt }}
+  M4_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
+  M4_INSPECTOR: goldenhoop-template-startup-inspector:${{ github.run_id }}-${{ github.run_attempt }}
+jobs:
+  rootfs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install httpx==0.28.1
+      - name: Install the actual isolated disk inspector runtime
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          base="https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)"
+          cd "$scratch"
+          curl --fail --location --retry 3 "$base/gvisor.tar.zstd" -o gvisor.tar.zstd
+          curl --fail --location --retry 3 "$base/gvisor.tar.zstd.sha512" -o gvisor.tar.zstd.sha512
+          sha512sum -c gvisor.tar.zstd.sha512
+          sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
+          sudo /usr/local/bin/runsc install
+          sudo systemctl reload docker
+          runsc --version
+      - name: Build the checked public API worker CLI driver supervisor and manager
+        run: cargo build --locked --release -p goldenhoop-firecracker -p goldenhoop-control -p goldenhoop-cli -p goldenhoop-images
+      - name: Set up the owned cached image builder
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the identical pinned KVM guest assets
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: images/agent/Dockerfile
+          target: microvm-rootfs
+          build-args: VALIDATE_WORKSPACE=0
+          load: true
+          tags: ${{ env.M4_IMAGE }}
+          labels: |
+            dev.goldenhoop.task=m4-guest
+            dev.goldenhoop.run=${{ env.M4_OWNER }}
+          cache-from: type=gha,scope=goldenhoop-m4-coldboot-guest-v1
+          cache-to: type=gha,scope=goldenhoop-m4-coldboot-guest-v1,mode=max,timeout=2m,ignore-error=true
+      - name: Build the identical pinned isolated inspector assets
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: images/agent/Dockerfile
+          target: image-builder
+          build-args: VALIDATE_WORKSPACE=0
+          load: true
+          tags: ${{ env.M4_INSPECTOR }}
+          labels: |
+            dev.goldenhoop.task=m4-image-builder-fixture
+            dev.goldenhoop.owner=${{ env.M4_OWNER }}
+          cache-from: |
+            type=gha,scope=goldenhoop-m4-coldboot-guest-v1
+            type=gha,scope=goldenhoop-m4-coldboot-inspector-v1
+          cache-to: type=gha,scope=goldenhoop-m4-coldboot-inspector-v1,mode=max,timeout=2m,ignore-error=true
+      - name: Require original startup execution failure expiry recovery GC and RAM continuation
+        run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --public-contract --template-startup-contract --images-binary "$PWD/target/release/goldenhoop-images" --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --control "$PWD/target/release/goldenhoopd" --cli "$PWD/target/release/goldenhoop" --image "$M4_IMAGE" --owner "$M4_OWNER" --builder-image "$M4_INSPECTOR" --builder-owner "$M4_OWNER" --output "$PWD/evidence/firecracker-template-startup.json"
+      - name: Collect the exact owned images and confirm absence
+        if: always()
+        shell: python
+        run: |
+          import json, os, subprocess
+          owner=os.environ['M4_OWNER']
+          candidates=subprocess.check_output(['docker','ps','-aq','--no-trunc','--filter','label=dev.goldenhoop.owner='+owner,'--filter','label=dev.goldenhoop.task=m4-rootfs-policy-fixture']).decode().splitlines()
+          for cid in candidates:
+              value=json.loads(subprocess.check_output(['docker','inspect',cid]))[0]
+              assert value['Config']['Labels']['dev.goldenhoop.owner']==owner and value['Config']['Labels']['dev.goldenhoop.task']=='m4-rootfs-policy-fixture'
+              assert value['State']['Status']=='created'
+              subprocess.run(['docker','rm',cid],check=True)
+          assert not subprocess.check_output(['docker','ps','-aq','--filter','label=dev.goldenhoop.owner='+owner,'--filter','label=dev.goldenhoop.task=m4-rootfs-policy-fixture']).strip()
+          for image, label in [(os.environ['M4_IMAGE'],'dev.goldenhoop.run'),(os.environ['M4_INSPECTOR'],'dev.goldenhoop.owner')]:
+              def listed():
+                  return subprocess.check_output(['docker','image','ls','--quiet','--filter','reference='+image]).strip()
+              if listed():
+                  value=json.loads(subprocess.check_output(['docker','image','inspect',image]))[0]
+                  assert value['Config']['Labels'][label]==os.environ['M4_OWNER']
+                  subprocess.run(['docker','image','rm',image],check=True)
+              assert not listed()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: firecracker-template-startup
+          path: evidence/*.json
+          if-no-files-found: error
