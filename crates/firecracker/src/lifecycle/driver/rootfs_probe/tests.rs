@@ -75,8 +75,38 @@ fn fixture(directory: &Path) -> (DriverConfig, RootfsProbe) {
         step: "reserved".into(),
         error: None,
         collection_errors: Vec::new(),
+        startup: None,
     };
     (cfg, probe)
+}
+
+#[test]
+fn old_rootfs_proofs_and_boolean_startup_claims_cannot_gain_independent_task_authority() {
+    let directory = tempfile::tempdir().unwrap();
+    let (cfg, mut probe) = fixture(directory.path());
+    probe.validate(&cfg, probe.id).unwrap();
+    assert!(
+        serde_json::to_value(&probe)
+            .unwrap()
+            .get("startup")
+            .is_none()
+    );
+    probe.startup = Some(StartupProbe {
+        resident: Uuid::new_v4(),
+        cancelled: Uuid::new_v4(),
+        ordinary: Uuid::new_v4(),
+        boot_sha256: None,
+        checked: false,
+        error: None,
+    });
+    assert!(probe.validate(&cfg, probe.id).is_err());
+    probe.format = 2;
+    probe.validate(&cfg, probe.id).unwrap();
+    probe.startup.as_mut().unwrap().checked = true;
+    assert!(probe.validate(&cfg, probe.id).is_err());
+    probe.startup.as_mut().unwrap().checked = false;
+    probe.startup.as_mut().unwrap().ordinary = probe.source_execution;
+    assert!(probe.validate(&cfg, probe.id).is_err());
 }
 
 #[tokio::test]

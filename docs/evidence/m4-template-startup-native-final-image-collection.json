@@ -1,0 +1,26 @@
+{
+  "timestamp": "2026-11-29T08:23:48.565212+00:00",
+  "result": "owned_final_check_images_collected",
+  "owner": "82c81233-1892-4f44-a148-40ee9160e340",
+  "images": [
+    {
+      "id": "sha256:746a04d2a58cce124716c964d86e36970482ea52baf024ec68eb80864829c858",
+      "tag": "goldenhoop-template-startup-native-final:82c81233",
+      "owner": "82c81233-1892-4f44-a148-40ee9160e340",
+      "collection": "required"
+    },
+    {
+      "id": "sha256:532f422a8157316c801fc5018a628164b926d5cff05da7ea9dd309f4381a6e54",
+      "tag": "goldenhoop-template-startup-native-musl:82c81233",
+      "owner": "82c81233-1892-4f44-a148-40ee9160e340",
+      "collection": "required"
+    }
+  ],
+  "all_tags_and_image_ids_absent": true,
+  "owned_containers_absent": true,
+  "owned_volumes_absent": true,
+  "useful_Cargo_vendor_BuildKit_caches_preserved": true,
+  "policy_retained_crash_directories": 6,
+  "denied_paths_retried": false,
+  "directory_cleanup": "Incomplete for six earlier policy-refused crash directories; retained without retry."
+}

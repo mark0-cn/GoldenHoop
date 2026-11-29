@@ -1,7 +1,9 @@
 //! Private future-use content references. Inspection is not fresh verification,
 //! and a missing/failed reply is never a confirmed permanent closure.
 use crate::RuntimeHandle;
-use goldenhoop_protocol::{ApiError, CreateSandbox, ErrorCode, SnapshotKind, SnapshotManifest};
+use goldenhoop_protocol::{
+    ApiError, CreateSandbox, ErrorCode, SnapshotKind, SnapshotManifest, TaskOwnershipInfo,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -99,15 +101,42 @@ pub enum RootfsPinPhase {
 /// A trusted runtime's identity-bound observation. Deliberately not deserializable:
 /// a saved successful verification must not become a fresh observation on restart.
 #[derive(Debug, Clone)]
+pub struct RootfsStartupEvidence {
+    /// Includes the original generation, exact public content and private reference.
+    pub request_sha256: String,
+    /// Full protected kernel/init/agent/config boot contract, including prepared config.
+    pub boot_sha256: String,
+    pub task_ownership: TaskOwnershipInfo,
+}
+impl RootfsStartupEvidence {
+    pub fn validate_for(&self, request: &RootfsPinRequest) -> Result<(), ApiError> {
+        if self.request_sha256 != request.fingerprint()? || !sha256(&self.boot_sha256) {
+            return Err(conflict(
+                "startup task evidence differs from original captured content",
+            ));
+        }
+        self.task_ownership.require_independent()
+    }
+}
+
+/// Fresh native verification and captured startup evidence are separate claims.
+#[derive(Debug, Clone)]
 pub struct RootfsPinObservation {
     pub request_sha256: String,
     pub manifest: SnapshotManifest,
     pub phase: RootfsPinPhase,
     pub content_verified: bool,
+    pub startup: Option<RootfsStartupEvidence>,
     pub receipt: serde_json::Value,
 }
 impl RootfsPinObservation {
     pub fn validate_for(&self, request: &RootfsPinRequest) -> Result<(), ApiError> {
+        if let Some(startup) = &self.startup {
+            startup.validate_for(request)?;
+            if self.phase == RootfsPinPhase::Closed {
+                return Err(conflict("closed content cannot grant startup authority"));
+            }
+        }
         if self.request_sha256 != request.fingerprint()?
             || serde_json::to_value(&self.manifest)
                 .map_err(|_| conflict("rootfs pin observation cannot be encoded"))?
@@ -121,6 +150,18 @@ impl RootfsPinObservation {
             ));
         }
         Ok(())
+    }
+    pub fn require_startup(&self, request: &RootfsPinRequest) -> Result<(), ApiError> {
+        self.require_verified_held(request)?;
+        self.startup
+            .as_ref()
+            .ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::UnsupportedCapability,
+                    "original captured content has no observed independent startup task contract",
+                )
+            })?
+            .validate_for(request)
     }
     /// Catalog Ready publication requires this fresh verified Held observation.
     /// Ordinary inspection or a late dispatch finding Closed cannot publish it.

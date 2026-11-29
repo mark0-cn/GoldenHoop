@@ -1,5 +1,33 @@
 # Progress
 
+[Capture-bound task ownership](template-startup.md) is implemented as private
+startup evidence. PID1 obtains the actual original agent mode before freezing;
+forward barrier format2 retains it in the hashed manifest, while old format1
+omits it without changing prior hashes. Fresh pin publication/admission binds
+that evidence to the full original request and protected boot contract,
+including prepared configuration. Missing, serial, crossed or inspected-only
+evidence cannot grant startup authority. Exact accepted retries preserve IDs.
+
+The native rootfs probe now reserves resident/cancel/ordinary execution IDs
+before effects, then tests independent cold-boot tasks and positive scoped
+cancellation. The child emits readiness after setsid. Its bounded result is
+separate from basic rootfs support; original VM collection remains required.
+This private increment still does not advertise TemplateStartup.
+
+[Current software validation](evidence/m4-template-startup-native-local-validation.json)
+passes429 Windows Rust/43 SDK,294 GNU component/native tests and24 musl agent/init
+tests plus four static guest builds. All481 product inputs match. The current
+five-file actual-gate preflight supplements the original frozen reports after
+adding test-only mode reads in three prepared cold boots; no product source
+changed. Actual capture/prepared evidence awaits its source-bound KVM run.
+The full public startup gate, volumes, combined M4 and full M5-M6 remain required.
+All four owned diagnostic/check images are collected; six earlier refused
+crash directories remain retained without retry.
+
+Public status sourcea69f336 [main CI](evidence/m4-template-startup-public-main-ci-46238586548.json)
+passes1065 Rust/86 SDK tests with480 verified inputs. It was archived from the
+original run without redispatch.
+
 [Public original startup status](template-startup.md) is implemented on
 allocation, execution, cancellation, SSE and retained-restoration views.
 Target-scoped credentials retain their existing read/execute boundaries;
@@ -48,7 +76,7 @@ retains original failures; extra frame diagnostics are counted separately.
 Both owned check images are collected. Six archived crash fixture directories
 remain after automatic approval refused collection; exact paths/no-retry rules
 are retained in the two refusal receipts. Public startup remains unavailable
-pending exact-content native probes, response/SDK/CLI integration and actual
+pending exact-content native probes and actual
 KVM acceptance. Volumes, combined M4 and full M5-M6 remain required.
 
 The prior schema25 source58c9ae3 [main CI](evidence/m4-template-startup-bindings-main-ci-46232340189.json)

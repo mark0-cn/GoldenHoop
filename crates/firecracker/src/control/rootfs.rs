@@ -42,6 +42,10 @@ pub struct GuestRootfsBarrierInfo {
     pub root: Option<GuestRootFilesystem>,
     /// A capture can never be reopened after any thaw attempt, even on error.
     pub thaw_started: bool,
+    /// Actual protected agent reply, captured before the original workload freeze.
+    /// Absent in format1; absence cannot grant startup task ownership.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_ownership: Option<goldenhoop_protocol::TaskOwnershipInfo>,
 }
 impl GuestRootfsBarrierInfo {
     pub fn validate(&self, generation: Uuid, barrier: Uuid) -> Result<(), &'static str> {
@@ -51,7 +55,20 @@ impl GuestRootfsBarrierInfo {
         if generation.is_nil()
             || barrier.is_nil()
             || self.protocol != GUEST_CONTROL_VERSION
-            || self.format != 1
+            || !matches!(
+                (self.format, self.task_ownership.as_ref()),
+                (1, None) | (2, Some(_))
+            )
+            || self.task_ownership.as_ref().is_some_and(|mode| {
+                !matches!(
+                    (
+                        mode.protocol,
+                        mode.rooted_cgroup2,
+                        mode.max_parallel_commands
+                    ),
+                    (1, false, 1) | (1, true, 4)
+                )
+            })
             || self.generation != generation
             || self.barrier != barrier
             || matches!(
@@ -120,8 +137,25 @@ mod tests {
                 mount_id: 17,
             }),
             thaw_started: false,
+            task_ownership: None,
         };
         good.validate(generation, barrier).unwrap();
+        let legacy = serde_json::to_value(&good).unwrap();
+        assert!(legacy.get("task_ownership").is_none());
+        let mut mode = good.clone();
+        mode.format = 2;
+        assert!(mode.validate(generation, barrier).is_err());
+        mode.task_ownership = Some(goldenhoop_protocol::TaskOwnershipInfo {
+            protocol: 1,
+            rooted_cgroup2: true,
+            max_parallel_commands: 4,
+        });
+        mode.validate(generation, barrier).unwrap();
+        mode.format = 1;
+        assert!(mode.validate(generation, barrier).is_err());
+        mode.format = 2;
+        mode.task_ownership.as_mut().unwrap().max_parallel_commands = 65535;
+        assert!(mode.validate(generation, barrier).is_err());
         assert!(good.validate(Uuid::new_v4(), barrier).is_err());
         assert!(good.validate(generation, Uuid::new_v4()).is_err());
         for state in [

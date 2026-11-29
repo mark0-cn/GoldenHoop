@@ -1,0 +1,66 @@
+{
+  "timestamp": "2026-11-29T08:24:59.649834+00:00",
+  "result": "passed_software_checks_only",
+  "source_parent": "a69f3363b35590fa40a8c0bf6404220166ca1b11",
+  "product_inputs": 481,
+  "Windows_full_workspace_Rust": 429,
+  "Windows_Python_SDK": 43,
+  "GNU_changed_component_and_native_contract_tests": 294,
+  "musl_agent_init_tests": 24,
+  "static_musl_binaries": [
+    "goldenhoop-agent",
+    "goldenhoop-egress",
+    "goldenhoop-init",
+    "goldenhoop-image-builder"
+  ],
+  "format_and_strict_workspace_all_target_lint": "passed Windows/GNU; strict all-target musl checks for native and all guest/build packages also passed",
+  "schema": 26,
+  "migrations_changed": false,
+  "private_implemented": [
+    "Actual authenticated TaskOwnership reply before rootfs freeze; bounded read-only query after admission drain",
+    "Forward rootfs barrier2 with original generation/operation mode; legacy1None unchanged",
+    "Captured full protected boot hash and exact request-bound ephemeral startup evidence",
+    "Fresh Held mode evidence required before startup-bearing publication/new admission; exact retries retain original identities",
+    "Forward native probe2 reserves separate task IDs, checks source/cold-boot mode, resident survival beside finite work, cancellation of a child after actual setsid readiness, resident cancellation and independent collection",
+    "Task-only30second deadline records unconfirmed startup separately; final whole-VM collection remains mandatory"
+  ],
+  "production_startup_advertisement": false,
+  "actual_native_task_evidence_acceptance": "unverified pending exact-source prepared-rootfs KVM gate",
+  "actual_public_startup_acceptance": "unverified",
+  "actual_gate_static_preflight": {
+    "result": "passed",
+    "files": 5,
+    "expected_actual_groups": 15,
+    "missing_builder_or_image_binary_refused_without_output": true
+  },
+  "validation_provenance": "Original frozen product/schema/actual-gate source reports retained. A later test-only read of TaskOwnership in three prepared cold-boot targets changed only firecracker_rootfs_prepared_contract.py. Runtime projection reports retain the complete product checks against481 byte-identical product inputs and bind current static preflight; product Rust/SDK were not rerun for this test-only addition. No software/preflight result substitutes for KVM.",
+  "retained_intermediates": [
+    "Initial nested-if Clippy failure and corrected24-test native diagnostic",
+    "Initial483-input software reports before child-only readiness correction",
+    "Final486-input base reports before extra actual-target assertions"
+  ],
+  "cleanup": {
+    "owned_diagnostic_and_check_images_collected": 4,
+    "owned_containers_absent": true,
+    "owned_volumes_absent": true,
+    "useful_caches_preserved": true,
+    "policy_retained_crash_directories": 6,
+    "denied_path_retries": false
+  },
+  "remaining": [
+    "Exact-source prepared-rootfs actual capture/cold-boot/task evidence gate",
+    "Full public startup lifecycle/pause/failure/cancel/TTL/lost replies/recovery/GC/memory actual gate before enabling any live startup profile",
+    "Volumes and combined M4 acceptance",
+    "Full M5-M6 scope"
+  ],
+  "evidence_sha256": {
+    "m4-template-startup-native-runtime-windows.json": "c0400991e9697f9336a2f9e2d170b3a71b852cfd10aadcdf591c7e43ce25cd56",
+    "m4-template-startup-native-runtime-linux.json": "cfde6ceebb5b53b403e3246471a83c88a3113d712b5166536b1db4f34f78f800",
+    "m4-template-startup-native-musl.json": "97e1873ab494723bf5cb50b4099368ce82c668143aa61d10f36e5b27dd7cb858",
+    "m4-template-startup-native-rootfs-preflight.json": "d6e8df1784dd8aa8799d5229ad7a7254a69d5a9ba6fa221b5f14a34cf494b31b",
+    "m4-template-startup-native-final-image-collection.json": "8294f5d7fca196a4412f12bf1fa3c33fb018a5c7044bf610946e528f5e81c3fc",
+    "m4-template-startup-native-diagnostic-image-collection.json": "1ad73829baf63b69804485799b10e1272ce6237be6adec574f8a0f5b838b0139",
+    "m4-template-startup-native-first-image-collection.json": "7214c9a25dd5025f18ebd94ba42ba4ea8658a842033d08d7fd033e4ff7d9272f",
+    "m4-template-startup-public-main-ci-46238586548.json": "af6d32182a3ae31a5c9676d35c6dfa187d09693dcf00a743c7701678a62da1e6"
+  }
+}

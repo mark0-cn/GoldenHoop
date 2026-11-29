@@ -320,6 +320,48 @@ async fn agent_connection(pid: u32) -> io::Result<UnixStream> {
     Ok(stream)
 }
 
+fn task_ownership_reply(
+    reply: AgentReply,
+) -> io::Result<Option<goldenhoop_protocol::TaskOwnershipInfo>> {
+    match reply {
+        AgentReply::Success(AgentResponse::TaskOwnership(info))
+            if matches!(
+                (
+                    info.protocol,
+                    info.rooted_cgroup2,
+                    info.max_parallel_commands
+                ),
+                (1, false, 1) | (1, true, 4)
+            ) =>
+        {
+            Ok(Some(info))
+        }
+        AgentReply::Error(error)
+            if matches!(
+                error.code,
+                goldenhoop_protocol::ErrorCode::InvalidRequest
+                    | goldenhoop_protocol::ErrorCode::UnsupportedCapability
+            ) =>
+        {
+            Ok(None)
+        }
+        _ => Err(invalid(
+            "agent task ownership response is not an actual supported mode",
+        )),
+    }
+}
+
+async fn agent_task_ownership(
+    pid: u32,
+) -> io::Result<Option<goldenhoop_protocol::TaskOwnershipInfo>> {
+    let mut agent = BufReader::new(agent_connection(pid).await?);
+    let mut request = serde_json::to_vec(&AgentRequest::TaskOwnership {})?;
+    request.push(b'\n');
+    agent.get_mut().write_all(&request).await?;
+    let reply = read_frame(&mut agent, 4096).await?;
+    task_ownership_reply(serde_json::from_slice(&reply)?)
+}
+
 async fn wait_agent(child: &mut Child) -> io::Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
@@ -514,6 +556,58 @@ pub async fn run() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_evidence_requires_actual_mode_and_only_definitive_old_method_refusal_is_legacy() {
+        use goldenhoop_protocol::{ApiError, ErrorCode, TaskOwnershipInfo};
+        assert!(
+            task_ownership_reply(AgentReply::Success(AgentResponse::Pong {
+                version: "9999".into()
+            }))
+            .is_err()
+        );
+        for (rooted_cgroup2, max_parallel_commands) in [(false, 1), (true, 4)] {
+            let info = TaskOwnershipInfo {
+                protocol: 1,
+                rooted_cgroup2,
+                max_parallel_commands,
+            };
+            assert_eq!(
+                task_ownership_reply(AgentReply::Success(AgentResponse::TaskOwnership(
+                    info.clone()
+                )))
+                .unwrap(),
+                Some(info)
+            );
+        }
+        assert!(
+            task_ownership_reply(AgentReply::Success(AgentResponse::TaskOwnership(
+                TaskOwnershipInfo {
+                    protocol: 1,
+                    rooted_cgroup2: true,
+                    max_parallel_commands: 65535,
+                }
+            )))
+            .is_err()
+        );
+        for code in [ErrorCode::InvalidRequest, ErrorCode::UnsupportedCapability] {
+            assert!(
+                task_ownership_reply(AgentReply::Error(ApiError::new(
+                    code,
+                    "legacy unsupported method"
+                )))
+                .unwrap()
+                .is_none()
+            );
+        }
+        assert!(
+            task_ownership_reply(AgentReply::Error(ApiError::new(
+                ErrorCode::BackendUnavailable,
+                "unconfirmed transport"
+            )))
+            .is_err()
+        );
+    }
 
     #[test]
     fn existing_kernel_devtmpfs_is_identified_before_remount() {

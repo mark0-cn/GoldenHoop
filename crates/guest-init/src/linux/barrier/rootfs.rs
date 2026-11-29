@@ -90,6 +90,7 @@ impl Root {
 pub(super) struct Active {
     info: GuestRootfsBarrierInfo,
     root: Option<Root>,
+    task_mode_observed: bool,
 }
 impl Active {
     fn unused_thaw(state: &State, generation: Uuid, id: Uuid) -> io::Result<Self> {
@@ -119,8 +120,10 @@ impl Active {
                 filesystem: GuestFilesystemState::NotDispatched,
                 root: None,
                 thaw_started: false,
+                task_ownership: None,
             },
             root: None,
+            task_mode_observed: false,
         }
     }
     pub(super) fn blocks(&self) -> bool {
@@ -245,6 +248,23 @@ pub(super) async fn request(
         let outcome = async {
             let _drained = barrier.admission.drain().await?;
             barrier.membership()?;
+            // Only this bounded read-only query bypasses closed admission.
+            // It authenticates the original protected agent while still runnable.
+            // Never query it after freezing the workload cgroup containing it.
+            if !active.task_mode_observed {
+                active.info.task_ownership = tokio::time::timeout(
+                    LIMIT,
+                    super::super::agent_task_ownership(barrier.agent_pid),
+                )
+                .await
+                .map_err(|_| invalid("agent task ownership observation timed out"))??;
+                active.info.format = if active.info.task_ownership.is_some() {
+                    2
+                } else {
+                    1
+                };
+                active.task_mode_observed = true;
+            }
             set_frozen(true).await?;
             active.info.workload_frozen = frozen()?;
             if !active.info.workload_frozen {

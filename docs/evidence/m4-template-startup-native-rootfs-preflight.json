@@ -1,0 +1,42 @@
+{
+  "timestamp": "2026-11-29T08:18:40.984537+00:00",
+  "result": "passed",
+  "scope": "Python syntax/imports, SDK method existence, fixed Rust guest-config bytes, CLI flag/refusal wiring and workflow string checks only. Actual KVM/provider execution remains unverified.",
+  "source_files_sha256": {
+    "tests/firecracker_rootfs_prepared_contract.py": "055d01690ad7dca403ef73d2b9025aa4cc95de67dbe7983896d7d7b26aa47307",
+    "tests/firecracker_guest_contract.py": "d0d836ff7146f5b5ac8cb3c5affd4390151bab7c88175c38f566342770e073a7",
+    ".github/workflows/firecracker-rootfs-prepared.yml": "986196ee9dd45f0788b89f44c3c3b045697f7dec7f85734ec77a68d92f8a7c40",
+    ".github/workflows/firecracker-guest-barrier.yml": "34a35ffe55631ba63dce263d6c2850e482934176f562a68545e274fca5838198",
+    "tests/firecracker_rootfs_barrier_contract.py": "16a4567bbbafbfca93bb4c015e5607b1664be7284afbe7a52e5764de2499bc2e"
+  },
+  "helper_sha256": "2f7509a7be96032b7669a4996a64a9256fe968098c191cb1fa3931636e3323ff",
+  "unchanged_runtime_inputs": 481,
+  "sdk_methods": [
+    "create_snapshot",
+    "delete_snapshot",
+    "execution",
+    "profiles",
+    "read_file",
+    "restore_snapshot",
+    "sandbox",
+    "snapshot",
+    "start",
+    "terminate",
+    "wait_operation",
+    "write_file"
+  ],
+  "required_public_cases": [
+    "two_actual_runsc_prepared_images_have_distinct_pinned_origins_and_source_VM_generations",
+    "original_image_jobs_and_chunks_are_collected_new_consumers_refused_and_both_source_VMs_still_operate",
+    "rootfs_capture_after_original_image_GC_pins_prepared_origin_and_exact_builder_guest_config_while_source_writers_continue",
+    "cross_image_rootfs_restore_is_refused_before_any_native_allocation_or_boot_reference",
+    "two_fresh_targets_accept_distinct_task_limits_without_retained_executions_or_original_counter_writers",
+    "recapture_of_an_independent_target_after_parent_content_GC_preserves_original_prepared_identity_and_boots_a_new_resource_request",
+    "recaptured_content_GC_preserves_live_independent_target_and_exact_retry_but_refuses_a_new_copy",
+    "manager_and_worker_SIGKILL_at_four_VM_capacity_preserve_all_original_generations_without_original_image_or_capture_content",
+    "all_original_native_generations_provider_objects_content_and_four_target_references_are_positively_collected"
+  ],
+  "required_total_actual_groups": 15,
+  "missing_builder_and_images_binary_refused": true,
+  "no_preflight_output_allocated": true
+}

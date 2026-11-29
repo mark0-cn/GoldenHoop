@@ -54,6 +54,43 @@ rooted cgroup2 ownership and four parallel commands satisfy this implementation;
 a version-only Ping, serial container agent or unknown old method grants no
 startup authority. Public runtime availability remains a separate actual probe.
 
+Capture now obtains a bounded TaskOwnership reply through PID1's authenticated
+connection to the original root-owned agent, after admission drains and before
+the workload freezes. A definitive old-method refusal records no support;
+transport uncertainty fails the capture. The source generation and barrier
+bind this observation in the frozen manifest. Format1 omits the new field and
+keeps old hashes; forward format2 requires a recognized actual mode. Serial
+mode remains usable for content-only capture and grants no startup authority.
+
+Fresh native pin projection binds independent task evidence to the complete
+original request and the protected RootfsBoot digest: kernel, agent, init,
+configuration, control port and workload PID configuration. Prepared origins
+retain their own configuration digest. Publication and new allocation require
+this evidence together with fresh Held content verification. Inspection cannot
+substitute for that verification; closure carries no new startup authority.
+The private typed observations cannot be deserialized into a fresh verification.
+
+The forward native rootfs probe reserves separate resident, cancellation and
+ordinary execution IDs before effects. After proving the existing independent
+cold-boot contract, it attempts actual task ownership, a resident, a child that
+reports readiness after setsid, scoped cancellation and a successful ordinary
+command while the resident survives, then resident cancellation. Its task check
+has a separate budget of30 seconds and records an independent result. Any remaining
+effect stays with the original whole-VM collector. Recovery only collects the
+original IDs; stored old proofs cannot gain task authority. This private probe
+does not yet advertise TemplateStartup.
+
+[Native evidence software checks](evidence/m4-template-startup-native-local-validation.json)
+pass429 Windows Rust/43 SDK,294 GNU component/native contracts and24 musl
+agent/init tests plus four static guest binaries on481 identical product inputs.
+The original full source reports also bind the actual-gate files as they stood
+at that check. Extra assertions now read task mode in all three prepared cold
+boots; that test-only change has a separate current
+[five-file preflight](evidence/m4-template-startup-native-rootfs-preflight.json).
+Product bytes remain unchanged; these software results do not establish actual
+KVM acceptance. All four owned diagnostic/check images are positively collected;
+the six earlier refused directories remain retained without retry.
+
 Before the initial Start RPC, an immediate transaction verifies the original
 independent copy/handle, pending command, lifetime, desired state and snapshot
 fence, then permanently records dispatch. Exactly one caller receives that
@@ -94,9 +131,8 @@ both the original recursive collection and the later bounded per-file collection
 Their two refusal receipts retain exact paths and prohibit retries. Successful
 fresh fixtures close their stores/directories and confirm absence.
 
-Remaining work is native startup capability evidence for the exact captured /
-prepared image and an
-actual KVM gate covering parallel work, failure/cancel/TTL, pause, lost replies,
+Remaining acceptance includes real captured/prepared verification of this new
+evidence and a public startup KVM gate covering parallel work, failure/cancel/TTL, pause, lost replies,
 worker/manager recovery, source/content GC and memory continuation. Logical pin
 verification is not a guest startup probe. Volumes, combined M4 and full M5-M6
 remain required.

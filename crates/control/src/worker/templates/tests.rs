@@ -32,6 +32,8 @@ struct Backend {
     foreign: AtomicBool,
     inspected_verified: AtomicBool,
     unverified_hold: AtomicBool,
+    startup_capable: AtomicBool,
+    startup_evidence: AtomicBool,
     hold: AtomicBool,
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
@@ -52,6 +54,17 @@ impl Backend {
             manifest: request.manifest.clone(),
             phase,
             content_verified: verified,
+            startup: (phase == RootfsPinPhase::Held
+                && self.startup_evidence.load(Ordering::SeqCst))
+            .then(|| goldenhoop_runtime::RootfsStartupEvidence {
+                request_sha256: request.fingerprint().unwrap(),
+                boot_sha256: "b".repeat(64),
+                task_ownership: TaskOwnershipInfo {
+                    protocol: 1,
+                    rooted_cgroup2: true,
+                    max_parallel_commands: 4,
+                },
+            }),
             receipt: serde_json::json!({"synthetic_original_pin":request.version}),
         }
     }
@@ -183,7 +196,11 @@ impl AgentTransport for Backend {
 #[async_trait]
 impl WorkerDriver for Backend {
     async fn profile_snapshot(&self) -> RuntimeProfile {
-        profile()
+        let mut value = profile();
+        if self.startup_capable.load(Ordering::SeqCst) {
+            value.capabilities.insert(Capability::TemplateStartup);
+        }
+        value
     }
     async fn reap_expired(&self) -> Result<Vec<Uuid>, ApiError> {
         Ok(Vec::new())
@@ -256,8 +273,19 @@ async fn version(store: &Store) -> StoredTemplateVersion {
     version_with(store, request).await
 }
 async fn version_with(store: &Store, request: CreateSandbox) -> StoredTemplateVersion {
+    version_with_startup(store, request, None).await
+}
+async fn version_with_startup(
+    store: &Store,
+    request: CreateSandbox,
+    startup: Option<CommandSpec>,
+) -> StoredTemplateVersion {
+    let mut ceiling = profile();
+    if startup.is_some() {
+        ceiling.capabilities.insert(Capability::TemplateStartup);
+    }
     let created = store
-        .create_sandbox(&profile(), &request, &Uuid::new_v4().to_string())
+        .create_sandbox(&ceiling, &request, &Uuid::new_v4().to_string())
         .await
         .unwrap();
     let mut source = store.sandbox(created.sandbox.id).await.unwrap();
@@ -273,7 +301,7 @@ async fn version_with(store: &Store, request: CreateSandbox) -> StoredTemplateVe
     store.observe(source.clone()).await.unwrap();
     let capture = store
         .create_snapshot(
-            &profile(),
+            &ceiling,
             source.sandbox.id,
             &CreateSnapshot {
                 kind: SnapshotKind::Rootfs,
@@ -325,10 +353,10 @@ async fn version_with(store: &Store, request: CreateSandbox) -> StoredTemplateVe
             capture.id,
             &TemplateDefinition {
                 defaults: request,
-                startup: None,
+                startup,
             },
             None,
-            &profile(),
+            &ceiling,
             "version",
         )
         .await

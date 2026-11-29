@@ -4,8 +4,20 @@ use super::*;
 use crate::rootfs::RootfsReference;
 use goldenhoop_images::rootfs::driver::RootfsInspector;
 
+mod startup;
 #[cfg(test)]
 mod tests;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartupProbe {
+    resident: Uuid,
+    cancelled: Uuid,
+    ordinary: Uuid,
+    boot_sha256: Option<String>,
+    checked: bool,
+    error: Option<String>,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +41,8 @@ struct RootfsProbe {
     step: String,
     error: Option<String>,
     collection_errors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    startup: Option<StartupProbe>,
 }
 
 fn sha(value: &str) -> bool {
@@ -39,7 +53,7 @@ fn sha(value: &str) -> bool {
 }
 impl RootfsProbe {
     fn validate(&self, cfg: &DriverConfig, id: Uuid) -> Result<()> {
-        let ids = [
+        let mut ids = vec![
             self.id,
             self.source.id,
             self.target.id,
@@ -48,8 +62,32 @@ impl RootfsProbe {
             self.source_execution,
             self.target_execution,
         ];
-        if self.format != 1
-            || self.id != id
+        if let Some(startup) = &self.startup {
+            ids.extend([startup.resident, startup.cancelled, startup.ordinary]);
+            if startup
+                .boot_sha256
+                .as_ref()
+                .is_some_and(|value| !sha(value))
+                || startup
+                    .error
+                    .as_ref()
+                    .is_some_and(|error| error.len() > 256)
+                || startup.checked && (startup.boot_sha256.is_none() || startup.error.is_some())
+            {
+                return Err(invalid("native startup probe evidence differs").into());
+            }
+            if let Some(boot) = &startup.boot_sha256
+                && boot != &cfg.rootfs_boot_contract()?.fingerprint().map_err(invalid)?
+            {
+                return Err(
+                    invalid("native startup probe belongs to another boot contract").into(),
+                );
+            }
+        }
+        if !matches!(
+            (self.format, self.startup.as_ref()),
+            (1, None) | (2, Some(_))
+        ) || self.id != id
             || self.installation != cfg.installation_id
             || ids.iter().any(Uuid::is_nil)
             || ids.iter().collect::<std::collections::BTreeSet<_>>().len() != ids.len()
@@ -150,7 +188,7 @@ impl NativeEngine {
             .ok_or_else(|| invalid("rootfs probe requires a pinned inspector"))?;
         let provider = RootfsInspector::connect().await?;
         let mut digest = Sha256::new();
-        digest.update(b"goldenhoop.rootfs-probe.v1\0");
+        digest.update(b"goldenhoop.rootfs-probe.v2\0");
         digest.update(probe_context(&self.inner.cfg)?.as_bytes());
         digest.update(provider.capability_context(image).await?.as_bytes());
         Ok(format!("{:x}", digest.finalize()))
@@ -363,7 +401,7 @@ impl NativeEngine {
         target.id = Uuid::new_v4();
         target.resources = target_request.resources.clone();
         let mut probe = RootfsProbe {
-            format: 1,
+            format: 2,
             id: Uuid::new_v4(),
             installation: cfg.installation_id,
             context_sha256: context,
@@ -382,6 +420,14 @@ impl NativeEngine {
             step: "reserved".into(),
             error: None,
             collection_errors: Vec::new(),
+            startup: Some(StartupProbe {
+                resident: Uuid::new_v4(),
+                cancelled: Uuid::new_v4(),
+                ordinary: Uuid::new_v4(),
+                boot_sha256: None,
+                checked: false,
+                error: None,
+            }),
         };
         probe.validate(cfg, probe.id)?;
         metadata::initial_json(&probe.path(cfg), &probe)?;
@@ -523,6 +569,9 @@ impl NativeEngine {
             Err(error) if error.code == ErrorCode::NotFound => {}
             _ => return Err(invalid("rootfs cold boot retained a source execution").into()),
         }
+        let captured: crate::rootfs::RootfsManifest = serde_json::from_value(
+            self.rootfs_read(&source, probe.capture, false).await?["manifest"].clone(),
+        )?;
         probe.at(cfg, "content_collect_while_running")?;
         let status = self.rootfs_read(&source, probe.capture, true).await?;
         if status["disk_absent"] != true
@@ -611,6 +660,42 @@ impl NativeEngine {
                 return Err(invalid("rootfs probe target completion deadline").into());
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let startup_result = tokio::time::timeout(
+            Duration::from_secs(30),
+            Box::pin(async {
+                if let Some(resident) = self
+                    .begin_rootfs_startup_probe(probe, &target, &captured)
+                    .await?
+                {
+                    let ordinary = probe
+                        .startup
+                        .as_ref()
+                        .expect("reserved startup probe")
+                        .ordinary;
+                    self.run_startup_ordinary_probe(&target, ordinary).await?;
+                    self.finish_rootfs_startup_probe(probe, &target, &resident)
+                        .await?;
+                }
+                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+            }),
+        )
+        .await;
+        let startup_error = match startup_result {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(error.to_string().chars().take(64).collect()),
+            Err(_) => Some(
+                "startup task probe timed out; original target collection remains required".into(),
+            ),
+        };
+        if let Some(error) = startup_error {
+            let startup = probe
+                .startup
+                .as_mut()
+                .ok_or_else(|| invalid("startup probe intent disappeared"))?;
+            startup.checked = false;
+            startup.error = Some(error);
+            probe.save(cfg)?;
         }
         probe.at(cfg, "verified")
     }

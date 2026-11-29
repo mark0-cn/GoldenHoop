@@ -192,6 +192,7 @@ def main():
         sources += sorted(p for p in (root / 'crates').rglob('*') if p.is_file() and '__pycache__' not in p.parts)
         sources += sorted((root / 'sdk/python').rglob('*.py')) + [root / 'sdk/python/pyproject.toml']
         sources += [root / 'sdk/python/src/goldenhoop/py.typed']
+        sources += [root / 'spec/domain.openapi.json']
     if args.agent_task_contract:
         sources += [root/'tests/firecracker_agent_task_contract.py', root/'images/host/Dockerfile',
                     root/'.github/workflows/firecracker-agent-tasks.yml']

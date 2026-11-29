@@ -54,6 +54,7 @@ pub(crate) fn fixture() -> RootfsManifest {
             mount_id: 17,
         }),
         thaw_started: false,
+        task_ownership: None,
     };
     RootfsManifest {
         format: 1,

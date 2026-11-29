@@ -2,6 +2,68 @@
 use super::*;
 
 #[tokio::test]
+async fn startup_publication_and_new_allocation_require_fresh_original_content_evidence_but_exact_retry_keeps_identity()
+ {
+    checked(|w, backend, _, _| async move {
+        backend.startup_capable.store(true, Ordering::SeqCst);
+        let request = || CreateSandbox::new(profile().id, "sha256:synthetic-template-image");
+        let startup = || Some(CommandSpec::new(["sh", "-c", "exec sleep 300"]));
+        let refused = version_with_startup(&w.store, request(), startup()).await;
+        w.reconcile_template(refused.pin.version).await.unwrap();
+        assert_eq!(
+            w.store
+                .template_version(refused.pin.version)
+                .await
+                .unwrap()
+                .phase,
+            goldenhoop_store::TemplateVersionPhase::Closed
+        );
+        assert_eq!(
+            w.store
+                .operation(refused.pin.publication)
+                .await
+                .unwrap()
+                .error
+                .unwrap()
+                .code,
+            ErrorCode::UnsupportedCapability
+        );
+        backend.startup_evidence.store(true, Ordering::SeqCst);
+        let accepted = version_with_startup(&w.store, request(), startup()).await;
+        w.reconcile_template(accepted.pin.version).await.unwrap();
+        backend.startup_evidence.store(false, Ordering::SeqCst);
+        assert_eq!(
+            w.admit_template_allocation(accepted.pin.template, accepted.pin.version, "original")
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::UnsupportedCapability
+        );
+        assert!(
+            w.store
+                .prior_template_allocation(accepted.pin.template, accepted.pin.version, "original")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        backend.startup_evidence.store(true, Ordering::SeqCst);
+        let original = w
+            .admit_template_allocation(accepted.pin.template, accepted.pin.version, "original")
+            .await
+            .unwrap();
+        backend.startup_capable.store(false, Ordering::SeqCst);
+        backend.startup_evidence.store(false, Ordering::SeqCst);
+        let retry = w
+            .admit_template_allocation(accepted.pin.template, accepted.pin.version, "original")
+            .await
+            .unwrap();
+        assert_eq!(original.sandbox.id, retry.sandbox.id);
+        assert_eq!(original.startup.unwrap().id, retry.startup.unwrap().id);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn public_allocation_reaches_the_authenticated_actual_worker_router_and_preserves_native_refusals()
  {
     use axum::{
