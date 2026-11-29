@@ -59,3 +59,9 @@ has an explicit `--prepare-mounts` mode and a separate
 read-only enforcement, original holder SIGKILL/lease release, writable access
 without exported descriptors or data changes, and the ten accepted backing
 groups. Actual preparation remains unverified until that original gate passes.
+
+[Original full CI 46277218850](evidence/m4-native-volume-alias-ci-46277218850.json) passes all unchanged
+Windows/Linux tests (1,133 Rust / 86 SDK), format, strict all-target lint and
+static guest checks on 503 Git-exact product inputs. The local TLS timeout
+remains historical failure evidence. [Software acceptance](evidence/m4-native-volume-alias-software-acceptance.json)
+accepts preparation software only; actual privileged preparation is still unverified.

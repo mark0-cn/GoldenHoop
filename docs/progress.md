@@ -1,5 +1,16 @@
 # Progress
 
+The detached preparation source c4b918b passes original
+[full CI 46277218850](evidence/m4-native-volume-alias-ci-46277218850.json): 1,133 Rust / 86 SDK tests,
+Windows/Linux workspace format, strict all-target Clippy and static guest ABI/
+musl checks on 503 Git-exact product inputs. The unchanged CI includes the original
+TLS case; the local timeout and explicitly scoped follow-up remain preserved.
+[Software acceptance](evidence/m4-native-volume-alias-software-acceptance.json)
+accepts only opaque detached file-mount preparation and original lease guards.
+The separate 12-group actual gate remains unverified. Named aliases, VMM drives,
+guest mounts, independent volume snapshots/restores, public volumes, combined M4
+and M5-M6 remain required.
+
 The next [private detached mount preparation](native-mount-preparation.md) holds
 the original attachment mutex and prepares an opaque protected kernel object
 without publishing a filesystem name, VMM path or descriptor. The
