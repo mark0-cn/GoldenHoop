@@ -4,6 +4,7 @@ use super::*;
 use futures_util::FutureExt;
 use goldenhoop_runtime::{RootfsPinObservation, RootfsPinPhase};
 use std::{collections::BTreeSet, future::Future, panic::AssertUnwindSafe, path::PathBuf};
+mod allocations;
 
 fn profile() -> RuntimeProfile {
     RuntimeProfile {
@@ -208,6 +209,19 @@ async fn legacy_content_only_pin_remains_readable_and_closable_without_rebinding
         assert_eq!(closed.phase, TemplateVersionPhase::Closed);
         assert!(closed.pin.defaults.is_none());
         assert_eq!(closed.pin.fingerprint().unwrap(), original_sha);
+        assert_eq!(
+            store
+                .create_template_allocation(
+                    legacy.pin.template,
+                    legacy.pin.version,
+                    &profile(),
+                    "legacy-allocation"
+                )
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::UnsupportedCapability
+        );
         store.delete_snapshot(snapshot, "collected").await.unwrap();
     })
     .await;
@@ -1083,7 +1097,7 @@ async fn schema22_upgrade_preserves_original_rootfs_source_and_adds_transactiona
         let before = store.snapshot(snapshot).await.unwrap();
         store.close().await;
         let mut connection = sqlx::SqliteConnection::connect_with(&sqlx::sqlite::SqliteConnectOptions::new().filename(&path)).await.unwrap();
-        sqlx::raw_sql("DROP TRIGGER template_source_collection_fence;DROP TABLE template_versions;DROP TABLE templates;UPDATE meta SET value='22' WHERE key='schema_version';")
+        sqlx::raw_sql("DROP TRIGGER template_allocation_retirement_fence;DROP TRIGGER template_target_immutable;DROP TRIGGER template_target_release_permanent;DROP TABLE template_allocations;DROP TRIGGER template_source_collection_fence;DROP TABLE template_versions;DROP TABLE templates;UPDATE meta SET value='22' WHERE key='schema_version';")
             .execute(&mut connection).await.unwrap();
         connection.close().await.unwrap();
         let reopened = Store::open(&path).await.unwrap();
@@ -1092,7 +1106,7 @@ async fn schema22_upgrade_preserves_original_rootfs_source_and_adds_transactiona
         assert_eq!(after.runtime_reference, before.runtime_reference);
         assert_eq!(encode(&after.snapshot.manifest).unwrap(), encode(&before.snapshot.manifest).unwrap());
         let version: String = sqlx::query_scalar("SELECT value FROM meta WHERE key='schema_version'").fetch_one(&reopened.pool).await.unwrap();
-        assert_eq!(version, "23");
+        assert_eq!(version, "24");
         let catalog = reopened.create_template("upgraded", "catalog").await.unwrap();
         reopened.create_template_version(catalog.id, snapshot, &definition, None, &profile(), "version").await.unwrap();
         assert_eq!(reopened.delete_snapshot(snapshot, "protected").await.unwrap_err().code, ErrorCode::InvalidState);

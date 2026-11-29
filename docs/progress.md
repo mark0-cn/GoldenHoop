@@ -1,5 +1,17 @@
 # Progress
 
+Private [immutable template target references](template-allocations.md) now
+use one schema 24 transaction for version/defaults/target/operation admission.
+Retirement waits before native close and before acknowledgement until every
+original target has a validated independent copy or positive collection;
+failed/cancelled operations and process death retain usage. [Local checks](evidence/m4-template-allocations-local-validation.json)
+pass 394 Windows Rust/40 SDK and 575 GNU Rust checks on the same 458 frozen
+inputs, including six SQLite and one worker-reopen contracts. The owned GNU
+image is [collected](evidence/m4-template-allocations-image-collection.json).
+The initial legacy-fixture failure and [fourteen historical fixture corrections](evidence/m4-template-allocations-migration-diagnosis.json) remain retained.
+Runtime receipts are synthetic: public allocation, actual template targets,
+startup, volumes and combined M4-M6 remain required.
+
 Actual public catalog/native management is [accepted at source291d426](evidence/m4-template-catalog-native-acceptance.json).
 [Corrected KVM run46217757546](evidence/m4-template-catalog-native-46217757546-archive.json)
 passes all 15 groups, including nine public catalog groups, with 479 Git-exact

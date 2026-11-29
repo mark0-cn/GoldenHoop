@@ -1,0 +1,23 @@
+{
+  "timestamp": "2026-11-29T03:17:00.5404057Z",
+  "result": "passed",
+  "native_run": 46217757546,
+  "scope": "Completed task-created native catalog one-shot helpers only; source, reusable check/archive helpers, useful caches and evidence retained",
+  "files": [
+    {
+      "path": "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\work\\goldenhoop-template-catalog-probe-review.py",
+      "sha256": "6efcd3855d2384b343ff900d78f1e83565d859efd212279d0891afc38e3a6bb1",
+      "absent": true
+    },
+    {
+      "path": "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\work\\goldenhoop-template-catalog-probe-dispatch.py",
+      "sha256": "69bf7095bc5abc20bd628cc01f10dafb94b1b891acff506d60410efeee96005a",
+      "absent": true
+    },
+    {
+      "path": "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\work\\goldenhoop-template-catalog-accept.py",
+      "sha256": "e969a22359459fa1cc895fcf88f6454f727456673fd4b84a237c49c9347f8178",
+      "absent": true
+    }
+  ]
+}

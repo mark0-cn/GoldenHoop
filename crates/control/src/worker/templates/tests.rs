@@ -332,6 +332,85 @@ async fn version_with(store: &Store, request: CreateSandbox) -> StoredTemplateVe
 }
 
 #[tokio::test]
+async fn pending_allocation_and_cancelled_operation_block_native_close_until_original_target_collection_after_reopen()
+ {
+    checked(|w, backend, path, pools| async move {
+        let value = version(&w.store).await;
+        w.reconcile_template(value.pin.version).await.unwrap();
+        let accepted = w
+            .store
+            .create_template_allocation(value.pin.template, value.pin.version, &profile(), "target")
+            .await
+            .unwrap();
+        let target = accepted.restoration.request.target.id;
+        let retirement = w
+            .store
+            .retire_template_version(value.pin.version, "retire")
+            .await
+            .unwrap();
+        w.store
+            .set_desired(target, DesiredState::Terminated, "cancel")
+            .await
+            .unwrap();
+        assert_eq!(
+            w.store
+                .operation(accepted.restoration.request.restoration)
+                .await
+                .unwrap()
+                .state,
+            OperationState::Cancelled
+        );
+        w.reconcile_template(value.pin.version).await.unwrap();
+        assert_eq!(backend.closes.load(Ordering::SeqCst), 0);
+        assert!(
+            w.store
+                .template_version(value.pin.version)
+                .await
+                .unwrap()
+                .source_reserved
+        );
+        w.store.close().await;
+        let store = Store::open(&path).await.unwrap();
+        pools.lock().unwrap().push(store.clone());
+        let reopened = worker(store, backend.clone(), w.artifacts.clone());
+        reopened
+            .reconcile_template(value.pin.version)
+            .await
+            .unwrap();
+        assert_eq!(backend.closes.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            reopened.store.operation(retirement.id).await.unwrap().state,
+            OperationState::Running
+        );
+        reopened
+            .store
+            .rootfs_restoration_collected(target)
+            .await
+            .unwrap(); // synthetic positive native closure
+        reopened
+            .reconcile_template(value.pin.version)
+            .await
+            .unwrap();
+        assert_eq!(backend.closes.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            reopened.store.operation(retirement.id).await.unwrap().state,
+            OperationState::Succeeded
+        );
+        assert_eq!(backend.reservations.load(Ordering::SeqCst), 1);
+        assert!(
+            reopened
+                .store
+                .template_allocation(target)
+                .await
+                .unwrap()
+                .restoration
+                .collected
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn lost_pin_reply_reopens_original_version_and_requires_fresh_reverification_without_new_hold()
  {
     checked(|w, backend, path, pools| async move {

@@ -64,7 +64,7 @@ fn row(value: &sqlx::sqlite::SqliteRow) -> Result<StoredRootfsRestoration, ApiEr
     }
     Ok(r)
 }
-async fn load(
+pub(super) async fn load(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     target: Uuid,
 ) -> Result<StoredRootfsRestoration, ApiError> {
@@ -149,6 +149,93 @@ pub(super) async fn observe(
     }
     Ok(())
 }
+/// Admit the original target under the caller's existing write transaction.
+/// Snapshot restoration and immutable template allocation share this contract.
+pub(super) async fn admit(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    profile: &RuntimeProfile,
+    snapshot: Uuid,
+    request: &RestoreSnapshot,
+    target: Uuid,
+) -> Result<(), ApiError> {
+    let original = super::snapshots::load(tx, snapshot).await?;
+    let source = super::isolated::source(tx, original.snapshot.source_sandbox_id).await?;
+    if original.snapshot.kind != SnapshotKind::Rootfs
+        || original.snapshot.state != SnapshotState::Ready
+        || original.source_fenced
+        || original.snapshot.cleanup != CleanupState::Pending
+        || original.runtime_reference.is_none()
+        || original.snapshot.manifest.is_none()
+    {
+        return Err(ApiError::new(
+            ErrorCode::InvalidState,
+            "rootfs restoration requires Ready inspected content and original source release",
+        ));
+    }
+    goldenhoop_core::require_capability(profile, Capability::RootfsSnapshot)?;
+    goldenhoop_core::validate_create(profile, &request.target)?;
+    if profile.availability != Availability::Available {
+        return Err(ApiError::new(
+            ErrorCode::BackendUnavailable,
+            "rootfs restoration profile is unavailable",
+        ));
+    }
+    let wanted = &request.target;
+    if wanted.profile != source.sandbox.profile
+        || wanted.image != source.sandbox.image
+        || wanted.child_budget.is_some()
+        || wanted.feature_limit != source.request.feature_limit
+        || wanted.network != NetworkPolicy::default()
+    {
+        return Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "rootfs restoration must preserve source image/profile/feature ceiling and isolated network",
+        ));
+    }
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rootfs_snapshot_restorations")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+    let pending:i64=sqlx::query_scalar("SELECT COUNT(*) FROM rootfs_snapshot_restorations WHERE snapshot_id=? AND collected=0 AND materialized=0")
+        .bind(snapshot.to_string()).fetch_one(&mut **tx).await.map_err(db)?;
+    if count >= 8192 || pending >= 128 || wanted.ttl_seconds > 86400 {
+        return Err(ApiError::new(
+            ErrorCode::QuotaExceeded,
+            "rootfs restoration reference or lifetime quota exceeded",
+        ));
+    }
+    super::lifecycle::check_quota(tx, &wanted.resources).await?;
+    let now = Utc::now();
+    let created = super::lifecycle::insert_sandbox(
+        tx,
+        target,
+        wanted,
+        now,
+        now + chrono::Duration::seconds(wanted.ttl_seconds as i64),
+        &wanted.resources,
+    )
+    .await?;
+    super::isolated::insert_scope(tx, target, None, wanted).await?;
+    let intent = RootfsRestoreRequest {
+        snapshot_id: snapshot,
+        restoration: created.operation.id,
+        source: original.source_handle,
+        target: created.sandbox.clone(),
+        request: wanted.clone(),
+        manifest: original.snapshot.manifest.expect("validated manifest"),
+        reference: original.runtime_reference.expect("validated reference"),
+    };
+    intent.validate_identity()?;
+    sqlx::query("UPDATE operations SET kind='snapshot_restore' WHERE id=?")
+        .bind(created.operation.id.to_string())
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    sqlx::query("INSERT INTO rootfs_snapshot_restorations(target_id,snapshot_id,operation_id,request_payload) VALUES(?,?,?,?)")
+        .bind(target.to_string()).bind(snapshot.to_string()).bind(created.operation.id.to_string()).bind(encode(&intent)?).execute(&mut **tx).await.map_err(db)?;
+    Ok(())
+}
+
 impl Store {
     pub async fn rootfs_restoration(
         &self,
@@ -196,81 +283,7 @@ impl Store {
             tx.commit().await.map_err(db)?;
             return self.rootfs_restored(previous).await;
         }
-        let original = super::snapshots::load(&mut tx, snapshot).await?;
-        let source = super::isolated::source(&mut tx, original.snapshot.source_sandbox_id).await?;
-        if original.snapshot.kind != SnapshotKind::Rootfs
-            || original.snapshot.state != SnapshotState::Ready
-            || original.source_fenced
-            || original.snapshot.cleanup != CleanupState::Pending
-            || original.runtime_reference.is_none()
-            || original.snapshot.manifest.is_none()
-        {
-            return Err(ApiError::new(
-                ErrorCode::InvalidState,
-                "rootfs restoration requires Ready inspected content and original source release",
-            ));
-        }
-        goldenhoop_core::require_capability(profile, Capability::RootfsSnapshot)?;
-        goldenhoop_core::validate_create(profile, &request.target)?;
-        if profile.availability != Availability::Available {
-            return Err(ApiError::new(
-                ErrorCode::BackendUnavailable,
-                "rootfs restoration profile is unavailable",
-            ));
-        }
-        let wanted = &request.target;
-        if wanted.profile != source.sandbox.profile
-            || wanted.image != source.sandbox.image
-            || wanted.child_budget.is_some()
-            || wanted.feature_limit != source.request.feature_limit
-            || wanted.network != NetworkPolicy::default()
-        {
-            return Err(ApiError::new(
-                ErrorCode::UnsupportedCapability,
-                "rootfs restoration must preserve source image/profile/feature ceiling and isolated network",
-            ));
-        }
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rootfs_snapshot_restorations")
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db)?;
-        let pending:i64=sqlx::query_scalar("SELECT COUNT(*) FROM rootfs_snapshot_restorations WHERE snapshot_id=? AND collected=0 AND materialized=0")
-            .bind(snapshot.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
-        if count >= 8192 || pending >= 128 || wanted.ttl_seconds > 86400 {
-            return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "rootfs restoration reference or lifetime quota exceeded",
-            ));
-        }
-        super::lifecycle::check_quota(&mut tx, &wanted.resources).await?;
-        let now = Utc::now();
-        let created = super::lifecycle::insert_sandbox(
-            &mut tx,
-            target,
-            wanted,
-            now,
-            now + chrono::Duration::seconds(wanted.ttl_seconds as i64),
-            &wanted.resources,
-        )
-        .await?;
-        super::isolated::insert_scope(&mut tx, target, None, wanted).await?;
-        let intent = RootfsRestoreRequest {
-            snapshot_id: snapshot,
-            restoration: created.operation.id,
-            source: original.source_handle,
-            target: created.sandbox.clone(),
-            request: wanted.clone(),
-            manifest: original.snapshot.manifest.expect("validated manifest"),
-            reference: original.runtime_reference.expect("validated reference"),
-        };
-        intent.validate_identity()?;
-        sqlx::query("UPDATE operations SET kind='snapshot_restore' WHERE id=?")
-            .bind(created.operation.id.to_string())
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-        sqlx::query("INSERT INTO rootfs_snapshot_restorations(target_id,snapshot_id,operation_id,request_payload) VALUES(?,?,?,?)")
-            .bind(target.to_string()).bind(snapshot.to_string()).bind(created.operation.id.to_string()).bind(encode(&intent)?).execute(&mut *tx).await.map_err(db)?;
+        admit(&mut tx, profile, snapshot, request, target).await?;
         tx.commit().await.map_err(db)?;
         self.rootfs_restored(target).await
     }
