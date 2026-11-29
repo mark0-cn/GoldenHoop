@@ -1,5 +1,28 @@
 # Progress
 
+At19bf659, [CI46252765085](evidence/m4-template-startup-public-native-candidate-ci-46252765085.json)
+passes1079 Rust/86 SDK checks on481 Git-exact inputs. Its
+[original KVM46252801050](evidence/m4-template-startup-public-native-46252801050-archive.json)
+passes15 of19 total/nine public groups. Actual worker SIGKILL before startup ACK
+recovers the original task/start time with one side effect. Ordinary work,
+scoped cancellation/auth/CLI/SSE, independent residents after all source/pin/content
+GC and full-capacity manager/worker SIGKILL recovery also pass. Complete collection
+positively observes absence of all15 original native generations.
+
+The next continuation assertion reads `startup` from SnapshotRestored, whose
+actual public contract instead carries `executions` with source-to-fresh-execution
+mappings. The [fixture correction](evidence/m4-template-startup-restoration-projection-diagnosis.json)
+selects the original source mapping and preserves strict target/execution,
+Running/start-time, recovery and terminal-failure checks. Fresh GET responses are
+retained before assertions. A read-only six-case regression uses the original
+actual admission response and rejects foreign source/target/execution IDs,
+duplicate mappings and the wrong allocation-response shape. It proves projection
+only, not a new runtime observation. All481 product inputs remain unchanged;
+the existing430 Windows Rust/43 SDK and297 GNU checks apply. Refreshed nine-file
+preflight passes for the same19-group actual gate. Final public continuation,
+recovery/failure and complete public startup acceptance remain required. Main
+stays235cae9 with startup disabled; volumes/combined M4/M5-M6 remain outstanding.
+
 The native-admission source5a3e511 passes
 [CI46250959130](evidence/m4-template-startup-public-native-candidate-ci-46250959130.json):
 1079 Rust/86 SDK checks on481 Git-exact inputs. Its
