@@ -152,6 +152,86 @@ fn old_rootfs_proofs_and_boolean_startup_claims_cannot_gain_independent_task_aut
 }
 
 #[tokio::test]
+async fn native_create_requires_observed_startup_and_preserves_preallocation_resource_guards() {
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    let directory = tempfile::Builder::new()
+        .prefix("grp-")
+        .tempdir_in("/var/lib")
+        .unwrap();
+    let path = directory.path().to_owned();
+    let outcome = tokio::spawn(async move {
+        let (cfg, mut probe) = fixture(&path);
+        let lease = metadata::claim_installation(&cfg.data_root, cfg.installation_id).unwrap();
+        let engine = NativeEngine::connect(cfg, lease).unwrap();
+        probe
+            .source_request
+            .required_capabilities
+            .insert(Capability::TemplateStartup);
+        // Deliberately invalid hard limits stop the accepted feature at the
+        // next guard, before a journal, copy, supervisor or VMM can be created.
+        probe.source_request.resources.cpu_millis = 0;
+        probe.source.resources = probe.source_request.resources.clone();
+        let refused = engine
+            .create(&probe.source, &probe.source_request)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::UnsupportedCapability);
+        engine
+            .inner
+            .profile
+            .write()
+            .await
+            .capabilities
+            .insert(Capability::TemplateStartup);
+        let limits = engine
+            .create(&probe.source, &probe.source_request)
+            .await
+            .unwrap_err();
+        assert_eq!(limits.code, ErrorCode::InvalidRequest);
+        assert!(limits.message.contains("native resource bounds"));
+        probe
+            .source_request
+            .required_capabilities
+            .insert(Capability::Pty);
+        assert_eq!(
+            engine
+                .create(&probe.source, &probe.source_request)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::UnsupportedCapability
+        );
+        probe
+            .source_request
+            .required_capabilities
+            .remove(&Capability::Pty);
+        engine
+            .inner
+            .profile
+            .write()
+            .await
+            .capabilities
+            .remove(&Capability::TemplateStartup);
+        assert_eq!(
+            engine
+                .create(&probe.source, &probe.source_request)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::UnsupportedCapability
+        );
+        assert!(engine.records().unwrap().is_empty());
+    });
+    let result = outcome.await;
+    let path = directory.path().to_owned();
+    directory.close().unwrap();
+    assert!(!path.exists());
+    result.unwrap();
+}
+
+#[tokio::test]
 async fn interrupted_unstarted_intent_reopens_for_collection_without_proving_support() {
     if unsafe { libc::geteuid() } != 0 {
         return;

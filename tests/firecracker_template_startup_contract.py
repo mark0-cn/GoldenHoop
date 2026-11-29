@@ -89,7 +89,16 @@ class Contract(Rootfs):
         return result
 
     def ready_allocation(self, target):
-        self.complete(target['reply']['operation'])
+        try:
+            self.complete(target['reply']['operation'])
+        except Exception:
+            # Preserve private host-side causes before cleanup changes desired
+            # state. Public API errors deliberately redact these diagnostics.
+            with closing(sqlite3.connect(f'file:{self.database.as_posix()}?mode=ro', uri=True)) as connection:
+                connection.row_factory = sqlite3.Row
+                rows = connection.execute('SELECT r.*,s.payload AS sandbox_payload FROM rootfs_snapshot_restorations r JOIN sandboxes s ON s.id=r.target_id WHERE r.target_id=?', (target['id'],)).fetchall()
+                self.report['observations'].setdefault('failed_allocation_state', []).extend(dict(row) for row in rows)
+            raise
         current = self.client.template_allocation(target['id'])
         assert current['sandbox']['state'] == 'running'
         assert current['startup']['id'] == target['execution']

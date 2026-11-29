@@ -1,41 +1,57 @@
 {
-  "timestamp": "2026-11-29T09:36:22.710725+00:00",
+  "timestamp": "2026-11-29T10:09:25.020555+00:00",
   "result": "passed_software_only",
-  "scope": "Registered host Artifacts plus live native capability composition, guarded startup and public lifecycle/RAM gate; actual public startup acceptance is unverified.",
+  "scope": "Host Artifacts composition and observed native startup request admission with a source-bound public lifecycle/RAM gate; corrected actual public startup acceptance remains unverified.",
   "windows_workspace_tests": 430,
   "windows_sdk_tests": 43,
-  "GNU_component_and_native_tests": 296,
+  "GNU_component_and_native_tests": 297,
   "source_inputs": 481,
   "format_strict_workspace_all_target_lint_schema": "passed",
-  "actual_gate_preflight": "m4-template-startup-public-native-ready-preflight.json",
+  "actual_gate_preflight": "m4-template-startup-native-admission-preflight.json",
   "preflight_files": 9,
   "expected_actual_groups": 19,
   "main_public_startup_enabled": false,
   "candidate_advertisement": "Only after current actual private rootfs/task/boot and positive collection proof.",
-  "collection_receipt": "m4-template-startup-public-native-artifacts-image-collection.json",
+  "collection_receipt": "m4-template-startup-native-admission-image-collection.json",
   "reports_sha256": {
-    "m4-template-startup-public-native-artifacts-windows.json": "26e2d69f9205bacaad21315c2e27e607e378d23e58403541fbbcb0b6852bd108",
-    "m4-template-startup-public-native-artifacts-linux-recheck.json": "10086724eaa2b6ce78c53c0b4f0abce0b5a3aa3c2b80768dbfba3171733cb8a8",
-    "m4-template-startup-public-native-ready-preflight.json": "813f4645bb47dcb654def1d8deba6ccb5b15a87d0502dd88f9b5c3cd1dc6c152"
+    "m4-template-startup-native-admission-windows.json": "98cd5372db9530efb78a492ecf92f8d4d9e9e32a9578ddc077ea9dcba4d64263",
+    "m4-template-startup-native-admission-linux.json": "9171e5c4621c17b687688a3e57da5c80117ea3f8306aabda076b6b65576e018e",
+    "m4-template-startup-native-admission-preflight.json": "dfce848701edb313b74beba9d7c758a3a3ed37b775a2d110d11ae47376208df6"
   },
   "previous_private_acceptance": "m4-template-startup-native-acceptance.json",
   "product_source_reports": [
-    "m4-template-startup-public-native-artifacts-windows.json",
-    "m4-template-startup-public-native-artifacts-linux-recheck.json"
+    "m4-template-startup-native-admission-windows.json",
+    "m4-template-startup-native-admission-linux.json"
   ],
-  "original_failed_public_run": {
-    "run": 46245726555,
-    "source": "277fcf8050bac53ed22dd94c94d48f913e896348",
-    "archive": "m4-template-startup-public-native-46245726555-archive.json",
-    "result": "failed",
-    "cleanup": "Complete",
-    "cause": "Raw backend profile omitted probed host Artifacts during template preflight"
+  "original_failed_public_runs": [
+    {
+      "run": 46245726555,
+      "source": "277fcf8050bac53ed22dd94c94d48f913e896348",
+      "archive": "m4-template-startup-public-native-46245726555-archive.json",
+      "result": "failed",
+      "cleanup": "Complete",
+      "cause": "Raw backend profile omitted probed host Artifacts during template preflight"
+    },
+    {
+      "run": 46248478303,
+      "source": "a1e897f3fac4eab1a5ba3cfe55d0b6204fd803ed",
+      "archive": "m4-template-startup-public-native-46248478303-archive.json",
+      "result": "failed",
+      "cleanup": "Complete",
+      "cause": "Native create request feature allowlist omitted already observed TemplateStartup; publication and API allocation admission passed, before target VMM reservation"
+    }
+  ],
+  "corrected_behavior": "Native create admits TemplateStartup only from its current actually-probed profile. Unsupported features and resource guards remain unchanged. Host Artifacts composition and admitted exact-retry identity are retained.",
+  "diagnostic_report": "m4-template-startup-native-admission-diagnostic.json",
+  "focused_native_metadata_tests": 5,
+  "diagnostic_tests_included_in_GNU_total": true,
+  "diagnostic_image_collection": "m4-template-startup-native-admission-diagnostic-image-collection.json",
+  "previous_Artifacts_correction": {
+    "source": "a1e897f3fac4eab1a5ba3cfe55d0b6204fd803ed",
+    "GNU_original_failed_check": "m4-template-startup-public-native-artifacts-linux.json",
+    "GNU_focused_same_source_passes": 16,
+    "GNU_original_underlying_SQLite_cause": "unconfirmed; no production SQLite settings or source changed for focused/full rechecks"
   },
-  "corrected_behavior": "Publication and new allocation compose only registered host storage with current live native Files/Available. All other live runtime checks remain authoritative; exact already-admitted retries preserve identity.",
-  "GNU_original_failed_check": "m4-template-startup-public-native-artifacts-linux.json",
-  "GNU_focused_same_source_passes": 16,
-  "GNU_original_underlying_SQLite_cause": "unconfirmed; no production SQLite settings or source changed for focused/full rechecks",
-  "diagnostic_image_collection": "m4-template-startup-public-native-artifacts-init-image-collection.json",
   "candidate_dispatch": {
     "workflow": "firecracker-template-allocation.yml",
     "input_contract": "startup",

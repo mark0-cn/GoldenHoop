@@ -1,5 +1,30 @@
 # Progress
 
+The corrected Artifacts candidate a1e897f passes
+[CI46248397690](evidence/m4-template-startup-public-native-candidate-ci-46248397690.json):
+1078 Rust/86 SDK checks on481 Git-exact product inputs. Its
+[original public KVM46248478303](evidence/m4-template-startup-public-native-46248478303-archive.json)
+passes configured probes, independent prepared capture, template publication and
+API allocation admission, then fails before the target VMM is reserved. Native
+creation's supported-feature allowlist omitted the observed TemplateStartup bit.
+All six native generations and the probe's one target reference are positively
+collected. Neither this failure nor the passing CI accepts public startup.
+
+The [native admission correction](evidence/m4-template-startup-native-admission-diagnosis.json)
+uses the current observed profile for TemplateStartup, as for native disk/memory
+support. A regression calls the actual create entrypoint: unobserved startup and
+unrelated PTY reject, observed startup reaches the unchanged hard resource guard,
+and zero native VM records remain. Failed allocation gates now capture private
+read-only restoration/sandbox diagnostics before cleanup changes desired state.
+[Current frozen software checks](evidence/m4-template-startup-public-native-ready-validation.json)
+pass430 Windows Rust/43 SDK and297 GNU cases on481 matching product inputs,
+format, strict workspace/all-target lint and generated schema equality. The five
+focused native metadata cases are included in the GNU total. Both owned images
+are positively collected, and the refreshed nine-file preflight passes for the
+same19-group actual gate. Both original public failures remain unchanged; the
+corrected actual run is required. Main235cae9 keeps startup disabled. Volumes,
+combined M4 and all M5-M6 remain outstanding.
+
 The first public-startup candidate277fcf8 passes
 [CI46245669041](evidence/m4-template-startup-public-native-candidate-ci-46245669041.json):
 1076 Rust/86 SDK checks on481 inputs. Its

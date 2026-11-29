@@ -809,7 +809,11 @@ impl NativeEngine {
             Capability::NetworkIsolation,
         ]);
         let observed = self.inner.profile.read().await;
-        for capability in [Capability::MemorySnapshot, Capability::RootfsSnapshot] {
+        for capability in [
+            Capability::MemorySnapshot,
+            Capability::RootfsSnapshot,
+            Capability::TemplateStartup,
+        ] {
             if observed.capabilities.contains(&capability) {
                 supported.insert(capability);
             }
