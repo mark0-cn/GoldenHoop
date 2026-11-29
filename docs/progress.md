@@ -1,5 +1,21 @@
 # Progress
 
+[Private captured task evidence is accepted](evidence/m4-template-startup-native-acceptance.json).
+[Original KVM46242764177](evidence/m4-template-startup-native-rootfs-46242764177-archive.json)
+passes15 groups at e9e89bf with503 Git-exact inputs: configured independent-task
+probe, three actual format2 captures and three prepared cold boots retain the
+observed rooted cgroup2/four-command mode and their exact protected boot
+configuration. Manager/worker SIGKILL at four-VM capacity, image/content GC and
+recapture retain original authority. All eight generations, four disks, four
+target references and provider/workflow objects are positively collected.
+[Corrected original CI46243720608](evidence/m4-template-startup-native-fixture-main-ci-46243720608.json)
+passes1075 Rust/86 SDK checks at a7ddac5 with481 verified product inputs. Its only
+Rust difference from the KVM source is the cfg(test) canonical fixture path;
+release host/guest and hardware-gate source bytes are identical. Both original
+runs were archived without redispatch. Public TemplateStartup remains disabled
+pending the full public startup/memory gate; volumes, combined M4 and M5-M6
+remain required. Six historical policy-refused directories remain retained.
+
 The original native-evidence [main CI46242541920](evidence/m4-template-startup-native-main-ci-46242541920-failure.json)
 failed on Ubuntu: the metadata regression opened the known `/usr/bin/true`
 fixture through the production no-symlink reader and received ELOOP. The
