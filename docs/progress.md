@@ -1,5 +1,19 @@
 # Progress
 
+The private native backing source now passes its original
+[actual runsc gate46272720630](evidence/m4-native-volume-46272720630-archive.json):
+all10 groups, seven original native volumes positively collected through the
+product, original formatter/provider/host collection, private fixture absence
+and the image/collection receipt. The raw result binds482 Git-exact inputs;
+the original [CI46271846062](evidence/m4-native-volume-ci-46271846062.json)
+passes1,131 Rust/86 SDK checks on502 matching product inputs.
+[Component acceptance](evidence/m4-native-volume-actual-acceptance.json) accepts
+protected native files, logical quota and persistent undispatched leases plus
+the runsc formatter. This is not named VMM alias, KVM drive/mount, guest workload
+write, volume snapshot/restore, public volume capability or combined M4-M6
+acceptance. Those requirements remain open; older pending statuses below are
+historical and superseded only for this private component.
+
 The private native backing source98b7665 passes original
 [CI46271846062](evidence/m4-native-volume-ci-46271846062.json):1131 Rust/86 SDK
 checks, workspace format, strict all-target lint and static guest ABI/musl checks

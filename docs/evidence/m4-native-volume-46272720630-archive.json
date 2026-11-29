@@ -1,0 +1,29 @@
+{
+  "timestamp": "2026-11-29T14:46:14.088074+00:00",
+  "result": "passed",
+  "run_id": 46272720630,
+  "source_commit": "8cd6820eae018027e276aaca21e24757ebb1cf42",
+  "run_url": "https://github.com/mark0-cn/GoldenHoop/actions/runs/46272720630",
+  "workflow": ".github/workflows/native-volumes.yml",
+  "run_conclusion": "success",
+  "artifact": {
+    "id": 15314867498,
+    "name": "native-volume-runsc",
+    "size": 34919,
+    "zip_sha256": "ee8da7afefa95a19fcf6900ecd458d55df871d9938b4c01ce214e336183f591d"
+  },
+  "raw_report": "m4-native-volume-46272720630-actual.json",
+  "raw_sha256": "2ecdc4bacc184501b576111c6e836aa09a4caf6128be5c3b7260e91f40c3428b",
+  "verified_source_inputs": 482,
+  "passed_groups": 10,
+  "cleanup": "complete",
+  "cleanup_receipt": {
+    "timestamp": "2026-11-29T14:36:31.257966+00:00",
+    "result": "collected",
+    "source_commit": "8cd6820eae018027e276aaca21e24757ebb1cf42",
+    "formatter_image_tag_absent": true,
+    "original_report_not_rewritten": true
+  },
+  "log_sha256": "acdae2958abbb4326cdc45e200599862390dfbbc6d193e5ca141e803b9b26f7b",
+  "scope": "Actual private native backings/quota/undispatched leases and runsc formatter only. No VMM alias, KVM drive, guest mount/workload write, volume snapshot or combined M4-M6 acceptance."
+}

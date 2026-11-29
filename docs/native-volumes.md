@@ -98,3 +98,11 @@ contract remain required before component acceptance.
 static guest ABI/musl checks on502 Git-exact product inputs. The
 [accepted scope](evidence/m4-native-volume-software-acceptance.json) is private
 software only. Actual native provider and KVM drive/mount acceptance are separate.
+
+[Original actual gate46272720630](evidence/m4-native-volume-46272720630-archive.json)
+passes all10 groups on482 Git-exact inputs with seven product-collected native
+backings and complete original provider/host/fixture/image collection. The
+[component acceptance](evidence/m4-native-volume-actual-acceptance.json) accepts
+the private file/quota/undispatched lease and runsc formatting contract only.
+Named VMM aliases, actual KVM drives, guest mounts and workload volume writes,
+independent volume snapshots/restores and public interfaces remain required.
