@@ -92,3 +92,9 @@ strict all-target lint and unchanged public/SQL schemas pass. Both exact owned
 check images are collected; useful caches remain. Earlier passing and failed
 snapshots remain immutable. Full source CI and the separate actual provider
 contract remain required before component acceptance.
+
+[Original full CI46271846062](evidence/m4-native-volume-ci-46271846062.json) at98b7665 passes
+1131 Rust/86 SDK checks, strict all-target lint, format and
+static guest ABI/musl checks on502 Git-exact product inputs. The
+[accepted scope](evidence/m4-native-volume-software-acceptance.json) is private
+software only. Actual native provider and KVM drive/mount acceptance are separate.
