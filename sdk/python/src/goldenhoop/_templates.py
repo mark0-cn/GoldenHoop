@@ -33,8 +33,29 @@ def allocation(value, template_id=None, version_id=None, target_id=None):
                 or any(c not in "0123456789abcdef" for c in digest)
                 or any(not isinstance(value["sandbox"].get(k), str) or not value["sandbox"][k] for k in ("profile", "image"))):
             raise ProtocolError("template allocation differs from original version or target")
+        if value.get("startup") is not None:
+            startup(value["startup"], target)
     except (KeyError, TypeError, AttributeError):
         raise ProtocolError("invalid template allocation response") from None
+    return value
+
+
+def startup(value, target):
+    try:
+        execution = uid(value["id"])
+        state = value["state"]
+        terminal = state in ("succeeded", "failed", "cancelled", "timed_out")
+        if (execution == target or uid(value["sandbox_id"]) != target
+                or state not in ("pending", "running", "succeeded", "failed", "cancelled", "timed_out", "unknown")
+                or terminal != (value.get("finished_at") is not None)
+                or terminal and value.get("cleanup") != "complete"
+                or state == "succeeded" and (type(value.get("exit_code")) is not int
+                    or value["exit_code"] != 0 or value.get("started_at") is None)
+                or state == "running" and (value.get("started_at") is None
+                    or value.get("exit_code") is not None or value.get("cleanup") != "pending")):
+            raise ProtocolError("template startup identity or execution evidence differs")
+    except (KeyError, TypeError, AttributeError):
+        raise ProtocolError("invalid template startup execution") from None
     return value
 
 

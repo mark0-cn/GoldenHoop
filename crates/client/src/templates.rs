@@ -321,5 +321,23 @@ fn allocation(
             "template allocation differs from its original version or target",
         ));
     }
+    if let Some(startup) = &value.startup {
+        identity(startup.id)?;
+        if startup.id == value.sandbox.id
+            || startup.sandbox_id != value.sandbox.id
+            || startup.state.is_terminal() != startup.finished_at.is_some()
+            || startup.state.is_terminal() && startup.cleanup != CleanupState::Complete
+            || startup.state == ExecutionState::Succeeded
+                && (startup.exit_code != Some(0) || startup.started_at.is_none())
+            || startup.state == ExecutionState::Running
+                && (startup.started_at.is_none()
+                    || startup.exit_code.is_some()
+                    || startup.cleanup != CleanupState::Pending)
+        {
+            return Err(Error::Protocol(
+                "template startup identity or execution evidence differs",
+            ));
+        }
+    }
     Ok(())
 }

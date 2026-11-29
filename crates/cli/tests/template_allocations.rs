@@ -37,6 +37,15 @@ impl Drop for Child {
 
 #[test]
 fn successful_allocation_operation_requires_the_original_target_to_be_confirmed_running() {
+    allocation_wait_refuses_unconfirmed(false);
+}
+
+#[test]
+fn successful_allocation_operation_cannot_hide_an_unknown_original_startup() {
+    allocation_wait_refuses_unconfirmed(true);
+}
+
+fn allocation_wait_refuses_unconfirmed(startup_unknown: bool) {
     let (template, version, target, op) = (
         Uuid::new_v4(),
         Uuid::new_v4(),
@@ -44,13 +53,25 @@ fn successful_allocation_operation_requires_the_original_target_to_be_confirmed_
         Uuid::new_v4(),
     );
     let operation = json!({"id":op,"resource_id":target,"state":"succeeded","created_at":"2026-01-01T00:00:00Z","finished_at":"2026-01-01T00:00:01Z","error":null});
-    let pending = json!({"template_id":template,"version_id":version,"version_sha256":"a".repeat(64),
+    let mut pending = json!({"template_id":template,"version_id":version,"version_sha256":"a".repeat(64),
         "sandbox":{"id":target,"profile":"fixture","image":"fixture-image","state":"pending","desired_state":"running","cleanup":"pending","created_at":"2026-01-01T00:00:00Z","expires_at":"2099-01-01T00:05:00Z","observed_at":null,"resources":{"cpu_millis":500,"memory_bytes":268435456,"pids":64},"metadata":{},"reason":null},
         "operation":{"id":op,"resource_id":target,"state":"pending","created_at":"2026-01-01T00:00:00Z","finished_at":null,"error":null}});
+    let startup = Uuid::new_v4();
+    if startup_unknown {
+        pending["startup"] = json!({"id":startup,"sandbox_id":target,"state":"pending",
+            "exit_code":null,"created_at":"2026-01-01T00:00:00Z","started_at":null,
+            "finished_at":null,"output_truncated":false,"cleanup":"not_required","reason":null});
+    }
     let mut unknown = pending.clone();
     unknown["sandbox"]["state"] = json!("unknown");
     unknown["sandbox"]["cleanup"] = json!("unknown");
     unknown["operation"] = operation.clone();
+    if startup_unknown {
+        unknown["sandbox"]["state"] = json!("running");
+        unknown["sandbox"]["cleanup"] = json!("pending");
+        unknown["startup"]["state"] = json!("unknown");
+        unknown["startup"]["cleanup"] = json!("unknown");
+    }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -166,6 +187,9 @@ fn successful_allocation_operation_requires_the_original_target_to_be_confirmed_
             && stderr.contains(&format!("sandbox_id={target}"))
             && stderr.contains(&format!("operation_id={op}"))
     );
+    if startup_unknown {
+        assert!(stderr.contains(&format!("startup_execution_id={startup}")));
+    }
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 3);
     assert!(!seen.iter().any(|v| v.starts_with("DELETE ")));

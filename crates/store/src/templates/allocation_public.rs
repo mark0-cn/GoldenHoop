@@ -5,8 +5,9 @@ impl Store {
     pub async fn redact_template_sandbox(&self, value: &mut Sandbox) -> Result<(), ApiError> {
         if value.reason.is_some() {
             let allocated: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM template_allocations WHERE target_id=?)",
+                "SELECT EXISTS(SELECT 1 FROM template_allocations WHERE target_id=? UNION ALL SELECT 1 FROM sandbox_startups WHERE target_id=?)",
             )
+            .bind(value.id.to_string())
             .bind(value.id.to_string())
             .fetch_one(&self.pool)
             .await
@@ -89,12 +90,25 @@ impl Store {
             "snapshot_restore",
         )
         .await?;
+        let startup = if let Some(binding) = &value.startup {
+            let payload: String = sqlx::query_scalar("SELECT payload FROM executions WHERE id=?")
+                .bind(binding.execution.to_string())
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db)?;
+            let mut execution: Execution = decode(&payload)?;
+            super::execution_public::redact(&mut execution);
+            Some(execution)
+        } else {
+            None
+        };
         let response = TemplateAllocation {
             template_id: value.template,
             version_id: value.version,
             version_sha256: value.version_sha256,
             sandbox,
             operation: super::public::public_operation(operation),
+            startup,
         };
         tx.commit().await.map_err(db)?;
         Ok(response)

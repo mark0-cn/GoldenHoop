@@ -20,7 +20,10 @@ pub(super) async fn restore(
 ) -> Result<(StatusCode, Json<SnapshotRestored>), HttpError> {
     let key = idempotency_key(&headers)?;
     if let Some(previous) = app.store.prior_restoration(id, &request, key).await? {
-        return Ok((StatusCode::ACCEPTED, Json(previous)));
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(app.store.public_restoration(previous).await?),
+        ));
     }
     let kind = app.store.snapshot(id).await?.snapshot.kind;
     let profile = profile(&app, &request.target.profile, Some(capability(kind)?)).await?;
@@ -62,13 +65,20 @@ pub(super) async fn restore(
         )
         .into());
     }
-    Ok((StatusCode::ACCEPTED, Json(stored)))
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(app.store.public_restoration(stored).await?),
+    ))
 }
 pub(super) async fn restoration(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> Result<Json<SnapshotRestored>, HttpError> {
-    Ok(Json(app.store.restored(id).await?))
+    Ok(Json(
+        app.store
+            .public_restoration(app.store.restored(id).await?)
+            .await?,
+    ))
 }
 
 pub(super) async fn create(

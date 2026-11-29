@@ -1,5 +1,5 @@
 //! Public catalog resources. Native references and receipts never cross this API.
-use crate::{ApiError, CommandSpec, CreateSandbox, Operation, Sandbox};
+use crate::{ApiError, CommandSpec, CreateSandbox, Execution, Operation, Sandbox};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -42,6 +42,10 @@ pub struct TemplateAllocation {
     pub version_sha256: String,
     pub sandbox: Sandbox,
     pub operation: Operation,
+    /// Original startup execution, when specified by this immutable version.
+    /// Running records a launch observation, not application health.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup: Option<Execution>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

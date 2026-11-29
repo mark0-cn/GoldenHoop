@@ -1,5 +1,35 @@
 # Template startup execution and continuation
 
+Allocation responses now include an optional `startup` Execution from the
+original immutable allocation. Content-only responses omit this field and older
+responses still decode. Exact retries preserve its execution UUID along with
+the target and operation, including after retirement. This is a public status
+contract; no live profile advertises TemplateStartup yet.
+
+The existing execution GET, cancellation and SSE routes use the target sandbox's
+`read` / `execute` grants. Source or catalog authority alone cannot read or
+cancel its startup. Allocation, execution, cancellation, restoration and event
+views redact private startup diagnostics without changing stored evidence,
+execution state, exit code, timestamps or command output. Memory continuation
+uses the fresh public execution UUID already bound to its captured agent task.
+
+Rust and Python sync/async clients validate the startup's target identity and
+terminal / launch observations. The CLI prints `startup_execution_id` after
+admission. Waiting checks the same execution and refuses Pending/Unknown or
+unsuccessful startup even if the historical allocation operation succeeded.
+Running startup records launch, and finite Succeeded requires exit0 and Complete
+cleanup; neither is application health. Exported domain schemas now include
+the public catalog and allocation types.
+
+[Public status software validation](evidence/m4-template-startup-public-local-validation.json)
+passes426 full-workspace Windows Rust/43 SDK and271 GNU component tests, strict
+workspace/all-target lint, format and generated schema equality on480 matching
+frozen inputs. Its owned image is collected. The original GNU503 report and
+[fixture heartbeat correction](evidence/m4-template-startup-public-restoration-heartbeat-diagnosis.json)
+remain retained; the original failure lacked a response body, so its exact cause
+is unconfirmed. The [fresh upstream review](evidence/m4-template-startup-public-upstream-review.json)
+preserves the distinction between startup acknowledgement and eventual exit.
+
 Private startup dispatch and recovery are implemented with [matching frozen
 software checks](evidence/m4-template-startup-dispatch-local-validation.json):
 477 inputs,424 Windows Rust/43 SDK tests,245 GNU component tests, and23 musl
@@ -65,7 +95,7 @@ Their two refusal receipts retain exact paths and prohibit retries. Successful
 fresh fixtures close their stores/directories and confirm absence.
 
 Remaining work is native startup capability evidence for the exact captured /
-prepared image, public startup status and Rust/Python/CLI integration, and an
+prepared image and an
 actual KVM gate covering parallel work, failure/cancel/TTL, pause, lost replies,
 worker/manager recovery, source/content GC and memory continuation. Logical pin
 verification is not a guest startup probe. Volumes, combined M4 and full M5-M6

@@ -329,6 +329,15 @@ async fn repeated_memory_continuation_preserves_original_agent_start_and_cursor_
                 .activate_restoration(handle.sandbox_id, &handle)
                 .await
                 .unwrap();
+            actual.reason = Some("PRIVATE_NATIVE_RETAINED_STARTUP".into());
+            store.persist_execution(&actual, &[]).await.unwrap();
+            let public = store.public_restoration(store.restored(handle.sandbox_id).await.unwrap()).await.unwrap();
+            assert_eq!(public.executions[0].execution.id, startup.execution);
+            assert_eq!(public.executions[0].execution.started_at, execution.started_at);
+            assert!(!serde_json::to_string(&public).unwrap().contains("PRIVATE_NATIVE"));
+            assert_eq!(store.execution(startup.execution).await.unwrap().execution.reason, actual.reason);
+            actual.reason = None;
+            store.persist_execution(&actual, &[]).await.unwrap();
             previous_handle = handle;
             previous_execution = actual;
         }
