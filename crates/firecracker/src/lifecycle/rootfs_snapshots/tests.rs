@@ -143,6 +143,7 @@ fn prepared_rootfs_projection_binds_original_image_and_fixed_guest_assets_withou
 
 pub(in crate::lifecycle) fn source_journal(cfg: &DriverConfig) -> VmJournal {
     VmJournal {
+        volume_boot: None,
         format: 1,
         owner: VmOwner {
             installation_id: cfg.installation_id,
@@ -287,6 +288,7 @@ pub(in crate::lifecycle) fn fixture() -> (DriverConfig, RootfsCaptureRequest, se
         panic!("configured fixture required")
     };
     let cfg = DriverConfig {
+        native_volumes: None,
         installation_id: manifest.intent.source.installation,
         data_root: "/synthetic-rfs".into(),
         artifacts: BootInput {

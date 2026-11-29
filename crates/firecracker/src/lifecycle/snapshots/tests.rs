@@ -10,6 +10,7 @@ fn fixture() -> (DriverConfig, MemoryCaptureRequest, CheckpointManifest) {
         size: 1,
     };
     let cfg = DriverConfig {
+        native_volumes: None,
         installation_id: manifest.source.installation,
         data_root: "/operator/synthetic-native-data".into(),
         artifacts: BootInput {

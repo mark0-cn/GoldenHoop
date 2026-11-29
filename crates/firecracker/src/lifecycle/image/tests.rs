@@ -36,6 +36,7 @@ pub(in crate::lifecycle) fn fixture() -> (DriverConfig, ReadyImageInfo) {
         size: 64 * MIB,
     };
     let cfg = DriverConfig {
+        native_volumes: None,
         installation_id: Uuid::new_v4(),
         data_root: "/var/lib/ghi".into(),
         artifacts: BootInput {
@@ -112,6 +113,7 @@ fn recovery_binds_the_selected_manifest_and_owned_destination_without_an_image_j
     let generation = Uuid::new_v4();
     let id = Uuid::new_v4();
     let record = VmJournal {
+        volume_boot: None,
         format: 1,
         owner: VmOwner {
             installation_id: cfg.installation_id,

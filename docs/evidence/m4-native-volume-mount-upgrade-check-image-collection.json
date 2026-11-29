@@ -1,0 +1,14 @@
+{
+  "timestamp": "2026-11-29T15:29:58.911502+00:00",
+  "result": "collected",
+  "original_image": {
+    "id": "sha256:055b77763de8e57eb17febd49e5d64eb26757384ca205c757dfe07d8b7ed2d16",
+    "tag": "goldenhoop-native-volume-mount-check:cb6b3302-upgrade",
+    "owner": "cb6b3302-0a28-408b-a421-4b906f7f3155",
+    "collection": "required"
+  },
+  "source_report": "m4-native-volume-mount-linux-upgrade.json",
+  "original_image_id_and_tag_absent": true,
+  "useful_vendor_and_build_caches_retained": true,
+  "denied_startup_directory_deletions_retried": false
+}

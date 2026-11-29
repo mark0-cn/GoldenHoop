@@ -83,6 +83,8 @@ pub struct DriverConfig {
     pub checkpoints: Option<crate::checkpoint::CheckpointStorePolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rootfs: Option<crate::machine::RootfsCapturePolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_volumes: Option<crate::volumes::NativeVolumeStoreConfig>,
     pub max_resources: ResourceLimits,
     #[serde(default)]
     pub capacity: HostCapacity,
@@ -131,6 +133,18 @@ impl DriverConfig {
             policy.validate()?;
             if policy.disk_budget_bytes < self.artifacts.rootfs.size {
                 return Err(invalid("native disk budget is smaller than its fixed image").into());
+            }
+        }
+        if let Some(volumes) = &self.native_volumes {
+            volumes.validate()?;
+            if volumes.path == self.data_root
+                || volumes.path.starts_with(self.data_root.join("vm"))
+                || volumes.policy.profile != PROFILE
+            {
+                return Err(invalid(
+                    "native volume store/profile overlaps VM-owned allocation paths",
+                )
+                .into());
             }
         }
         Ok(())
@@ -205,6 +219,8 @@ pub(crate) struct VmJournal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rootfs_boot: Option<RootfsBootBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_boot: Option<crate::volumes::VolumeBootBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_probe_context_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_hold: Option<Uuid>,
@@ -243,6 +259,21 @@ impl VmJournal {
             || self.owner.boot_deadline_ns <= boottime_ns()?)
     }
     pub fn validate(&self, cfg: &DriverConfig, id: Uuid) -> Result<()> {
+        if let Some(volumes) = &self.volume_boot {
+            volumes.validate(cfg.installation_id, id)?;
+            if cfg.native_volumes.is_none()
+                || volumes
+                    .guest
+                    .as_ref()
+                    .is_some_and(|guest| guest.generation != self.owner.generation)
+                || self.restore.is_some()
+                || self.rootfs_boot.is_some()
+            {
+                return Err(
+                    invalid("native VM volume configuration or boot origin differs").into(),
+                );
+            }
+        }
         if self.format != 1
             || self.owner.installation_id != cfg.installation_id
             || self.owner.sandbox_id != id
@@ -471,6 +502,11 @@ pub enum DriverCall {
         sandbox: Sandbox,
         request: CreateSandbox,
     },
+    CreateWithVolumes {
+        sandbox: Sandbox,
+        request: CreateSandbox,
+        attachments: Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachment>,
+    },
     Inspect {
         handle: goldenhoop_runtime::RuntimeHandle,
     },
@@ -575,6 +611,16 @@ pub async fn run_driver_call(config: PathBuf, request: PathBuf) -> Result<serde_
             DriverCall::Create { sandbox, request } => {
                 serde_json::to_value(driver.create(&sandbox, &request).await?).unwrap()
             }
+            DriverCall::CreateWithVolumes {
+                sandbox,
+                request,
+                attachments,
+            } => serde_json::to_value(
+                driver
+                    .create_with_volumes(&sandbox, &request, attachments)
+                    .await?,
+            )
+            .unwrap(),
             DriverCall::Inspect { handle } => {
                 serde_json::to_value(driver.inspect(&handle).await?).unwrap()
             }

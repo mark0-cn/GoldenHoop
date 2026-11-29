@@ -113,6 +113,51 @@ pub(super) fn profile(cfg: &DriverConfig) -> RuntimeProfile {
 }
 
 impl NativeEngine {
+    pub(super) async fn create_with_volumes(
+        &self,
+        sandbox: &Sandbox,
+        request: &CreateSandbox,
+        mut attachments: Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachment>,
+    ) -> std::result::Result<RuntimeHandle, ApiError> {
+        let binding = (|| -> Result<crate::volumes::VolumeBootBinding> {
+            let config = self.inner.cfg.native_volumes.as_ref().ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::UnsupportedCapability,
+                    "native volumes are not configured",
+                )
+            })?;
+            let store = config.open(self.inner.cfg.installation_id)?;
+            attachments.sort_by(|a, b| a.mount_name.cmp(&b.mount_name));
+            let binding = crate::volumes::VolumeBootBinding {
+                store: store.store_id(),
+                requests: attachments,
+                guest: None,
+            };
+            binding.validate(self.inner.cfg.installation_id, sandbox.id)?;
+            for attachment in &binding.requests {
+                let ready = store.observe_ready(&attachment.volume)?;
+                if goldenhoop_runtime::volumes::ManagedVolumeAttachment::reference_fingerprint(
+                    ready.reference(),
+                )? != attachment.reference_sha256
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::Conflict,
+                        "native original volume reference differs",
+                    )
+                    .into());
+                }
+            }
+            Ok(binding)
+        })()
+        .map_err(|error| {
+            error
+                .downcast_ref::<ApiError>()
+                .cloned()
+                .unwrap_or_else(|| unavailable(error))
+        })?;
+        self.create_with_input(sandbox, request, None, None, None, Some(binding))
+            .await
+    }
     async fn check_input(&self, input: &image::Input) -> Result<()> {
         let policy = self
             .inner
@@ -175,6 +220,7 @@ impl NativeEngine {
             Some(image::Input { info, file }),
             None,
             None,
+            None,
         )
         .await
     }
@@ -185,15 +231,23 @@ impl NativeEngine {
         input: Option<image::Input>,
         restore_request: Option<&ManagedRestoreRequest>,
         rootfs_request: Option<&RootfsBootRequest>,
+        volumes: Option<crate::volumes::VolumeBootBinding>,
     ) -> std::result::Result<RuntimeHandle, ApiError> {
-        self.create_with_input_observed(sandbox, request, input, restore_request, rootfs_request)
-            .await
-            .map_err(|error| {
-                error
-                    .downcast_ref::<ApiError>()
-                    .cloned()
-                    .unwrap_or_else(|| unavailable(error))
-            })
+        self.create_with_input_observed(
+            sandbox,
+            request,
+            input,
+            restore_request,
+            rootfs_request,
+            volumes,
+        )
+        .await
+        .map_err(|error| {
+            error
+                .downcast_ref::<ApiError>()
+                .cloned()
+                .unwrap_or_else(|| unavailable(error))
+        })
     }
     async fn create_with_input_observed(
         &self,
@@ -202,11 +256,17 @@ impl NativeEngine {
         input: Option<image::Input>,
         restore_request: Option<&ManagedRestoreRequest>,
         rootfs_request: Option<&RootfsBootRequest>,
+        volumes: Option<crate::volumes::VolumeBootBinding>,
     ) -> Result<RuntimeHandle> {
         let lock = self.vm_lock(sandbox.id).await;
         let _guard = lock.lock().await;
         let result = async {
             self.require_restore_target_open(sandbox.id)?;
+            if volumes.is_some() && (restore_request.is_some() || rootfs_request.is_some()) {
+                return Err(
+                    invalid("native data volumes require an independent fresh VM boot").into(),
+                );
+            }
             let restore = match restore_request {
                 Some(request) => Some(self.restore_binding(request).await?),
                 None => None,
@@ -220,7 +280,7 @@ impl NativeEngine {
             let rootfs = rootfs_request
                 .map(|request| self.rootfs_boot_binding(request))
                 .transpose()?;
-            self.create_owned(sandbox, request, input, restore, rootfs)
+            self.create_owned(sandbox, request, input, restore, rootfs, volumes.clone())
                 .await
         }
         .await;
@@ -230,7 +290,11 @@ impl NativeEngine {
                 Some(request) => request.digest(),
                 None => request_digest(request),
             },
-        };
+        }
+        .and_then(|base| match &volumes {
+            Some(binding) => binding.digest(&base),
+            None => Ok(base),
+        });
         if result.is_err()
             && let Ok(mut record) = self.load(sandbox.id)
             && !record.ever_ready
@@ -263,6 +327,9 @@ impl NativeEngine {
         }
         if cfg.rootfs.is_some() {
             cfg.rootfs_store()?;
+        }
+        if let Some(volumes) = &cfg.native_volumes {
+            volumes.open(cfg.installation_id)?;
         }
         // Verify the actual helper before granting it root lifecycle authority.
         if digest(trusted_file(&cfg.supervisor.path)?)?
@@ -774,6 +841,7 @@ impl NativeEngine {
         mut input: Option<image::Input>,
         restore: Option<RestoreBinding>,
         rootfs_boot: Option<RootfsBootBinding>,
+        volume_boot: Option<crate::volumes::VolumeBootBinding>,
     ) -> Result<RuntimeHandle> {
         let cfg = &self.inner.cfg;
         let original_restore = (restore.is_some() || rootfs_boot.is_some())
@@ -814,7 +882,7 @@ impl NativeEngine {
             Capability::RootfsSnapshot,
             Capability::TemplateStartup,
         ] {
-            if observed.capabilities.contains(&capability) {
+            if volume_boot.is_none() && observed.capabilities.contains(&capability) {
                 supported.insert(capability);
             }
         }
@@ -850,9 +918,30 @@ impl NativeEngine {
                 None => request_digest(request)?,
             },
         };
+        let digest = match &volume_boot {
+            Some(binding) => {
+                binding.validate(cfg.installation_id, sandbox.id)?;
+                if restore.is_some() || rootfs_boot.is_some() || binding.guest.is_some() {
+                    return Err(invalid("native initial volume boot intent differs").into());
+                }
+                binding.digest(&digest)?
+            }
+            None => digest,
+        };
         let path = cfg.record_path(sandbox.id);
         if path.try_exists()? {
             let mut record = self.load(sandbox.id)?;
+            if record.volume_boot.is_some() != volume_boot.is_some()
+                || record
+                    .volume_boot
+                    .as_ref()
+                    .zip(volume_boot.as_ref())
+                    .is_some_and(|(a, b)| !a.same_intent(b))
+            {
+                return Err(
+                    ApiError::new(ErrorCode::Conflict, "native VM volume intent differs").into(),
+                );
+            }
             if record.rootfs_boot.is_some() != rootfs_boot.is_some()
                 || record
                     .rootfs_boot
@@ -1066,6 +1155,7 @@ impl NativeEngine {
             },
             selected_image: input.as_ref().map(|input| input.info.clone()),
             rootfs_boot,
+            volume_boot,
             capture_hold: None,
             rootfs_hold: None,
             restore,
@@ -1187,14 +1277,28 @@ impl NativeEngine {
 
     fn physical_absence(&self, record: &VmJournal) -> Result<bool> {
         let paths = self.inner.cfg.paths(record.owner.generation)?;
-        Ok(super::recovery::absent(&paths.root)?
+        let gone = super::recovery::absent(&paths.root)?
             && super::recovery::absent(&paths.vm_cgroup)?
             && super::recovery::absent(&paths.supervisor_cgroup)?
             && self.supervisor_gone(record)?
             && !matches!(
                 self.child_state(record.owner.sandbox_id, record.supervisor.as_ref())?,
                 ChildState::Running
-            ))
+            );
+        if !gone {
+            return Ok(false);
+        }
+        match &record.volume_boot {
+            None => Ok(true),
+            Some(binding) => self
+                .inner
+                .cfg
+                .native_volumes
+                .as_ref()
+                .ok_or_else(|| invalid("original native VM volume store configuration absent"))?
+                .open(self.inner.cfg.installation_id)?
+                .aliases_collected(&record.owner, record.vm_root.as_ref(), binding),
+        }
     }
 
     fn supervisor_gone(&self, record: &VmJournal) -> Result<bool> {
@@ -1304,7 +1408,7 @@ impl NativeEngine {
     }
 
     async fn remove_owned(&self, record: &VmJournal) -> Result<()> {
-        if record.phase == "vm_collected" {
+        if record.phase == "vm_collected" && self.physical_absence(record)? {
             return self.settle_collected(record).await;
         }
         if self.physical_absence(record)? {
@@ -1410,6 +1514,7 @@ impl NativeEngine {
         let machine = Machine::recover(&self.inner.cfg, self.load(record.owner.sandbox_id)?)?;
         let agent = machine.agent()?;
         let info = agent.control_info().await?;
+        machine.validate_volume_guest(&info)?;
         if info.pids != record.resources.pids || record.expired()? {
             return Err(invalid("native guest limits or absolute lifetime mismatch").into());
         }
@@ -1643,7 +1748,7 @@ impl RuntimeDriver for NativeEngine {
         sandbox: &Sandbox,
         request: &CreateSandbox,
     ) -> std::result::Result<RuntimeHandle, ApiError> {
-        self.create_with_input(sandbox, request, None, None, None)
+        self.create_with_input(sandbox, request, None, None, None, None)
             .await
     }
     async fn inspect(
@@ -1797,6 +1902,7 @@ mod recovery_tests {
             pids: 32,
         };
         let cfg = DriverConfig {
+            native_volumes: None,
             installation_id: Uuid::new_v4(),
             data_root: directory.path().join("d"),
             artifacts: BootInput {
@@ -1843,6 +1949,7 @@ mod recovery_tests {
             private_directory(&cfg.data_root.join(name)).unwrap();
         }
         let record = VmJournal {
+            volume_boot: None,
             format: 1,
             owner: VmOwner {
                 installation_id: cfg.installation_id,
@@ -1888,7 +1995,7 @@ mod recovery_tests {
         assert!(!observed[0].authenticated && observed[0].observed_state == ObservedState::Unknown);
         let outcome = tokio::time::timeout(
             Duration::from_millis(80),
-            engine.create_owned(&sandbox, &request, None, None, None),
+            engine.create_owned(&sandbox, &request, None, None, None, None),
         )
         .await;
         let unchanged = std::fs::read(cfg.record_path(id)).unwrap() == snapshot;

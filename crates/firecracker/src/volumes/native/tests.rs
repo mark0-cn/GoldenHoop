@@ -39,6 +39,9 @@ fn request(store: &NativeVolumeStore) -> ManagedVolumeRequest {
     }
 }
 fn fixture() -> Option<(tempfile::TempDir, NativeVolumeStore)> {
+    fixture_version(false)
+}
+fn fixture_version(legacy: bool) -> Option<(tempfile::TempDir, NativeVolumeStore)> {
     if unsafe { libc::geteuid() } != 0 {
         return None;
     }
@@ -47,9 +50,16 @@ fn fixture() -> Option<(tempfile::TempDir, NativeVolumeStore)> {
         .tempdir_in("/var/lib")
         .unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let store =
-        NativeVolumeStore::initialize(&directory.path().join("store"), Uuid::new_v4(), policy())
-            .unwrap();
+    let path = directory.path().join("store");
+    let installation = Uuid::new_v4();
+    let store = if legacy {
+        NativeVolumeStore {
+            root: Root::initialize_legacy(&path, installation).unwrap(),
+            policy: policy(),
+        }
+    } else {
+        NativeVolumeStore::initialize(&path, installation, policy()).unwrap()
+    };
     Some((directory, store))
 }
 fn close(directory: tempfile::TempDir) {
@@ -163,6 +173,124 @@ fn protected_root_refuses_foreign_installations_reinitialization_and_replaced_qu
     assert!(NativeVolumeStore::open(&path, installation, policy()).is_err());
     assert!(store.reserve(&request(&store), false).is_err());
     assert_eq!(std::fs::read(&quota).unwrap(), bytes);
+    close(directory);
+}
+
+#[tokio::test]
+async fn explicit_legacy_upgrade_preserves_mutable_ready_data_and_fences_cached_old_roots() {
+    let Some((directory, old)) = fixture_version(true) else {
+        return;
+    };
+    let path = directory.path().join("store");
+    let installation = old.root.installation();
+    let store_id = old.root.store();
+    let root_identity = BackingIdentity::of(&File::open(&path).unwrap()).unwrap();
+    let quota_identity =
+        BackingIdentity::of(&File::open(path.join("quota.lock")).unwrap()).unwrap();
+    let request = request(&old);
+    let reference = ready_fixture(&old, &request);
+    let scope = old.root.scope(request.volume).unwrap();
+    let record = old.load(&scope, &request).unwrap().unwrap();
+    let mut data = scope
+        .owned(record.disk.as_ref().unwrap(), true)
+        .unwrap()
+        .unwrap();
+    data.write_all(b"mutable original data before explicit upgrade")
+        .unwrap();
+    data.sync_all().unwrap();
+    data.rewind().unwrap();
+    let before =
+        crate::fileio::digest_exact(data.try_clone().unwrap(), request.spec.capacity_bytes)
+            .unwrap();
+    let lease = attachment(&request, &reference, false);
+    old.reserve_attachment(&lease).unwrap();
+    old.close_attachment(&lease).unwrap();
+    assert!(NativeVolumeStore::open(&path, installation, policy()).is_err());
+    let upgraded = NativeVolumeStore::upgrade(&path, installation, policy()).unwrap();
+    assert_eq!(upgraded.root.version(), 2);
+    assert_eq!(upgraded.root.store(), store_id);
+    assert_eq!(
+        BackingIdentity::of(&File::open(&path).unwrap()).unwrap(),
+        root_identity
+    );
+    assert_eq!(
+        BackingIdentity::of(&File::open(path.join("quota.lock")).unwrap()).unwrap(),
+        quota_identity
+    );
+    assert_eq!(
+        upgraded.observe_ready(&request).unwrap().reference(),
+        &reference.value().unwrap()
+    );
+    data.rewind().unwrap();
+    assert_eq!(
+        crate::fileio::digest_exact(data.try_clone().unwrap(), request.spec.capacity_bytes)
+            .unwrap(),
+        before
+    );
+    assert!(old.root.current().is_err());
+    assert!(old.close_attachment(&lease).is_err());
+    assert!(old.collect(&request).await.is_err());
+    assert_eq!(data.metadata().unwrap().nlink(), 1);
+    assert!(upgraded.reserve_attachment(&lease).unwrap().closed);
+    let retry = NativeVolumeStore::upgrade(&path, installation, policy()).unwrap();
+    assert_eq!(
+        retry.observe_ready(&request).unwrap().reference(),
+        &reference.value().unwrap()
+    );
+    upgraded.collect(&request).await.unwrap();
+    assert_eq!(data.metadata().unwrap().nlink(), 0);
+    close(directory);
+}
+
+#[tokio::test]
+async fn legacy_upgrade_refuses_uncertain_producers_and_open_leases_without_reformatting() {
+    let Some((directory, old)) = fixture_version(true) else {
+        return;
+    };
+    let path = directory.path().join("store");
+    let installation = old.root.installation();
+    let uncertain = request(&old);
+    let (scope, guard, record, _) = old.reserve(&uncertain, false).unwrap();
+    drop(guard);
+    let bytes = serde_json::to_vec(&record).unwrap();
+    assert!(NativeVolumeStore::upgrade(&path, installation, policy()).is_err());
+    assert!(old.root.current().is_ok());
+    assert_eq!(
+        serde_json::to_vec(&old.load(&scope, &uncertain).unwrap().unwrap()).unwrap(),
+        bytes
+    );
+    assert!(!scope.exists(&volume_disk(uncertain.volume)).unwrap());
+    old.collect(&uncertain).await.unwrap();
+    let ready = request(&old);
+    let reference = ready_fixture(&old, &ready);
+    let lease = attachment(&ready, &reference, true);
+    old.reserve_attachment(&lease).unwrap();
+    assert!(NativeVolumeStore::upgrade(&path, installation, policy()).is_err());
+    assert!(old.root.current().is_ok());
+    assert!(!old.reserve_attachment(&lease).unwrap().closed);
+    assert_eq!(
+        old.observe_ready(&ready).unwrap().reference(),
+        &reference.value().unwrap()
+    );
+    old.close_attachment(&lease).unwrap();
+    let upgraded = NativeVolumeStore::upgrade(&path, installation, policy()).unwrap();
+    upgraded.collect(&ready).await.unwrap();
+    close(directory);
+}
+
+#[test]
+fn legacy_root_version_publication_requires_the_original_exclusive_quota_guard() {
+    let Some((directory, old)) = fixture_version(true) else {
+        return;
+    };
+    let shared = old.root.quota(false).unwrap();
+    assert!(old.root.publish_upgrade(&shared).is_err());
+    assert!(old.root.current().is_ok());
+    drop(shared);
+    let path = directory.path().join("store");
+    let upgraded = NativeVolumeStore::upgrade(&path, old.root.installation(), policy()).unwrap();
+    assert_eq!(upgraded.root.version(), 2);
+    assert!(old.root.quota(true).is_err());
     close(directory);
 }
 #[test]

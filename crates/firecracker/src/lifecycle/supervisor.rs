@@ -304,6 +304,7 @@ async fn call(machine: &mut Machine, stream: UnixStream, cfg: &DriverConfig) -> 
             return Ok(ObservedState::Exited);
         }
         machine.check_expiry()?;
+        machine.verify_volume_mounts()?;
         let api = machine.api()?;
         match request.operation {
             SupervisorOperation::Status => (),
@@ -547,6 +548,7 @@ mod tests {
             pids: 32,
         };
         let cfg = DriverConfig {
+            native_volumes: None,
             installation_id: Uuid::new_v4(),
             data_root: directory.path().into(),
             artifacts: BootInput {
@@ -570,6 +572,7 @@ mod tests {
         cfg.validate().unwrap();
         let hold = Uuid::new_v4();
         let record = VmJournal {
+            volume_boot: None,
             format: 1,
             owner: VmOwner {
                 installation_id: cfg.installation_id,

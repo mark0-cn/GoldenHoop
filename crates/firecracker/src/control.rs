@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 mod rootfs;
+pub mod volume_boot;
 pub use rootfs::{GuestFilesystemState, GuestRootFilesystem, GuestRootfsBarrierInfo};
 
 pub const GUEST_CONTROL_VERSION: u16 = 3;
@@ -151,12 +152,15 @@ pub struct GuestControlInfo {
     pub host_cid: u32,
     pub no_new_privileges: bool,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volumes: Option<volume_boot::GuestVolumeMountReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuestBootIdentity {
     pub pids: u32,
     pub generation: Option<Uuid>,
+    pub volumes: Option<volume_boot::GuestVolumeBoot>,
 }
 
 impl GuestBootIdentity {
@@ -166,6 +170,7 @@ impl GuestBootIdentity {
         }
         let mut pids = None;
         let mut generation = None;
+        let mut volumes = None;
         for word in cmdline
             .split_whitespace()
             .filter(|word| word.starts_with("goldenhoop."))
@@ -185,6 +190,10 @@ impl GuestBootIdentity {
                     return Err("ambiguous guest generation argument");
                 }
                 generation = Some(parsed);
+            } else if let Some(value) = word.strip_prefix("goldenhoop.volumes=") {
+                if volumes.replace(value).is_some() {
+                    return Err("ambiguous guest volume boot argument");
+                }
             } else {
                 return Err("unknown guest boot argument");
             }
@@ -193,7 +202,19 @@ impl GuestBootIdentity {
         if !(16..=65535).contains(&pids) {
             return Err("guest task argument outside supported limits");
         }
-        Ok(Self { pids, generation })
+        let volumes = volumes
+            .map(|value| {
+                volume_boot::GuestVolumeBoot::decode(
+                    value,
+                    generation.ok_or("guest volume boot requires its exact generation")?,
+                )
+            })
+            .transpose()?;
+        Ok(Self {
+            pids,
+            generation,
+            volumes,
+        })
     }
 }
 

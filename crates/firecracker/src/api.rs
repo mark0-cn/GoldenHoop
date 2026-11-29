@@ -122,6 +122,26 @@ impl ApiClient {
     pub async fn configure_root(&self, value: &RootDrive) -> Result<(), CallError> {
         self.mutate(Method::PUT, "/drives/rootfs", value).await
     }
+    pub async fn configure_data(&self, value: &crate::models::DataDrive) -> Result<(), CallError> {
+        let endpoint = match value.id() {
+            "gh-volume-0" => "/drives/gh-volume-0",
+            "gh-volume-1" => "/drives/gh-volume-1",
+            "gh-volume-2" => "/drives/gh-volume-2",
+            "gh-volume-3" => "/drives/gh-volume-3",
+            "gh-volume-4" => "/drives/gh-volume-4",
+            "gh-volume-5" => "/drives/gh-volume-5",
+            "gh-volume-6" => "/drives/gh-volume-6",
+            "gh-volume-7" => "/drives/gh-volume-7",
+            _ => {
+                return Err(CallError::new(
+                    DispatchState::NotSent,
+                    ErrorCode::InvalidRequest,
+                    "native data drive slot differs",
+                ));
+            }
+        };
+        self.mutate(Method::PUT, endpoint, value).await
+    }
 
     pub async fn configure_vsock(&self, value: &Vsock) -> Result<(), CallError> {
         self.mutate(Method::PUT, "/vsock", value).await

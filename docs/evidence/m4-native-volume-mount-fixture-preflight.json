@@ -1,0 +1,34 @@
+{
+  "timestamp": "2026-11-29T16:59:09.864343+00:00",
+  "result": "passed_static_checks",
+  "files_sha256": {
+    "tests/firecracker_native_volume_contract.py": "777bdb634be5dda19455ba293c994b48faeab4435dcd591c65f70cceaf462f74",
+    ".github/workflows/firecracker-native-volumes.yml": "a76999e44141d5be103197b729b17cee6b24a5e9b2256f9e9566211810f0297c"
+  },
+  "planned_actual_cases": [
+    "actual_runsc_formatted_backings_before_vm_boot",
+    "actual_jail_aliases_vmm_drives_and_pid1_inventory_before_ready",
+    "changed_attachment_intent_preserves_original_live_vm",
+    "guest_rw_roundtrip_ro_kernel_write_denial_and_anchor_rename_refusal",
+    "pause_resume_retains_original_volume_data",
+    "manager_sigkill_adopts_original_supervisor_and_mounts_without_republication",
+    "foreign_same_inode_bind_mount_survives_product_collection_refusal",
+    "fixture_collects_only_its_original_foreign_mount_before_product_retry",
+    "first_vm_positive_process_cgroup_mount_and_lease_collection",
+    "fresh_rw_guest_recovers_original_ext4_data_after_prior_vmm_collection",
+    "native_collection_refuses_original_live_vm_leases",
+    "original_supervisor_sigkill_then_original_vm_and_mount_collection",
+    "original_backings_collected_only_after_all_vm_aliases_and_leases_close"
+  ],
+  "cli_help_sha256": "7964ede1e024588cab09f67e5bb7512eba299989b607e813e1ff4cf1d8966912",
+  "actual_kvm_volume_boot": "unverified",
+  "public_volume_capability": false,
+  "volume_snapshot_acceptance": "unverified",
+  "product_metadata_modified_by_fixture": false,
+  "hardware_dispatch_count": 0,
+  "superseded_static_preflight_sha256": "9356f942e7aeaab74f9d41acff86439834773016b9cde8673d827762fe652974",
+  "superseded_fixture_hashes": {
+    "tests/firecracker_native_volume_contract.py": "79662b572c0d3cc6682a696eac5cb57bbf8400c40e95f017662761b6a9c3896a",
+    ".github/workflows/firecracker-native-volumes.yml": "a76999e44141d5be103197b729b17cee6b24a5e9b2256f9e9566211810f0297c"
+  }
+}

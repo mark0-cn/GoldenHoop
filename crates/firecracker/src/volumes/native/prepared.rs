@@ -5,15 +5,15 @@
 use super::*;
 use std::os::fd::FromRawFd;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct MountContext {
+pub(super) struct MountContext {
     boot: Uuid,
     namespace_device: u64,
     namespace_inode: u64,
 }
 impl MountContext {
-    fn current() -> Result<Self> {
+    pub(super) fn current() -> Result<Self> {
         let namespace = std::fs::metadata("/proc/thread-self/ns/mnt")?;
         let boot =
             Uuid::parse_str(std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?.trim())?;
@@ -54,10 +54,10 @@ pub struct NativeMountPreparationObservation {
 /// Named exposure will require an upgraded persistent store format first.
 pub struct NativePreparedAttachment {
     // Rust drops fields in declaration order: no mount survives guard release.
-    mount: File,
-    _original_lease: File,
-    request: ManagedVolumeAttachment,
-    reference: NativeVolumeReference,
+    pub(super) mount: File,
+    pub(super) _original_lease: File,
+    pub(super) request: ManagedVolumeAttachment,
+    pub(super) reference: NativeVolumeReference,
     observation: NativeMountPreparationObservation,
 }
 impl NativePreparedAttachment {
@@ -67,56 +67,64 @@ impl NativePreparedAttachment {
         {
             return Err(invalid("original detached mount or namespace differs").into());
         }
-        let metadata = self.mount.metadata()?;
-        if BackingIdentity::of(&self.mount)? != self.reference.backing
-            || !metadata.is_file()
-            || metadata.uid() != 0
-            || metadata.gid() != VMM_GROUP
-            || metadata.mode() & 0o7777 != 0o660
-            || metadata.nlink() != 1
-            || metadata.len() != self.request.volume.spec.capacity_bytes
-        {
-            return Err(invalid(
-                "detached mount original backing identity, owner or extent differs",
-            )
-            .into());
-        }
-        require_flags(&self.mount, self.request.read_only)?;
-        let flags = unsafe { libc::fcntl(self.mount.as_raw_fd(), libc::F_GETFD) };
-        if flags < 0 || flags & libc::FD_CLOEXEC == 0 {
-            return Err(invalid("detached mount descriptor inheritance differs").into());
-        }
-        // Observe actual write access through this mount, without writing a byte
-        // and without returning that temporary descriptor to the caller.
-        let opened = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_CLOEXEC | libc::O_NONBLOCK)
-            .open(format!("/proc/self/fd/{}", self.mount.as_raw_fd()));
-        match (self.request.read_only, opened) {
-            (true, Err(error)) if error.raw_os_error() == Some(libc::EROFS) => (),
-            (false, Ok(file)) => {
-                if BackingIdentity::of(&file)? != self.reference.backing {
-                    return Err(invalid("mount write probe opened another inode").into());
-                }
-            }
-            (_, Err(error)) => return Err(error.into()),
-            (true, Ok(_)) => {
-                return Err(invalid("read-only detached mount allowed a writable open").into());
-            }
-        }
+        verify_mount(&self.mount, &self.request, &self.reference)?;
         Ok(self.observation.clone())
     }
 }
 
-fn unsupported(message: &str) -> Box<dyn std::error::Error + Send + Sync> {
+pub(super) fn verify_mount(
+    mount: &File,
+    request: &ManagedVolumeAttachment,
+    reference: &NativeVolumeReference,
+) -> Result<()> {
+    let metadata = mount.metadata()?;
+    if BackingIdentity::of(mount)? != reference.backing
+        || !metadata.is_file()
+        || metadata.uid() != 0
+        || metadata.gid() != VMM_GROUP
+        || metadata.mode() & 0o7777 != 0o660
+        || metadata.nlink() != 1
+        || metadata.len() != request.volume.spec.capacity_bytes
+    {
+        return Err(
+            invalid("detached mount original backing identity, owner or extent differs").into(),
+        );
+    }
+    require_flags(mount, request.read_only)?;
+    let flags = unsafe { libc::fcntl(mount.as_raw_fd(), libc::F_GETFD) };
+    if flags < 0 || flags & libc::FD_CLOEXEC == 0 {
+        return Err(invalid("detached mount descriptor inheritance differs").into());
+    }
+    // Observe actual write access through this mount, without writing a byte
+    // and without returning that temporary descriptor to the caller.
+    let opened = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .open(format!("/proc/self/fd/{}", mount.as_raw_fd()));
+    match (request.read_only, opened) {
+        (true, Err(error)) if error.raw_os_error() == Some(libc::EROFS) => (),
+        (false, Ok(file)) => {
+            if BackingIdentity::of(&file)? != reference.backing {
+                return Err(invalid("mount write probe opened another inode").into());
+            }
+        }
+        (_, Err(error)) => return Err(error.into()),
+        (true, Ok(_)) => {
+            return Err(invalid("read-only detached mount allowed a writable open").into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn unsupported(message: &str) -> Box<dyn std::error::Error + Send + Sync> {
     goldenhoop_protocol::ApiError::new(
         goldenhoop_protocol::ErrorCode::UnsupportedCapability,
         message,
     )
     .into()
 }
-fn unique_mount(file: &File) -> Result<u64> {
+pub(super) fn unique_mount(file: &File) -> Result<u64> {
     let mut value = std::mem::MaybeUninit::<libc::statx>::zeroed();
     let result = unsafe {
         libc::statx(
@@ -147,14 +155,14 @@ fn unique_mount(file: &File) -> Result<u64> {
     }
     Ok(value.stx_mnt_id)
 }
-fn mount_flags(file: &File) -> Result<libc::c_ulong> {
+pub(super) fn mount_flags(file: &File) -> Result<libc::c_ulong> {
     let mut value = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     if unsafe { libc::fstatvfs(file.as_raw_fd(), value.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error().into());
     }
     Ok(unsafe { value.assume_init() }.f_flag)
 }
-fn require_flags(file: &File, read_only: bool) -> Result<()> {
+pub(super) fn require_flags(file: &File, read_only: bool) -> Result<()> {
     let flags = mount_flags(file)?;
     for (bit, expected) in [
         (libc::ST_RDONLY, read_only),
@@ -232,6 +240,13 @@ impl NativeVolumeStore {
         &self,
         request: &ManagedVolumeAttachment,
     ) -> Result<NativePreparedAttachment> {
+        self.prepare_attachment_for(request, None)
+    }
+    pub(super) fn prepare_attachment_for(
+        &self,
+        request: &ManagedVolumeAttachment,
+        alias: Option<Uuid>,
+    ) -> Result<NativePreparedAttachment> {
         request.validate()?;
         self.request(&request.volume)?;
         let _quota = self.root.quota(true)?;
@@ -265,7 +280,7 @@ impl NativeVolumeStore {
             .read(&lease_record(request.attachment))?
             .ok_or_else(|| invalid("original attachment reservation absent"))?;
         lease.validate(&self.root)?;
-        if lease.request != *request || lease.closed || lease.dispatched {
+        if lease.request != *request || lease.closed || lease.dispatched || lease.alias != alias {
             return Err(invalid("original mount reservation is closed or differs").into());
         }
         let header = LeaseHeader {

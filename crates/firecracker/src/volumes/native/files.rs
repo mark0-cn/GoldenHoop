@@ -206,6 +206,11 @@ pub(super) struct Root {
     file: File,
     binding: Binding,
 }
+pub(super) struct QuotaGuard {
+    file: File,
+    binding: Binding,
+    exclusive: bool,
+}
 pub(super) struct Scope {
     path: PathBuf,
     file: File,
@@ -229,8 +234,18 @@ pub(super) fn lease_mutex(id: Uuid) -> String {
 }
 impl Root {
     pub(super) fn initialize(path: &Path, installation: Uuid) -> Result<Self> {
+        Self::initialize_version(path, installation, 2)
+    }
+    #[cfg(test)]
+    pub(super) fn initialize_legacy(path: &Path, installation: Uuid) -> Result<Self> {
+        Self::initialize_version(path, installation, 1)
+    }
+    fn initialize_version(path: &Path, installation: Uuid, format: u16) -> Result<Self> {
         if installation.is_nil() {
             return Err(invalid("nil native volume installation").into());
+        }
+        if !matches!(format, 1 | 2) {
+            return Err(invalid("unsupported native volume root version").into());
         }
         let parent = parent(path)?;
         let name = component(
@@ -255,7 +270,7 @@ impl Root {
             .ok_or_else(|| invalid("native volume quota absent"))?;
         trusted_metadata(&quota)?;
         let binding = Binding {
-            format: 1,
+            format,
             installation,
             store,
             path: path.to_owned(),
@@ -281,9 +296,15 @@ impl Root {
         file.sync_all()?;
         attach(&file, ROOT, &binding)?;
         parent.sync_all()?;
-        Self::open(path, installation)
+        Self::open_version(path, installation, format == 1)
     }
     pub(super) fn open(path: &Path, installation: Uuid) -> Result<Self> {
+        Self::open_version(path, installation, false)
+    }
+    pub(super) fn open_for_upgrade(path: &Path, installation: Uuid) -> Result<Self> {
+        Self::open_version(path, installation, true)
+    }
+    fn open_version(path: &Path, installation: Uuid, allow_legacy: bool) -> Result<Self> {
         let parent = parent(path)?;
         let name = path
             .file_name()
@@ -291,7 +312,7 @@ impl Root {
             .ok_or_else(|| invalid("native volume root name absent"))?;
         let file = directory(&parent, name)?;
         let binding: Binding = attribute(&file, ROOT)?;
-        if binding.format != 1
+        if !matches!(binding.format, 1 | 2)
             || binding.installation != installation
             || installation.is_nil()
             || binding.store.is_nil()
@@ -300,6 +321,11 @@ impl Root {
             || binding.directory != BackingIdentity::of(&file)?
         {
             return Err(invalid("native volume store persistent identity differs").into());
+        }
+        if binding.format == 1 && !allow_legacy {
+            return Err(
+                invalid("native volume format1 requires explicit settled-store upgrade").into(),
+            );
         }
         let root = Self {
             path: path.to_owned(),
@@ -331,7 +357,18 @@ impl Root {
     pub(super) fn installation(&self) -> Uuid {
         self.binding.installation
     }
-    pub(super) fn quota(&self, exclusive: bool) -> Result<File> {
+    pub(super) fn version(&self) -> u16 {
+        self.binding.format
+    }
+    pub(super) fn sync_named_admission(&self) -> Result<()> {
+        self.current()?;
+        if self.version() != 2 {
+            return Err(invalid("native named mounts require upgraded format2").into());
+        }
+        self.file.sync_all()?;
+        self.current()
+    }
+    pub(super) fn quota(&self, exclusive: bool) -> Result<QuotaGuard> {
         self.current()?;
         let file = open_child(&self.file, "quota.lock", libc::O_RDWR)?
             .ok_or_else(|| invalid("native volume quota mutex absent; no replacement created"))?;
@@ -349,7 +386,58 @@ impl Root {
             return Err(invalid("native volume quota binding differs").into());
         }
         lock(&file, exclusive)?;
-        Ok(file)
+        // An older cached root may have inspected the binding immediately
+        // before another process acquired this mutex and upgraded the store.
+        self.current()?;
+        let named = open_child(&self.file, "quota.lock", libc::O_RDONLY)?
+            .ok_or_else(|| invalid("original native quota mutex disappeared"))?;
+        trusted_metadata(&named)?;
+        if BackingIdentity::of(&named)? != self.binding.quota {
+            return Err(invalid("native quota mutex changed during admission").into());
+        }
+        Ok(QuotaGuard {
+            file,
+            binding: self.binding.clone(),
+            exclusive,
+        })
+    }
+    pub(super) fn publish_upgrade(&self, guard: &QuotaGuard) -> Result<Self> {
+        self.current()?;
+        if self.binding.format != 1
+            || !guard.exclusive
+            || guard.binding != self.binding
+            || BackingIdentity::of(&guard.file)? != self.binding.quota
+        {
+            return Err(
+                invalid("native root upgrade lacks its original format1 quota guard").into(),
+            );
+        }
+        let mut binding = self.binding.clone();
+        binding.format = 2;
+        let bytes = serde_json::to_vec(&binding)?;
+        if bytes.len() > 16384 {
+            return Err(invalid("native root upgrade receipt exceeds bound").into());
+        }
+        if unsafe {
+            libc::fsetxattr(
+                self.file.as_raw_fd(),
+                ROOT.as_ptr(),
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                libc::XATTR_REPLACE,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error().into());
+        }
+        self.file.sync_all()?;
+        let root = Self {
+            path: self.path.clone(),
+            file: self.file.try_clone()?,
+            binding,
+        };
+        root.current()?;
+        Ok(root)
     }
     pub(super) fn scope(&self, id: Uuid) -> Result<Scope> {
         self.named_scope(&format!("{:02x}", id.as_bytes()[0]))

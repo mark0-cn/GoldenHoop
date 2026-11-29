@@ -1,0 +1,14 @@
+{
+  "timestamp": "2026-11-29T15:42:08.139391+00:00",
+  "result": "collected",
+  "original_image": {
+    "id": "sha256:56f0fa3ad3a384b5ace6a054121b9bf99b35710f65ecf82e7e609f101a39d770",
+    "tag": "goldenhoop-native-volume-mount-check:cb6b3302-boot-map",
+    "owner": "cb6b3302-0a28-408b-a421-4b906f7f3155",
+    "collection": "required"
+  },
+  "source_report": "m4-native-volume-mount-linux-boot-map.json",
+  "original_image_id_and_tag_absent": true,
+  "useful_vendor_and_build_caches_retained": true,
+  "denied_startup_directory_deletions_retried": false
+}

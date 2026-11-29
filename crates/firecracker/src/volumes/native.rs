@@ -20,9 +20,14 @@ use std::{
     },
     path::{Path, PathBuf},
 };
+mod aliases;
+mod boot;
 mod files;
 mod leases;
 mod prepared;
+mod upgrade;
+pub(crate) use aliases::{NativeNamedVolumeBoot, VolumeBootBinding};
+pub use boot::{NativePreparedVolumeBoot, NativeVolumeBootPreparationObservation};
 pub use prepared::{NativeMountPreparationObservation, NativePreparedAttachment};
 #[cfg(test)]
 mod tests;
@@ -283,6 +288,8 @@ struct LeaseRecord {
     mutex: BackingIdentity,
     closed: bool,
     dispatched: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alias: Option<Uuid>,
 }
 impl LeaseRecord {
     fn validate(&self, root: &Root) -> Result<()> {
@@ -290,10 +297,11 @@ impl LeaseRecord {
         if self.format != 1
             || self.store != root.store()
             || self.request.volume.installation != root.installation()
-            || self.dispatched
+            || self
+                .alias
+                .is_some_and(|id| id.is_nil() || root.version() != 2)
+            || self.dispatched && self.alias.is_none()
         {
-            // This format has no alias dispatch implementation. A future native
-            // mount upgrade must version the store before exposing descriptors.
             return Err(invalid("native volume lease format or dispatch differs").into());
         }
         Ok(())
@@ -311,7 +319,30 @@ pub struct NativeVolumeStore {
     root: Root,
     policy: NativeVolumePolicy,
 }
+impl NativeVolumeStoreConfig {
+    pub(crate) fn validate(&self) -> Result<()> {
+        self.policy.validate()?;
+        if !self.path.is_absolute()
+            || self.path.components().any(|part| {
+                matches!(
+                    part,
+                    std::path::Component::ParentDir | std::path::Component::CurDir
+                )
+            })
+        {
+            return Err(invalid("native volume store must use its protected absolute path").into());
+        }
+        Ok(())
+    }
+    pub(crate) fn open(&self, installation: Uuid) -> Result<NativeVolumeStore> {
+        self.validate()?;
+        NativeVolumeStore::open(&self.path, installation, self.policy.clone())
+    }
+}
 impl NativeVolumeStore {
+    pub fn store_id(&self) -> Uuid {
+        self.root.store()
+    }
     pub fn initialize(path: &Path, installation: Uuid, policy: NativeVolumePolicy) -> Result<Self> {
         policy.validate()?;
         Ok(Self {
@@ -362,6 +393,9 @@ impl NativeVolumeStore {
             {
                 return Err(invalid("pending native lease filename differs").into());
             }
+        } else if name.starts_with("alias-") && (name.ends_with(".json") || name.ends_with(".lock"))
+        {
+            self.validate_alias_pending(scope, name, bytes)?;
         } else {
             return Err(invalid("unexpected native volume metadata publication").into());
         }

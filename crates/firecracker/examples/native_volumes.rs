@@ -19,6 +19,7 @@ struct Args {
 #[derive(Subcommand)]
 enum Action {
     Initialize,
+    Upgrade,
     Provision,
     Inspect,
     ObserveReady,
@@ -76,6 +77,10 @@ async fn execute(
         return Ok(
             json!({"result":"initialized","installation":args.installation,"lease_dispatch_supported":false}),
         );
+    }
+    if matches!(args.action, Action::Upgrade) {
+        NativeVolumeStore::upgrade(&args.root, args.installation, policy)?;
+        return Ok(json!({"result":"upgraded","root_format":2,"lease_dispatch_supported":false}));
     }
     let store = NativeVolumeStore::open(&args.root, args.installation, policy)?;
     let path = args
@@ -135,6 +140,7 @@ async fn execute(
             )
         }
         Action::Initialize
+        | Action::Upgrade
         | Action::ReserveAttachment
         | Action::CloseAttachment
         | Action::PrepareAttachment { .. } => unreachable!(),

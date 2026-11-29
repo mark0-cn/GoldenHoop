@@ -28,6 +28,7 @@ fn fixture() -> (tempfile::TempDir, DriverConfig, VmJournal) {
         pids: 32,
     };
     let cfg = DriverConfig {
+        native_volumes: None,
         installation_id: Uuid::new_v4(),
         data_root: directory.path().to_owned(),
         artifacts: BootInput {
@@ -47,6 +48,7 @@ fn fixture() -> (tempfile::TempDir, DriverConfig, VmJournal) {
     };
     cfg.validate().unwrap();
     let record = VmJournal {
+        volume_boot: None,
         format: 1,
         owner: VmOwner {
             installation_id: cfg.installation_id,
@@ -234,4 +236,41 @@ async fn actual_sigkill_after_root_ack_before_marker_recovers_same_inode() {
 #[tokio::test]
 async fn actual_sigkill_after_marker_unlink_resumes_partial_root_collection() {
     crash_case("delete").await;
+}
+
+#[test]
+fn volume_target_is_prepared_before_jailer_and_replaced_ancestry_is_refused() {
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    let (directory, cfg, seed) = fixture();
+    let paths = cfg.paths(seed.owner.generation).unwrap();
+    let root = Root::create(&paths.root, seed.owner.generation).unwrap();
+    std::fs::create_dir_all(&paths.jail).unwrap();
+    assert!(root.volume_target(&seed.owner).is_err());
+    let target = root.prepare_volume_target(&seed.owner).unwrap();
+    target.require_publisher().unwrap();
+    assert_eq!(target.jail.metadata().unwrap().uid(), 10000);
+    assert_eq!(target.jail.metadata().unwrap().mode() & 0o7777, 0o700);
+    let old = paths.jail.with_file_name("original-root");
+    std::fs::rename(&paths.jail, &old).unwrap();
+    std::fs::create_dir(&paths.jail).unwrap();
+    let replacement = File::open(&paths.jail).unwrap();
+    assert_eq!(
+        unsafe { libc::fchown(replacement.as_raw_fd(), 10000, 10000) },
+        0
+    );
+    replacement
+        .set_permissions(std::fs::Permissions::from_mode(0o700))
+        .unwrap();
+    assert!(target.verify().is_err());
+    std::fs::remove_dir(&paths.jail).unwrap();
+    std::fs::rename(&old, &paths.jail).unwrap();
+    target.verify().unwrap();
+    drop(target);
+    root.remove_all().unwrap();
+    assert!(!paths.root.exists());
+    let path = directory.path().to_owned();
+    directory.close().unwrap();
+    assert!(!path.exists());
 }

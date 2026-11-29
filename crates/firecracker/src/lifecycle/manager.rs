@@ -146,6 +146,7 @@ fn deadline(call: &DriverCall) -> Duration {
     Duration::from_secs(match call {
         DriverCall::Probe => 660,
         DriverCall::Create { .. }
+        | DriverCall::CreateWithVolumes { .. }
         | DriverCall::CheckpointRestore { .. }
         | DriverCall::RootfsBoot { .. }
         | DriverCall::RootfsPin { .. } => 150,
@@ -165,6 +166,21 @@ pub struct FirecrackerDriver {
     profile: Arc<RwLock<RuntimeProfile>>,
 }
 impl FirecrackerDriver {
+    /// Root-only configured native-volume boot. Capability publication remains
+    /// subject to the separate real backend gate.
+    pub async fn create_with_volumes(
+        &self,
+        sandbox: &Sandbox,
+        request: &CreateSandbox,
+        attachments: Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachment>,
+    ) -> std::result::Result<RuntimeHandle, ApiError> {
+        self.call(DriverCall::CreateWithVolumes {
+            sandbox: sandbox.clone(),
+            request: request.clone(),
+            attachments,
+        })
+        .await
+    }
     pub async fn rootfs_reconcile(
         &self,
         handle: &RuntimeHandle,
@@ -871,6 +887,15 @@ async fn dispatch(
         DriverCall::Create { sandbox, request } => {
             serde_json::to_value(engine.create(&sandbox, &request).await?)
         }
+        DriverCall::CreateWithVolumes {
+            sandbox,
+            request,
+            attachments,
+        } => serde_json::to_value(
+            engine
+                .create_with_volumes(&sandbox, &request, attachments)
+                .await?,
+        ),
         DriverCall::Inspect { handle } => serde_json::to_value(engine.inspect(&handle).await?),
         DriverCall::Remove { handle } => {
             engine.remove(&handle).await?;
@@ -1287,6 +1312,7 @@ mod tests {
             size: 1,
         };
         let cfg = DriverConfig {
+            native_volumes: None,
             installation_id: Uuid::new_v4(),
             data_root: "/var/lib/gm".into(),
             artifacts: BootInput {

@@ -78,6 +78,7 @@ fn oversized_unix_endpoints_are_rejected_before_directory_creation() {
         size: 1,
     };
     let cfg = DriverConfig {
+        native_volumes: None,
         installation_id: Uuid::new_v4(),
         data_root: PathBuf::from(format!("/var/lib/{}", "q".repeat(100))),
         artifacts: BootInput {

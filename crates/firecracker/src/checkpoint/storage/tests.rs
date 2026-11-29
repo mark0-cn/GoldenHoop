@@ -721,6 +721,7 @@ fn real_native_collection_closes_lost_writer_ack_only_with_original_collected_re
         .unwrap();
     std::fs::set_permissions(native.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let cfg = DriverConfig {
+        native_volumes: None,
         installation_id: f.cfg.installation,
         data_root: native.path().join("d"),
         artifacts: BootInput {
@@ -766,6 +767,7 @@ fn real_native_collection_closes_lost_writer_ack_only_with_original_collected_re
     let base = f.intent.validate().unwrap();
     assert_eq!(store.reserved_bytes().unwrap(), base + f.intent.disk_bytes);
     let mut journal = VmJournal {
+        volume_boot: None,
         format: 1,
         owner: VmOwner {
             installation_id: cfg.installation_id,
