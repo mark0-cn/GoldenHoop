@@ -3,6 +3,7 @@
 use super::*;
 mod allocation_public;
 mod allocations;
+mod execution_public;
 pub use allocations::StoredTemplateAllocation;
 
 /// Public API boundaries preserve typed errors without private backend text.

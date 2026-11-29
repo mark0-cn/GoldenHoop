@@ -660,6 +660,9 @@ async fn run(args: Args) -> CliResult<u8> {
                     "template_id={id} version_id={version} sandbox_id={} operation_id={}",
                     created.sandbox.id, created.operation.id
                 );
+                if let Some(startup) = &created.startup {
+                    eprintln!("startup_execution_id={}", startup.id);
+                }
                 if no_wait {
                     print_json(&created)?;
                 } else {
@@ -680,6 +683,14 @@ async fn run(args: Args) -> CliResult<u8> {
                         || value.sandbox.state != SandboxState::Running
                         || value.sandbox.cleanup != CleanupState::Pending
                         || value.sandbox.expires_at.timestamp_millis() <= now_millis
+                        || value.startup.as_ref().map(|startup| startup.id)
+                            != created.startup.as_ref().map(|startup| startup.id)
+                        || value.startup.as_ref().is_some_and(|startup| {
+                            !matches!(
+                                startup.state,
+                                ExecutionState::Running | ExecutionState::Succeeded
+                            )
+                        })
                     {
                         return Err(Error::Protocol(
                             "original template target is not confirmed Running",

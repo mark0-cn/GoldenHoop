@@ -23,7 +23,7 @@ transport through the actual authenticated Worker router.
 The public contract allocates the exact defaults of one explicitly selected
 Ready version. It never resolves a moving current pointer or accepts source,
 profile, startup or target overrides in an allocation request. Actual acceptance
-applies to this explicit-version allocation scope. Startup scheduling, volumes
+applies to this explicit-version allocation scope. Actual startup acceptance, volumes
 and complete M4-M6 remain required.
 
 | Operation | Route | Grant |
@@ -34,7 +34,9 @@ and complete M4-M6 remain required.
 The create body is `{"version_id":"<immutable-version-uuid>"}` with a required
 `Idempotency-Key`. Catalog management continues to require the separate
 `templates` grant. Allocation replies contain only `template_id`, `version_id`,
-`version_sha256`, `sandbox` and `operation`; native handles, references and
+`version_sha256`, `sandbox`, `operation`, and optional `startup` Execution;
+content-only responses omit `startup`. Its ID belongs to the original target
+and survives exact retries and retirement. Native handles, references and
 receipts remain host-side. Original target-scoped operation reads work without
 catalog authority. Backend diagnostic text is redacted from allocation,
 operation and sandbox views while typed errors and lifecycle state are retained.
@@ -50,9 +52,13 @@ goldenhoop templates allocate TEMPLATE_ID --version VERSION_ID --idempotency-key
 goldenhoop templates allocation SANDBOX_ID
 ```
 
-The CLI prints the key before RPC and target/operation IDs after admission.
+The CLI prints the key before RPC and target/operation IDs after admission,
+plus the original startup execution ID when present.
 Default waiting requires a succeeded original operation and the same target
-confirmed Running, with pending cleanup and an unexpired lifetime. `--no-wait`
+confirmed Running, with pending cleanup and an unexpired lifetime. A startup
+must retain its original UUID and have Running or finite Succeeded/exit0/Complete
+observations. A succeeded historical allocation operation cannot hide a later
+Unknown, failed or cancelled startup. `--no-wait`
 returns the accepted record. A timeout or failed operation does not delete an
 instance or claim completed cleanup.
 
@@ -66,8 +72,9 @@ admission rolls back the sandbox, reference and idempotency reservation together
 
 Schema 24 adds immutable allocation identities without relabeling existing
 snapshot restorations. Native copies reuse the original rootfs restoration
-reconciliation and operation kind (`snapshot_restore`); allocation does not
-create memory/execution bindings, reopen a source VM or look up a collected
+reconciliation and operation kind (`snapshot_restore`). A startup-bearing
+version also binds its fresh original startup execution atomically. Allocation
+does not create retained-memory execution bindings, reopen a source VM or look up a collected
 prepared-image job. Closed legacy content-only versions cannot acquire this
 authority. Worker admission confirms the existing original native hold and
 freshly verifies its bytes before the target transaction. Retirement committed
@@ -96,7 +103,7 @@ actual database reopen and schema 23 migration. A worker contract verifies that
 cancelled operations and restart cannot send native close before the original
 target is positively collected. Their runtime receipts are synthetic.
 
-Per-task startup ownership/scheduling, volumes and combined M4-M6 acceptance
+Exact-content native startup capability, volumes and combined M4-M6 acceptance
 remain required. The public allocation gate covers the two independent targets,
 original lost reply/retirement barrier, source GC and full-capacity recovery above;
 the full retained native regression remains a combined-stage gate.

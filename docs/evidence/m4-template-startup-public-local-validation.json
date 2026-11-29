@@ -1,0 +1,54 @@
+{
+  "timestamp": "2026-11-29T07:33:30.904199+00:00",
+  "result": "passed_software_checks_only",
+  "source_parent": "5686fd8426cf0a629fa79d34e209eef3e226c7a0",
+  "runtime_and_schema_inputs": 480,
+  "schema_version": 26,
+  "migration_changed": false,
+  "Windows_full_workspace_Rust": 426,
+  "Windows_Python_SDK": 43,
+  "GNU_component_tests": 271,
+  "format_strict_workspace_all_target_lint": "passed on both platforms",
+  "exported_domain_schema_equality": "passed on both platforms",
+  "implemented": [
+    "Optional original startup Execution in allocation DTO, absent for content-only wire compatibility",
+    "Original target/execution/operation preserved by retirement and unavailable-worker exact retries",
+    "Target read/execute authorization on allocation, result, cancellation and SSE; source authority cannot access target startup",
+    "Public startup result/diagnostic redaction on allocation/execution/cancel/SSE and captured-memory restoration while retaining private stored evidence and output",
+    "Rust and Python sync/async response identity and result evidence checks",
+    "CLI original startup UUID recovery metadata and refusal of Unknown/unsuccessful startup after historical operation success",
+    "13 public template types exported with optional startup schema"
+  ],
+  "native_startup_capability_advertised": false,
+  "actual_startup_acceptance": "unverified",
+  "validation_limits": "Actual HTTP/SQLite and synthetic agent/runtime observations; no actual startup KVM gate. Existing accepted native task ownership and allocation gates remain separate baselines.",
+  "prior_private_dispatch_CI": {
+    "run": 46236820963,
+    "Rust_tests": 1061,
+    "SDK_tests": 86,
+    "source_inputs": 477
+  },
+  "preserved_failure": "Initial GNU restoration HTTP503; exact original cause unconfirmed because response body was absent. Fixture now refreshes synthetic worker heartbeat after source preparation and includes the error body. Production10second check unchanged.",
+  "cleanup": {
+    "owned_check_image_collected": true,
+    "owned_containers_absent": true,
+    "owned_volumes_absent": true,
+    "useful_caches_preserved": true,
+    "policy_retained_crash_directories": 6,
+    "no_denied_path_retries": true
+  },
+  "remaining": [
+    "Exact-content captured/prepared native startup capability evidence",
+    "Actual KVM startup/failure/cancel/TTL/pause/lost-reply/worker-manager recovery/GC/memory acceptance",
+    "Volumes and combined M4 stage acceptance",
+    "Full M5-M6 objective"
+  ],
+  "evidence_sha256": {
+    "m4-template-startup-public-windows-corrected.json": "86a727a7c407913762693b84fab76e106516303f7190a9df086a1725b40e0851",
+    "m4-template-startup-public-linux-corrected.json": "04ab0d4a0b7d77925aa659bcf296cac85a9490da1caf5cd09dc1dd1da6fef045",
+    "m4-template-startup-public-restoration-heartbeat-diagnosis.json": "1ae9fbf2377e8fcc371b6f5d4d60f270876366ae74a22be000c98d1e6d352916",
+    "m4-template-startup-public-upstream-review.json": "9c5e8c94fd6922834d87e4860ba2689b05508bbfdc1a0d77b0b9a0306e7f4dd5",
+    "m4-template-startup-public-image-collection.json": "33c30db3acaf2a4da4329f1de03610b5f91ab237f01d7d3a2fcdab64de675605",
+    "m4-template-startup-dispatch-main-ci-46236820963.json": "20462dbfe256ca325a2b252c442479e2aa222ef1eab5e5987a5e1a1788599c48"
+  }
+}

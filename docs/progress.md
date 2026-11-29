@@ -1,5 +1,34 @@
 # Progress
 
+[Public original startup status](template-startup.md) is implemented on
+allocation, execution, cancellation, SSE and retained-restoration views.
+Target-scoped credentials retain their existing read/execute boundaries;
+private diagnostic reasons are projected without changing stored observations
+or command output. Rust/Python clients bind startup to its original target and
+validate launch/terminal evidence. CLI waiting preserves its original execution
+UUID and refuses an Unknown startup despite a succeeded historical operation.
+Content-only wire responses still omit the optional field. Domain schemas now
+export all public catalog/allocation types.
+
+[Windows public-contract checks](evidence/m4-template-startup-public-windows-corrected.json)
+pass426 full-workspace Rust/43 SDK tests, format, strict all-target lint and
+generated schema equality with480 frozen inputs. [GNU corrected checks](evidence/m4-template-startup-public-linux-corrected.json)
+pass271 component tests plus workspace/all-target lint, format and generated
+schema equality on the same480 inputs. The initial GNU503, original passing Windows report and bounded
+[synthetic-heartbeat correction](evidence/m4-template-startup-public-restoration-heartbeat-diagnosis.json)
+are retained; the original status-only assertion did not confirm the503 cause.
+Live TemplateStartup is still unavailable until exact-content native probes
+and actual startup KVM acceptance. Volumes, combined M4 and full M5-M6 remain
+required.
+
+The public increment's [check image is positively collected](evidence/m4-template-startup-public-image-collection.json);
+owned containers/volumes are absent and useful caches remain. The six previously
+refused crash directories remain retained without retry.
+
+The prior private dispatch source5686fd8 [main CI](evidence/m4-template-startup-dispatch-main-ci-46236820963.json)
+passes1061 Rust/86 SDK tests on477 byte-verified inputs, observed and archived
+without redispatch.
+
 [Private startup dispatch and captured memory continuation](template-startup.md)
 are implemented with forward schema26. Dispatch is durable before RPC; lost
 replies inspect the same execution and a spent missing execution is never

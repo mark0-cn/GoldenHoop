@@ -95,6 +95,11 @@ async fn restoration_requires_global_creation_authority_and_exact_new_target_gra
         }
         assert_eq!(call(&app,Some(&owner),"POST",&format!("/v1/executions/{execution}/cancel"),None,None).await.0,StatusCode::FORBIDDEN);
         assert!(!store.execution(old.id).await.unwrap().cancel_requested);assert_eq!(store.sandbox(src).await.unwrap().sandbox.cleanup,CleanupState::Complete);
-        registration.heartbeat=Utc::now();registration.profiles=vec![profile()];store.register_worker(&registration).await.unwrap();let(second,_)=ready(&store,other).await;let request2=RestoreSnapshot{target:store.sandbox(other).await.unwrap().request};let(status,value)=call(&app,Some(ADMIN),"POST",&format!("/v1/snapshots/{second}/restore"),Some(json!(request2)),Some("restore-second")).await;assert_eq!(status,StatusCode::ACCEPTED);assert!(value.get("private_reference").is_none());assert!(value["sandbox"].get("runtime_handle").is_none());assert_eq!(calls.load(Ordering::SeqCst),2);
+        let(second,_)=ready(&store,other).await;
+        let request2=RestoreSnapshot{target:store.sandbox(other).await.unwrap().request};
+        // Preparing the independent source must not consume this synthetic
+        // peer's entire 10-second heartbeat. A real worker renews separately.
+        registration.heartbeat=Utc::now();registration.profiles=vec![profile()];store.register_worker(&registration).await.unwrap();
+        let(status,value)=call(&app,Some(ADMIN),"POST",&format!("/v1/snapshots/{second}/restore"),Some(json!(request2)),Some("restore-second")).await;assert_eq!(status,StatusCode::ACCEPTED,"{value}");assert!(value.get("private_reference").is_none());assert!(value["sandbox"].get("runtime_handle").is_none());assert_eq!(calls.load(Ordering::SeqCst),2);
     }).await;
 }

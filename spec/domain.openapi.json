@@ -12,6 +12,20 @@
   "paths": {},
   "components": {
     "schemas": {
+      "AllocateTemplateVersion": {
+        "type": "object",
+        "required": [
+          "version_id"
+        ],
+        "properties": {
+          "version_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Always explicit. A moving current pointer cannot redirect an exact retry."
+          }
+        },
+        "additionalProperties": false
+      },
       "ApiError": {
         "type": "object",
         "required": [
@@ -191,7 +205,8 @@
           "secret_injection",
           "gpu",
           "artifacts",
-          "diagnostics"
+          "diagnostics",
+          "template_startup"
         ]
       },
       "CleanupState": {
@@ -693,6 +708,18 @@
         },
         "additionalProperties": false
       },
+      "CreateTemplate": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "DesiredState": {
         "type": "string",
         "enum": [
@@ -1049,6 +1076,31 @@
           "kubernetes"
         ]
       },
+      "PublishTemplateVersion": {
+        "type": "object",
+        "required": [
+          "snapshot_id",
+          "definition"
+        ],
+        "properties": {
+          "definition": {
+            "$ref": "#/components/schemas/TemplateSpec"
+          },
+          "expected_current": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "None means there must be no current version, including on exact retries."
+          },
+          "snapshot_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
       "ResourceLimits": {
         "type": "object",
         "required": [
@@ -1114,7 +1166,7 @@
       },
       "RestoreSnapshot": {
         "type": "object",
-        "description": "A memory continuation creates one new sandbox. It never reuses source authority.",
+        "description": "A restore creates a new sandbox. Memory continuation retains explicitly bound\nexecutions; a filesystem-only boot creates fresh execution state.",
         "required": [
           "target"
         ],
@@ -1959,6 +2011,272 @@
           "unknown",
           "collecting",
           "collected"
+        ]
+      },
+      "Template": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "created_at",
+          "state",
+          "create_operation"
+        ],
+        "properties": {
+          "create_operation": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "current_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "retire_operation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "state": {
+            "$ref": "#/components/schemas/TemplateState"
+          }
+        }
+      },
+      "TemplateAllocation": {
+        "type": "object",
+        "required": [
+          "template_id",
+          "version_id",
+          "version_sha256",
+          "sandbox",
+          "operation"
+        ],
+        "properties": {
+          "operation": {
+            "$ref": "#/components/schemas/Operation"
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/Sandbox"
+          },
+          "startup": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Execution",
+                "description": "Original startup execution, when specified by this immutable version.\nRunning records a launch observation, not application health."
+              }
+            ]
+          },
+          "template_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version_sha256": {
+            "type": "string"
+          }
+        }
+      },
+      "TemplateCreated": {
+        "type": "object",
+        "required": [
+          "template",
+          "operation"
+        ],
+        "properties": {
+          "operation": {
+            "$ref": "#/components/schemas/Operation"
+          },
+          "template": {
+            "$ref": "#/components/schemas/Template"
+          }
+        }
+      },
+      "TemplatePage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Template"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "TemplateSpec": {
+        "type": "object",
+        "required": [
+          "defaults"
+        ],
+        "properties": {
+          "defaults": {
+            "$ref": "#/components/schemas/CreateSandbox"
+          },
+          "startup": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CommandSpec"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "TemplateState": {
+        "type": "string",
+        "enum": [
+          "active",
+          "retiring",
+          "retired"
+        ]
+      },
+      "TemplateVersion": {
+        "type": "object",
+        "required": [
+          "id",
+          "template_id",
+          "snapshot_id",
+          "definition",
+          "version_sha256",
+          "state",
+          "created_at",
+          "publication_operation"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "definition": {
+            "$ref": "#/components/schemas/TemplateSpec"
+          },
+          "error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ApiError"
+              }
+            ]
+          },
+          "expected_current": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "publication_operation": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "retire_operation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "snapshot_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "$ref": "#/components/schemas/TemplateVersionState"
+          },
+          "template_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version_sha256": {
+            "type": "string"
+          }
+        }
+      },
+      "TemplateVersionCreated": {
+        "type": "object",
+        "required": [
+          "version",
+          "operation"
+        ],
+        "properties": {
+          "operation": {
+            "$ref": "#/components/schemas/Operation"
+          },
+          "version": {
+            "$ref": "#/components/schemas/TemplateVersion"
+          }
+        }
+      },
+      "TemplateVersionPage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TemplateVersion"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "TemplateVersionState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "verifying",
+          "ready",
+          "unknown",
+          "retiring",
+          "closed",
+          "legacy_unverified"
         ]
       },
       "TerminalSize": {

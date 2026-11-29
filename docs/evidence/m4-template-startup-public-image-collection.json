@@ -1,0 +1,19 @@
+{
+  "timestamp": "2026-11-29T07:32:45.919269+00:00",
+  "result": "owned_check_image_collected",
+  "owner": "82c81233-1892-4f44-a148-40ee9160e340",
+  "image": {
+    "id": "sha256:0410689f7cbfcdde10ce1dcf299b5bd74c06d23be3350d79b70cee9bd1305b0a",
+    "tag": "goldenhoop-template-startup-public:82c81233",
+    "owner": "82c81233-1892-4f44-a148-40ee9160e340",
+    "collection": "required"
+  },
+  "tag_absent": true,
+  "image_id_absent": true,
+  "owned_containers_absent": true,
+  "owned_volumes_absent": true,
+  "useful_Cargo_vendor_BuildKit_caches_preserved": true,
+  "source_checkout_retained_for_required_native_work": true,
+  "policy_retained_crash_directories": 6,
+  "directory_collection": "Not completed: earlier automatic approval refused six archived directories. They remain untouched and no retries were attempted."
+}

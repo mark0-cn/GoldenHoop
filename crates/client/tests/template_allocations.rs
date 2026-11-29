@@ -40,9 +40,18 @@ fn fixture() -> TemplateAllocation {
         "operation":{"id":op,"resource_id":target,"state":"pending","created_at":"2026-01-01T00:00:00Z","finished_at":null,"error":null}})).unwrap()
 }
 
+fn startup(value: &TemplateAllocation) -> Execution {
+    serde_json::from_value(json!({"id":Uuid::new_v4(),"sandbox_id":value.sandbox.id,
+        "state":"running","exit_code":null,"created_at":"2026-01-01T00:00:00Z",
+        "started_at":"2026-01-01T00:00:01Z","finished_at":null,"output_truncated":false,
+        "cleanup":"pending","reason":null}))
+    .unwrap()
+}
+
 #[tokio::test]
 async fn allocation_retries_the_exact_version_and_key_and_reads_only_its_original_target() {
-    let expected = fixture();
+    let mut expected = fixture();
+    expected.startup = Some(startup(&expected));
     let records = Arc::new(Mutex::new(Vec::new()));
     let seen = records.clone();
     let response = expected.clone();
@@ -112,6 +121,10 @@ async fn allocation_retries_the_exact_version_and_key_and_reads_only_its_origina
         .unwrap();
     assert_eq!(actual.sandbox.id, expected.sandbox.id);
     assert_eq!(
+        actual.startup.as_ref().unwrap().id,
+        expected.startup.as_ref().unwrap().id
+    );
+    assert_eq!(
         client
             .template_allocation(actual.sandbox.id)
             .await
@@ -127,15 +140,35 @@ async fn allocation_retries_the_exact_version_and_key_and_reads_only_its_origina
 
 #[tokio::test]
 async fn crossed_version_target_operation_and_invalid_digest_are_rejected_without_followup_calls() {
-    for field in ["template", "version", "target", "operation", "digest"] {
-        let expected = fixture();
+    for field in [
+        "template",
+        "version",
+        "target",
+        "operation",
+        "digest",
+        "startup_target",
+        "startup_nil",
+        "startup_launch",
+        "startup_success",
+    ] {
+        let mut expected = fixture();
+        expected.startup = Some(startup(&expected));
         let mut response = expected.clone();
         match field {
             "template" => response.template_id = Uuid::new_v4(),
             "version" => response.version_id = Uuid::new_v4(),
             "target" => response.sandbox.id = Uuid::new_v4(),
             "operation" => response.operation.resource_id = Uuid::new_v4(),
-            _ => response.version_sha256 = "A".repeat(64),
+            "digest" => response.version_sha256 = "A".repeat(64),
+            "startup_target" => response.startup.as_mut().unwrap().sandbox_id = Uuid::new_v4(),
+            "startup_nil" => response.startup.as_mut().unwrap().id = Uuid::nil(),
+            "startup_launch" => response.startup.as_mut().unwrap().started_at = None,
+            "startup_success" => {
+                let value = response.startup.as_mut().unwrap();
+                value.state = ExecutionState::Succeeded;
+                value.exit_code = Some(0);
+            }
+            _ => unreachable!(),
         }
         let router = Router::new().fallback(move || {
             let response = response.clone();

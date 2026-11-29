@@ -1,0 +1,30 @@
+{
+  "timestamp": "2026-11-29T07:25:51.978022+00:00",
+  "result": "source_review_only",
+  "scope": "Public startup status and readiness distinctions; not runtime acceptance",
+  "upstream": [
+    {
+      "project": "OpenSandbox",
+      "revision": "315cfb9deb03822f721d780b823837f75242492a",
+      "path": "docs/architecture/data-plane/execd.md",
+      "blob_sha": "f1b57dda0a7c4f4723625a422615720f455cec70",
+      "sha256": "970d4b34f554ae2cde0dc8b9318348270fec52bdc552c851c07475700144b274",
+      "url": "https://github.com/opensandbox-group/OpenSandbox/blob/315cfb9deb03822f721d780b823837f75242492a/docs/architecture/data-plane/execd.md",
+      "observations": [
+        "Background startup acknowledgements carry no successful process-exit inference; eventual outcomes need actual terminal status.",
+        "Pooled allocation applies original sandbox identity/configuration before ordinary endpoints open.",
+        "Enforcement layers expose active/degraded/unsupported rather than implying availability from daemon liveness."
+      ]
+    }
+  ],
+  "applicability": [
+    "Expose the original startup execution separately from sandbox/operation status; preserve it on exact allocation retries.",
+    "Never treat a succeeded historical allocation operation or stream EOF as current startup success. Keep finite completion and resident launch distinct from application health.",
+    "Keep public status, target authorization and diagnostic redaction independent of whether native startup is currently advertised.",
+    "The pooled-container binding design does not prove GoldenHoop captured/prepared guest task support. Exact-content native startup probes and KVM acceptance remain required."
+  ],
+  "other_prior_sources": [
+    "m4-template-startup-dispatch-upstream-review.json records pinned local Tokio source and heap poll boundaries",
+    "m4-template-pins-upstream-review.json and catalog evidence record distinct content reference lifetime reviews"
+  ]
+}

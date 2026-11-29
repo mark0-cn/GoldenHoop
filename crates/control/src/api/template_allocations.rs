@@ -63,6 +63,8 @@ pub(super) async fn create(
             || reply.sandbox.id != value.sandbox.id
             || reply.operation.id != value.operation.id
             || reply.operation.resource_id != value.sandbox.id
+            || reply.startup.as_ref().map(|execution| execution.id)
+                != value.startup.as_ref().map(|execution| execution.id)
         {
             return Err(ApiError::new(
                 ErrorCode::BackendUnavailable,

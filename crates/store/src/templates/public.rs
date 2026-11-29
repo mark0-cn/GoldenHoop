@@ -245,6 +245,7 @@ impl Store {
                     .template_allocation_operation_target(id)
                     .await?
                     .is_some()
+                || self.template_startup(value.resource_id).await?.is_some()
             {
                 public_operation(value)
             } else {

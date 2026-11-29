@@ -362,7 +362,7 @@ async fn command(
     {
         return Ok((
             StatusCode::ACCEPTED,
-            Json(app.store.execution(execution).await?.execution),
+            Json(app.store.public_execution(execution).await?),
         ));
     }
     let sandbox = app.store.sandbox(id).await?.sandbox;
@@ -376,16 +376,15 @@ async fn execution(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> Result<Json<Execution>, HttpError> {
-    Ok(Json(app.store.execution(id).await?.execution))
+    Ok(Json(app.store.public_execution(id).await?))
 }
 async fn cancel(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> Result<(StatusCode, Json<Execution>), HttpError> {
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(app.store.cancel_execution(id).await?),
-    ))
+    let mut value = app.store.cancel_execution(id).await?;
+    app.store.redact_template_execution(&mut value).await?;
+    Ok((StatusCode::ACCEPTED, Json(value)))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -437,7 +436,7 @@ async fn events(
             // Read the result first: observing a terminal snapshot then querying its
             // atomic event history cannot miss a completion committed between reads.
             let snapshot=app.store.execution(id).await;
-            let batch=app.store.events(id,cursor).await;
+            let batch=app.store.public_execution_events(id,cursor).await;
             match (snapshot,batch) {
                 (Ok(snapshot),Ok(batch)) => {
                     if batch.is_empty() && snapshot.execution.state.is_terminal() {break;}
