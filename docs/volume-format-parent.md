@@ -60,6 +60,12 @@ remain synthetic. Initial compiler failures and the earlier pre-refusal source
 snapshots remain separate evidence. All three local check images are collected;
 useful build/vendor caches are retained.
 
+[Windows/Ubuntu CI](evidence/m4-volume-format-parent-ci-46263319562.json) at
+d65d77f also passes 1,114 Rust / 86 SDK checks, strict all-target lint, format and
+static guest ABI/musl checks on those 496 Git-exact inputs. The
+[accepted scope](evidence/m4-volume-format-parent-software-acceptance.json) is
+private parent software. Actual runsc and fault-cut acceptance remains required.
+
 The [actual Linux contract](../tests/volume_format_parent_contract.py) uses the
 real Rust parent, real runsc and the real Docker daemon. Its eight planned groups
 cover independent handoff, same-byte/different-inode refusal, existing namespace

@@ -1,5 +1,15 @@
 # Progress
 
+The trusted-parent source d65d77f now passes
+[CI 46263319562](evidence/m4-volume-format-parent-ci-46263319562.json): 1,114 Rust /
+86 SDK checks, workspace format, strict all-target lint and static guest ABI/musl
+checks on 496 Git-exact product inputs. Its
+[software acceptance](evidence/m4-volume-format-parent-software-acceptance.json)
+also binds the final runtime fixture files and final CI trigger. The earlier
+static snapshot precedes the trigger-only refinement and remains preserved.
+This accepts private parent software only. The eight-group actual runsc gate is
+still required; native volume support, combined M4 and full M5-M6 remain open.
+
 The [trusted volume formatter parent](volume-format-parent.md) now supplies the
 private Rust daemon/host path: complete original managed-volume/image/tool
 bindings, fixed seeding, immutable placement and physical host authorization,
