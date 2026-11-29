@@ -71,6 +71,15 @@ four musl release binaries also build. Public schemas remain unchanged. The
 original missing-import build and root-mode refusal remain failed evidence;
 their diagnostic, correction and scoped image collection are retained.
 
+[Full Windows/Ubuntu CI](evidence/m4-volume-format-ci-46259334400.json) at
+4c3389b passes 1,107 Rust and 86 SDK checks, including strict all-target lint and
+static guest ABI/musl checks on the same 489 Git-exact inputs. The
+[accepted scope](evidence/m4-volume-format-private-acceptance.json) is private
+volume metadata and development-runc formatting. The
+[source alignment](evidence/m4-volume-format-main-alignment.json) preserves the
+original checked product bytes and accepted main startup fixture; it rewrites no
+older published branch. gVisor formatting and native volumes remain unverified.
+
 Before native volume support, the remaining implementation must connect these
 outputs to protected original backing identities, single-dispatch provisioning,
 quota/attachment leases, jailed extra-drive and authenticated guest mount

@@ -1,5 +1,21 @@
 # Progress
 
+The private managed-volume metadata and isolated formatter at 4c3389b pass
+[Windows/Ubuntu CI 46259334400](evidence/m4-volume-format-ci-46259334400.json):
+1,107 Rust / 86 SDK checks, strict all-target lint, workspace format and static
+guest ABI/musl checks on 489 Git-exact product inputs. The
+[private acceptance](evidence/m4-volume-format-private-acceptance.json) combines
+that software result with the nine actual development-runc formatter groups and
+positive original-resource collection. [Main alignment](evidence/m4-volume-format-main-alignment.json)
+verifies both original private product snapshots and the accepted public startup
+fixture after rebasing the unpublished formatter branch onto bb56534; the older
+published volume branch is retained unchanged.
+
+Only this private prerequisite is accepted. gVisor formatter and KVM volume
+acceptance remain unverified; native backing/guest mounts, independent volume
+snapshot/restore, public volume interfaces, combined M4 and full M5-M6 remain
+required. No public volume capability is enabled.
+
 The isolated [volume formatter](volume-format.md) adds Rust inventory/request/
 manifest types and `format-volume` / `await-format-volume` to the existing trusted
 builder. Full original UUID/request/tool bindings,4 MiB..16 GiB aligned bounds,
