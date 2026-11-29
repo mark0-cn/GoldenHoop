@@ -10,6 +10,10 @@ Kubernetes/PVC placement remains separate.
 441 Windows Rust/43 SDK and308 GNU cases on487 product inputs. Eleven new cases
 exercise actual SQLite transactions and synthetic provider ACKs. The owned check
 image is collected. These results do not establish native volume behavior.
+[Windows/Ubuntu CI](evidence/m4-managed-volume-ci-46253024844.json) at f4d14dd
+passes1101 Rust/86 SDK checks on those487 Git-exact inputs. The
+[accepted scope](evidence/m4-managed-volume-private-acceptance.json) is this
+private metadata component on its separate candidate branch.
 
 A volume has permanent installation, volume, generation and creation UUIDs. Its
 profile and aligned capacity (4 MiB through16 GiB) are immutable. The complete
@@ -52,6 +56,16 @@ adds durable leases for its owned writable backings. Docker container commit
 excludes mounted volume data, and the pinned Firecracker snapshot documentation
 leaves backing-disk packaging to the caller. These observations motivate separate
 volume snapshot ownership; a rootfs snapshot does not establish that feature.
+
+The pinned Firecracker virtio implementation derives guest block image identity
+from the backing file's device/inode metadata and truncates it to the virtio
+limit. API `drive_id` does not supply that guest identity. The native integration
+must observe the actual block device and reject identity collisions across root
+and attached disks. A protected mount boundary at `/workspace/volumes` must also
+prevent its unprivileged parent-directory owner from replacing the mount tree.
+Regular-file bind aliases into the original jail are an implementation candidate;
+their read-only enforcement, supervisor/expiry ownership and positive unmount
+collection require actual validation before adoption.
 
 Before public support, the remaining implementation must provide protected owned
 backings, exact jailed extra-drive bindings, authenticated guest mount validation,

@@ -1,5 +1,17 @@
 # Progress
 
+The private volume source f4d14dd now passes
+[CI46253024844](evidence/m4-managed-volume-ci-46253024844.json):1101 Rust/86 SDK
+checks across Windows/Ubuntu, with all487 product inputs verified against the
+immutable Git objects. [Private component acceptance](evidence/m4-managed-volume-private-acceptance.json)
+combines those results with the matching local suites and exact image collection.
+It accepts intent/lease metadata behavior on its independent candidate branch;
+native volumes, public volume support and combined M4-M6 remain unaccepted.
+The pinned Firecracker source comparison also records that guest block image
+identity is derived from backing metadata and bounded independently of API
+drive_id. Future guest attachment must validate actual device identity and reject
+collisions, including aliases of the root disk.
+
 The independent managed-volume increment adds private Rust intent and SQLite
 lease accounting, documented in [managed volumes](managed-volumes.md). Original
 installation/volume/generation/creation IDs, bounded capacity and versioned hashes
