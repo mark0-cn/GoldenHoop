@@ -1,27 +1,30 @@
 # Allocation from immutable template versions
 
-Source a473a32 passes [main CI1011 Rust/86 SDK](evidence/m4-template-allocation-api-main-ci-46222597892.json)
-on466 exact runtime inputs. The first [actual allocation gate](evidence/m4-template-allocation-native-46223960325-archive.json)
-at952ea0e fails before target admission with HTTP503 after seven catalog groups;
-its original objects have independently verified Complete collection. Native pin
-verification is bounded to one worker with nonblocking reservations, so the
-fixture now orders the two admissions and stops the first original VMM before
-its copy acknowledgement. The original private cause remains unconfirmed.
+[Actual public allocation is accepted at652a0de](evidence/m4-template-allocation-native-acceptance.json).
+[KVM run46226607177](evidence/m4-template-allocation-native-46226607177-archive.json)
+passes19 groups on491 Git-exact inputs, including all466 frozen software inputs.
+[Main CI1013 Rust/86 SDK](evidence/m4-template-allocation-admission-main-ci-46226501343.json)
+passes at the same source. Two explicit old/current-version targets preserve
+their exact defaults, copy receipts and operations through an unacknowledged
+copy/retirement barrier, lost original worker reply, all-pin/source GC and
+full-capacity manager/worker recovery. Independent writes, target-scoped UID1000
+commands and exact Python/Rust CLI retry pass. Seven generations, three target
+references, three disks, five pins, both original targets and provider/fixture
+objects have positive collection.
 
-[Current software validation](evidence/m4-template-allocation-admission-local-validation.json)
-passes405 Windows Rust/43 SDK and205 GNU component checks, including public API
-transport through the real authenticated Worker router. Bounded host-side native
-and worker errors are retained while public projections remain redacted. The
-[new static preflight](evidence/m4-template-allocation-native-ordered-admission-preflight.json)
-retains all19 actual groups, original lost-reply recovery, independent scoped
-commands, source-GC survival and strict positive collection. Corrected hardware
-acceptance is still required.
+The [initial failure](evidence/m4-template-allocation-native-46223960325-archive.json)
+and Complete collection remain retained. Ordered admission respects the single
+nonblocking native content verifier; the original private503 cause remains
+unconfirmed. Bounded host-side exchange/worker errors now preserve diagnostics
+while public projections remain redacted. [Software validation](evidence/m4-template-allocation-admission-local-validation.json)
+passes405 Windows Rust/43 SDK and205 GNU component tests, including public API
+transport through the actual authenticated Worker router.
 
 The public contract allocates the exact defaults of one explicitly selected
 Ready version. It never resolves a moving current pointer or accepts source,
 profile, startup or target overrides in an allocation request. Actual acceptance
-of public template targets is still required; this increment does not advertise
-a template execution capability or complete M4-M6.
+applies to this explicit-version allocation scope. Startup scheduling, volumes
+and complete M4-M6 remain required.
 
 | Operation | Route | Grant |
 | --- | --- | --- |
@@ -93,9 +96,10 @@ actual database reopen and schema 23 migration. A worker contract verifies that
 cancelled operations and restart cannot send native close before the original
 target is positively collected. Their runtime receipts are synthetic.
 
-Required next steps remain actual independent public template targets after image/source GC,
-lost copy replies, cancellation/retirement races, full-capacity manager/worker
-recovery, per-task startup ownership, volumes and combined M4-M6 acceptance.
+Per-task startup ownership/scheduling, volumes and combined M4-M6 acceptance
+remain required. The public allocation gate covers the two independent targets,
+original lost reply/retirement barrier, source GC and full-capacity recovery above;
+the full retained native regression remains a combined-stage gate.
 
 Four worker, three HTTP, two Rust SDK, one actual CLI and three Python contracts
 exercise native hold refusal, retirement during verification, target-scoped

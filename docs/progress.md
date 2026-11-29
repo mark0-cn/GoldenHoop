@@ -1,32 +1,32 @@
 # Progress
 
-Source952ea0e passes [main CI1011 Rust/86 SDK](evidence/m4-template-allocation-native-main-ci-46223660667.json),
-but [actual allocation run46223960325](evidence/m4-template-allocation-native-46223960325-archive.json)
-fails at its first parallel admissions with HTTP503 after seven inherited
-catalog groups. Its 491 Git-exact inputs include all466 software inputs.
-No public target was admitted; [independent collection checks](evidence/m4-template-allocation-native-admission-failure-diagnosis.json)
-confirm all five original generations, one probe target reference, three disks,
-five pins and provider/fixture objects collected. This failed run supplies no
-allocation acceptance.
+[Actual public template allocation is accepted at652a0de](evidence/m4-template-allocation-native-acceptance.json):
+[run46226607177](evidence/m4-template-allocation-native-46226607177-archive.json)
+passes all19 actual groups, with491 Git-exact hardware inputs including466
+frozen software inputs. [Main CI1013 Rust/86 SDK](evidence/m4-template-allocation-admission-main-ci-46226501343.json)
+passes at the same source. Explicit old/current versions create two independent
+targets with frozen pids64/80. A stopped original VMM keeps the live worker's
+retirement blocked before copy acknowledgement; worker SIGKILL loses that
+original reply and recovers the same target/operation/receipt. Both targets
+survive all five pins closing and source/image/content GC, then full-capacity
+manager/worker SIGKILL with original VMM/supervisor ownership and scoped UID1000
+commands. Exact Python and actual Rust CLI retries keep their original targets.
+Positive collection covers seven generations, three target references, three
+content disks, five pins, both public targets and all provider/fixture objects.
 
-The original fixture assumed simultaneous native pin verification, whereas
-the backend has one verification slot and nonblocking source/quota reservations.
-That source-supported contention path explains a possible503; the original
-private error was not retained, so its exact cause remains unconfirmed. The
-fixture now admits the old version once, stops its original VMM before copy
-acknowledgement, then admits the current version once. Both original targets,
-the live retirement barrier, original lost reply, full-capacity recovery and
-positive final collection remain required. Host-only bounded diagnostics retain
-native exchange/stage failures while public projections remain redacted, following
-the [upstream source review](evidence/m4-template-allocation-admission-upstream-review.json).
+The [original run46223960325](evidence/m4-template-allocation-native-46223960325-archive.json)
+is retained as Failed with Complete physical collection and zero admitted
+targets. Its parallel admissions assumed simultaneous native verification;
+the backend has one verifier and nonblocking reservations. Ordered admission
+now passes the same19 groups. The exact original private error remains
+unconfirmed because that fixture did not retain host service diagnostics.
+Bounded host-only exchange/stage events now preserve failure details while
+public projections remain redacted, following the [upstream review](evidence/m4-template-allocation-admission-upstream-review.json).
 
 [Windows405 Rust/43 SDK and GNU205 component checks](evidence/m4-template-allocation-admission-local-validation.json)
-pass on466 identical inputs, including a new public API -> real authenticated
-Worker router contract. It verifies durable exact replay and native refusal
-propagation with synthetic backend replies. The [ordered-admission static preflight](evidence/m4-template-allocation-native-ordered-admission-preflight.json)
-retains19 actual groups and strict seven-generation/three-reference/three-disk/
-five-pin/two-target collection. Actual allocation, startup, volumes and complete
-M4-M6 remain unaccepted; the hardware gate must validate the corrected source.
+pass on466 identical inputs, including public API transport through the actual
+authenticated Worker router with synthetic native replies. Per-task startup
+ownership/scheduling, volumes, combined M4 and all M5-M6 remain required.
 
 Public [explicit-version allocation](template-allocations.md) is implemented with
 separate global TemplateUse grants, original-pin preflight, immutable target
@@ -36,8 +36,8 @@ the same 466 frozen inputs, including four worker, three HTTP, two Rust SDK,
 one actual CLI and three Python contracts. The unchanged privileged native
 fault baseline575 remains retained for combined stage acceptance. [Owned image collection](evidence/m4-template-allocation-api-image-collection.json)
 is complete; initial HTTP/SDK fixture failures are retained and corrected.
-Actual public template targets, startup, volumes and complete M4-M6 remain
-required. No template execution capability is advertised.
+Actual targets are accepted at652a0de above. Startup, volumes and complete
+M4-M6 remain required. No startup capability is advertised.
 
 Private [immutable template target references](template-allocations.md) now
 use one schema 24 transaction for version/defaults/target/operation admission.
