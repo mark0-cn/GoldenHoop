@@ -1,5 +1,21 @@
 # Progress
 
+Private [immutable template catalog persistence](template-catalog-persistence.md)
+is implemented and [locally validated](evidence/m4-template-catalog-local-validation.json)
+on 442 identical frozen inputs: Windows 367 Rust/36 SDK and Linux 547 Rust
+tests, format and strict workspace/all-target Clippy. Schema23 reserves source
+usage before native dispatch, binds the normalized source/spec and original
+pin intent, uses expected-current publication CAS and requires permanent
+closure before release. Ten catalog contracts and a returned-error pool
+closure test include independent-pool races, reopen, old reply replay,
+migration, quota and corruption; all19 store library tests pass. The original
+failed migration fixture is corrected and positively collected, with its
+failure evidence retained. The owned test image is collected. No public
+template API/capability, native orchestration or startup is enabled. Actual
+catalog-to-native behavior remains unverified; native machine-spec validation,
+public interfaces/grants/pages, independent allocation/startup, actual template
+gate, volumes, final M4 and M5-M6 remain required.
+
 The private template pin runtime bridge is [integrated on main](evidence/m4-template-bridge-main-integration.json)
 at source 56ba6df. [Main CI 46203327797](evidence/m4-template-bridge-main-ci-46203327797.json)
 passes 914 Rust/72 SDK checks on the same 435 frozen runtime inputs. Its

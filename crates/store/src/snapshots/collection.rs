@@ -174,6 +174,7 @@ impl Store {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         let stored = load(&mut tx, id).await?;
         collecting(&stored, source)?;
+        super::super::restorations::require_unreferenced(&mut tx, id).await?;
         let mut op = collect_operation(&mut tx, &stored).await?;
         if op.state.is_terminal() {
             return Err(ApiError::new(
@@ -237,6 +238,7 @@ impl Store {
                 "snapshot collection source generation differs",
             ));
         }
+        super::super::restorations::require_unreferenced(&mut tx, id).await?;
         if stored.snapshot.state == SnapshotState::Collected
             && stored.snapshot.cleanup == CleanupState::Complete
         {

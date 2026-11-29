@@ -1,0 +1,39 @@
+//! Immutable catalog intent and source reservations. Native effects are observed
+//! separately; failure, process death or missing replies never release content.
+use super::*;
+mod publication;
+mod records;
+use records::*;
+mod retirement;
+use retirement::retire_version;
+#[cfg(test)]
+mod tests;
+mod types;
+pub use types::{
+    FrozenTemplateDefinition, StoredTemplate, StoredTemplateVersion, TemplateDefinition,
+    TemplateVersionPhase,
+};
+
+pub(super) async fn require_unreferenced(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    snapshot: Uuid,
+) -> Result<(), ApiError> {
+    let retained: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM template_versions WHERE snapshot_id=? AND source_reserved=1)",
+    )
+    .bind(snapshot.to_string())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if retained {
+        return Err(ApiError::new(
+            ErrorCode::InvalidState,
+            "snapshot content has pending template version references",
+        ));
+    }
+    Ok(())
+}
+
+fn conflict(message: &str) -> ApiError {
+    ApiError::new(ErrorCode::Conflict, message)
+}
