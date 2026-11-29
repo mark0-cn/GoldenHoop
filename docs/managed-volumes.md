@@ -6,6 +6,14 @@ snapshot capability. Existing unsupported snapshot kinds retain their refusal.
 Real attachment and independent snapshot/restore remain required M4 work; M5
 Kubernetes/PVC placement remains separate.
 
+The combined private metadata and [isolated formatter](volume-format.md) at
+4c3389b now have [full CI](evidence/m4-volume-format-ci-46259334400.json) with
+1,107 Rust / 86 SDK checks on 489 Git-exact inputs. Its
+[acceptance](evidence/m4-volume-format-private-acceptance.json) includes nine
+actual development-runc formatter groups, with native volumes still unverified.
+The earlier metadata-only validation below remains preserved at its original
+source revision.
+
 [Matching frozen checks](evidence/m4-managed-volume-local-validation.json) pass
 441 Windows Rust/43 SDK and308 GNU cases on487 product inputs. Eleven new cases
 exercise actual SQLite transactions and synthetic provider ACKs. The owned check
