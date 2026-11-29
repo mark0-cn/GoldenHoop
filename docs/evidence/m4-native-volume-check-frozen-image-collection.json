@@ -1,0 +1,22 @@
+{
+  "timestamp": "2026-11-29T14:04:58.484533+00:00",
+  "result": "collected",
+  "original_image": {
+    "id": "sha256:1637f94a666a16961e54299f60d6d7251b3a14161329eb88a3d1f8ca9ac6b5f4",
+    "tag": "goldenhoop-native-volume-check:e272e617-frozen",
+    "owner": "e272e617-d0d6-45a3-a129-adbf33cbac74",
+    "collection": "required"
+  },
+  "all_owned_tags_absent": [
+    "goldenhoop-native-volume-check:e272e617-initial",
+    "goldenhoop-native-volume-check:e272e617-diagnostic",
+    "goldenhoop-native-volume-check:e272e617-component",
+    "goldenhoop-native-volume-check:e272e617-final",
+    "goldenhoop-native-volume-check:e272e617-frozen"
+  ],
+  "original_image_id_absent": true,
+  "failed_diagnostic_images_never_exported": true,
+  "earlier_accepted_check_image_already_collected": true,
+  "vendor_and_build_caches_retained": true,
+  "denied_startup_directory_deletions_retried": false
+}

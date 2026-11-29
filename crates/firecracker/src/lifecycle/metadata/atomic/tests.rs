@@ -107,6 +107,30 @@ fn metadata_writer_child() {
 }
 
 #[test]
+fn filtered_recovery_ignores_an_unrelated_live_record_writer_without_acquiring_its_mutex() {
+    let directory = directory();
+    let root = directory.path();
+    let mut child = start(root, "active-volume.json", b"{}", "pending_synced");
+    let names = pending(root);
+    assert_eq!(names.len(), 1);
+    let filtered = recover_matching(
+        root,
+        |name| name.ends_with(".lock"),
+        false,
+        |_, _| panic!("unrelated live writer must not be validated"),
+    )
+    .unwrap();
+    assert!(filtered.completed.is_empty() && filtered.unconfirmed.is_empty());
+    assert_eq!(pending(root), names);
+    let all = recover(root, &[], true, |_, _| Ok(())).unwrap();
+    assert_eq!(all.unconfirmed, ["active-volume.json"]);
+    kill(&mut child);
+    let settled = recover(root, &[], false, |_, _| Ok(())).unwrap();
+    assert_eq!(settled.completed, ["active-volume.json"]);
+    close(directory);
+}
+
+#[test]
 fn actual_sigkill_at_each_publication_boundary_recovers_the_original_inode_without_replay() {
     for existing in [false, true] {
         for stage in ["anonymous_synced", "pending_synced", "published_synced"] {

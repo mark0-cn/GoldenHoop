@@ -15,6 +15,7 @@ pub mod lifecycle;
 pub mod machine;
 pub mod models;
 pub mod rootfs;
+pub mod volumes;
 #[cfg(target_os = "linux")]
 pub mod vsock;
 

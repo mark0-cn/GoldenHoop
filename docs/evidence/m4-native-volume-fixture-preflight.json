@@ -1,0 +1,53 @@
+{
+  "timestamp": "2026-11-29T13:49:29.226800+00:00",
+  "result": "passed_static_checks",
+  "files_sha256": {
+    "tests/native_volume_contract.py": "d923cd4fc5ed5a4177296b9a88bdec5880056073a471ade2c6472fb6dfdc4ea8",
+    "tests/image_fault_proxy.py": "67dd9512d741eaa81185466165178c5d76c66b7286d1d8d01ff75e8652ca89db",
+    "tests/rootfs_host_fixture.py": "7e641509aea5c206b294afe8e589cc84134f76bcdce164094b0b6bc6179fb295",
+    ".github/workflows/native-volumes.yml": "8afc38a12b590519d2a6f02e4e3e42c80c524a22c69fc523cb58710eead8dd79",
+    ".github/workflows/ci.yml": "48ba1502361cf072c0b4f048a79126c6fc0f6441377208a48bf8f5b6364096dd"
+  },
+  "python_AST": [
+    "tests/native_volume_contract.py",
+    "tests/image_fault_proxy.py",
+    "tests/rootfs_host_fixture.py"
+  ],
+  "inline_workflow_Python_AST": [
+    "c73d4b8375c9dd86e1fde5480cf2c1e85e13927497180164564ffa875af51085"
+  ],
+  "full_YAML_parser": "unavailable_locally",
+  "planned_actual_cases": [
+    "actual_runsc_format_publishes_original_native_inode_after_physical_formatter_collection",
+    "new_provider_process_reopens_original_mutable_backing_without_reformat_or_initial_content_hash",
+    "existing_ready_backing_remains_observable_without_current_builder_or_retired_profile",
+    "quota_is_retained_until_original_backing_unlink_then_reused_without_losing_history",
+    "durable_undispatched_writer_reader_and_alias_exclusion_block_collection_until_explicit_closure",
+    "collected_tombstone_refuses_reformat_and_preserves_reappeared_foreign_backing",
+    "collection_before_creation_permanently_closes_the_original_request_without_formatter_effects",
+    "SIGKILL_original_native_producer_lost_real_create_ACK_recovers_original_formatter_and_backing_without_replay",
+    "same_bytes_different_inode_is_preserved_and_keeps_original_capacity_reserved",
+    "changed_tool_inventory_never_publishes_native_ready_and_retains_capacity_until_collection"
+  ],
+  "CLI_help": {
+    "command": [
+      "cargo",
+      "run",
+      "--locked",
+      "--offline",
+      "-q",
+      "-p",
+      "goldenhoop-firecracker",
+      "--example",
+      "native_volumes",
+      "--",
+      "--help"
+    ],
+    "exit_code": 0,
+    "stdout_sha256": "7a9ee8a3a4e56d4e3f02d545c965a0967a93b5a0774ba90d6df421dc2480aed5"
+  },
+  "Windows_actual_backend": "unsupported_Linux_root_required",
+  "actual_native_provider": "unverified",
+  "KVM_drive_mount": "unverified",
+  "public_volume_capability": false
+}

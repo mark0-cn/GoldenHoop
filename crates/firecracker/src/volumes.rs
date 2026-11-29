@@ -1,0 +1,114 @@
+//! Protected native data-volume ownership. A reference describes the original
+//! backing inode and format lineage, never the current mutable data digest.
+use goldenhoop_protocol::{ApiError, ErrorCode};
+use goldenhoop_runtime::volumes::{ManagedVolumeAttachment, ManagedVolumeRequest};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[cfg(target_os = "linux")]
+mod native;
+#[cfg(target_os = "linux")]
+pub use native::{NativeVolumePolicy, NativeVolumeStore};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackingIdentity {
+    device: u64,
+    inode: u64,
+    birth_seconds: u64,
+    birth_nanoseconds: u32,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeVolumeReference {
+    format: u16,
+    store: Uuid,
+    disk: Uuid,
+    installation: Uuid,
+    volume: Uuid,
+    generation: Uuid,
+    creation: Uuid,
+    request_sha256: String,
+    filesystem_uuid: Uuid,
+    capacity_bytes: u64,
+    backing: BackingIdentity,
+    /// Original immutable format manifest, not a live content checksum.
+    initial_format_sha256: String,
+}
+impl NativeVolumeReference {
+    pub fn validate_for(&self, request: &ManagedVolumeRequest) -> Result<(), ApiError> {
+        let bad = || {
+            ApiError::new(
+                ErrorCode::Conflict,
+                "native volume original reference differs",
+            )
+        };
+        request.validate()?;
+        if self.format != 1
+            || self.store.is_nil()
+            || self.disk.is_nil()
+            || self.store == self.disk
+            || self.installation != request.installation
+            || self.volume != request.volume
+            || self.generation != request.generation
+            || self.creation != request.creation
+            || self.request_sha256 != request.fingerprint()?
+            || self.filesystem_uuid != request.generation
+            || self.capacity_bytes != request.spec.capacity_bytes
+            || self.backing.inode == 0
+            || self.backing.birth_nanoseconds >= 1_000_000_000
+            || !sha(&self.initial_format_sha256)
+        {
+            return Err(bad());
+        }
+        Ok(())
+    }
+    pub fn value(&self) -> Result<serde_json::Value, ApiError> {
+        serde_json::to_value(self).map_err(|_| {
+            ApiError::new(
+                ErrorCode::Internal,
+                "native volume reference cannot be encoded",
+            )
+        })
+    }
+    pub fn fingerprint(&self) -> Result<String, ApiError> {
+        ManagedVolumeAttachment::reference_fingerprint(&self.value()?)
+    }
+}
+fn sha(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeVolumePhase {
+    Reserved,
+    Formatting,
+    Publishing,
+    Ready,
+    Failed,
+    Collecting,
+    Collected,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeVolumeStatus {
+    pub request: ManagedVolumeRequest,
+    pub phase: NativeVolumePhase,
+    pub closed: bool,
+    pub reserved: bool,
+    pub producer_settled: bool,
+    pub reference: Option<NativeVolumeReference>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeVolumeLeaseStatus {
+    pub request: ManagedVolumeAttachment,
+    pub closed: bool,
+    pub dispatched: bool,
+}

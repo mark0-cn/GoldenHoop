@@ -1,5 +1,46 @@
 # Progress
 
+The final [native software snapshot](evidence/m4-native-volume-final-validation.json)
+adds complete original-volume admission checks and permanent-history bounds to
+closure-before-creation, while retaining closure for existing requests at the
+bound. All16 native cases now pass, including the two new pre-effect identity
+and history cases. Frozen checks pass444 Windows Rust/43 SDK and374 GNU cases
+on502 matching product inputs, workspace format and strict all-target lint. The
+second exact [check image is collected](evidence/m4-native-volume-check-frozen-image-collection.json).
+The earlier14-case passing snapshot and original failed diagnostics remain
+preserved. The final source still requires its original CI and separate ten-group
+actual provider gate. No public volume, guest drive/mount, volume snapshot or
+combined M4-M6 acceptance is inferred from these software results.
+
+The [private native volume backing store](native-volumes.md) implements protected
+persistent inode/receipt ownership, original request/count/byte reservations,
+single formatter dispatch and collected-parent publication, mutable-data lineage,
+monotonic collection and undispatched writer/shared-reader/target-name leases.
+Permanent headers retain uncertain quota and spent identities. Current format1
+cannot dispatch a VMM alias or claim a guest mount; public capabilities remain
+unchanged. Public worker integration, drives/mounts, independent volume snapshots
+and restores, combined M4 and full M5-M6 remain outstanding.
+
+[Local validation](evidence/m4-native-volume-local-validation.json) passes444
+Windows Rust/43 SDK and372 GNU component cases on502 matching product inputs,
+workspace format/strict all-target lint and unchanged public/SQL schemas. All14
+new native root cases pass, including incomplete ownership publication, mutable
+original data, exact-inode collection, replacement preservation, uncertain quota,
+permanent closure and lease exclusion. Existing metadata original-SIGKILL tests
+and a new filtered live-writer recovery case also pass. Ready unit formatter
+observations are synthetic. The earlier compiler/lint failures and the Linux
+[unlink fixture diagnostic](evidence/m4-native-volume-unlink-upstream-diagnostic.json)
+remain preserved; the product collector guard is unchanged. The exact local
+[check image is absent](evidence/m4-native-volume-check-image-collection.json),
+with useful caches retained and earlier denied directory deletions not retried.
+
+The [ten-group native actual contract](../tests/native_volume_contract.py) and
+[separate runsc workflow](../.github/workflows/native-volumes.yml) are prepared.
+[Preflight](evidence/m4-native-volume-fixture-preflight.json) establishes Python
+and embedded-workflow syntax plus CLI wiring only. Actual native formatter/file/
+quota/lease integration and source CI remain unverified until their original
+runs complete. No KVM volume, guest workload write or volume snapshot is inferred.
+
 The trusted formatter parent now passes its corrected original
 [runsc run 46265533646](evidence/m4-volume-format-parent-46265533646-archive.json):
 all eight actual groups, positive original provider/process/cgroup and private

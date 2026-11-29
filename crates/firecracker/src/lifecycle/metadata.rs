@@ -13,6 +13,14 @@ pub(crate) fn recover_entries(
 ) -> Result<Recovery> {
     atomic::recover(root, targets, allow_unconfirmed, verify)
 }
+pub(crate) fn recover_matching_entries(
+    root: &Path,
+    targets: impl Fn(&str) -> bool,
+    allow_unconfirmed: bool,
+    verify: impl Fn(&str, &[u8]) -> Result<()>,
+) -> Result<Recovery> {
+    atomic::recover_matching(root, targets, allow_unconfirmed, verify)
+}
 fn json(path: &Path, value: &impl Serialize, replace: bool) -> Result<()> {
     atomic::write(path, &serde_json::to_vec(value)?, replace)
 }
