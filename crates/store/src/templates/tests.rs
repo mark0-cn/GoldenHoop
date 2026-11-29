@@ -29,6 +29,189 @@ fn profile() -> RuntimeProfile {
         reason: None,
     }
 }
+
+#[tokio::test]
+async fn reconciliation_errors_retain_source_and_cannot_regress_success_or_permanent_closure() {
+    checked(|store, _| async move {
+        let (snapshot, definition) = snapshot(&store, SnapshotKind::Rootfs).await;
+        let catalog = store.create_template("errors", "catalog").await.unwrap();
+        let value = store
+            .create_template_version(
+                catalog.id,
+                snapshot,
+                &definition,
+                None,
+                &profile(),
+                "version",
+            )
+            .await
+            .unwrap();
+        let unavailable = ApiError::new(
+            ErrorCode::BackendUnavailable,
+            "synthetic missing original driver",
+        );
+        store
+            .template_reconciliation_error(value.pin.version, &unavailable)
+            .await
+            .unwrap();
+        let pending = store.template_version(value.pin.version).await.unwrap();
+        assert_eq!(pending.phase, TemplateVersionPhase::Pending);
+        assert!(pending.source_reserved);
+        assert_eq!(
+            store.operation(value.pin.publication).await.unwrap().state,
+            OperationState::Pending
+        );
+        store
+            .begin_template_publication(value.pin.version)
+            .await
+            .unwrap();
+        store
+            .template_reconciliation_error(value.pin.version, &unavailable)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .template_version(value.pin.version)
+                .await
+                .unwrap()
+                .phase,
+            TemplateVersionPhase::Unknown
+        );
+        assert_eq!(
+            store.operation(value.pin.publication).await.unwrap().state,
+            OperationState::Running
+        );
+        store
+            .template_publication_ready(
+                value.pin.version,
+                &observed(&value, RootfsPinPhase::Held, true),
+            )
+            .await
+            .unwrap();
+        store
+            .template_reconciliation_error(value.pin.version, &unavailable)
+            .await
+            .unwrap();
+        store
+            .fail_template_publication(value.pin.version, &unavailable)
+            .await
+            .unwrap();
+        let ready = store.template_version(value.pin.version).await.unwrap();
+        assert_eq!(ready.phase, TemplateVersionPhase::Ready);
+        assert!(ready.error.is_none());
+        assert_eq!(
+            store.operation(value.pin.publication).await.unwrap().state,
+            OperationState::Succeeded
+        );
+        let retire = store
+            .retire_template_version(value.pin.version, "retire")
+            .await
+            .unwrap();
+        store
+            .template_reconciliation_error(value.pin.version, &unavailable)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.operation(retire.id).await.unwrap().state,
+            OperationState::Running
+        );
+        assert_eq!(
+            store.operation(value.pin.publication).await.unwrap().state,
+            OperationState::Succeeded
+        );
+        store
+            .template_version_closed(
+                value.pin.version,
+                &observed(&value, RootfsPinPhase::Closed, false),
+            )
+            .await
+            .unwrap();
+        store
+            .template_reconciliation_error(value.pin.version, &unavailable)
+            .await
+            .unwrap();
+        store
+            .fail_template_publication(value.pin.version, &unavailable)
+            .await
+            .unwrap();
+        let closed = store.template_version(value.pin.version).await.unwrap();
+        assert_eq!(closed.phase, TemplateVersionPhase::Closed);
+        assert!(!closed.source_reserved);
+        assert_eq!(
+            store.operation(retire.id).await.unwrap().state,
+            OperationState::Succeeded
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn legacy_content_only_pin_remains_readable_and_closable_without_rebinding_or_becoming_ready()
+{
+    checked(|store, _| async move {
+        let (snapshot, definition) = snapshot(&store, SnapshotKind::Rootfs).await;
+        let catalog = store.create_template("legacy", "catalog").await.unwrap();
+        let mut value = store
+            .create_template_version(
+                catalog.id,
+                snapshot,
+                &definition,
+                None,
+                &profile(),
+                "version",
+            )
+            .await
+            .unwrap();
+        value.pin.defaults = None;
+        let original_sha = value.pin.fingerprint().unwrap();
+        // Reconstruct an earlier persisted private record, never a production edit.
+        sqlx::raw_sql("DROP TRIGGER template_version_immutable")
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE template_versions SET pin_request=?,pin_request_sha256=? WHERE id=?")
+            .bind(encode(&value.pin).unwrap())
+            .bind(&original_sha)
+            .bind(value.pin.version.to_string())
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        let legacy = store
+            .begin_template_publication(value.pin.version)
+            .await
+            .unwrap();
+        assert!(legacy.pin.defaults.is_none());
+        assert_eq!(legacy.pin.fingerprint().unwrap(), original_sha);
+        assert_eq!(
+            store
+                .template_publication_ready(
+                    value.pin.version,
+                    &observed(&legacy, RootfsPinPhase::Held, true)
+                )
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::UnsupportedCapability
+        );
+        store
+            .retire_template_version(value.pin.version, "legacy-retire")
+            .await
+            .unwrap();
+        store
+            .template_version_closed(
+                value.pin.version,
+                &observed(&legacy, RootfsPinPhase::Closed, false),
+            )
+            .await
+            .unwrap();
+        let closed = store.template_version(value.pin.version).await.unwrap();
+        assert_eq!(closed.phase, TemplateVersionPhase::Closed);
+        assert!(closed.pin.defaults.is_none());
+        assert_eq!(closed.pin.fingerprint().unwrap(), original_sha);
+        store.delete_snapshot(snapshot, "collected").await.unwrap();
+    })
+    .await;
+}
 async fn checked<F, Fut>(test: F)
 where
     F: FnOnce(Store, PathBuf) -> Fut,

@@ -2,6 +2,85 @@ use super::*;
 use goldenhoop_runtime::RootfsPinObservation;
 
 impl Store {
+    /// End the publication while retaining the original pin/source until a
+    /// permanent native closure is acknowledged, including pre-dispatch errors.
+    pub async fn fail_template_publication(
+        &self,
+        version: Uuid,
+        error: &ApiError,
+    ) -> Result<(), ApiError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut value = load_version(&mut tx, version).await?;
+        if matches!(
+            value.phase,
+            TemplateVersionPhase::Pending
+                | TemplateVersionPhase::Verifying
+                | TemplateVersionPhase::Unknown
+        ) {
+            retire_version(
+                &mut tx,
+                &mut value,
+                Some(error.clone()),
+                OperationState::Failed,
+            )
+            .await?;
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(())
+    }
+    /// Preserve uncertain native effects and permanent source usage. A stale
+    /// error cannot regress a concurrently Ready or Closed version.
+    pub async fn template_reconciliation_error(
+        &self,
+        version: Uuid,
+        error: &ApiError,
+    ) -> Result<(), ApiError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut value = load_version(&mut tx, version).await?;
+        match value.phase {
+            TemplateVersionPhase::Pending => {
+                value.error = Some(error.clone());
+                save_version(&mut tx, &value).await?;
+                settle_operation(
+                    &mut tx,
+                    value.pin.publication,
+                    version,
+                    "template_publish",
+                    OperationState::Pending,
+                    Some(error.clone()),
+                )
+                .await?;
+            }
+            TemplateVersionPhase::Verifying | TemplateVersionPhase::Unknown => {
+                value.phase = TemplateVersionPhase::Unknown;
+                value.error = Some(error.clone());
+                save_version(&mut tx, &value).await?;
+                settle_operation(
+                    &mut tx,
+                    value.pin.publication,
+                    version,
+                    "template_publish",
+                    OperationState::Running,
+                    Some(error.clone()),
+                )
+                .await?;
+            }
+            TemplateVersionPhase::Retiring => {
+                settle_operation(
+                    &mut tx,
+                    value.retire_operation.ok_or_else(internal)?,
+                    version,
+                    "template_version_retire",
+                    OperationState::Running,
+                    Some(error.clone()),
+                )
+                .await?;
+            }
+            TemplateVersionPhase::Ready | TemplateVersionPhase::Closed => {}
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(())
+    }
     pub async fn create_template(&self, name: &str, key: &str) -> Result<StoredTemplate, ApiError> {
         let name = super::name(name)?;
         let id = Uuid::new_v4();
@@ -237,6 +316,12 @@ impl Store {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         let mut value = load_version(&mut tx, version).await?;
         observed.require_verified_held(&value.pin)?;
+        if value.pin.defaults.is_none() {
+            return Err(ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "legacy content-only version has no bound native machine defaults",
+            ));
+        }
         if value.phase == TemplateVersionPhase::Ready {
             tx.commit().await.map_err(db)?;
             return Ok(value);

@@ -84,12 +84,17 @@ pub(super) fn version_row(
     };
     value.pin.validate_identity()?;
     let digest = value.definition.fingerprint()?;
-    let expected = value.definition.pin(
+    let mut expected = value.definition.pin(
         value.pin.template,
         value.pin.version,
         value.pin.publication,
         digest,
     );
+    // Preserve the exact old private fingerprint for inspection/closure. Such
+    // a content-only key cannot become a public validated template publication.
+    if value.pin.defaults.is_none() {
+        expected.defaults = None;
+    }
     if value.pin.version != id(row, "id")?
         || value.pin.template != id(row, "template_id")?
         || value.pin.snapshot_id != id(row, "snapshot_id")?

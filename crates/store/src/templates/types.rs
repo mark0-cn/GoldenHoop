@@ -124,6 +124,7 @@ impl FrozenTemplateDefinition {
             source: self.source_handle.clone(),
             manifest: self.source_manifest.clone(),
             reference: self.source_reference.clone(),
+            defaults: Some(Box::new(self.definition.defaults.clone())),
         }
     }
 }
