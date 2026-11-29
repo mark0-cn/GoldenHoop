@@ -1,5 +1,16 @@
 # Progress
 
+Configured native volume boot source d6236f8 passes original
+[complete CI 46287568327](evidence/m4-native-volume-mount-ci-46287568327.json): 1,153 Rust / 86 SDK
+tests, unchanged Windows/Linux formatting, strict all-target Clippy and static
+guest/musl checks on 508 Git-exact product inputs. The original TLS case passes
+unchanged; its earlier local timeout and scoped omission remain preserved.
+[Software acceptance](evidence/m4-native-volume-mount-software-acceptance.json)
+accepts this software only. The separate 13-group KVM gate has not been dispatched.
+Actual named mounts, guest data access/recovery and physical collection remain
+unverified. Public volumes, coordinated volume snapshots/restores, combined M4
+and M5-M6 remain required. Older pending CI wording below is historical only.
+
 The next [configured native data-volume boot](native-volume-boots.md) candidate
 connects format-2 stores, generation-owned attachment claims, anonymous sealed
 mount trees, receipt-bound jail aliases, fixed VMM drives and serial/UUID/capacity
