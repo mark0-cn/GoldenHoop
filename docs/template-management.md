@@ -1,13 +1,26 @@
 # Template catalog management
 
+Actual public catalog/native management is [accepted at source291d426](evidence/m4-template-catalog-native-acceptance.json).
+[Corrected KVM run46217757546](evidence/m4-template-catalog-native-46217757546-archive.json)
+passes all 15 groups, including nine public catalog groups, with 479 Git-exact
+hardware inputs and the same 455 runtime inputs as [CI977 Rust/80 SDK](evidence/m4-template-catalog-probe-main-ci-46217640264.json).
+Native default preflight, public grants/retries/current CAS, original-key
+cancellation/retirement and worker/manager SIGKILL recovery after source/image
+GC are proven. Five original native pin keys remain permanently closed;
+five generations (four original plus one positively collected basic worker
+profile probe), one probe target reference and three disks have confirmed
+collection. The original failed gate remains retained. This accepts catalog
+management only: template allocation/startup, volumes and combined M4-M6
+remain required, with no template execution capability advertised.
+
 The [first actual gate](evidence/m4-template-catalog-native-46215771433-archive.json)
 passed six public groups before a recovery inventory assertion failed; physical
 collection completed. The [diagnosis](evidence/m4-template-catalog-probe-recovery-diagnosis.json)
 and [corrected preflight](evidence/m4-template-catalog-probe-recovery-preflight.json)
 preserve that failure and distinguish unchanged manager recovery from the one
 positively collected basic profile-probe VM created by worker startup with spare
-capacity. No production runtime input changed. Corrected native acceptance is
-still required; this does not grant template allocation or startup authority.
+capacity. No production runtime input changed. That preflight predates the corrected native acceptance recorded above;
+this does not grant template allocation or startup authority.
 
 Public template catalog management is [integrated on main](evidence/m4-template-public-main-integration.json)
 at source 594ef5d. [Main CI 46215647833](evidence/m4-template-public-main-ci-46215647833.json)
@@ -19,8 +32,8 @@ exact retries and REST/Rust/Python/CLI management are implemented. Five HTTP/
 SQLite, three Rust SDK, one actual CLI and four Python contracts cover lost
 replies, UUID collisions, redaction, legacy keys, pages and confirmed closure.
 Windows socket fixture source review and delayed-header verification, initial
-failures and corrected checks remain retained. Actual catalog-to-native IPC,
-independent version-to-target references, allocation/startup, actual template
+failures and corrected checks remain retained. Native IPC was unverified at that software-only checkpoint. Independent
+version-to-target references, allocation/startup, actual template instance
 acceptance, volumes and combined M4-M6 remain required. No template execution
 capability is advertised.
 
