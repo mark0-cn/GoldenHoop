@@ -1,0 +1,21 @@
+{
+  "timestamp": "2026-11-29T12:32:06.383807+00:00",
+  "result": "passed_static_checks",
+  "files_sha256": {
+    "tests/volume_format_parent_contract.py": "6d0f2f6917263b0318c95100b3837f6a785a2e0c2cb90336d094e8fbff5ff82f",
+    "tests/image_fault_proxy.py": "67dd9512d741eaa81185466165178c5d76c66b7286d1d8d01ff75e8652ca89db",
+    "tests/rootfs_host_fixture.py": "7e641509aea5c206b294afe8e589cc84134f76bcdce164094b0b6bc6179fb295",
+    ".github/workflows/volume-format-parent.yml": "440215886a6f29799854bc49f4c23975510310008413c2a5fea83dfc91dfcda4"
+  },
+  "python_AST_passed": 3,
+  "yaml_parser_exercised": false,
+  "inline_Python_AST_passed": 0,
+  "actual_runtime": "unverified",
+  "actual_fault_cases": "unverified",
+  "Windows_proxy_runtime_import": {
+    "result": "unsupported_platform",
+    "observed_error": "AttributeError: module socketserver has no attribute UnixStreamServer",
+    "production_change_for_this_host_limitation": false
+  },
+  "scope": "Syntax/import boundary checks only. The actual Linux runsc contract remains required."
+}

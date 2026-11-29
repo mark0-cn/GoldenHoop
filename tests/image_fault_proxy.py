@@ -61,6 +61,9 @@ class State:
 STATE = State()
 
 
+BACKEND_SOCKET = '/backend.sock'
+
+
 class Backend(http.client.HTTPConnection):
     def __init__(self):
         super().__init__('localhost', timeout=900)
@@ -68,7 +71,7 @@ class Backend(http.client.HTTPConnection):
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(900)
-        self.sock.connect('/backend.sock')
+        self.sock.connect(BACKEND_SOCKET)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -245,6 +248,7 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
 
-with Server('/proxy/docker.sock', Handler) as server:
-    print('trusted Docker fault proxy ready', flush=True)
-    server.serve_forever()
+if __name__ == '__main__':
+    with Server('/proxy/docker.sock', Handler) as server:
+        print('trusted Docker fault proxy ready', flush=True)
+        server.serve_forever()

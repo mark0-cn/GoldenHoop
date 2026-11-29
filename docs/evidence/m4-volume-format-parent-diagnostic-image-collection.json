@@ -1,0 +1,14 @@
+{
+  "timestamp": "2026-11-29T12:14:50.003396+00:00",
+  "result": "collected",
+  "image": {
+    "id": "sha256:09460eb8248099738ec9b54c8bce90e98a996bdc1db5d655c1dbf390ac979baa",
+    "tag": "goldenhoop-volume-format-parent-diagnostic:ea02d072",
+    "owner": "ea02d072-a615-4330-99be-0653162e0550",
+    "collection": "required"
+  },
+  "exact_id_and_tag_absent": true,
+  "remove_exit_code": 0,
+  "denied_directory_paths_retried": false,
+  "useful_build_caches_retained": true
+}

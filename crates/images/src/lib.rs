@@ -7,10 +7,14 @@ pub mod export;
 #[cfg(target_os = "linux")]
 pub mod host;
 #[cfg(target_os = "linux")]
+mod isolated;
+#[cfg(target_os = "linux")]
 pub mod prepare;
 mod reference;
 #[cfg(target_os = "linux")]
 pub mod rootfs;
+#[cfg(target_os = "linux")]
+pub mod volume;
 pub use reference::{PreparedImageReference, ReadyImageInfo};
 #[cfg(target_os = "linux")]
 mod transfer;

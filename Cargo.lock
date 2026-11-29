@@ -1219,6 +1219,7 @@ dependencies = [
  "goldenhoop-artifacts",
  "goldenhoop-image-builder",
  "goldenhoop-protocol",
+ "goldenhoop-runtime",
  "goldenhoop-store",
  "libc",
  "serde",
