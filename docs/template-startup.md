@@ -9,12 +9,22 @@ already admitted exact retries still return their original IDs.
 
 The [first actual public failure](evidence/m4-template-startup-public-native-46245726555-archive.json)
 exposed this raw-backend/public-profile mismatch before native pin dispatch.
-Its original result is retained with Complete collection of six generations.
-[Corrected software validation](evidence/m4-template-startup-public-native-ready-validation.json)
-passes430 Windows Rust/43 SDK and296 GNU cases on481 inputs. An initial GNU
-database-open failure remains recorded with unconfirmed cause; focused and full
-same-source rechecks pass without production SQLite changes. Corrected actual
-startup acceptance is pending and main remains disabled.
+The [second actual run](evidence/m4-template-startup-public-native-46248478303-archive.json)
+passes publication and API allocation admission, then refuses native creation:
+the native request allowlist omitted the already-probed TemplateStartup feature.
+Both failed results retain Complete collection of their six native generations.
+The [native admission correction](evidence/m4-template-startup-native-admission-diagnosis.json)
+accepts startup only from the current observed native profile. Its entrypoint
+regression also checks unobserved startup, unrelated PTY and hard resource limits
+without allocating a VM. Future failed allocations retain private read-only
+diagnostics before collection, while public error redaction stays unchanged.
+[Current software validation](evidence/m4-template-startup-public-native-ready-validation.json)
+passes430 Windows Rust/43 SDK and297 GNU cases on481 inputs. The five focused
+native metadata tests are included in that GNU total and establish no hardware
+acceptance. Both owned check images are collected. The earlier GNU database-open
+failure remains recorded with unconfirmed cause; its same-source rechecks passed
+without production SQLite changes. Corrected actual startup acceptance is pending
+and main remains disabled.
 
 The isolated public-native candidate advertises TemplateStartup only after the
 current protected rootfs probe has checked independent tasks against the full
