@@ -45,6 +45,7 @@ jobs:
             --tag "$GH_VOLUME_FORMAT_IMAGE" --file images/agent/Dockerfile .
       - name: Require actual runsc, original producer cuts, lost create ACK and physical collection
         run: |
+          mkdir -p "$PWD/evidence"
           image_id=$(docker image inspect --format '{{.Id}}' "$GH_VOLUME_FORMAT_IMAGE")
           sudo -n "$pythonLocation/bin/python3" -B tests/volume_format_parent_contract.py \
             --binary "$PWD/target/release/examples/volume_format_parent" \

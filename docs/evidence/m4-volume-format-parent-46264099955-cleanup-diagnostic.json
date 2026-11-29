@@ -1,0 +1,23 @@
+{
+  "timestamp": "2026-11-29T13:03:21.960085+00:00",
+  "result": "confirmed_auxiliary_receipt_parent_directory_ownership_failure",
+  "original_run": 46264099955,
+  "source_commit": "3042121c24ffe628576e20ad352d5c7b26e0bbc4",
+  "raw_sha256": "b488e45737ee7786f5b12c08784ca09782b77e1c39d09ee3f4cca800bcc29be4",
+  "actual_component_result": "passed",
+  "actual_groups": 8,
+  "contract_cleanup": "complete",
+  "overall_gate": "failed",
+  "missing_receipt": "volume-format-parent-fixture-collection.json",
+  "error": "PermissionError: [Errno 13] Permission denied: evidence/volume-format-parent-fixture-collection.json",
+  "cause": "The sudo contract created the absent evidence parent with root ownership; the runner always-step could not create its sibling receipt.",
+  "correction": "Create only the artifact output directory as the runner before sudo; private /var/lib fixture directories and runtime guards remain unchanged.",
+  "byte_exact_product_inputs": 496,
+  "actual_contract_byte_exact": true,
+  "upstream": {
+    "project": "actions/runner",
+    "issue": "https://github.com/actions/runner/issues/434",
+    "applicability": "Root-created workspace entries can deny a non-root runner write access. Preserve normal artifact-parent ownership instead of changing protected workload/store permissions."
+  },
+  "corrected_actual_acceptance": "unverified"
+}
