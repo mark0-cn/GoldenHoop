@@ -67,6 +67,7 @@ def main():
     parser.add_argument('--memory-prepared-contract', action='store_true')
     parser.add_argument('--template-pins-contract', action='store_true')
     parser.add_argument('--template-catalog-contract', action='store_true')
+    parser.add_argument('--template-allocation-contract', action='store_true')
     parser.add_argument('--manager-recovery-contract', action='store_true')
     parser.add_argument('--metadata-recovery-contract', action='store_true')
     parser.add_argument('--cgroup-test-manifest', type=Path)
@@ -93,7 +94,7 @@ def main():
         parser.error('Rust inspector parent requires the original Rust producer contract')
     if args.rootfs_coldboot_contract and not args.rootfs_inspector_parent_contract:
         parser.error('Rootfs cold boot requires the Rust inspector parent contract')
-    if args.public_contract and (not (args.driver_contract or args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract) or not args.control or not args.cli):
+    if args.public_contract and (not (args.driver_contract or args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract) or not args.control or not args.cli):
         parser.error('public contract requires a driver or snapshot-public contract, --control and --cli')
     if args.memory_public_contract and (not args.public_contract or args.driver_contract or args.manager_recovery_contract):
         parser.error('public memory restoration is a separate targeted public gate')
@@ -131,6 +132,15 @@ def main():
         if (not args.public_contract or not args.images_binary or not args.builder_image or not args.builder_owner
                 or any(getattr(args, name) for name in other)):
             parser.error('template catalog requires a separate targeted gate and actual images binary/pinned builder')
+    if args.template_allocation_contract:
+        other = ['driver_contract','memory_public_contract','rootfs_public_contract','rootfs_prepared_contract','memory_prepared_contract',
+            'template_pins_contract','template_catalog_contract','manager_recovery_contract','metadata_recovery_contract','cgroup_test_manifest','root_recovery_contract',
+            'guest_barrier_contract','rootfs_barrier_contract','guest_authority_contract','checkpoint_contract',
+            'managed_checkpoint_contract','managed_restore_contract','managed_restore_cut_contract','rootfs_producer_contract',
+            'rootfs_inspector_parent_contract','rootfs_coldboot_contract','continuation_contract','prepared_image_placement']
+        if (not args.public_contract or not args.images_binary or not args.builder_image or not args.builder_owner
+                or any(getattr(args, name) for name in other)):
+            parser.error('template allocation requires its separate public gate and actual images binary/pinned builder')
     if args.manager_recovery_contract and not args.public_contract:
         parser.error('manager recovery requires the actual public contract')
     if args.metadata_recovery_contract and not args.manager_recovery_contract:
@@ -177,7 +187,7 @@ def main():
         sources += [root / 'sdk/python/src/goldenhoop/py.typed']
     if args.memory_public_contract:
         sources += [root / 'tests/firecracker_memory_public_contract.py', root / '.github/workflows/firecracker-memory-public.yml']
-    if args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract:
+    if args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract:
         sources += [root/'tests'/name for name in [
             'firecracker_rootfs_public_contract.py', 'firecracker_rootfs_producer_contract.py',
             'firecracker_rootfs_inspector_parent_contract.py', 'firecracker_rootfs_coldboot_contract.py',
@@ -185,7 +195,7 @@ def main():
             'rootfs_inspection_contract.py', 'rootfs_host_fixture.py', 'image_builder_contract.py']]
         sources += [root/'.github/workflows/firecracker-rootfs-public.yml', root/'images/host/Dockerfile',
                     root/'images/microvm/guest.json', root/'tests/fixtures/rootfs-preflight.Dockerfile']
-    if args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract:
+    if args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract:
         sources += [root/'tests/firecracker_rootfs_prepared_contract.py', root/'tests/firecracker_image_placement_contract.py',
                     root/'.github/workflows/firecracker-rootfs-prepared.yml', root/'.github/workflows/firecracker-guest-barrier.yml']
     if args.memory_prepared_contract:
@@ -195,6 +205,10 @@ def main():
         sources += [root/'tests/firecracker_template_pins_contract.py',root/'.github/workflows/firecracker-template-pins.yml']
     if args.template_catalog_contract:
         sources += [root/'tests/firecracker_template_catalog_contract.py',root/'.github/workflows/firecracker-template-catalog.yml']
+    if args.template_allocation_contract:
+        sources += [root/'tests/firecracker_template_allocation_contract.py',
+                    root/'tests/firecracker_template_catalog_contract.py',
+                    root/'.github/workflows/firecracker-template-allocation.yml']
     if args.manager_recovery_contract:
         sources += [root/'tests/firecracker_manager_recovery_contract.py',root/'.github/workflows/firecracker-manager-recovery.yml']
     if args.metadata_recovery_contract:
@@ -401,11 +415,14 @@ def main():
                 tools.append(target)
             report['public_binaries_sha256'] = {tool.name: digest(tool) for tool in tools}
             guest_collected = False
-            if args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract:
+            if args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract:
                 images = fixture/'goldenhoop-images'
                 shutil.copyfile(args.images_binary.resolve(strict=True),images); images.chmod(0o500)
                 report['images_binary_sha256'] = digest(images)
-                if args.template_catalog_contract:
+                if args.template_allocation_contract:
+                    from firecracker_template_allocation_contract import suite as prepared_suite
+                    public = prepared_suite(*tools,binary,images,boot,fixture,args.image,args.builder_image,args.builder_owner)
+                elif args.template_catalog_contract:
                     from firecracker_template_catalog_contract import suite as prepared_suite
                     public = prepared_suite(*tools,binary,images,boot,fixture,args.image,args.builder_image,args.builder_owner)
                 elif args.template_pins_contract:
@@ -425,7 +442,7 @@ def main():
             guest_collected = public['cleanup'] == 'complete'
             report['cases'] += ['public:' + case for case in public['cases']]
             report['scope'] = 'actual basic native public API/SDK/CLI lifecycle; snapshots/templates and full M4 remain unaccepted'
-            if args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract:
+            if args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract:
                 report['scope'] = public['scope']
             assert public['result'] == 'passed' and guest_collected, public.get('error', 'native public collection unconfirmed')
             report['runtime_capabilities_verified'] = True

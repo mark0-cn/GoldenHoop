@@ -123,6 +123,19 @@ class Contract(Rootfs):
         assert all(not p['present'] or p.get('identity_start_matches') is False for p in observed['processes'].values())
         self.report['observations']['source_collection'] = dict(record=before, observation=observed)
 
+    def after_catalog_recovery(self):
+        """Extension point for the separately scoped public allocation gate."""
+
+    def after_catalog_source_collection(self):
+        """Run additional target checks after all original content is collected."""
+
+    def assert_final_collection(self, collection):
+        assert collection['result'] == 'passed'
+        assert len(collection['generations']) == 5 and len(collection['references']['references']) == 1
+        assert len(collection['content']['disks']) == 3
+        assert len(self.report['observations']['pins_after_final_collection']) == 5
+        assert all(value['phase'] == 'closed' and not value['content_verified'] for value in self.report['observations']['pins_after_final_collection'])
+
     def exercise(self):
         ready = self.start('api')
         self.endpoint = 'http://' + ready['address']
@@ -351,6 +364,7 @@ class Contract(Rootfs):
             collected_worker_profile_probe=dict(record=probe_record, observation=probe_absence),
             original_rootfs_probe_files=original_probes)
         self.case('worker_and_manager_SIGKILL_preserve_original_catalog_holds_after_source_and_image_GC_and_collect_the_exact_worker_profile_probe')
+        self.after_catalog_recovery()
 
         self.complete(self.client.retire_template_version(template, base_version, 'retire-old-version'))
         self.closed(template, base_version)
@@ -376,6 +390,7 @@ class Contract(Rootfs):
         self.report['observations']['final_catalog'] = self.client.template(template)
         self.report['observations']['final_rows'] = self.rows()
         self.case('retiring_old_version_preserves_current_and_source_until_all_original_native_holds_close_then_GC_keeps_keys_spent')
+        self.after_catalog_source_collection()
         self.report['result'] = 'passed'
 
     def cleanup(self):
@@ -422,11 +437,7 @@ class Contract(Rootfs):
             self.report.setdefault('cleanup_errors', []).extend(errors)
         elif self.report['result'] == 'passed' and self.report['cleanup'] == 'complete':
             collection = self.report['observations']['rootfs_final_collection']
-            assert collection['result'] == 'passed'
-            assert len(collection['generations']) == 5 and len(collection['references']['references']) == 1
-            assert len(collection['content']['disks']) == 3
-            assert len(self.report['observations']['pins_after_final_collection']) == 5
-            assert all(value['phase'] == 'closed' and not value['content_verified'] for value in self.report['observations']['pins_after_final_collection'])
+            self.assert_final_collection(collection)
             self.case('all_catalog_versions_native_keys_generations_content_and_provider_objects_have_positive_final_collection')
 
 

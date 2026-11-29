@@ -1,5 +1,12 @@
 # Allocation from immutable template versions
 
+Source a473a32 passes [main CI1011 Rust/86 SDK](evidence/m4-template-allocation-api-main-ci-46222597892.json)
+on 466 exact runtime inputs. A [separate native gate preflight](evidence/m4-template-allocation-native-refined-preflight.json)
+checks inherited catalog and new allocation wiring, with explicit original
+VMM stop/resume, lost worker replies, full-capacity recovery and scoped commands.
+Its 19 actual groups and physical collection remain unverified until the
+original hardware run and source-bound artifact audit complete.
+
 The public contract allocates the exact defaults of one explicitly selected
 Ready version. It never resolves a moving current pointer or accepts source,
 profile, startup or target overrides in an allocation request. Actual acceptance

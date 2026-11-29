@@ -1,5 +1,16 @@
 # Progress
 
+Public allocation source a473a32 is [accepted by main CI](evidence/m4-template-allocation-api-main-ci-46222597892.json):
+1011 Rust/86 SDK checks bind all 466 runtime inputs. Its active checkout and
+build caches are reused for the [targeted native preflight](evidence/m4-template-allocation-native-refined-preflight.json),
+which verifies the separate workflow, SDK/CLI wiring, inherited catalog checks
+and dependency/mixing refusals without creating native resources. The new
+19-group gate requires two public targets, a stopped owned VMM/live retirement
+barrier, lost worker replies, independent source-GC survival and full-capacity
+recovery, then positive collection of seven generations/three target references/
+three disks/five pins. Actual execution, startup, volumes and full M4-M6 remain
+unverified; passing static preflight supplies no hardware acceptance.
+
 Public [explicit-version allocation](template-allocations.md) is implemented with
 separate global TemplateUse grants, original-pin preflight, immutable target
 admission, safe target views and REST/Rust/Python/CLI. [Applicable local checks](evidence/m4-template-allocation-api-local-validation.json)
