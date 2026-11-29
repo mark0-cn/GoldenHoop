@@ -10,6 +10,7 @@ goldenhoop-protocol.workspace = true
 goldenhoop-store.workspace = true
 goldenhoop-artifacts.workspace = true
 goldenhoop-image-builder.workspace = true
+goldenhoop-runtime.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

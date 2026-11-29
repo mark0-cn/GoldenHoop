@@ -1,5 +1,31 @@
 # Progress
 
+The [trusted volume formatter parent](volume-format-parent.md) now supplies the
+private Rust daemon/host path: complete original managed-volume/image/tool
+bindings, fixed seeding, immutable placement and physical host authorization,
+single-dispatch journal phases, independent original-file readback/sealing and
+non-deserializable handoff after positive original collection. A new operation
+refuses an existing namespace; only recovery of a spent original create may adopt
+a positive matching late object. Recovery never reauthorizes tools or reformats.
+The caller still owns its permanent backing lease, file and durable journal.
+
+[Final local checks](evidence/m4-volume-format-parent-local-validation.json)
+pass 444 Windows Rust / 43 SDK and 351 GNU component cases on 496 matching product
+inputs, including strict workspace all-target lint, format and public schema
+equality. The 25 included image-orchestration cases contain seven new boundaries.
+The original compile errors and earlier source snapshots are preserved. All three
+owned local check images are positively absent; useful caches remain and the six
+earlier denied directory deletions are not retried. Actual provider behavior is
+not established by these software cases.
+
+The dedicated actual runsc contract now covers eight planned groups using real
+daemon responses, original parent SIGKILL and physical collection. Its runtime
+results and full source CI remain pending. No public volume capability is
+enabled; native backings, guest drives/mounts, independent volume snapshots and
+restore, public interfaces, combined M4 and full M5-M6 remain required. The
+existing rootfs expected placement is preserved by the extracted shared checker.
+Docs/readme-only pushes skip redundant CI; pull-request checks are unchanged.
+
 The private managed-volume metadata and isolated formatter at 4c3389b pass
 [Windows/Ubuntu CI 46259334400](evidence/m4-volume-format-ci-46259334400.json):
 1,107 Rust / 86 SDK checks, strict all-target lint, workspace format and static

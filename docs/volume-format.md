@@ -5,6 +5,11 @@ isolated Rust image builder. It supplies no native backing provider, VM drive,
 guest mount or volume snapshot/restore API. Public volume support remains
 disabled. The full M4-M6 objective in roadmap.md is unchanged.
 
+The [trusted Rust parent](volume-format-parent.md) now connects the isolated tool
+to a protected original host file descriptor, durable effect journal and physical
+provider/process collection. Its software evidence is separate from pending
+actual runsc acceptance and from the still-required native volume provider.
+
 `volume-inventory` reads the pinned mke2fs, e2fsck and debugfs content hashes.
 `format-volume` reads `/input/format-volume.json`; `await-format-volume` also
 requires the trusted parent's one-shot decision over private stdin. Requests bind

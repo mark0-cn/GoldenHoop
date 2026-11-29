@@ -1,6 +1,10 @@
 name: CI
 on:
   push:
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'README.zh-CN.md'
   pull_request:
 permissions:
   contents: read

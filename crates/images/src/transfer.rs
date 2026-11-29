@@ -158,6 +158,23 @@ fn input_header(path: &str, size: u64) -> io::Result<[u8; 512]> {
     header.set_cksum();
     Ok(*header.as_bytes())
 }
+pub(crate) async fn volume_format_input(
+    mut output: impl AsyncWrite + Unpin,
+    request: &goldenhoop_image_builder::volume::VolumeFormatRequest,
+) -> io::Result<()> {
+    request.validate()?;
+    let bytes = serde_json::to_vec(request)?;
+    if bytes.len() > 65536 {
+        return Err(invalid());
+    }
+    output
+        .write_all(&input_header("format-volume.json", bytes.len() as u64)?)
+        .await?;
+    output.write_all(&bytes).await?;
+    padding(&mut output, bytes.len() as u64).await?;
+    output.write_all(&[0u8; 1024]).await?;
+    output.shutdown().await
+}
 async fn padding(output: &mut (impl AsyncWrite + Unpin), size: u64) -> io::Result<()> {
     output
         .write_all(&[0u8; 512][..((512 - size % 512) % 512) as usize])
