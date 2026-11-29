@@ -2,6 +2,90 @@
 //! The private fixture capability is not a live-driver availability claim.
 use super::*;
 
+#[tokio::test]
+async fn a_capable_profile_cannot_publish_startup_without_the_original_verified_content_evidence() {
+    checked(|store, _| async move {
+        let (snapshot, mut definition) = snapshot(&store, SnapshotKind::Rootfs).await;
+        definition.startup = Some(CommandSpec::new(["sh", "-c", "exec sleep 300"]));
+        let catalog = store
+            .create_template("task-evidence", "catalog")
+            .await
+            .unwrap();
+        let version = store
+            .create_template_version(
+                catalog.id,
+                snapshot,
+                &definition,
+                None,
+                &startup_profile(),
+                "version",
+            )
+            .await
+            .unwrap();
+        store
+            .begin_template_publication(version.pin.version)
+            .await
+            .unwrap();
+        let mut receipt = observed(&version, RootfsPinPhase::Held, true);
+        receipt.startup = None;
+        assert_eq!(
+            store
+                .template_publication_ready(version.pin.version, &receipt)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::UnsupportedCapability
+        );
+        assert_eq!(
+            store
+                .template_version(version.pin.version)
+                .await
+                .unwrap()
+                .phase,
+            TemplateVersionPhase::Verifying
+        );
+        assert_eq!(
+            store
+                .template_view(catalog.id)
+                .await
+                .unwrap()
+                .current_version,
+            None
+        );
+        receipt = observed(&version, RootfsPinPhase::Held, true);
+        receipt.startup.as_mut().unwrap().request_sha256 = "c".repeat(64);
+        assert_eq!(
+            store
+                .template_publication_ready(version.pin.version, &receipt)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        receipt = observed(&version, RootfsPinPhase::Held, true);
+        store
+            .template_publication_ready(version.pin.version, &receipt)
+            .await
+            .unwrap();
+        store.retire_template(catalog.id, "retire").await.unwrap();
+        store
+            .template_version_closed(
+                version.pin.version,
+                &observed(&version, RootfsPinPhase::Closed, false),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !store
+                .template_version(version.pin.version)
+                .await
+                .unwrap()
+                .source_reserved
+        );
+    })
+    .await;
+}
+
 pub(super) fn startup_profile() -> RuntimeProfile {
     let mut value = profile();
     value.capabilities.insert(Capability::TemplateStartup);

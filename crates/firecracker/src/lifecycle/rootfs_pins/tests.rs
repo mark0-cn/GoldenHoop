@@ -59,6 +59,79 @@ fn configured_and_prepared_pins_project_without_reopening_source_vm_or_image_job
 }
 
 #[test]
+fn startup_mode_requires_the_exact_captured_and_prepared_boot_content_and_fresh_hold() {
+    fn bind(
+        cfg: &DriverConfig,
+        request: &mut RootfsPinRequest,
+        value: &mut serde_json::Value,
+        manifest: &crate::rootfs::RootfsManifest,
+    ) {
+        request.reference = serde_json::to_value(manifest.reference().unwrap()).unwrap();
+        value["pin"] = serde_json::to_value(native_pin(cfg, request).unwrap()).unwrap();
+        value["manifest"] = serde_json::to_value(manifest).unwrap();
+    }
+    for prepared in [false, true] {
+        let (cfg, mut request, mut value) = fixture(prepared);
+        let legacy = project(&cfg, &request, Action::Verify, value.clone()).unwrap();
+        assert_eq!(
+            legacy.require_startup(&request).unwrap_err().code,
+            ErrorCode::UnsupportedCapability
+        );
+        let mut manifest: crate::rootfs::RootfsManifest =
+            serde_json::from_value(value["manifest"].clone()).unwrap();
+        manifest.barrier.format = 2;
+        manifest.barrier.task_ownership = Some(TaskOwnershipInfo {
+            protocol: 1,
+            rooted_cgroup2: true,
+            max_parallel_commands: 4,
+        });
+        bind(&cfg, &mut request, &mut value, &manifest);
+        let observed = project(&cfg, &request, Action::Verify, value.clone()).unwrap();
+        observed.require_startup(&request).unwrap();
+        assert_eq!(
+            observed.startup.as_ref().unwrap().boot_sha256,
+            manifest.intent.boot.fingerprint().unwrap()
+        );
+        let mut inspected = value.clone();
+        inspected["content_verified"] = serde_json::json!(false);
+        assert!(
+            project(&cfg, &request, Action::Inspect, inspected)
+                .unwrap()
+                .require_startup(&request)
+                .is_err()
+        );
+        let mut altered = manifest.clone();
+        altered.intent.boot.guest_config.sha256 = "9".repeat(64);
+        let mut crossed_request = request.clone();
+        let mut crossed_value = value.clone();
+        bind(&cfg, &mut crossed_request, &mut crossed_value, &altered);
+        assert!(project(&cfg, &crossed_request, Action::Verify, crossed_value).is_err());
+        // The capture hash must change with the actual observed task mode.
+        let original_reference = request.reference.clone();
+        manifest
+            .barrier
+            .task_ownership
+            .as_mut()
+            .unwrap()
+            .rooted_cgroup2 = false;
+        manifest
+            .barrier
+            .task_ownership
+            .as_mut()
+            .unwrap()
+            .max_parallel_commands = 1;
+        bind(&cfg, &mut request, &mut value, &manifest);
+        assert_ne!(request.reference, original_reference);
+        let unsupported = project(&cfg, &request, Action::Verify, value).unwrap();
+        unsupported.require_verified_held(&request).unwrap();
+        assert_eq!(
+            unsupported.require_startup(&request).unwrap_err().code,
+            ErrorCode::UnsupportedCapability
+        );
+    }
+}
+
+#[test]
 fn native_preflight_rejects_foreign_installation_generation_reference_and_manifest_kind() {
     let (cfg, request, _) = fixture(true);
     let edits: [fn(&mut RootfsPinRequest); 8] = [

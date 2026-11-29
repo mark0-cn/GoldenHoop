@@ -70,6 +70,14 @@ impl RootfsBoot {
         }
         Ok(())
     }
+
+    pub fn fingerprint(&self) -> Result<String, &'static str> {
+        self.validate()?;
+        let mut digest = Sha256::new();
+        digest.update(b"goldenhoop.rootfs-boot.v1\0");
+        digest.update(serde_json::to_vec(self).map_err(|_| "cannot encode rootfs boot contract")?);
+        Ok(format!("{:x}", digest.finalize()))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

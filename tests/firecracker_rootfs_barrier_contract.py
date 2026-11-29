@@ -118,7 +118,8 @@ def exercise(handle, record, runtime, call, rpc, command, report, inspector_imag
             return dict(state=int.from_bytes(value[0x3a:0x3c], 'little'), flags=int.from_bytes(value[0x60:0x64], 'little'))
         finally: os.close(fd)
     def frozen_receipt(value, token):
-        assert value['protocol'] == 3 and value['format'] == 1 and value['generation'] == generation and value['barrier'] == token
+        assert value['protocol'] == 3 and value['format'] == 2 and value['generation'] == generation and value['barrier'] == token
+        assert value['task_ownership'] == dict(protocol=1, rooted_cgroup2=True, max_parallel_commands=4), value
         assert value['phase'] == 'quiesced' and value['workload_frozen'] and value['filesystem'] == 'frozen' and not value['thaw_started'], value
         assert value['root']['device'] > 0 and value['root']['inode'] == 2 and value['root']['mount_id'] > 0
         assert superblock()['state'] == 1 and not superblock()['flags'] & 4

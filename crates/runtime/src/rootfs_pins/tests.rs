@@ -39,8 +39,55 @@ fn observation(request: &RootfsPinRequest) -> RootfsPinObservation {
         manifest: request.manifest.clone(),
         phase: RootfsPinPhase::Held,
         content_verified: true,
+        startup: None,
         receipt: serde_json::json!({"scope":"synthetic binding only"}),
     }
+}
+
+#[test]
+fn startup_requires_original_content_mode_and_fresh_verification_together() {
+    let original = request();
+    let mut observed = observation(&original);
+    assert_eq!(
+        observed.require_startup(&original).unwrap_err().code,
+        ErrorCode::UnsupportedCapability
+    );
+    observed.startup = Some(RootfsStartupEvidence {
+        request_sha256: original.fingerprint().unwrap(),
+        boot_sha256: "b".repeat(64),
+        task_ownership: TaskOwnershipInfo {
+            protocol: 1,
+            rooted_cgroup2: true,
+            max_parallel_commands: 4,
+        },
+    });
+    observed.require_startup(&original).unwrap();
+    let mut crossed = observed.clone();
+    crossed.startup.as_mut().unwrap().request_sha256 = "c".repeat(64);
+    assert_eq!(
+        crossed.require_startup(&original).unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    crossed = observed.clone();
+    crossed
+        .startup
+        .as_mut()
+        .unwrap()
+        .task_ownership
+        .rooted_cgroup2 = false;
+    assert_eq!(
+        crossed.require_startup(&original).unwrap_err().code,
+        ErrorCode::UnsupportedCapability
+    );
+    observed.content_verified = false;
+    assert_eq!(
+        observed.require_startup(&original).unwrap_err().code,
+        ErrorCode::InvalidState
+    );
+    observed.phase = RootfsPinPhase::Closed;
+    assert!(observed.require_closed(&original).is_err());
+    observed.startup = None;
+    observed.require_closed(&original).unwrap();
 }
 
 #[test]

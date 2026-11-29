@@ -316,6 +316,9 @@ impl Store {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         let mut value = load_version(&mut tx, version).await?;
         observed.require_verified_held(&value.pin)?;
+        if value.definition.definition.startup.is_some() {
+            observed.require_startup(&value.pin)?;
+        }
         if value.pin.defaults.is_none() {
             return Err(ApiError::new(
                 ErrorCode::UnsupportedCapability,

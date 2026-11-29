@@ -103,6 +103,9 @@ impl Worker {
             }
             let profile = driver.profile_snapshot().await;
             require_capability(&profile, Capability::RootfsSnapshot)?;
+            if value.definition.definition.startup.is_some() {
+                require_capability(&profile, Capability::TemplateStartup)?;
+            }
             goldenhoop_core::validate_create(&profile, &value.definition.definition.defaults)?;
             driver.validate_rootfs_pin(&value.pin)
         }
@@ -170,6 +173,15 @@ impl Worker {
             }
         };
         observed.validate_for(&value.pin)?;
+        if value.definition.definition.startup.is_some()
+            && let Err(error) = observed.require_startup(&value.pin)
+        {
+            self.store
+                .fail_template_publication(version, &error)
+                .await?;
+            let latest = self.store.template_version(version).await?;
+            return self.close_template_pin(&latest).await;
+        }
         if observed.phase == RootfsPinPhase::Closed {
             self.store
                 .fail_template_publication(

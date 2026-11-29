@@ -156,6 +156,27 @@ pub(super) fn project(
     {
         return Err(inconsistent());
     }
+    let startup = if observed.phase == RootfsContentPinPhase::Held {
+        manifest
+            .barrier
+            .task_ownership
+            .as_ref()
+            .filter(|mode| mode.require_independent().is_ok())
+            .map(|mode| {
+                Ok::<_, ApiError>(goldenhoop_runtime::RootfsStartupEvidence {
+                    request_sha256: request.fingerprint()?,
+                    boot_sha256: manifest
+                        .intent
+                        .boot
+                        .fingerprint()
+                        .map_err(|_| inconsistent())?,
+                    task_ownership: mode.clone(),
+                })
+            })
+            .transpose()?
+    } else {
+        None
+    };
     let observation = RootfsPinObservation {
         request_sha256: request.fingerprint()?,
         manifest: request.manifest.clone(),
@@ -164,6 +185,7 @@ pub(super) fn project(
             RootfsContentPinPhase::Closed => RootfsPinPhase::Closed,
         },
         content_verified: observed.content_verified,
+        startup,
         receipt: value,
     };
     observation.validate_for(request)?;

@@ -501,6 +501,15 @@ async fn target_with_ttl(
                 manifest: version.pin.manifest.clone(),
                 phase: RootfsPinPhase::Held,
                 content_verified: true,
+                startup: Some(goldenhoop_runtime::RootfsStartupEvidence {
+                    request_sha256: version.pin.fingerprint().unwrap(),
+                    boot_sha256: "b".repeat(64),
+                    task_ownership: TaskOwnershipInfo {
+                        protocol: 1,
+                        rooted_cgroup2: true,
+                        max_parallel_commands: 4,
+                    },
+                }),
                 receipt: serde_json::json!({"synthetic_held":true}),
             },
         )

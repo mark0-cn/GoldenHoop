@@ -78,6 +78,9 @@ impl Worker {
         })?;
         let profile = driver.profile_snapshot().await;
         require_capability(&profile, Capability::RootfsSnapshot)?;
+        if value.definition.definition.startup.is_some() {
+            require_capability(&profile, Capability::TemplateStartup)?;
+        }
         goldenhoop_core::validate_create(&profile, request)?;
         if profile.availability != Availability::Available || !driver.supports_rootfs_pins() {
             return Err(ApiError::new(
@@ -132,6 +135,9 @@ impl Worker {
             .await
             .inspect_err(|error| report("template_allocation_pin_verification_failed", error))?;
         verified.validate_for(&value.pin)?;
+        if value.definition.definition.startup.is_some() {
+            verified.require_startup(&value.pin)?;
+        }
         if verified.phase != RootfsPinPhase::Held || !verified.content_verified {
             return Err(ApiError::new(
                 ErrorCode::InvalidState,

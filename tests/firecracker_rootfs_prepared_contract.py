@@ -46,6 +46,9 @@ class Contract(Images):
             backend_ref='fc1:'+owner['installation_id']+':'+owner['generation'])
 
     def check_origin(self, native_manifest, info):
+        assert native_manifest['barrier']['format'] == 2
+        assert native_manifest['barrier']['task_ownership'] == dict(
+            protocol=1, rooted_cgroup2=True, max_parallel_commands=4)
         origin = native_manifest['intent']['origin']
         ref = info['reference']
         assert origin == dict(kind='prepared', image=ref['id'], generation=ref['generation'],
@@ -82,7 +85,10 @@ class Contract(Images):
         record = self.record(sid)
         assert record['phase'] == 'running' and record['resources']['pids'] == pids
         assert record['rootfs_boot']['manifest']['intent']['boot']['workload_pids'] == 256
-        result = dict(id=sid, request=request, key=key, reply=reply, record=record, snapshot=snapshot['id'])
+        task_mode = self.call(dict(operation='rpc', handle=self.handle(sid), request=dict(method='task_ownership')))
+        assert task_mode == dict(status='success', data=dict(kind='task_ownership',
+            value=dict(protocol=1, rooted_cgroup2=True, max_parallel_commands=4))), task_mode
+        result = dict(id=sid, request=request, key=key, reply=reply, record=record, snapshot=snapshot['id'], task_ownership=task_mode)
         self.report['observations'].setdefault('targets', []).append(result)
         return result
 
@@ -124,6 +130,10 @@ class Contract(Images):
         assert set(profiles[0]['capabilities']) == {'commands','files','pause','network_isolation','artifacts','rootfs_snapshot'}
         probes = [json.loads(p.read_bytes()) for p in (self.native_root/'rootfs-probes').glob('*.json')]
         assert len(probes) == 1 and probes[0]['checked'] and probes[0]['collected']
+        task_probe = probes[0]['startup']
+        assert probes[0]['format'] == 2 and task_probe['checked'] and task_probe['error'] is None
+        assert len(task_probe['boot_sha256']) == 64
+        assert len({probes[0]['target_execution'], task_probe['resident'], task_probe['cancelled'], task_probe['ordinary']}) == 4
         self.report['observations'].update(profiles=profiles, capability_probe=probes[0],
             preparations=preparations, selected_images=[v[0] for v in selected], builder_image_id=self.builder,
             rootfs_policy=cfg['rootfs'], installation_id=cfg['installation_id'])

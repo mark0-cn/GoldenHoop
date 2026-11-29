@@ -333,6 +333,16 @@ fn observed(
         manifest: value.pin.manifest.clone(),
         phase,
         content_verified: verified,
+        startup: (phase == RootfsPinPhase::Held && value.definition.definition.startup.is_some())
+            .then(|| goldenhoop_runtime::RootfsStartupEvidence {
+                request_sha256: value.pin.fingerprint().unwrap(),
+                boot_sha256: "b".repeat(64),
+                task_ownership: TaskOwnershipInfo {
+                    protocol: 1,
+                    rooted_cgroup2: true,
+                    max_parallel_commands: 4,
+                },
+            }),
         receipt: serde_json::json!({"synthetic_native_pin":value.pin.version}),
     }
 }

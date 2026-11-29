@@ -8,7 +8,9 @@ use uuid::Uuid;
 mod rootfs_pins;
 mod rootfs_snapshots;
 mod snapshots;
-pub use rootfs_pins::{RootfsPinObservation, RootfsPinPhase, RootfsPinRequest};
+pub use rootfs_pins::{
+    RootfsPinObservation, RootfsPinPhase, RootfsPinRequest, RootfsStartupEvidence,
+};
 pub use rootfs_snapshots::{
     RootfsCaptureObservation, RootfsCaptureRequest, RootfsCaptureState, RootfsMaterialization,
     RootfsRestoreObservation, RootfsRestoreRequest,
