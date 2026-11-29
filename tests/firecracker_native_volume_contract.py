@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import tarfile
 import time
@@ -26,6 +27,103 @@ import uuid
 from firecracker_guest_contract import artifact, digest, download, run
 from firecracker_manager_fixture import Manager
 from rootfs_host_fixture import absent as host_absent, identity as host_identity, observe as host_observe
+
+
+def diagnostic_file(root, path, limit=131072, tail=False):
+    """Bounded read of owned host metadata, without following any symlink."""
+    parts = path.relative_to(root).parts
+    assert parts and all(part not in ['', '.', '..'] for part in parts)
+    descriptors = [os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)]
+    try:
+        for part in parts[:-1]:
+            descriptors.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                       dir_fd=descriptors[-1]))
+        descriptor = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                             dir_fd=descriptors[-1])
+        descriptors.append(descriptor)
+        metadata = os.fstat(descriptor)
+        assert stat.S_ISREG(metadata.st_mode), 'diagnostic input is not a regular file'
+        if tail:
+            os.lseek(descriptor, max(0, metadata.st_size - limit), os.SEEK_SET)
+        value = os.read(descriptor, limit)
+        result = dict(device=metadata.st_dev, inode=metadata.st_ino, size=metadata.st_size,
+                      truncated=metadata.st_size > limit, text=value.decode(errors='replace'))
+        if not result['truncated'] and path.suffix == '.json':
+            result['value'] = json.loads(value)
+        return result
+    finally:
+        for descriptor in reversed(descriptors):
+            os.close(descriptor)
+
+
+def diagnostics(fixture, installation, manager):
+    """Fresh observations only; never repair metadata or infer collection."""
+    result = dict(timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                  records={}, metadata={}, errors={})
+
+    def attempt(name, operation):
+        try:
+            return operation()
+        except Exception as error:
+            result['errors'][name] = f'{type(error).__name__}: {error}'
+            return None
+
+    marker = attempt('owner', lambda: diagnostic_file(fixture, fixture / 'owner.json')['value'])
+    if not marker or marker.get('installation') != installation:
+        result['errors']['scope'] = 'original fixture owner is unconfirmed; diagnostic traversal refused'
+        return result
+    result['host_kernel'] = os.uname().release
+    result['mount_namespace'] = attempt('mount_namespace', lambda: os.readlink('/proc/self/ns/mnt'))
+    # Record the destination ancestry as well as owned mounts. The optional
+    # shared/master fields explain propagation without changing host state.
+    def mounts():
+        selected = []
+        with Path('/proc/thread-self/mountinfo').open() as source:
+            for line in source:
+                target = line.split()[4]
+                if (target == '/' or target == str(fixture) or str(fixture).startswith(target + '/')
+                        or target.startswith(str(fixture) + '/')):
+                    selected.append(line.rstrip()[:8192])
+                    assert len(selected) <= 128, 'owned mount diagnostic limit exceeded'
+        return selected
+    result['host_mountinfo'] = attempt('host_mountinfo', mounts)
+    if manager:
+        result['manager'] = attempt('manager', manager.diagnostics)
+        identity = (manager.owner or {}).get('process')
+        if identity:
+            def process():
+                path = Path('/proc') / str(identity['pid'])
+                observed = {'original_identity': identity, 'threads': {}}
+                if not path.exists():
+                    return dict(observed, present=False)
+                fields = (path / 'stat').read_text().rsplit(')', 1)[1].split()
+                observed.update(present=True, identity_start_matches=int(fields[19]) == identity['start_ticks'])
+                if observed['identity_start_matches']:
+                    tasks = sorted((path / 'task').iterdir())
+                    for task in tasks[:32]:
+                        observed['threads'][task.name] = {field: attempt('manager_thread_' + task.name + '_' + field,
+                            lambda task=task, field=field: (task / field).read_text()[:4096])
+                            for field in ['wchan', 'syscall', 'stack']}
+                    observed['threads_truncated'] = len(tasks) > 32
+                    observed['identity_rechecked'] = int((path / 'stat').read_text().rsplit(')', 1)[1].split()[19]) == identity['start_ticks']
+                return observed
+            result['manager_process'] = attempt('manager_process', process)
+    paths = sorted((fixture / 'd/records').glob('*.json'))
+    result['records_truncated'] = len(paths) > 8
+    for path in paths[:8]:
+        value = attempt(str(path.relative_to(fixture)), lambda path=path: diagnostic_file(fixture, path))
+        item = {'journal': value}
+        if value and value.get('value', {}).get('owner', {}).get('installation_id') == installation and manager:
+            item['physical_observation'] = attempt('observe_' + path.name, lambda: manager.observe(value['value']))
+        result['records'][path.name] = item
+        log = path.with_suffix('.supervisor.log')
+        item['supervisor_log'] = attempt(log.name, lambda: diagnostic_file(fixture, log, limit=32768, tail=True))
+    paths = sorted((fixture / 'store').glob('??/*.json')) + sorted((fixture / 'store').glob('??/*.lock'))
+    result['metadata_truncated'] = len(paths) > 64
+    for path in paths[:64]:
+        name = path.relative_to(fixture).as_posix()
+        result['metadata'][name] = attempt(name, lambda path=path: diagnostic_file(fixture, path))
+    return result
 
 
 def main():
@@ -87,6 +185,13 @@ def main():
 
     def save():
         output.write_text(json.dumps(report, indent=2) + '\n')
+
+    def capture(stage):
+        try:
+            report.setdefault('diagnostics', {})[stage] = diagnostics(fixture, installation, manager)
+        except Exception as error:
+            report.setdefault('diagnostics', {})[stage] = {'error': f'{type(error).__name__}: {error}'}
+        save()
 
     def write(path, value):
         path.write_text(json.dumps(value)); path.chmod(0o600)
@@ -268,8 +373,11 @@ def main():
             capacity=dict(cpu_millis=2000, memory_bytes=2 * 1024**3, max_vms=2), max_ttl_seconds=300,
             native_volumes=dict(path=str(store), policy=policy))
         write(config, cfg)
+        report['driver_config'] = cfg
         manager = Manager(binary, config, cfg); manager.start()
         intent = creation()
+        report['creation_intents'] = [intent]
+        capture('before_first_vm_create')
         first = call(intent); handles[first['sandbox_id']] = first
         original = record(first); manager.assert_parent(original)
         case('actual_jail_aliases_vmm_drives_and_pid1_inventory_before_ready', original)
@@ -327,6 +435,7 @@ def main():
         case('fixture_collects_only_its_original_foreign_mount_before_product_retry', {'foreign_mount_absent': True})
         case('first_vm_positive_process_cgroup_mount_and_lease_collection', remove(first))
         second_intent = creation()
+        report['creation_intents'].append(second_intent); save()
         second = call(second_intent); handles[second['sandbox_id']] = second
         assert second['backend_ref'] != first['backend_ref']
         assert command(second, "from pathlib import Path;print(Path('/workspace/volumes/data/nonce').read_text())") == nonce
@@ -358,6 +467,7 @@ def main():
         report['result'] = 'passed'
     except Exception as error:
         report.update(result='failed', error=f'{type(error).__name__}: {error}', traceback=traceback.format_exc())
+        capture('operation_failure_before_cleanup')
     finally:
         cleanup_errors = []
         try:
@@ -376,7 +486,6 @@ def main():
                 cleanup_errors.append('manager recovery: ' + str(error))
             try:
                 assert not manager.close(), manager.stop_error
-                report['observations']['manager_final'] = manager.diagnostics()
                 for path in sorted((fixture / 'd/records').glob('*.json')):
                     value = json.loads(path.read_bytes())
                     assert value['phase'] == 'collected', value
@@ -385,6 +494,9 @@ def main():
                     assert all(not p['present'] or p.get('identity_start_matches') is False for p in observed['processes'].values()), observed
             except Exception as error:
                 cleanup_errors.append('VM drain: ' + str(error))
+            finally:
+                capture('after_vm_drain_attempt')
+                report['observations']['manager_final'] = report['diagnostics']['after_vm_drain_attempt'].get('manager')
         for item in report['volumes']:
             try:
                 item['final_collection'] = volume_call('collect', item['request'])

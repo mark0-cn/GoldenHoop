@@ -21,6 +21,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+          cache-workspace-crates: true
+          key: native-volume-workspace-v1
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'

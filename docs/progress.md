@@ -1,5 +1,38 @@
 # Progress
 
+Configured-volume source 348d170 passes complete
+[CI 46290369051](evidence/m4-native-volume-mount-ci-46290369051.json), including
+1,153 Rust / 86 SDK tests on the same 508 product inputs. Its original
+[KVM run 46290545810](evidence/m4-native-volume-mount-46290545810-archive.json)
+passes actual runsc formatting, then fails the first VM creation and times out
+draining the manager. Both backing collections correctly remain refused while
+metadata is busy. The original one-group raw failure and unknown cleanup are
+preserved; exact owned guest/formatter image removal succeeded. Actual named
+mounts, guest access and physical VM collection are still unverified.
+
+The fixture now saves creation intent before dispatch and captures bounded,
+read-only VM journals, supervisor logs, native alias/lease metadata, manager
+thread wait sites and destination mount propagation at operation failure and
+after every drain attempt, including a timeout. Diagnostic reads refuse
+symlinks and nonregular files. No production metadata, runtime or acceptance
+criteria are changed. Workspace-crate caching uses a new cache namespace to
+reduce repeated release compilation during fixture-only diagnosis; the actual
+source-bound build still runs. These diagnostic changes require fixture checks
+and a distinct new KVM run; neither failed original is rerun or accepted.
+
+The [local Linux diagnostic check](evidence/m4-native-volume-mount-diagnostics-local.json)
+passes six failure/read-boundary cases, preserves the original metadata and
+proves exact container removal plus an empty owner inventory. It does not
+validate runsc, KVM or production volume operations. Upstream
+[Firecracker v1.18 jailer](https://github.com/firecracker-microvm/firecracker/blob/v1.18.0/src/jailer/src/chroot.rs)
+creates its own mount namespace and changes propagation before pivoting;
+[Linux v6.8 attachment logic](https://github.com/torvalds/linux/blob/v6.8/fs/namespace.c#L2206-L2218)
+can make a moved tree shared under a shared destination. This motivates fresh
+destination observations, but does not yet establish this run's root cause.
+The [Rust cache action inputs](https://github.com/Swatinem/rust-cache/blob/v2/action.yml)
+confirm that workspace crates are excluded by default; the new cache setting
+retains those artifacts while Cargo still checks and builds the source.
+
 Original configured-volume KVM run
 [46288448870](evidence/m4-native-volume-mount-46288448870-archive.json) fails before
 the first volume case: the new inventory fixture omitted CPU quota/period, so
