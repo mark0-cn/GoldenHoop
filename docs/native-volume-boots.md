@@ -70,3 +70,8 @@ Linux [fsopen](https://man7.org/linux/man-pages/man2/fsopen.2.html),
 [fsmount](https://man7.org/linux/man-pages/man2/fsmount.2.html),
 [move_mount](https://man7.org/linux/man-pages/man2/move_mount.2.html), and
 [statmount](https://man7.org/linux/man-pages/man2/statmount.2.html).
+
+[Complete unchanged CI 46287568327](evidence/m4-native-volume-mount-ci-46287568327.json) passes 1,153 Rust / 86 SDK tests
+on 508 Git-exact inputs, including the original TLS test and musl guest checks.
+[Software acceptance](evidence/m4-native-volume-mount-software-acceptance.json)
+does not establish actual named mounts, KVM/guest data access or full M4.
