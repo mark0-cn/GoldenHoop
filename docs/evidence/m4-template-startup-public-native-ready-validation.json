@@ -1,13 +1,13 @@
 {
-  "timestamp": "2026-11-29T10:30:35.492197+00:00",
+  "timestamp": "2026-11-29T10:47:01.139258+00:00",
   "result": "passed_software_only",
-  "scope": "Unchanged validated native startup implementation with corrected raw guest/host identity assertions in the actual lifecycle/RAM gate. Corrected public startup acceptance remains unverified.",
+  "scope": "Unchanged validated native implementation with corrected SnapshotRestored executions mapping assertions for public startup RAM continuation. Corrected19-group actual acceptance remains unverified.",
   "windows_workspace_tests": 430,
   "windows_sdk_tests": 43,
   "GNU_component_and_native_tests": 297,
   "source_inputs": 481,
   "format_strict_workspace_all_target_lint_schema": "passed",
-  "actual_gate_preflight": "m4-template-startup-guest-identity-preflight.json",
+  "actual_gate_preflight": "m4-template-startup-restoration-projection-preflight.json",
   "preflight_files": 9,
   "expected_actual_groups": 19,
   "main_public_startup_enabled": false,
@@ -16,7 +16,7 @@
   "reports_sha256": {
     "m4-template-startup-native-admission-windows.json": "98cd5372db9530efb78a492ecf92f8d4d9e9e32a9578ddc077ea9dcba4d64263",
     "m4-template-startup-native-admission-linux.json": "9171e5c4621c17b687688a3e57da5c80117ea3f8306aabda076b6b65576e018e",
-    "m4-template-startup-guest-identity-preflight.json": "2ed29ae8493e8944282e1ae48c59f9dd19aa722e6fcae6508529e7489ece982d"
+    "m4-template-startup-restoration-projection-preflight.json": "587f349bb2843d38cd4fc7f7d4e23db35ffd0244116662da8c16c421db11910f"
   },
   "previous_private_acceptance": "m4-template-startup-native-acceptance.json",
   "product_source_reports": [
@@ -49,6 +49,16 @@
       "cause": "The private raw AgentResponse execution uses a nil sandbox UUID; host Worker::normalize validates its task and projects the public target UUID. The fixture wrongly required the raw guest value to already contain that host identity.",
       "total_groups_passed": 11,
       "public_groups_passed": 5
+    },
+    {
+      "run": 46252801050,
+      "source": "19bf6595654c4b21cc09c09a8da139fdc3464832",
+      "archive": "m4-template-startup-public-native-46252801050-archive.json",
+      "result": "failed",
+      "cleanup": "Complete",
+      "cause": "SnapshotRestored exposes immutable source_execution_id to fresh public execution mappings in executions. The fixture and archive auditor incorrectly read the TemplateAllocation startup field from a snapshot restoration.",
+      "total_groups_passed": 15,
+      "public_groups_passed": 9
     }
   ],
   "corrected_behavior": "Native create admits TemplateStartup only from its current actually-probed profile. Unsupported features and resource guards remain unchanged. Host Artifacts composition and admitted exact-retry identity are retained.",
@@ -68,7 +78,8 @@
     "ref": "codex/m4-template-startup-public-native-gate-20261129",
     "main_capability_unchanged": true
   },
-  "fixture_only_correction": "m4-template-startup-guest-identity-diagnosis.json",
+  "fixture_only_correction": "m4-template-startup-restoration-projection-diagnosis.json",
   "verified_unchanged_product_inputs": 481,
-  "previous_actual_gate_preflight": "m4-template-startup-native-admission-preflight.json"
+  "previous_actual_gate_preflight": "m4-template-startup-guest-identity-preflight.json",
+  "fixture_projection_check": "m4-template-startup-restoration-projection-check.json"
 }

@@ -1,5 +1,17 @@
 # Template startup execution and continuation
 
+The [fourth actual public run](evidence/m4-template-startup-public-native-46252801050-archive.json)
+passes15 total/nine public groups through original unacknowledged Start recovery,
+ordinary work/auth/CLI/SSE, source/pin/content GC and full-capacity dual-resident
+manager/worker recovery. All15 native generations are positively collected. The
+next fixture assertion wrongly reads `startup` from SnapshotRestored instead of
+its public `executions` source-to-fresh-execution mapping. The
+[correction and archived-response regression](evidence/m4-template-startup-restoration-projection-diagnosis.json)
+retain exact task/target/start-time requirements before and after actual recovery.
+The six projection checks include five invalid identity/shape refusals. All481
+product inputs are unchanged; fresh gate preflight passes. Remaining actual
+continuation/recovery/failure and complete19-group acceptance stay required.
+
 The [third actual public run](evidence/m4-template-startup-public-native-46250989420-archive.json)
 passes11 total/five public groups through finite success, nonzero/timeout,
 cancellation and paused expiry, with Complete collection of13 native generations.

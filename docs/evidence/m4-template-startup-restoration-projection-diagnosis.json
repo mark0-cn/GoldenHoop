@@ -1,0 +1,33 @@
+{
+  "timestamp": "2026-11-29T10:47:01.139258+00:00",
+  "result": "confirmed_snapshot_restoration_fixture_projection_mismatch_corrected",
+  "original_run": 46252801050,
+  "source": "19bf6595654c4b21cc09c09a8da139fdc3464832",
+  "raw_sha256": "922dcdbf180db16e2dde5fde3ec958030a1f55a7f6b54d776eb26cc953076ebe",
+  "total_groups_passed": 15,
+  "public_groups_passed": 9,
+  "cleanup": "complete",
+  "native_generations_with_positive_absence": 15,
+  "unacknowledged_original_task_actual_recovery_passed": true,
+  "full_capacity_two_resident_recovery_after_source_content_GC_passed": true,
+  "cause": "SnapshotRestored exposes immutable source_execution_id to fresh public execution mappings in executions. The fixture and archive auditor incorrectly read the TemplateAllocation startup field from a snapshot restoration.",
+  "correction": "Select exactly one original source mapping through executions, then require the fresh public execution UUID, target UUID, Running observation and unchanged original start time before and after actual manager/worker SIGKILL. Preserve fresh GET responses before assertions.",
+  "local_source_proof": {
+    "crates/protocol/src/snapshots.rs": "0ed00e1639871af9c1e3e33ff716a4fdc8d3a1b16e28ae2d4c25855c2e0c4e0f",
+    "sdk/python/src/goldenhoop/_snapshots.py": "06353dad7966485c42c066c167482197ebb749ae7d8b7903d9be76b72657570b",
+    "tests/firecracker_memory_prepared_contract.py": "3144b59ac2c633483aee490abd419211aaad8909167338ad63b0f2cebaa5e817"
+  },
+  "archived_response_projection_check": "m4-template-startup-restoration-projection-check.json",
+  "projection_cases": 6,
+  "projection_scope": "Read-only selection from the original actual admission response. Its startup state was Unknown at admission; no new native effect, recovered Running observation or hardware acceptance is claimed.",
+  "verified_unchanged_product_inputs": 481,
+  "reused_software_reports": [
+    "m4-template-startup-native-admission-windows.json",
+    "m4-template-startup-native-admission-linux.json"
+  ],
+  "actual_gate_preflight": "m4-template-startup-restoration-projection-preflight.json",
+  "expected_actual_groups": 19,
+  "original_actual_startup_RAM_helper": "Original source collection, fresh native memory target, original retained execution start time and once-file checks passed before the fixture field lookup; full public continuation/recovery/failure acceptance remains unverified.",
+  "main_startup_enabled": false,
+  "corrected_public_actual_acceptance": "unverified"
+}

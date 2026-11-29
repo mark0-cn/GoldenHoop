@@ -36,6 +36,17 @@ RESIDENT = ("import os,time,sys\nfrom pathlib import Path\n"
     "if Path('/workspace/memory-fail').exists():sys.exit(17)\nprint('done',flush=True)\n")
 
 
+def continued_execution(restoration, source, target, execution_id):
+    """Select the original retained task through SnapshotRestored's public map."""
+    assert restoration['sandbox']['id'] == target, restoration
+    matches = [binding for binding in restoration['executions'] if binding['source_execution_id'] == source]
+    assert len(matches) == 1, restoration
+    execution = matches[0]['execution']
+    assert execution['id'] == execution_id and execution_id != source, execution
+    assert execution['sandbox_id'] == target, execution
+    return execution
+
+
 class Contract(Rootfs):
     rows, remember, native_pin = Catalog.rows, Catalog.remember, Catalog.native_pin
     wait_version, closed = Catalog.wait_version, Catalog.closed
@@ -342,9 +353,9 @@ class Contract(Rootfs):
         captured = self.memory_capture(ram, info)
         restored = self.memory_restore(captured, self.defaults)
         continuation = self.client.snapshot_restoration(restored['id'])
-        assert continuation['startup']['id'] == restored['execution']
-        assert continuation['startup']['id'] != main['execution']
-        assert continuation['startup']['started_at'] == ram['execution']['started_at']
+        restored.setdefault('public_continuations', []).append(continuation)
+        startup = continued_execution(continuation, main['execution'], restored['id'], restored['execution'])
+        assert startup['state'] == 'running' and startup['started_at'] == ram['execution']['started_at'], startup
         row = next(row for row in self.startup_rows() if row['target_id'] == restored['id'])
         assert row['source_execution_id'] == main['execution'] and row['dispatched'] and row['acknowledged']
         assert self.client.read_file(restored['id'], 'memory-once') == b'once'
@@ -357,8 +368,9 @@ class Contract(Rootfs):
         for field in ['owner', 'process', 'supervisor', 'restore']:
             assert recovered[field] == previous[field]
         continuation = self.client.snapshot_restoration(restored['id'])
-        assert continuation['startup']['id'] == restored['execution']
-        assert continuation['startup']['started_at'] == ram['execution']['started_at']
+        restored['public_continuations'].append(continuation)
+        startup = continued_execution(continuation, main['execution'], restored['id'], restored['execution'])
+        assert startup['state'] == 'running' and startup['started_at'] == ram['execution']['started_at'], startup
         until = time.monotonic() + 15
         while int(self.client.read_file(restored['id'], 'memory-counter')) <= counter:
             assert time.monotonic() < until
