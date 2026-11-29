@@ -22,6 +22,8 @@ use std::{
 };
 mod files;
 mod leases;
+mod prepared;
+pub use prepared::{NativeMountPreparationObservation, NativePreparedAttachment};
 #[cfg(test)]
 mod tests;
 use files::{Root, Scope, lease_mutex, lease_record, volume_disk, volume_mutex, volume_record};

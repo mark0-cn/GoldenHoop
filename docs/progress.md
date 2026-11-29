@@ -1,5 +1,25 @@
 # Progress
 
+The next [private detached mount preparation](native-mount-preparation.md) holds
+the original attachment mutex and prepares an opaque protected kernel object
+without publishing a filesystem name, VMM path or descriptor. The
+[frozen software checks](evidence/m4-native-volume-alias-local-validation.json)
+pass 443 Windows Rust / 43 SDK tests and 376 GNU component cases on 503 matching
+product inputs, including all 18 native cases, workspace formatting and strict
+all-target Clippy. Both exact owned check images are positively collected.
+The original Windows full run is preserved as a TLS timeout failure: the one
+existing TLS case remained blocked for over six minutes despite its async
+deadline. All other Windows cases pass with that exact case explicitly excluded;
+the full unchanged Windows/Linux CI remains required before main integration.
+The related upstream platform-verifier report is a candidate explanation, not
+confirmed local causation. Production credential verification is unchanged.
+The earlier failed compile diagnostic remains preserved. The separate 12-group
+actual gate must establish kernel read-only enforcement and original holder
+SIGKILL recovery; missing privilege/support in unit tests proves refusal only.
+Full source CI and actual preparation acceptance remain pending. Named aliases,
+VMM data drives, guest mounts, volume snapshots/restores, public volume support,
+combined M4 and M5-M6 remain required.
+
 The private native backing source now passes its original
 [actual runsc gate46272720630](evidence/m4-native-volume-46272720630-archive.json):
 all10 groups, seven original native volumes positively collected through the

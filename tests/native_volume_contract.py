@@ -10,6 +10,7 @@ import datetime
 import hashlib
 import json
 import os
+import queue
 from pathlib import Path
 import re
 import shutil
@@ -33,6 +34,7 @@ parser.add_argument('--image', required=True)
 parser.add_argument('--image-owner', required=True)
 parser.add_argument('--source-commit', required=True)
 parser.add_argument('--output', type=Path, required=True)
+parser.add_argument('--prepare-mounts', action='store_true', help='Require real opaque detached mount preparation; no named alias or VMM result')
 args = parser.parse_args()
 assert sys.platform == 'linux' and os.geteuid() == 0
 assert re.fullmatch(r'sha256:[0-9a-f]{64}', args.image)
@@ -44,7 +46,7 @@ assert binary.is_file() and destination.suffix == '.json' and not destination.ex
 assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root).decode().strip() == args.source_commit
 paths = [root / p for p in ['Cargo.toml', 'Cargo.lock', 'images/agent/Dockerfile', 'images/host/Dockerfile',
     'spec/domain.openapi.json', 'tests/native_volume_contract.py', 'tests/image_fault_proxy.py',
-    'tests/rootfs_host_fixture.py', '.github/workflows/native-volumes.yml']]
+    'tests/rootfs_host_fixture.py', '.github/workflows/native-volume-aliases.yml' if args.prepare_mounts else '.github/workflows/native-volumes.yml']]
 paths += sorted(p for p in (root / 'crates').rglob('*') if p.is_file() and '__pycache__' not in p.parts)
 inputs = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 objects = subprocess.check_output(['git', 'cat-file', '--batch'], cwd=root,
@@ -72,10 +74,13 @@ report = dict(timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat()
     image=args.image, binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(), cases=[], observations={},
     volumes=[], fixture_resources=[], public_volume_capability=False,
     kvm_drive_mount_acceptance='unverified', volume_snapshot_acceptance='unverified',
-    scope='Actual native owned files, quota, undispatched persistent leases, runsc formatting, original producer SIGKILL/lost create ACK and positive original collection only')
+    detached_mount_preparation_required=args.prepare_mounts, named_alias_dispatch=False,
+    scope=('Actual opaque detached mount protections and holder SIGKILL recovery, plus native owned files, quota, undispatched leases, runsc formatting and positive original collection'
+           if args.prepare_mounts else 'Actual native owned files, quota, undispatched persistent leases, runsc formatting, original producer SIGKILL/lost create ACK and positive original collection only'))
 processes = []
 held_files = []
 leases = []
+reader_threads = []
 server = server_thread = inventory_client = inventory_host = None
 inventory_container = 'ghnv-' + uuid.UUID(owner).hex + '-inventory'
 store = directory / 'store'
@@ -306,6 +311,48 @@ try:
     case('quota_is_retained_until_original_backing_unlink_then_reused_without_losing_history',
         dict(refused=refused, collected=removed, old_links=os.fstat(held.fileno()).st_nlink, reused=reused))
 
+    if args.prepare_mounts:
+        def named_fixture_mounts():
+            prefix=str(directory)
+            return [line for line in Path('/proc/thread-self/mountinfo').read_text().splitlines()
+                    if line.split()[4] == prefix or line.split()[4].startswith(prefix + '/')]
+        before_data=hashlib.sha256(backing(first).read_bytes()).hexdigest()
+        assert not named_fixture_mounts()
+        prepared_reader=lease('prepared-reader', first, reference, True)
+        call('reserve-attachment', prepared_reader)
+        process=subprocess.Popen(command('prepare-attachment', prepared_reader)+['--hold'],env=environment,
+            stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        processes.append(process)
+        first_line=queue.Queue(maxsize=1)
+        reader_thread=threading.Thread(target=lambda:first_line.put(process.stdout.readline()),daemon=True)
+        reader_threads.append(reader_thread)
+        reader_thread.start()
+        line=first_line.get(timeout=120);reader_thread.join(timeout=5);assert not reader_thread.is_alive()
+        prepared=json.loads(line)
+        assert prepared['result']=='prepared' and prepared['pid']==process.pid and process.poll() is None,prepared
+        observed=prepared['observation']
+        assert observed['read_only'] and observed['no_suid'] and observed['no_device'] and observed['no_exec']
+        assert observed['detached_mount_unique_id'] != observed['source_mount_unique_id']
+        assert not observed['alias_dispatched'] and not observed['descriptor_exported'] and not named_fixture_mounts()
+        blocked=call('close-attachment', prepared_reader, expected=2)
+        assert 'busy' in blocked['error']
+        death=kill_original(process)
+        closed=call('close-attachment', prepared_reader)
+        assert closed['status']['closed'] and not named_fixture_mounts()
+        assert hashlib.sha256(backing(first).read_bytes()).hexdigest()==before_data
+        case('original_read_only_detached_mount_holds_lease_and_SIGKILL_releases_without_named_exposure',
+             dict(prepared=prepared,blocked_closure=blocked,death=death,closed=closed,named_fixture_mounts=[]))
+        prepared_writer=lease('prepared-writer',first,reference)
+        call('reserve-attachment',prepared_writer)
+        prepared=call('prepare-attachment',prepared_writer)
+        observed=prepared['observation']
+        assert not observed['read_only'] and observed['no_suid'] and observed['no_device'] and observed['no_exec']
+        assert not observed['alias_dispatched'] and not observed['descriptor_exported'] and not named_fixture_mounts()
+        assert hashlib.sha256(backing(first).read_bytes()).hexdigest()==before_data
+        closed=call('close-attachment',prepared_writer);assert closed['status']['closed']
+        case('writable_detached_mount_checks_kernel_access_without_exporting_descriptor_or_changing_data',
+             dict(prepared=prepared,closed=closed,named_fixture_mounts=[],data_sha256=before_data))
+
     writer = lease('writer', first, reference)
     early_lease = lease('closed-before-reservation', first, reference, True)
     call('close-attachment', early_lease)
@@ -410,6 +457,10 @@ finally:
                 process.communicate(timeout=10)
         except BaseException as error:
             errors.append('producer: ' + str(error))
+    for reader_thread in reader_threads:
+        reader_thread.join(timeout=5)
+        if reader_thread.is_alive():
+            errors.append('original preparation stdout reader still alive')
     try:
         fault = proxy.STATE.snapshot()['fault']
         if fault and not fault['released']:
