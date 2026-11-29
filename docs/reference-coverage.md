@@ -1,13 +1,15 @@
 # Reference coverage and remaining acceptance
 
-The [public snapshot interface](public-snapshot-api.md) implements source-authorized
-capture/read/list/delete, durable collection and Rust/Python/CLI methods. Its
-runtime observations in focused interface tests are synthetic. The
-[public restoration bridge](public-snapshot-restoration.md) implements new targets,
-retained execution/event/cancel bindings and durable late-target closure.
-Actual native capability/public KVM acceptance remains required;
-MemorySnapshot stays unadvertised. Rootfs/volume snapshots, templates and the
-complete M4-M6 requirements below are unchanged.
+The [public snapshot interface](public-snapshot-api.md) and
+[restoration bridge](public-snapshot-restoration.md) implement source-authorized
+capture/read/list/delete and independent targets with retained task bindings.
+[Configured memory](evidence/m4-public-memory-acceptance-summary.json),
+[configured/prepared rootfs](rootfs-public.md), and
+[public startup/RAM continuation](template-startup.md) have separate actual KVM
+acceptance. The startup gate passes19 groups at a2ce7f7 with positive collection
+of16 VM generations and their retained objects. Native capabilities still require
+each installation's actual configured probes. Volume backing/attachment/snapshot/
+independent restore, combined M4 and the full M5-M6 requirements remain required.
 
 GoldenHoop keeps the complete M0-M6 target. The independent APIs do not promise upstream SDK compatibility. Reference comparisons use the inspected OpenSandbox revision 8af823ed83f71209772d334df73626f90dd72496; a declaration or test fixture is not proof that a runtime works.
 

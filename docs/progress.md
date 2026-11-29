@@ -1,5 +1,34 @@
 # Progress
 
+Public native startup is [accepted on main at a2ce7f7](evidence/m4-template-startup-public-native-acceptance.json).
+[CI46254083593](evidence/m4-template-startup-public-native-candidate-ci-46254083593.json)
+passes1079 Rust/86 SDK checks on481 Git-exact product inputs.
+[Actual KVM46254150962](evidence/m4-template-startup-public-native-46254150962-archive.json)
+passes all19 groups, including13 public groups, with510 immutable source checks.
+The guarded fast-forward integrates exactly that tested candidate chain before
+this metadata-only acceptance note. Qualified profiles advertise TemplateStartup
+only after current protected independent-task/full-boot probes and their positive
+collection; unobserved/legacy/failed/crossed contexts still refuse.
+
+Actual evidence covers finite success, nonzero/timeout/cancel, paused absolute
+expiry with dead worker/manager, same-UID ordinary work and scoped setsid cleanup,
+target grants/CLI/SSE, actual Start before durable ACK followed by worker SIGKILL
+without replay, independent residents after image/source/content/all-pin GC,
+full-capacity manager/worker recovery, and captured startup RAM under a fresh
+public execution with original agent lineage/start time/nonce. Continued recovery
+retains the same VMM/task and one side effect; subsequent exit17 preserves its
+terminal result and physically collects the VM before checkpoint GC. All16 VM
+generations, eight target references, six pins, two rootfs disks and two
+checkpoints have positive collection. All four earlier failed actual reports
+remain unchanged. The earlier GNU open cause remains unconfirmed.
+
+Current startup documentation and README status now describe that accepted
+contract, including SnapshotRestored.executions and deployment probe requirements.
+This accepts the public startup component only. Volume backing/attachment/snapshot/
+independent restore, combined M4 and the full M5-M6 scope remain required. Six
+historical policy-denied local fixture directories remain retained without retry.
+Earlier entries below are source-bound implementation/validation checkpoints.
+
 At19bf659, [CI46252765085](evidence/m4-template-startup-public-native-candidate-ci-46252765085.json)
 passes1079 Rust/86 SDK checks on481 Git-exact inputs. Its
 [original KVM46252801050](evidence/m4-template-startup-public-native-46252801050-archive.json)

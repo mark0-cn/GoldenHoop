@@ -71,6 +71,8 @@ generations. The initial independent audit mistook the separate probe's32 pids
 for this public target's40; the retained artifact passes a source-derived
 revalidation against the original/recovered native resource records.
 
-[Private durable startup binding](template-startup.md) is a separate software
-increment. Startup scheduling, public startup readiness/failure policy, actual
-startup and memory continuation, volumes and complete M4-M6 remain required.
+[Public native startup and memory continuation](template-startup.md) are accepted
+separately at a2ce7f7:19 actual groups verify original execution, ordinary work,
+failure/cancel/expiry, lost ACK and manager/worker recovery, source/content GC and
+retained RAM without replay. Current protected task/boot probes remain mandatory
+for advertisement. Volumes, combined M4 and complete M5-M6 remain required.

@@ -2,9 +2,13 @@
 
 Public [allocation from an explicit immutable version](template-allocations.md)
 uses the separate `template_use` grant and original target-scoped reads.
-Catalog management and the accepted native catalog gate below keep their own
-scope. Public allocation requires its own actual target acceptance; startup,
-volumes and combined M4-M6 remain required.
+The later [public native startup acceptance](template-startup.md) passes19 actual
+groups for allocation, original task identity/lifecycle and retained RAM recovery.
+Current protected probes are mandatory. Volumes and combined M4-M6 remain required.
+The catalog-only checkpoints below retain their original scope and do not replace
+that allocation/startup evidence.
+
+## Catalog-only acceptance history
 
 Actual public catalog/native management is [accepted at source291d426](evidence/m4-template-catalog-native-acceptance.json).
 [Corrected KVM run46217757546](evidence/m4-template-catalog-native-46217757546-archive.json)
