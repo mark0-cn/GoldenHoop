@@ -1,5 +1,11 @@
 # Template catalog management
 
+Public [allocation from an explicit immutable version](template-allocations.md)
+uses the separate `template_use` grant and original target-scoped reads.
+Catalog management and the accepted native catalog gate below keep their own
+scope. Public allocation requires its own actual target acceptance; startup,
+volumes and combined M4-M6 remain required.
+
 Actual public catalog/native management is [accepted at source291d426](evidence/m4-template-catalog-native-acceptance.json).
 [Corrected KVM run46217757546](evidence/m4-template-catalog-native-46217757546-archive.json)
 passes all 15 groups, including nine public catalog groups, with 479 Git-exact

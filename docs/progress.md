@@ -1,5 +1,16 @@
 # Progress
 
+Public [explicit-version allocation](template-allocations.md) is implemented with
+separate global TemplateUse grants, original-pin preflight, immutable target
+admission, safe target views and REST/Rust/Python/CLI. [Applicable local checks](evidence/m4-template-allocation-api-local-validation.json)
+pass 404 Windows Rust/43 SDK and 204 GNU changed-component Rust checks on
+the same 466 frozen inputs, including four worker, three HTTP, two Rust SDK,
+one actual CLI and three Python contracts. The unchanged privileged native
+fault baseline575 remains retained for combined stage acceptance. [Owned image collection](evidence/m4-template-allocation-api-image-collection.json)
+is complete; initial HTTP/SDK fixture failures are retained and corrected.
+Actual public template targets, startup, volumes and complete M4-M6 remain
+required. No template execution capability is advertised.
+
 Private [immutable template target references](template-allocations.md) now
 use one schema 24 transaction for version/defaults/target/operation admission.
 Retirement waits before native close and before acknowledgement until every

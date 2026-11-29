@@ -30,7 +30,7 @@ fn require_original(
     request.validate_identity()
 }
 
-async fn load(
+pub(super) async fn load(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     target: Uuid,
 ) -> Result<StoredTemplateAllocation, ApiError> {

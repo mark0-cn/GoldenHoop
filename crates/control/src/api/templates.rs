@@ -1,4 +1,4 @@
-//! Catalog management is explicit global authority; no template allocation route.
+//! Catalog management uses global authority; allocation has its own module/grant.
 use super::*;
 
 pub(super) async fn create(

@@ -26,6 +26,7 @@ mod network_policy;
 mod security;
 mod sessions;
 mod snapshots;
+mod template_allocations;
 mod templates;
 
 struct App {
@@ -109,6 +110,14 @@ pub fn router_with_vault(
             get(templates::version).delete(templates::retire_version),
         )
         .route("/v1/sandboxes", get(list).post(create))
+        .route(
+            "/v1/templates/{id}/allocations",
+            post(template_allocations::create).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/v1/sandboxes/{id}/template-allocation",
+            get(template_allocations::inspect),
+        )
         .route("/v1/sandboxes/{id}", get(inspect).delete(terminate))
         .route(
             "/v1/sandboxes/{id}/isolated-sessions",
@@ -254,17 +263,22 @@ async fn list(
     State(app): State<AppState>,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> Result<Json<SandboxPage>, HttpError> {
-    Ok(Json(
-        app.store
-            .list_sandboxes(query.after, query.limit.unwrap_or(100))
-            .await?,
-    ))
+    let mut page = app
+        .store
+        .list_sandboxes(query.after, query.limit.unwrap_or(100))
+        .await?;
+    for value in &mut page.items {
+        app.store.redact_template_sandbox(value).await?;
+    }
+    Ok(Json(page))
 }
 async fn inspect(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> Result<Json<Sandbox>, HttpError> {
-    Ok(Json(app.store.sandbox(id).await?.sandbox))
+    let mut value = app.store.sandbox(id).await?.sandbox;
+    app.store.redact_template_sandbox(&mut value).await?;
+    Ok(Json(value))
 }
 async fn terminate(
     State(app): State<AppState>,

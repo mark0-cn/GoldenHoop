@@ -33,6 +33,7 @@ impl Worker {
                 .await;
         }
         let result: Result<(), ApiError> = async {
+            self.require_template_allocation_pin(&r, driver).await?;
             self.store.begin_rootfs_restoration(id).await?;
             self.save(
                 stored.clone(),

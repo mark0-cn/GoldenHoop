@@ -1,8 +1,14 @@
 //! Immutable catalog intent and source reservations. Native effects are observed
 //! separately; failure, process death or missing replies never release content.
 use super::*;
+mod allocation_public;
 mod allocations;
 pub use allocations::StoredTemplateAllocation;
+
+/// Public API boundaries preserve typed errors without private backend text.
+pub fn template_public_error(error: &ApiError) -> ApiError {
+    public::public_error(error)
+}
 mod public;
 mod publication;
 mod records;

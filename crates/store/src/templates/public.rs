@@ -10,7 +10,7 @@ impl From<&TemplateSpec> for TemplateDefinition {
     }
 }
 
-fn public_error(value: &ApiError) -> ApiError {
+pub(super) fn public_error(value: &ApiError) -> ApiError {
     let message = match value.code {
         ErrorCode::InvalidRequest => "template defaults fail runtime validation",
         ErrorCode::UnsupportedCapability => "template requests an unavailable feature",
@@ -27,7 +27,7 @@ fn public_error(value: &ApiError) -> ApiError {
     result.request_id = value.request_id;
     result
 }
-fn public_operation(mut value: Operation) -> Operation {
+pub(super) fn public_operation(mut value: Operation) -> Operation {
     value.error = value.error.as_ref().map(public_error);
     value
 }
@@ -239,11 +239,18 @@ impl Store {
     /// Public operation responses strip private backend diagnostic text.
     pub async fn public_operation(&self, id: Uuid) -> Result<Operation, ApiError> {
         let value = self.operation(id).await?;
-        Ok(if self.template_operation_resource(id).await?.is_some() {
-            public_operation(value)
-        } else {
-            value
-        })
+        Ok(
+            if self.template_operation_resource(id).await?.is_some()
+                || self
+                    .template_allocation_operation_target(id)
+                    .await?
+                    .is_some()
+            {
+                public_operation(value)
+            } else {
+                value
+            },
+        )
     }
     /// Read the original request before checking mutable backend availability.
     pub async fn prior_template_version_request(

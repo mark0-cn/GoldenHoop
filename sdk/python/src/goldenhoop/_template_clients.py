@@ -1,9 +1,17 @@
 """Catalog management through the existing bounded request transport."""
 from . import _templates as t
-from ._protocol import CreateTemplate, PublishTemplateVersion, Json
+from ._protocol import CreateTemplate, PublishTemplateVersion, AllocateTemplateVersion, Json
 
 
 class TemplateClientMixin:
+    def allocate_template_version(self, template_id: str, request: AllocateTemplateVersion | Json, key: str) -> Json:
+        tid, request = t.uid(template_id), t.allocation_request(request)
+        return t.allocation(self._request("POST", f"v1/templates/{tid}/allocations", request, key=key), tid, request["version_id"])
+
+    def template_allocation(self, sandbox_id: str) -> Json:
+        target = t.uid(sandbox_id)
+        return t.allocation(self._request("GET", f"v1/sandboxes/{target}/template-allocation"), target_id=target)
+
     def create_template(self, request: CreateTemplate | Json, key: str) -> Json:
         request = t.create_request(request)
         return t.created(self._request("POST", "v1/templates", request, key=key), request)
@@ -39,6 +47,14 @@ class TemplateClientMixin:
 
 
 class AsyncTemplateClientMixin:
+    async def allocate_template_version(self, template_id: str, request: AllocateTemplateVersion | Json, key: str) -> Json:
+        tid, request = t.uid(template_id), t.allocation_request(request)
+        return t.allocation(await self._request("POST", f"v1/templates/{tid}/allocations", request, key=key), tid, request["version_id"])
+
+    async def template_allocation(self, sandbox_id: str) -> Json:
+        target = t.uid(sandbox_id)
+        return t.allocation(await self._request("GET", f"v1/sandboxes/{target}/template-allocation"), target_id=target)
+
     async def create_template(self, request: CreateTemplate | Json, key: str) -> Json:
         request = t.create_request(request)
         return t.created(await self._request("POST", "v1/templates", request, key=key), request)
