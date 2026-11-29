@@ -74,6 +74,24 @@ class CreateSnapshot:
 
 
 @dataclass(frozen=True)
+class CreateTemplate:
+    name: str
+
+
+@dataclass(frozen=True)
+class TemplateSpec:
+    defaults: CreateSandbox | Json
+    startup: Command | Json | None = None
+
+
+@dataclass(frozen=True)
+class PublishTemplateVersion:
+    snapshot_id: str
+    definition: TemplateSpec | Json
+    expected_current: str | None = None
+
+
+@dataclass(frozen=True)
 class RestoreSnapshot:
     target: CreateSandbox
 
@@ -184,10 +202,14 @@ class CodeRunOutput:
     errors: list[Json]
 
 
-def body(value: CreateSandbox | CreateIsolatedSession | Command | CreateArtifact | CreateSnapshot | RestoreSnapshot | SessionSpec | SessionControl | CodeContextSpec | CodeRunSpec | Json) -> Json:
+def body(value: CreateSandbox | CreateIsolatedSession | Command | CreateArtifact | CreateSnapshot | RestoreSnapshot | CreateTemplate | TemplateSpec | PublishTemplateVersion | SessionSpec | SessionControl | CodeContextSpec | CodeRunSpec | Json) -> Json:
+    if isinstance(value, PublishTemplateVersion):
+        return {"snapshot_id": value.snapshot_id, "definition": body(value.definition), "expected_current": value.expected_current}
+    if isinstance(value, TemplateSpec):
+        return {"defaults": body(value.defaults), **({"startup": body(value.startup)} if value.startup is not None else {})}
     if isinstance(value, RestoreSnapshot):
         return {"target": body(value.target)}
-    result = asdict(value) if isinstance(value, (CreateSandbox, CreateIsolatedSession, Command, CreateArtifact, CreateSnapshot, SessionSpec, SessionControl, CodeContextSpec, CodeRunSpec)) else dict(value)
+    result = asdict(value) if isinstance(value, (CreateSandbox, CreateIsolatedSession, Command, CreateArtifact, CreateSnapshot, CreateTemplate, SessionSpec, SessionControl, CodeContextSpec, CodeRunSpec)) else dict(value)
     if isinstance(value, (CreateSandbox, CreateIsolatedSession)):
         for name in ("child_budget", "feature_limit", "ttl_seconds", "image", "network"):
             if result.get(name) is None:

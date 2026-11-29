@@ -26,6 +26,7 @@ mod network_policy;
 mod security;
 mod sessions;
 mod snapshots;
+mod templates;
 
 struct App {
     store: Store,
@@ -89,6 +90,24 @@ pub fn router_with_vault(
                 .layer(DefaultBodyLimit::max(64 * 1024)),
         )
         .route("/v1/profiles", get(profiles))
+        .route(
+            "/v1/templates",
+            get(templates::list).post(templates::create),
+        )
+        .route(
+            "/v1/templates/{id}",
+            get(templates::inspect).delete(templates::retire),
+        )
+        .route(
+            "/v1/templates/{id}/versions",
+            get(templates::versions)
+                .post(templates::publish)
+                .layer(DefaultBodyLimit::max(131_072)),
+        )
+        .route(
+            "/v1/templates/{id}/versions/{version}",
+            get(templates::version).delete(templates::retire_version),
+        )
         .route("/v1/sandboxes", get(list).post(create))
         .route("/v1/sandboxes/{id}", get(inspect).delete(terminate))
         .route(
@@ -312,7 +331,7 @@ async fn operation(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> Result<Json<Operation>, HttpError> {
-    Ok(Json(app.store.operation(id).await?))
+    Ok(Json(app.store.public_operation(id).await?))
 }
 
 async fn command(

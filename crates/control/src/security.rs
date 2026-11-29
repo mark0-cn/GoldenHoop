@@ -131,6 +131,9 @@ fn permission(pattern: &str, method: &Method) -> Option<KeyPermission> {
 }
 
 fn action(pattern: &str, method: &Method) -> AuditAction {
+    if pattern.starts_with("/v1/templates") {
+        return AuditAction::Template;
+    }
     if pattern == "/v1/audit" {
         return AuditAction::AuditRead;
     }
@@ -148,6 +151,7 @@ fn action(pattern: &str, method: &Method) -> AuditAction {
         Some(KeyPermission::Write) => AuditAction::Write,
         Some(KeyPermission::Execute) => AuditAction::Execute,
         Some(KeyPermission::Network) => AuditAction::Network,
+        Some(KeyPermission::Templates) => AuditAction::Template,
         None => AuditAction::Unknown,
     }
 }
@@ -190,6 +194,37 @@ async fn authorize(
     let required = permission(pattern, method).ok_or_else(denied)?;
     if !key.permissions.contains(&required) {
         return Err(denied());
+    }
+    if pattern.starts_with("/v1/templates") {
+        if !key.permissions.contains(&KeyPermission::Templates)
+            || !matches!(key.resources, KeyResources::All)
+        {
+            return Err(denied());
+        }
+        let target = uri
+            .path()
+            .split('/')
+            .nth(3)
+            .map(Uuid::parse_str)
+            .transpose()
+            .map_err(|_| denied())?;
+        return Ok((target, None));
+    }
+    if pattern == "/v1/operations/{id}" {
+        let id = uri
+            .path()
+            .split('/')
+            .nth(3)
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .ok_or_else(denied)?;
+        if let Some(target) = store.template_operation_resource(id).await? {
+            if !key.permissions.contains(&KeyPermission::Templates)
+                || !matches!(key.resources, KeyResources::All)
+            {
+                return Err(denied());
+            }
+            return Ok((Some(target), None));
+        }
     }
     if (pattern.ends_with("/isolated-sessions") || pattern == "/v1/snapshots/{id}/restore")
         && !matches!(key.resources, KeyResources::All)

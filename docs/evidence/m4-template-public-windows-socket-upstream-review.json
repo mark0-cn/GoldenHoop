@@ -1,0 +1,37 @@
+{
+  "timestamp": "2026-11-29T01:53:44.190923+00:00",
+  "result": "passed",
+  "problem": "Full Windows run found WouldBlock10035 in the synthetic CLI HTTP server socket read; an earlier targeted run passed, so accepting before headers exposed a scheduling race.",
+  "upstream": [
+    {
+      "project": "Rust std networking",
+      "url": "https://doc.rust-lang.org/std/net/struct.TcpStream.html#method.set_nonblocking",
+      "finding": "Nonblocking reads can return WouldBlock before data arrives; set_nonblocking(false) chooses blocking stream IO."
+    },
+    {
+      "project": "Windows Winsock accept",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-accept",
+      "finding": "Accepted sockets retain listening socket properties."
+    },
+    {
+      "project": "socket2",
+      "version": "0.6.5",
+      "url": "https://github.com/rust-lang/socket2",
+      "files_sha256": {
+        "src/socket.rs": "14d718fc14286e1a0c35d785d1ece2096c5af12188c248a7493851d0d87f824d",
+        "src/sys/windows.rs": "ea941638399a4e3f7cf0ac2f21d5eaf44d62d26c760d97b1660ba653853101dd"
+      },
+      "finding": "accept_raw delegates to OS accept; blocking mode is a separate explicit FIONBIO setting. The source also explicitly resets blocking mode after its nonblocking connect path."
+    }
+  ],
+  "diagnosis": "The CLI mock configured a nonblocking accept loop and assumed each accepted stream could use blocking read. Windows property inheritance and the local WouldBlock trace support the missing accepted-stream mode reset.",
+  "fix": "Set each accepted stream blocking before the existing two-second timeout. Add an acceptance-synchronized delayed-header probe. Keep CLI deadlines, production logic and closure refusal unchanged.",
+  "scope": "Only synthetic test-server IO; actual native runtime, manager IPC and KVM acceptance remain separate.",
+  "local_retest": "m4-template-public-windows-socket-diagnostic.json",
+  "fixed_fixture_sha256": "e7411933b033ceadcadc6f466572fbb0ee1e75422bf14a07b6e5545724aa375c",
+  "delayed_header_probe_passed": true,
+  "production_logic_unchanged": true,
+  "read_timeout_seconds": 2,
+  "test_deadline_seconds": 10,
+  "updated_at": "2026-11-29T01:54:59.768292+00:00"
+}

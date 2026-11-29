@@ -12,6 +12,9 @@ pub enum KeyPermission {
     Write,
     Execute,
     Network,
+    /// Explicit catalog management authority; public routes also require All
+    /// resources and ordinary Read/Write. Does not grant sandbox allocation.
+    Templates,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +85,7 @@ pub enum AuditAction {
     CodeRun,
     Artifact,
     Credential,
+    Template,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

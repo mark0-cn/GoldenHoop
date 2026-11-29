@@ -23,9 +23,10 @@ from ._isolated import check_scope, check_isolated_created
 from ._network import policy_state, policy_request, policy_change
 from . import _credentials, _snapshots
 from ._protocol import CreateSnapshot, RestoreSnapshot
+from ._template_clients import TemplateClientMixin
 
 
-class Client(CodeClientMixin):
+class Client(CodeClientMixin, TemplateClientMixin):
     def __init__(self, base_url: str, token: str):
         self._http = httpx.Client(base_url=endpoint(base_url, token),
                                   headers={"authorization": "Bearer " + token},
