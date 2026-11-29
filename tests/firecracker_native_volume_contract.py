@@ -25,7 +25,7 @@ import uuid
 
 from firecracker_guest_contract import artifact, digest, download, run
 from firecracker_manager_fixture import Manager
-from rootfs_host_fixture import absent as host_absent, observe as host_observe
+from rootfs_host_fixture import absent as host_absent, identity as host_identity, observe as host_observe
 
 
 def main():
@@ -74,6 +74,7 @@ def main():
     manager = None
     handles = {}
     containers = []
+    container_ids = {}
     foreign = None
     inventory_client = None
     inventory_host = None
@@ -207,8 +208,8 @@ def main():
         assert guest['Config']['Labels']['dev.goldenhoop.task'] == 'm4-guest'
         export = 'ghnv-' + uuid.UUID(installation).hex + '-export'
         containers.append(export)
-        run(['docker', 'create', '--name', export, '--network', 'none', '--label',
-             'dev.goldenhoop.owner=' + installation, '--label', 'dev.goldenhoop.task=m4-native-volume-boot-fixture', guest['Id']])
+        container_ids[export] = run(['docker', 'create', '--name', export, '--network', 'none', '--label',
+             'dev.goldenhoop.owner=' + installation, '--label', 'dev.goldenhoop.task=m4-native-volume-boot-fixture', guest['Id']]).decode().strip()
         with (fixture / 'rootfs.tar').open('xb') as target:
             subprocess.run(['docker', 'export', export], stdout=target, stderr=subprocess.PIPE, check=True, timeout=60)
         contents = fixture / 'rootfs'; contents.mkdir()
@@ -224,11 +225,12 @@ def main():
         assert builder['Config']['Labels']['dev.goldenhoop.source'] == args.source_commit
         inventory_name = 'ghnv-' + uuid.UUID(installation).hex + '-inventory'
         containers.append(inventory_name)
-        run(['docker', 'create', '-i', '--name', inventory_name, '--label', 'dev.goldenhoop.owner=' + installation,
+        container_ids[inventory_name] = run(['docker', 'create', '-i', '--name', inventory_name, '--label', 'dev.goldenhoop.owner=' + installation,
             '--label', 'dev.goldenhoop.task=m4-native-volume-boot-fixture', '--runtime', 'runsc', '--network', 'none',
             '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '512m',
-            '--memory-swap', '512m', '--pids-limit', '64', '--entrypoint', '/bin/sh', builder['Id'],
-            '-c', 'read release; test "$release" = go; exec /usr/local/bin/goldenhoop-image-builder volume-inventory'])
+            '--memory-swap', '512m', '--pids-limit', '64', '--cpu-period', '100000', '--cpu-quota', '100000',
+            '--entrypoint', '/bin/sh', builder['Id'],
+            '-c', 'read release; test "$release" = go; exec /usr/local/bin/goldenhoop-image-builder volume-inventory']).decode().strip()
         inventory_client = subprocess.Popen(['docker', 'start', '-ai', inventory_name], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         until = time.monotonic() + 30
@@ -238,8 +240,10 @@ def main():
                 break
             assert inventory_client.poll() is None and time.monotonic() < until
             time.sleep(.05)
+        assert actual['Id'] == container_ids[inventory_name]
+        inventory_host = host_identity(actual['Id'], actual['State']['Pid'])
         host = host_observe(actual['Id'], actual['State']['Pid'])
-        inventory_host = host
+        assert all(host[key] == inventory_host[key] for key in inventory_host)
         stdout, stderr = inventory_client.communicate(b'go\n', timeout=30)
         assert inventory_client.returncode == 0, stderr
         inventory = json.loads(stdout)
@@ -390,17 +394,30 @@ def main():
         for name in containers:
             try:
                 value = json.loads(run(['docker', 'inspect', name]))[0]
+                assert value['Id'] == container_ids[name]
                 assert value['Config']['Labels']['dev.goldenhoop.owner'] == installation
                 assert value['Config']['Labels']['dev.goldenhoop.task'] == 'm4-native-volume-boot-fixture'
                 if value['State']['Running']:
-                    assert name.endswith('-inventory') and inventory_host is not None
-                    run(['docker', 'kill', '--signal', 'KILL', name])
+                    assert name.endswith('-inventory')
+                    try:
+                        observed = host_identity(value['Id'], value['State']['Pid'])
+                        if inventory_host is None:
+                            inventory_host = observed
+                        assert observed == inventory_host
+                    except Exception as error:
+                        # The creator-returned immutable container ID and owner
+                        # labels above still authorize stopping this fixture.
+                        # Missing host identity remains an unconfirmed cleanup,
+                        # rather than preventing removal of the owned container.
+                        cleanup_errors.append('inventory original host identity: ' + str(error))
+                    run(['docker', 'kill', '--signal', 'KILL', value['Id']])
                     if inventory_client:
                         inventory_client.communicate(timeout=30)
                     until = time.monotonic() + 15
-                    while not host_absent(inventory_host):
-                        assert time.monotonic() < until; time.sleep(.05)
-                run(['docker', 'rm', name])
+                    if inventory_host is not None:
+                        while not host_absent(inventory_host):
+                            assert time.monotonic() < until; time.sleep(.05)
+                run(['docker', 'rm', value['Id']])
                 assert not run(['docker', 'ps', '-aq', '--filter', 'name=^/' + name + '$']).strip()
             except Exception as error:
                 cleanup_errors.append('fixture container: ' + str(error))
