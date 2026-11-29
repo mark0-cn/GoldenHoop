@@ -1,5 +1,13 @@
 # Guest command task ownership
 
+The first actual gate failed during the musl guest build, before task execution.
+The [diagnosis and matching corrected checks](evidence/m4-agent-tasks-musl-diagnosis.json)
+bind the libc ABI difference and exact conversion,405 Windows Rust/43 SDK,
+23 GNU and23 musl agent/init tests, and four static guest release builds.
+Normal musl CI now also compiles/lints the agent and runs its library tests.
+A corrected-source actual gate is still required; build success is not runtime
+task isolation acceptance.
+
 This candidate supplies the process ownership prerequisite for template startup.
 [Windows full checks](evidence/m4-agent-tasks-windows-kernfs-frozen.json) pass405 Rust/43
 SDK tests; [GNU component checks](evidence/m4-agent-tasks-linux-kernfs-components.json)

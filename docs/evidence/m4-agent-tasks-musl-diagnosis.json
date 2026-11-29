@@ -1,0 +1,47 @@
+{
+  "timestamp": "2026-11-29T05:48:43.414369+00:00",
+  "result": "passed_software_checks_only",
+  "original_source": "d67c87bd8df9ee8bdda25fab49f62ab58967db2f",
+  "original_actual_run": 46229061659,
+  "original_result": "failed at musl guest build; no actual task execution artifact",
+  "failed_log_sha256": "d676db9ba34a95e659d06f0e3fd9d464380ca9482ed60112b30552223be451ab",
+  "cause": "x86_64 musl statfs.f_type is c_ulong/u64 while libc CGROUP2_SUPER_MAGIC is c_long/i64; direct equality does not compile",
+  "upstream_libc": {
+    "package": "libc",
+    "version": "0.2.191",
+    "source": "Cargo.lock-bound verified offline vendor; files match package checksum manifest",
+    "source_files_sha256": {
+      "src/unix/linux_like/linux/musl/mod.rs": "74a2f066d6de433e55895b8f266c1e548fe6b511e6eff31be29acd9d0b6ca296",
+      "src/unix/linux_like/linux/gnu/b64/x86_64/mod.rs": "1e7565934b7d0f8f2a7b6ecb4f99684a443adb7974323fcf423e57cf59b2b6aa",
+      "src/unix/linux_like/mod.rs": "39afa8f72bdb7f6afa0dc9bed7e35ae0e78015dcbe520809a6324b8e58f3ca3c"
+    },
+    "musl_f_type_line": 353,
+    "magic_constant_line": 1532,
+    "gnu_f_type_line": 17
+  },
+  "correction": "Use exact i128::from conversion on both values, preserving fixed cgroup2 filesystem equality. Same existing pattern as crates/firecracker/src/lifecycle/cgroup.rs:70.",
+  "coverage_gap": "Existing musl CI selected firecracker/init only and omitted the new agent Linux path.",
+  "ci_correction": "Include agent, egress and image-builder in musl all-target strict lint, plus actual musl agent lib tests; existing descriptor/control/init checks retained.",
+  "ci_workflow_sha256": "358531912bf36605d7cda9ade95c8065ea42424f4211dbde20742e9ac8d4eb92",
+  "exact_runtime_inputs": 467,
+  "windows_rust": 405,
+  "windows_sdk": 43,
+  "gnu_agent_init": 23,
+  "musl_agent_init": 23,
+  "static_musl_release_binaries": [
+    "goldenhoop-agent",
+    "goldenhoop-egress",
+    "goldenhoop-init",
+    "goldenhoop-image-builder"
+  ],
+  "evidence_sha256": {
+    "m4-agent-tasks-windows-musl-corrected.json": "27b48e3d03024d68f861d779c96ef560d9944f48441adb18bacf7584da50ea60",
+    "m4-agent-tasks-linux-musl-corrected.json": "5bff742159925edb59160fcaf6c605e90be7b22f5805225c2acf11b22242946f",
+    "m4-agent-tasks-musl-corrected.json": "e41c4ff07ad6d434994be6b24747c62934efbd8ae45656ba4d9de788110dccb8",
+    "m4-agent-tasks-native-musl-corrected-preflight.json": "84df09b5584fd62b94ed44d9d3c189db9a85e8be5348f4fde8ba3250595ac108",
+    "m4-agent-tasks-musl-corrected-collection.json": "5750bf774c9610b8b8557dcc9d10bbcd21dd6948ddea19b72eb8417ef7d0d38c"
+  },
+  "actual_task_ownership": "unverified; a corrected-source run is required",
+  "template_startup": "unimplemented",
+  "volumes_and_full_M4_M6": "unaccepted"
+}

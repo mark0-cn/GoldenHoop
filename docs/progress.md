@@ -1,5 +1,15 @@
 # Progress
 
+The first task gate [46229061659](evidence/m4-agent-tasks-native-46229061659-archive.json)
+failed before runtime execution: musl exposes an unsigned filesystem type while
+the cgroup magic constant is signed. The [source-bound correction](evidence/m4-agent-tasks-musl-diagnosis.json)
+uses the existing exact i128 conversion and expands normal musl CI to include
+the agent. Fresh matching467-input checks pass405 Windows Rust/43 SDK,23 GNU
+agent/init and23 actual musl agent/init tests, strict lint, and all four static
+guest release builds. The original failure is retained; both owned check images
+are positively collected. The corrected18-group KVM gate remains required.
+Startup, volumes and full M4-M6 remain incomplete.
+
 The guest now explicitly selects [per-command task cgroup ownership](guest-task-ownership.md),
 the prerequisite for long-lived template startup alongside ordinary commands.
 Commands retain UID1000/0600 access while independently collecting their own

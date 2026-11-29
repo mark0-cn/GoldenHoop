@@ -40,7 +40,8 @@ fn directory_identity(file: &File) -> io::Result<Identity> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: fstatfs initialized the complete output structure on success.
-    if unsafe { filesystem.assume_init() }.f_type != libc::CGROUP2_SUPER_MAGIC {
+    let filesystem = unsafe { filesystem.assume_init() };
+    if i128::from(filesystem.f_type) != i128::from(libc::CGROUP2_SUPER_MAGIC) {
         return Err(invalid(
             "task ownership requires the actual cgroup2 filesystem",
         ));

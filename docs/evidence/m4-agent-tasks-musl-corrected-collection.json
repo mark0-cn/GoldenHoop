@@ -1,0 +1,23 @@
+{
+  "timestamp": "2026-11-29T05:48:43.414369+00:00",
+  "result": "passed",
+  "images": [
+    {
+      "id": "sha256:f4c7de45c053c3c0f26073e86137320b991517d77a74a08eaf72c7fbe66819c7",
+      "tag": "goldenhoop-agent-tasks-gnu-corrected:f6e2c3f2",
+      "owner": "f6e2c3f2-4416-44c5-ad3b-696369c726e2",
+      "collection": "required",
+      "tag_absent": true
+    },
+    {
+      "id": "sha256:3adef8d46f70eb7428268840937e139ea3e16769d0bec86af060fff4dad5fa6b",
+      "tag": "goldenhoop-agent-tasks-musl:f6e2c3f2",
+      "owner": "f6e2c3f2-4416-44c5-ad3b-696369c726e2",
+      "collection": "required",
+      "tag_absent": true
+    }
+  ],
+  "useful_caches_preserved": true,
+  "owned_containers_absent": true,
+  "owned_volumes_absent": true
+}
