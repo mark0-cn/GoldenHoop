@@ -65,3 +65,12 @@ Windows/Linux tests (1,133 Rust / 86 SDK), format, strict all-target lint and
 static guest checks on 503 Git-exact product inputs. The local TLS timeout
 remains historical failure evidence. [Software acceptance](evidence/m4-native-volume-alias-software-acceptance.json)
 accepts preparation software only; actual privileged preparation is still unverified.
+
+[Original actual gate 46277965282](evidence/m4-native-volume-alias-46277965282-archive.json)
+passes all 12 groups on 483 Git-exact inputs with actual protected detached
+mounts, original holder SIGKILL/lease recovery, seven original product-collected
+backings and complete provider/host/fixture/image collection. The
+[accepted scope](evidence/m4-native-volume-alias-actual-acceptance.json) remains
+opaque detached file-mount preparation; no named alias, VMM/guest mount,
+workload volume write, snapshot/restore or public volume support is inferred.
+Earlier unverified preparation wording records the pre-gate historical state.

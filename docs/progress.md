@@ -1,5 +1,18 @@
 # Progress
 
+The opaque detached preparation source now passes original
+[actual gate 46277965282](evidence/m4-native-volume-alias-46277965282-archive.json):
+all 12 groups on 483 Git-exact inputs, actual read-only/nosuid/nodev/noexec file
+mount protection, original holder SIGKILL and positive lease recovery, plus seven
+product-collected native backings and complete formatter/host/fixture/image
+collection. [Component acceptance](evidence/m4-native-volume-alias-actual-acceptance.json)
+joins those observations with full CI 46277218850 (1,133 Rust / 86 SDK tests,
+503 product inputs). This accepts opaque detached preparation only. Named VMM
+aliases, data drives, guest mounts and workload writes, independent volume
+snapshots/restores, public volumes, combined M4 and M5-M6 remain required.
+Earlier pending preparation statuses below are historical and superseded only
+for this private component; the local TLS timeout remains failure evidence.
+
 The detached preparation source c4b918b passes original
 [full CI 46277218850](evidence/m4-native-volume-alias-ci-46277218850.json): 1,133 Rust / 86 SDK tests,
 Windows/Linux workspace format, strict all-target Clippy and static guest ABI/
