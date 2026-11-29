@@ -152,19 +152,25 @@ class Contract(Rootfs):
             before = dict(connection.execute('SELECT * FROM sandbox_startups WHERE target_id=?', (target['id'],)).fetchone())
             assert before['dispatched'] and not before['acknowledged']
             self.resume_original_vmm()
-            actual = self.call(dict(operation='rpc', handle=self.handle(target['id']),
+            handle = self.handle(target['id'])
+            assert handle['sandbox_id'] == target['id'], handle
+            actual = self.call(dict(operation='rpc', handle=handle,
                 request=dict(method='inspect', id=target['execution'])))
+            target['unacknowledged_attempt'] = dict(runtime_handle=handle, before=before, actual_reply=actual)
             assert actual['status'] == 'success' and actual['data']['kind'] == 'execution', actual
             execution = actual['data']['value']
-            assert execution['id'] == target['execution'] and execution['sandbox_id'] == target['id']
-            assert execution['state'] == 'running' and execution['started_at']
+            # This is the raw guest reply. The agent has no host sandbox UUID;
+            # Worker::normalize binds that public identity after recovery.
+            assert execution['id'] == target['execution'], execution
+            assert execution['sandbox_id'] == str(uuid.UUID(int=0)), execution
+            assert execution['state'] == 'running' and execution['started_at'], execution
             worker = self.processes['worker']
             self.stop('worker', hard=True)
             assert worker.returncode == -signal.SIGKILL
             after = dict(connection.execute('SELECT * FROM sandbox_startups WHERE target_id=?', (target['id'],)).fetchone())
             assert after == before and not Path('/proc', str(worker.pid)).exists()
             target['unacknowledged_effect'] = dict(stopped_vmm=stopped, before=before, after=after,
-                actual_execution=execution, worker_pid=worker.pid, worker_exit=worker.returncode,
+                runtime_handle=handle, actual_execution=execution, worker_pid=worker.pid, worker_exit=worker.returncode,
                 worker_process_absent=True, injected_SQL_writes=0)
         finally:
             connection.rollback(); connection.close()
