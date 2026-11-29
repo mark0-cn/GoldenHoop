@@ -1,0 +1,31 @@
+{
+  "timestamp": "2026-11-29T01:33:28.082826+00:00",
+  "result": "passed",
+  "source_commit": "d4eacd91ee51c795879fa063d462a4cb4c157449",
+  "source_tree": "d9b9385da523110ae2cc9e7027531cc2fb882f56",
+  "main_ci": 46211098327,
+  "main_ci_archive": "m4-template-worker-main-ci-46211098327.json",
+  "main_ci_rust": 959,
+  "main_ci_sdk": 72,
+  "unchanged_runtime_inputs": 444,
+  "local_windows_rust": 378,
+  "local_windows_sdk": 36,
+  "local_linux_rust": 559,
+  "worker_contracts": 8,
+  "catalog_contracts": 12,
+  "generic_pin_contracts": 4,
+  "native_projection_contracts": 5,
+  "collection": "m4-template-worker-worktree-collection.json",
+  "tracked_source_files_preserved": 4003,
+  "candidate_checkout_collected": true,
+  "owned_local_images_containers_volumes_absent": true,
+  "initial_lint_diagnostic_retained_and_corrected": true,
+  "actual_catalog_to_native_execution": "unverified",
+  "public_template_capability_enabled": false,
+  "scope": "Private worker/native pin reconciliation, machine preflight, durable uncertainty and permanent closure/source references. Native observations are synthetic. Public DTO/grants/pages/REST/Rust/Python/CLI, version-to-target references, independent allocations/startup and actual template gate remain required, followed by volumes, full M4 stage and M5-M6.",
+  "evidence_sha256": {
+    "m4-template-worker-main-ci-46211098327.json": "b492049b6fd6ecea1f10950e678d55ee1330505680c451a08d8949ec262621b8",
+    "m4-template-worker-worktree-collection.json": "d18dcaddf0bf834d5709ff4a4c6e767624206b3effed220f25b779f4916e8061",
+    "m4-template-worker-local-validation.json": "77e5558c3d91ecccdc256d122166deb534d0738cb3dd79e4575636006c3f0037"
+  }
+}

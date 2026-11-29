@@ -1,0 +1,19 @@
+{
+  "timestamp": "2026-11-29T01:33:13.695427+00:00",
+  "result": "passed",
+  "target": "C:\\Users\\75741\\Documents\\Codex\\2026-11-24\\sh\\outputs\\GoldenHoop-template-worker",
+  "owner": "1ac95e1d-6d89-4628-96db-3c69d0742bf1",
+  "source_commit": "d4eacd91ee51c795879fa063d462a4cb4c157449",
+  "accepted_main": "d4eacd91ee51c795879fa063d462a4cb4c157449",
+  "tracked_files_preserved_through_ancestor": 4003,
+  "untracked_delivery_files": 0,
+  "resources": {
+    "images": "positively_absent",
+    "containers": "positively_absent",
+    "volumes": "positively_absent"
+  },
+  "retained": "Immutable Git source and branch, committed checks/failure evidence, useful Cargo/vendor/BuildKit caches, work helpers and unrelated resources",
+  "checkout_absent": true,
+  "git_registration_absent": true,
+  "unrelated_worktrees_unchanged": true
+}
