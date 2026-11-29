@@ -564,7 +564,14 @@ impl NativeEngine {
         let restore = probe.restore_request()?;
         probe.at(cfg, ProbeStep::TargetRestore)?;
         let target = self
-            .create_with_input_observed(&probe.target, &probe.request, None, Some(&restore), None)
+            .create_with_input_observed(
+                &probe.target,
+                &probe.request,
+                None,
+                Some(&restore),
+                None,
+                None,
+            )
             .await?;
         probe.at(cfg, ProbeStep::TargetVerify)?;
         if target.sandbox_id != probe.target.id
@@ -647,6 +654,7 @@ mod tests {
             size,
         };
         let cfg = DriverConfig {
+            native_volumes: None,
             installation_id: Uuid::new_v4(),
             data_root: directory.path().join("d"),
             artifacts: BootInput {
@@ -756,6 +764,7 @@ mod tests {
                 &missing.request,
                 None,
                 Some(&restore),
+                None,
                 None,
             )
             .await

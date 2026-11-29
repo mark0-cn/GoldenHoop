@@ -1,0 +1,14 @@
+{
+  "timestamp": "2026-11-29T16:46:44.753226+00:00",
+  "result": "collected",
+  "original_image": {
+    "id": "sha256:f5b45a34ebb1187104b84b3b5a08faa11b23899b4ddbe361716bed119cab0c5d",
+    "tag": "goldenhoop-native-volume-mount-check:cb6b3302-lifecycle-fixed",
+    "owner": "cb6b3302-0a28-408b-a421-4b906f7f3155",
+    "collection": "required"
+  },
+  "source_report": "m4-native-volume-mount-linux-lifecycle-fixed.json",
+  "original_image_id_and_tag_absent": true,
+  "useful_vendor_and_build_caches_retained": true,
+  "denied_startup_directory_deletions_retried": false
+}

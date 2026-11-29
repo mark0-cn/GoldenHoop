@@ -34,6 +34,78 @@ pub(crate) struct Root {
     receipt: Receipt,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VolumeTargetIdentity {
+    pub owner: VmOwner,
+    pub root: Receipt,
+    jail: (u64, u64, u64, u32),
+}
+impl VolumeTargetIdentity {
+    pub(crate) fn validate(&self) -> Result<()> {
+        if self.owner.installation_id.is_nil()
+            || self.owner.sandbox_id.is_nil()
+            || self.owner.generation.is_nil()
+            || self.owner.generation != self.root.generation
+            || self.owner.host_boot_id != self.root.producer.boot_id
+            || !self.root.binding_matches(
+                &self.root.path,
+                self.owner.generation,
+                &self.root.producer,
+            )
+            || self.jail.1 == 0
+            || self.jail.3 >= 1_000_000_000
+        {
+            return Err(invalid("native volume target receipt differs").into());
+        }
+        Ok(())
+    }
+}
+
+/// Freshly reopened owned VM ancestry. This cannot be deserialized from a
+/// volume journal, a pathname or a saved successful observation.
+pub(crate) struct VolumeTarget {
+    pub identity: VolumeTargetIdentity,
+    pub jail: File,
+}
+impl VolumeTarget {
+    pub(crate) fn verify(&self) -> Result<()> {
+        let original = &self.identity.root;
+        let root = Root::recorded(
+            &original.path,
+            Some(original),
+            original.generation,
+            Some(&original.producer),
+        )?
+        .ok_or_else(|| invalid("original volume VM root is absent"))?;
+        let current = root.volume_target(&self.identity.owner)?;
+        if current.identity != self.identity || directory_stamp(&self.jail)? != self.identity.jail {
+            return Err(invalid("original volume VM target changed").into());
+        }
+        Ok(())
+    }
+    pub(crate) fn require_publisher(&self) -> Result<()> {
+        self.verify()?;
+        let owner = &self.identity.owner;
+        if self.identity.root.producer != process_identity(std::process::id())?
+            || owner.host_boot_id != boot_id()?
+            || owner.expires_at <= Utc::now()
+            || owner.boot_deadline_ns <= boottime_ns()?
+        {
+            return Err(invalid("original volume publisher or VM lifetime is closed").into());
+        }
+        Ok(())
+    }
+}
+fn directory_stamp(file: &File) -> Result<(u64, u64, u64, u32)> {
+    let metadata = file.metadata()?;
+    if !metadata.is_dir() || metadata.ino() == 0 {
+        return Err(invalid("volume VM directory identity absent").into());
+    }
+    let (seconds, nanos) = birth(&metadata)?;
+    Ok((metadata.dev(), metadata.ino(), seconds, nanos))
+}
+
 /// A historical directory identity whose original producer and path are now
 /// positively absent in the same observer context. Construction stays here.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -276,6 +348,72 @@ fn read_receipt(file: &File) -> Result<Receipt> {
 }
 
 impl Root {
+    pub(crate) fn volume_target(&self, owner: &VmOwner) -> Result<VolumeTarget> {
+        self.volume_target_inner(owner, false)
+    }
+    pub(crate) fn prepare_volume_target(&self, owner: &VmOwner) -> Result<VolumeTarget> {
+        self.volume_target_inner(owner, true)
+    }
+    fn volume_target_inner(&self, owner: &VmOwner, prepare: bool) -> Result<VolumeTarget> {
+        self.verify()?;
+        if owner.generation != self.receipt.generation
+            || owner.host_boot_id != self.receipt.producer.boot_id
+            || owner.installation_id.is_nil()
+            || owner.sandbox_id.is_nil()
+        {
+            return Err(invalid("volume VM owner differs from original root").into());
+        }
+        let mut directory = self.directory.try_clone()?;
+        for name in ["j", "firecracker", &owner.generation.to_string()] {
+            directory = child(
+                &directory,
+                OsStr::new(name),
+                libc::O_RDONLY | libc::O_DIRECTORY,
+            )?;
+            let metadata = directory.metadata()?;
+            if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
+                return Err(invalid("volume jail ancestry is untrusted").into());
+            }
+        }
+        let jail = child(
+            &directory,
+            OsStr::new("root"),
+            libc::O_RDONLY | libc::O_DIRECTORY,
+        )?;
+        if prepare {
+            if self.receipt.producer != process_identity(std::process::id())?
+                || owner.host_boot_id != boot_id()?
+                || owner.expires_at <= Utc::now()
+                || owner.boot_deadline_ns <= boottime_ns()?
+            {
+                return Err(invalid("original volume jail producer or lifetime closed").into());
+            }
+            let metadata = jail.metadata()?;
+            if metadata.uid() != 0 || metadata.gid() != 0 || metadata.mode() & 0o022 != 0 {
+                return Err(invalid("fresh original volume jail ownership differs").into());
+            }
+            // Match pinned jailer setup_jailed_folder before exposing any mount.
+            // Only this original, freshly reopened descriptor can be changed.
+            if unsafe { libc::fchmod(jail.as_raw_fd(), 0o700) } != 0
+                || unsafe { libc::fchown(jail.as_raw_fd(), 10000, 10000) } != 0
+            {
+                return Err(io::Error::last_os_error().into());
+            }
+            jail.sync_all()?;
+        }
+        let metadata = jail.metadata()?;
+        if metadata.uid() != 10000 || metadata.gid() != 10000 || metadata.mode() & 0o7777 != 0o700 {
+            return Err(invalid("volume jail owner or mode differs").into());
+        }
+        Ok(VolumeTarget {
+            identity: VolumeTargetIdentity {
+                owner: owner.clone(),
+                root: self.receipt.clone(),
+                jail: directory_stamp(&jail)?,
+            },
+            jail,
+        })
+    }
     pub(crate) fn create(path: &Path, generation: Uuid) -> Result<Self> {
         let parent = parent(path)?;
         let name = path

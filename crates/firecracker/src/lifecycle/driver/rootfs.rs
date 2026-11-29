@@ -201,6 +201,7 @@ impl NativeEngine {
             if capture.is_nil() {return Err(ApiError::new(ErrorCode::InvalidRequest,"rootfs capture ID is nil").into());}
             let store=self.inner.cfg.rootfs_store()?;
             let before=self.for_handle(handle)?;
+            if before.volume_boot.is_some() {return Err(ApiError::new(ErrorCode::UnsupportedCapability,"native data-volume VM requires coordinated data and rootfs capture").into());}
             if let Some(refusal)=store.refusal_for(&source_identity(&before,capture))? {
                 if before.rootfs_hold==Some(capture) { return Err(invalid("rootfs unused-ID closure contradicts its original source hold").into()); }
                 return Ok(refusal);

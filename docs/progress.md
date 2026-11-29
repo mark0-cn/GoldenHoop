@@ -1,5 +1,29 @@
 # Progress
 
+The next [configured native data-volume boot](native-volume-boots.md) candidate
+connects format-2 stores, generation-owned attachment claims, anonymous sealed
+mount trees, receipt-bound jail aliases, fixed VMM drives and serial/UUID/capacity
+checked guest PID1 mounts to the native VM lifecycle. Recovery checks fresh
+mount IDs and original lease state. VM/process/cgroup collection precedes ordinary
+unmount and lease closure; a missing VM directory cannot bypass those checks.
+Volume-backed VMs refuse unimplemented coordinated memory/rootfs capture.
+
+[Windows local checks](evidence/m4-native-volume-mount-windows-final.json) pass
+448 Rust / 43 SDK tests, workspace formatting and strict all-target Clippy.
+The original TLS case remains explicitly omitted locally after its earlier
+six-minute timeout; complete unchanged Windows/Linux CI is mandatory before main.
+[Linux full workspace checks](evidence/m4-native-volume-mount-linux-final.json)
+pass all 671 Rust tests, formatting and strict all-target Clippy on the same
+508 product inputs. The exact owned final check image is
+[positively collected](evidence/m4-native-volume-mount-final-check-image-collection.json).
+Earlier focused Linux checks pass 35 component cases and their exact owned
+[image is also collected](evidence/m4-native-volume-mount-lifecycle-check-image-collection.json).
+The [13-group actual fixture](evidence/m4-native-volume-mount-fixture-preflight.json)
+passes static checks only and has not been dispatched. Actual named mounts,
+KVM/guest data access and recovery remain unverified. Public volumes, coordinated
+volume snapshots/restores, combined M4 and M5-M6 remain required by the unchanged
+roadmap. No new runtime capability is published.
+
 The opaque detached preparation source now passes original
 [actual gate 46277965282](evidence/m4-native-volume-alias-46277965282-archive.json):
 all 12 groups on 483 Git-exact inputs, actual read-only/nosuid/nodev/noexec file

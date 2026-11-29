@@ -316,6 +316,7 @@ mod tests {
             pids: 32,
         };
         let cfg = DriverConfig {
+            native_volumes: None,
             installation_id: Uuid::new_v4(),
             data_root: directory.path().join("d"),
             artifacts: BootInput {
@@ -396,6 +397,7 @@ mod tests {
                 },
             };
             let record = VmJournal {
+                volume_boot: None,
                 format: 1,
                 owner: VmOwner {
                     installation_id: cfg.installation_id,

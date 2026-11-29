@@ -197,6 +197,7 @@ fn native_rootfs_boot_keeps_file_default_pids_separate_from_target_limits() {
         size,
     };
     let cfg = DriverConfig {
+        native_volumes: None,
         installation_id: manifest.intent.source.installation,
         data_root: directory.path().into(),
         artifacts: BootInput {

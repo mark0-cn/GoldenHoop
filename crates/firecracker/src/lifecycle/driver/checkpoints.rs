@@ -160,6 +160,13 @@ impl NativeEngine {
         // Read the original immutable intent before waiting for the VM lease:
         // exact retries remain useful while its first capture is in progress.
         let record = self.for_handle(handle)?;
+        if record.volume_boot.is_some() {
+            return Err(ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "native data-volume VM requires coordinated data and memory capture",
+            )
+            .into());
+        }
         if let Some(status) = self.original_capture(&store, &record, capture).await? {
             return Ok(status);
         }
@@ -321,6 +328,7 @@ mod tests {
             size: 1,
         };
         let mut cfg = DriverConfig {
+            native_volumes: None,
             installation_id: Uuid::new_v4(),
             data_root: "/var/lib/gh-test".into(),
             artifacts: BootInput {

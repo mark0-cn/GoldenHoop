@@ -1,0 +1,14 @@
+{
+  "timestamp": "2026-11-29T17:02:38.096689+00:00",
+  "result": "collected",
+  "original_image": {
+    "id": "sha256:2afa052860df09922d08f9d753580831e91d9dd81353a615cf4244a1705f5d53",
+    "tag": "goldenhoop-native-volume-mount-check:cb6b3302-final",
+    "owner": "cb6b3302-0a28-408b-a421-4b906f7f3155",
+    "collection": "required"
+  },
+  "source_report": "m4-native-volume-mount-linux-final.json",
+  "original_image_id_and_tag_absent": true,
+  "useful_vendor_and_build_caches_retained": true,
+  "denied_startup_directory_deletions_retried": false
+}

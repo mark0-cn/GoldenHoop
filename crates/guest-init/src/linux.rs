@@ -38,6 +38,7 @@ const CGROUP: &str = "/sys/fs/cgroup/goldenhoop";
 const WORKLOAD_GROUP: &str = "/sys/fs/cgroup/goldenhoop/workloads";
 
 mod barrier;
+mod volumes;
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
@@ -405,6 +406,7 @@ async fn proxy(
     pid: u32,
     identity: GuestBootIdentity,
     barrier: Arc<barrier::Barrier>,
+    volumes: Option<Arc<volumes::MountedVolumes>>,
 ) -> io::Result<()> {
     let mut host = BufReader::new(stream);
     let request = read_frame(&mut host, MAX_AGENT_FRAME).await?;
@@ -454,6 +456,10 @@ async fn proxy(
             host_cid: 2,
             no_new_privileges: unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) } == 1,
             version: env!("CARGO_PKG_VERSION").into(),
+            volumes: volumes
+                .as_ref()
+                .map(|mounted| mounted.observe())
+                .transpose()?,
         };
         let mut reply = serde_json::to_vec(&info)?;
         reply.push(b'\n');
@@ -511,6 +517,12 @@ pub async fn run() -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     std::fs::create_dir_all(WORKSPACE)?;
+    let volumes = identity
+        .volumes
+        .as_ref()
+        .map(volumes::prepare)
+        .transpose()?
+        .map(Arc::new);
     let tasks = prepare_tasks(&config)
         .map_err(|error| io::Error::new(error.kind(), format!("guest task accounting: {error}")))?;
     let mut child = spawn_agent(&tasks)
@@ -534,7 +546,8 @@ pub async fn run() -> io::Result<()> {
                 if let Ok(permit)=permits.clone().try_acquire_owned() {
                     let identity=identity.clone();
                     let barrier=barrier.clone();
-                    tokio::spawn(async move { let _permit=permit;let _=tokio::time::timeout(Duration::from_secs(120),proxy(stream,pid,identity,barrier)).await; });
+                    let volumes=volumes.clone();
+                    tokio::spawn(async move { let _permit=permit;let _=tokio::time::timeout(Duration::from_secs(120),proxy(stream,pid,identity,barrier,volumes)).await; });
                 }
             },
             _=reap.tick()=>loop {

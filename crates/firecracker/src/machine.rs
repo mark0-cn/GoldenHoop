@@ -175,6 +175,45 @@ fn copy_artifact(artifact: &Artifact, destination: &Path, mode: u32) -> io::Resu
     )
 }
 
+/// Minted only while the owning machine is closing, after positive original
+/// VMM/cgroup collection. This type has no deserialization or public constructor.
+pub(crate) struct VolumeVmGone {
+    owner: crate::lifecycle::VmOwner,
+    root: Option<crate::lifecycle::root::Receipt>,
+    process: Option<crate::lifecycle::ProcessIdentity>,
+    cgroup: PathBuf,
+}
+impl VolumeVmGone {
+    pub(crate) fn owner(&self) -> &crate::lifecycle::VmOwner {
+        &self.owner
+    }
+    pub(crate) fn root(&self) -> Option<&crate::lifecycle::root::Receipt> {
+        self.root.as_ref()
+    }
+    pub(crate) fn verify(&self) -> Result<()> {
+        if std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?.trim()
+            != self.owner.host_boot_id
+            || !crate::lifecycle::recovery::absent(&self.cgroup)?
+        {
+            return Err(
+                invalid("original volume VM boot or cgroup collection is unconfirmed").into(),
+            );
+        }
+        if let Some(process) = &self.process
+            && !crate::lifecycle::reaper::process_absent(process)?
+        {
+            return Err(invalid("original volume VMM is still present").into());
+        }
+        if let Some(root) = &self.root
+            && root.producer != crate::lifecycle::process_identity(std::process::id())?
+            && !crate::lifecycle::reaper::process_absent(&root.producer)?
+        {
+            return Err(invalid("original volume VM producer remains present").into());
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct Machine {
     pub(crate) generation: Uuid,
     pub(crate) root: PathBuf,
@@ -192,6 +231,8 @@ pub(crate) struct Machine {
     resources: goldenhoop_protocol::ResourceLimits,
     recovered: bool,
     rootfs_input: Option<File>,
+    volume_store: Option<(Uuid, crate::volumes::NativeVolumeStoreConfig)>,
+    volume_mounts: Option<crate::volumes::NativeNamedVolumeBoot>,
     rootfs_boot_lease: Option<(
         crate::rootfs::storage::RootfsStore,
         crate::rootfs::storage::RootfsReadLease,
@@ -231,6 +272,8 @@ impl Machine {
             },
             recovered: false,
             rootfs_input: None,
+            volume_store: None,
+            volume_mounts: None,
             rootfs_boot_lease: None,
         }
     }
@@ -243,12 +286,158 @@ impl Machine {
         machine.jail = paths.jail;
         machine.cgroup = paths.vm_cgroup;
         machine.resources = journal.resources.clone();
+        machine.volume_store = cfg
+            .native_volumes
+            .clone()
+            .map(|config| (cfg.installation_id, config));
         machine.persistent = Some((cfg.record_path(journal.owner.sandbox_id), journal));
         Ok(machine)
     }
 
     pub(crate) fn record(&self) -> &VmJournal {
         &self.persistent.as_ref().expect("persistent machine").1
+    }
+    fn prepare_volume_mounts(&mut self) -> Result<()> {
+        let Some(binding) = self
+            .persistent
+            .as_ref()
+            .and_then(|(_, record)| record.volume_boot.clone())
+        else {
+            return Ok(());
+        };
+        let (installation, config) = self
+            .volume_store
+            .clone()
+            .ok_or_else(|| invalid("native VM volume store is not configured"))?;
+        let store = config.open(installation)?;
+        let target = self
+            .root_handle
+            .as_ref()
+            .ok_or_else(|| invalid("native volume VM root absent"))?
+            .prepare_volume_target(&self.record().owner)?;
+        let root = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(self.jail.join("rootfs.ext4"))?;
+        let metadata = root.metadata()?;
+        if !metadata.is_file() || metadata.uid() != VMM_UID || metadata.nlink() != 1 {
+            return Err(invalid("native original volume VM rootfs file differs").into());
+        }
+        let serial = crate::control::volume_boot::firecracker_file_serial(
+            metadata.dev(),
+            metadata.rdev(),
+            metadata.ino(),
+        );
+        let mounted = store.publish_aliases(&target, &binding, serial, |guest| {
+            let (_, record) = self.persistent.as_mut().expect("bound persistent machine");
+            record
+                .volume_boot
+                .as_mut()
+                .expect("original volume binding")
+                .guest = Some(guest.clone());
+            let phase = record.phase.clone();
+            self.set_phase(&phase)
+        })?;
+        mounted.verify(&target)?;
+        self.volume_mounts = Some(mounted);
+        Ok(())
+    }
+    pub(crate) fn verify_volume_mounts(&self) -> Result<()> {
+        let Some(binding) = self
+            .persistent
+            .as_ref()
+            .and_then(|(_, record)| record.volume_boot.as_ref())
+        else {
+            return Ok(());
+        };
+        let target = self
+            .root_handle
+            .as_ref()
+            .ok_or_else(|| invalid("original volume VM root absent"))?
+            .volume_target(&self.record().owner)?;
+        let (installation, config) = self
+            .volume_store
+            .as_ref()
+            .ok_or_else(|| invalid("original volume VM store configuration absent"))?;
+        config.open(*installation)?.verify_aliases(&target, binding)
+    }
+    pub(crate) fn validate_volume_guest(
+        &self,
+        info: &crate::control::GuestControlInfo,
+    ) -> Result<()> {
+        self.verify_volume_mounts()?;
+        let wanted = self
+            .persistent
+            .as_ref()
+            .and_then(|(_, record)| record.volume_boot.as_ref())
+            .map(|binding| {
+                binding
+                    .guest
+                    .as_ref()
+                    .ok_or_else(|| invalid("native volume VM guest plan remains unconfirmed"))
+            })
+            .transpose()?;
+        match (wanted, &info.volumes) {
+            (None, None) => Ok(()),
+            (Some(plan), Some(report)) => report
+                .validate(plan)
+                .map_err(|message| invalid(message).into()),
+            _ => Err(invalid("guest volume inventory differs from native VM boot").into()),
+        }
+    }
+    fn collect_volume_mounts(&mut self, report: &GuestReport) -> Result<()> {
+        let Some(binding) = self
+            .persistent
+            .as_ref()
+            .and_then(|(_, record)| record.volume_boot.clone())
+        else {
+            return Ok(());
+        };
+        if !report.vmm_reaped || self.record().phase != "collecting" {
+            return Err(invalid("native alias collection lacks original VM closure").into());
+        }
+        let gone = VolumeVmGone {
+            owner: self.record().owner.clone(),
+            root: self.record().vm_root.clone(),
+            process: self
+                .process
+                .as_ref()
+                .or(self.record().process.as_ref())
+                .map(|process| crate::lifecycle::ProcessIdentity {
+                    pid: process.pid,
+                    start_ticks: process.start_ticks,
+                    boot_id: process.boot_id.clone(),
+                    executable_sha256: process.executable_sha256.clone(),
+                    uid: process.uid,
+                }),
+            cgroup: self.cgroup.clone(),
+        };
+        gone.verify()?;
+        let (installation, config) = self
+            .volume_store
+            .as_ref()
+            .ok_or_else(|| invalid("original VM volume store configuration absent"))?;
+        let store = config.open(*installation)?;
+        if !store.has_alias_header(gone.owner().generation)? {
+            return store.collect_aliases(&gone, None, self.volume_mounts.take(), &binding);
+        }
+        let target = match self
+            .root_handle
+            .as_ref()
+            .map(|root| root.volume_target(gone.owner()))
+            .transpose()
+        {
+            Ok(value) => value,
+            Err(error)
+                if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|error| error.kind() == io::ErrorKind::NotFound) =>
+            {
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        store.collect_aliases(&gone, target.as_ref(), self.volume_mounts.take(), &binding)
     }
 
     pub(crate) fn prepared_input(&mut self, file: File) -> Result<()> {
@@ -666,6 +855,20 @@ impl Machine {
 
     async fn launch(&mut self, input: &BootInput) -> Result<ApiClient> {
         self.check_expiry()?;
+        let file_size_limit = self
+            .persistent
+            .as_ref()
+            .and_then(|(_, record)| record.volume_boot.as_ref())
+            .and_then(|binding| {
+                binding
+                    .requests
+                    .iter()
+                    .map(|request| request.volume.spec.capacity_bytes)
+                    .max()
+            })
+            .unwrap_or(0)
+            .max(17179869184);
+        let file_size_argument = format!("fsize={file_size_limit}");
         let tasks = self
             .cgroup_handle
             .as_ref()
@@ -697,7 +900,7 @@ impl Machine {
                 "--resource-limit",
                 "no-file=256",
                 "--resource-limit",
-                "fsize=17179869184",
+                &file_size_argument,
                 "--",
                 "--api-sock",
                 "/api.sock",
@@ -937,20 +1140,36 @@ impl Machine {
 
     pub(crate) async fn start(&mut self, input: &BootInput) -> Result<AgentClient> {
         self.prepare(input)?;
+        self.prepare_volume_mounts()?;
         let api = self.launch(input).await?;
         api.configure_machine(&MachineConfiguration::new(
             self.resources.cpu_millis.div_ceil(1000) as u8,
             self.resources.memory_bytes / MIB,
         )?)
         .await?;
-        let args = format!(
+        let mut args = format!(
             "{BOOT_ARGS} goldenhoop.pids={} goldenhoop.generation={}",
             self.resources.pids, self.generation
         );
+        if let Some(mounted) = &self.volume_mounts {
+            let target = self
+                .root_handle
+                .as_ref()
+                .expect("original VM root")
+                .volume_target(&self.record().owner)?;
+            mounted.verify(&target)?;
+            args.push_str(" goldenhoop.volumes=");
+            args.push_str(&mounted.guest().encode(self.generation).map_err(invalid)?);
+        }
         api.configure_boot(&BootSource::new("/kernel".into(), args)?)
             .await?;
         api.configure_root(&RootDrive::new("/rootfs.ext4".into(), false)?)
             .await?;
+        if let Some(mounted) = &self.volume_mounts {
+            for drive in mounted.drives()? {
+                api.configure_data(&drive).await?;
+            }
+        }
         api.configure_vsock(&Vsock::new(3, "/vsock.sock".into())?)
             .await?;
         api.start().await?;
@@ -965,10 +1184,10 @@ impl Machine {
             self.check_expiry()?;
             if let Ok(reply) = agent.rpc_reply(&AgentRequest::Ping).await {
                 if matches!(reply.into_result()?, AgentResponse::Pong{version} if version==env!("CARGO_PKG_VERSION"))
-                    && agent
-                        .control_info()
-                        .await
-                        .is_ok_and(|info| info.pids == self.resources.pids)
+                    && agent.control_info().await.is_ok_and(|info| {
+                        info.pids == self.resources.pids
+                            && self.validate_volume_guest(&info).is_ok()
+                    })
                 {
                     break;
                 }
@@ -1233,6 +1452,7 @@ impl Machine {
             group.remove_empty()?;
             self.cgroup_handle = None;
         }
+        self.collect_volume_mounts(report)?;
         if self.root_handle.is_some() {
             // Runtime identities have just been collected. Collection intent
             // was durable before the first destructive effect above.

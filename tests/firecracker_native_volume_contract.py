@@ -1,0 +1,429 @@
+"""Actual configured Rust native volumes in jailed Firecracker guests.
+
+Python prepares owned fixtures and observes effects. Formatting, VM creation,
+mount publication, guest PID1 checks and physical collection are production Rust.
+No public managed-volume capability or volume snapshot acceptance is implied.
+"""
+import argparse
+import base64
+import copy
+import ctypes
+import datetime
+import errno
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import tarfile
+import time
+import traceback
+import uuid
+
+from firecracker_guest_contract import artifact, digest, download, run
+from firecracker_manager_fixture import Manager
+from rootfs_host_fixture import absent as host_absent, observe as host_observe
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ['binary', 'volumes-binary', 'output']:
+        parser.add_argument('--' + name, type=Path, required=True)
+    for name in ['image', 'builder-image', 'owner', 'source-commit']:
+        parser.add_argument('--' + name, required=True)
+    args = parser.parse_args()
+    assert os.geteuid() == 0 and re.fullmatch(r'[0-9]+-[0-9]+', args.owner)
+    assert re.fullmatch(r'[0-9a-f]{40}', args.source_commit)
+    repo = Path(__file__).resolve().parents[1]
+    assert run(['git', 'rev-parse', 'HEAD'], cwd=repo).decode().strip() == args.source_commit
+    sources = [repo / p for p in ['Cargo.toml', 'Cargo.lock', 'images/agent/Dockerfile',
+        'images/host/Dockerfile', 'spec/domain.openapi.json', 'images/microvm/upstream.json',
+        'tests/firecracker_native_volume_contract.py', 'tests/firecracker_guest_contract.py',
+        'tests/firecracker_manager_fixture.py', 'tests/rootfs_host_fixture.py',
+        '.github/workflows/firecracker-native-volumes.yml']]
+    sources += sorted(p for p in (repo / 'crates').rglob('*') if p.is_file() and '__pycache__' not in p.parts)
+    inputs = {p.relative_to(repo).as_posix(): digest(p) for p in sources}
+    blobs = run(['git', 'cat-file', '--batch'], cwd=repo,
+                input=('\n'.join(args.source_commit + ':' + p for p in sorted(inputs)) + '\n').encode())
+    offset = 0
+    for path in sorted(inputs):
+        end = blobs.index(b'\n', offset)
+        header = blobs[offset:end].split()
+        assert len(header) == 3 and header[1] == b'blob'
+        size = int(header[2]); start = end + 1
+        assert hashlib.sha256(blobs[start:start + size]).hexdigest() == inputs[path], path
+        offset = start + size + 1
+    assert offset == len(blobs)
+    installation = str(uuid.uuid4())
+    fixture = Path('/var/lib') / ('ghnv-' + uuid.UUID(installation).hex[:8])
+    fixture.mkdir(mode=0o700)
+    fixture_node = (fixture.stat().st_dev, fixture.stat().st_ino)
+    marker = {'installation': installation, 'source': args.source_commit}
+    (fixture / 'owner.json').write_text(json.dumps(marker))
+    output = args.output.resolve()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    assert not output.exists()
+    report = dict(result='running', cleanup='pending', owner=installation,
+        timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(), source_commit=args.source_commit,
+        source_files_sha256=inputs, cases=[], observations={}, volumes=[],
+        public_volume_capability=False, volume_snapshot_acceptance='unverified',
+        scope='Configured private native data-volume boot, actual guest access and same-boot physical recovery only; public volume operations, coordinated snapshots and full M4-M6 remain unverified')
+    manager = None
+    handles = {}
+    containers = []
+    foreign = None
+    inventory_client = None
+    inventory_host = None
+    policy_path = fixture / 'volume-policy.json'
+    store = fixture / 'store'
+    config = fixture / 'driver.json'
+    request_path = fixture / 'request.json'
+    binary = fixture / 'goldenhoop-firecracker'
+    volume_binary = args.volumes_binary.resolve(strict=True)
+
+    def save():
+        output.write_text(json.dumps(report, indent=2) + '\n')
+
+    def write(path, value):
+        path.write_text(json.dumps(value)); path.chmod(0o600)
+        return path
+
+    def case(name, observation):
+        report['cases'].append(name); report['observations'][name] = observation; save()
+
+    def volume_call(action, value=None, expect=True):
+        command = [str(volume_binary), '--root', str(store), '--installation', installation,
+                   '--policy', str(policy_path)]
+        if value is not None:
+            command += ['--request', str(write(fixture / 'volume-request.json', value))]
+        process = subprocess.run(command + [action], capture_output=True, timeout=240)
+        answer = json.loads(process.stdout)
+        assert process.returncode == (0 if expect else 2), (action, answer, process.stderr.decode(errors='replace'))
+        return answer
+
+    def call(value, expect=True):
+        process = subprocess.run([str(binary), 'driver-call', '--config', str(config),
+            '--request', str(write(request_path, value))], capture_output=True, timeout=180)
+        assert process.stdout, process.stderr.decode(errors='replace')[-3000:]
+        answer = json.loads(process.stdout)
+        assert process.returncode == (0 if answer['ok'] else 2), answer
+        assert answer['ok'] is expect, answer
+        return answer['data'] if expect else answer['error']
+
+    def record(handle):
+        return json.loads((fixture / 'd/records' / (handle['sandbox_id'] + '.json')).read_bytes())
+
+    def rpc(handle, request, kind):
+        answer = call({'operation': 'rpc', 'handle': handle, 'request': request})
+        assert answer['status'] == 'success' and answer['data']['kind'] == kind, answer
+        return answer['data'].get('value')
+
+    def command(handle, script):
+        job = str(uuid.uuid4())
+        rpc(handle, {'method': 'start', 'id': job, 'command': {'argv': ['python3', '-c', script],
+            'timeout_seconds': 15, 'max_output_bytes': 16384}}, 'execution')
+        until = time.monotonic() + 25
+        while True:
+            execution = rpc(handle, {'method': 'inspect', 'id': job}, 'execution')
+            if execution['state'] in ['succeeded', 'failed', 'cancelled', 'timed_out']:
+                break
+            assert time.monotonic() < until
+            time.sleep(.05)
+        events = rpc(handle, {'method': 'events', 'id': job, 'after': 0}, 'events')
+        assert execution['state'] == 'succeeded' and execution['exit_code'] == 0 and execution['cleanup'] == 'complete', (execution, events)
+        return b''.join(base64.b64decode(v['data']['data'], validate=True) for v in events if v['kind'] == 'stdout').decode().strip()
+
+    def creation():
+        now = datetime.datetime.now(datetime.timezone.utc)
+        limits = dict(cpu_millis=500, memory_bytes=256 * 1024**2, pids=32)
+        create = dict(profile='local-firecracker', image=cfg['image'], resources=limits,
+                      ttl_seconds=300, required_capabilities=['commands', 'files', 'pause', 'network_isolation'])
+        sandbox = dict(id=str(uuid.uuid4()), profile=create['profile'], image=create['image'], state='pending',
+            desired_state='running', cleanup='pending', created_at=now.isoformat(),
+            expires_at=(now + datetime.timedelta(seconds=300)).isoformat(), observed_at=None,
+            resources=limits, metadata={}, reason=None)
+        attachments = []
+        for name, item, readonly in [('data', report['volumes'][0], False), ('readonly', report['volumes'][1], True)]:
+            reference = json.dumps(item['reference'], sort_keys=True, separators=(',', ':')).encode()
+            attachments.append(dict(attachment=str(uuid.uuid4()), volume=item['request'],
+                reference_sha256=hashlib.sha256(b'goldenhoop.managed-volume.reference.v1\0' + reference).hexdigest(),
+                target=sandbox['id'], mount_name=name, read_only=readonly))
+        return dict(operation='create_with_volumes', sandbox=sandbox, request=create, attachments=attachments)
+
+    def remove(handle):
+        call({'operation': 'remove', 'handle': handle})
+        value = record(handle)
+        assert value['phase'] == 'collected'
+        observed = manager.observe(value)
+        assert not any(observed['paths'].values()), observed
+        assert all(not p['present'] or p.get('identity_start_matches') is False for p in observed['processes'].values()), observed
+        for attachment in value['volume_boot']['requests']:
+            path = store / uuid.UUID(attachment['attachment']).hex[:2] / ('lease-' + attachment['attachment'] + '.json')
+            lease = json.loads(path.read_bytes())
+            assert lease['closed'] and lease['alias'] == value['owner']['generation']
+        handles.pop(handle['sandbox_id'], None)
+        return observed
+
+    def mount_id(fd):
+        fields = dict(line.split(':', 1) for line in Path(f'/proc/self/fdinfo/{fd}').read_text().splitlines() if ':' in line)
+        return int(fields['mnt_id'].strip())
+
+    def close_foreign():
+        nonlocal foreign
+        if foreign is None:
+            return
+        path, expected, identity, guard = foreign
+        check = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            metadata = os.fstat(check)
+            assert mount_id(check) == expected and (metadata.st_dev, metadata.st_ino) == identity
+        finally:
+            os.close(check)
+        if guard is not None:
+            os.close(guard)
+            foreign = (path, expected, identity, None)
+        libc = ctypes.CDLL(None, use_errno=True)
+        assert libc.umount2(os.fsencode(path), 8) == 0, os.strerror(ctypes.get_errno())
+        assert not [line for line in Path('/proc/thread-self/mountinfo').read_text().splitlines() if int(line.split()[0]) == expected]
+        foreign = None
+
+    save()
+    try:
+        upstream = json.loads((repo / 'images/microvm/upstream.json').read_bytes())
+        download(upstream['firecracker'], fixture / 'firecracker.tgz')
+        with tarfile.open(fixture / 'firecracker.tgz', 'r:gz') as archive:
+            for name in ['firecracker', 'jailer']:
+                matches = [e for e in archive.getmembers() if e.name.split('/')[-1] == name + '-v1.18.0-x86_64']
+                assert len(matches) == 1 and matches[0].isfile() and 0 < matches[0].size < 64 * 1024**2
+                with archive.extractfile(matches[0]) as source, (fixture / name).open('xb') as target:
+                    shutil.copyfileobj(source, target, length=65536)
+                (fixture / name).chmod(0o500)
+        download(upstream['kernel'], fixture / 'kernel'); (fixture / 'kernel').chmod(0o400)
+        guest = json.loads(run(['docker', 'image', 'inspect', args.image]))[0]
+        assert guest['Config']['Labels']['dev.goldenhoop.run'] == args.owner
+        assert guest['Config']['Labels']['dev.goldenhoop.task'] == 'm4-guest'
+        export = 'ghnv-' + uuid.UUID(installation).hex + '-export'
+        containers.append(export)
+        run(['docker', 'create', '--name', export, '--network', 'none', '--label',
+             'dev.goldenhoop.owner=' + installation, '--label', 'dev.goldenhoop.task=m4-native-volume-boot-fixture', guest['Id']])
+        with (fixture / 'rootfs.tar').open('xb') as target:
+            subprocess.run(['docker', 'export', export], stdout=target, stderr=subprocess.PIPE, check=True, timeout=60)
+        contents = fixture / 'rootfs'; contents.mkdir()
+        run(['tar', '-xf', str(fixture / 'rootfs.tar'), '-C', str(contents)])
+        run(['mkfs.ext4', '-q', '-F', '-b', '4096', '-d', str(contents), str(fixture / 'rootfs.ext4'), '262144'], timeout=120)
+        (fixture / 'rootfs.ext4').chmod(0o400)
+        shutil.copyfile(args.binary.resolve(strict=True), binary); binary.chmod(0o500)
+        boot = {name: artifact(fixture / path) for name, path in [
+            ('firecracker', 'firecracker'), ('jailer', 'jailer'), ('kernel', 'kernel'), ('rootfs', 'rootfs.ext4')]}
+        report['artifacts'] = boot; report['binary_sha256'] = digest(binary)
+        builder = json.loads(run(['docker', 'image', 'inspect', args.builder_image]))[0]
+        assert builder['Config']['Labels']['dev.goldenhoop.owner'] == args.owner
+        assert builder['Config']['Labels']['dev.goldenhoop.source'] == args.source_commit
+        inventory_name = 'ghnv-' + uuid.UUID(installation).hex + '-inventory'
+        containers.append(inventory_name)
+        run(['docker', 'create', '-i', '--name', inventory_name, '--label', 'dev.goldenhoop.owner=' + installation,
+            '--label', 'dev.goldenhoop.task=m4-native-volume-boot-fixture', '--runtime', 'runsc', '--network', 'none',
+            '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '512m',
+            '--memory-swap', '512m', '--pids-limit', '64', '--entrypoint', '/bin/sh', builder['Id'],
+            '-c', 'read release; test "$release" = go; exec /usr/local/bin/goldenhoop-image-builder volume-inventory'])
+        inventory_client = subprocess.Popen(['docker', 'start', '-ai', inventory_name], stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        until = time.monotonic() + 30
+        while True:
+            actual = json.loads(run(['docker', 'inspect', inventory_name]))[0]
+            if actual['State']['Running']:
+                break
+            assert inventory_client.poll() is None and time.monotonic() < until
+            time.sleep(.05)
+        host = host_observe(actual['Id'], actual['State']['Pid'])
+        inventory_host = host
+        stdout, stderr = inventory_client.communicate(b'go\n', timeout=30)
+        assert inventory_client.returncode == 0, stderr
+        inventory = json.loads(stdout)
+        run(['docker', 'rm', inventory_name]); containers.remove(inventory_name)
+        until = time.monotonic() + 15
+        while not host_absent(host):
+            assert time.monotonic() < until; time.sleep(.05)
+        policy = dict(profile='local-firecracker', max_volumes=4, max_bytes=64 * 1024**2,
+            builder_image=builder['Id'], inventory=inventory, runtime='runsc', allow_runc_development=False)
+        write(policy_path, policy)
+        volume_call('initialize')
+        for name in ['rw', 'ro']:
+            request = dict(installation=installation, volume=str(uuid.uuid4()), generation=str(uuid.uuid4()),
+                           creation=str(uuid.uuid4()), spec=dict(profile='local-firecracker', capacity_bytes=16 * 1024**2))
+            report['volumes'].append(dict(name=name, request=request)); save()
+            ready = volume_call('provision', request)
+            report['volumes'][-1]['reference'] = ready['reference']; save()
+        case('actual_runsc_formatted_backings_before_vm_boot', {'inventory': inventory, 'original_inventory_host_absent': True})
+        cfg = dict(installation_id=installation, data_root=str(fixture / 'd'), artifacts=boot,
+            supervisor=artifact(binary), image='sha256:' + boot['rootfs']['sha256'],
+            max_resources=dict(cpu_millis=2000, memory_bytes=512 * 1024**2, pids=256),
+            capacity=dict(cpu_millis=2000, memory_bytes=2 * 1024**3, max_vms=2), max_ttl_seconds=300,
+            native_volumes=dict(path=str(store), policy=policy))
+        write(config, cfg)
+        manager = Manager(binary, config, cfg); manager.start()
+        intent = creation()
+        first = call(intent); handles[first['sandbox_id']] = first
+        original = record(first); manager.assert_parent(original)
+        case('actual_jail_aliases_vmm_drives_and_pid1_inventory_before_ready', original)
+        assert call(intent) == first
+        changed = copy.deepcopy(intent); changed['attachments'][0]['read_only'] = True
+        assert call(changed, expect=False)['code'] == 'conflict'
+        assert call({'operation': 'inspect', 'handle': first})['state'] == 'running'
+        case('changed_attachment_intent_preserves_original_live_vm', {'generation': original['owner']['generation']})
+        nonce = uuid.uuid4().hex
+        observed = command(first, "import os,json,errno\nfrom pathlib import Path\n"
+            "p=Path('/workspace/volumes/data/nonce');p.write_text(" + repr(nonce) + ");os.sync()\n"
+            "assert p.read_text()==" + repr(nonce) + "\n"
+            "try: Path('/workspace/volumes/readonly/refused').write_text('bad')\n"
+            "except OSError as e: assert e.errno==errno.EROFS\n"
+            "else: raise AssertionError('readonly guest mount accepted a write')\n"
+            "assert not Path('/workspace/volumes/readonly/refused').exists()\n"
+            "try: os.rename('/workspace/volumes','/workspace/replaced-volumes')\n"
+            "except OSError as e: assert e.errno in [errno.EBUSY,errno.EROFS,errno.EACCES,errno.EPERM]\n"
+            "else: raise AssertionError('protected guest anchor renamed')\n"
+            "print(json.dumps([l for l in Path('/proc/self/mountinfo').read_text().splitlines() if '/workspace/volumes' in l]))")
+        case('guest_rw_roundtrip_ro_kernel_write_denial_and_anchor_rename_refusal', json.loads(observed))
+        call({'operation': 'pause', 'handle': first}); call({'operation': 'resume', 'handle': first})
+        assert command(first, "from pathlib import Path;print(Path('/workspace/volumes/data/nonce').read_text())") == nonce
+        case('pause_resume_retains_original_volume_data', {'generation': original['owner']['generation']})
+        death = manager.hard_kill(); manager.start()
+        assert call(intent) == first
+        assert command(first, "from pathlib import Path;print(Path('/workspace/volumes/data/nonce').read_text())") == nonce
+        case('manager_sigkill_adopts_original_supervisor_and_mounts_without_republication', death)
+        generation = uuid.UUID(original['owner']['generation'])
+        alias = Path(cfg['data_root']) / 'vm' / generation.hex[:12] / 'j/firecracker' / str(generation) / 'root/volumes/disk-0.ext4'
+        backing = store / uuid.UUID(report['volumes'][0]['request']['volume']).hex[:2] / ('volume-' + report['volumes'][0]['request']['volume'] + '.disk')
+        check = os.open(alias, os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW)
+        try:
+            original_mount = mount_id(check)
+            metadata = os.fstat(check)
+            identity = (metadata.st_dev, metadata.st_ino)
+            assert identity == (backing.stat().st_dev, backing.stat().st_ino)
+        finally:
+            os.close(check)
+        report['fixture_foreign_mount_intent'] = {'path': str(alias), 'source': str(backing), 'original_mount': original_mount}; save()
+        run(['mount', '--bind', str(backing), str(alias)])
+        guard = os.open(alias, os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW)
+        foreign = (alias, mount_id(guard), identity, guard)
+        assert foreign[1] != original_mount
+        refused = call({'operation': 'remove', 'handle': first}, expect=False)
+        assert mount_id(guard) == foreign[1] and backing.stat().st_nlink == 1
+        check = os.open(alias, os.O_PATH | os.O_CLOEXEC | os.O_NOFOLLOW)
+        try:
+            assert mount_id(check) == foreign[1]
+        finally:
+            os.close(check)
+        case('foreign_same_inode_bind_mount_survives_product_collection_refusal',
+             {'refused': refused, 'original_mount': original_mount, 'foreign_mount': foreign[1], 'backing_inode': identity})
+        close_foreign()
+        case('fixture_collects_only_its_original_foreign_mount_before_product_retry', {'foreign_mount_absent': True})
+        case('first_vm_positive_process_cgroup_mount_and_lease_collection', remove(first))
+        second_intent = creation()
+        second = call(second_intent); handles[second['sandbox_id']] = second
+        assert second['backend_ref'] != first['backend_ref']
+        assert command(second, "from pathlib import Path;print(Path('/workspace/volumes/data/nonce').read_text())") == nonce
+        case('fresh_rw_guest_recovers_original_ext4_data_after_prior_vmm_collection', record(second))
+        # A collection request permanently closes future volume admission even
+        # while its existing live lease prevents unlink. Exercise this only
+        # after the independent subsequent boot has actually read the data.
+        for item in report['volumes']:
+            volume_call('collect', item['request'], expect=False)
+        case('native_collection_refuses_original_live_vm_leases', {'live_generation': record(second)['owner']['generation']})
+        original_second = record(second)
+        supervisor = original_second['supervisor']
+        fd = os.pidfd_open(supervisor['pid'])
+        try:
+            parts = (Path('/proc') / str(supervisor['pid']) / 'stat').read_text().rsplit(')', 1)[1].split()
+            assert int(parts[19]) == supervisor['start_ticks']
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+        finally:
+            os.close(fd)
+        until = time.monotonic() + 20
+        while (Path('/proc') / str(supervisor['pid'])).exists():
+            assert time.monotonic() < until; time.sleep(.05)
+        case('original_supervisor_sigkill_then_original_vm_and_mount_collection', remove(second))
+        for item in report['volumes']:
+            collected = volume_call('collect', item['request'])
+            assert collected['status']['phase'] == 'collected' and not collected['status']['reserved']
+            item['final_collection'] = collected
+        case('original_backings_collected_only_after_all_vm_aliases_and_leases_close', {'volumes': len(report['volumes'])})
+        report['result'] = 'passed'
+    except Exception as error:
+        report.update(result='failed', error=f'{type(error).__name__}: {error}', traceback=traceback.format_exc())
+    finally:
+        cleanup_errors = []
+        try:
+            close_foreign()
+        except Exception as error:
+            cleanup_errors.append('owned foreign mount: ' + str(error))
+        if manager:
+            try:
+                manager.ensure_collection_owner()
+                for handle in list(handles.values()):
+                    try:
+                        remove(handle)
+                    except Exception as error:
+                        cleanup_errors.append('original remove: ' + str(error))
+            except Exception as error:
+                cleanup_errors.append('manager recovery: ' + str(error))
+            try:
+                assert not manager.close(), manager.stop_error
+                report['observations']['manager_final'] = manager.diagnostics()
+                for path in sorted((fixture / 'd/records').glob('*.json')):
+                    value = json.loads(path.read_bytes())
+                    assert value['phase'] == 'collected', value
+                    observed = manager.observe(value)
+                    assert not any(observed['paths'].values()), observed
+                    assert all(not p['present'] or p.get('identity_start_matches') is False for p in observed['processes'].values()), observed
+            except Exception as error:
+                cleanup_errors.append('VM drain: ' + str(error))
+        for item in report['volumes']:
+            try:
+                item['final_collection'] = volume_call('collect', item['request'])
+                assert item['final_collection']['status']['phase'] == 'collected'
+            except Exception as error:
+                cleanup_errors.append('backing collection: ' + str(error))
+        for name in containers:
+            try:
+                value = json.loads(run(['docker', 'inspect', name]))[0]
+                assert value['Config']['Labels']['dev.goldenhoop.owner'] == installation
+                assert value['Config']['Labels']['dev.goldenhoop.task'] == 'm4-native-volume-boot-fixture'
+                if value['State']['Running']:
+                    assert name.endswith('-inventory') and inventory_host is not None
+                    run(['docker', 'kill', '--signal', 'KILL', name])
+                    if inventory_client:
+                        inventory_client.communicate(timeout=30)
+                    until = time.monotonic() + 15
+                    while not host_absent(inventory_host):
+                        assert time.monotonic() < until; time.sleep(.05)
+                run(['docker', 'rm', name])
+                assert not run(['docker', 'ps', '-aq', '--filter', 'name=^/' + name + '$']).strip()
+            except Exception as error:
+                cleanup_errors.append('fixture container: ' + str(error))
+        try:
+            assert not run(['docker', 'ps', '-aq', '--filter', 'label=dev.goldenhoop.installation=' + installation]).strip()
+            assert not run(['docker', 'volume', 'ls', '-q', '--filter', 'label=dev.goldenhoop.installation=' + installation]).strip()
+            assert not [l for l in Path('/proc/thread-self/mountinfo').read_text().splitlines()
+                        if l.split()[4] == str(fixture) or l.split()[4].startswith(str(fixture) + '/')]
+            assert not cleanup_errors, cleanup_errors
+            assert (fixture.stat().st_dev, fixture.stat().st_ino) == fixture_node
+            assert json.loads((fixture / 'owner.json').read_bytes()) == marker
+            shutil.rmtree(fixture)
+            assert not os.path.lexists(fixture)
+            report['cleanup'] = 'complete'
+            report['fixture_directory_absent'] = True
+        except Exception as error:
+            cleanup_errors.append('final absence: ' + str(error))
+        if cleanup_errors:
+            report.update(result='failed', cleanup='unknown', cleanup_errors=cleanup_errors, retained_fixture=str(fixture))
+        save()
+    print(json.dumps({key: report[key] for key in ['result', 'cleanup', 'cases']}), flush=True)
+    return 0 if report['result'] == 'passed' and report['cleanup'] == 'complete' else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

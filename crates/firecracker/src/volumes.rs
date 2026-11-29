@@ -8,9 +8,18 @@ use uuid::Uuid;
 #[cfg(target_os = "linux")]
 mod native;
 #[cfg(target_os = "linux")]
+pub(crate) use native::{NativeNamedVolumeBoot, VolumeBootBinding};
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeVolumeStoreConfig {
+    pub path: std::path::PathBuf,
+    pub policy: NativeVolumePolicy,
+}
+#[cfg(target_os = "linux")]
 pub use native::{
-    NativeMountPreparationObservation, NativePreparedAttachment, NativeVolumePolicy,
-    NativeVolumeStore,
+    NativeMountPreparationObservation, NativePreparedAttachment, NativePreparedVolumeBoot,
+    NativeVolumeBootPreparationObservation, NativeVolumePolicy, NativeVolumeStore,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

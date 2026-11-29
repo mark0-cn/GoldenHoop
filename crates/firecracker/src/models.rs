@@ -106,6 +106,37 @@ impl RootDrive {
 }
 
 #[derive(Debug, Serialize)]
+pub struct DataDrive {
+    drive_id: String,
+    path_on_host: String,
+    is_root_device: bool,
+    is_read_only: bool,
+    io_engine: &'static str,
+    cache_type: &'static str,
+}
+impl DataDrive {
+    pub fn new(index: usize, read_only: bool) -> Result<Self, ApiError> {
+        if index >= crate::control::volume_boot::MAX_BOOT_VOLUMES {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                "native data drive slot exceeds bound",
+            ));
+        }
+        Ok(Self {
+            drive_id: format!("gh-volume-{index}"),
+            path_on_host: format!("/volumes/disk-{index}.ext4"),
+            is_root_device: false,
+            is_read_only: read_only,
+            io_engine: "Sync",
+            cache_type: "Writeback",
+        })
+    }
+    pub fn id(&self) -> &str {
+        &self.drive_id
+    }
+}
+
+#[derive(Debug, Serialize)]
 pub struct Vsock {
     guest_cid: u32,
     uds_path: String,

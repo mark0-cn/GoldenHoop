@@ -1,0 +1,106 @@
+name: Firecracker configured native data-volume boots
+on:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+env:
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+  CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
+  M4_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
+  M4_IMAGE: goldenhoop-native-volume-guest:${{ github.run_id }}-${{ github.run_attempt }}
+  M4_BUILDER: goldenhoop-native-volume-builder:${{ github.run_id }}-${{ github.run_attempt }}
+jobs:
+  kvm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install the actual isolated volume formatter runtime
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          base="https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)"
+          cd "$scratch"
+          curl --fail --location --retry 3 "$base/gvisor.tar.zstd" -o gvisor.tar.zstd
+          curl --fail --location --retry 3 "$base/gvisor.tar.zstd.sha512" -o gvisor.tar.zstd.sha512
+          sha512sum -c gvisor.tar.zstd.sha512
+          sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
+          sudo /usr/local/bin/runsc install
+          sudo systemctl reload docker
+          runsc --version
+      - name: Build the production driver manager supervisor and backing harness
+        run: cargo build --locked --release -p goldenhoop-firecracker --bin goldenhoop-firecracker --example native_volumes
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build identical pinned guest assets
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: images/agent/Dockerfile
+          target: microvm-rootfs
+          build-args: VALIDATE_WORKSPACE=0
+          load: true
+          tags: ${{ env.M4_IMAGE }}
+          labels: |
+            dev.goldenhoop.task=m4-guest
+            dev.goldenhoop.run=${{ env.M4_OWNER }}
+          cache-from: type=gha,scope=goldenhoop-m4-coldboot-guest-v1
+          cache-to: type=gha,scope=goldenhoop-m4-coldboot-guest-v1,mode=max,timeout=2m,ignore-error=true
+      - name: Build identical pinned isolated volume formatter
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: images/agent/Dockerfile
+          target: image-builder
+          build-args: VALIDATE_WORKSPACE=0
+          load: true
+          tags: ${{ env.M4_BUILDER }}
+          labels: |
+            dev.goldenhoop.task=m4-native-volume-boot-builder
+            dev.goldenhoop.owner=${{ env.M4_OWNER }}
+            dev.goldenhoop.source=${{ github.sha }}
+          cache-from: |
+            type=gha,scope=goldenhoop-m4-coldboot-guest-v1
+            type=gha,scope=goldenhoop-m4-coldboot-inspector-v1
+          cache-to: type=gha,scope=goldenhoop-m4-coldboot-inspector-v1,mode=max,timeout=2m,ignore-error=true
+      - name: Require actual KVM data access readonly denial same-boot recovery and collection
+        run: |
+          sudo -n "$pythonLocation/bin/python3" -B tests/firecracker_native_volume_contract.py \
+            --binary "$PWD/target/release/goldenhoop-firecracker" \
+            --volumes-binary "$PWD/target/release/examples/native_volumes" \
+            --image "$M4_IMAGE" --builder-image "$M4_BUILDER" --owner "$M4_OWNER" \
+            --source-commit "$GITHUB_SHA" --output "$PWD/evidence/firecracker-native-volumes.json"
+      - name: Collect exact owned images and verify absence
+        if: always()
+        shell: python
+        run: |
+          import json, os, subprocess
+          for tag, field, task in [(os.environ['M4_IMAGE'],'dev.goldenhoop.run','m4-guest'),
+                                   (os.environ['M4_BUILDER'],'dev.goldenhoop.owner','m4-native-volume-boot-builder')]:
+              def listed():
+                  return subprocess.check_output(['docker','image','ls','-q','--filter','reference='+tag]).strip()
+              if listed():
+                  item=json.loads(subprocess.check_output(['docker','image','inspect',tag]))[0]
+                  labels=item['Config']['Labels']
+                  assert labels[field]==os.environ['M4_OWNER'] and labels['dev.goldenhoop.task']==task
+                  assert item.get('RepoTags')==[tag]
+                  assert not subprocess.check_output(['docker','ps','-aq','--filter','ancestor='+item['Id']]).strip()
+                  subprocess.run(['docker','image','rm',item['Id']],check=True)
+                  absent=subprocess.run(['docker','image','inspect',item['Id']],capture_output=True)
+                  assert absent.returncode and b'No such image' in absent.stderr
+              assert not listed()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: firecracker-native-volumes
+          path: evidence/*.json
+          if-no-files-found: error

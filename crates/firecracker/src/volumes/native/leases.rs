@@ -129,6 +129,7 @@ impl NativeVolumeStore {
             mutex,
             closed: false,
             dispatched: false,
+            alias: None,
         };
         record.validate(&self.root)?;
         scope.write(&lease_record(request.attachment), &record, false)?;
@@ -193,6 +194,12 @@ impl NativeVolumeStore {
             if old.request != *request {
                 return Err(invalid("native attachment closure identity conflicts").into());
             }
+            if old.alias.is_some() && !old.closed {
+                return Err(invalid(
+                    "VM-owned attachment requires positive original alias and VMM collection",
+                )
+                .into());
+            }
             old
         } else {
             LeaseRecord {
@@ -202,11 +209,57 @@ impl NativeVolumeStore {
                 mutex,
                 closed: true,
                 dispatched: false,
+                alias: None,
             }
         };
         record.closed = true;
         record.validate(&self.root)?;
         scope.write(&lease_record(request.attachment), &record, replace)?;
         Ok(record.status())
+    }
+
+    pub(super) fn claim_alias(
+        &self,
+        request: &ManagedVolumeAttachment,
+        generation: Uuid,
+    ) -> Result<()> {
+        if generation.is_nil() || self.root.version() != 2 {
+            return Err(invalid("native alias claim requires upgraded store identity").into());
+        }
+        self.reserve_attachment(request)?;
+        let _quota = self.root.quota(true)?;
+        self.recover_all_headers()?;
+        let scope = self.root.scope(request.attachment)?;
+        self.recover(
+            &scope,
+            &[
+                &lease_mutex(request.attachment),
+                &lease_record(request.attachment),
+            ],
+        )?;
+        let mut record: LeaseRecord = scope
+            .read(&lease_record(request.attachment))?
+            .ok_or_else(|| invalid("native alias original reservation absent"))?;
+        record.validate(&self.root)?;
+        if record.request != *request
+            || record.closed
+            || record.dispatched
+            || record.alias.is_some_and(|old| old != generation)
+        {
+            return Err(invalid("native attachment belongs to another alias or is closed").into());
+        }
+        let header = LeaseHeader {
+            format: 1,
+            store: self.root.store(),
+            request: request.clone(),
+        };
+        let _lease = scope.mutex(
+            &lease_mutex(request.attachment),
+            &header,
+            Some(&record.mutex),
+        )?;
+        record.alias = Some(generation);
+        record.validate(&self.root)?;
+        scope.write(&lease_record(request.attachment), &record, true)
     }
 }
