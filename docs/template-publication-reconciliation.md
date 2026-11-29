@@ -1,5 +1,19 @@
 # Template publication reconciliation
 
+Private template publication reconciliation is [integrated on main](evidence/m4-template-worker-main-integration.json)
+at source d4eacd9. [Main CI 46211098327](evidence/m4-template-worker-main-ci-46211098327.json)
+passes 959 Rust/72 SDK checks on the same 444 frozen inputs. Its
+[completed checkout and owner resources are positively absent](evidence/m4-template-worker-worktree-collection.json);
+all 4003 tracked files remain in immutable main ancestry. The worker
+reuses original publication/close keys, requires fresh verification and bound
+native machine defaults, preserves uncertain source usage and closes losing
+or cancelled versions before release. Synthetic worker/native projections
+and actual SQLite tests cover reopen, late replies, invalid defaults, legacy
+keys and bounded fair scheduling. Actual catalog-to-native IPC, public
+DTO/grants/pages/REST/Rust/Python/CLI, independent allocation/startup, actual
+template acceptance, volumes and combined M4-M6 remain required. No public
+template capability is enabled.
+
 The private worker now reconciles the immutable catalog version through its
 original rootfs pin. This increment provides no public template endpoint,
 allocation or startup capability. Actual catalog-to-native IPC and guest
