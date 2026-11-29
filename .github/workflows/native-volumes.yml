@@ -1,0 +1,104 @@
+name: Native volume backing provider
+on:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+
+env:
+  GH_NATIVE_VOLUME_OWNER: native-volume-${{ github.run_id }}-${{ github.run_attempt }}
+  GH_NATIVE_VOLUME_IMAGE: goldenhoop-native-volume:${{ github.run_id }}-${{ github.run_attempt }}
+jobs:
+  runsc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install actual isolation runtime on this disposable runner
+        run: |
+          set -euo pipefail
+          scratch_dir=$(mktemp -d)
+          trap 'rm -rf "$scratch_dir"' EXIT
+          release_base="https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)"
+          cd "$scratch_dir"
+          curl --fail --location --retry 3 "$release_base/gvisor.tar.zstd" -o gvisor.tar.zstd
+          curl --fail --location --retry 3 "$release_base/gvisor.tar.zstd.sha512" -o gvisor.tar.zstd.sha512
+          sha512sum -c gvisor.tar.zstd.sha512
+          sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
+          sudo /usr/local/bin/runsc install
+          sudo systemctl reload docker
+          runsc --version
+      - name: Build original Rust native provider conformance harness
+        run: cargo build --locked --release -p goldenhoop-firecracker --example native_volumes
+      - name: Build pinned isolated formatter from the same source
+        run: |
+          docker build --build-arg VALIDATE_WORKSPACE=0 --target image-builder \
+            --label dev.goldenhoop.task=m4-native-volume-fixture \
+            --label dev.goldenhoop.owner="$GH_NATIVE_VOLUME_OWNER" \
+            --label dev.goldenhoop.source="$GITHUB_SHA" \
+            --tag "$GH_NATIVE_VOLUME_IMAGE" --file images/agent/Dockerfile .
+      - name: Require actual native ownership quota leases original cuts and physical collection
+        run: |
+          set -euo pipefail
+          mkdir -p "$PWD/evidence"
+          image_id=$(docker image inspect --format '{{.Id}}' "$GH_NATIVE_VOLUME_IMAGE")
+          sudo -n "$pythonLocation/bin/python3" -B tests/native_volume_contract.py \
+            --binary "$PWD/target/release/examples/native_volumes" \
+            --image "$image_id" --image-owner "$GH_NATIVE_VOLUME_OWNER" \
+            --source-commit "$GITHUB_SHA" --output "$PWD/evidence/native-volume-runsc.json"
+      - name: Collect only original fixture resources and formatter image
+        if: always()
+        shell: python
+        run: |
+          import datetime, json, os, pathlib, re, subprocess, uuid
+          def docker(*args):
+              return subprocess.check_output(['docker',*args]).decode().strip()
+          root=pathlib.Path('evidence');root.mkdir(exist_ok=True)
+          report=root/'native-volume-runsc.json'
+          if report.exists():
+              value=json.loads(report.read_bytes());owner=value['owner']
+              assert str(uuid.UUID(owner))==owner and value['source_commit']==os.environ['GITHUB_SHA']
+              requests={v['request']['generation']:v['request'] for v in value['volumes']}
+              for cid in docker('ps','-aq','--filter','label=dev.goldenhoop.installation='+owner).splitlines():
+                  item=json.loads(docker('inspect',cid))[0];labels=item['Config']['Labels'];request=requests[labels['dev.goldenhoop.generation']]
+                  assert labels['dev.goldenhoop.role']=='volume-format' and labels['dev.goldenhoop.installation']==owner
+                  assert labels['dev.goldenhoop.creation']==request['creation'] and labels['dev.goldenhoop.volume']==request['volume']
+                  docker('rm','--force',cid)
+              for name in docker('volume','ls','-q','--filter','label=dev.goldenhoop.installation='+owner).splitlines():
+                  item=json.loads(docker('volume','inspect',name))[0];labels=item['Labels'];request=requests[labels['dev.goldenhoop.generation']]
+                  assert labels['dev.goldenhoop.role']=='volume-format' and labels['dev.goldenhoop.installation']==owner
+                  assert labels['dev.goldenhoop.creation']==request['creation'] and labels['dev.goldenhoop.volume']==request['volume']
+                  docker('volume','rm',name)
+              for cid in docker('ps','-aq','--filter','label=dev.goldenhoop.owner='+owner).splitlines():
+                  item=json.loads(docker('inspect',cid))[0]
+                  assert item['Config']['Labels']['dev.goldenhoop.owner']==owner and item['Config']['Labels']['dev.goldenhoop.task']=='m4-native-volume-fixture'
+                  docker('rm','--force',cid)
+              assert not docker('ps','-aq','--filter','label=dev.goldenhoop.installation='+owner)
+              assert not docker('volume','ls','-q','--filter','label=dev.goldenhoop.installation='+owner)
+              assert not docker('ps','-aq','--filter','label=dev.goldenhoop.owner='+owner)
+          image=os.environ['GH_NATIVE_VOLUME_IMAGE'];found=docker('image','ls','-q','--filter','reference='+image)
+          if found:
+              actual=json.loads(docker('image','inspect',image))[0]
+              assert actual['Config']['Labels']['dev.goldenhoop.owner']==os.environ['GH_NATIVE_VOLUME_OWNER']
+              assert actual['Config']['Labels']['dev.goldenhoop.source']==os.environ['GITHUB_SHA']
+              assert actual['Config']['Labels']['dev.goldenhoop.task']=='m4-native-volume-fixture'
+              assert actual.get('RepoTags')==[image]
+              assert not docker('ps','-aq','--filter','ancestor='+actual['Id'])
+              docker('image','rm',actual['Id'])
+              absent=subprocess.run(['docker','image','inspect',actual['Id']],capture_output=True)
+              assert absent.returncode and re.search(rb'no such (?:object|image)',absent.stderr,re.I)
+          assert not docker('image','ls','-q','--filter','reference='+image)
+          (root/'native-volume-fixture-collection.json').write_text(json.dumps(dict(timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(),result='collected',source_commit=os.environ['GITHUB_SHA'],formatter_image_tag_absent=True,original_report_not_rewritten=True),indent=2)+'\n')
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-volume-runsc
+          path: evidence/*.json
+          if-no-files-found: error

@@ -644,11 +644,24 @@ pub(super) fn recover(
     allow_unconfirmed: bool,
     verify: impl Fn(&str, &[u8]) -> Result<()>,
 ) -> Result<Recovery> {
+    recover_matching(
+        parent,
+        |name| selected.is_empty() || selected.contains(&name),
+        allow_unconfirmed,
+        verify,
+    )
+}
+pub(super) fn recover_matching(
+    parent: &Path,
+    selected: impl Fn(&str) -> bool,
+    allow_unconfirmed: bool,
+    verify: impl Fn(&str, &[u8]) -> Result<()>,
+) -> Result<Recovery> {
     let opened = Parent::open(parent)?;
     let mut targets = std::collections::BTreeSet::new();
     for name in pending_names(&opened)? {
         if let Some((file, receipt)) = raw_receipt(&opened, &name)? {
-            if !selected.is_empty() && !selected.contains(&receipt.binding.target.as_str()) {
+            if !selected(&receipt.binding.target) {
                 continue;
             }
             if opened.binding(&receipt.binding.target)? != receipt.binding
