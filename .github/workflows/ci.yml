@@ -25,7 +25,8 @@ jobs:
           sudo -n apt-get update
           sudo -n apt-get install -y --no-install-recommends musl-tools
           rustup target add x86_64-unknown-linux-musl
-          cargo clippy --locked --target x86_64-unknown-linux-musl -p goldenhoop-firecracker -p goldenhoop-init --all-targets -- -D warnings
+          cargo clippy --locked --target x86_64-unknown-linux-musl -p goldenhoop-firecracker -p goldenhoop-agent -p goldenhoop-egress -p goldenhoop-init -p goldenhoop-image-builder --all-targets -- -D warnings
+          cargo test --locked --target x86_64-unknown-linux-musl -p goldenhoop-agent --lib
           cargo test --locked --target x86_64-unknown-linux-musl -p goldenhoop-firecracker --lib lifecycle::descriptor::tests::
           cargo test --locked --target x86_64-unknown-linux-musl -p goldenhoop-firecracker --lib control::tests::
           cargo test --locked --target x86_64-unknown-linux-musl -p goldenhoop-init --lib

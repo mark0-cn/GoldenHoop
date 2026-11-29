@@ -1,0 +1,702 @@
+tasks	Build identical pinned KVM guest assets	﻿2026-11-29T05:33:02.7263891Z ##[group]Run docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7264332Z with:
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7264545Z   context: .
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7264747Z   file: images/agent/Dockerfile
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7265002Z   target: microvm-rootfs
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7265248Z   build-args: VALIDATE_WORKSPACE=0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7265493Z   load: true
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7265724Z   tags: goldenhoop-agent-tasks-guest:46229061659-1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7266135Z   labels: dev.goldenhoop.task=m4-guest
+tasks	Build identical pinned KVM guest assets	dev.goldenhoop.run=46229061659-1
+tasks	Build identical pinned KVM guest assets	
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7266588Z   cache-from: type=gha,scope=goldenhoop-m4-coldboot-guest-v1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7267118Z   cache-to: type=gha,scope=goldenhoop-m4-coldboot-guest-v1,mode=max,timeout=2m,ignore-error=true
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7267574Z   no-cache: false
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7267773Z   pull: false
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7267964Z   push: false
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7270487Z   github-token: ***
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7270700Z env:
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7270887Z   CARGO_BUILD_JOBS: 2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7271157Z   CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: true
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7271477Z   CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: true
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7271810Z   M4_IMAGE: goldenhoop-agent-tasks-guest:46229061659-1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7272115Z   M4_OWNER: 46229061659-1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7272346Z   CARGO_HOME: /home/runner/.cargo
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7272886Z   CARGO_INCREMENTAL: 0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7273139Z   CARGO_TERM_COLOR: always
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7273368Z   CACHE_ON_FAILURE: true
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7273653Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7274072Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7274487Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7274853Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7275230Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7275601Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.7275929Z ##[endgroup]
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.9908698Z ##[group]GitHub Actions runtime token ACs
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.9917404Z refs/heads/main: read/write
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.9918472Z ##[endgroup]
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.9919028Z ##[group]Docker info
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:02.9977147Z [command]/usr/bin/docker version
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0242293Z Client: Docker Engine - Community
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0243540Z  Version:           29.4.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0244166Z  API version:       1.54
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0245603Z  Go version:        go1.26.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0246129Z  Git commit:        055a478
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0246651Z  Built:             Fri May  1 10:24:04 2026
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0247222Z  OS/Arch:           linux/amd64
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0247758Z  Context:           default
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0248117Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0248418Z Server: Docker Engine - Community
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0248937Z  Engine:
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0249363Z   Version:          29.4.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0249934Z   API version:      1.54 (minimum version 1.40)
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0250561Z   Go version:       go1.26.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0251059Z   Git commit:       d329809
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0251571Z   Built:            Fri May  1 10:24:04 2026
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0252126Z   OS/Arch:          linux/amd64
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0252865Z   Experimental:     false
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0253369Z  containerd:
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0253818Z   Version:          v2.4.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0254435Z   GitCommit:        b7a25261e029d68978bbf290df0a62fc819b3c51
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0255077Z  runc:
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0255658Z   Version:          1.5.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0256210Z   GitCommit:        v1.5.3-0-g46365c62
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0256766Z  docker-init:
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0257230Z   Version:          0.19.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0257736Z   GitCommit:        de40ad0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.0335552Z [command]/usr/bin/docker info
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1003506Z Client: Docker Engine - Community
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1004621Z  Version:    29.4.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1004964Z  Context:    default
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1005312Z  Debug Mode: false
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1005617Z  Plugins:
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1005955Z   buildx: Docker Buildx (Docker Inc.)
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1006359Z     Version:  v0.39.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1006789Z     Path:     /usr/libexec/docker/cli-plugins/docker-buildx
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1007336Z   compose: Docker Compose (Docker Inc.)
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1007751Z     Version:  v5.1.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1008178Z     Path:     /usr/libexec/docker/cli-plugins/docker-compose
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1008553Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1008671Z Server:
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1008940Z  Containers: 1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1009238Z   Running: 1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1009572Z   Paused: 0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1009864Z   Stopped: 0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1010147Z  Images: 7
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1010441Z  Server Version: 29.4.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1010818Z  Storage Driver: overlayfs
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1011245Z   driver-type: io.containerd.snapshotter.v1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1011715Z  Logging Driver: json-file
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1012179Z  Cgroup Driver: systemd
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1012742Z  Cgroup Version: 2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1013061Z  Plugins:
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1013357Z   Volume: local
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1013751Z   Network: bridge host ipvlan macvlan null overlay
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1014427Z   Log: awslogs fluentd gcplogs gelf journald json-file local splunk syslog
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1014987Z  CDI spec directories:
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1015288Z   /etc/cdi
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1015548Z   /var/run/cdi
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1015819Z  Swarm: inactive
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1016162Z  Runtimes: io.containerd.runc.v2 runc
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1016600Z  Default Runtime: runc
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1016959Z  Init Binary: docker-init
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1017464Z  containerd version: b7a25261e029d68978bbf290df0a62fc819b3c51
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1018028Z  runc version: v1.5.3-0-g46365c62
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1018432Z  init version: de40ad0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1018787Z  Security Options:
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1019084Z   apparmor
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1019696Z   seccomp
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1020029Z    Profile: builtin
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1020279Z   cgroupns
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1020476Z  Kernel Version: 7.0.0-1020-azure
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1020896Z  Operating System: Ubuntu 26.04.1 LTS
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1021157Z  OSType: linux
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1021358Z  Architecture: x86_64
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1021561Z  CPUs: 4
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1021750Z  Total Memory: 15.61GiB
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1021965Z  Name: runnervm3lb7s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1022188Z  ID: a6d3115e-9d26-40a8-b55a-6b18da56de28
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1022663Z  Docker Root Dir: /var/lib/docker
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1023067Z  Debug Mode: false
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1023399Z  Username: githubactions
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1023764Z  Experimental: false
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1024097Z  Insecure Registries:
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1024446Z   ::1/128
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1024772Z   127.0.0.0/8
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1025130Z  Live Restore Enabled: false
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1025562Z  Firewall Backend: iptables
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1025826Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1026298Z ##[endgroup]
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1026884Z ##[group]Proxy configuration
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1029143Z No proxy configuration found
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1029792Z ##[endgroup]
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1818820Z ##[group]Buildx version
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.1847591Z [command]/usr/bin/docker buildx version
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.2513370Z github.com/docker/buildx v0.39.1 334b63fe2bb0f0e89a8fd067704a0d113f57ec25
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.2565685Z ##[endgroup]
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.2566372Z ##[group]Builder info
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3722169Z {
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3722696Z   "nodes": [
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3723023Z     {
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3723479Z       "name": "builder-c5404d5d-d72b-4a76-a8aa-0d42a6e8d4dc0",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3723921Z       "endpoint": "unix:///var/run/docker.sock",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3724223Z       "status": "running",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3724791Z       "buildkitd-flags": "--allow-insecure-entitlement security.insecure --allow-insecure-entitlement network.host",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3725755Z       "buildkit": "v0.35.1",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3726119Z       "platforms": "linux/amd64,linux/amd64/v2,linux/amd64/v3,linux/386",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3726506Z       "features": {
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3726832Z         "Automatically load images to the Docker Engine image store": true,
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3727218Z         "Cache export": true,
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3727457Z         "Direct push": true,
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3727691Z         "Docker exporter": true,
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3727949Z         "Multi-platform build": true,
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3728220Z         "OCI exporter": true
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3728447Z       },
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3728624Z       "labels": {
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3728892Z         "org.mobyproject.buildkit.worker.executor": "oci",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3729308Z         "org.mobyproject.buildkit.worker.hostname": "57576c8b8222",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3729733Z         "org.mobyproject.buildkit.worker.network": "host",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3730157Z         "org.mobyproject.buildkit.worker.oci.process-mode": "sandbox",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3730611Z         "org.mobyproject.buildkit.worker.selinux.enabled": "false",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3731159Z         "org.mobyproject.buildkit.worker.snapshotter": "overlayfs"
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3731651Z       },
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3731834Z       "gcPolicy": [
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3732044Z         {
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3732242Z           "all": false,
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3733056Z           "filter": [
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3733445Z             "type==source.local type==exec.cachemount type==source.git.checkout"
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3733821Z           ],
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3734023Z           "keepDuration": "48h0m0s",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3734298Z           "maxUsedSpace": "488.3MiB"
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3734546Z         },
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3734718Z         {
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3734892Z           "all": false,
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3735113Z           "keepDuration": "1440h0m0s",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3735393Z           "reservedSpace": "9.313GiB",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3736058Z           "maxUsedSpace": "93.13GiB",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3736369Z           "minFreeSpace": "27.01GiB"
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3736617Z         },
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3736817Z         {
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3736997Z           "all": false,
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3737380Z           "reservedSpace": "9.313GiB",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3737639Z           "maxUsedSpace": "93.13GiB",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3737909Z           "minFreeSpace": "27.01GiB"
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3738152Z         },
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3738322Z         {
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3738648Z           "all": true,
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3738974Z           "reservedSpace": "9.313GiB",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3739261Z           "maxUsedSpace": "93.13GiB",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3739504Z           "minFreeSpace": "27.01GiB"
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3739728Z         }
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3739896Z       ]
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3740060Z     }
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3740247Z   ],
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3740615Z   "name": "builder-c5404d5d-d72b-4a76-a8aa-0d42a6e8d4dc",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3740978Z   "driver": "docker-container",
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3741388Z   "lastActivity": "2026-11-29T05:33:01.000Z"
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3741731Z }
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.3742234Z ##[endgroup]
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.5731400Z [command]/usr/bin/docker buildx build --build-arg VALIDATE_WORKSPACE=0 --cache-from type=gha,scope=goldenhoop-m4-coldboot-guest-v1 --cache-to type=gha,scope=goldenhoop-m4-coldboot-guest-v1,mode=max,timeout=2m,ignore-error=true --file images/agent/Dockerfile --iidfile /home/runner/work/_temp/docker-actions-toolkit-sxLEun/build-iidfile-e2f0a3489f.txt --label dev.goldenhoop.task=m4-guest --label dev.goldenhoop.run=46229061659-1 --tag goldenhoop-agent-tasks-guest:46229061659-1 --target microvm-rootfs --load --metadata-file /home/runner/work/_temp/docker-actions-toolkit-sxLEun/build-metadata-617217df25.json .
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.9157881Z #0 building with "builder-c5404d5d-d72b-4a76-a8aa-0d42a6e8d4dc" instance using docker-container driver
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.9159125Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.9159377Z #1 [internal] load build definition from Dockerfile
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.9159837Z #1 transferring dockerfile: 4.01kB done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.9160178Z #1 DONE 0.0s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.9160326Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.9160532Z #2 [auth] library/debian:pull token for registry-1.docker.io
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.9160953Z #2 DONE 0.0s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.9161090Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.9161278Z #3 [auth] library/rust:pull token for registry-1.docker.io
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.9161672Z #3 DONE 0.0s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.9161803Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:03.9162018Z #4 [internal] load metadata for docker.io/library/rust:1-bookworm
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.0513082Z #4 ...
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.0513391Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.0513770Z #5 [internal] load metadata for docker.io/library/debian:bookworm-slim
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.0514178Z #5 DONE 0.3s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1693557Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1695033Z #4 [internal] load metadata for docker.io/library/rust:1-bookworm
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1695960Z #4 DONE 0.3s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1696199Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1696338Z #6 [internal] load .dockerignore
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1696868Z #6 transferring context: 117B done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1697307Z #6 DONE 0.0s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1697500Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1697674Z #7 [internal] load build context
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1698045Z #7 DONE 0.0s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1698167Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1698703Z #8 [build 1/6] FROM docker.io/library/rust:1-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1699874Z #8 resolve docker.io/library/rust:1-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1700487Z #8 DONE 0.0s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1700699Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1701145Z #9 [agent-base 1/4] FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1702270Z #9 resolve docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1703552Z #9 DONE 0.0s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1703710Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1703869Z #10 importing cache manifest from gha:12823506101420879670
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.1704197Z #10 DONE 0.1s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.2773455Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.2774162Z #7 [internal] load build context
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.4905453Z #7 transferring context: 5.14MB 0.1s done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.4906191Z #7 DONE 0.1s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.4907708Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.4909236Z #11 [build 3/6] RUN apt-get update && apt-get install -y --no-install-recommends musl-tools     && rm -rf /var/lib/apt/lists/*     && rustup component add clippy rustfmt     && rustup target add x86_64-unknown-linux-musl
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.4914237Z #11 CACHED
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.4916905Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.4917430Z #12 [build 2/6] WORKDIR /src
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.4918206Z #12 CACHED
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.4918590Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.4919015Z #13 [build 4/6] COPY Cargo.toml Cargo.lock ./
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.4920048Z #13 sha256:96dcdc4a15e5210ee128329e5be7e53aeeb327ea29565a4d4cd9985579abcf00 92B / 92B 0.0s done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.4921440Z #13 sha256:41ec56202631dec2b0f2f88e8b1bea6c1371d39e4f4429f2d5f1793ac215a8b0 22.56kB / 22.56kB 0.0s done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.4923014Z #13 sha256:04976aa03f16f36710f66fc9f78bce851a1b17a9b2e20c89683c7399f8958dd4 4.19MB / 82.92MB 0.2s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.6404654Z #13 sha256:04976aa03f16f36710f66fc9f78bce851a1b17a9b2e20c89683c7399f8958dd4 13.63MB / 82.92MB 0.3s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.6406603Z #13 sha256:9a86c1d9ab4d82ed9bf67b98583200372f35b139a62be2cfbdc8ed2696f7294e 13.63MB / 224.06MB 0.2s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.6409099Z #13 sha256:0db1ede1885b185de542c8de726f000ae4285b7f766859ee4e398a0c5ae4f430 13.63MB / 211.88MB 0.2s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.6412317Z #13 sha256:bdae095a5e1967682906bd4de72089b39695c9f840e0639c2cae2c959288ec67 3.15MB / 23.87MB 0.2s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.7904028Z #13 sha256:04976aa03f16f36710f66fc9f78bce851a1b17a9b2e20c89683c7399f8958dd4 20.97MB / 82.92MB 0.5s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.7905472Z #13 sha256:9a86c1d9ab4d82ed9bf67b98583200372f35b139a62be2cfbdc8ed2696f7294e 39.85MB / 224.06MB 0.3s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.7906168Z #13 sha256:0db1ede1885b185de542c8de726f000ae4285b7f766859ee4e398a0c5ae4f430 25.17MB / 211.88MB 0.3s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.7906812Z #13 sha256:bdae095a5e1967682906bd4de72089b39695c9f840e0639c2cae2c959288ec67 10.49MB / 23.87MB 0.3s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.9408419Z #13 sha256:04976aa03f16f36710f66fc9f78bce851a1b17a9b2e20c89683c7399f8958dd4 28.31MB / 82.92MB 0.6s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.9410086Z #13 sha256:9a86c1d9ab4d82ed9bf67b98583200372f35b139a62be2cfbdc8ed2696f7294e 54.53MB / 224.06MB 0.5s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.9413348Z #13 sha256:0db1ede1885b185de542c8de726f000ae4285b7f766859ee4e398a0c5ae4f430 45.09MB / 211.88MB 0.5s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:04.9414851Z #13 sha256:bdae095a5e1967682906bd4de72089b39695c9f840e0639c2cae2c959288ec67 14.68MB / 23.87MB 0.5s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.0853527Z #13 sha256:9a86c1d9ab4d82ed9bf67b98583200372f35b139a62be2cfbdc8ed2696f7294e 75.50MB / 224.06MB 0.6s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.0854892Z #13 sha256:0db1ede1885b185de542c8de726f000ae4285b7f766859ee4e398a0c5ae4f430 68.16MB / 211.88MB 0.6s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.0856295Z #13 sha256:bdae095a5e1967682906bd4de72089b39695c9f840e0639c2cae2c959288ec67 23.87MB / 23.87MB 0.7s done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.2400409Z #13 sha256:04976aa03f16f36710f66fc9f78bce851a1b17a9b2e20c89683c7399f8958dd4 33.55MB / 82.92MB 0.8s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.2401791Z #13 sha256:9a86c1d9ab4d82ed9bf67b98583200372f35b139a62be2cfbdc8ed2696f7294e 89.13MB / 224.06MB 0.8s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.2403021Z #13 sha256:0db1ede1885b185de542c8de726f000ae4285b7f766859ee4e398a0c5ae4f430 81.79MB / 211.88MB 0.8s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.2403969Z #13 sha256:db1d5603818e4025d8c8e4b5578914535e7e3466d860768e69f957f49fc5fac8 3.15MB / 64.43MB 0.2s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.3894837Z #13 sha256:04976aa03f16f36710f66fc9f78bce851a1b17a9b2e20c89683c7399f8958dd4 41.94MB / 82.92MB 0.9s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.3896333Z #13 sha256:0db1ede1885b185de542c8de726f000ae4285b7f766859ee4e398a0c5ae4f430 102.76MB / 211.88MB 0.9s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.3897521Z #13 sha256:db1d5603818e4025d8c8e4b5578914535e7e3466d860768e69f957f49fc5fac8 8.39MB / 64.43MB 0.3s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.5426985Z #13 sha256:04976aa03f16f36710f66fc9f78bce851a1b17a9b2e20c89683c7399f8958dd4 56.62MB / 82.92MB 1.2s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.5429142Z #13 sha256:9a86c1d9ab4d82ed9bf67b98583200372f35b139a62be2cfbdc8ed2696f7294e 109.05MB / 224.06MB 1.1s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.5431482Z #13 sha256:0db1ede1885b185de542c8de726f000ae4285b7f766859ee4e398a0c5ae4f430 127.93MB / 211.88MB 1.1s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.6921458Z #13 sha256:9a86c1d9ab4d82ed9bf67b98583200372f35b139a62be2cfbdc8ed2696f7294e 125.83MB / 224.06MB 1.2s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.6922313Z #13 sha256:0db1ede1885b185de542c8de726f000ae4285b7f766859ee4e398a0c5ae4f430 156.24MB / 211.88MB 1.2s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.6923610Z #13 sha256:db1d5603818e4025d8c8e4b5578914535e7e3466d860768e69f957f49fc5fac8 16.78MB / 64.43MB 0.6s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.8396775Z #13 sha256:04976aa03f16f36710f66fc9f78bce851a1b17a9b2e20c89683c7399f8958dd4 62.91MB / 82.92MB 1.4s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.8400339Z #13 sha256:9a86c1d9ab4d82ed9bf67b98583200372f35b139a62be2cfbdc8ed2696f7294e 148.90MB / 224.06MB 1.4s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.8402158Z #13 sha256:0db1ede1885b185de542c8de726f000ae4285b7f766859ee4e398a0c5ae4f430 181.40MB / 211.88MB 1.4s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.8404194Z #13 sha256:db1d5603818e4025d8c8e4b5578914535e7e3466d860768e69f957f49fc5fac8 22.02MB / 64.43MB 0.8s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.9901072Z #13 sha256:04976aa03f16f36710f66fc9f78bce851a1b17a9b2e20c89683c7399f8958dd4 71.30MB / 82.92MB 1.5s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.9902691Z #13 sha256:9a86c1d9ab4d82ed9bf67b98583200372f35b139a62be2cfbdc8ed2696f7294e 176.16MB / 224.06MB 1.5s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.9904951Z #13 sha256:0db1ede1885b185de542c8de726f000ae4285b7f766859ee4e398a0c5ae4f430 209.72MB / 211.88MB 1.5s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:05.9906402Z #13 sha256:db1d5603818e4025d8c8e4b5578914535e7e3466d860768e69f957f49fc5fac8 26.21MB / 64.43MB 0.9s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:06.1400261Z #13 sha256:04976aa03f16f36710f66fc9f78bce851a1b17a9b2e20c89683c7399f8958dd4 79.69MB / 82.92MB 1.7s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:06.1401654Z #13 sha256:9a86c1d9ab4d82ed9bf67b98583200372f35b139a62be2cfbdc8ed2696f7294e 196.08MB / 224.06MB 1.7s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:06.2888976Z #13 sha256:9a86c1d9ab4d82ed9bf67b98583200372f35b139a62be2cfbdc8ed2696f7294e 209.72MB / 224.06MB 1.8s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:06.2890306Z #13 sha256:db1d5603818e4025d8c8e4b5578914535e7e3466d860768e69f957f49fc5fac8 34.60MB / 64.43MB 1.2s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:06.4392313Z #13 sha256:9a86c1d9ab4d82ed9bf67b98583200372f35b139a62be2cfbdc8ed2696f7294e 224.06MB / 224.06MB 2.0s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:06.4394384Z #13 sha256:0db1ede1885b185de542c8de726f000ae4285b7f766859ee4e398a0c5ae4f430 211.88MB / 211.88MB 1.8s done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:06.4395643Z #13 sha256:db1d5603818e4025d8c8e4b5578914535e7e3466d860768e69f957f49fc5fac8 40.89MB / 64.43MB 1.4s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:06.5890277Z #13 sha256:04976aa03f16f36710f66fc9f78bce851a1b17a9b2e20c89683c7399f8958dd4 82.92MB / 82.92MB 2.0s done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:06.5891583Z #13 sha256:db1d5603818e4025d8c8e4b5578914535e7e3466d860768e69f957f49fc5fac8 45.09MB / 64.43MB 1.5s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:06.7396153Z #13 sha256:db1d5603818e4025d8c8e4b5578914535e7e3466d860768e69f957f49fc5fac8 49.28MB / 64.43MB 1.7s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:06.8751217Z #13 sha256:9a86c1d9ab4d82ed9bf67b98583200372f35b139a62be2cfbdc8ed2696f7294e 224.06MB / 224.06MB 2.5s done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:06.8752967Z #13 sha256:1e6e7ca511b93bafc42241ad75a24d3a61d0ff7191dfcd2337b8c61b142d978b 8.39MB / 48.53MB 0.2s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:07.0392621Z #13 sha256:db1d5603818e4025d8c8e4b5578914535e7e3466d860768e69f957f49fc5fac8 55.57MB / 64.43MB 2.0s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:07.0393726Z #13 sha256:1e6e7ca511b93bafc42241ad75a24d3a61d0ff7191dfcd2337b8c61b142d978b 22.02MB / 48.53MB 0.3s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:07.1896840Z #13 sha256:db1d5603818e4025d8c8e4b5578914535e7e3466d860768e69f957f49fc5fac8 60.82MB / 64.43MB 2.1s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:07.1898000Z #13 sha256:1e6e7ca511b93bafc42241ad75a24d3a61d0ff7191dfcd2337b8c61b142d978b 34.60MB / 48.53MB 0.5s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:07.3243166Z #13 sha256:db1d5603818e4025d8c8e4b5578914535e7e3466d860768e69f957f49fc5fac8 64.43MB / 64.43MB 2.2s done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:07.3245141Z #13 sha256:1e6e7ca511b93bafc42241ad75a24d3a61d0ff7191dfcd2337b8c61b142d978b 48.53MB / 48.53MB 0.6s done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:07.3246796Z #13 extracting sha256:1e6e7ca511b93bafc42241ad75a24d3a61d0ff7191dfcd2337b8c61b142d978b
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:08.3414870Z #13 extracting sha256:1e6e7ca511b93bafc42241ad75a24d3a61d0ff7191dfcd2337b8c61b142d978b 1.1s done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:08.3417550Z #13 DONE 4.1s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:08.4922585Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:08.4923215Z #13 [build 4/6] COPY Cargo.toml Cargo.lock ./
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:08.4924080Z #13 extracting sha256:bdae095a5e1967682906bd4de72089b39695c9f840e0639c2cae2c959288ec67
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:08.7120519Z #13 extracting sha256:bdae095a5e1967682906bd4de72089b39695c9f840e0639c2cae2c959288ec67 0.4s done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:08.7121645Z #13 DONE 4.4s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:08.8625386Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:08.8625971Z #13 [build 4/6] COPY Cargo.toml Cargo.lock ./
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:08.8627022Z #13 extracting sha256:db1d5603818e4025d8c8e4b5578914535e7e3466d860768e69f957f49fc5fac8
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:10.1164538Z #13 extracting sha256:db1d5603818e4025d8c8e4b5578914535e7e3466d860768e69f957f49fc5fac8 1.4s done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:10.1166016Z #13 DONE 5.8s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:10.2670827Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:10.2671393Z #13 [build 4/6] COPY Cargo.toml Cargo.lock ./
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:10.2672246Z #13 extracting sha256:0db1ede1885b185de542c8de726f000ae4285b7f766859ee4e398a0c5ae4f430
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:13.7844668Z #13 extracting sha256:0db1ede1885b185de542c8de726f000ae4285b7f766859ee4e398a0c5ae4f430 3.7s done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:13.7845801Z #13 DONE 9.5s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:13.9354667Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:13.9357865Z #13 [build 4/6] COPY Cargo.toml Cargo.lock ./
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:13.9358823Z #13 extracting sha256:9a86c1d9ab4d82ed9bf67b98583200372f35b139a62be2cfbdc8ed2696f7294e
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:16.7103594Z #13 extracting sha256:9a86c1d9ab4d82ed9bf67b98583200372f35b139a62be2cfbdc8ed2696f7294e 2.9s done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:16.7104993Z #13 DONE 12.4s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:16.8646096Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:16.8647835Z #13 [build 4/6] COPY Cargo.toml Cargo.lock ./
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:16.8648868Z #13 extracting sha256:96dcdc4a15e5210ee128329e5be7e53aeeb327ea29565a4d4cd9985579abcf00 done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:16.8649885Z #13 extracting sha256:04976aa03f16f36710f66fc9f78bce851a1b17a9b2e20c89683c7399f8958dd4
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:17.7159596Z #13 extracting sha256:04976aa03f16f36710f66fc9f78bce851a1b17a9b2e20c89683c7399f8958dd4 1.0s done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:17.7160551Z #13 DONE 13.4s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:17.8739181Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:17.8739963Z #13 [build 4/6] COPY Cargo.toml Cargo.lock ./
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:17.8740871Z #13 extracting sha256:41ec56202631dec2b0f2f88e8b1bea6c1371d39e4f4429f2d5f1793ac215a8b0 done
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:17.8741476Z #13 DONE 13.4s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:17.8742039Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:17.8742225Z #14 [build 5/6] COPY crates ./crates
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:21.1689513Z #14 DONE 3.4s
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:21.3204837Z 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:21.3209799Z #15 [build 6/6] RUN --mount=type=cache,target=/usr/local/cargo/registry     --mount=type=cache,target=/usr/local/cargo/git     --mount=type=cache,id=goldenhoop-rust-target,target=/src/target     find crates -type f -exec touch {} +     && if [ "0" = "1" ]; then          cargo fmt --all --check          && cargo clippy --locked --workspace --all-targets -- -D warnings          && cargo test --locked --workspace -- --test-threads=2;        elif [ "0" != "0" ]; then exit 64; fi     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-agent     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-egress     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-init     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-image-builder     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-agent /goldenhoop-agent     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-egress /goldenhoop-egress     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-init /goldenhoop-init     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-image-builder /goldenhoop-image-builder
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:21.4990293Z #15 0.329     Updating crates.io index
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.0008458Z #15 0.830  Downloading crates ...
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1040278Z #15 0.861   Downloaded crypto-common v0.1.7
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1041274Z #15 0.864   Downloaded ambient-authority v0.0.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1041930Z #15 0.866   Downloaded anstyle-parse v1.0.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1042685Z #15 0.868   Downloaded anstyle-query v1.1.5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1043253Z #15 0.870   Downloaded equivalent v1.0.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1043858Z #15 0.871   Downloaded const-oid v0.10.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1044235Z #15 0.874   Downloaded anstream v1.0.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1044743Z #15 0.876   Downloaded anstyle v1.0.14
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1045216Z #15 0.878   Downloaded cpufeatures v0.3.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1045817Z #15 0.880   Downloaded icu_locale_core v2.4.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1046162Z #15 0.888   Downloaded cmov v0.5.4
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1046684Z #15 0.891   Downloaded colorchoice v1.0.5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1046974Z #15 0.892   Downloaded digest v0.10.7
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1047461Z #15 0.894   Downloaded digest v0.11.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1047748Z #15 0.897   Downloaded cpufeatures v0.2.17
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1048146Z #15 0.899   Downloaded ctutils v0.4.8
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1048532Z #15 0.901   Downloaded unicode-ident v1.0.27
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1048884Z #15 0.905   Downloaded crypto-common v0.2.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1049352Z #15 0.907   Downloaded displaydoc v0.2.7
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1049645Z #15 0.909   Downloaded version_check v0.9.5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1050234Z #15 0.911   Downloaded fs-set-times v0.20.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1050899Z #15 0.913   Downloaded icu_properties v2.4.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1051299Z #15 0.917   Downloaded generic-array v0.14.7
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1051761Z #15 0.920   Downloaded io-lifetimes v3.0.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1052725Z #15 0.922   Downloaded ipnet v2.12.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1053101Z #15 0.924   Downloaded once_cell v1.21.4
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1053606Z #15 0.926   Downloaded zerofrom v0.1.8
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1053958Z #15 0.928   Downloaded zerovec v0.11.9
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.1054297Z #15 0.934   Downloaded errno v0.3.15
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2058792Z #15 0.937   Downloaded fastrand v2.5.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2060580Z #15 0.939   Downloaded futures-core v0.3.34
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2061762Z #15 0.940   Downloaded heck v0.5.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2062841Z #15 0.942   Downloaded hmac v0.13.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2063394Z #15 0.944   Downloaded icu_normalizer_data v2.4.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2063929Z #15 0.947   Downloaded indexmap v2.14.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2064437Z #15 0.952   Downloaded pin-project-lite v0.2.18
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2064822Z #15 0.959   Downloaded scopeguard v1.2.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2065163Z #15 0.961   Downloaded utf8_iter v1.1.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2065462Z #15 0.962   Downloaded writeable v0.6.4
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2065820Z #15 0.965   Downloaded zerofrom-derive v0.1.8
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2066173Z #15 0.966   Downloaded zerovec-derive v0.11.7
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2066495Z #15 0.968   Downloaded itoa v1.0.19
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2066797Z #15 0.970   Downloaded litemap v0.8.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2067095Z #15 0.973   Downloaded utf8parse v0.2.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2067396Z #15 0.974   Downloaded yoke-derive v0.8.4
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2067700Z #15 0.975   Downloaded utf_types v1.0.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2067990Z #15 0.977   Downloaded yoke v0.8.4
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2068264Z #15 0.979   Downloaded zmij v1.0.23
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2068538Z #15 0.981   Downloaded uuid v1.29.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2068815Z #15 0.984   Downloaded zeroize v1.9.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2069100Z #15 0.987   Downloaded typenum v1.20.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2069392Z #15 0.990   Downloaded zerotrie v0.2.5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2069682Z #15 0.996   Downloaded utoipa-gen v5.5.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2069990Z #15 1.001   Downloaded futures-sink v0.3.34
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2070332Z #15 1.002   Downloaded futures-task v0.3.34
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2070904Z #15 1.004   Downloaded sha2 v0.11.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2071188Z #15 1.008   Downloaded strsim v0.11.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2071508Z #15 1.009   Downloaded is_terminal_polyfill v1.70.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2071863Z #15 1.011   Downloaded potential_utf v0.1.6
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2072198Z #15 1.012   Downloaded stable_deref_trait v1.2.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2072853Z #15 1.013   Downloaded tokio-macros v2.7.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2073137Z #15 1.014   Downloaded block-buffer v0.12.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2073411Z #15 1.016   Downloaded synstructure v0.14.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2073677Z #15 1.017   Downloaded tinystr v0.8.5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2073935Z #15 1.020   Downloaded block-buffer v0.10.4
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2074194Z #15 1.021   Downloaded cfg-if v1.0.5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2074446Z #15 1.023   Downloaded clap_lex v1.1.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2074714Z #15 1.024   Downloaded futures-macro v0.3.34
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2075012Z #15 1.026   Downloaded hybrid-array v0.4.15
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2075294Z #15 1.028   Downloaded idna_adapter v1.2.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2075566Z #15 1.029   Downloaded io-lifetimes v2.0.4
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2075831Z #15 1.031   Downloaded maybe-owned v0.3.4
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2076107Z #15 1.033   Downloaded proc-macro2 v1.0.107
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.2076367Z #15 1.036   Downloaded sha2 v0.10.9
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3079059Z #15 1.039   Downloaded signal-hook-registry v1.4.8
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3079719Z #15 1.041   Downloaded autocfg v1.5.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3080200Z #15 1.043   Downloaded io-extras v0.19.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3080501Z #15 1.046   Downloaded lock_api v0.4.14
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3080819Z #15 1.048   Downloaded parking_lot v0.12.5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3081144Z #15 1.051   Downloaded parking_lot_core v0.9.12
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3081561Z #15 1.053   Downloaded quote v1.0.47
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3081964Z #15 1.057   Downloaded rustix-linux-procfs v0.1.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3082935Z #15 1.058   Downloaded serde_derive v1.0.229
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3098615Z #15 1.062   Downloaded slab v0.4.12
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3098962Z #15 1.063   Downloaded smallvec v1.16.6
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3099253Z #15 1.065   Downloaded tempfile v3.27.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3099520Z #15 1.068   Downloaded bitflags v2.13.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3099791Z #15 1.073   Downloaded cap-std v4.0.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3100067Z #15 1.077   Downloaded clap_derive v4.6.9
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3100343Z #15 1.079   Downloaded getrandom v0.4.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3100622Z #15 1.084   Downloaded iana-time-zone v0.1.65
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3100919Z #15 1.087   Downloaded icu_provider v2.4.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3101209Z #15 1.090   Downloaded num-traits v0.2.19
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3101483Z #15 1.093   Downloaded socket2 v0.6.5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3101744Z #15 1.095   Downloaded bytes v1.12.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3102003Z #15 1.099   Downloaded clap v4.6.9
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3102259Z #15 1.110   Downloaded serde v1.0.229
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3102661Z #15 1.114   Downloaded serde_core v1.0.229
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3102962Z #15 1.117   Downloaded cap-primitives v4.0.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3103277Z #15 1.130   Downloaded icu_collections v2.4.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.3103569Z #15 1.138   Downloaded memchr v2.8.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.4103959Z #15 1.144   Downloaded mio v1.2.5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.4104660Z #15 1.151   Downloaded utoipa v5.5.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.4105164Z #15 1.155   Downloaded base64 v0.22.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.4105660Z #15 1.160   Downloaded hashbrown v0.17.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.4106168Z #15 1.166   Downloaded tokio-util v0.7.20
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.4106692Z #15 1.175   Downloaded clap_builder v4.6.7
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.4107191Z #15 1.182   Downloaded futures-util v0.3.34
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.4107677Z #15 1.196   Downloaded idna v1.1.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.4108136Z #15 1.200   Downloaded serde_json v1.0.154
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.4108656Z #15 1.210   Downloaded icu_properties_data v2.4.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.4109231Z #15 1.222   Downloaded chrono v0.4.45
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.4109682Z #15 1.229   Downloaded syn v3.0.10
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.4110380Z #15 1.241   Downloaded syn v2.0.119
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.5142611Z #15 1.252   Downloaded rustix v1.1.6
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.5143333Z #15 1.283   Downloaded icu_normalizer v2.4.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.5143814Z #15 1.293   Downloaded libc v0.2.191
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.5144117Z #15 1.344   Downloaded tokio v1.54.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.6793974Z #15 1.396   Downloaded linux-raw-sys v0.12.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.6794570Z #15 1.509    Compiling proc-macro2 v1.0.107
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.6794915Z #15 1.509    Compiling unicode-ident v1.0.27
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.8399252Z #15 1.562    Compiling quote v1.0.47
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:22.8400048Z #15 1.670    Compiling libc v0.2.191
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:23.4101409Z #15 2.240    Compiling syn v3.0.10
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:23.7539295Z #15 2.584    Compiling stable_deref_trait v1.2.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:23.9595486Z #15 2.612    Compiling cfg-if v1.0.5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:23.9596674Z #15 2.639    Compiling typenum v1.20.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:24.4278564Z #15 3.258    Compiling serde_core v1.0.229
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:26.2965972Z #15 5.126    Compiling synstructure v0.14.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:26.6423069Z #15 5.472    Compiling smallvec v1.16.6
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:26.8138585Z #15 5.644    Compiling zerofrom-derive v0.1.8
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:27.0519372Z #15 5.731    Compiling yoke-derive v0.8.4
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:27.6386945Z #15 6.324    Compiling zerovec-derive v0.11.7
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:27.6388073Z #15 6.384    Compiling zerofrom v0.1.8
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:27.7790955Z #15 6.469    Compiling yoke v0.8.4
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:27.7791976Z #15 6.609    Compiling displaydoc v0.2.7
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:28.1825063Z #15 7.012    Compiling zmij v1.0.23
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:28.2871835Z #15 7.117    Compiling serde v1.0.229
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:28.4037075Z #15 7.122    Compiling zerovec v0.11.9
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:28.4037763Z #15 7.234    Compiling getrandom v0.4.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:28.6396797Z #15 7.317    Compiling autocfg v1.5.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:28.7433672Z #15 7.573    Compiling litemap v0.8.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:28.8665761Z #15 7.695    Compiling tinystr v0.8.5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:28.9744325Z #15 7.701    Compiling writeable v0.6.4
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:28.9745603Z #15 7.804    Compiling version_check v0.9.5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:29.1234605Z #15 7.867    Compiling utf_types v1.0.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:29.1236217Z #15 7.954    Compiling generic-array v0.14.7
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:29.2830051Z #15 8.016    Compiling utf8_iter v1.1.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:29.2830812Z #15 8.025    Compiling icu_locale_core v2.4.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:29.2831429Z #15 8.112    Compiling potential_utf v0.1.6
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:29.4669849Z #15 8.190    Compiling num-traits v0.2.19
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:29.4670485Z #15 8.297    Compiling zerotrie v0.2.5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:29.7546970Z #15 8.585    Compiling serde_derive v1.0.229
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:31.3717673Z #15 10.20    Compiling icu_normalizer_data v2.4.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:31.5885088Z #15 10.27    Compiling rustix v1.1.6
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:31.5973682Z #15 10.43    Compiling serde_json v1.0.154
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:31.8103261Z #15 10.50    Compiling icu_properties_data v2.4.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:31.8104041Z #15 10.64    Compiling icu_provider v2.4.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:32.6049652Z #15 11.43    Compiling icu_collections v2.4.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:33.1243384Z #15 11.95    Compiling hybrid-array v0.4.15
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:33.4974010Z #15 12.33    Compiling parking_lot_core v0.9.12
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:33.7163553Z #15 12.41    Compiling itoa v1.0.19
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:33.7164678Z #15 12.42    Compiling linux-raw-sys v0.12.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:33.7165725Z #15 12.54    Compiling memchr v2.8.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:33.8350575Z #15 12.66    Compiling bitflags v2.13.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:36.0773775Z #15 14.91    Compiling uuid v1.29.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:37.4511441Z #15 16.28    Compiling syn v2.0.119
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:38.4823112Z #15 17.31    Compiling hashbrown v0.17.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:38.9796447Z #15 17.81    Compiling io-lifetimes v2.0.4
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:39.0813426Z #15 17.91    Compiling iana-time-zone v0.1.65
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:39.4008535Z #15 18.23    Compiling cmov v0.5.4
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:39.5448484Z #15 18.37    Compiling equivalent v1.0.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:39.7241018Z #15 18.40    Compiling scopeguard v1.2.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:39.7241704Z #15 18.44    Compiling io-lifetimes v3.0.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:39.7242245Z #15 18.55    Compiling lock_api v0.4.14
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:39.8769622Z #15 18.71    Compiling indexmap v2.14.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:40.4689443Z #15 19.30    Compiling utoipa-gen v5.5.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:40.6763728Z #15 19.36    Compiling ctutils v0.4.8
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:40.6778925Z #15 19.51    Compiling chrono v0.4.45
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:43.4059582Z #15 22.24    Compiling icu_properties v2.4.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:44.2612068Z #15 23.09    Compiling icu_normalizer v2.4.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:44.9051110Z #15 23.73    Compiling crypto-common v0.2.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:45.1628236Z #15 23.99    Compiling block-buffer v0.12.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:45.6530348Z #15 24.48    Compiling errno v0.3.15
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:45.7726167Z #15 24.56    Compiling utf8parse v0.2.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:45.7726893Z #15 24.60    Compiling once_cell v1.21.4
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:45.9097877Z #15 24.66    Compiling io-extras v0.19.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:45.9098646Z #15 24.74    Compiling const-oid v0.10.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:46.0835854Z #15 24.76    Compiling ipnet v2.12.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:46.0836552Z #15 24.91    Compiling pin-project-lite v0.2.18
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:46.2612290Z #15 24.95    Compiling digest v0.11.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:46.2614432Z #15 25.09    Compiling anstyle-parse v1.0.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:46.3641701Z #15 25.19    Compiling signal-hook-registry v1.4.8
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:46.6289875Z #15 25.46    Compiling parking_lot v0.12.5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:46.8098995Z #15 25.64    Compiling idna_adapter v1.2.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:47.0161788Z #15 25.70    Compiling utoipa v5.5.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:47.3780994Z #15 26.21    Compiling block-buffer v0.10.4
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:47.4960428Z #15 26.27    Compiling crypto-common v0.1.7
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:47.4961305Z #15 26.33    Compiling tokio-macros v2.7.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:47.8165233Z #15 26.65    Compiling mio v1.2.5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:48.2593780Z #15 27.09    Compiling socket2 v0.6.5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:48.9295628Z #15 27.76    Compiling is_terminal_polyfill v1.70.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:49.1588417Z #15 27.80    Compiling futures-sink v0.3.34
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:49.1589490Z #15 27.84    Compiling anstyle v1.0.14
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:49.1590654Z #15 27.99    Compiling cap-primitives v4.0.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:49.2621198Z #15 28.09    Compiling anstyle-query v1.1.5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:49.4526052Z #15 28.13    Compiling bytes v1.12.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:49.9130337Z #15 28.74    Compiling futures-core v0.3.34
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:50.0218573Z #15 28.81    Compiling colorchoice v1.0.5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:50.0219766Z #15 28.85    Compiling anstream v1.0.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:50.3319215Z #15 29.16    Compiling tokio v1.54.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:33:55.1481128Z #15 33.98    Compiling goldenhoop-protocol v0.1.0-alpha.1 (/src/crates/protocol)
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:00.2019202Z #15 39.03    Compiling digest v0.10.7
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:00.3949531Z #15 39.22    Compiling fs-set-times v0.20.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:00.6329074Z #15 39.31    Compiling idna v1.1.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:01.3359204Z #15 40.17    Compiling rustix-linux-procfs v0.1.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:01.5536257Z #15 40.38    Compiling futures-macro v0.3.34
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:01.9463985Z #15 40.78    Compiling clap_lex v1.1.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:02.1140099Z #15 40.94    Compiling cap-std v4.0.3
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:02.2208190Z #15 40.97    Compiling cpufeatures v0.2.17
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:02.2210143Z #15 41.00    Compiling slab v0.4.12
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:02.2210839Z #15 41.05    Compiling heck v0.5.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:02.3237416Z #15 41.11    Compiling cpufeatures v0.3.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:02.3238185Z #15 41.14    Compiling strsim v0.11.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:02.3238515Z #15 41.15    Compiling maybe-owned v0.3.4
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:02.4960477Z #15 41.25    Compiling futures-task v0.3.34
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:02.4961797Z #15 41.33    Compiling ambient-authority v0.0.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:02.9164233Z #15 41.75    Compiling futures-util v0.3.34
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:03.7248052Z #15 42.55    Compiling clap_builder v4.6.7
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:04.7763608Z #15 43.61    Compiling clap_derive v4.6.9
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:05.8472768Z #15 44.68    Compiling sha2 v0.11.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:07.2568424Z #15 46.09    Compiling sha2 v0.10.9
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:08.4806716Z #15 47.31    Compiling goldenhoop-policy v0.1.0-alpha.1 (/src/crates/policy)
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:09.2062123Z #15 48.04    Compiling tokio-util v0.7.20
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:09.8519174Z #15 48.68    Compiling hmac v0.13.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:10.0886047Z #15 48.77    Compiling base64 v0.22.1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:10.2555720Z #15 49.09    Compiling zeroize v1.9.2
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:10.4998073Z #15 49.18    Compiling fastrand v2.5.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:10.5170073Z #15 49.35    Compiling tempfile v3.27.0
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:11.1264455Z #15 49.95    Compiling goldenhoop-jupyter v0.1.0-alpha.1 (/src/crates/jupyter)
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:12.1840891Z #15 51.01    Compiling goldenhoop-core v0.1.0-alpha.1 (/src/crates/core)
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:12.5557507Z #15 51.39    Compiling clap v4.6.9
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:12.7432123Z #15 51.42    Compiling goldenhoop-agent v0.1.0-alpha.1 (/src/crates/agent)
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:12.9948640Z #15 51.82 error[E0308]: mismatched types
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:12.9949512Z #15 51.82   --> crates/agent/src/service/tasks.rs:43:54
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:12.9950016Z #15 51.82    |
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1626617Z #15 51.82 43 |     if unsafe { filesystem.assume_init() }.f_type != libc::CGROUP2_SUPER_MAGIC {
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1627703Z #15 51.83    |                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^ expected `u64`, found `i64`
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1628381Z #15 51.83 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1628857Z #15 51.84 error[E0277]: can't compare `u64` with `i64`
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1629571Z #15 51.84    --> crates/agent/src/service/tasks.rs:43:51
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1630177Z #15 51.84     |
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1630740Z #15 51.84  43 |     if unsafe { filesystem.assume_init() }.f_type != libc::CGROUP2_SUPER_MAGIC {
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1632123Z #15 51.84     |                                                   ^^ no implementation for `u64 == i64`
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1632941Z #15 51.84     |
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1633456Z #15 51.84     = help: the trait `PartialEq<i64>` is not implemented for `u64`
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1634239Z #15 51.84 help: `u64` implements trait `PartialEq<Rhs>`
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1635152Z #15 51.84    --> /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/core/src/cmp.rs:2174:12
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1635964Z #15 51.84     |
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1636309Z #15 51.84     = note: `PartialEq`
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1637024Z #15 51.84    ::: /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/core/src/cmp.rs:2186:5
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1637843Z #15 51.84     |
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1638302Z #15 51.84     = note: in this macro invocation
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1638785Z #15 51.84     |
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1639681Z #15 51.84    ::: /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.154/src/value/partial_eq.rs:76:13
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1640757Z #15 51.84     |
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1641237Z #15 51.84  76 |               impl PartialEq<Value> for $ty {
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1641938Z #15 51.84     |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `PartialEq<Value>`
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1642729Z #15 51.84 ...
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1643166Z #15 51.84  97 | / partialeq_numeric! {
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1643770Z #15 51.84  98 | |     eq_i64[i8 i16 i32 i64 isize]
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1644370Z #15 51.84  99 | |     eq_u64[u8 u16 u32 u64 usize]
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1644916Z #15 51.84 100 | |     eq_f32[f32]
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1645302Z #15 51.84 101 | |     eq_f64[f64]
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1645687Z #15 51.84 102 | |     eq_bool[bool]
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1646070Z #15 51.84 103 | | }
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1646424Z #15 51.84     | |_- in this macro invocation
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1648110Z #15 51.84     = note: this error originates in the macro `impl_partial_eq_for_primitive` which comes from the expansion of the macro `partialeq_numeric` (in Nightly builds, run with -Z macro-backtrace for more info)
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1649946Z #15 51.84 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1668651Z #15 52.00 Some errors have detailed explanations: E0277, E0308.
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.1669579Z #15 52.00 For more information about an error, try `rustc --explain E0277`.
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3192674Z #15 52.01 error: could not compile `goldenhoop-agent` (lib) due to 2 previous errors
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3199879Z #15 ERROR: process "/bin/sh -c find crates -type f -exec touch {} +     && if [ \"$VALIDATE_WORKSPACE\" = \"1\" ]; then          cargo fmt --all --check          && cargo clippy --locked --workspace --all-targets -- -D warnings          && cargo test --locked --workspace -- --test-threads=2;        elif [ \"$VALIDATE_WORKSPACE\" != \"0\" ]; then exit 64; fi     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-agent     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-egress     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-init     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-image-builder     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-agent /goldenhoop-agent     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-egress /goldenhoop-egress     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-init /goldenhoop-init     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-image-builder /goldenhoop-image-builder" did not complete successfully: exit code: 101
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3343941Z ------
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3349602Z  > [build 6/6] RUN --mount=type=cache,target=/usr/local/cargo/registry     --mount=type=cache,target=/usr/local/cargo/git     --mount=type=cache,id=goldenhoop-rust-target,target=/src/target     find crates -type f -exec touch {} +     && if [ "0" = "1" ]; then          cargo fmt --all --check          && cargo clippy --locked --workspace --all-targets -- -D warnings          && cargo test --locked --workspace -- --test-threads=2;        elif [ "0" != "0" ]; then exit 64; fi     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-agent     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-egress     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-init     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-image-builder     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-agent /goldenhoop-agent     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-egress /goldenhoop-egress     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-init /goldenhoop-init     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-image-builder /goldenhoop-image-builder:
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3356479Z 51.84 100 | |     eq_f32[f32]
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3356943Z 51.84 101 | |     eq_f64[f64]
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3357264Z 51.84 102 | |     eq_bool[bool]
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3357498Z 51.84 103 | | }
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3357719Z 51.84     | |_- in this macro invocation
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3358749Z 51.84     = note: this error originates in the macro `impl_partial_eq_for_primitive` which comes from the expansion of the macro `partialeq_numeric` (in Nightly builds, run with -Z macro-backtrace for more info)
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3360102Z 51.84 
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3360561Z 52.00 Some errors have detailed explanations: E0277, E0308.
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3361150Z 52.00 For more information about an error, try `rustc --explain E0277`.
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3362062Z 52.01 error: could not compile `goldenhoop-agent` (lib) due to 2 previous errors
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3362830Z ------
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3363129Z Dockerfile:11
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3363433Z --------------------
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3363764Z   10 |     ARG VALIDATE_WORKSPACE=1
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3364283Z   11 | >>> RUN --mount=type=cache,target=/usr/local/cargo/registry \
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3365093Z   12 | >>>     --mount=type=cache,target=/usr/local/cargo/git \
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3366141Z   13 | >>>     --mount=type=cache,id=goldenhoop-rust-target,target=/src/target \
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3366894Z   14 | >>>     # Source contexts can restore mtimes older than shared target artifacts.
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3367399Z   15 | >>>     # Refresh all workspace inputs before Cargo decides what can be reused.
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3367810Z   16 | >>>     find crates -type f -exec touch {} + \
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3368129Z   17 | >>>     && if [ "$VALIDATE_WORKSPACE" = "1" ]; then \
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3368535Z   18 | >>>          cargo fmt --all --check \
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3369069Z   19 | >>>          && cargo clippy --locked --workspace --all-targets -- -D warnings \
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3369772Z   20 | >>>          && cargo test --locked --workspace -- --test-threads=2; \
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3370479Z   21 | >>>        elif [ "$VALIDATE_WORKSPACE" != "0" ]; then exit 64; fi \
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3371386Z   22 | >>>     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-agent \
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3372803Z   23 | >>>     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-egress \
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3373842Z   24 | >>>     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-init \
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3375038Z   25 | >>>     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-image-builder \
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3376220Z   26 | >>>     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-agent /goldenhoop-agent \
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3377048Z   27 | >>>     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-egress /goldenhoop-egress \
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3377645Z   28 | >>>     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-init /goldenhoop-init \
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3378295Z   29 | >>>     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-image-builder /goldenhoop-image-builder
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3379019Z   30 |     
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3379212Z --------------------
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3383564Z ERROR: failed to build: failed to solve: process "/bin/sh -c find crates -type f -exec touch {} +     && if [ \"$VALIDATE_WORKSPACE\" = \"1\" ]; then          cargo fmt --all --check          && cargo clippy --locked --workspace --all-targets -- -D warnings          && cargo test --locked --workspace -- --test-threads=2;        elif [ \"$VALIDATE_WORKSPACE\" != \"0\" ]; then exit 64; fi     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-agent     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-egress     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-init     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-image-builder     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-agent /goldenhoop-agent     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-egress /goldenhoop-egress     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-init /goldenhoop-init     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-image-builder /goldenhoop-image-builder" did not complete successfully: exit code: 101
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.3459539Z ##[group]Reference
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.4653578Z builder-c5404d5d-d72b-4a76-a8aa-0d42a6e8d4dc/builder-c5404d5d-d72b-4a76-a8aa-0d42a6e8d4dc0/vjfw37be3kljsj22ya4qchr7q
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.4655004Z ##[endgroup]
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.4655614Z ##[group]Check build summary support
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.4659610Z Build summary supported!
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.4660381Z ##[endgroup]
+tasks	Build identical pinned KVM guest assets	2026-11-29T05:34:13.4699428Z ##[error]buildx failed with: failed to build: failed to solve: process "/bin/sh -c find crates -type f -exec touch {} +     && if [ \"$VALIDATE_WORKSPACE\" = \"1\" ]; then          cargo fmt --all --check          && cargo clippy --locked --workspace --all-targets -- -D warnings          && cargo test --locked --workspace -- --test-threads=2;        elif [ \"$VALIDATE_WORKSPACE\" != \"0\" ]; then exit 64; fi     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-agent     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-egress     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-init     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-image-builder     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-agent /goldenhoop-agent     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-egress /goldenhoop-egress     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-init /goldenhoop-init     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-image-builder /goldenhoop-image-builder" did not complete successfully: exit code: 101
+tasks	Run actions/upload-artifact@v4	﻿2026-11-29T05:34:13.5605126Z ##[group]Run actions/upload-artifact@v4
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5605434Z with:
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5605642Z   name: firecracker-agent-tasks
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5605890Z   path: evidence/*.json
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5606123Z   if-no-files-found: error
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5606351Z   compression-level: 6
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5606558Z   overwrite: false
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5606767Z   include-hidden-files: false
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5606996Z env:
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5607172Z   CARGO_BUILD_JOBS: 2
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5607410Z   CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: true
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5607722Z   CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: true
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5608050Z   M4_IMAGE: goldenhoop-agent-tasks-guest:46229061659-1
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5608349Z   M4_OWNER: 46229061659-1
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5608584Z   CARGO_HOME: /home/runner/.cargo
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5608825Z   CARGO_INCREMENTAL: 0
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5609036Z   CARGO_TERM_COLOR: always
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5609449Z   CACHE_ON_FAILURE: true
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5609752Z   pythonLocation: /opt/hostedtoolcache/Python/3.11.18/x64
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5610165Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib/pkgconfig
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5610572Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5610937Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5611310Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.11.18/x64
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5611689Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.11.18/x64/lib
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.5612010Z ##[endgroup]
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.7424420Z (node:11682) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.7425310Z (Use `node --trace-deprecation ...` to show where the warning was created)
+tasks	Run actions/upload-artifact@v4	2026-11-29T05:34:13.7443505Z ##[error]No files were found with the provided path: evidence/*.json. No artifacts will be uploaded.
