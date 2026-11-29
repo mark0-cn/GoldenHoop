@@ -1,5 +1,32 @@
 # Progress
 
+The [first actual public catalog gate](evidence/m4-template-catalog-native-46215771433-archive.json)
+failed after six public groups, with positive final physical collection. Its
+[source-bound diagnosis](evidence/m4-template-catalog-probe-recovery-diagnosis.json)
+identifies a fixture assumption: restarting a worker with spare capacity runs
+and collects one basic profile-probe VM. Manager recovery is checked separately
+before worker startup; the corrected fixture now requires that exact collected
+probe, preserves all four original generations and five original pins, and
+requires five final generations/one probe target reference/three disks. Its
+[preflight](evidence/m4-template-catalog-probe-recovery-preflight.json) passes
+against the same 455 runtime inputs. The original failure remains retained;
+corrected actual acceptance and full M4-M6 remain unverified.
+
+Public template catalog management is [integrated on main](evidence/m4-template-public-main-integration.json)
+at source 594ef5d. [Main CI 46215647833](evidence/m4-template-public-main-ci-46215647833.json)
+passes 977 Rust/80 SDK checks on the same 455 frozen inputs. Its
+[completed checkout and owner resources are positively absent](evidence/m4-template-public-worktree-collection.json);
+all 4032 tracked files remain in immutable main ancestry. Public DTOs,
+explicit global template grants, typed operation authorization, bounded pages,
+exact retries and REST/Rust/Python/CLI management are implemented. Five HTTP/
+SQLite, three Rust SDK, one actual CLI and four Python contracts cover lost
+replies, UUID collisions, redaction, legacy keys, pages and confirmed closure.
+Windows socket fixture source review and delayed-header verification, initial
+failures and corrected checks remain retained. Actual catalog-to-native IPC,
+independent version-to-target references, allocation/startup, actual template
+acceptance, volumes and combined M4-M6 remain required. No template execution
+capability is advertised.
+
 Public [template catalog management](template-management.md) is implemented with
 explicit global `templates` grants, typed operation authorization, public-only
 DTOs, bounded pages, exact retries, REST/Rust/Python and CLI. Targeted synthetic
