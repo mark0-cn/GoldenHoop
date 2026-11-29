@@ -1,5 +1,17 @@
 # Progress
 
+Private template catalog persistence is [integrated on main](evidence/m4-template-catalog-main-integration.json)
+at source 14c8517. [Main CI 46207697666](evidence/m4-template-catalog-main-ci-46207697666.json)
+passes 936 Rust/72 SDK checks on the same 442 frozen inputs. Its
+[completed checkout and owner resources are positively absent](evidence/m4-template-catalog-worktree-collection.json);
+all 3991 tracked files remain in immutable main ancestry. The failed
+migration fixture is corrected and collected; original failure evidence and
+the Windows returned-error database preservation test are retained. This is
+private schema23 persistence and synthetic backend binding evidence. Actual
+catalog-to-native behavior, native machine-spec validation, public interfaces/
+grants/pages, allocation/startup, the template hardware gate, volumes and full
+M4-M6 remain required. No public template capability is enabled.
+
 Private [immutable template catalog persistence](template-catalog-persistence.md)
 is implemented and [locally validated](evidence/m4-template-catalog-local-validation.json)
 on 442 identical frozen inputs: Windows 367 Rust/36 SDK and Linux 547 Rust
