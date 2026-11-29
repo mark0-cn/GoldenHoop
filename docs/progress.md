@@ -1,5 +1,21 @@
 # Progress
 
+The original [runsc run 46264099955](evidence/m4-volume-format-parent-46264099955-archive.json)
+passes all eight formatter-parent groups on 476 Git-exact runtime inputs, with
+the contract's original containers/volumes, host processes/cgroups and private
+fixture directory positively collected. The overall run remains failed: its
+last auxiliary receipt write received PermissionError because the preceding sudo
+contract had created the evidence directory as root. The always-step reached
+that write after its resource/image absence assertions; no collection receipt
+was published. The [diagnostic](evidence/m4-volume-format-parent-46264099955-cleanup-diagnostic.json)
+preserves that distinction and the upstream runner ownership comparison.
+
+The corrected workflow creates the evidence output directory as the runner
+before invoking the root-only contract. All Rust product inputs and the complete
+actual contract remain unchanged. Runtime guards and private fixture permissions
+are unchanged. A corrected original run is required before component acceptance;
+native volumes, combined M4 and M5-M6 remain outstanding.
+
 The trusted-parent source d65d77f now passes
 [CI 46263319562](evidence/m4-volume-format-parent-ci-46263319562.json): 1,114 Rust /
 86 SDK checks, workspace format, strict all-target lint and static guest ABI/musl
