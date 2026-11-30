@@ -7,7 +7,9 @@ permissions:
 jobs:
   agent:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # A cold runc build includes the root workspace checks. Keep sufficient
+    # time for the separate public API suite and the always-run cleanup.
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -117,6 +119,7 @@ jobs:
           GOLDENHOOP_TEST_BACKEND_DIAGNOSTICS: '1'
         run: cargo run --locked --quiet -p goldenhoop-docker --example context_probe
       - name: Exercise API recovery, all language bindings and cleanup
+        timeout-minutes: 25
         env:
           GOLDENHOOP_TEST_BACKEND_DIAGNOSTICS: '1'
         run: python -B tests/api_contract.py --binary target/debug/goldenhoopd --rust-client target/debug/examples/sdk_contract --cli target/debug/goldenhoop --runtime ${{ matrix.runtime }} --kernel-image goldenhoop-languages-fixture:test --code-languages python java go typescript bash javascript --context-startup-observations --work-dir .test-work --output evidence/api-${{ matrix.runtime }}.json
