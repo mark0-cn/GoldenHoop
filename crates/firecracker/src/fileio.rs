@@ -33,14 +33,18 @@ fn discard(file: &File, offset: u64, length: u64) -> io::Result<()> {
 }
 
 pub(crate) fn digest(input: File) -> io::Result<(String, u64)> {
-    digest_inner(input, None)
+    digest_inner(input, None, || Ok(()))
 }
 
 pub(crate) fn digest_exact(input: File, expected_size: u64) -> io::Result<(String, u64)> {
-    digest_inner(input, Some(expected_size))
+    digest_inner(input, Some(expected_size), || Ok(()))
 }
 
-fn digest_inner(mut input: File, expected_size: Option<u64>) -> io::Result<(String, u64)> {
+fn digest_inner(
+    mut input: File,
+    expected_size: Option<u64>,
+    mut guard: impl FnMut() -> io::Result<()>,
+) -> io::Result<(String, u64)> {
     // Disable speculative readahead on this descriptor. DONTNEED remains a
     // kernel hint; the actual memory boundary still needs the native gate.
     advise(&input, 0, 0, libc::POSIX_FADV_RANDOM)?;
@@ -50,6 +54,7 @@ fn digest_inner(mut input: File, expected_size: Option<u64>) -> io::Result<(Stri
     let mut count = 0u64;
     let mut buffer = [0u8; 65536];
     loop {
+        guard()?;
         let read = input.read(&mut buffer)?;
         if read == 0 {
             break;
@@ -70,6 +75,7 @@ fn digest_inner(mut input: File, expected_size: Option<u64>) -> io::Result<(Stri
     if expected_size.is_some_and(|size| count != size) {
         return Err(invalid("file hash length differs"));
     }
+    guard()?;
     Ok((format!("{:x}", hash.finalize()), count))
 }
 
@@ -96,11 +102,26 @@ pub(crate) fn copy(
 /// The caller owns the destination descriptor and its publication/collection.
 /// A fresh unnamed output can be dropped on failure without a named partial.
 pub(crate) fn copy_to(
-    mut input: File,
-    mut output: File,
+    input: File,
+    output: File,
     expected_sha: &str,
     expected_size: u64,
 ) -> io::Result<File> {
+    copy_checked(input, output, Some(expected_sha), expected_size, || Ok(())).map(|(file, _)| file)
+}
+
+/// A frozen producer may compute the source digest in its single copy pass.
+/// Restore instead supplies the independently pinned digest. Both modes read
+/// back the exact independent output. The caller owns output publication and
+/// collection, including on guard failure.
+pub(crate) fn copy_checked(
+    mut input: File,
+    mut output: File,
+    expected_sha: Option<&str>,
+    expected_size: u64,
+    mut guard: impl FnMut() -> io::Result<()>,
+) -> io::Result<(File, String)> {
+    guard()?;
     if input.metadata()?.len() != expected_size || output.metadata()?.len() != 0 {
         return Err(invalid("artifact input length or fresh output differs"));
     }
@@ -113,6 +134,7 @@ pub(crate) fn copy_to(
     let mut dirty = false;
     let mut buffer = [0u8; 65536];
     loop {
+        guard()?;
         let read = input.read(&mut buffer)?;
         if read == 0 {
             break;
@@ -142,19 +164,23 @@ pub(crate) fn copy_to(
             window = count;
         }
     }
-    if count != expected_size || format!("{:x}", hash.finalize()) != expected_sha {
+    let sha256 = format!("{:x}", hash.finalize());
+    if count != expected_size || expected_sha.is_some_and(|expected| expected != sha256) {
         return Err(invalid("artifact digest mismatch"));
     }
+    guard()?;
     output.set_len(count)?;
     output.sync_all()?;
     discard(&output, window, count - window)?;
     discard(&input, window, count - window)?;
     output.rewind()?;
-    if digest(output.try_clone()?)? != (expected_sha.to_owned(), expected_size) {
+    let (written_sha, written_size) =
+        digest_inner(output.try_clone()?, Some(expected_size), &mut guard)?;
+    if written_sha != sha256 || written_size != expected_size {
         return Err(invalid("copied artifact digest mismatch"));
     }
     output.rewind()?;
-    Ok(output)
+    Ok((output, sha256))
 }
 
 #[cfg(test)]
