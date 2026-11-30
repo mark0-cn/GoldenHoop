@@ -13,6 +13,8 @@ import time
 import tomllib
 from uuid import uuid4
 
+from kubernetes_kata_network import CNI_DIR, install_dummy, net_pod, new_markers, verify_boundary
+
 
 NODE_IMAGE = "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"
 HANDLER = "kata-qemu-runtime-rs"
@@ -158,7 +160,7 @@ def fixture_config(path):
     changes = {
         "hypervisor.qemu": {"enable_debug": "true"},
         "agent.kata": {"reconnect_timeout_ms": "30000"},
-        "runtime": {"enable_debug": "true", "log_level": '"debug"'},
+        "runtime": {"enable_debug": "true", "log_level": '"debug"', "internetworking_model": '"none"'},
     }
     text = path.read_text(encoding="utf-8")
     output = []
@@ -179,6 +181,7 @@ def fixture_config(path):
     assert config["agent"]["kata"]["reconnect_timeout_ms"] == 30000
     assert not config["agent"]["kata"].get("debug_console_enabled", False)
     assert config["runtime"]["enable_debug"] is True and config["runtime"]["log_level"] == "debug"
+    assert config["runtime"]["internetworking_model"] == "none"
     path.write_text(amended, encoding="utf-8")
     return config["hypervisor"]["qemu"]["path"]
 
@@ -209,6 +212,7 @@ def configure_runtime(cluster, base, kata):
         settings = (
             f'{table}]\nruntime_type = "io.containerd.{HANDLER}.v2"\n'
             f'runtime_path = "{SHIM}"\nprivileged_without_host_devices = true\n'
+            f'cni_conf_dir = "{CNI_DIR}"\ncni_max_conf_num = 1\n'
             f'{table}.options]\nConfigPath = "{KATA_CONFIG}"\n'
         )
     else:
@@ -304,11 +308,15 @@ def probe_pod(name, image):
     }
 
 
-def verify(cluster, binary, qemu, report):
+def verify(cluster, binary, qemu, dummy, probe, report):
     node = cluster.node
     k = cluster.kubectl
-    run("docker", "cp", str(binary), f"{cluster.node_name}:{OBSERVER}")
-    assert node("sha256sum", OBSERVER).split()[0] == report["binarySha256"]
+
+    def copy_to_node(path, target):
+        run("docker", "cp", str(path), f"{cluster.node_name}:{target}")
+        assert node("sha256sum", target).split()[0] == sha256(path)
+
+    copy_to_node(binary, OBSERVER)
     namespace = cluster.create({
         "apiVersion": "v1", "kind": "Namespace",
         "metadata": {"name": NAMESPACE, "labels": {"pod-security.kubernetes.io/enforce": "restricted"}},
@@ -337,8 +345,9 @@ def verify(cluster, binary, qemu, report):
         containers = json.loads(node("crictl", "ps", "-a", "--label", label, "-o", "json"))
         return sandboxes.get("items") or [], containers.get("containers") or []
 
-    def ready(name, real):
-        created = cluster.create(probe_pod(name, image))
+    def ready(name, real, marker=None):
+        pod = probe_pod(name, image)
+        created = cluster.create(net_pod(pod, marker, isolated=True) if marker else pod)
         uid = created["metadata"]["uid"]
         k("-n", NAMESPACE, "wait", "--for=condition=Ready", "--timeout=55s", f"pod/{name}")
         current = json.loads(k("-n", NAMESPACE, "get", "pod", name, "-o", "json"))
@@ -385,8 +394,15 @@ def verify(cluster, binary, qemu, report):
         "originalDevShmBytes": original_shm, "fixtureDevShmBytes": fixture_shm,
         "originalDevShmPropagation": original_propagation,
     })
+    install_dummy(cluster, copy_to_node, dummy, probe, NAMESPACE)
+    markers = new_markers()
+    controls = [("ordinary-a", markers[0]), ("ordinary-b", markers[1])]
+    for name, marker in controls:
+        cluster.create(net_pod(probe_pod(name, image), marker, isolated=False))
+    for name, _ in controls:
+        k("-n", NAMESPACE, "wait", "--for=condition=Ready", "--timeout=55s", f"pod/{name}")
     configure_runtime(cluster, base, True)
-    uid, sid, cid = ready("kata", True)
+    uid, sid, cid = ready("kata", True, markers[2])
     observed = observation("kata", uid)
     assert observed.returncode == 0, observed.stderr
     evidence = json.loads(observed.stdout)
@@ -400,6 +416,9 @@ def verify(cluster, binary, qemu, report):
     denied = observation("kata", str(uuid4()))
     assert denied.returncode != 0 and denied.stderr.strip() == "Error: Placement", denied.stderr
     report["wrongPodUidRefused"] = True
+    report["networkBoundary"], netns, ipam = verify_boundary(
+        cluster, NAMESPACE, "kata", sid, evidence, *controls, markers[2],
+    )
 
     def same_epoch(pid, started):
         raw = node("sh", "-ec", 'if test -e "/proc/$1/stat"; then cat "/proc/$1/stat"; fi', "stat", str(pid))
@@ -415,13 +434,16 @@ def verify(cluster, binary, qemu, report):
             and not same_epoch(evidence["qemuPid"], evidence["qemuStartTicks"])
             and not same_epoch(evidence["shimPid"], evidence["shimStartTicks"])
             and node(
-                "sh", "-ec", 'if ! test -e "/run/kata/$1" && ! test -e "/run/containerd/io.containerd.runtime.v2.task/k8s.io/$1"; then printf gone; fi',
-                "state", sid,
+                "sh", "-ec",
+                'for path in "$@"; do if test -e "$path" || test -L "$path"; then exit 0; fi; done; printf gone',
+                "state", f"/run/kata/{sid}", f"/run/containerd/io.containerd.runtime.v2.task/k8s.io/{sid}",
+                netns, ipam,
             ) == "gone"
         )
 
-    until(gone, 160, "original Kata CRI, process and state collection was not confirmed")
+    until(gone, 160, "original Kata VM, CRI state and CNI allocation collection was not confirmed")
     report["originalPodVmCriAndStateCollected"] = True
+    report["originalCniAndIpamCollected"] = True
     restore_shm()
     report["originalDevShmRestored"] = True
 
@@ -434,10 +456,16 @@ def main():
     parser.add_argument("--kind", required=True, type=Path)
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--cni-dummy", required=True, type=Path)
+    parser.add_argument("--net-probe", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     assert args.source_commit == run("git", "rev-parse", "HEAD")
-    report = {"sourceCommit": args.source_commit, "binarySha256": sha256(args.binary), "result": "failed"}
+    report = {
+        "sourceCommit": args.source_commit, "binarySha256": sha256(args.binary),
+        "cniDummySha256": sha256(args.cni_dummy), "networkProbeSha256": sha256(args.net_probe),
+        "result": "failed",
+    }
     try:
         with tempfile.TemporaryDirectory(prefix="fixture-", dir=args.archive.resolve().parent) as name:
             scratch = Path(name)
@@ -445,7 +473,10 @@ def main():
             try:
                 install, qemu = prepare_archive(args.archive, scratch)
                 cluster.start(install)
-                verify(cluster, args.binary.resolve(strict=True), qemu, report)
+                verify(
+                    cluster, args.binary.resolve(strict=True), qemu,
+                    args.cni_dummy.resolve(strict=True), args.net_probe.resolve(strict=True), report,
+                )
             except Exception:
                 try:
                     cluster.diagnostics()
