@@ -248,27 +248,38 @@ def guest_memory_backing(cluster):
         ((_, identifier, source, target, filesystem, propagation),) = [
             fields for line in mounts if (fields := line.split()) and fields[0] == device
         ]
-        assert (target, filesystem, propagation) == (SHM, "tmpfs", "private")
+        assert (target, filesystem) == (SHM, "tmpfs"), (target, filesystem)
         fragment, blocks = map(int, cluster.node("stat", "-f", "-c", "%S %b", SHM).split())
-        return identifier, source, fragment * blocks
+        return identifier, source, fragment * blocks, propagation
 
     # The pinned Kata QEMU virtio-fs path hardcodes /dev/shm for the
     # shareable guest RAM file. Shadow only the owned node's private tmpfs.
+    ipc = run("docker", "inspect", "--format", "{{.HostConfig.IpcMode}}", cluster.node_name)
+    assert ipc in ("private", "shareable"), ipc
     original = backing()
     assert original[1] != SHM_SOURCE
+    if original[3] != "private":
+        # kind's entrypoint makes its mounts recursively shared. Isolate
+        # this one mount inside the disposable node before stacking a tmpfs.
+        cluster.node("mount", "--make-private", SHM)
+    owned = backing()
+    assert owned[:3] == original[:3] and owned[3] == "private", owned
     cluster.node(
         "mount", "-t", "tmpfs", "-o", "size=3G,nosuid,nodev,noexec,mode=1777",
         SHM_SOURCE, SHM,
     )
     fixture = backing()
-    assert fixture[0] != original[0] and fixture[1] == SHM_SOURCE and fixture[2] >= 3 * 2**30
+    assert (
+        fixture[0] != owned[0] and fixture[1] == SHM_SOURCE
+        and fixture[2] >= 3 * 2**30 and fixture[3] == "private"
+    ), fixture
 
     def restore():
         assert backing() == fixture
         cluster.node("umount", "--", SHM)
-        assert backing() == original
+        assert backing() == owned
 
-    return original[2], fixture[2], restore
+    return original[2], fixture[2], original[3], restore
 
 
 def probe_pod(name, image):
@@ -369,8 +380,11 @@ def verify(cluster, binary, qemu, report):
         'for key in ns_mode child_ns_mode; do file="/proc/sys/net/vsock/$key"; '
         'if test -r "$file"; then printf "%s=" "$key"; cat "$file"; fi; done',
     ).splitlines()
-    original_shm, fixture_shm, restore_shm = guest_memory_backing(cluster)
-    report.update({"originalDevShmBytes": original_shm, "fixtureDevShmBytes": fixture_shm})
+    original_shm, fixture_shm, original_propagation, restore_shm = guest_memory_backing(cluster)
+    report.update({
+        "originalDevShmBytes": original_shm, "fixtureDevShmBytes": fixture_shm,
+        "originalDevShmPropagation": original_propagation,
+    })
     configure_runtime(cluster, base, True)
     uid, sid, cid = ready("kata", True)
     observed = observation("kata", uid)

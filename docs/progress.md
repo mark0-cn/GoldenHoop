@@ -31,7 +31,10 @@ private Docker shared memory was 64 MiB. The fixture now measures that
 mount, adds a separate tmpfs in the disposable node, verifies the original
 QEMU used it, and restores the original mount after confirmed collection.
 The [failed boot report](evidence/m5-kubernetes-kata-native-boot-46519942810.json)
-is retained.
+is retained. The [first mount retest](evidence/m5-kubernetes-kata-native-mount-46521257746.json)
+stopped before Kata because the kind entrypoint marks its mounts shared.
+The fixture now requires a node-owned IPC namespace and makes just that
+node's /dev/shm private before adding the test mount.
 
 The public Kubernetes gVisor profile now admits managed CSI volumes
 after a writable and read-only startup probe and collection of its
