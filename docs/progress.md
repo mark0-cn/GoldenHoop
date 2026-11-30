@@ -15,6 +15,14 @@ The real Kata Pod could not start: the kind node lacked a system D-Bus
 for Kata's systemd cgroup manager. The fixture now starts and verifies an
 independent system bus inside the disposable node before scheduling Kata.
 
+The [system-bus retest](https://github.com/mark0-cn/GoldenHoop/actions/runs/46518491452)
+verified the node's systemd D-Bus and the same-handler runc refusal.
+The [report](evidence/m5-kubernetes-kata-native-vsock-46518491452.json)
+records successful fixture collection. The Kata agent connection timed
+out over vsock, so the original live VM and its collection remain
+unverified. The targeted gate now captures QEMU guest boot messages and
+allows a bounded 30-second agent startup window.
+
 The public Kubernetes gVisor profile now admits managed CSI volumes
 after a writable and read-only startup probe and collection of its
 original backing. The [real public contract](evidence/m5-kubernetes-public-csi-kind.json)
