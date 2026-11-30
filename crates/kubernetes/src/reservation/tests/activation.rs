@@ -226,7 +226,7 @@ pub(super) async fn verify(admin: Config, fixture: &Fixture, image: &str) {
     );
 }
 
-async fn cri(node: &str, arguments: &[&str]) -> Value {
+pub(super) async fn cri(node: &str, arguments: &[&str]) -> Value {
     let mut command = tokio::process::Command::new("docker");
     command
         .kill_on_drop(true)
@@ -250,6 +250,7 @@ async fn allocation(fixture: &Fixture, scope: &Scope, image: &str, ttl: i64) -> 
     let allocation = PodAllocation::new(
         &format!("ghp-{}", id.simple()),
         AllocationSpec {
+            submission_id: None,
             installation_id: scope.installation_id,
             sandbox_id: id,
             generation: 1,
@@ -425,7 +426,7 @@ async fn await_release_preview(
     .expect("activation policy mode did not converge");
 }
 
-async fn await_running(fixture: &Fixture, name: &str, uid: &str) -> Pod {
+pub(super) async fn await_running(fixture: &Fixture, name: &str, uid: &str) -> Pod {
     timeout(Duration::from_secs(22), async {
         loop {
             let current = fixture.pods.get(name).await.unwrap();
@@ -494,7 +495,7 @@ async fn await_running(fixture: &Fixture, name: &str, uid: &str) -> Pod {
     .expect("the protected workload did not perform its startup probe")
 }
 
-fn running_container(pod: &Pod) -> Option<&str> {
+pub(super) fn running_container(pod: &Pod) -> Option<&str> {
     let containers = pod.status.as_ref()?.container_statuses.as_ref()?;
     let [container] = containers.as_slice() else {
         return None;

@@ -37,7 +37,7 @@ pub(crate) const GROUP: &str = "goldenhoop.io";
 pub(crate) const INSTALLATION_LABEL: &str = "goldenhoop.io/installation";
 pub(crate) const SANDBOX_LABEL: &str = "goldenhoop.io/sandbox";
 pub(crate) const GENERATION_LABEL: &str = "goldenhoop.io/generation";
-const FINALIZER: &str = "goldenhoop.io/pod-reservation";
+pub(crate) const FINALIZER: &str = "goldenhoop.io/pod-reservation";
 pub(crate) const GATE: &str = "goldenhoop.io/runtime-verified";
 pub(crate) const ACTIVATE_ANNOTATION: &str = "goldenhoop.io/activation";
 pub(crate) const RELEASE_UID_ANNOTATION: &str = "goldenhoop.io/released-pod-uid";
@@ -61,7 +61,7 @@ impl Isolation {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, CustomResource)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq, CustomResource)]
 #[kube(
     group = "goldenhoop.io",
     version = "v1alpha1",
@@ -74,6 +74,9 @@ impl Isolation {
 pub struct AllocationSpec {
     pub installation_id: Uuid,
     pub sandbox_id: Uuid,
+    /// Stable identifier of the prepared control-plane submission, when managed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission_id: Option<Uuid>,
     #[schemars(range(min = 1, max = 9007199254740991_u64))]
     pub generation: u64,
     pub expires_at: DateTime<Utc>,
@@ -477,7 +480,7 @@ impl Reconciler {
             .ok_or(ReconcileError::Ownership)
     }
 
-    async fn verify_class(&self, spec: &AllocationSpec) -> Result<(), ReconcileError> {
+    pub(crate) async fn verify_class(&self, spec: &AllocationSpec) -> Result<(), ReconcileError> {
         let allowed = self.scope.runtime_classes.get(&spec.runtime_class);
         let loopback = self
             .scope
@@ -550,6 +553,12 @@ impl Intent {
             return Err(ReconcileError::Ownership);
         }
         if !(1..=9_007_199_254_740_991).contains(&spec.generation)
+            || spec.submission_id.is_some_and(|id| id.is_nil())
+            || (spec.submission_id.is_some()
+                && !allocation
+                    .finalizers()
+                    .iter()
+                    .any(|name| name == crate::control::RECEIPT_HOLD))
             || !(1..=64_000).contains(&spec.cpu_millis)
             || !(32..=262_144).contains(&spec.memory_mib)
             || !digest_pinned(&spec.image)
@@ -781,7 +790,7 @@ pub(crate) fn dns_name(value: &str) -> bool {
         })
 }
 
-fn digest_pinned(image: &str) -> bool {
+pub(crate) fn digest_pinned(image: &str) -> bool {
     image.rsplit_once("@sha256:").is_some_and(|(name, hash)| {
         !name.is_empty()
             && name.len() <= 255

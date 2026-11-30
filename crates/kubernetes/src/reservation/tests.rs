@@ -9,6 +9,7 @@ use super::*;
 
 mod activation;
 mod admission;
+mod control;
 mod network;
 mod node_exec;
 mod node_route;
@@ -53,6 +54,7 @@ async fn create_allocation(
     let allocation = PodAllocation::new(
         &format!("ghp-{}", sandbox.simple()),
         AllocationSpec {
+            submission_id: None,
             installation_id: scope.installation_id,
             sandbox_id: sandbox,
             generation: 1,
@@ -455,6 +457,9 @@ async fn verify_fixture(config: Config) {
         "namespace UID, immutable intent, scheduler gate, concurrent dispatch, exact cleanup, TTL, unknown dispatch, recovery and replacement passed"
     );
     operator::verify(config.clone(), &fixture).await;
+    if let Ok(image) = env::var("GH_KIND_CONTROL_WORKLOAD_IMAGE") {
+        Box::pin(control::verify(config.clone(), &fixture, &image)).await;
+    }
     if let Ok(image) = env::var("GH_KIND_ACTIVATION_WORKLOAD_IMAGE") {
         Box::pin(activation::verify(config, &fixture, &image)).await;
     }

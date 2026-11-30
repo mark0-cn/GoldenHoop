@@ -281,3 +281,44 @@ settings above. The test creates temporary CA and leaf keys, sends the
 requests from the worker node, and checks forbidden dispatches in the
 original Pod. The fixture listeners, test kubeconfigs and keys are scoped
 to these two nodes. Delete the kind cluster after either outcome.
+
+## Control-plane allocation intents
+
+A control process can use the Rust `ControlReservations` interface to request
+a guarded gVisor Pod. Install the admission policy from
+`goldenhoop-kube-operator control-admission --scope scope.json` before the
+writer's permissions from `control-rbac --scope scope.json`. Keep the writer,
+operator and node reader on distinct service accounts. The writer can read
+and modify scoped allocation objects, with admission limiting its writes.
+It cannot read workload Pods or Secrets, change status, bind Pods, or use
+`pods/exec`. The operator owns the actual Pod mutations.
+
+Prepare a pinned request with `prepare` and keep the resulting
+`AllocationIntent` in the control store. Record the decision to dispatch
+before calling `submit_once`. The submission uses a deterministic name
+and an immutable intent with its own submission ID. If the write response
+is lost, `recover` reads that same intent and returns an observation only
+for matching contents. A missing object leaves the submission unresolved.
+Never turn a missing write result into another create. Once the allocation's
+Kubernetes UID is observed, persist its `AllocationReceipt` and pass it to
+`observe` and `request_collection`.
+
+The delete request includes the original UID and its fresh resource version.
+It leaves the original allocation in a terminating state while the operator
+collects the owned Pod. The initial object keeps a separate receipt finalizer.
+After the operator removes its own finalizer, the control process can record
+`podObjectCollected` and call `acknowledge_api_collection`. Admission only
+permits the writer to remove this hold on a terminating, collected object.
+A copied spec under the same name cannot be modified using the old receipt.
+
+The retained API observation confirms collection of the Pod object. A control
+process must also obtain the required runtime evidence before reporting
+node cleanup. An unreachable node, a lost acknowledgement or disappearance
+of an object alone does not prove that workload processes stopped.
+
+To exercise the control path, set `GH_KIND_CONTROL_WORKLOAD_IMAGE` to the
+pinned activation workload image in the disposable reservation fixture.
+The fixture starts the actual guarded workload, stops the operator while
+requesting deletion, restarts it, then verifies both the API receipt and the
+original native sandbox and container state on the reachable node. It checks
+receipt removal and stale UID rejection against a same-name replacement.

@@ -1,5 +1,16 @@
 # Progress
 
+The control plane can prepare, submit and recover an immutable Kubernetes
+allocation and request collection of its original UID. The
+[real kind test](evidence/m5-kubernetes-control-reservation-kind.json)
+discarded the submission response, recovered the original intent, then
+requested deletion while the operator was stopped. The restarted operator
+collected the original Pod and the reachable node showed its native
+container stopped. Admission retained the collection receipt until
+acknowledgement and refused early removal. The old UID could not modify
+an exact spec copy under the same name. Scoped permissions and fixture
+cleanup passed. The public Gateway and control-store integration remain open.
+
 A private Tonic route now uses the Kubernetes placement of the original
 released Pod and verifies the worker and controller TLS identities. The
 [two-node kind fixture](evidence/m5-kubernetes-node-route-kind.json)
