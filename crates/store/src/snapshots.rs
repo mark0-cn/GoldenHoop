@@ -3,6 +3,7 @@
 use super::*;
 mod collection;
 mod rootfs;
+mod volumes;
 
 /// Private worker metadata. Only `snapshot` is a public resource.
 #[derive(Debug, Clone)]
@@ -82,6 +83,50 @@ async fn save(
         .bind(record.runtime_reference.as_ref().map(encode).transpose()?).bind(record.capture_refusal.as_ref().map(encode).transpose()?).bind(record.collect_operation.map(|id|id.to_string())).bind(record.snapshot.id.to_string()).execute(&mut **tx).await.map_err(db)?;
     Ok(())
 }
+
+async fn capture_ready(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    stored: &mut StoredSnapshot,
+    manifest: &SnapshotManifest,
+    reference: &serde_json::Value,
+) -> Result<(), ApiError> {
+    if stored.snapshot.state == SnapshotState::Ready {
+        if stored
+            .snapshot
+            .manifest
+            .as_ref()
+            .map(encode)
+            .transpose()?
+            .as_deref()
+            != Some(encode(manifest)?.as_str())
+            || stored.runtime_reference.as_ref() != Some(reference)
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "Ready snapshot reference is immutable",
+            ));
+        }
+        return Ok(());
+    }
+    if !matches!(
+        stored.snapshot.state,
+        SnapshotState::Capturing | SnapshotState::Unknown
+    ) {
+        return Err(ApiError::new(
+            ErrorCode::InvalidState,
+            "snapshot cannot become Ready from this state",
+        ));
+    }
+    stored.snapshot.state = SnapshotState::Ready;
+    stored.snapshot.manifest = Some(manifest.clone());
+    stored.snapshot.error = None;
+    stored.snapshot.observed_at = Some(Utc::now());
+    stored.snapshot.cleanup = CleanupState::Pending;
+    stored.runtime_reference = Some(reference.clone());
+    save(tx, stored).await?;
+    operation(tx, stored.create_operation, OperationState::Succeeded, None).await
+}
+
 async fn operation(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     id: Uuid,
@@ -256,12 +301,7 @@ impl Store {
         let capability = match request.kind {
             SnapshotKind::MemoryAndDisk => Capability::MemorySnapshot,
             SnapshotKind::Rootfs => Capability::RootfsSnapshot,
-            SnapshotKind::Volumes => {
-                return Err(ApiError::new(
-                    ErrorCode::UnsupportedCapability,
-                    "volume capture is not implemented by this capture path",
-                ));
-            }
+            SnapshotKind::Volumes => Capability::VolumeSnapshot,
         };
         goldenhoop_core::require_capability(profile, capability)?;
         if profile.availability != Availability::Available {
@@ -278,7 +318,7 @@ impl Store {
                 "snapshot source has no matching observed runtime",
             ));
         }
-        let handle = original.handle.ok_or_else(|| {
+        let handle = original.handle.clone().ok_or_else(|| {
             ApiError::new(
                 ErrorCode::InvalidState,
                 "snapshot source runtime handle is absent",
@@ -292,6 +332,11 @@ impl Store {
                 ErrorCode::Conflict,
                 "snapshot source runtime handle differs",
             ));
+        }
+        if request.kind == SnapshotKind::Volumes {
+            goldenhoop_core::require_capability(profile, Capability::ManagedVolumes)?;
+            self.original_volume_capture(&mut tx, id, &handle, &original, true)
+                .await?;
         }
         // Initial native memory capture supports commands. Native PTY/context/
         // child profiles remain unavailable and cannot silently lose their state.
@@ -410,6 +455,10 @@ impl Store {
         }
         let first = !stored.dispatched;
         if first {
+            if stored.snapshot.kind == SnapshotKind::Volumes {
+                self.original_volume_capture(&mut tx, id, source, &current, true)
+                    .await?;
+            }
             stored.dispatched = true;
             stored.snapshot.state = SnapshotState::Capturing;
             stored.snapshot.observed_at = Some(Utc::now());
@@ -535,48 +584,7 @@ impl Store {
                 "Ready snapshot differs from its original capture binding",
             ));
         }
-        if stored.snapshot.state == SnapshotState::Ready {
-            if stored
-                .snapshot
-                .manifest
-                .as_ref()
-                .map(encode)
-                .transpose()?
-                .as_deref()
-                != Some(encode(manifest)?.as_str())
-                || stored.runtime_reference.as_ref() != Some(reference)
-            {
-                return Err(ApiError::new(
-                    ErrorCode::Conflict,
-                    "Ready snapshot reference is immutable",
-                ));
-            }
-            tx.commit().await.map_err(db)?;
-            return Ok(());
-        }
-        if !matches!(
-            stored.snapshot.state,
-            SnapshotState::Capturing | SnapshotState::Unknown
-        ) {
-            return Err(ApiError::new(
-                ErrorCode::InvalidState,
-                "snapshot cannot become Ready from this state",
-            ));
-        }
-        stored.snapshot.state = SnapshotState::Ready;
-        stored.snapshot.manifest = Some(manifest.clone());
-        stored.snapshot.error = None;
-        stored.snapshot.observed_at = Some(Utc::now());
-        stored.snapshot.cleanup = CleanupState::Pending;
-        stored.runtime_reference = Some(reference.clone());
-        save(&mut tx, &stored).await?;
-        operation(
-            &mut tx,
-            stored.create_operation,
-            OperationState::Succeeded,
-            None,
-        )
-        .await?;
+        capture_ready(&mut tx, &mut stored, manifest, reference).await?;
         tx.commit().await.map_err(db)
     }
     pub async fn snapshot_work(&self) -> Result<Vec<StoredSnapshot>, ApiError> {

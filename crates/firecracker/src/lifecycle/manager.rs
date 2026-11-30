@@ -7,6 +7,9 @@ use crate::{
     vsock::read_frame,
 };
 use async_trait::async_trait;
+use goldenhoop_runtime::volume_snapshots::{
+    VolumeCaptureArtifact, VolumeCaptureReady, VolumeCaptureRequest, VolumeSnapshotReference,
+};
 use goldenhoop_runtime::*;
 use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 use tokio::{
@@ -63,6 +66,16 @@ struct PreparedCreate {
     image: goldenhoop_images::ReadyImageInfo,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     attachments: Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachment>,
+}
+
+/// Private wire data. Revalidate the original request at the receiver before
+/// returning the non-deserializable publication evidence to the worker.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct VolumePublication {
+    pub(super) request_sha256: String,
+    pub(super) reference: VolumeSnapshotReference,
+    pub(super) artifacts: Vec<VolumeCaptureArtifact>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -491,6 +504,39 @@ impl FirecrackerDriver {
     ) -> std::result::Result<RuntimeHandle, ApiError> {
         self.create_prepared_with_volumes(sandbox, request, image, file, Vec::new())
             .await
+    }
+
+    pub(super) async fn volume_snapshot_publication(
+        &self,
+        request: &VolumeCaptureRequest,
+    ) -> std::result::Result<VolumePublication, ApiError> {
+        let request_sha256 = request.fingerprint()?;
+        if request.installation != self.cfg.installation_id {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "volume capture installation differs",
+            ));
+        }
+        let value: VolumePublication = self
+            .call(DriverCall::VolumeSnapshotPublication {
+                request: request.clone(),
+            })
+            .await?;
+        if value.request_sha256 != request_sha256 {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "native volume publication request differs",
+            ));
+        }
+        Ok(value)
+    }
+
+    pub async fn inspect_volume_capture_ready(
+        &self,
+        request: &VolumeCaptureRequest,
+    ) -> std::result::Result<VolumeCaptureReady, ApiError> {
+        let value = self.volume_snapshot_publication(request).await?;
+        VolumeCaptureReady::from_provider(request, value.reference, value.artifacts)
     }
 
     pub async fn create_prepared_with_volumes(
@@ -1096,6 +1142,9 @@ async fn dispatch(
         ),
         DriverCall::VolumeSnapshotInspect { handle, capture } => {
             serde_json::to_value(engine.volume_snapshot_read(&handle, capture, false).await?)
+        }
+        DriverCall::VolumeSnapshotPublication { request } => {
+            serde_json::to_value(engine.volume_snapshot_publication(&request).await?)
         }
         DriverCall::VolumeSnapshotCollect { handle, capture } => {
             serde_json::to_value(engine.volume_snapshot_read(&handle, capture, true).await?)

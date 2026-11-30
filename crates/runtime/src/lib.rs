@@ -326,4 +326,5 @@ pub trait AgentTransport: Send + Sync {
 
 pub trait SandboxRuntime: RuntimeDriver + AgentTransport {}
 impl<T: RuntimeDriver + AgentTransport> SandboxRuntime for T {}
+pub mod volume_snapshots;
 pub mod volumes;

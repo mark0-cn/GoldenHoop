@@ -164,13 +164,7 @@ pub struct VolumeSnapshotManifest {
     pub artifacts: Vec<VolumeSnapshotArtifact>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct VolumeSnapshotReference {
-    pub installation: Uuid,
-    pub capture: Uuid,
-    pub manifest_sha256: String,
-}
+pub use goldenhoop_runtime::volume_snapshots::VolumeSnapshotReference;
 
 /// Cold import into new volume identities, ordered exactly like the snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

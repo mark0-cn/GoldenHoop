@@ -123,6 +123,32 @@ async fn attach_observed(
 }
 
 impl Store {
+    /// The immutable attachment history reconstructs the exact same capture
+    /// request even after the source and its leases have been collected.
+    pub(crate) async fn snapshot_volume_mounts(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        source: &StoredSandbox,
+        require_open: bool,
+    ) -> Result<Vec<ManagedVolumeAttachment>, ApiError> {
+        if source.request.volumes.is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::InvalidState,
+                "volume snapshot source has no admitted volumes",
+            ));
+        }
+        let values = target_attachments(tx, self.installation_id, source.sandbox.id).await?;
+        require_original_mounts(&source.request, &values)?;
+        if values.iter().any(|value| {
+            !value.dispatched || !value.attached || require_open && (value.closing || value.closed)
+        }) {
+            return Err(conflict(
+                "volume snapshot source mounts are not fully observed",
+            ));
+        }
+        Ok(values.into_iter().map(|value| value.request).collect())
+    }
+
     pub(crate) async fn require_sandbox_volume_state(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,

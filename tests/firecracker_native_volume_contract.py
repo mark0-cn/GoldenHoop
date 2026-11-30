@@ -855,8 +855,21 @@ for tick in range(2000):
             verified_disks.append(dict(name=disk.name, inode=metadata.st_ino, device=metadata.st_dev,
                                        size=metadata.st_size, sha256=disk_sha))
         assert len({(v['device'], v['inode']) for v in verified_disks}) == 8
+        worker_capture = dict(installation=installation, capture=captured, source=maximum,
+                              attachments=maximum_record['volume_boot']['requests'])
+        publication = call(dict(operation='volume_snapshot_publication', request=worker_capture))
+        assert set(publication) == {'request_sha256', 'reference', 'artifacts'}
+        assert re.fullmatch(r'[a-f0-9]{64}', publication['request_sha256'])
+        assert publication['reference'] == published['reference']
+        assert publication['artifacts'] == [
+            dict(attachment=slot['attachment']['attachment'], **artifact)
+            for slot, artifact in zip(manifest['intent']['slots'], manifest['artifacts'])
+        ]
+        partial = dict(worker_capture, attachments=worker_capture['attachments'][:-1])
+        assert call(dict(operation='volume_snapshot_publication', request=partial), expect=False)['code'] == 'conflict'
         case('production_snapshot_copies_exact_original_volume_set_and_releases_same_vm',
-             dict(status=published, journal=durable, objects=verified_disks, original_mounts=original_mounts))
+             dict(status=published, journal=durable, objects=verified_disks, original_mounts=original_mounts,
+                  worker_publication=publication))
 
         interrupted = start_snapshot(maximum)
         path = snapshot_path(interrupted)
@@ -978,8 +991,14 @@ for tick in range(2000):
         assert len({(v['device'], v['inode']) for v in restored_objects}) == len(targets)
         case('original_snapshot_import_publishes_the_complete_independent_native_volume_set',
              dict(status=restored, objects=restored_objects, foreign=foreign_restore))
+        retained_publication = call(dict(operation='volume_snapshot_publication', request=worker_capture))
+        assert retained_publication == publication
+        collection = collect_snapshot(maximum, captured)
+        assert call(dict(operation='volume_snapshot_publication', request=worker_capture),
+                    expect=False)['code'] == 'invalid_state'
         case('ready_snapshot_survives_original_vm_removal_until_exact_owner_collects_it',
-             dict(retained=published, refused=refused, collection=collect_snapshot(maximum, captured)))
+             dict(retained=published, refused=refused, collection=collection,
+                  worker_publication=retained_publication))
         report['volume_snapshot_acceptance'] = 'private_capture'
 
         second_intent = creation()
