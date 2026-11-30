@@ -1,5 +1,16 @@
 # Progress
 
+The [next continuation retest](https://github.com/mark0-cn/GoldenHoop/actions/runs/46418868581)
+passed actual root collection, metadata recovery, and the guest barrier.
+It reached managed snapshot capture, where the test rejected the native
+checkpoint store's retryable lock response while observing the submitted
+capture. The test now reads the same capture through the original source
+handle under one deadline. It accepts the exact metadata lock response
+and, until the first observation, the explicit absence of that intent.
+It still requires verified Ready content and does not submit another
+capture during observation. [Replay of the real response](evidence/m4-managed-capture-inspection-repair.json)
+passed; the corrected hardware continuation contract is still unverified.
+
 All three network jobs in the [second combined stage](https://github.com/mark0-cn/GoldenHoop/actions/runs/46409999520)
 passed. The [continuation retest](https://github.com/mark0-cn/GoldenHoop/actions/runs/46414566234)
 stopped in VM root collection before reaching the guest barrier: Linux

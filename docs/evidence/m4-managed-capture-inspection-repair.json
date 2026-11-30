@@ -1,0 +1,48 @@
+{
+  "scope": "test fixture observation repair; a passing hardware continuation run remains required",
+  "failed_run_id": 46418868581,
+  "failed_job_id": 141848534840,
+  "report_artifact_id": 15379476882,
+  "artifact_sha256": "a07b82735a640c260fe63ba26b5bb514dc373f13eb259161743a8cf0fa8d8490",
+  "report_sha256": "a83c75a08f8111eba6ae2494e96c751b8b68264c28f61b2a771d6eb3a6f7f2bd",
+  "verified_report_input_hashes": 565,
+  "run_source_commit": "44eb85fda06be2a5a63ad891018a1f5f61f1adf1",
+  "previous_blockers": {
+    "roots": {
+      "result": "passed",
+      "cleanup": "complete"
+    },
+    "cgroups": {
+      "result": "passed",
+      "cleanup": "complete"
+    },
+    "metadata": {
+      "result": "passed",
+      "cleanup": "complete"
+    }
+  },
+  "actual_guest_pause_resume_barrier_case_passed": true,
+  "first_failed_capture": "d2906597-2a40-4956-986c-5ccf3cffb53a",
+  "actual_read_reply": {
+    "error": {
+      "code": "backend_unavailable",
+      "message": "native checkpoint metadata is busy; inspect the original capture again",
+      "request_id": null,
+      "retryable": true
+    },
+    "ok": false
+  },
+  "failure_fixture_cleanup": "complete",
+  "corrected_test_blobs": {
+    "tests/firecracker_manager_fixture.py": "23bcdfe0626342424715d0422ffea9af3038f832",
+    "tests/firecracker_managed_checkpoint_contract.py": "8086356f35c3ccbf8bd3cd88930ff6be46f75573"
+  },
+  "response_replay": {
+    "actual_contended_read_reply_replayed": true,
+    "reads_bound_to_same_source_and_capture": true,
+    "checkpoint_create_calls_during_observation": 0,
+    "absolute_deadline_preserved": true,
+    "only_explicit_absence_accepted_before_first_publication": true,
+    "unrelated_retryable_errors_rejected": true
+  }
+}
