@@ -315,6 +315,7 @@ pub struct Reconciler {
 impl Reconciler {
     pub fn new(mut config: Config, scope: Scope) -> Result<Self, ReconcileError> {
         scope.validate()?;
+        configure_kube_tls();
         // Do not let the HTTP stack replay a write whose result is unknown.
         config.default_retry = false;
         Ok(Self {
@@ -709,6 +710,14 @@ impl Reconciler {
             set_finalizers(api, allocation, next).await?;
         }
         Ok(())
+    }
+}
+
+fn configure_kube_tls() {
+    // The combined Gateway build also enables aws-lc through reqwest.
+    // Set a provider before kube's TLS builder needs a process default.
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
     }
 }
 

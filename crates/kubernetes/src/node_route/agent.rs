@@ -17,6 +17,53 @@ impl NodeRouter {
         pod_uid: Uuid,
         request: &AgentRequest,
     ) -> Result<AgentReply, RouteError> {
+        self.agent_rpc_checked(allocation, None, pod_uid, request)
+            .await
+    }
+
+    #[cfg(feature = "runtime")]
+    pub(crate) async fn agent_rpc_bound(
+        &self,
+        receipt: &crate::AllocationReceipt,
+        pod_uid: Uuid,
+        request: &AgentRequest,
+    ) -> Result<AgentReply, RouteError> {
+        if receipt.installation_id != self.reader.scope.installation_id
+            || receipt.namespace_uid != self.reader.scope.namespace_uid
+        {
+            return Err(RouteError::Denied);
+        }
+        self.agent_rpc_checked(
+            &receipt.allocation,
+            Some(&receipt.allocation_uid),
+            pod_uid,
+            request,
+        )
+        .await
+    }
+
+    #[cfg(feature = "runtime")]
+    pub(crate) async fn supervised_terminal(
+        &self,
+        receipt: &crate::AllocationReceipt,
+        uid: Uuid,
+    ) -> Result<bool, RouteError> {
+        timeout(
+            PLACEMENT_BUDGET,
+            self.reader.supervised_terminal(receipt, uid),
+        )
+        .await
+        .map_err(|_| RouteError::Placement)?
+        .map_err(|_| RouteError::Placement)
+    }
+
+    async fn agent_rpc_checked(
+        &self,
+        allocation: &str,
+        expected_allocation_uid: Option<&str>,
+        pod_uid: Uuid,
+        request: &AgentRequest,
+    ) -> Result<AgentReply, RouteError> {
         let payload = serde_json::to_vec(request).map_err(|_| RouteError::Intent)?;
         if payload.len() >= AGENT_FRAME_LIMIT {
             return Err(RouteError::OutputLimit);
@@ -26,6 +73,9 @@ impl NodeRouter {
             .await
             .map_err(|_| RouteError::Placement)?
             .map_err(|_| RouteError::Placement)?;
+        if expected_allocation_uid.is_some_and(|id| target.allocation_uid != id) {
+            return Err(RouteError::Denied);
+        }
         let destination = self.nodes.get(&target.node).ok_or(RouteError::Placement)?;
         if !target
             .binding
@@ -50,6 +100,7 @@ impl NodeRouter {
             namespace_uid: self.reader.scope.namespace_uid.clone(),
             node: target.node,
             allocation: allocation.to_owned(),
+            allocation_uid: target.allocation_uid.clone(),
             pod_uid: uid.clone(),
             container_id: target.container_id.clone(),
             payload,
@@ -75,6 +126,7 @@ impl NodeRouter {
         })?
         .into_inner();
         if response.request_id != request_id
+            || response.allocation_uid != target.allocation_uid
             || response.pod_uid != uid
             || response.container_id != target.container_id
             || response.payload.len() >= AGENT_FRAME_LIMIT
@@ -105,6 +157,8 @@ pub(super) struct AgentCall {
     pub(super) container_id: String,
     #[prost(bytes = "vec", tag = "9")]
     pub(super) payload: Vec<u8>,
+    #[prost(string, tag = "10")]
+    pub(super) allocation_uid: String,
 }
 
 #[derive(Message)]
@@ -117,4 +171,6 @@ pub(super) struct AgentAnswer {
     pub(super) container_id: String,
     #[prost(bytes = "vec", tag = "4")]
     pub(super) payload: Vec<u8>,
+    #[prost(string, tag = "5")]
+    pub(super) allocation_uid: String,
 }

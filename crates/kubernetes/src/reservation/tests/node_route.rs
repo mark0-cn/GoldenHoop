@@ -288,7 +288,9 @@ impl FixtureNode<'_> {
         self.put("server.pem", server.pem.as_bytes()).await;
         self.put("server.key", server.key.as_bytes()).await;
         self.put("controller-ca.pem", ca.as_bytes()).await;
-        let setup = format!("umask 077; echo \"$$\" > {DIR}/listener.pid; exec \"$@\"");
+        let setup = format!(
+            "umask 077; echo \"$$\" > {DIR}/listener.pid; exec \"$@\" > {DIR}/listener.log 2>&1"
+        );
         let output = tokio::process::Command::new("docker")
             .args([
                 "exec",
@@ -328,7 +330,7 @@ impl FixtureNode<'_> {
         let check = format!(
             "test \"$(readlink /proc/$(cat {DIR}/listener.pid)/exe)\" = \"$1\" && ss -Hltn 'sport = :{PORT}' | grep -q LISTEN"
         );
-        timeout(Duration::from_secs(8), async {
+        let ready = timeout(Duration::from_secs(8), async {
             loop {
                 let ready = node_output(
                     self.node,
@@ -342,8 +344,19 @@ impl FixtureNode<'_> {
                 sleep(Duration::from_millis(100)).await;
             }
         })
-        .await
-        .expect("trusted node listener did not start");
+        .await;
+        if ready.is_err() {
+            let log = node_output(
+                self.node,
+                &["tail", "-30", &format!("{DIR}/listener.log")],
+                None,
+            )
+            .await;
+            panic!(
+                "trusted node listener did not start: {}",
+                String::from_utf8_lossy(&log.stdout)
+            );
+        }
     }
 
     async fn stop(&self) {

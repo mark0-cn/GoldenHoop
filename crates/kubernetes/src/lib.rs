@@ -7,6 +7,8 @@ mod control_admission;
 mod cri;
 #[cfg(feature = "postgres")]
 mod durable;
+#[cfg(all(target_os = "linux", feature = "runtime"))]
+mod gateway;
 mod guard;
 mod network;
 #[cfg(target_os = "linux")]
@@ -29,6 +31,8 @@ pub use durable::{
     ALLOCATION_JOURNAL_SCHEMA, DurablePhase, DurableReservation, DurableReservations, JournalError,
     ReservationKey,
 };
+#[cfg(all(target_os = "linux", feature = "runtime"))]
+pub use gateway::{KUBERNETES_GVISOR, KubernetesDriver};
 pub use guard::GvisorLoopback;
 pub use network::operator_network_policy;
 #[cfg(target_os = "linux")]

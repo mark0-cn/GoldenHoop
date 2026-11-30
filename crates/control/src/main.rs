@@ -15,6 +15,7 @@ enum RuntimeSelection {
     Docker,
     Firecracker,
     Both,
+    Kubernetes,
 }
 
 #[derive(Clone, clap::ValueEnum)]
@@ -120,6 +121,8 @@ enum Role {
         runtime: RuntimeSelection,
         #[arg(long, env = "GOLDENHOOP_FIRECRACKER_CONFIG")]
         firecracker_config: Option<PathBuf>,
+        #[arg(long, env = "GOLDENHOOP_KUBERNETES_CONFIG")]
+        kubernetes_config: Option<PathBuf>,
         #[arg(
             long,
             env = "GOLDENHOOP_AGENT_IMAGE",
@@ -184,6 +187,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Role::Worker {
             runtime,
             firecracker_config,
+            kubernetes_config,
             agent_image,
             kernel_probe_image,
             egress_controller_image,
@@ -198,6 +202,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             if native != firecracker_config.is_some() {
                 return Err("--runtime firecracker/both requires --firecracker-config; Docker mode does not use a native configuration".into());
+            }
+            if matches!(runtime, RuntimeSelection::Kubernetes) != kubernetes_config.is_some() {
+                return Err("--runtime kubernetes requires --kubernetes-config; local runtimes do not use it".into());
             }
             let store = Store::open(&args.database).await?;
             let mut options = std::fs::OpenOptions::new();
@@ -243,11 +250,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let worker = Worker::new(
                 store.clone(),
                 RuntimeSetup {
-                    agent_image: (!matches!(runtime, RuntimeSelection::Firecracker))
-                        .then_some(agent_image),
+                    agent_image: matches!(
+                        runtime,
+                        RuntimeSelection::Docker | RuntimeSelection::Both
+                    )
+                    .then_some(agent_image),
                     kernel_probe_image,
                     allow_runc_development,
                     firecracker_config,
+                    kubernetes_config,
                 },
                 format!("http://{}", listener.local_addr()?),
                 artifacts,

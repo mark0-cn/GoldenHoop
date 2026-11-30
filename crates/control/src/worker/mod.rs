@@ -80,11 +80,19 @@ impl Worker {
             kernel_probe_image,
             allow_runc_development,
             firecracker_config,
+            kubernetes_config,
         } = runtime;
-        if agent_image.is_none() && firecracker_config.is_none() {
+        if agent_image.is_none() && firecracker_config.is_none() && kubernetes_config.is_none() {
             return Err(ApiError::new(
                 ErrorCode::InvalidRequest,
                 "worker requires an explicitly configured runtime",
+            ));
+        }
+        #[cfg(not(all(target_os = "linux", feature = "kubernetes")))]
+        if kubernetes_config.is_some() {
+            return Err(ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "Kubernetes worker requires a Linux build with the kubernetes feature",
             ));
         }
         #[cfg(not(target_os = "linux"))]
@@ -193,6 +201,16 @@ impl Worker {
                 ));
             }
             let driver = Arc::new(FirecrackerDriver::connect(cfg).map_err(|_| unavailable())?);
+            let observed = driver.probe().await;
+            drivers.insert(observed.id.clone(), driver);
+            profiles.push(observed);
+        }
+        #[cfg(all(target_os = "linux", feature = "kubernetes"))]
+        if let Some(path) = kubernetes_config {
+            let driver = Arc::new(
+                goldenhoop_kubernetes::KubernetesDriver::connect(&path, store.installation_id())
+                    .await?,
+            );
             let observed = driver.probe().await;
             drivers.insert(observed.id.clone(), driver);
             profiles.push(observed);

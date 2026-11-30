@@ -125,12 +125,21 @@ async fn run_fixture() {
     .await
     .unwrap();
     assert_eq!(config.cluster_url.host(), Some("127.0.0.1"));
-    timeout(Duration::from_secs(120), Box::pin(verify_fixture(config)))
-        .await
-        .expect("fixture exhausted its time limit");
+    let seconds = if env::var_os("GH_KIND_GATEWAY_BINARY").is_some() {
+        240
+    } else {
+        120
+    };
+    timeout(
+        Duration::from_secs(seconds),
+        Box::pin(verify_fixture(config)),
+    )
+    .await
+    .expect("fixture exhausted its time limit");
 }
 
 async fn verify_fixture(config: Config) {
+    configure_kube_tls();
     let guard_image = env::var("GH_KIND_LOOPBACK_GUARD_IMAGE").ok();
     let agent_image = env::var("GH_KIND_SUPERVISED_AGENT_IMAGE").ok();
     let client = Client::try_from(config.clone()).unwrap();
@@ -201,7 +210,14 @@ async fn verify_fixture(config: Config) {
     let scope = Scope {
         namespace: ns.name_any(),
         namespace_uid: ns.uid().unwrap(),
-        installation_id: Uuid::new_v4(),
+        installation_id: if env::var_os("GH_KIND_GATEWAY_BINARY").is_some() {
+            env::var("GH_KIND_GATEWAY_INSTALLATION")
+                .unwrap()
+                .parse()
+                .unwrap()
+        } else {
+            Uuid::new_v4()
+        },
         runtime_classes: BTreeMap::from([(class.name_any(), class.uid().unwrap())]),
         gvisor_loopback: guard_image.map(|guard_image| GvisorLoopback {
             runtime_class: class.name_any(),
