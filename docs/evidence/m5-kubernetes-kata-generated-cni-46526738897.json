@@ -1,0 +1,54 @@
+{
+  "sourceCommit": "c59c33ffd96bf5e1ff5fe4327e6a152070553d95",
+  "binarySha256": "8edaf48bc762e0ac211adde95e5c1e89ee3b7baea4272d3ece2fbf8c00d8a282",
+  "operatorBinarySha256": "3d8076d126da21a3c65cda1a155d5e68d5eb9535d5bad084d6807e11757ca05b",
+  "cniDummySha256": "88f9c9d018681a2b806db2c33184a0a4a532773cb71a60e975a9bf2f017199f6",
+  "networkProbeSha256": "6c98c92c8d0f14abc68eafb21035c05ecbc9fd7f2e9198b8b4e60261382bcba6",
+  "result": "passed",
+  "kindNodeImage": "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed",
+  "fixturePauseImage": "registry.k8s.io/pause:3.10",
+  "fixturePauseImageId": "sha256:873ed75102791e5b0b8a7fcd41606c92fcec98d56d05ead4ac5131650004c136",
+  "runcBehindIdenticalHandlerRefused": true,
+  "fixtureSystemdBusVersion": "s \"257.13-1~deb13u1\"",
+  "fixtureKernel": "7.0.0-1020-azure",
+  "fixtureVsockNamespace": [],
+  "originalDevShmBytes": 67108864,
+  "fixtureDevShmBytes": 3221225472,
+  "originalDevShmPropagation": "shared",
+  "originalVmUsesFixtureDevShm": true,
+  "originalNativeVm": {
+    "podUid": "5fcf7f06-ead8-44a5-8677-ebb2ae0b6186",
+    "node": "gh-kata-4475854187af452e-control-plane",
+    "runtimeClassUid": "30c821be-7059-4ec0-8f0c-2edd81e26e02",
+    "runtimeHandler": "kata-qemu-runtime-rs",
+    "containerId": "a77c8ac375e311b96fe0e043e5ebc061809aeb0b46c4da5bca6fb772017cee0b",
+    "sandboxId": "77e96b5ada2ae89880a09680c6b0e4f3dbb684f49c09d9e5a52709f42cee225d",
+    "runtimeId": "c9ab6408359086403e3b562c65093a09c2dbb61c415b0e63470afe6d3c4e31c4",
+    "qemuPid": 4999,
+    "qemuStartTicks": 22768,
+    "shimPid": 4965,
+    "shimStartTicks": 22751,
+    "kvmVmOpen": true
+  },
+  "wrongPodUidRefused": true,
+  "networkBoundary": {
+    "cniDummyAddress": "198.18.13.2",
+    "guestInterfaces": [
+      "lo"
+    ],
+    "qemuNetdevAbsent": true,
+    "routedPeersConnected": true,
+    "guestLoopbackConnected": true,
+    "guestToRoutedPeerBlocked": true,
+    "routedPeerToGuestBlocked": true
+  },
+  "originalPodVmCriAndStateCollected": true,
+  "originalCniAndIpamCollected": true,
+  "originalDevShmRestored": true,
+  "fixtureCleanup": {
+    "cluster": "gh-kata-4475854187af452e",
+    "nodeAbsent": true,
+    "networkAbsent": true,
+    "nodeVolumesAbsent": true
+  }
+}

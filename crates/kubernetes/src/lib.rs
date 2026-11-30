@@ -39,7 +39,10 @@ pub use durable::{
 pub use gateway::{KUBERNETES_GVISOR, KubernetesDriver};
 pub use guard::GvisorLoopback;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use kata::{KataObservationError, KataQemuObservation, KataQemuWorkload, observe_kata_on_node};
+pub use kata::{
+    KataObservationError, KataQemuObservation, KataQemuWorkload, authorize_kata_start_on_node,
+    observe_kata_on_node,
+};
 pub use kata_cni::{KATA_DETACHED_CNI_DIR, KataDetachedSubnet, kata_detached_cni};
 pub use network::operator_network_policy;
 #[cfg(target_os = "linux")]
