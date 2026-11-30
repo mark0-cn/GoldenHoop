@@ -121,10 +121,11 @@ class Cluster:
             return
         for cmd in (
             ["kubectl", "--kubeconfig", str(self.kubeconfig), "get", "events", "-n", NAMESPACE],
-            ["docker", "exec", self.node_name, "journalctl", "-u", "containerd", "-u", "kubelet", "-n", "90", "--no-pager"],
+            ["docker", "exec", self.node_name, "journalctl", "-u", "containerd", "-n", "200", "--no-pager"],
+            ["docker", "exec", self.node_name, "journalctl", "-t", "kata-runtime", "-n", "240", "--no-pager"],
         ):
             r = call(*cmd)
-            print(r.stdout[-16000:], r.stderr[-2000:], flush=True)
+            print(r.stdout[-36000:], r.stderr[-2000:], flush=True)
 
     def close(self):
         volumes = []
@@ -148,6 +149,38 @@ class Cluster:
         return {"cluster": self.owner, "nodeAbsent": True, "networkAbsent": True, "nodeVolumesAbsent": True}
 
 
+def fixture_config(path):
+    # Kata forwards QEMU kernel boot logs when hypervisor debug is enabled.
+    # Leave the guest debug shell disabled. The bounded connection budget
+    # allows for slow guest startup under nested virtualization.
+    changes = {
+        "hypervisor.qemu": {"enable_debug": "true"},
+        "agent.kata": {"reconnect_timeout_ms": "30000"},
+        "runtime": {"enable_debug": "true", "log_level": '"debug"'},
+    }
+    text = path.read_text(encoding="utf-8")
+    output = []
+    section = ""
+    for line in text.splitlines():
+        header = re.fullmatch(r"\[([a-z0-9_.-]+)\]", line.strip())
+        if header:
+            section = header.group(1)
+            output.append(line)
+            output.extend(f"{key} = {value}" for key, value in changes.get(section, {}).items())
+            continue
+        key = re.match(r"^\s*([a-z0-9_]+)\s*=", line)
+        if not key or key.group(1) not in changes.get(section, {}):
+            output.append(line)
+    amended = "\n".join(output) + "\n"
+    config = tomllib.loads(amended)
+    assert config["hypervisor"]["qemu"]["enable_debug"] is True
+    assert config["agent"]["kata"]["reconnect_timeout_ms"] == 30000
+    assert not config["agent"]["kata"].get("debug_console_enabled", False)
+    assert config["runtime"]["enable_debug"] is True and config["runtime"]["log_level"] == "debug"
+    path.write_text(amended, encoding="utf-8")
+    return config["hypervisor"]["qemu"]["path"]
+
+
 def prepare_archive(archive, scratch):
     run("tar", "--zstd", "--no-same-owner", "-xf", str(archive), "-C", str(scratch), timeout=180)
     installation = (scratch / "opt/kata").resolve(strict=True)
@@ -155,7 +188,9 @@ def prepare_archive(archive, scratch):
     def local(node_path):
         return installation / PurePosixPath(node_path).relative_to("/opt/kata")
 
-    qemu = tomllib.loads(local(KATA_CONFIG).read_text(encoding="utf-8"))["hypervisor"]["qemu"]["path"]
+    config_path = local(KATA_CONFIG).resolve(strict=True)
+    assert config_path.is_relative_to(installation) and config_path.is_file()
+    qemu = fixture_config(config_path)
     for executable in (qemu, SHIM):
         path = local(executable).resolve(strict=True)
         assert path.is_relative_to(installation) and path.is_file()
@@ -294,6 +329,12 @@ def verify(cluster, binary, qemu, report):
     report["runcBehindIdenticalHandlerRefused"] = True
 
     report["fixtureSystemdBusVersion"] = start_node_system_bus(cluster)
+    report["fixtureKernel"] = node("uname", "-r")
+    report["fixtureVsockNamespace"] = node(
+        "sh", "-ec",
+        'for key in ns_mode child_ns_mode; do file="/proc/sys/net/vsock/$key"; '
+        'if test -r "$file"; then printf "%s=" "$key"; cat "$file"; fi; done',
+    ).splitlines()
     configure_runtime(cluster, base, True)
     uid, sid, cid = ready("kata", True)
     observed = observation("kata", uid)
