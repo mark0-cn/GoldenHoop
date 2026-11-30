@@ -142,7 +142,8 @@ requires actual containerd runtime evidence by Pod UID and checks both TCP
 directions before and after policy convergence. Reproduce it in a disposable
 single-node `gh-m5-res-*` cluster with a policy-capable CNI. Install the
 verified [gVisor release archive](https://gvisor.dev/docs/user_guide/install/)
-and configure its `runsc` CRI handler inside the test node, then load a
+with its `gvisor-bin` directory beside `runsc`. Configure the `runsc` CRI
+handler inside the test node, then load a
 trusted local Python 3 image, for example `goldenhoop-network-fixture:test`
 built from `tests/fixtures/network.Dockerfile`. Run the script with the
 cluster's explicit `--kubeconfig` and `--context`, the built `--operator`,
@@ -152,6 +153,10 @@ it does not prove startup enforcement or general workload activation.
 
 For the loopback fixture, configure a dedicated runsc shim using
 [containerd's `ConfigPath` option](https://gvisor.dev/docs/user_guide/containerd/configuration/).
+Check the [containerd configuration version](https://github.com/containerd/containerd/blob/v2.3.4/docs/cri/config.md#config-versions)
+in the node image before choosing the CRI table. The pinned kind image
+ships a version 2 file with containerd 2.x. Restart containerd after
+editing the file and confirm the active handler with `crictl info`.
 Use `network = "none"` and `gvisor-marker-file = "true"` in its
 `[runsc_config]`, and register the handler as `runsc-loopback`. Keep the
 node runtime configuration under administrator control and do not forward
@@ -269,6 +274,28 @@ dispatch leaves the result unconfirmed; the router never replays it.
 This internal unary contract does not establish the public Gateway,
 resumable events or disconnected execution recovery.
 
+The operator records the scheduled node of the original released Pod in
+allocation status and retains it in the API collection receipt. You can
+ask that node for read-only inventory while the receipt is available:
+
+```sh
+goldenhoop-kube-node-route --scope scope.json --kubeconfig reader.conf observe \
+  --routes nodes.json --node-ca nodes-ca.pem --certificate controller.pem \
+  --key controller.key --allocation ghp-<sandbox-id-without-hyphens> \
+  --pod-uid <original-Pod-UID>
+```
+
+Both the router and worker check the scoped allocation and original Pod
+UID. The worker reads the containerd CRI sandbox and container inventories
+using that UID, checks the returned identity fields, and reports ready
+sandboxes and running containers alongside the total records. The totals
+can include retired runtime metadata after kubelet stops the workload.
+An unreachable node, a missing placement or an acknowledged and removed
+receipt produces an error. The two reads are separate samples. They
+provide neither a process exit code nor a fence against a later kubelet
+start, so a sample with zero running entries cannot authorize marking
+cleanup complete or reusing the allocation name.
+
 To reproduce the two-node extension of the real fixture, use a disposable
 `gh-m5-route-*` kind cluster with a control-plane node and one worker.
 Cordon the worker and remove the control-plane `NoSchedule` taint in this
@@ -279,7 +306,10 @@ Install the node route binary at the same path on both nodes, and set
 `GH_KIND_NODE_ROUTE_SECONDARY_IP` in addition to the local executor fixture
 settings above. The test creates temporary CA and leaf keys, sends the
 requests from the worker node, and checks forbidden dispatches in the
-original Pod. The fixture listeners, test kubeconfigs and keys are scoped
+original Pod. It also compares native inventory before and after TTL,
+checks that a same-name replacement is untouched, and closes the original
+listener to verify that connection loss does not produce a sample. The
+fixture listeners, test kubeconfigs and keys are scoped
 to these two nodes. Delete the kind cluster after either outcome.
 
 ## Control-plane allocation intents

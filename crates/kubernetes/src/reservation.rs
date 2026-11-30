@@ -31,7 +31,7 @@ mod execution;
 #[cfg(test)]
 mod tests;
 #[cfg(target_os = "linux")]
-pub(crate) use execution::{ExecutionTarget, native_id};
+pub(crate) use execution::{ExecutionTarget, InventoryTarget, native_id};
 
 pub(crate) const GROUP: &str = "goldenhoop.io";
 pub(crate) const INSTALLATION_LABEL: &str = "goldenhoop.io/installation";
@@ -111,6 +111,10 @@ pub struct AllocationStatus {
     pub phase: AllocationPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pod_uid: Option<String>,
+    /// The last verified placement of the original Pod. Retained in the API
+    /// receipt after the Pod is deleted; this does not certify node cleanup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_name: Option<String>,
 }
 
 /// Install this schema before using the reconciler. The intent used to
@@ -329,9 +333,11 @@ impl Reconciler {
                     | AllocationPhase::Releasing
                     | AllocationPhase::Released),
                 pod_uid: Some(uid),
+                node_name,
             }) if guarded && !uid.is_empty() => {
                 let phase = *phase;
                 let uid = uid.clone();
+                let recorded_node = node_name.clone();
                 let observed = pods.get_opt(name).await?;
                 if observed
                     .as_ref()
@@ -339,10 +345,38 @@ impl Reconciler {
                 {
                     return Err(ReconcileError::Ownership);
                 }
+                let original = observed.filter(|pod| has_uid(&pod.metadata, &uid));
+                let released = if let Some(pod) = original.as_ref() {
+                    intent.owned_uid(pod)?;
+                    let released = intent.require_recorded_shape(pod, &allocation.spec, phase)?;
+                    let node = if released {
+                        pod.spec.as_ref().and_then(|spec| spec.node_name.as_deref())
+                    } else {
+                        None
+                    };
+                    if node.is_some_and(|node| !dns_name(node))
+                        || (recorded_node.is_some() && node != recorded_node.as_deref())
+                    {
+                        return Err(ReconcileError::Ownership);
+                    }
+                    if recorded_node.is_none() && node.is_some() {
+                        replace_status(
+                            &allocations,
+                            &mut allocation,
+                            AllocationStatus {
+                                phase,
+                                pod_uid: Some(uid.clone()),
+                                node_name: node.map(str::to_owned),
+                            },
+                        )
+                        .await?;
+                    }
+                    released
+                } else {
+                    false
+                };
                 if expired {
-                    if let Some(pod) = observed.filter(|pod| has_uid(&pod.metadata, &uid)) {
-                        intent.owned_uid(&pod)?;
-                        intent.require_recorded_shape(&pod, &allocation.spec, phase)?;
+                    if let Some(pod) = original {
                         if pod.metadata.deletion_timestamp.is_some() {
                             return Ok(Outcome::CollectionPending);
                         }
@@ -369,11 +403,9 @@ impl Reconciler {
                     self.release(&allocations, &allocation).await?;
                     return Ok(Outcome::ObjectCollected);
                 }
-                let Some(pod) = observed.filter(|pod| has_uid(&pod.metadata, &uid)) else {
+                let Some(pod) = original else {
                     return Ok(Outcome::OriginalAbsent);
                 };
-                intent.owned_uid(&pod)?;
-                let released = intent.require_recorded_shape(&pod, &allocation.spec, phase)?;
                 if pod.metadata.deletion_timestamp.is_some() {
                     return Ok(Outcome::CollectionPending);
                 }
@@ -824,8 +856,29 @@ async fn write_status(
     phase: AllocationPhase,
     pod_uid: Option<String>,
 ) -> Result<(), ReconcileError> {
+    let node_name = allocation
+        .status
+        .as_ref()
+        .and_then(|status| status.node_name.clone());
+    replace_status(
+        api,
+        allocation,
+        AllocationStatus {
+            phase,
+            pod_uid,
+            node_name,
+        },
+    )
+    .await
+}
+
+async fn replace_status(
+    api: &Api<PodAllocation>,
+    allocation: &mut PodAllocation,
+    status: AllocationStatus,
+) -> Result<(), ReconcileError> {
     let mut next = allocation.clone();
-    next.status = Some(AllocationStatus { phase, pod_uid });
+    next.status = Some(status);
     if next
         .metadata
         .resource_version

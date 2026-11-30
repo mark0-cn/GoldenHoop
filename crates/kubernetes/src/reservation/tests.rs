@@ -78,9 +78,27 @@ async fn create_allocation(
         .unwrap()
 }
 
-#[tokio::test]
+#[test]
 #[ignore = "requires a disposable kind cluster and GH_KIND_FIXTURE_KUBECONFIG"]
-async fn real_api_preserves_original_reservation_and_collects_only_owned_uid() {
+fn real_api_preserves_original_reservation_and_collects_only_owned_uid() {
+    // The debug client and the nested real-runtime cases exceed the default
+    // Windows test stack. Keep the larger stack local to this test harness.
+    std::thread::Builder::new()
+        .name("real-kind-reservations".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(Box::pin(run_fixture()));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn run_fixture() {
     let config_path =
         env::var("GH_KIND_FIXTURE_KUBECONFIG").expect("provide a disposable fixture's kubeconfig");
     let kubeconfig = Kubeconfig::read_from(config_path).unwrap();
@@ -104,7 +122,7 @@ async fn real_api_preserves_original_reservation_and_collects_only_owned_uid() {
     .await
     .unwrap();
     assert_eq!(config.cluster_url.host(), Some("127.0.0.1"));
-    timeout(Duration::from_secs(120), verify_fixture(config))
+    timeout(Duration::from_secs(120), Box::pin(verify_fixture(config)))
         .await
         .expect("fixture exhausted its time limit");
 }

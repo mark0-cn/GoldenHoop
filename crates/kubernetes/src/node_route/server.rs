@@ -11,7 +11,7 @@ use tonic::{
 };
 
 use super::*;
-use crate::{node_exec::execute_original, reservation::native_id};
+use crate::{cri::Cri, node_exec::execute_original, reservation::native_id};
 
 const CONCURRENCY: usize = 8;
 
@@ -82,34 +82,109 @@ impl NodeWorker {
             .await
     }
 
-    async fn execute(
-        &self,
-        request: Request<ExecuteRequest>,
-    ) -> Result<Response<ExecuteResponse>, Status> {
-        let config = &self.0;
-        if !request
+    fn controller_allowed<T>(&self, request: &Request<T>) -> bool {
+        request
             .peer_certs()
             .and_then(|chain| chain.first().map(thumbprint))
-            .is_some_and(|pin| config.controller_pins.contains(&pin))
-        {
+            .is_some_and(|pin| self.0.controller_pins.contains(&pin))
+    }
+
+    fn matches_scope(
+        &self,
+        node: &str,
+        installation: &str,
+        namespace: &str,
+        namespace_uid: &str,
+    ) -> bool {
+        let scope = &self.0.reader.scope;
+        node == self.0.node
+            && installation == scope.installation_id.to_string()
+            && namespace == scope.namespace
+            && namespace_uid == scope.namespace_uid
+    }
+
+    async fn observe(
+        &self,
+        request: Request<ObserveRequest>,
+    ) -> Result<Response<ObserveResponse>, Status> {
+        if !self.controller_allowed(&request) {
             return Err(Status::permission_denied(
                 "unregistered controller identity",
             ));
         }
         let input = request.into_inner();
-        let scope = &config.reader.scope;
-        if input.node != config.node
-            || input.installation_id != scope.installation_id.to_string()
-            || input.namespace != scope.namespace
-            || input.namespace_uid != scope.namespace_uid
-        {
+        if !self.matches_scope(
+            &input.node,
+            &input.installation_id,
+            &input.namespace,
+            &input.namespace_uid,
+        ) {
             return Err(Status::permission_denied(
-                "unexpected execution scope or node",
+                "unexpected request scope or node",
             ));
         }
-        let pod_uid = Uuid::parse_str(&input.pod_uid)
-            .ok()
-            .filter(|uid| uid.to_string() == input.pod_uid)
+        let pod_uid = workload_uid(&input.pod_uid)
+            .ok_or_else(|| Status::invalid_argument("invalid workload identity"))?;
+        if !Uuid::parse_str(&input.request_id).is_ok_and(|id| !id.is_nil()) {
+            return Err(Status::invalid_argument("invalid request identity"));
+        }
+        let config = &self.0;
+        let _slot = config
+            .active
+            .try_acquire()
+            .map_err(|_| Status::resource_exhausted("node request limit in use"))?;
+        let target = timeout(
+            PLACEMENT_BUDGET,
+            config.reader.inventory_target(&input.allocation, pod_uid),
+        )
+        .await
+        .map_err(|_| Status::deadline_exceeded("original placement unconfirmed"))?
+        .map_err(|_| Status::failed_precondition("original placement unverified"))?;
+        if target.allocation_uid != input.allocation_uid || target.node != config.node {
+            return Err(Status::failed_precondition("original placement changed"));
+        }
+        let result = async {
+            let mut cri = Cri::connect(&config.socket).await?;
+            cri.inventory(&target).await
+        }
+        .await
+        .map_err(|_| Status::unavailable("native inventory unconfirmed"))?;
+        Ok(Response::new(ObserveResponse {
+            request_id: input.request_id,
+            allocation_uid: target.allocation_uid,
+            pod_uid: result.pod_uid.to_string(),
+            node: result.node,
+            sample: Some(InventorySample {
+                sandboxes: result.sandboxes,
+                ready_sandboxes: result.ready_sandboxes,
+                containers: result.containers,
+                running_containers: result.running_containers,
+            }),
+        }))
+    }
+
+    async fn execute(
+        &self,
+        request: Request<ExecuteRequest>,
+    ) -> Result<Response<ExecuteResponse>, Status> {
+        if !self.controller_allowed(&request) {
+            return Err(Status::permission_denied(
+                "unregistered controller identity",
+            ));
+        }
+        let input = request.into_inner();
+        if !self.matches_scope(
+            &input.node,
+            &input.installation_id,
+            &input.namespace,
+            &input.namespace_uid,
+        ) {
+            return Err(Status::permission_denied(
+                "unexpected request scope or node",
+            ));
+        }
+        let config = &self.0;
+        let pod_uid = workload_uid(&input.pod_uid)
             .ok_or_else(|| Status::invalid_argument("invalid workload identity"))?;
         if !Uuid::parse_str(&input.request_id).is_ok_and(|id| !id.is_nil())
             || !native_id(&input.container_id)
@@ -155,6 +230,12 @@ impl NodeWorker {
     }
 }
 
+fn workload_uid(value: &str) -> Option<Uuid> {
+    Uuid::parse_str(value)
+        .ok()
+        .filter(|uid| !uid.is_nil() && uid.to_string() == value)
+}
+
 #[derive(Clone)]
 struct Rpc(NodeWorker);
 
@@ -177,13 +258,23 @@ impl Service<http::Request<Body>> for Rpc {
     fn call(&mut self, request: http::Request<Body>) -> Self::Future {
         let worker = self.0.clone();
         Box::pin(async move {
-            if request.uri().path() != METHOD {
-                return Ok(Status::unimplemented("unknown node operation").into_http());
-            }
-            let mut grpc = Grpc::new(ProstCodec::default())
-                .max_decoding_message_size(REQUEST_LIMIT)
-                .max_encoding_message_size(RESPONSE_LIMIT);
-            Ok(grpc.unary(Execute(worker), request).await)
+            Ok(match request.uri().path() {
+                METHOD => {
+                    Grpc::new(ProstCodec::default())
+                        .max_decoding_message_size(REQUEST_LIMIT)
+                        .max_encoding_message_size(RESPONSE_LIMIT)
+                        .unary(Execute(worker), request)
+                        .await
+                }
+                OBSERVE_METHOD => {
+                    Grpc::new(ProstCodec::default())
+                        .max_decoding_message_size(4096)
+                        .max_encoding_message_size(4096)
+                        .unary(Observe(worker), request)
+                        .await
+                }
+                _ => Status::unimplemented("unknown node operation").into_http(),
+            })
         })
     }
 }
@@ -197,5 +288,17 @@ impl UnaryService<ExecuteRequest> for Execute {
     fn call(&mut self, request: Request<ExecuteRequest>) -> Self::Future {
         let worker = self.0.clone();
         Box::pin(async move { worker.execute(request).await })
+    }
+}
+
+struct Observe(NodeWorker);
+
+impl UnaryService<ObserveRequest> for Observe {
+    type Response = ObserveResponse;
+    type Future = BoxFuture<Response<Self::Response>, Status>;
+
+    fn call(&mut self, request: Request<ObserveRequest>) -> Self::Future {
+        let worker = self.0.clone();
+        Box::pin(async move { worker.observe(request).await })
     }
 }

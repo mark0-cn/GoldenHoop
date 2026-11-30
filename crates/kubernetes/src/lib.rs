@@ -33,7 +33,7 @@ pub use network::operator_network_policy;
 #[cfg(target_os = "linux")]
 pub use node_exec::{NodeCommand, NodeExecError, NodeExit, execute_on_node};
 #[cfg(target_os = "linux")]
-pub use node_route::{NodeRoute, NodeRouter, NodeWorker, RouteError};
+pub use node_route::{NodeInventory, NodeRoute, NodeRouter, NodeWorker, RouteError};
 pub use operator::{OperatorError, run_operator};
 pub use rbac::{
     control_identity, control_rbac, node_reader_identity, node_reader_rbac, operator_identity,
