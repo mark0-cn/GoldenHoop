@@ -30,6 +30,37 @@ from firecracker_manager_fixture import Manager
 from rootfs_host_fixture import absent as host_absent, identity as host_identity, observe as host_observe
 
 
+LEGACY_VOLUME_SOURCE = '8cd6820eae018027e276aaca21e24757ebb1cf42'
+
+
+def volume_root_binding(store, installation):
+    value = json.loads(os.getxattr(store, 'user.goldenhoop.volume.store.v1', follow_symlinks=False))
+    assert value['format'] in [1, 2] and value['installation'] == installation
+    assert value['path'] == str(store) and uuid.UUID(value['store']).int
+    return value
+
+
+def migration_inventory(store, installation, volumes):
+    binding = volume_root_binding(store, installation)
+    quota = (store / 'quota.lock').lstat()
+    assert stat.S_ISREG(quota.st_mode) and quota.st_uid == 0 and quota.st_nlink == 1
+    assert (quota.st_dev, quota.st_ino) == (binding['quota']['device'], binding['quota']['inode'])
+    disks = {}
+    for item in volumes:
+        volume_id = str(uuid.UUID(item['request']['volume']))
+        disk = store / uuid.UUID(volume_id).hex[:2] / ('volume-' + volume_id + '.disk')
+        descriptor = os.open(disk, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with os.fdopen(descriptor, 'rb') as source:
+            metadata = os.fstat(source.fileno())
+            assert stat.S_ISREG(metadata.st_mode) and metadata.st_uid == 0 and metadata.st_nlink == 1
+            reference = item['reference']
+            assert (metadata.st_dev, metadata.st_ino) == (reference['backing']['device'], reference['backing']['inode'])
+            assert metadata.st_size == item['request']['spec']['capacity_bytes']
+            disks[volume_id] = dict(device=metadata.st_dev, inode=metadata.st_ino, bytes=metadata.st_size,
+                                    sha256=hashlib.file_digest(source, 'sha256').hexdigest(), reference=reference)
+    return dict(root=binding, quota=[quota.st_dev, quota.st_ino], disks=disks)
+
+
 def socket_path_preflight(fixture, data_root):
     """Bind the real fixed VM socket paths before any manager or claim exists."""
     assert data_root.is_relative_to(fixture) and data_root != fixture
@@ -170,14 +201,20 @@ def diagnostics(fixture, installation, manager):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ['binary', 'volumes-binary', 'output']:
+    for name in ['binary', 'volumes-binary', 'legacy-volumes-binary', 'output']:
         parser.add_argument('--' + name, type=Path, required=True)
     for name in ['image', 'builder-image', 'owner', 'source-commit']:
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--original-mount-namespace', required=True)
+    parser.add_argument('--legacy-volumes-source', required=True)
     args = parser.parse_args()
     assert os.geteuid() == 0 and re.fullmatch(r'[0-9]+-[0-9]+', args.owner)
     assert re.fullmatch(r'[0-9a-f]{40}', args.source_commit)
+    assert args.legacy_volumes_source == LEGACY_VOLUME_SOURCE
+    volume_binary = args.volumes_binary.resolve(strict=True)
+    legacy_binary = args.legacy_volumes_binary.resolve(strict=True)
+    legacy_sha256 = digest(legacy_binary)
+    assert legacy_sha256 != digest(volume_binary)
     assert re.fullmatch(r'mnt:\[[0-9]+\]', args.original_mount_namespace)
     current_namespace = os.readlink('/proc/self/ns/mnt')
     assert current_namespace != args.original_mount_namespace, 'fixture requires an independently held mount namespace'
@@ -230,7 +267,7 @@ def main():
     config = fixture / 'driver.json'
     request_path = fixture / 'request.json'
     binary = fixture / 'goldenhoop-firecracker'
-    volume_binary = args.volumes_binary.resolve(strict=True)
+    legacy_lease = None
 
     def save():
         output.write_text(json.dumps(report, indent=2) + '\n')
@@ -249,8 +286,8 @@ def main():
     def case(name, observation):
         report['cases'].append(name); report['observations'][name] = observation; save()
 
-    def volume_call(action, value=None, expect=True):
-        command = [str(volume_binary), '--root', str(store), '--installation', installation,
+    def volume_call(action, value=None, expect=True, executable=volume_binary):
+        command = [str(executable), '--root', str(store), '--installation', installation,
                    '--policy', str(policy_path)]
         if value is not None:
             command += ['--request', str(write(fixture / 'volume-request.json', value))]
@@ -291,6 +328,12 @@ def main():
         assert execution['state'] == 'succeeded' and execution['exit_code'] == 0 and execution['cleanup'] == 'complete', (execution, events)
         return b''.join(base64.b64decode(v['data']['data'], validate=True) for v in events if v['kind'] == 'stdout').decode().strip()
 
+    def attachment(name, item, read_only, target):
+        reference = json.dumps(item['reference'], sort_keys=True, separators=(',', ':')).encode()
+        return dict(attachment=str(uuid.uuid4()), volume=item['request'],
+                    reference_sha256=hashlib.sha256(b'goldenhoop.managed-volume.reference.v1\0' + reference).hexdigest(),
+                    target=target, mount_name=name, read_only=read_only)
+
     def creation(slots=None):
         now = datetime.datetime.now(datetime.timezone.utc)
         limits = dict(cpu_millis=500, memory_bytes=256 * 1024**2, pids=32)
@@ -300,14 +343,9 @@ def main():
             desired_state='running', cleanup='pending', created_at=now.isoformat(),
             expires_at=(now + datetime.timedelta(seconds=300)).isoformat(), observed_at=None,
             resources=limits, metadata={}, reason=None)
-        attachments = []
         if slots is None:
             slots = [('data', report['volumes'][0], False), ('readonly', report['volumes'][1], True)]
-        for name, item, readonly in slots:
-            reference = json.dumps(item['reference'], sort_keys=True, separators=(',', ':')).encode()
-            attachments.append(dict(attachment=str(uuid.uuid4()), volume=item['request'],
-                reference_sha256=hashlib.sha256(b'goldenhoop.managed-volume.reference.v1\0' + reference).hexdigest(),
-                target=sandbox['id'], mount_name=name, read_only=readonly))
+        attachments = [attachment(name, item, read_only, sandbox['id']) for name, item, read_only in slots]
         return dict(operation='create_with_volumes', sandbox=sandbox, request=create, attachments=attachments)
 
     def remove(handle):
@@ -436,13 +474,55 @@ def main():
         policy = dict(profile='local-firecracker', max_volumes=8, max_bytes=128 * 1024**2,
             builder_image=builder['Id'], inventory=inventory, runtime='runsc', allow_runc_development=False)
         write(policy_path, policy)
-        volume_call('initialize')
-        for name in ['rw', 'ro', *(f'extra-{slot}' for slot in range(2, 8))]:
+        report['legacy_producer'] = dict(source=LEGACY_VOLUME_SOURCE, binary_sha256=legacy_sha256)
+        volume_call('initialize', executable=legacy_binary)
+        assert volume_root_binding(store, installation)['format'] == 1
+
+        def provision(name, executable):
             request = dict(installation=installation, volume=str(uuid.uuid4()), generation=str(uuid.uuid4()),
                            creation=str(uuid.uuid4()), spec=dict(profile='local-firecracker', capacity_bytes=16 * 1024**2))
             report['volumes'].append(dict(name=name, request=request)); save()
-            ready = volume_call('provision', request)
+            ready = volume_call('provision', request, executable=executable)
             report['volumes'][-1]['reference'] = ready['reference']; save()
+
+        for name in ['rw', 'ro']:
+            provision(name, legacy_binary)
+        first_request = report['volumes'][0]['request']
+        refused = volume_call('inspect', first_request, expect=False)
+        assert 'requires explicit settled-store upgrade' in refused['error'], refused
+        legacy_lease = attachment('legacy', report['volumes'][0], False, str(uuid.uuid4()))
+        report['legacy_attachment'] = legacy_lease
+        save()
+        reserved = volume_call('reserve-attachment', legacy_lease, executable=legacy_binary)
+        assert not reserved['status']['closed'] and not reserved['status']['dispatched'], reserved
+        before = migration_inventory(store, installation, report['volumes'])
+        fenced = volume_call('upgrade', expect=False)
+        assert 'all legacy attachments must be closed' in fenced['error'], fenced
+        assert migration_inventory(store, installation, report['volumes']) == before
+        case('original_format1_open_and_upgrade_refusals_preserve_original_backings',
+             dict(current_open_refusal=refused, open_lease_upgrade_refusal=fenced, original=before))
+        closed = volume_call('close-attachment', legacy_lease, executable=legacy_binary)
+        assert closed['status']['closed'] and not closed['status']['dispatched'], closed
+        closed_path = store / uuid.UUID(legacy_lease['attachment']).hex[:2] / ('lease-' + legacy_lease['attachment'] + '.json')
+        closed_sha = digest(closed_path)
+        updated = volume_call('upgrade')
+        assert updated['root_format'] == 2
+        after = migration_inventory(store, installation, report['volumes'])
+        assert after['root']['format'] == 2 and dict(after['root'], format=1) == before['root']
+        assert after['quota'] == before['quota'] and after['disks'] == before['disks']
+        assert digest(closed_path) == closed_sha
+        retired = volume_call('inspect', first_request, expect=False, executable=legacy_binary)
+        assert retired['result'] == 'refused'
+        for item in report['volumes']:
+            ready = volume_call('observe-ready', item['request'])
+            assert ready['reference'] == item['reference']
+        assert volume_call('upgrade')['root_format'] == 2
+        assert migration_inventory(store, installation, report['volumes']) == after
+        case('settled_format1_upgrade_preserves_volume_identity_bytes_and_closed_history',
+             dict(current=after, previous_format_refusal=retired, closed_lease_sha256=closed_sha))
+        legacy_lease = None
+        for slot in range(2, 8):
+            provision(f'extra-{slot}', volume_binary)
         case('actual_runsc_formatted_backings_before_vm_boot', {'inventory': inventory, 'original_inventory_host_absent': True})
         cfg = dict(installation_id=installation, data_root=str(fixture / 'd'), artifacts=boot,
             supervisor=artifact(binary), image='sha256:' + boot['rootfs']['sha256'],
@@ -465,10 +545,12 @@ def main():
         assert libc.mount(None, os.fsencode(shared), None, 1 << 20, None) == 0, os.strerror(ctypes.get_errno())
         write(config, shared_cfg)
         manager = Manager(binary, config, shared_cfg); manager.start()
+        original_leases = {str(path): digest(path) for path in store.glob('??/lease-*')}
         rejected_intent = creation(); report['creation_intents'].append(rejected_intent); save()
         rejected = call(rejected_intent, expect=False)
         assert rejected['code'] == 'backend_unavailable', rejected
-        assert not list(store.glob('??/alias-*.lock')) and not list(store.glob('??/lease-*.lock'))
+        assert not list(store.glob('??/alias-*.lock'))
+        assert {str(path): digest(path) for path in store.glob('??/lease-*')} == original_leases
         journals = sorted((shared / 'records').glob('*.json'))
         assert len(journals) == 1
         rejected_record = json.loads(journals[0].read_bytes())
@@ -648,9 +730,19 @@ print(json.dumps(dict(modes=mounts, cmdline_bytes=len(cmdline.removesuffix(chr(1
                 close_shared_fixture()
             except Exception as error:
                 cleanup_errors.append('owned shared destination fixture: ' + str(error))
+        if legacy_lease is not None:
+            try:
+                version = volume_root_binding(store, installation)['format']
+                executable = legacy_binary if version == 1 else volume_binary
+                closed = volume_call('close-attachment', legacy_lease, executable=executable)
+                assert closed['status']['closed'] and not closed['status']['dispatched']
+            except Exception as error:
+                cleanup_errors.append('original migration lease: ' + str(error))
         for item in report['volumes']:
             try:
-                item['final_collection'] = volume_call('collect', item['request'])
+                version = volume_root_binding(store, installation)['format']
+                executable = legacy_binary if version == 1 else volume_binary
+                item['final_collection'] = volume_call('collect', item['request'], executable=executable)
                 assert item['final_collection']['status']['phase'] == 'collected'
             except Exception as error:
                 cleanup_errors.append('backing collection: ' + str(error))

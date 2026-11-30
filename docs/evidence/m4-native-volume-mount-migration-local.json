@@ -1,0 +1,44 @@
+{
+  "timestamp": "2026-11-30T02:54:51.566826+00:00",
+  "result": "passed",
+  "source_files_sha256": {
+    "tests/firecracker_native_volume_contract.py": "5215e81e547ff6d2c859b535a2d639058ad7127555530a89062a4d8d33ccf4e6",
+    ".github/workflows/firecracker-native-volumes.yml": "ceb86b4161b181045dce851605d83e358ce047d7a6ae155a0d5ca944e8b2eb6a",
+    "tests/firecracker_guest_contract.py": "ed49ca746280a34e91b06b39e715bef2fc6bd5f8f4a5a26d7fa209166381b1b8",
+    "tests/firecracker_manager_fixture.py": "5f153eb9c89dbc6d6ae6640b11e4e0c0e461abab56aa5693c0d6c219334d1252",
+    "tests/rootfs_host_fixture.py": "52e42c5970cfa4c63ab97c2a378afde9cc81c63fcfb972382676d264622b6b38"
+  },
+  "legacy_source": "8cd6820eae018027e276aaca21e24757ebb1cf42",
+  "legacy_source_zip_sha256": "1cd4932af737d93e5c686187693b227d3913499d465f7f06588f66541a85a157",
+  "log_sha256": "857a867299a7b1048afa749e41f8435f9e187a5f4f1a8cac29ee87a06b320341",
+  "planned_actual_cases": [
+    "original_format1_open_and_upgrade_refusals_preserve_original_backings",
+    "settled_format1_upgrade_preserves_volume_identity_bytes_and_closed_history",
+    "actual_runsc_formatted_backings_before_vm_boot",
+    "shared_destination_refused_before_aliases_or_leases_and_physically_collected",
+    "actual_jail_aliases_vmm_drives_and_pid1_inventory_before_ready",
+    "changed_attachment_intent_preserves_original_live_vm",
+    "guest_rw_roundtrip_ro_kernel_write_denial_and_anchor_rename_refusal",
+    "pause_resume_retains_original_volume_data",
+    "manager_sigkill_adopts_original_supervisor_and_mounts_without_republication",
+    "foreign_same_inode_bind_mount_survives_product_collection_refusal",
+    "fixture_collects_only_its_original_foreign_mount_before_product_retry",
+    "first_vm_positive_process_cgroup_mount_and_lease_collection",
+    "eight_long_named_volumes_boot_within_x86_vmm_budget_and_collect",
+    "fresh_rw_guest_recovers_original_ext4_data_after_prior_vmm_collection",
+    "native_collection_refuses_original_live_vm_leases",
+    "original_supervisor_sigkill_then_original_vm_and_mount_collection",
+    "original_backings_collected_only_after_all_vm_aliases_and_leases_close"
+  ],
+  "temporary_source_tree_absent": true,
+  "owned_images_and_containers_absent": true,
+  "actual_runsc_provision_or_KVM_migration": "unverified",
+  "observation": {
+    "actual_old_and_new_executables": true,
+    "original_store_format": 1,
+    "explicit_upgrade_result_format": 2,
+    "original_store_and_quota_retained": true,
+    "idempotent_upgrade": true,
+    "original_fixture_directory_absent": true
+  }
+}

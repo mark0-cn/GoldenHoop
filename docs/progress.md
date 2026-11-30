@@ -1,5 +1,20 @@
 # Progress
 
+The 17-case native volume fixture builds the old format-1 producer from
+the [accepted original runtime source](evidence/m4-native-volume-46272720630-archive.json).
+It uses the old producer to format the first two volumes and reserve a real
+lease. It verifies refusal before an explicit upgrade and refusal with that
+lease open. After closing it, the fixture checks the original quota lock,
+backing inodes, whole-disk digests, volume references and closed lease history.
+The same upgraded backings are used for actual guest I/O and physical cleanup.
+
+The [local migration fixture check](evidence/m4-native-volume-mount-migration-local.json)
+uses distinct Cargo target directories after a shared-directory check returned
+an identical binary for both revisions. It compiles and runs both original
+programs, verifies the format switch and independent binary hashes, and
+collects the temporary source tree and original fixture directory. The full
+runsc/KVM migration proof requires the separate hardware gate.
+
 Configured Firecracker volumes pass all 15 original hardware cases
 in [KVM run 46342456955](evidence/m4-native-volume-mount-46342456955-archive.json), with Complete collection and
 [full CI 46342352696](evidence/m4-native-volume-mount-ci-46342352696.json). Eight 48-byte names boot with

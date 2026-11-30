@@ -11,6 +11,7 @@ env:
   M4_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
   M4_IMAGE: goldenhoop-native-volume-guest:${{ github.run_id }}-${{ github.run_attempt }}
   M4_BUILDER: goldenhoop-native-volume-builder:${{ github.run_id }}-${{ github.run_attempt }}
+  M4_LEGACY_VOLUME_SOURCE: 8cd6820eae018027e276aaca21e24757ebb1cf42
 jobs:
   kvm:
     runs-on: ubuntu-latest
@@ -40,6 +41,20 @@ jobs:
           sudo /usr/local/bin/runsc install
           sudo systemctl reload docker
           runsc --version
+      - name: Build the original format 1 volume producer
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$M4_LEGACY_VOLUME_SOURCE"
+          test "$(git rev-parse FETCH_HEAD)" = "$M4_LEGACY_VOLUME_SOURCE"
+          scratch=$(mktemp -d "$RUNNER_TEMP/gh-native-format1-src.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          git archive "$M4_LEGACY_VOLUME_SOURCE" | tar -x -C "$scratch"
+          legacy="$RUNNER_TEMP/gh-native-format1-$M4_OWNER"
+          test ! -e "$legacy" && test ! -L "$legacy"
+          cargo build --locked --release --manifest-path "$scratch/Cargo.toml" \
+            --target-dir "$scratch/target" -p goldenhoop-firecracker --example native_volumes
+          install -m 0500 "$scratch/target/release/examples/native_volumes" "$legacy"
+          sha256sum "$legacy"
       - name: Build the production driver manager supervisor and backing harness
         run: cargo build --locked --release -p goldenhoop-firecracker --bin goldenhoop-firecracker --example native_volumes
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -81,10 +96,22 @@ jobs:
           sudo -n unshare --mount --propagation private "$pythonLocation/bin/python3" -B tests/firecracker_native_volume_contract.py \
             --binary "$PWD/target/release/goldenhoop-firecracker" \
             --volumes-binary "$PWD/target/release/examples/native_volumes" \
+            --legacy-volumes-binary "$RUNNER_TEMP/gh-native-format1-$M4_OWNER" \
+            --legacy-volumes-source "$M4_LEGACY_VOLUME_SOURCE" \
             --image "$M4_IMAGE" --builder-image "$M4_BUILDER" --owner "$M4_OWNER" \
             --original-mount-namespace "$original_namespace" \
             --source-commit "$GITHUB_SHA" --output "$PWD/evidence/firecracker-native-volumes.json"
           test "$(readlink /proc/self/ns/mnt)" = "$original_namespace"
+      - name: Collect the original format 1 fixture binary
+        if: always()
+        run: |
+          set -euo pipefail
+          legacy="$RUNNER_TEMP/gh-native-format1-$M4_OWNER"
+          if [ -e "$legacy" ]; then
+            test -f "$legacy" && test ! -L "$legacy"
+            rm -- "$legacy"
+          fi
+          test ! -e "$legacy" && test ! -L "$legacy"
       - name: Collect exact owned images and verify absence
         if: always()
         shell: python
