@@ -1,11 +1,23 @@
 # Progress
 
+The [full volume KVM retest](evidence/m4-volume-full-46405521080-archive.json)
+passed 24 native and seven public cases on `0efb813`. It observed a live
+worker read under the original quota lock with the public sandbox still
+Running, independent writable and read-only restored guests, and complete
+collection. The verifier matched all 523 captured source inputs against
+Git. This is readiness evidence for another combined stage run.
+
 The first combined run timed out in the host packet-filter and gVisor
 jobs after they built images with full Rust workspace checks. The
 [stage workflow](m4-stage-acceptance.md) retains the host software matrix
 and the runc container workspace checks, and removes duplicate workspace
 checks from the stage's other runtime, network and S3 image builds.
 It keeps their separate real-backend requirements and evidence collection.
+
+The [first stage report](evidence/m4-stage-46399553688-report.json)
+verified 71 of 91 required reports and recorded a failed aggregate
+download. The collector now excludes separate Docker build records;
+the required stage report set and its verification remain unchanged.
 
 The [focused public KVM run 46396800912](https://github.com/mark0-cn/GoldenHoop/actions/runs/46396800912)
 passed seven public groups and completed collection on `ce5568c`. The
