@@ -1,5 +1,13 @@
 # Progress
 
+The [combined M4 stage](https://github.com/mark0-cn/GoldenHoop/actions/runs/46428542810)
+verified 90 of 91 reports. The runc job hit its 45-minute deadline during
+the public API suite, after taking 34 minutes to reach it. The missing
+report and unconfirmed cleanup keep the stage unaccepted. Keep the Linux
+container's root workspace checks and give the API suite a separate
+deadline within a longer job budget, leaving time to verify collection
+and upload reports. See [timing and verifier evidence](evidence/m4-runtime-stage-timeout.json).
+
 The [next continuation retest](https://github.com/mark0-cn/GoldenHoop/actions/runs/46418868581)
 passed actual root collection, metadata recovery, and the guest barrier.
 It reached managed snapshot capture, where the test rejected the native

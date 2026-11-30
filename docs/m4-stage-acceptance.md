@@ -19,6 +19,12 @@ still build the actual images and run all their backend contracts.
 Standalone kernel image builds, network and storage runs keep their
 workspace validation.
 
+The runtime job allows 75 minutes for its complete build and verification,
+with up to 25 minutes for the public API step. This keeps the container's
+root workspace checks and reserves time for collection checks and evidence
+upload. A timeout still fails the stage; a missing report or unconfirmed
+collection cannot be accepted.
+
 | Area | Required coverage in the stage run |
 | --- | --- |
 | Software and retained contracts | Linux and Windows workspace tests, Linux static guest ABI, Python SDK, actual runc-development/gVisor behavior and network enforcement, S3 storage |
