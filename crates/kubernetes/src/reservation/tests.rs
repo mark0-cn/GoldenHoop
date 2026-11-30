@@ -11,6 +11,7 @@ mod activation;
 mod admission;
 mod network;
 mod node_exec;
+mod node_route;
 mod operator;
 
 #[test]
@@ -82,7 +83,10 @@ async fn real_api_preserves_original_reservation_and_collects_only_owned_uid() {
         env::var("GH_KIND_FIXTURE_KUBECONFIG").expect("provide a disposable fixture's kubeconfig");
     let kubeconfig = Kubeconfig::read_from(config_path).unwrap();
     let expected_context = env::var("GH_KIND_FIXTURE_CONTEXT").unwrap();
-    assert!(expected_context.starts_with("kind-gh-m5-res-"));
+    assert!(
+        expected_context.starts_with("kind-gh-m5-res-")
+            || expected_context.starts_with("kind-gh-m5-route-")
+    );
     assert_eq!(kubeconfig.contexts.len(), 1);
     assert_eq!(
         kubeconfig.current_context.as_deref(),

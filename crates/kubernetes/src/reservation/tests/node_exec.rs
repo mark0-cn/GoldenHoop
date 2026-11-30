@@ -139,6 +139,21 @@ pub(super) async fn verify(
     let lost = command.run(uid, "1", "import time; time.sleep(4)").await;
     assert!(!lost.status.success() && lost.stdout.is_empty());
     assert!(String::from_utf8_lossy(&lost.stderr).contains("Unconfirmed"));
+    let route = match env::var("GH_KIND_NODE_ROUTE_BINARY") {
+        Ok(binary) => Some(
+            Box::pin(super::node_route::verify(
+                &binary,
+                node,
+                name,
+                uid,
+                &scope,
+                &credentials,
+            ))
+            .await,
+        ),
+        Err(env::VarError::NotPresent) => None,
+        Err(error) => panic!("invalid route fixture binary path: {error}"),
+    };
     assert!(
         node_output(node, &["rm", "--", CONFIG], None)
             .await
@@ -155,7 +170,7 @@ pub(super) async fn verify(
     json!({"uid": uid, "success":first, "nonzero":second,
         "foreign_uid_refused":true, "timeout_unconfirmed":true, "oversized_result_refused":true,
         "reader_cannot_patch_pods_read_secrets_or_use_pod_exec": true,
-        "temporary_reader_kubeconfig_removed": true })
+        "temporary_reader_kubeconfig_removed": true, "routed_execution": route })
 }
 
 struct NodeFixture<'a> {
@@ -203,7 +218,7 @@ fn expect_exit(output: Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-async fn node_output(node: &str, args: &[&str], stdin: Option<&[u8]>) -> Output {
+pub(super) async fn node_output(node: &str, args: &[&str], stdin: Option<&[u8]>) -> Output {
     timeout(Duration::from_secs(17), async {
         let mut child = tokio::process::Command::new("docker")
             .kill_on_drop(true)

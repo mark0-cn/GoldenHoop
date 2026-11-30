@@ -7,6 +7,8 @@ mod guard;
 mod network;
 #[cfg(target_os = "linux")]
 mod node_exec;
+#[cfg(target_os = "linux")]
+mod node_route;
 mod operator;
 mod rbac;
 mod reservation;
@@ -16,6 +18,8 @@ pub use guard::GvisorLoopback;
 pub use network::operator_network_policy;
 #[cfg(target_os = "linux")]
 pub use node_exec::{NodeCommand, NodeExecError, NodeExit, execute_on_node};
+#[cfg(target_os = "linux")]
+pub use node_route::{NodeRoute, NodeRouter, NodeWorker, RouteError};
 pub use operator::{OperatorError, run_operator};
 pub use rbac::{node_reader_identity, node_reader_rbac, operator_identity, operator_rbac};
 pub use reservation::{
