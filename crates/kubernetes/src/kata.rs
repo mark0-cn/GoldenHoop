@@ -16,12 +16,11 @@ use crate::{
     ReconcileError, Reconciler,
     cri::Cri,
     node_route::runtime_identity,
-    reservation::{CONTAINER, dns_name, native_id},
+    reservation::{CONTAINER, KATA_QEMU_HANDLER, dns_name, native_id},
 };
 
 mod host;
 
-pub(crate) const KATA_QEMU_HANDLER: &str = "kata-qemu-runtime-rs";
 const OBSERVATION_BUDGET: Duration = Duration::from_secs(24);
 
 /// The node administrator pins the two original executables. No file path
