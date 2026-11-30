@@ -211,13 +211,8 @@ impl Store {
         if self.rootfs_restoration(target).await?.is_some() {
             return self.rootfs_restored(target).await;
         }
-        if let Some(restore) = self.volume_restoration(target).await? {
-            return Ok(SnapshotRestored {
-                snapshot_id: restore.binding.source.reference.capture,
-                sandbox: self.sandbox(target).await?.sandbox,
-                operation: self.operation(restore.binding.restore).await?,
-                executions: Vec::new(),
-            });
+        if let Some(restore) = self.volume_restored(target).await? {
+            return Ok(restore);
         }
         let r = self
             .restoration(target)
@@ -238,6 +233,7 @@ impl Store {
             sandbox: self.sandbox(target).await?.sandbox,
             operation: self.operation(r.operation_id).await?,
             executions,
+            volumes: Vec::new(),
         })
     }
     pub async fn create_restoration(

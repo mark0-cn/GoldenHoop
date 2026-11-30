@@ -337,6 +337,13 @@ def main():
             return call(dict(operation='volume_snapshot_restore', handle=handle, request=request), expect=expect)
         return call(dict(operation='volume_snapshot_restore_reconcile', request=request), expect=expect)
 
+    def drive_restore(binding, action, expect=True):
+        result = call(dict(operation='volume_restore_drive', binding=binding, action=action), expect=expect)
+        if not expect:
+            return result
+        assert re.fullmatch(r'[a-f0-9]{64}', result['binding_sha256'])
+        return result['outcome']
+
     def start_snapshot(handle):
         capture_id = str(uuid.uuid4())
         snapshot_jobs[capture_id] = handle
@@ -389,18 +396,24 @@ def main():
                     reference_sha256=hashlib.sha256(b'goldenhoop.managed-volume.reference.v1\0' + reference).hexdigest(),
                     target=target, mount_name=name, read_only=read_only)
 
-    def creation(slots=None):
+    def creation(slots=None, restore=None):
         now = datetime.datetime.now(datetime.timezone.utc)
         limits = dict(cpu_millis=500, memory_bytes=256 * 1024**2, pids=32)
         create = dict(profile='local-firecracker', image=cfg['image'], resources=limits,
                       ttl_seconds=300, required_capabilities=['commands', 'files', 'pause', 'network_isolation'])
-        sandbox = dict(id=str(uuid.uuid4()), profile=create['profile'], image=create['image'], state='pending',
+        sandbox = dict(id=str(uuid.uuid4()) if restore is None else restore['target'],
+            profile=create['profile'], image=create['image'], state='pending',
             desired_state='running', cleanup='pending', created_at=now.isoformat(),
             expires_at=(now + datetime.timedelta(seconds=300)).isoformat(), observed_at=None,
             resources=limits, metadata={}, reason=None)
         if slots is None:
             slots = [('data', report['volumes'][0], False), ('readonly', report['volumes'][1], True)]
         attachments = [attachment(name, item, read_only, sandbox['id']) for name, item, read_only in slots]
+        if restore is not None:
+            assert len(attachments) == len(restore['slots'])
+            for item, reserved in zip(attachments, restore['slots']):
+                assert item['volume'] == reserved['volume']
+                item['attachment'] = reserved['attachment']
         return dict(operation='create_with_volumes', sandbox=sandbox, request=create, attachments=attachments)
 
     def remove(handle):
@@ -1004,15 +1017,37 @@ for tick in range(2000):
         changed = dict(restore_intent, snapshot=dict(published['reference'], manifest_sha256='0' * 64))
         assert restore_call(changed, handle=maximum, expect=False)['code'] == 'invalid_state'
         assert not any(native_disk(item['volume']).exists() for item in targets)
-        restore_jobs[restore_id] = restore_intent
+        origin = call(dict(operation='volume_restore_bind', capture=published_binding,
+                           reference=published['reference']))
+        assert origin['capture'] == published_binding and origin['reference'] == published['reference']
+        assert origin['destination'] == manifest['intent']['source_store']
+        binding = dict(source=origin, restore=restore_id, target=str(uuid.uuid4()),
+                       slots=[dict(volume=volume, attachment=str(uuid.uuid4())) for volume in targets])
+        unused = dict(binding, restore=str(uuid.uuid4()), target=str(uuid.uuid4()),
+                      slots=[dict(attachment=str(uuid.uuid4()), volume=dict(
+                          item, volume=str(uuid.uuid4()), generation=str(uuid.uuid4()),
+                          creation=str(uuid.uuid4()))) for item in targets])
+        closed = drive_restore(unused, 'reconcile')
+        assert closed['state'] == 'refused' and closed['receipt']['restore'] == unused['restore']
+        assert closed['receipt']['store'] == origin['destination']
+        assert drive_restore(unused, 'reconcile') == closed
+        assert drive_restore(unused, 'start', expect=False)['code'] in ('backend_unavailable', 'invalid_state')
+        assert not any(native_disk(item['volume']['volume']).exists() for item in unused['slots'])
+        wrong_store = dict(binding, source=dict(origin, destination=str(uuid.uuid4())))
+        assert drive_restore(wrong_store, 'start', expect=False)['code'] == 'conflict'
+        restore_jobs[restore_id] = dict(binding=binding, imported=False)
         report['restore_intent'] = restore_intent; save()
-        restored = restore_call(restore_intent, handle=maximum)
-        assert restored['phase'] == 'ready' and restored['restore'] == restore_id
+        imported = drive_restore(binding, 'start')
+        assert imported['state'] == 'imported'
+        restored = dict(restore=restore_id, phase='ready', references=imported['references'])
+        restore_jobs[restore_id]['imported'] = True
         assert len(restored['references']) == len(targets)
-        assert restore_call(restore_intent) == restored
-        crossed = dict(restore_intent, volumes=list(reversed(targets)))
-        assert restore_call(crossed, expect=False)['code'] in ('backend_unavailable', 'conflict', 'invalid_state')
-        assert restore_call(restore_intent, handle=maximum, expect=False)['code'] in ('backend_unavailable', 'conflict')
+        assert drive_restore(binding, 'reconcile') == imported
+        crossed = copy.deepcopy(binding)
+        crossed['slots'][0]['attachment'] = str(uuid.uuid4())
+        assert drive_restore(crossed, 'reconcile', expect=False)['code'] == 'conflict'
+        assert restore_call(restore_intent, expect=False)['code'] == 'conflict'
+        assert drive_restore(binding, 'start', expect=False)['code'] in ('backend_unavailable', 'invalid_state')
         restored_slots = []
         restored_objects = []
         for i, (reference, target, original_slot) in enumerate(zip(restored['references'], targets, manifest['intent']['slots'])):
@@ -1040,7 +1075,8 @@ for tick in range(2000):
                                          sha256=verified_disks[i]['sha256']))
         assert len({(v['device'], v['inode']) for v in restored_objects}) == len(targets)
         case('original_snapshot_import_publishes_the_complete_independent_native_volume_set',
-             dict(status=restored, objects=restored_objects, foreign=foreign_restore))
+             dict(status=restored, objects=restored_objects, foreign=foreign_restore,
+                  bound_restore=binding, unused_id_closure=closed['receipt']))
         retained_publication = call(bound_publication)
         assert retained_publication == publication
         assert call(dict(operation='volume_snapshot_close_unstarted', binding=unused_binding)) == closed_unused
@@ -1085,8 +1121,8 @@ for tick in range(2000):
             item['final_collection'] = collected
         case('original_backings_collected_only_after_all_vm_aliases_and_leases_close', {'volumes': len(report['volumes'])})
         assert not snapshot_files(captured) and not any(native_disk(item['request']['volume']).exists() for item in report['volumes'])
-        assert restore_call(restore_intent) == restored
-        restored_intent = creation(restored_slots)
+        assert drive_restore(binding, 'reconcile') == imported
+        restored_intent = creation(restored_slots, restore=binding)
         report['creation_intents'].append(restored_intent); save()
         flipped = copy.deepcopy(restored_intent)
         flipped['attachments'][1]['read_only'] = False
@@ -1168,11 +1204,11 @@ for tick in range(2000):
                         cleanup_errors.append('original volume snapshot: ' + str(error))
                 for restore_id, intent in list(restore_jobs.items()):
                     try:
-                        claim = store / uuid.UUID(restore_id).hex[:2] / f'restore-{restore_id}.lock'
-                        if claim.exists():
-                            status = restore_call(intent)
-                            assert status['phase'] in ('ready', 'failed'), status
-                            for volume in intent['volumes']:
+                        original = intent['binding']
+                        state = 'imported' if intent['imported'] else drive_restore(original, 'reconcile')['state']
+                        assert state in ('imported', 'refused', 'retired'), state
+                        if state == 'imported':
+                            for volume in [slot['volume'] for slot in original['slots']]:
                                 final = volume_call('collect', volume)
                                 assert final['status']['phase'] == 'collected' and not native_disk(volume['volume']).exists()
                     except Exception as error:

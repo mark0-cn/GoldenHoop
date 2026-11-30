@@ -640,6 +640,14 @@ pub enum DriverCall {
     VolumeSnapshotRestoreReconcile {
         request: crate::volumes::snapshot::VolumeRestoreRequest,
     },
+    VolumeRestoreBind {
+        capture: goldenhoop_runtime::volume_snapshots::VolumeCaptureBinding,
+        reference: goldenhoop_runtime::volume_snapshots::VolumeSnapshotReference,
+    },
+    VolumeRestoreDrive {
+        binding: Box<goldenhoop_runtime::volume_snapshots::VolumeRestoreBinding>,
+        action: goldenhoop_runtime::volume_snapshots::VolumeRestoreAction,
+    },
     RootfsCapture {
         handle: goldenhoop_runtime::RuntimeHandle,
         capture: Uuid,
@@ -815,6 +823,16 @@ pub async fn run_driver_call(config: PathBuf, request: PathBuf) -> Result<serde_
             DriverCall::VolumeSnapshotRestoreReconcile { request } => {
                 serde_json::to_value(driver.volume_snapshot_restore(None, request).await?).unwrap()
             }
+            DriverCall::VolumeRestoreBind { capture, reference } => {
+                serde_json::to_value(driver.bind_volume_restore(&capture, &reference).await?)
+                    .map_err(|_| {
+                        ApiError::new(ErrorCode::Internal, "cannot encode restore source")
+                    })?
+            }
+            DriverCall::VolumeRestoreDrive { binding, action } => serde_json::to_value(
+                driver.volume_restore_drive(&binding, action).await?,
+            )
+            .map_err(|_| ApiError::new(ErrorCode::Internal, "cannot encode restore observation"))?,
             DriverCall::RootfsCapture { handle, capture } => {
                 driver.rootfs_capture(&handle, capture).await?
             }

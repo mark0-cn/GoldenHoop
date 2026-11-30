@@ -3,11 +3,14 @@ use super::*;
 use goldenhoop_protocol::{MIN_MANAGED_VOLUME_BYTES, VolumeMount};
 pub(super) use goldenhoop_runtime::volume_snapshots::{
     VolumeCaptureAction, VolumeCaptureBinding, VolumeCaptureObservation, VolumeCaptureRequest,
+    VolumeRestoreAction, VolumeRestoreBinding, VolumeRestoreObservation, VolumeRestoreSource,
+    VolumeSnapshotReference,
 };
 use goldenhoop_runtime::{
     volume_snapshots::{
         VolumeCaptureArtifact, VolumeCaptureReady, VolumeCaptureRefusalReceipt,
-        VolumeCaptureRuntime, VolumeCaptureState, VolumeSnapshotReference,
+        VolumeCaptureRuntime, VolumeCaptureState, VolumeRestoreImported,
+        VolumeRestoreRefusalReceipt,
     },
     volumes::{ManagedVolumeAttachmentObservation, ManagedVolumeProvisioned, ManagedVolumeSpec},
 };
@@ -25,11 +28,24 @@ enum Reply {
     Collected,
 }
 
+#[derive(Clone, Copy)]
+enum RestoreReply {
+    Lost,
+    Missing,
+    Foreign,
+    Refused,
+    Imported,
+}
+
 pub(super) struct Fixture {
     store: Uuid,
     binds: AtomicUsize,
     replies: std::sync::Mutex<VecDeque<Reply>>,
     calls: std::sync::Mutex<Vec<(VolumeCaptureAction, VolumeCaptureBinding)>>,
+    restore_store: Uuid,
+    restore_replies: std::sync::Mutex<VecDeque<RestoreReply>>,
+    restore_calls: std::sync::Mutex<Vec<(VolumeRestoreAction, VolumeRestoreBinding)>>,
+    pub(super) boots: AtomicUsize,
 }
 
 impl Default for Fixture {
@@ -39,11 +55,78 @@ impl Default for Fixture {
             binds: AtomicUsize::new(0),
             replies: Default::default(),
             calls: Default::default(),
+            restore_store: Uuid::new_v4(),
+            restore_replies: Default::default(),
+            restore_calls: Default::default(),
+            boots: AtomicUsize::new(0),
         }
     }
 }
 
 impl Fixture {
+    pub(super) fn bind_restore(
+        &self,
+        capture: &VolumeCaptureBinding,
+        reference: &VolumeSnapshotReference,
+    ) -> VolumeRestoreSource {
+        VolumeRestoreSource {
+            capture: capture.clone(),
+            reference: reference.clone(),
+            destination: self.restore_store,
+        }
+    }
+    pub(super) fn restore(
+        &self,
+        binding: &VolumeRestoreBinding,
+        action: VolumeRestoreAction,
+    ) -> Result<VolumeRestoreObservation, ApiError> {
+        self.restore_calls
+            .lock()
+            .unwrap()
+            .push((action, binding.clone()));
+        Ok(
+            match self
+                .restore_replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected restore action")
+            {
+                RestoreReply::Lost => return Err(failure()),
+                RestoreReply::Missing => {
+                    return Err(ApiError::new(
+                        ErrorCode::NotFound,
+                        "mock missing restore claim",
+                    ));
+                }
+                RestoreReply::Foreign => {
+                    let mut other = binding.clone();
+                    other.source.destination = Uuid::new_v4();
+                    VolumeRestoreObservation::Refused(VolumeRestoreRefusalReceipt::for_binding(
+                        &other,
+                    )?)
+                }
+                RestoreReply::Refused => VolumeRestoreObservation::Refused(
+                    VolumeRestoreRefusalReceipt::for_binding(binding)?,
+                ),
+                RestoreReply::Imported => {
+                    let volumes = binding
+                        .slots
+                        .iter()
+                        .map(|slot| {
+                            ManagedVolumeProvisioned::from_provider(
+                                &slot.volume,
+                                serde_json::json!({"synthetic_reference": slot.volume.generation}),
+                            )
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    VolumeRestoreObservation::Imported(VolumeRestoreImported::from_provider(
+                        binding, volumes,
+                    )?)
+                }
+            },
+        )
+    }
     pub(super) fn bind(&self, request: &VolumeCaptureRequest) -> VolumeCaptureBinding {
         self.binds.fetch_add(1, Ordering::SeqCst);
         VolumeCaptureBinding {
@@ -113,6 +196,138 @@ impl Fixture {
         };
         VolumeCaptureObservation::from_provider(binding, state)
     }
+}
+
+#[tokio::test]
+async fn volume_restore_worker_restarts_without_reimporting_and_gates_new_mounts_until_boot() {
+    use VolumeRestoreAction::*;
+    use goldenhoop_store::VolumeRestorationPhase as Phase;
+    checked(|original, backend, path| async move {
+        let source = volume_source(&original).await;
+        *backend.volumes.replies.lock().unwrap() = [Reply::Ready].into();
+        let snapshot = original
+            .admit_snapshot(source, &intent(), "capture-restore")
+            .await
+            .unwrap()
+            .snapshot
+            .id;
+        step(&original, snapshot).await.unwrap();
+        let request = RestoreSnapshot {
+            target: CreateSandbox::new(profile().id, "different-image"),
+        };
+        let a = original
+            .admit_restoration(snapshot, &request, "unstarted")
+            .await
+            .unwrap();
+        let b = original
+            .admit_restoration(snapshot, &request, "imported")
+            .await
+            .unwrap();
+        assert!(a.volumes.is_empty() && b.volumes.is_empty());
+        let a = a.sandbox.id;
+        let b = b.sandbox.id;
+        *backend.volumes.restore_replies.lock().unwrap() = [
+            RestoreReply::Lost,
+            RestoreReply::Missing,
+            RestoreReply::Foreign,
+            RestoreReply::Refused,
+            RestoreReply::Lost,
+            RestoreReply::Imported,
+        ]
+        .into();
+        assert!(original.reconcile(a).await.is_err());
+        let left = original
+            .store
+            .volume_restoration(a)
+            .await
+            .unwrap()
+            .unwrap()
+            .binding;
+        original.store.close().await;
+        let resumed = worker(
+            Store::open(&path).await.unwrap(),
+            backend.clone(),
+            original.artifacts.clone(),
+        );
+        let result = AssertUnwindSafe(async {
+            for code in [ErrorCode::NotFound, ErrorCode::Conflict] {
+                let err = resumed.reconcile(a).await.unwrap_err();
+                assert_eq!(err.code, code);
+                resumed.record_error(a, &err).await.unwrap();
+                assert_eq!(
+                    resumed
+                        .store
+                        .volume_restoration(a)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .phase,
+                    Phase::Importing
+                );
+                assert!(
+                    resumed
+                        .store
+                        .delete_snapshot(snapshot, "delete")
+                        .await
+                        .is_err()
+                );
+            }
+            assert_eq!(backend.volumes.boots.load(Ordering::SeqCst), 0);
+            resumed.reconcile(a).await.unwrap();
+            resumed.reconcile(a).await.unwrap();
+            let closed = resumed.store.restored(a).await.unwrap();
+            assert_eq!(closed.sandbox.cleanup, CleanupState::Complete);
+            assert_eq!(closed.operation.state, OperationState::Failed);
+            assert!(closed.volumes.is_empty());
+            assert!(resumed.reconcile(b).await.is_err());
+            let right = resumed
+                .store
+                .volume_restoration(b)
+                .await
+                .unwrap()
+                .unwrap()
+                .binding;
+            resumed.reconcile(b).await.unwrap();
+            let materialized = resumed.store.restored(b).await.unwrap();
+            assert_eq!(materialized.operation.state, OperationState::Running);
+            assert!(materialized.volumes.is_empty());
+            assert_eq!(backend.volumes.boots.load(Ordering::SeqCst), 0);
+            resumed.reconcile(b).await.unwrap();
+            let ready = resumed.store.restored(b).await.unwrap();
+            assert_eq!(ready.operation.state, OperationState::Succeeded);
+            assert_eq!(ready.sandbox.state, SandboxState::Running);
+            assert_eq!(ready.volumes.len(), 1);
+            assert_eq!(ready.volumes[0].volume_id, right.slots[0].volume.volume);
+            assert_eq!(
+                *backend.volumes.restore_calls.lock().unwrap(),
+                [
+                    (Start, left.clone()),
+                    (Reconcile, left.clone()),
+                    (Reconcile, left.clone()),
+                    (Reconcile, left),
+                    (Start, right.clone()),
+                    (Reconcile, right)
+                ],
+            );
+            assert_eq!(backend.volumes.boots.load(Ordering::SeqCst), 1);
+            assert_ne!(ready.sandbox.id, source);
+            assert_eq!(backend.removals.load(Ordering::SeqCst), 0);
+            assert!(
+                resumed
+                    .store
+                    .delete_snapshot(snapshot, "delete")
+                    .await
+                    .is_ok()
+            );
+        })
+        .catch_unwind()
+        .await;
+        resumed.store.close().await;
+        if let Err(err) = result {
+            std::panic::resume_unwind(err);
+        }
+    })
+    .await;
 }
 
 async fn volume_source(worker: &Worker) -> Uuid {

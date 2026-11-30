@@ -11,7 +11,10 @@ pub mod snapshot;
 #[cfg(target_os = "linux")]
 mod native;
 #[cfg(target_os = "linux")]
-pub(crate) use native::{NativeNamedVolumeBoot, VolumeBootBinding, volume_probe_mount_identity};
+pub(crate) use native::{
+    BoundVolumeRestoreOutcome, NativeNamedVolumeBoot, VolumeBootBinding,
+    volume_probe_mount_identity,
+};
 #[cfg(target_os = "linux")]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,6 +59,20 @@ impl NativeVolumeReference {
     #[cfg(target_os = "linux")]
     pub(crate) fn is_restored(&self) -> bool {
         self.restored.is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn matches_restore(
+        &self,
+        binding: &goldenhoop_runtime::volume_snapshots::VolumeRestoreBinding,
+        slot: usize,
+    ) -> bool {
+        self.store == binding.source.destination
+            && self.restored.as_ref().is_some_and(|origin| {
+                origin.restore == binding.restore
+                    && origin.snapshot == binding.source.reference
+                    && origin.slot == slot
+            })
     }
 
     pub fn validate_for(&self, request: &ManagedVolumeRequest) -> Result<(), ApiError> {

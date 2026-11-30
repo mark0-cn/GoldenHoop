@@ -33,6 +33,11 @@ impl Store {
         &self,
         mut value: SnapshotRestored,
     ) -> Result<SnapshotRestored, ApiError> {
+        if let Some(current) = self.volume_restored(value.sandbox.id).await? {
+            // Keep the operation and its newly available mount inventory in
+            // the same database snapshot.
+            return Ok(current);
+        }
         self.redact_template_sandbox(&mut value.sandbox).await?;
         value.operation = self.public_operation(value.operation.id).await?;
         for retained in &mut value.executions {

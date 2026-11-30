@@ -2,7 +2,10 @@
 //! backing path, lease receipt, or native restore authority.
 use crate::{
     RuntimeHandle,
-    volumes::{ManagedVolumeAttachment, ManagedVolumeProvisioned, ManagedVolumeRequest},
+    volumes::{
+        ManagedVolumeAttachment, ManagedVolumeCollected, ManagedVolumeProvisioned,
+        ManagedVolumeRequest,
+    },
 };
 use goldenhoop_protocol::{ApiError, ErrorCode, MAX_SANDBOX_VOLUMES};
 use serde::{Deserialize, Serialize};
@@ -519,4 +522,101 @@ impl VolumeRestoreImported {
     pub fn volumes(&self) -> &[ManagedVolumeProvisioned] {
         &self.volumes
     }
+}
+
+/// Durable proof that the exact restore ID was closed before native import.
+/// The provider must permanently exclude any later attempt to claim that ID.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeRestoreRefusalReceipt {
+    pub format: u16,
+    pub installation: Uuid,
+    pub restore: Uuid,
+    pub target: Uuid,
+    pub store: Uuid,
+    pub binding_sha256: String,
+}
+
+impl VolumeRestoreRefusalReceipt {
+    pub fn for_binding(binding: &VolumeRestoreBinding) -> Result<Self, ApiError> {
+        Ok(Self {
+            format: 1,
+            installation: binding.source.reference.installation,
+            restore: binding.restore,
+            target: binding.target,
+            store: binding.source.destination,
+            binding_sha256: binding.fingerprint()?,
+        })
+    }
+
+    pub fn validate_for(&self, binding: &VolumeRestoreBinding) -> Result<(), ApiError> {
+        if self != &Self::for_binding(binding)? {
+            return Err(conflict(
+                "volume restore refusal differs from its original binding",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Positive physical closure for each member of a restore that started and
+/// failed, bound to the same whole-group admission.
+#[derive(Clone, Debug)]
+pub struct VolumeRestoreRetired {
+    target: Uuid,
+    binding_sha256: String,
+    volumes: Vec<ManagedVolumeCollected>,
+}
+
+impl VolumeRestoreRetired {
+    pub fn from_provider(
+        binding: &VolumeRestoreBinding,
+        volumes: Vec<ManagedVolumeCollected>,
+    ) -> Result<Self, ApiError> {
+        let value = Self {
+            target: binding.target,
+            binding_sha256: binding.fingerprint()?,
+            volumes,
+        };
+        value.validate_for(binding)?;
+        Ok(value)
+    }
+
+    pub fn validate_for(&self, binding: &VolumeRestoreBinding) -> Result<(), ApiError> {
+        if self.target != binding.target
+            || self.binding_sha256 != binding.fingerprint()?
+            || self.volumes.len() != binding.slots.len()
+        {
+            return Err(conflict(
+                "volume restore cleanup differs from its original group",
+            ));
+        }
+        for (proof, member) in self.volumes.iter().zip(&binding.slots) {
+            proof.validate_for(&member.volume)?;
+        }
+        Ok(())
+    }
+
+    pub fn target(&self) -> Uuid {
+        self.target
+    }
+
+    pub fn volumes(&self) -> &[ManagedVolumeCollected] {
+        &self.volumes
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VolumeRestoreAction {
+    Start,
+    Reconcile,
+}
+
+#[derive(Clone, Debug)]
+pub enum VolumeRestoreObservation {
+    Pending,
+    Imported(VolumeRestoreImported),
+    Refused(VolumeRestoreRefusalReceipt),
+    Retired(VolumeRestoreRetired),
 }

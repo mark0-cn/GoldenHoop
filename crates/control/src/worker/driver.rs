@@ -3,6 +3,8 @@ use super::*;
 use async_trait::async_trait;
 use goldenhoop_runtime::volume_snapshots::{
     VolumeCaptureAction, VolumeCaptureBinding, VolumeCaptureObservation, VolumeCaptureRequest,
+    VolumeRestoreAction, VolumeRestoreBinding, VolumeRestoreObservation, VolumeRestoreSource,
+    VolumeSnapshotReference,
 };
 use goldenhoop_runtime::volumes::ManagedVolumeAttachment;
 use std::path::PathBuf;
@@ -72,6 +74,26 @@ pub(super) trait WorkerDriver: SandboxRuntime {
             "this backend has no verified volume snapshot store",
         ))
     }
+    async fn bind_volume_restore(
+        &self,
+        _capture: &VolumeCaptureBinding,
+        _reference: &VolumeSnapshotReference,
+    ) -> Result<VolumeRestoreSource, ApiError> {
+        Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "this backend has no verified volume restore store",
+        ))
+    }
+    async fn advance_volume_restore(
+        &self,
+        _binding: &VolumeRestoreBinding,
+        _action: VolumeRestoreAction,
+    ) -> Result<VolumeRestoreObservation, ApiError> {
+        Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "this backend has no verified volume restore store",
+        ))
+    }
     async fn profile_snapshot(&self) -> RuntimeProfile;
     async fn reap_expired(&self) -> Result<Vec<Uuid>, ApiError>;
     fn protected_docker(&self) -> Result<&DockerDriver, ApiError> {
@@ -98,6 +120,20 @@ impl WorkerDriver for DockerDriver {
 #[cfg(target_os = "linux")]
 #[async_trait]
 impl WorkerDriver for goldenhoop_firecracker::lifecycle::FirecrackerDriver {
+    async fn bind_volume_restore(
+        &self,
+        capture: &VolumeCaptureBinding,
+        reference: &VolumeSnapshotReference,
+    ) -> Result<VolumeRestoreSource, ApiError> {
+        self.bind_volume_restore(capture, reference).await
+    }
+    async fn advance_volume_restore(
+        &self,
+        binding: &VolumeRestoreBinding,
+        action: VolumeRestoreAction,
+    ) -> Result<VolumeRestoreObservation, ApiError> {
+        self.advance_volume_restore(binding, action).await
+    }
     async fn bind_volume_capture(
         &self,
         request: &VolumeCaptureRequest,

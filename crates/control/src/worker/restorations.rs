@@ -3,6 +3,7 @@ use super::*;
 use goldenhoop_store::StoredRestoration;
 #[cfg(test)]
 mod tests;
+mod volumes;
 
 pub(super) async fn create(
     State(worker): State<Arc<Worker>>,
@@ -71,18 +72,12 @@ impl Worker {
                 )
             })?;
         let rootfs = snapshot.snapshot.kind == SnapshotKind::Rootfs;
-        if snapshot.snapshot.kind == SnapshotKind::Volumes {
-            return Err(ApiError::new(
-                ErrorCode::UnsupportedCapability,
-                "volume restoration is not implemented",
-            ));
-        }
         require_capability(
             profile,
-            if rootfs {
-                Capability::RootfsSnapshot
-            } else {
-                Capability::MemorySnapshot
+            match snapshot.snapshot.kind {
+                SnapshotKind::Rootfs => Capability::RootfsSnapshot,
+                SnapshotKind::MemoryAndDisk => Capability::MemorySnapshot,
+                SnapshotKind::Volumes => Capability::VolumeSnapshot,
             },
         )?;
         goldenhoop_core::validate_create(profile, &request.target)?;
@@ -98,6 +93,11 @@ impl Worker {
                 "restoration driver is unavailable",
             )
         })?;
+        if snapshot.snapshot.kind == SnapshotKind::Volumes {
+            return self
+                .admit_volume_restoration(id, profile, request, key, driver.as_ref())
+                .await;
+        }
         let source = self
             .store
             .sandbox(snapshot.snapshot.source_sandbox_id)

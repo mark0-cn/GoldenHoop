@@ -4,14 +4,18 @@ use super::recovery::{ManagerRecovery, PathIdentity};
 use super::*;
 use crate::{
     api::{PeerIdentity, authenticated_socket},
-    volumes::snapshot::{VolumeSnapshotPhase, VolumeSnapshotStatus},
+    volumes::{
+        BoundVolumeRestoreOutcome,
+        snapshot::{VolumeSnapshotPhase, VolumeSnapshotStatus},
+    },
     vsock::read_frame,
 };
 use async_trait::async_trait;
 use goldenhoop_runtime::volume_snapshots::{
     VolumeCaptureAction, VolumeCaptureArtifact, VolumeCaptureBinding, VolumeCaptureObservation,
     VolumeCaptureReady, VolumeCaptureRefusalReceipt, VolumeCaptureRequest, VolumeCaptureRuntime,
-    VolumeCaptureState, VolumeSnapshotReference,
+    VolumeCaptureState, VolumeRestoreAction, VolumeRestoreBinding, VolumeRestoreImported,
+    VolumeRestoreObservation, VolumeRestoreRetired, VolumeRestoreSource, VolumeSnapshotReference,
 };
 use goldenhoop_runtime::*;
 use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
@@ -96,6 +100,13 @@ pub(super) struct VolumeDrive {
     pub(super) store: Uuid,
     pub(super) request_sha256: String,
     pub(super) outcome: VolumeDriveOutcome,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct VolumeRestoreDrive {
+    pub(super) binding_sha256: String,
+    pub(super) outcome: BoundVolumeRestoreOutcome,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -191,7 +202,8 @@ fn deadline(call: &DriverCall) -> Duration {
         | DriverCall::RootfsPinClose { .. } => 45,
         DriverCall::Reap | DriverCall::ManagedVolume { .. } => 240,
         DriverCall::VolumeSnapshotRestore { .. }
-        | DriverCall::VolumeSnapshotRestoreReconcile { .. } => 930,
+        | DriverCall::VolumeSnapshotRestoreReconcile { .. }
+        | DriverCall::VolumeRestoreDrive { .. } => 930,
         _ => 20,
     })
 }
@@ -678,6 +690,122 @@ impl FirecrackerDriver {
             },
         };
         VolumeCaptureObservation::from_provider(binding, state)
+    }
+
+    pub async fn bind_volume_restore(
+        &self,
+        capture: &VolumeCaptureBinding,
+        reference: &VolumeSnapshotReference,
+    ) -> std::result::Result<VolumeRestoreSource, ApiError> {
+        let value: VolumeRestoreSource = self
+            .call(DriverCall::VolumeRestoreBind {
+                capture: capture.clone(),
+                reference: reference.clone(),
+            })
+            .await?;
+        value.validate()?;
+        if value.capture != *capture
+            || value.reference != *reference
+            || reference.installation != self.cfg.installation_id
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "native volume restore admission differs",
+            ));
+        }
+        Ok(value)
+    }
+
+    pub(super) async fn volume_restore_drive(
+        &self,
+        binding: &VolumeRestoreBinding,
+        action: VolumeRestoreAction,
+    ) -> std::result::Result<VolumeRestoreDrive, ApiError> {
+        let hash = binding.fingerprint()?;
+        let drive: VolumeRestoreDrive = self
+            .call(DriverCall::VolumeRestoreDrive {
+                binding: Box::new(binding.clone()),
+                action,
+            })
+            .await?;
+        if drive.binding_sha256 != hash
+            || binding.source.reference.installation != self.cfg.installation_id
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "native restore observation differs from dispatch",
+            ));
+        }
+        Ok(drive)
+    }
+
+    pub async fn advance_volume_restore(
+        &self,
+        binding: &VolumeRestoreBinding,
+        action: VolumeRestoreAction,
+    ) -> std::result::Result<VolumeRestoreObservation, ApiError> {
+        use goldenhoop_runtime::volumes::{ManagedVolumeCollected, ManagedVolumeProvisioned};
+        let wrong = || {
+            ApiError::new(
+                ErrorCode::Conflict,
+                "native restore observation crosses its original group",
+            )
+        };
+        match self.volume_restore_drive(binding, action).await?.outcome {
+            BoundVolumeRestoreOutcome::Pending => Ok(VolumeRestoreObservation::Pending),
+            BoundVolumeRestoreOutcome::Refused { receipt }
+                if action == VolumeRestoreAction::Reconcile =>
+            {
+                receipt.validate_for(binding)?;
+                Ok(VolumeRestoreObservation::Refused(receipt))
+            }
+            BoundVolumeRestoreOutcome::Imported { references } => {
+                if references.len() != binding.slots.len() {
+                    return Err(wrong());
+                }
+                let proofs = references
+                    .iter()
+                    .zip(&binding.slots)
+                    .enumerate()
+                    .map(|(index, (reference, slot))| {
+                        reference.validate_for(&slot.volume)?;
+                        if !reference.matches_restore(binding, index) {
+                            return Err(wrong());
+                        }
+                        ManagedVolumeProvisioned::from_provider(&slot.volume, reference.value()?)
+                    })
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                Ok(VolumeRestoreObservation::Imported(
+                    VolumeRestoreImported::from_provider(binding, proofs)?,
+                ))
+            }
+            BoundVolumeRestoreOutcome::Retired { receipts } => {
+                if receipts.len() != binding.slots.len() {
+                    return Err(wrong());
+                }
+                let proofs = receipts
+                    .into_iter()
+                    .zip(&binding.slots)
+                    .map(|(receipt, slot)| {
+                        if receipt["format"] != 1
+                            || receipt["store"] != binding.source.destination.to_string()
+                            || receipt["restore"] != binding.restore.to_string()
+                            || receipt["volume"] != slot.volume.volume.to_string()
+                            || receipt["generation"] != slot.volume.generation.to_string()
+                            || receipt["backing_absent"] != true
+                            || receipt["all_native_leases_closed"] != true
+                        {
+                            return Err(wrong());
+                        }
+                        ManagedVolumeCollected::from_provider(&slot.volume, receipt)
+                    })
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                Ok(VolumeRestoreObservation::Retired(
+                    VolumeRestoreRetired::from_provider(binding, proofs)?,
+                ))
+            }
+            _ => Err(wrong()),
+        }
     }
 
     pub async fn create_prepared_with_volumes(
@@ -1322,6 +1450,12 @@ async fn dispatch(
         ),
         DriverCall::VolumeSnapshotRestoreReconcile { request } => {
             serde_json::to_value(engine.volume_snapshot_restore(None, request).await?)
+        }
+        DriverCall::VolumeRestoreBind { capture, reference } => {
+            serde_json::to_value(engine.bind_volume_restore(&capture, &reference).await?)
+        }
+        DriverCall::VolumeRestoreDrive { binding, action } => {
+            serde_json::to_value(engine.volume_restore_drive(*binding, action).await?)
         }
         DriverCall::RootfsCapture { handle, capture } => {
             Ok(engine.rootfs_capture(&handle, capture).await?)
