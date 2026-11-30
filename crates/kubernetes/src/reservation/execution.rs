@@ -42,6 +42,7 @@ pub(crate) struct InventoryTarget {
     pub(crate) terminating: Option<(String, NativePodExit)>,
     pub(crate) running: Option<(String, ExecutionTarget)>,
     pub(crate) binding: Option<NativePodBinding>,
+    pub(crate) volume_mounts: Vec<crate::KubernetesVolumeMount>,
 }
 
 impl Reconciler {
@@ -51,6 +52,7 @@ impl Reconciler {
         &self,
         name: &str,
         uid: Uuid,
+        after_exit: bool,
     ) -> Result<InventoryTarget, NodeExecError> {
         if uid.is_nil()
             || !name
@@ -85,6 +87,26 @@ impl Reconciler {
         let mut terminating = None;
         let mut running = None;
         match status.phase {
+            AllocationPhase::Releasing | AllocationPhase::Released if after_exit => {
+                if !allocation.finalizers().iter().any(|f| f == FINALIZER)
+                    || allocation.spec.volume_mounts.is_empty()
+                    || !status
+                        .termination
+                        .as_ref()
+                        .is_some_and(|receipt| receipt.matches(&uid_string, Some(node)))
+                {
+                    return Err(NodeExecError::OriginalUnavailable);
+                }
+                let pods = Api::<Pod>::namespaced(self.client.clone(), &self.scope.namespace);
+                if pods
+                    .get_opt(name)
+                    .await
+                    .map_err(ReconcileError::from)?
+                    .is_some()
+                {
+                    return Err(NodeExecError::OriginalUnavailable);
+                }
+            }
             AllocationPhase::Releasing | AllocationPhase::Released => {
                 if !allocation.finalizers().iter().any(|f| f == FINALIZER) {
                     return Err(NodeExecError::OriginalUnavailable);
@@ -131,8 +153,9 @@ impl Reconciler {
                 }
             }
             AllocationPhase::Collected
-                if allocation.metadata.deletion_timestamp.is_some()
-                    || Utc::now() >= allocation.spec.expires_at => {}
+                if !after_exit
+                    && (allocation.metadata.deletion_timestamp.is_some()
+                        || Utc::now() >= allocation.spec.expires_at) => {}
             _ => return Err(NodeExecError::OriginalUnavailable),
         }
         Ok(InventoryTarget {
@@ -144,6 +167,7 @@ impl Reconciler {
             terminating,
             running,
             binding: status.native_binding.clone(),
+            volume_mounts: allocation.spec.volume_mounts,
         })
     }
 

@@ -104,6 +104,9 @@ pub struct AllocationSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 64, max = 32768))]
     pub host_task_limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 8))]
+    pub volume_mounts: Vec<crate::KubernetesVolumeMount>,
     pub image: String,
     #[schemars(range(min = 1, max = 64000))]
     pub cpu_millis: u32,
@@ -143,11 +146,14 @@ pub struct AllocationStatus {
     pub native_binding: Option<NativePodBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub termination: Option<PodTerminationReceipt>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub volume_mounts_collected: bool,
 }
 
 impl AllocationStatus {
     pub(crate) fn closed(&self, spec: &AllocationSpec) -> bool {
         self.phase == AllocationPhase::Collected
+            && (spec.volume_mounts.is_empty() || self.volume_mounts_collected)
             && if spec.confirm_native_exit {
                 match self.pod_uid.as_deref() {
                     None => {
@@ -219,6 +225,14 @@ pub fn allocation_crd() -> CustomResourceDefinition {
             message: Some("the original running Pod binding is immutable".into()),
             ..Default::default()
         },
+        ValidationRule {
+            rule: "!(has(self.spec.volumeMounts) && size(self.spec.volumeMounts) > 0 &&
+                   has(self.status) && self.status.phase == 'collected') ||
+                   (has(self.status.volumeMountsCollected) && self.status.volumeMountsCollected)"
+                .into(),
+            message: Some("collection requires the original volume mount closure".into()),
+            ..Default::default()
+        },
     ]);
     crd
 }
@@ -236,6 +250,8 @@ pub struct Scope {
     /// Only this administrator-pinned image can run the guest supervisor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_volumes: Option<crate::KubernetesVolumeScope>,
 }
 
 impl Scope {
@@ -259,6 +275,15 @@ impl Scope {
                 .agent_image
                 .as_ref()
                 .is_some_and(|image| self.gvisor_loopback.is_none() || !digest_pinned(image))
+            || self.managed_volumes.as_ref().is_some_and(|volumes| {
+                volumes.validate().is_err()
+                    || self.gvisor_loopback.is_none()
+                    || self.agent_image.is_none()
+                    || volumes.mount_driver_uid.is_none()
+                    || volumes.namespace != self.namespace
+                    || volumes.namespace_uid.to_string() != self.namespace_uid
+                    || volumes.installation_id != self.installation_id
+            })
         {
             Err(ReconcileError::Ownership)
         } else {
@@ -301,6 +326,8 @@ pub enum ReconcileError {
     AdmissionUnverified,
     #[error("the dedicated namespace does not have the expected default-deny network policy")]
     NetworkUnverified,
+    #[error("original Kubernetes volume attachment or collection is unverified")]
+    VolumeUnverified,
     #[error("reservation observation timed out")]
     Deadline,
 }
@@ -386,11 +413,20 @@ impl Reconciler {
                     }
                 }
                 self.verify_class(&allocation.spec).await?;
+                crate::volume::verify_mount_backings(
+                    &self.client,
+                    &self.scope,
+                    &allocation.spec.volume_mounts,
+                )
+                .await?;
                 crate::network::prove_default_deny(&self.scope, &self.client).await?;
                 if Utc::now() >= allocation.spec.expires_at {
                     return Ok(Outcome::CollectionPending);
                 }
                 let pod = intent.pod(&allocation.spec);
+                if !allocation.spec.volume_mounts.is_empty() {
+                    crate::volume::prove_mount_policy(&self.scope, &pods, &pod).await?;
+                }
                 let preview = crate::admission::prove_admission(&self.scope, &pods, &pod).await?;
                 if !intent.owns_metadata(&preview) {
                     return Err(ReconcileError::Ownership);
@@ -440,6 +476,7 @@ impl Reconciler {
                 node_name,
                 native_binding,
                 termination,
+                ..
             }) if guarded && !uid.is_empty() => {
                 let phase = *phase;
                 let uid = uid.clone();
@@ -483,6 +520,7 @@ impl Reconciler {
                                 node_name: node.map(str::to_owned),
                                 native_binding,
                                 termination: termination.clone(),
+                                volume_mounts_collected: false,
                             },
                         )
                         .await?;
@@ -530,6 +568,30 @@ impl Reconciler {
                             .is_some_and(|receipt| receipt.matches(&uid, recorded_node.as_deref()))
                     {
                         return Ok(Outcome::CollectionPending);
+                    }
+                    if !allocation.spec.volume_mounts.is_empty()
+                        && let Some(node) = recorded_node.as_deref()
+                    {
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            let _ = node;
+                            return Ok(Outcome::CollectionPending);
+                        }
+                        #[cfg(target_os = "linux")]
+                        {
+                            let Some(router) = self.node_router.as_ref() else {
+                                return Ok(Outcome::CollectionPending);
+                            };
+                            let pod_uid =
+                                Uuid::parse_str(&uid).map_err(|_| ReconcileError::Ownership)?;
+                            if router
+                                .confirm_volume_closure(name, &intent.allocation_uid, pod_uid, node)
+                                .await
+                                .is_err()
+                            {
+                                return Ok(Outcome::CollectionPending);
+                            }
+                        }
                     }
                     write_status(
                         &allocations,
@@ -623,6 +685,12 @@ impl Reconciler {
             return Err(ReconcileError::Isolation);
         }
         self.verify_class(&allocation.spec).await?;
+        crate::volume::verify_mount_backings(
+            &self.client,
+            &self.scope,
+            &allocation.spec.volume_mounts,
+        )
+        .await?;
         crate::network::prove_default_deny(&self.scope, &self.client).await?;
         let patch = crate::admission::release_patch(pod, uid)?;
         {
@@ -764,6 +832,7 @@ impl Intent {
             || (spec.confirm_native_exit && (!spec.activate || spec.isolation != Isolation::Gvisor))
             || (spec.supervised_agent && !spec.confirm_native_exit)
             || !spec.valid_host_task_limit()
+            || !valid_volume_mounts(spec, scope)
             || spec
                 .loopback_guard_image
                 .as_ref()
@@ -846,8 +915,14 @@ impl Intent {
         let mut volumes = None;
         if self.supervised_agent {
             annotations.insert(AGENT_ANNOTATION.into(), AGENT_MODE.into());
-            let (guest, mounts) = supervisor::project(&mut workload);
+            let (guest, mut mounts) = supervisor::project(&mut workload);
             pod_security = guest;
+            crate::volume::project_mounts(
+                &mut workload,
+                &mut pod_security,
+                &mut mounts,
+                &spec.volume_mounts,
+            );
             volumes = Some(mounts);
         }
         let init_containers = spec.loopback_guard_image.as_deref().map(|image| {
@@ -1046,6 +1121,17 @@ pub(crate) fn digest_pinned(image: &str) -> bool {
     })
 }
 
+pub(crate) fn valid_volume_mounts(spec: &AllocationSpec, scope: &Scope) -> bool {
+    spec.volume_mounts.is_empty()
+        || (spec.submission_id.is_some()
+            && spec.supervised_agent
+            && spec.confirm_native_exit
+            && spec.host_task_limit.is_some()
+            && spec.activate
+            && spec.isolation == Isolation::Gvisor
+            && crate::volume::mount_set_valid(scope, &spec.volume_mounts))
+}
+
 fn lower_hex(value: &str) -> bool {
     value
         .bytes()
@@ -1080,6 +1166,8 @@ async fn write_status(
         .status
         .as_ref()
         .and_then(|status| status.native_binding.clone());
+    let volume_mounts_collected =
+        phase == AllocationPhase::Collected && !allocation.spec.volume_mounts.is_empty();
     replace_status(
         api,
         allocation,
@@ -1089,6 +1177,7 @@ async fn write_status(
             node_name,
             native_binding,
             termination,
+            volume_mounts_collected,
         },
     )
     .await

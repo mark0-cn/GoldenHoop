@@ -87,6 +87,9 @@ impl DurableKubeVolumes {
         }
         db(sqlx::query("SELECT plan FROM goldenhoop_kube_volumes_v1 LIMIT 0").execute(&pool))
             .await?;
+        if native.scope().mount_driver_uid.is_some() {
+            db(verify_attachment_schema(&pool)).await?;
+        }
         native.verify_namespace().await?;
         Ok(Self { pool, native })
     }
@@ -94,8 +97,11 @@ impl DurableKubeVolumes {
     fn plan(&self, intent: &KubernetesVolumeIntent) -> Result<Plan, VolumeError> {
         let scope = self.native.scope();
         intent.validate(scope)?;
+        let mut scope = scope.clone();
+        // Provisioning receipts remain readable when attachment is enabled.
+        scope.mount_driver_uid = None;
         Ok(Plan {
-            scope: scope.clone(),
+            scope,
             original: intent.clone(),
         })
     }
@@ -124,6 +130,39 @@ impl DurableKubeVolumes {
         intent: &KubernetesVolumeIntent,
     ) -> Result<KubernetesVolumeRecord, VolumeError> {
         self.read(&self.plan(intent)?).await
+    }
+
+    pub async fn prepare_mount(
+        &self,
+        intent: &KubernetesVolumeIntent,
+        attachment_id: Uuid,
+        mount_name: String,
+        read_only: bool,
+    ) -> Result<KubernetesVolumeMount, VolumeError> {
+        if attachment_id.is_nil()
+            || !goldenhoop_protocol::valid_volume_mount_name(&mount_name)
+            || self.native.scope().mount_driver_uid.is_none()
+        {
+            return Err(VolumeError::Intent);
+        }
+        let record = self.record(intent).await?;
+        let backing = record
+            .backing
+            .filter(|_| record.phase == KubernetesVolumePhase::Ready)
+            .ok_or(VolumeError::Conflict)?;
+        self.native.verify_namespace().await?;
+        self.native.verify_ready(intent, &backing).await?;
+        let csi_handle = self.native.csi_handle(intent, &backing).await?;
+        Ok(KubernetesVolumeMount {
+            attachment_id,
+            volume: intent.clone(),
+            claim_uid: backing.claim_uid,
+            persistent_volume: backing.persistent_volume,
+            persistent_volume_uid: backing.persistent_volume_uid,
+            csi_handle,
+            mount_name,
+            read_only,
+        })
     }
 
     /// Close the create gate even if no provider preparation reached PostgreSQL.
@@ -278,5 +317,13 @@ async fn db<T>(future: impl Future<Output = Result<T, sqlx::Error>>) -> Result<T
     timeout(DB_BUDGET, future)
         .await
         .map_err(|_| VolumeError::Deadline)?
-        .map_err(Into::into)
+        .map_err(|error| {
+            if error.as_database_error().and_then(|db| db.constraint())
+                == Some("goldenhoop_kube_volume_one_holder")
+            {
+                VolumeError::Conflict
+            } else {
+                VolumeError::Database(error)
+            }
+        })
 }

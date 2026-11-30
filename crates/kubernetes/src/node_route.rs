@@ -186,10 +186,12 @@ impl NodeRouter {
         &self,
         allocation: &str,
         pod_uid: Uuid,
+        after_exit: bool,
     ) -> Result<InventoryTarget, RouteError> {
         timeout(
             PLACEMENT_BUDGET,
-            self.reader.inventory_target(allocation, pod_uid),
+            self.reader
+                .inventory_target(allocation, pod_uid, after_exit),
         )
         .await
         .map_err(|_| RouteError::Placement)?
@@ -206,11 +208,12 @@ impl NodeRouter {
         allocation: &str,
         pod_uid: Uuid,
     ) -> Result<NodeInventory, RouteError> {
-        let target = self.observed_target(allocation, pod_uid).await?;
-        let response = self.request_observation(&target, None).await?;
+        let target = self.observed_target(allocation, pod_uid, false).await?;
+        let response = self.request_observation(&target, None, false).await?;
         let sample = response.sample.ok_or(RouteError::ObservationUnconfirmed)?;
         if response.confirmed_exit.is_some()
             || response.bound_runtime.is_some()
+            || response.volume_mounts_closed
             || sample.sandboxes as usize > INVENTORY_LIMIT
             || sample.containers as usize > INVENTORY_LIMIT
             || sample.ready_sandboxes > sample.sandboxes
@@ -238,7 +241,7 @@ impl NodeRouter {
     ) -> Result<(), RouteError> {
         let pod_uid = Uuid::parse_str(&receipt.pod_uid).map_err(|_| RouteError::Intent)?;
         let exit = receipt.exit.as_ref().ok_or(RouteError::Intent)?;
-        let target = self.observed_target(allocation, pod_uid).await?;
+        let target = self.observed_target(allocation, pod_uid, false).await?;
         if target.allocation_uid != allocation_uid
             || target.binding.as_ref() != binding
             || !target
@@ -268,10 +271,12 @@ impl NodeRouter {
                     container_id: exit.container_id.clone(),
                     bind_running: false,
                 }),
+                false,
             )
             .await?;
         if response.sample.is_some()
             || response.bound_runtime.is_some()
+            || response.volume_mounts_closed
             || !response.confirmed_exit.is_some_and(|confirmed| {
                 confirmed.pod_version == pod_version
                     && confirmed.container_id == exit.container_id
@@ -294,7 +299,7 @@ impl NodeRouter {
         container_id: &str,
     ) -> Result<NativePodBinding, RouteError> {
         let uid = Uuid::parse_str(pod_uid).map_err(|_| RouteError::Intent)?;
-        let target = self.observed_target(allocation, uid).await?;
+        let target = self.observed_target(allocation, uid, false).await?;
         if target.allocation_uid != allocation_uid
             || target.binding.is_some()
             || !target.running.as_ref().is_some_and(|(version, execution)| {
@@ -311,6 +316,7 @@ impl NodeRouter {
                     container_id: container_id.to_owned(),
                     bind_running: true,
                 }),
+                false,
             )
             .await?;
         let bound = response
@@ -318,9 +324,11 @@ impl NodeRouter {
             .ok_or(RouteError::ObservationUnconfirmed)?;
         if response.sample.is_some()
             || response.confirmed_exit.is_some()
+            || response.volume_mounts_closed
             || bound.pod_version != pod_version
             || bound.container_id != container_id
             || !crate::reservation::native_id(&bound.runtime_id)
+            || bound.volume_mounts_verified == target.volume_mounts.is_empty()
         {
             return Err(RouteError::ObservationUnconfirmed);
         }
@@ -338,10 +346,48 @@ impl NodeRouter {
         })
     }
 
+    pub(crate) async fn confirm_volume_closure(
+        &self,
+        allocation: &str,
+        allocation_uid: &str,
+        pod_uid: Uuid,
+        original_node: &str,
+    ) -> Result<(), RouteError> {
+        let target = self.observed_target(allocation, pod_uid, true).await?;
+        if target.allocation_uid != allocation_uid
+            || target.node != original_node
+            || target.volume_mounts.is_empty()
+        {
+            return Err(RouteError::Placement);
+        }
+        let pin = self
+            .nodes
+            .get(original_node)
+            .ok_or(RouteError::Placement)?
+            .pin;
+        if target
+            .binding
+            .as_ref()
+            .is_some_and(|b| b.certificate_sha256 != hex::encode(pin))
+        {
+            return Err(RouteError::Denied);
+        }
+        let response = self.request_observation(&target, None, true).await?;
+        if !response.volume_mounts_closed
+            || response.sample.is_some()
+            || response.confirmed_exit.is_some()
+            || response.bound_runtime.is_some()
+        {
+            return Err(RouteError::ObservationUnconfirmed);
+        }
+        Ok(())
+    }
+
     async fn request_observation(
         &self,
         target: &InventoryTarget,
         exit: Option<ExitQuery>,
+        want_volume_closure: bool,
     ) -> Result<ObserveResponse, RouteError> {
         let destination = self.nodes.get(&target.node).ok_or(RouteError::Placement)?;
         let channel = destination.connect(Arc::clone(&self.tls)).await?;
@@ -369,6 +415,7 @@ impl NodeRouter {
             allocation_uid: target.allocation_uid.clone(),
             pod_uid: uid.clone(),
             exit,
+            want_volume_closure,
         });
         request.set_timeout(budget);
         let response: ObserveResponse = timeout(
@@ -593,6 +640,8 @@ struct ObserveRequest {
     pod_uid: String,
     #[prost(message, optional, tag = "9")]
     exit: Option<ExitQuery>,
+    #[prost(bool, tag = "10")]
+    want_volume_closure: bool,
 }
 
 #[derive(Message)]
@@ -621,6 +670,8 @@ struct ObserveResponse {
     confirmed_exit: Option<ConfirmedExit>,
     #[prost(message, optional, tag = "7")]
     bound_runtime: Option<BoundRuntime>,
+    #[prost(bool, tag = "8")]
+    volume_mounts_closed: bool,
 }
 
 #[derive(Message)]
@@ -645,6 +696,8 @@ struct BoundRuntime {
     container_id: String,
     #[prost(string, tag = "3")]
     runtime_id: String,
+    #[prost(bool, tag = "4")]
+    volume_mounts_verified: bool,
 }
 #[derive(Message)]
 struct InventorySample {

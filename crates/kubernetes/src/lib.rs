@@ -54,10 +54,10 @@ pub use reservation::{
 };
 #[cfg(feature = "postgres")]
 pub use volume::{
-    DurableKubeVolumes, KUBERNETES_VOLUME_JOURNAL_SCHEMA, KubernetesVolumeBacking,
-    KubernetesVolumePhase, KubernetesVolumeRecord,
+    DurableKubeVolumes, KUBERNETES_VOLUME_ATTACHMENT_SCHEMA, KUBERNETES_VOLUME_JOURNAL_SCHEMA,
+    KubernetesVolumeBacking, KubernetesVolumePhase, KubernetesVolumeRecord,
 };
 pub use volume::{
-    KubernetesVolumeIntent, KubernetesVolumeScope, VolumeError, volume_admission,
-    volume_writer_identity, volume_writer_rbac,
+    KubernetesVolumeIntent, KubernetesVolumeMount, KubernetesVolumeScope, VolumeError,
+    volume_admission, volume_writer_identity, volume_writer_rbac,
 };

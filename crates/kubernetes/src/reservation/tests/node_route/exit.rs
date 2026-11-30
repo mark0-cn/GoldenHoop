@@ -13,6 +13,8 @@ use crate::{
 const ROOT: &str = "/run/goldenhoop-fixture-exit";
 mod agent;
 mod gateway;
+#[cfg(feature = "postgres")]
+mod mount;
 
 pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixture, image: &str) {
     let scope = &fixture.scope;
@@ -116,6 +118,7 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
             host_task_limit: std::env::var("GH_KIND_SUPERVISED_TASK_LIMIT")
                 .ok()
                 .map(|limit| limit.parse().unwrap()),
+            volume_mounts: Vec::new(),
         })
         .unwrap();
     let name = intent.name();
@@ -165,6 +168,19 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
         .start(&node_leaf, &controllers_ca, &controller.pin)
         .await;
     start_operator(&worker, &operator_binary).await;
+    if scope.managed_volumes.is_some() {
+        #[cfg(feature = "postgres")]
+        {
+            Box::pin(mount::verify(&worker, fixture, admin, control, image)).await;
+            worker.stop().await;
+            stop_operator(&worker, &operator_binary).await;
+            worker.run(&["rm", "-r", "--", ROOT], None).await;
+            worker.run(&["test", "!", "-e", ROOT], None).await;
+            return;
+        }
+        #[cfg(not(feature = "postgres"))]
+        panic!("native CSI mount fixture requires the postgres feature");
+    }
     if let Ok(executable) = env::var("GH_KIND_GATEWAY_BINARY") {
         assert!(supervised_agent && intent.spec.host_task_limit == Some(256));
         put(&worker, "writer.json", &kubeconfig(control_token)).await;

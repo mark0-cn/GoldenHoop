@@ -142,6 +142,11 @@ impl NodeWorker {
         if !Uuid::parse_str(&input.request_id).is_ok_and(|id| !id.is_nil()) {
             return Err(Status::invalid_argument("invalid request identity"));
         }
+        if input.want_volume_closure && input.exit.is_some() {
+            return Err(Status::invalid_argument(
+                "two observation modes were specified",
+            ));
+        }
         let config = &self.0;
         let _slot = config
             .active
@@ -149,13 +154,60 @@ impl NodeWorker {
             .map_err(|_| Status::resource_exhausted("node request limit in use"))?;
         let target = timeout(
             PLACEMENT_BUDGET,
-            config.reader.inventory_target(&input.allocation, pod_uid),
+            config
+                .reader
+                .inventory_target(&input.allocation, pod_uid, input.want_volume_closure),
         )
         .await
         .map_err(|_| Status::deadline_exceeded("original placement unconfirmed"))?
         .map_err(|_| Status::failed_precondition("original placement unverified"))?;
         if target.allocation_uid != input.allocation_uid || target.node != config.node {
             return Err(Status::failed_precondition("original placement changed"));
+        }
+        if input.want_volume_closure {
+            let original = async {
+                let scope = config
+                    .reader
+                    .scope
+                    .managed_volumes
+                    .as_ref()
+                    .ok_or(NodeExecError::Unconfirmed)?;
+                let before = runtime_identity(&config.socket).await?;
+                if target
+                    .binding
+                    .as_ref()
+                    .is_some_and(|b| b.runtime_id != before)
+                {
+                    return Err(NodeExecError::RuntimeIdentity);
+                }
+                let mut cri = Cri::connect(&config.socket).await?;
+                if !cri.terminal_inventory(&target).await? {
+                    return Err(NodeExecError::Unconfirmed);
+                }
+                crate::volume::node::verify(
+                    pod_uid,
+                    &target.volume_mounts,
+                    &scope.provisioner,
+                    true,
+                )?;
+                if runtime_identity(&config.socket).await? != before {
+                    return Err(NodeExecError::RuntimeIdentity);
+                }
+                Ok(())
+            };
+            original
+                .await
+                .map_err(|_| Status::unavailable("original CSI unmount unconfirmed"))?;
+            return Ok(Response::new(ObserveResponse {
+                request_id: input.request_id,
+                allocation_uid: target.allocation_uid,
+                pod_uid: target.pod_uid.to_string(),
+                node: target.node,
+                sample: None,
+                confirmed_exit: None,
+                bound_runtime: None,
+                volume_mounts_closed: true,
+            }));
         }
         if let Some(query) = input.exit {
             if query.bind_running {
@@ -174,7 +226,23 @@ impl NodeWorker {
                 let bound_runtime = async {
                     let before = runtime_identity(&config.socket).await?;
                     let mut cri = Cri::connect(&config.socket).await?;
-                    cri.check_target(live).await?;
+                    if target.volume_mounts.is_empty() {
+                        cri.check_target(live).await?;
+                    } else {
+                        cri.check_volume_mounts(live, &target.volume_mounts).await?;
+                        let scope = config
+                            .reader
+                            .scope
+                            .managed_volumes
+                            .as_ref()
+                            .ok_or(NodeExecError::Unconfirmed)?;
+                        crate::volume::node::verify(
+                            pod_uid,
+                            &target.volume_mounts,
+                            &scope.provisioner,
+                            false,
+                        )?;
+                    }
                     if runtime_identity(&config.socket).await? != before {
                         return Err(NodeExecError::RuntimeIdentity);
                     }
@@ -182,6 +250,7 @@ impl NodeWorker {
                         pod_version: version.clone(),
                         container_id: live.container_id.clone(),
                         runtime_id: before,
+                        volume_mounts_verified: !target.volume_mounts.is_empty(),
                     })
                 }
                 .await
@@ -194,6 +263,7 @@ impl NodeWorker {
                     sample: None,
                     confirmed_exit: None,
                     bound_runtime: Some(bound_runtime),
+                    volume_mounts_closed: false,
                 }));
             }
             let (version, exit) = target
@@ -237,6 +307,7 @@ impl NodeWorker {
                     runtime_id: verified_runtime,
                 }),
                 bound_runtime: None,
+                volume_mounts_closed: false,
             }));
         }
         let result = async {
@@ -258,6 +329,7 @@ impl NodeWorker {
             }),
             confirmed_exit: None,
             bound_runtime: None,
+            volume_mounts_closed: false,
         }))
     }
 

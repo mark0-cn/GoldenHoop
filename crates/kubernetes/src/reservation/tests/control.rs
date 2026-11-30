@@ -101,6 +101,7 @@ pub(super) async fn verify(admin: Config, fixture: &Fixture, image: &str) -> Con
             confirm_native_exit: false,
             supervised_agent: false,
             host_task_limit: None,
+            volume_mounts: Vec::new(),
         })
         .unwrap();
     let name = intent.name();

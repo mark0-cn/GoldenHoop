@@ -292,6 +292,25 @@ impl NativeVolumes {
         Ok(())
     }
 
+    pub(super) async fn csi_handle(
+        &self,
+        intent: &KubernetesVolumeIntent,
+        original: &KubernetesVolumeBacking,
+    ) -> Result<String, VolumeError> {
+        let pv = api(self.pvs.get(&original.persistent_volume)).await?;
+        self.match_pv(intent, original.claim_uid, &original.persistent_volume, &pv)?;
+        if pv.metadata.uid.as_deref().and_then(uuid) != Some(original.persistent_volume_uid) {
+            return Err(VolumeError::Ownership);
+        }
+        pv.spec
+            .and_then(|s| s.csi)
+            .map(|s| s.volume_handle)
+            .filter(|handle| {
+                !handle.is_empty() && handle.len() <= 256 && !handle.chars().any(char::is_control)
+            })
+            .ok_or(VolumeError::Storage)
+    }
+
     /// A storage-controller-owned PV must leave after its exact original PVC.
     /// RBAC grants this service no ability to delete a PV or skip reclamation.
     pub(super) async fn collect(
