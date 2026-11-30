@@ -878,9 +878,21 @@ for tick in range(2000):
         ]
         partial = dict(worker_capture, attachments=worker_capture['attachments'][:-1])
         assert call(dict(operation='volume_snapshot_publication', request=partial), expect=False)['code'] == 'conflict'
+        published_binding = call(dict(operation='volume_snapshot_bind', request=worker_capture))
+        assert published_binding['request'] == worker_capture
+        assert call(dict(operation='volume_snapshot_close_unstarted', binding=published_binding)) is None
+        unused_request = dict(worker_capture, capture=str(uuid.uuid4()))
+        unused_binding = call(dict(operation='volume_snapshot_bind', request=unused_request))
+        closed_unused = call(dict(operation='volume_snapshot_close_unstarted', binding=unused_binding))
+        assert closed_unused['capture'] == unused_request['capture']
+        assert closed_unused['store'] == published_binding['store']
+        crossed_store = dict(unused_binding, store=str(uuid.uuid4()))
+        assert call(dict(operation='volume_snapshot_close_unstarted', binding=crossed_store), expect=False)['code'] == 'conflict'
+        assert snapshot_call('capture', maximum, unused_request['capture'], expect=False)['code'] == 'invalid_state'
+        assert not snapshot_path(unused_request['capture']).exists() and not snapshot_files(unused_request['capture'])
         case('production_snapshot_copies_exact_original_volume_set_and_releases_same_vm',
              dict(status=published, journal=durable, objects=verified_disks, original_mounts=original_mounts,
-                  worker_publication=publication))
+                  worker_publication=publication, unused_closed_claim=closed_unused))
 
         interrupted = start_snapshot(maximum)
         path = snapshot_path(interrupted)
@@ -1004,6 +1016,7 @@ for tick in range(2000):
              dict(status=restored, objects=restored_objects, foreign=foreign_restore))
         retained_publication = call(dict(operation='volume_snapshot_publication', request=worker_capture))
         assert retained_publication == publication
+        assert call(dict(operation='volume_snapshot_close_unstarted', binding=unused_binding)) == closed_unused
         collection = collect_snapshot(maximum, captured)
         assert call(dict(operation='volume_snapshot_publication', request=worker_capture),
                     expect=False)['code'] == 'invalid_state'

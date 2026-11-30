@@ -79,6 +79,66 @@ impl VolumeCaptureRequest {
     }
 }
 
+/// Before dispatch, the worker binds the original request to the protected
+/// snapshot store that will own it. Reconciliation cannot adopt a replacement.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeCaptureBinding {
+    pub request: VolumeCaptureRequest,
+    pub store: Uuid,
+}
+
+impl VolumeCaptureBinding {
+    pub fn validate(&self) -> Result<(), ApiError> {
+        self.request.validate()?;
+        if self.store.is_nil()
+            || [
+                self.request.installation,
+                self.request.capture,
+                self.request.source.sandbox_id,
+            ]
+            .contains(&self.store)
+        {
+            return Err(conflict("original volume snapshot store identity differs"));
+        }
+        Ok(())
+    }
+}
+
+/// This wire/disk receipt is private. It is issued only after publishing the
+/// exclusive closed claim for this ID, never on a missing lookup by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeCaptureRefusalReceipt {
+    pub format: u16,
+    pub installation: Uuid,
+    pub capture: Uuid,
+    pub store: Uuid,
+    pub request_sha256: String,
+}
+
+impl VolumeCaptureRefusalReceipt {
+    pub fn for_binding(binding: &VolumeCaptureBinding) -> Result<Self, ApiError> {
+        binding.validate()?;
+        Ok(Self {
+            format: 1,
+            installation: binding.request.installation,
+            capture: binding.request.capture,
+            store: binding.store,
+            request_sha256: binding.request.fingerprint()?,
+        })
+    }
+
+    pub fn validate_for(&self, binding: &VolumeCaptureBinding) -> Result<(), ApiError> {
+        if self != &Self::for_binding(binding)? {
+            return Err(conflict(
+                "volume capture refusal crosses its original dispatch",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// A private pointer to the same installation's immutable native publication.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -8,7 +8,8 @@ use crate::{
 };
 use async_trait::async_trait;
 use goldenhoop_runtime::volume_snapshots::{
-    VolumeCaptureArtifact, VolumeCaptureReady, VolumeCaptureRequest, VolumeSnapshotReference,
+    VolumeCaptureArtifact, VolumeCaptureBinding, VolumeCaptureReady, VolumeCaptureRefusalReceipt,
+    VolumeCaptureRequest, VolumeSnapshotReference,
 };
 use goldenhoop_runtime::*;
 use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
@@ -537,6 +538,42 @@ impl FirecrackerDriver {
     ) -> std::result::Result<VolumeCaptureReady, ApiError> {
         let value = self.volume_snapshot_publication(request).await?;
         VolumeCaptureReady::from_provider(request, value.reference, value.artifacts)
+    }
+
+    pub async fn bind_volume_capture(
+        &self,
+        request: &VolumeCaptureRequest,
+    ) -> std::result::Result<VolumeCaptureBinding, ApiError> {
+        request.validate()?;
+        let binding: VolumeCaptureBinding = self
+            .call(DriverCall::VolumeSnapshotBind {
+                request: request.clone(),
+            })
+            .await?;
+        binding.validate()?;
+        if binding.request != *request || request.installation != self.cfg.installation_id {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "native volume capture binding differs",
+            ));
+        }
+        Ok(binding)
+    }
+
+    pub async fn close_unstarted_volume_capture(
+        &self,
+        binding: &VolumeCaptureBinding,
+    ) -> std::result::Result<Option<VolumeCaptureRefusalReceipt>, ApiError> {
+        binding.validate()?;
+        let receipt: Option<VolumeCaptureRefusalReceipt> = self
+            .call(DriverCall::VolumeSnapshotCloseUnstarted {
+                binding: binding.clone(),
+            })
+            .await?;
+        if let Some(receipt) = &receipt {
+            receipt.validate_for(binding)?;
+        }
+        Ok(receipt)
     }
 
     pub async fn create_prepared_with_volumes(
@@ -1145,6 +1182,12 @@ async fn dispatch(
         }
         DriverCall::VolumeSnapshotPublication { request } => {
             serde_json::to_value(engine.volume_snapshot_publication(&request).await?)
+        }
+        DriverCall::VolumeSnapshotBind { request } => {
+            serde_json::to_value(engine.bind_volume_capture(&request)?)
+        }
+        DriverCall::VolumeSnapshotCloseUnstarted { binding } => {
+            serde_json::to_value(engine.close_unstarted_volume_capture(binding).await?)
         }
         DriverCall::VolumeSnapshotCollect { handle, capture } => {
             serde_json::to_value(engine.volume_snapshot_read(&handle, capture, true).await?)

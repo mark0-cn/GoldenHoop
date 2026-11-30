@@ -6,7 +6,8 @@ use crate::volumes::snapshot::{
     VolumeSnapshotPhase, VolumeSnapshotStatus, VolumeSnapshotStore,
 };
 use goldenhoop_runtime::volume_snapshots::{
-    VolumeCaptureArtifact, VolumeCaptureReady, VolumeCaptureRequest,
+    VolumeCaptureArtifact, VolumeCaptureBinding, VolumeCaptureReady, VolumeCaptureRefusalReceipt,
+    VolumeCaptureRequest,
 };
 
 fn known_error(error: Box<dyn std::error::Error + Send + Sync>) -> ApiError {
@@ -63,6 +64,100 @@ fn bound_hold(
 }
 
 impl NativeEngine {
+    fn original_worker_volume_source(&self, request: &VolumeCaptureRequest) -> Result<VmJournal> {
+        request.validate()?;
+        let record = self.for_handle(&request.source)?;
+        if request.installation != self.inner.cfg.installation_id
+            || record.volume_boot.as_ref().is_none_or(|binding| {
+                binding.requests != request.attachments || binding.guest.is_none()
+            })
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "volume capture source does not match the original observed mount set",
+            )
+            .into());
+        }
+        Ok(record)
+    }
+
+    pub(in crate::lifecycle) fn bind_volume_capture(
+        &self,
+        request: &VolumeCaptureRequest,
+    ) -> std::result::Result<VolumeCaptureBinding, ApiError> {
+        let result: Result<_> = (|| {
+            self.original_worker_volume_source(request)?;
+            // Install/probe provisions this store. Binding and reconciliation
+            // cannot manufacture a new store after a missing or lost intent.
+            let store = self.inner.cfg.volume_snapshot_store(false)?;
+            let binding = VolumeCaptureBinding {
+                request: request.clone(),
+                store: store.store_id(),
+            };
+            binding.validate()?;
+            Ok(binding)
+        })();
+        result.map_err(known_error)
+    }
+
+    pub(in crate::lifecycle) async fn close_unstarted_volume_capture(
+        &self,
+        binding: VolumeCaptureBinding,
+    ) -> std::result::Result<Option<VolumeCaptureRefusalReceipt>, ApiError> {
+        let result: Result<_> = async {
+            binding.validate()?;
+            let request = &binding.request;
+            let guard = self
+                .vm_lock(request.source.sandbox_id)
+                .await
+                .try_lock_owned()
+                .map_err(|_| {
+                    ApiError::new(
+                        ErrorCode::BackendUnavailable,
+                        "original volume capture source is busy",
+                    )
+                })?;
+            let record = self.original_worker_volume_source(request)?;
+            let store = self.inner.cfg.volume_snapshot_store(false)?;
+            if store.store_id() != binding.store {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "original volume snapshot store was replaced",
+                )
+                .into());
+            }
+            if record
+                .volume_snapshot_hold
+                .is_some_and(|hold| hold.capture == request.capture)
+            {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidState,
+                    "volume snapshot has an original hold and requires reconciliation",
+                )
+                .into());
+            }
+            let source = crate::checkpoint::CaptureIdentity {
+                installation: record.owner.installation_id,
+                sandbox: record.owner.sandbox_id,
+                source_generation: record.owner.generation,
+                capture: request.capture,
+                request_sha256: record.owner.request_sha256.clone(),
+            };
+            let source_store = record
+                .volume_boot
+                .as_ref()
+                .ok_or_else(|| invalid("original volume boot disappeared"))?
+                .store;
+            tokio::task::spawn_blocking(move || {
+                let _original_source = guard;
+                store.close_unstarted(&binding, source, source_store)
+            })
+            .await?
+        }
+        .await;
+        result.map_err(known_error)
+    }
+
     pub(super) fn close_collected_volume_snapshot(&self, record: &VmJournal) -> Result<()> {
         let Some(hold) = record.volume_snapshot_hold else {
             return Ok(());
@@ -344,19 +439,7 @@ impl NativeEngine {
         let result: Result<_> = async {
             let request_sha256 = request.fingerprint()?;
             let cfg = &self.inner.cfg;
-            let record = self.for_handle(&request.source)?;
-            if request.installation != cfg.installation_id
-                || record
-                    .volume_boot
-                    .as_ref()
-                    .is_none_or(|binding| binding.requests != request.attachments)
-            {
-                return Err(ApiError::new(
-                    ErrorCode::Conflict,
-                    "volume publication source does not match the original mount set",
-                )
-                .into());
-            }
+            let record = self.original_worker_volume_source(request)?;
             let observed = self
                 .volume_snapshot_read(&request.source, request.capture, false)
                 .await?;

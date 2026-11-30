@@ -601,6 +601,12 @@ pub enum DriverCall {
     VolumeSnapshotPublication {
         request: goldenhoop_runtime::volume_snapshots::VolumeCaptureRequest,
     },
+    VolumeSnapshotBind {
+        request: goldenhoop_runtime::volume_snapshots::VolumeCaptureRequest,
+    },
+    VolumeSnapshotCloseUnstarted {
+        binding: goldenhoop_runtime::volume_snapshots::VolumeCaptureBinding,
+    },
     VolumeSnapshotReconcile {
         handle: goldenhoop_runtime::RuntimeHandle,
         capture: Uuid,
@@ -764,6 +770,17 @@ pub async fn run_driver_call(config: PathBuf, request: PathBuf) -> Result<serde_
                 driver.volume_snapshot_publication(&request).await?,
             )
             .map_err(|_| ApiError::new(ErrorCode::Internal, "cannot encode volume publication"))?,
+            DriverCall::VolumeSnapshotBind { request } => {
+                serde_json::to_value(driver.bind_volume_capture(&request).await?).map_err(|_| {
+                    ApiError::new(ErrorCode::Internal, "cannot encode volume capture binding")
+                })?
+            }
+            DriverCall::VolumeSnapshotCloseUnstarted { binding } => {
+                serde_json::to_value(driver.close_unstarted_volume_capture(&binding).await?)
+                    .map_err(|_| {
+                        ApiError::new(ErrorCode::Internal, "cannot encode volume capture closure")
+                    })?
+            }
             DriverCall::VolumeSnapshotCollect { handle, capture } => {
                 serde_json::to_value(driver.volume_snapshot_read(&handle, capture, true).await?)
                     .unwrap()

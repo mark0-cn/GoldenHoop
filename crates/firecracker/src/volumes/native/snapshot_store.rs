@@ -13,8 +13,10 @@ use crate::{
 use goldenhoop_runtime::volumes::MIN_MANAGED_VOLUME_BYTES;
 use std::sync::Arc;
 
+mod claim;
 mod objects;
 mod record;
+use claim::Claim;
 use objects::{Publication, object_name};
 use record::{Header, Record};
 pub use record::{VolumeSnapshotPhase, VolumeSnapshotStatus, VolumeSnapshotVmControl};
@@ -138,21 +140,32 @@ impl VolumeSnapshotStore {
 
     fn recover_headers(&self, scope: &Scope) -> Result<()> {
         scope.recover_headers(|name, bytes| {
-            let header: Header = serde_json::from_slice(bytes)?;
-            if header_name(header.id()) != name {
-                return Err(invalid("volume snapshot pending header filename differs").into());
+            let claim: Claim = serde_json::from_slice(bytes)?;
+            if header_name(claim.id()) != name {
+                return Err(invalid("volume snapshot pending claim filename differs").into());
             }
-            bound_header(&self.root, scope, header.id(), &header)?;
-            Ok(())
+            claim.validate(&self.root, scope, claim.id())
         })
     }
 
+    fn claim(&self, scope: &Scope, id: Uuid) -> Result<Option<Claim>> {
+        let claim: Option<Claim> = scope.read(&header_name(id))?;
+        if let Some(claim) = &claim {
+            claim.validate(&self.root, scope, id)?;
+        }
+        Ok(claim)
+    }
+
     fn header(&self, scope: &Scope, id: Uuid) -> Result<Header> {
-        let header = scope
-            .read(&header_name(id))?
-            .ok_or_else(|| invalid("original volume snapshot header is absent"))?;
-        bound_header(&self.root, scope, id, &header)?;
-        Ok(header)
+        match self.claim(scope, id)? {
+            Some(Claim::Capture(header)) => Ok(*header),
+            Some(Claim::Closed(_)) => Err(ApiError::new(
+                ErrorCode::InvalidState,
+                "volume snapshot capture was closed before reservation",
+            )
+            .into()),
+            None => Err(invalid("original volume snapshot header is absent").into()),
+        }
     }
 
     fn recover_record(&self, scope: &Scope, header: &Header) -> Result<()> {
@@ -189,11 +202,16 @@ impl VolumeSnapshotStore {
                 return Err(invalid("volume snapshot record has no original claim").into());
             }
             for id in ids {
-                let header = self.header(&scope, id)?;
                 history = history
                     .checked_add(1)
                     .filter(|n| *n <= MAX_HISTORY)
                     .ok_or_else(|| invalid("volume snapshot history exceeds its bound"))?;
+                let claim = self
+                    .claim(&scope, id)?
+                    .ok_or_else(|| invalid("original volume snapshot claim disappeared"))?;
+                let Claim::Capture(header) = claim else {
+                    continue;
+                };
                 if load(&self.root, &scope, &header)?
                     .is_some_and(|r| r.phase == VolumeSnapshotPhase::Collected)
                 {
@@ -222,12 +240,13 @@ impl VolumeSnapshotStore {
         let (active, total, history) = self.inventory()?;
         let id = header.id();
         let scope = self.root.scope(id)?;
-        if scope.exists(&header_name(id))? || scope.exists(&record_name(id))? {
+        if scope.exists(&header_name(id))? {
             return Err(invalid(
                 "volume snapshot capture was already claimed; inspect the original",
             )
             .into());
         }
+        claim::require_empty(&scope, id)?;
         if history >= MAX_HISTORY
             || active >= self.policy.max_captures
             || total
@@ -261,10 +280,15 @@ impl VolumeSnapshotStore {
     pub fn intent(&self, capture: Uuid) -> Result<Option<VolumeSnapshotIntent>> {
         let _quota = self.root.quota(false)?;
         let scope = self.root.scope(capture)?;
-        if !scope.exists(&header_name(capture))? {
-            return Ok(None);
+        match self.claim(&scope, capture)? {
+            Some(Claim::Capture(header)) => Ok(Some(header.intent)),
+            Some(Claim::Closed(_)) => Err(ApiError::new(
+                ErrorCode::InvalidState,
+                "volume snapshot capture was closed before reservation",
+            )
+            .into()),
+            None => Ok(None),
         }
-        Ok(Some(self.header(&scope, capture)?.intent))
     }
 
     /// Adopt the original journal only after its mutex can be acquired and its
