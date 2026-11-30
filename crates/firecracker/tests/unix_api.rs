@@ -184,6 +184,36 @@ async fn serve(
 }
 
 #[tokio::test]
+async fn data_drive_requests_use_firecracker_resource_ids_and_original_slot_modes() {
+    let fixture = Fixture::new(Reply::Success).await;
+    let client = fixture.client();
+    assert!(DataDrive::new(8, false).is_err());
+    for index in 0..8 {
+        client
+            .configure_data(&DataDrive::new(index, index % 2 == 1).unwrap())
+            .await
+            .unwrap();
+    }
+    let records = fixture.records.lock().await.clone();
+    assert_eq!(records.len(), 16);
+    let mut ids = std::collections::HashSet::new();
+    let (exchanges, remainder) = records.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    for (index, [identity, (route, body)]) in exchanges.iter().enumerate() {
+        assert_eq!(identity.0, "GET /");
+        let id = route.strip_prefix("PUT /drives/").unwrap();
+        assert!(!id.is_empty() && id.chars().all(|c| c.is_alphanumeric() || c == '_'));
+        assert_ne!(id, "rootfs");
+        assert!(ids.insert(id));
+        assert_eq!(body["drive_id"], id);
+        assert_eq!(body["path_on_host"], format!("/volumes/disk-{index}.ext4"));
+        assert_eq!(body["is_root_device"], false);
+        assert_eq!(body["is_read_only"], index % 2 == 1);
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn all_bound_operations_use_real_peer_credentials_and_identity_before_mutation() {
     let fixture = Fixture::new(Reply::Success).await;
     let client = fixture.client();

@@ -1,5 +1,29 @@
 # Progress
 
+The [original KVM run 46338360948](evidence/m4-native-volume-mount-46338360948-archive.json)
+passes real formatter backing creation and proves that a shared destination is
+refused before alias or lease publication. A private destination reaches the
+running Firecracker 1.18.0 API. Its first data-drive request returns `InvalidID`
+for the hyphenated resource ID. The VMM, supervisor, their cgroups, named
+mounts, attachment leases and backings are collected. The original failure
+report records Complete cleanup, and the workflow collects both owned images.
+
+The [pinned drive parser](https://github.com/firecracker-microvm/firecracker/blob/eaf83bb718a559d324613d566eaf776b31a62340/src/firecracker/src/api_server/request/drive.rs#L9-L33)
+requires the route ID to match the request body and uses the
+[resource ID validator](https://github.com/firecracker-microvm/firecracker/blob/eaf83bb718a559d324613d566eaf776b31a62340/src/firecracker/src/api_server/parsed_request.rs#L324-L337).
+The model now generates bounded `gh_volume_N` IDs, and the HTTP client derives
+each route from that same ID. The Unix socket test covers all eight slots,
+distinct IDs, route/body agreement, disk paths, and read-only modes. Hardware
+guest access and recovery require a fresh KVM run.
+
+[Linux validation](evidence/m4-native-volume-mount-drive-id-linux-final.json)
+passes 672 Rust tests, workspace formatting, and strict all-target Clippy.
+[Windows validation](evidence/m4-native-volume-mount-drive-id-windows-final.json)
+passes workspace formatting, strict Clippy, 448 Rust and 43 SDK tests.
+Complete CI must also run the unchanged Windows TLS case omitted from the
+local check. The [owned test image](evidence/m4-native-volume-mount-drive-id-final-check-image-collection.json)
+is physically absent.
+
 Original [KVM run 46336190350](evidence/m4-native-volume-mount-46336190350-archive.json)
 does not reach the shared-destination refusal: its new nested fixture data root
 exceeds the existing native Unix-socket path bound, so the manager exits before
