@@ -32,6 +32,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Build and check the node observer
         run: |
           cargo clippy --locked -p goldenhoop-kubernetes --features runtime --all-targets -- -D warnings

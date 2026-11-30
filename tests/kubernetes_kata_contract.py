@@ -185,6 +185,23 @@ def configure_runtime(cluster, base, kata):
     cluster.node("crictl", "info")
 
 
+def start_node_system_bus(cluster):
+    # The pinned kind image runs systemd but does not ship a system bus.
+    # Kata's systemd cgroup manager requires the owned node's real bus.
+    cluster.node("sh", "-ec", """
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get -qq -o Acquire::Retries=1 -o Acquire::http::Timeout=15 update
+        apt-get -qq -y -o Acquire::Retries=1 -o Acquire::http::Timeout=15 --no-install-recommends install dbus
+        systemctl start dbus.socket dbus.service
+        apt-get clean
+        test -S /run/dbus/system_bus_socket
+    """, timeout=120)
+    return cluster.node(
+        "busctl", "--system", "get-property", "org.freedesktop.systemd1",
+        "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "Version",
+    )
+
+
 def probe_pod(name, image):
     return {
         "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": NAMESPACE},
@@ -276,6 +293,7 @@ def verify(cluster, binary, qemu, report):
     delete("wrong-runtime", uid)
     report["runcBehindIdenticalHandlerRefused"] = True
 
+    report["fixtureSystemdBusVersion"] = start_node_system_bus(cluster)
     configure_runtime(cluster, base, True)
     uid, sid, cid = ready("kata", True)
     observed = observation("kata", uid)

@@ -8,6 +8,13 @@ targeted software tests pass. The separate Kubernetes Kata native workflow
 must still confirm the real Pod, wrong-runtime refusal and original VM
 collection. This does not enable a public Kata profile.
 
+The [first hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46517102624)
+passed the same-handler runc refusal and collected its disposable cluster,
+as recorded in the [failed native report](evidence/m5-kubernetes-kata-native-first-46517102624.json).
+The real Kata Pod could not start: the kind node lacked a system D-Bus
+for Kata's systemd cgroup manager. The fixture now starts and verifies an
+independent system bus inside the disposable node before scheduling Kata.
+
 The public Kubernetes gVisor profile now admits managed CSI volumes
 after a writable and read-only startup probe and collection of its
 original backing. The [real public contract](evidence/m5-kubernetes-public-csi-kind.json)
