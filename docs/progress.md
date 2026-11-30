@@ -16,6 +16,16 @@ Legacy handler aliases are rejected, and the Kata reservation stays
 gated. Kata's network boundary, workload dispatch and public capability
 registration still require separate verification.
 
+The Kata hardware gate now tests a disconnected network before workload
+release support is enabled. containerd requires a Pod address, so only the
+Kata handler uses a separate CNI configuration with a dummy link and no
+external peer. Kata runtime-rs runs with the `none` model and is expected
+to omit the guest NIC. The fixture checks the original CNI namespace, QEMU
+arguments, the guest's interfaces, a successful loopback request, and
+blocked TCP connections in both directions with routed control Pods. It
+also waits for the original namespace and IPAM allocation to disappear.
+This expanded native case is pending.
+
 The [first hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46517102624)
 passed the same-handler runc refusal and collected its disposable cluster,
 as recorded in the [failed native report](evidence/m5-kubernetes-kata-native-first-46517102624.json).
