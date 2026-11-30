@@ -23,6 +23,16 @@ out over vsock, so the original live VM and its collection remain
 unverified. The targeted gate now captures QEMU guest boot messages and
 allows a bounded 30-second agent startup window.
 
+The [boot-log run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46519942810)
+showed QEMU failing during kernel startup with `kvm run failed Bad address`
+before the vsock timeout. QEMU was backing 2 GiB of guest RAM with
+`/dev/shm`. Independently checking the same kind node image showed its
+private Docker shared memory was 64 MiB. The fixture now measures that
+mount, adds a separate tmpfs in the disposable node, verifies the original
+QEMU used it, and restores the original mount after confirmed collection.
+The [failed boot report](evidence/m5-kubernetes-kata-native-boot-46519942810.json)
+is retained.
+
 The public Kubernetes gVisor profile now admits managed CSI volumes
 after a writable and read-only startup probe and collection of its
 original backing. The [real public contract](evidence/m5-kubernetes-public-csi-kind.json)
