@@ -1843,7 +1843,10 @@ impl RuntimeDriver for NativeEngine {
         } else if self.supervisor_alive(&record).map_err(unavailable)? {
             self.supervisor_call(&record, SupervisorOperation::Status)
                 .await
-                .map_err(unavailable)?
+                .map_err(|error| {
+                    crate::volumes::retryable_metadata_error(error.as_ref())
+                        .unwrap_or_else(|| unavailable(error))
+                })?
         } else {
             ObservedState::Unknown
         };

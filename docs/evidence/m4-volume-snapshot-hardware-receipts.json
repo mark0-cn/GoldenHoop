@@ -33,5 +33,31 @@
     "installed_probe": "failed to boot restored target due to installation capacity",
     "public_volume_snapshot": "unverified",
     "imported_probe_backing_collected": true
+  },
+  {
+    "run_id": 46391493099,
+    "run_url": "https://github.com/mark0-cn/GoldenHoop/actions/runs/46391493099",
+    "source_commit": "b36d4dd48a8c3dd5f79b30db6abe1a202bc4b2f6",
+    "run_conclusion": "failure",
+    "artifact": {
+      "id": 15363703850,
+      "zip_sha256": "df28d06446acbd164ee6788808af56f35ea3987fa8a6b2f1338992bd8b148fb6",
+      "bytes": 33976
+    },
+    "raw_sha256": "87e51112056a6c73c9319900481608ff0ab944c38c4ca856ce5af0c7f5559093",
+    "verified_source_inputs": 523,
+    "passed_groups": 0,
+    "cleanup": "complete",
+    "installed_probe": "passed",
+    "public_read_write_restore": "passed",
+    "public_read_only_restore": "unverified",
+    "public_volume_snapshot": "unverified",
+    "verified_public_case_prefix": [
+      "installed_volume_snapshot_probe_proves_independent_read_write_and_exact_collection",
+      "real_installed_runtime_capability_requires_original_probe_volume_and_vm_collection",
+      "authenticated_rest_volume_creation_is_idempotent_and_observes_owned_backing",
+      "rest_volume_snapshot_restore_generates_independent_writable_copy_and_collects_it"
+    ],
+    "original_writer_error": "BackendUnavailable: native volume metadata is busy; inspect the original operation"
   }
 ]

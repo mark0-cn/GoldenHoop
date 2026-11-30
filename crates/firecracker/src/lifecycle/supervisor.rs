@@ -395,15 +395,41 @@ async fn call(machine: &mut Machine, stream: UnixStream, cfg: &DriverConfig) -> 
         .await?;
         return Ok(false);
     }
+    let preflight_error = if matches!(request.operation, SupervisorOperation::Stop) {
+        None
+    } else {
+        machine
+            .check_expiry()
+            .and_then(|_| machine.verify_volume_mounts())
+            .err()
+    };
+    if let Some(error) = preflight_error
+        .as_deref()
+        .and_then(crate::volumes::retryable_metadata_error)
+    {
+        // No VMM effect was attempted. Do not turn a lock collision with
+        // another volume operation into an Unknown phase and VM teardown.
+        write_reply(
+            &mut stream,
+            &SupervisorReply {
+                generation: machine.generation,
+                state: ObservedState::Unknown,
+                error: Some(error),
+            },
+        )
+        .await?;
+        return Ok(false);
+    }
     let mut stopping = false;
     let operation = async {
+        if let Some(error) = preflight_error {
+            return Err(error);
+        }
         if matches!(request.operation, SupervisorOperation::Stop) {
             stop_vm(machine, None).await?;
             stopping = true;
             return Ok(ObservedState::Exited);
         }
-        machine.check_expiry()?;
-        machine.verify_volume_mounts()?;
         let api = machine.api()?;
         match request.operation {
             SupervisorOperation::Status => (),

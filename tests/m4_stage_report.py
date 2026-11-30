@@ -171,6 +171,11 @@ def volume_evidence(report):
     }
     require(public_cases <= set(public["cases"]), "public volume snapshot case missing")
     obs = public["observations"]
+    contention = obs["volume_metadata_contention"]
+    require(contention["error_code"] == "backend_unavailable" and contention["retryable"] is True
+            and contention["generation"] == obs["writer"]["owner"]["generation"]
+            and contention["state_after"] == "running",
+            "metadata contention did not preserve the original writer")
     probe, = obs["snapshot_probe_records"]
     require(SHA256.fullmatch(probe["source_unchanged_sha256"]) and probe["checked"] is True
             and "volume_snapshot" in obs["profiles"][0]["capabilities"]
