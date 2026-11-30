@@ -76,11 +76,15 @@ jobs:
           cache-to: type=gha,scope=goldenhoop-m4-coldboot-inspector-v1,mode=max,timeout=2m,ignore-error=true
       - name: Require actual KVM data access readonly denial same-boot recovery and collection
         run: |
-          sudo -n "$pythonLocation/bin/python3" -B tests/firecracker_native_volume_contract.py \
+          set -euo pipefail
+          original_namespace=$(readlink /proc/self/ns/mnt)
+          sudo -n unshare --mount --propagation private "$pythonLocation/bin/python3" -B tests/firecracker_native_volume_contract.py \
             --binary "$PWD/target/release/goldenhoop-firecracker" \
             --volumes-binary "$PWD/target/release/examples/native_volumes" \
             --image "$M4_IMAGE" --builder-image "$M4_BUILDER" --owner "$M4_OWNER" \
+            --original-mount-namespace "$original_namespace" \
             --source-commit "$GITHUB_SHA" --output "$PWD/evidence/firecracker-native-volumes.json"
+          test "$(readlink /proc/self/ns/mnt)" = "$original_namespace"
       - name: Collect exact owned images and verify absence
         if: always()
         shell: python

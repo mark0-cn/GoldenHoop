@@ -1,5 +1,43 @@
 # Progress
 
+The original diagnostic
+[KVM run 46292839726](evidence/m4-native-volume-mount-46292839726-archive.json)
+confirms the first-create failure: the runner root is shared, and the private
+detached alias tree becomes shared when published under it. The original
+supervisor reports `native alias mount propagation differs`; ordinary physical
+collection is then correctly unconfirmed and leases remain open. One formatting
+group passed, cleanup remains unknown, and the untouched raw report is retained.
+[Complete CI 46292688840](evidence/m4-native-volume-mount-ci-46292688840.json)
+passes all 1,153 Rust / 86 SDK tests on 508 exact inputs. The
+[local two-parent kernel experiment](evidence/m4-native-volume-mount-propagation-local.json)
+reproduces this behavior with empty tmpfs mounts and proves all its mounts,
+temporary directories and exact owned container are collected.
+
+The producer now refuses a nonprivate destination before any alias journal,
+attachment claim or named publication, and checks again immediately before the
+move. It never changes the host's propagation. The distinct hardware fixture
+uses its own independently held private mount namespace and adds an actual
+shared-destination rejection/physical-collection group before the original KVM
+boot/access/recovery cases. Software checks and the new 14-group KVM gate are
+still required for this change. Public volumes, coordinated snapshots, full M4
+and M5-M6 remain unaccepted. Durable installation namespace ownership/recovery
+must still be implemented and accepted in M6; the hardware fixture does not
+replace that requirement.
+
+The frozen private-destination software checks pass
+[Windows](evidence/m4-native-volume-mount-private-windows-final.json)
+(448 Rust / 43 SDK; the previously timed-out local TLS case remains an explicit
+omission pending its unchanged complete-CI execution) and
+[Linux](evidence/m4-native-volume-mount-private-linux-final.json)
+(671 Rust, complete workspace). Both pass workspace formatting and strict
+all-target Clippy on the same 508 inputs. The exact
+[owned check image is collected](evidence/m4-native-volume-mount-private-final-check-image-collection.json).
+The [frozen diagnostic fixture check](evidence/m4-native-volume-mount-private-fixture-frozen.json)
+passes six read/failure-boundary cases and proves exact container collection;
+the [14-group preflight](evidence/m4-native-volume-mount-fixture-preflight.json)
+only validates fixture syntax/CLI/source binding. It does not establish a KVM
+result. Complete unchanged CI and the distinct actual gate remain required.
+
 Configured-volume source 348d170 passes complete
 [CI 46290369051](evidence/m4-native-volume-mount-ci-46290369051.json), including
 1,153 Rust / 86 SDK tests on the same 508 product inputs. Its original
