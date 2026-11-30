@@ -2,11 +2,13 @@
 //! A decoded plan is descriptive data, never an attached or guest-mounted ACK.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fmt::Write};
 use uuid::Uuid;
 
 pub const MAX_BOOT_VOLUMES: usize = 8;
-pub const MAX_BOOT_VOLUME_ARGUMENT: usize = 3072;
+pub const MAX_BOOT_VOLUME_ARGUMENT: usize = 1152;
+const LEGACY_MAX_BOOT_VOLUME_ARGUMENT: usize = 3072;
+const COMPACT_PREFIX: &str = "2,";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -127,8 +129,24 @@ impl GuestVolumeBoot {
     /// Only the payload, without a kernel argument name or arbitrary paths.
     pub fn encode(&self, generation: Uuid) -> Result<String, &'static str> {
         self.validate(generation)?;
-        let bytes = serde_json::to_vec(self).map_err(|_| "guest volume encoding failed")?;
-        let encoded = URL_SAFE_NO_PAD.encode(bytes);
+        // The name and decimal serial alphabets exclude both separators.
+        let mut encoded = format!(
+            "{COMPACT_PREFIX}{},{}",
+            self.generation.simple(),
+            self.root_serial
+        );
+        for slot in &self.devices {
+            write!(
+                encoded,
+                ",{}:{}:{}:{}:{}",
+                slot.mount_name,
+                slot.serial,
+                slot.filesystem_uuid.simple(),
+                slot.capacity_bytes,
+                if slot.read_only { "r" } else { "w" }
+            )
+            .expect("formatting into a String cannot fail");
+        }
         if encoded.len() > MAX_BOOT_VOLUME_ARGUMENT {
             return Err("guest volume boot payload exceeds its command-line budget");
         }
@@ -136,7 +154,17 @@ impl GuestVolumeBoot {
     }
 
     pub fn decode(encoded: &str, generation: Uuid) -> Result<Self, &'static str> {
-        if encoded.is_empty() || encoded.len() > MAX_BOOT_VOLUME_ARGUMENT {
+        if let Some(body) = encoded.strip_prefix(COMPACT_PREFIX) {
+            if encoded.len() > MAX_BOOT_VOLUME_ARGUMENT {
+                return Err("guest volume boot payload exceeds its command-line budget");
+            }
+            let plan = Self::decode_compact(body)?;
+            if plan.encode(generation)? != encoded {
+                return Err("guest volume boot payload is not canonical");
+            }
+            return Ok(plan);
+        }
+        if encoded.is_empty() || encoded.len() > LEGACY_MAX_BOOT_VOLUME_ARGUMENT {
             return Err("guest volume boot payload exceeds its command-line budget");
         }
         let bytes = URL_SAFE_NO_PAD
@@ -145,10 +173,51 @@ impl GuestVolumeBoot {
         let plan: Self =
             serde_json::from_slice(&bytes).map_err(|_| "invalid guest volume boot plan")?;
         plan.validate(generation)?;
-        if plan.encode(generation)? != encoded {
+        let canonical = serde_json::to_vec(&plan).map_err(|_| "guest volume encoding failed")?;
+        if URL_SAFE_NO_PAD.encode(canonical) != encoded {
             return Err("guest volume boot payload is not canonical");
         }
         Ok(plan)
+    }
+
+    fn decode_compact(body: &str) -> Result<Self, &'static str> {
+        let mut fields = body.split(',');
+        let generation = fields
+            .next()
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .ok_or("invalid guest volume generation")?;
+        let root_serial = fields.next().ok_or("missing guest volume root serial")?;
+        let mut devices = Vec::new();
+        for device in fields {
+            if devices.len() == MAX_BOOT_VOLUMES {
+                return Err("guest volume boot identity or bounds differ");
+            }
+            let fields: Vec<_> = device.splitn(6, ':').collect();
+            let [name, serial, filesystem_uuid, capacity, mode] = fields.as_slice() else {
+                return Err("invalid guest volume slot");
+            };
+            let read_only = match *mode {
+                "r" => true,
+                "w" => false,
+                _ => return Err("invalid guest volume access mode"),
+            };
+            devices.push(GuestVolumeDevice {
+                mount_name: (*name).into(),
+                serial: (*serial).into(),
+                filesystem_uuid: Uuid::parse_str(filesystem_uuid)
+                    .map_err(|_| "invalid guest volume filesystem UUID")?,
+                capacity_bytes: capacity
+                    .parse()
+                    .map_err(|_| "invalid guest volume capacity")?,
+                read_only,
+            });
+        }
+        Ok(Self {
+            format: 1,
+            generation,
+            root_serial: root_serial.into(),
+            devices,
+        })
     }
 }
 
@@ -190,6 +259,11 @@ mod tests {
         );
         assert!(GuestVolumeBoot::decode(&encoded, Uuid::new_v4()).is_err());
         let mut noncanonical = serde_json::to_vec(&original).unwrap();
+        let legacy = URL_SAFE_NO_PAD.encode(&noncanonical);
+        assert_eq!(
+            GuestVolumeBoot::decode(&legacy, original.generation).unwrap(),
+            original
+        );
         noncanonical.push(b' ');
         assert!(
             GuestVolumeBoot::decode(&URL_SAFE_NO_PAD.encode(noncanonical), original.generation)
@@ -202,13 +276,18 @@ mod tests {
             changed.devices[0].mount_name = name.into();
             assert!(changed.encode(changed.generation).is_err(), "{name}");
         }
-        assert!(
-            GuestVolumeBoot::decode(
-                &"a".repeat(MAX_BOOT_VOLUME_ARGUMENT + 1),
-                original.generation
-            )
-            .is_err()
-        );
+        for bad in [
+            format!(
+                "{COMPACT_PREFIX}{}",
+                "a".repeat(MAX_BOOT_VOLUME_ARGUMENT + 1)
+            ),
+            "a".repeat(LEGACY_MAX_BOOT_VOLUME_ARGUMENT + 1),
+            encoded.replacen(":4194304:", ":04194304:", 1),
+            format!("{encoded},"),
+            encoded.replacen(":r", ":1", 1),
+        ] {
+            assert!(GuestVolumeBoot::decode(&bad, original.generation).is_err());
+        }
     }
 
     #[test]
@@ -233,6 +312,7 @@ mod tests {
     #[test]
     fn maximum_boot_mapping_remains_bounded_and_geometry_cannot_be_forged() {
         let mut original = plan();
+        original.root_serial = "99999999999999999999".into();
         original.devices = (0..MAX_BOOT_VOLUMES)
             .map(|index| GuestVolumeDevice {
                 mount_name: format!("d{index}{}", "x".repeat(46)),
@@ -244,6 +324,17 @@ mod tests {
             .collect();
         let encoded = original.encode(original.generation).unwrap();
         assert!(encoded.len() <= MAX_BOOT_VOLUME_ARGUMENT);
+        assert_eq!(
+            GuestVolumeBoot::decode(&encoded, original.generation).unwrap(),
+            original
+        );
+        // The old representation fails in the pinned 2,048-byte x86 VMM.
+        assert!(
+            URL_SAFE_NO_PAD
+                .encode(serde_json::to_vec(&original).unwrap())
+                .len()
+                > 2048
+        );
         original.devices.push(original.devices[0].clone());
         assert!(original.validate(original.generation).is_err());
         for capacity in [

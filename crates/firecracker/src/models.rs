@@ -68,10 +68,13 @@ pub struct BootSource {
     boot_args: String,
 }
 
+// Pinned Firecracker x86_64 CMDLINE_MAX_SIZE, including the final NUL.
+pub(crate) const X86_KERNEL_CMDLINE_SIZE: usize = 2048;
+
 impl BootSource {
     pub fn new(kernel_image_path: String, boot_args: String) -> Result<Self, ApiError> {
         jail_path(&kernel_image_path)?;
-        if boot_args.len() > 4096 || boot_args.chars().any(char::is_control) {
+        if boot_args.len() >= X86_KERNEL_CMDLINE_SIZE || boot_args.chars().any(char::is_control) {
             return Err(invalid("invalid VM kernel arguments"));
         }
         Ok(Self {

@@ -1,5 +1,21 @@
 # Progress
 
+The pinned [Firecracker x86 layout](https://github.com/firecracker-microvm/firecracker/blob/eaf83bb718a559d324613d566eaf776b31a62340/src/vmm/src/arch/x86_64/layout.rs#L14-L17)
+allows a 2,048-byte kernel command line. The previous base64 JSON plan
+exceeded that limit for eight permitted long names. The compact versioned
+argument leaves space for Firecracker's root and virtio MMIO arguments. The
+guest accepts the old canonical encoding and keeps the same durable plan
+and control report schema.
+
+[Local Linux validation](evidence/m4-native-volume-mount-cmdline-local.json)
+passes 35 focused Rust tests plus workspace formatting and strict all-target
+Clippy. It covers all eight maximum-length names and maximum volume sizes,
+legacy decoding and slot validation. The build only wrote reusable cache,
+and its owned image and container inventories are empty. The 15-group KVM
+fixture adds eight actual mounted filesystems, four of each access mode,
+guest command-line measurements and original VM and lease collection.
+Complete CI and that original hardware run are still required.
+
 Configured private native volume boot is accepted for the tested Firecracker
 profile. [Complete CI 46340623487](evidence/m4-native-volume-mount-ci-46340623487.json) passes 1,154 Rust
 and 86 SDK tests on 508 exact inputs. [KVM run 46340719735](evidence/m4-native-volume-mount-46340719735-archive.json)
