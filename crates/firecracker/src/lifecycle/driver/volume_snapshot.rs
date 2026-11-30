@@ -2,7 +2,8 @@
 //! the supervisor journal retains the fence if this manager stops.
 use super::*;
 use crate::volumes::snapshot::{
-    VolumeSnapshotCapture, VolumeSnapshotPhase, VolumeSnapshotStatus, VolumeSnapshotStore,
+    VolumeRestoreRequest, VolumeRestoreStatus, VolumeSnapshotCapture, VolumeSnapshotCopyPolicy,
+    VolumeSnapshotPhase, VolumeSnapshotStatus, VolumeSnapshotStore,
 };
 
 fn known_error(error: Box<dyn std::error::Error + Send + Sync>) -> ApiError {
@@ -326,6 +327,86 @@ impl NativeEngine {
             }
             let status = store.inspect(capture)?;
             Ok(projected(status, &self.for_handle(handle)?, hold))
+        }
+        .await;
+        result.map_err(known_error)
+    }
+
+    pub(in crate::lifecycle) async fn volume_snapshot_restore(
+        &self,
+        source: Option<&RuntimeHandle>,
+        request: VolumeRestoreRequest,
+    ) -> std::result::Result<VolumeRestoreStatus, ApiError> {
+        let result: Result<VolumeRestoreStatus> = async {
+            let cfg = &self.inner.cfg;
+            let bytes = request.validate(cfg.installation_id)?;
+            let timeout = Duration::from_secs(
+                cfg.volume_snapshots
+                    .as_ref()
+                    .ok_or_else(|| {
+                        ApiError::new(
+                            ErrorCode::UnsupportedCapability,
+                            "native volume snapshots are not configured",
+                        )
+                    })?
+                    .copy_timeout_seconds,
+            );
+            let store = cfg
+                .native_volumes
+                .as_ref()
+                .ok_or_else(|| {
+                    ApiError::new(
+                        ErrorCode::UnsupportedCapability,
+                        "native volume restore store is not configured",
+                    )
+                })?
+                .open(cfg.installation_id)?;
+            let permit = self
+                .inner
+                .capture_slot
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| {
+                    ApiError::new(
+                        ErrorCode::QuotaExceeded,
+                        "native capture or restore worker is reserved",
+                    )
+                })?;
+            let snapshot = if let Some(source) = source {
+                let status = self
+                    .volume_snapshot_read(source, request.snapshot.capture, false)
+                    .await?;
+                if status.phase != VolumeSnapshotPhase::Ready
+                    || !status.source_released
+                    || status.reference.as_ref() != Some(&request.snapshot)
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidState,
+                        "original volume snapshot or source hold is unconfirmed",
+                    )
+                    .into());
+                }
+                Some(cfg.volume_snapshot_store(false)?)
+            } else {
+                None
+            };
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                if let Some(snapshot) = snapshot {
+                    let pin = snapshot.read(&request.snapshot)?;
+                    store.restore_snapshot_set(
+                        &request,
+                        &pin,
+                        VolumeSnapshotCopyPolicy {
+                            max_bytes: bytes,
+                            timeout,
+                        },
+                    )
+                } else {
+                    store.reconcile_snapshot_restore(&request, timeout)
+                }
+            })
+            .await?
         }
         .await;
         result.map_err(known_error)

@@ -69,6 +69,124 @@ fn marker(file: &File) -> [u8; 4] {
     bytes
 }
 
+#[tokio::test]
+async fn snapshot_import_publishes_independent_native_volumes_and_keeps_original_modes() {
+    use crate::volumes::snapshot::{VolumeRestorePhase, VolumeRestoreRequest};
+    let Some(fixture) = CopyFixture::new() else {
+        return;
+    };
+    let snapshots = installed(&fixture);
+    let mut production = paused(&snapshots, fixture.intent.clone(), fixture.frozen.clone());
+    production.capture(&fixture.sources, COPY).unwrap();
+    production.resume_started().unwrap();
+    let published = production
+        .confirm_source_thawed(thaw(&fixture.frozen))
+        .unwrap()
+        .reference
+        .unwrap();
+    drop(production);
+    let pin = snapshots.read(&published).unwrap();
+    let root = fixture.root.path().join("imported");
+    let volumes = super::super::NativeVolumeStore::initialize(
+        &root,
+        published.installation,
+        super::super::tests::policy(),
+    )
+    .unwrap();
+    let targets = VolumeRestoreRequest {
+        restore: Uuid::new_v4(),
+        snapshot: published.clone(),
+        volumes: fixture
+            .intent
+            .slots
+            .iter()
+            .map(|slot| {
+                let mut target = slot.attachment.volume.clone();
+                target.volume = Uuid::new_v4();
+                target.generation = Uuid::new_v4();
+                target.creation = Uuid::new_v4();
+                target
+            })
+            .collect(),
+    };
+    let mut incomplete = targets.clone();
+    incomplete.volumes.pop();
+    assert!(
+        volumes
+            .restore_snapshot_set(&incomplete, &pin, COPY)
+            .is_err()
+    );
+    let imported = volumes.restore_snapshot_set(&targets, &pin, COPY).unwrap();
+    assert_eq!(imported.phase, VolumeRestorePhase::Ready);
+    assert_eq!(imported.references.len(), 2);
+    assert!(volumes.restore_snapshot_set(&targets, &pin, COPY).is_err());
+    let mut crossed = targets.clone();
+    crossed.volumes.swap(0, 1);
+    assert!(
+        volumes
+            .reconcile_snapshot_restore(&crossed, COPY.timeout)
+            .is_err()
+    );
+
+    let mut mounted = Vec::new();
+    for (i, (request, reference)) in targets.volumes.iter().zip(&imported.references).enumerate() {
+        assert_eq!(reference.format, 2);
+        assert_eq!(
+            reference.filesystem_uuid,
+            fixture.intent.slots[i].backing.filesystem_uuid
+        );
+        assert_ne!(reference.filesystem_uuid, request.generation);
+        let named = volumes.root.scope(request.volume).unwrap();
+        let file = named
+            .object(&files::volume_disk(request.volume))
+            .unwrap()
+            .unwrap();
+        assert_eq!(BackingIdentity::of(&file).unwrap(), reference.backing);
+        assert_ne!(reference.backing, fixture.intent.slots[i].backing.backing);
+        assert_eq!(marker(&file), marker(&fixture.sources[i]));
+        let attachment = goldenhoop_runtime::volumes::ManagedVolumeAttachment {
+            attachment: Uuid::new_v4(),
+            target: Uuid::new_v4(),
+            mount_name: fixture.intent.slots[i].attachment.mount_name.clone(),
+            read_only: !fixture.intent.slots[i].attachment.read_only,
+            volume: request.clone(),
+            reference_sha256: reference.fingerprint().unwrap(),
+        };
+        assert!(volumes.reserve_attachment(&attachment).is_err());
+        assert_eq!(
+            volumes.observe_ready(request).unwrap().reference(),
+            &reference.value().unwrap()
+        );
+        mounted.push(file);
+    }
+    drop(pin);
+    assert_eq!(
+        snapshots.collect(published.capture).unwrap().phase,
+        VolumeSnapshotPhase::Collected
+    );
+    assert_eq!(
+        volumes
+            .reconcile_snapshot_restore(&targets, COPY.timeout)
+            .unwrap(),
+        imported
+    );
+    assert_eq!(marker(&mounted[0]), *b"data");
+    for request in &targets.volumes {
+        volumes.collect(request).await.unwrap();
+        assert_eq!(
+            volumes.inspect(request).unwrap().phase,
+            crate::volumes::NativeVolumePhase::Collected
+        );
+    }
+    assert!(
+        mounted
+            .iter()
+            .all(|file| file.metadata().unwrap().nlink() == 0)
+    );
+    drop((snapshots, volumes, mounted));
+    fixture.collect();
+}
+
 #[test]
 fn durable_volume_snapshot_requires_exact_source_release_and_live_readers_pin_gc() {
     let Some(fixture) = CopyFixture::new() else {

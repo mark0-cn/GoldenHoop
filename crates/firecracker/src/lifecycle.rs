@@ -606,6 +606,13 @@ pub enum DriverCall {
         handle: goldenhoop_runtime::RuntimeHandle,
         capture: Uuid,
     },
+    VolumeSnapshotRestore {
+        handle: goldenhoop_runtime::RuntimeHandle,
+        request: crate::volumes::snapshot::VolumeRestoreRequest,
+    },
+    VolumeSnapshotRestoreReconcile {
+        request: crate::volumes::snapshot::VolumeRestoreRequest,
+    },
     RootfsCapture {
         handle: goldenhoop_runtime::RuntimeHandle,
         capture: Uuid,
@@ -741,6 +748,15 @@ pub async fn run_driver_call(config: PathBuf, request: PathBuf) -> Result<serde_
             DriverCall::VolumeSnapshotCollect { handle, capture } => {
                 serde_json::to_value(driver.volume_snapshot_read(&handle, capture, true).await?)
                     .unwrap()
+            }
+            DriverCall::VolumeSnapshotRestore { handle, request } => serde_json::to_value(
+                driver
+                    .volume_snapshot_restore(Some(handle), request)
+                    .await?,
+            )
+            .unwrap(),
+            DriverCall::VolumeSnapshotRestoreReconcile { request } => {
+                serde_json::to_value(driver.volume_snapshot_restore(None, request).await?).unwrap()
             }
             DriverCall::RootfsCapture { handle, capture } => {
                 driver.rootfs_capture(&handle, capture).await?

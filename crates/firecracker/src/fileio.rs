@@ -37,7 +37,15 @@ pub(crate) fn digest(input: File) -> io::Result<(String, u64)> {
 }
 
 pub(crate) fn digest_exact(input: File, expected_size: u64) -> io::Result<(String, u64)> {
-    digest_inner(input, Some(expected_size), || Ok(()))
+    digest_exact_guarded(input, expected_size, || Ok(()))
+}
+
+pub(crate) fn digest_exact_guarded(
+    input: File,
+    expected_size: u64,
+    guard: impl FnMut() -> io::Result<()>,
+) -> io::Result<(String, u64)> {
+    digest_inner(input, Some(expected_size), guard)
 }
 
 fn digest_inner(
