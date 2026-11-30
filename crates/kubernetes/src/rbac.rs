@@ -71,7 +71,7 @@ pub fn node_reader_rbac(scope: &Scope) -> Result<Value, ReconcileError> {
 fn scoped_rbac(
     scope: &Scope,
     name: String,
-    local_rules: Vec<PolicyRule>,
+    mut local_rules: Vec<PolicyRule>,
 ) -> Result<Value, ReconcileError> {
     scope.validate()?;
     let local_meta = ObjectMeta {
@@ -89,17 +89,30 @@ fn scoped_rbac(
         namespace: Some(scope.namespace.clone()),
         ..Subject::default()
     };
-    let namespace_role = Role {
-        metadata: local_meta.clone(),
-        rules: Some(local_rules),
-    };
     let mut read_namespace = rule("", "namespaces", &["get"]);
     read_namespace.resource_names = Some(vec![scope.namespace.clone()]);
     let mut read_runtime_classes = rule("node.k8s.io", "runtimeclasses", &["get"]);
     read_runtime_classes.resource_names = Some(scope.runtime_classes.keys().cloned().collect());
+    let mut cluster_rules = vec![read_namespace, read_runtime_classes];
+    if name == operator_identity(scope)
+        && let Some(volumes) = scope.managed_volumes.as_ref()
+    {
+        local_rules.push(rule("", "persistentvolumeclaims", &["get"]));
+        cluster_rules.push(rule("", "persistentvolumes", &["get"]));
+        let mut storage = rule("storage.k8s.io", "storageclasses", &["get"]);
+        storage.resource_names = Some(vec![volumes.storage_class.clone()]);
+        cluster_rules.push(storage);
+        let mut csi = rule("storage.k8s.io", "csidrivers", &["get"]);
+        csi.resource_names = Some(vec![volumes.provisioner.clone()]);
+        cluster_rules.push(csi);
+    }
+    let namespace_role = Role {
+        metadata: local_meta.clone(),
+        rules: Some(local_rules),
+    };
     let cluster_role = ClusterRole {
         metadata: global_meta.clone(),
-        rules: Some(vec![read_namespace, read_runtime_classes]),
+        rules: Some(cluster_rules),
         ..ClusterRole::default()
     };
     let local_binding = RoleBinding {

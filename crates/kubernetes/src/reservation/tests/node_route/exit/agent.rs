@@ -216,10 +216,10 @@ test "$(cat "$dir/pids.max")" = "$4"
     );
 }
 
-struct Client<'a> {
-    worker: &'a FixtureNode<'a>,
-    name: &'a str,
-    uid: &'a str,
+pub(super) struct Client<'a> {
+    pub(super) worker: &'a FixtureNode<'a>,
+    pub(super) name: &'a str,
+    pub(super) uid: &'a str,
 }
 
 impl Client<'_> {
@@ -262,7 +262,7 @@ impl Client<'_> {
         node_output(self.worker.node, &args, input.as_deref()).await
     }
 
-    async fn rpc(&self, input: &AgentRequest) -> AgentReply {
+    pub(super) async fn rpc(&self, input: &AgentRequest) -> AgentReply {
         let output = self
             .request("agent-rpc", self.uid, "controller", &[], Some(input))
             .await;

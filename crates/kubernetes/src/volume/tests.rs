@@ -52,6 +52,7 @@ fn volume_intents_refuse_cross_scope_and_unaligned_capacity() {
         storage_class: STORAGE.into(),
         storage_class_uid: Uuid::new_v4(),
         provisioner: PROVISIONER.into(),
+        mount_driver_uid: None,
     };
     assert!(scope.validate().is_ok());
     let mut request = intent(scope.installation_id);
@@ -127,6 +128,7 @@ async fn verify(path: &str, context: &str, node: &str, admin: Config, options: P
         storage_class: STORAGE.into(),
         storage_class_uid: class.uid().unwrap().parse().unwrap(),
         provisioner: PROVISIONER.into(),
+        mount_driver_uid: None,
     };
     apply(path, context, &volume_admission(&scope).unwrap());
     apply(path, context, &volume_writer_rbac(&scope).unwrap());

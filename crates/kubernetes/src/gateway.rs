@@ -399,6 +399,7 @@ impl KubernetesDriver {
                 confirm_native_exit: true,
                 supervised_agent: true,
                 host_task_limit: Some(self.pid_limit),
+                volume_mounts: Vec::new(),
             }))
             .await?;
             loop {
@@ -455,6 +456,7 @@ impl RuntimeDriver for KubernetesDriver {
             confirm_native_exit: true,
             supervised_agent: true,
             host_task_limit: Some(self.pid_limit),
+            volume_mounts: Vec::new(),
         }))
         .await?;
         self.handle(&row)
@@ -574,6 +576,10 @@ fn journal_error(error: JournalError) -> ApiError {
         JournalError::Conflict | JournalError::ActiveGeneration => ApiError::new(
             ErrorCode::Conflict,
             "Kubernetes allocation identity does not match",
+        ),
+        JournalError::VolumeUnavailable => ApiError::new(
+            ErrorCode::Conflict,
+            "original Kubernetes volume is unavailable",
         ),
         JournalError::Intent | JournalError::Control(ControlError::Intent) => {
             invalid("invalid Kubernetes allocation intent")

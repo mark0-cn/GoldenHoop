@@ -70,6 +70,7 @@ async fn create_allocation(
             confirm_native_exit: false,
             supervised_agent: false,
             host_task_limit: None,
+            volume_mounts: Vec::new(),
             // No image has to exist: a real scheduler must leave it unbound.
             image: format!("example.invalid/unused@sha256:{}", "01".repeat(32)),
             cpu_millis: 1000,
@@ -125,7 +126,9 @@ async fn run_fixture() {
     .await
     .unwrap();
     assert_eq!(config.cluster_url.host(), Some("127.0.0.1"));
-    let seconds = if env::var_os("GH_KIND_GATEWAY_BINARY").is_some() {
+    let seconds = if env::var_os("GH_KIND_GATEWAY_BINARY").is_some()
+        || env::var_os("GH_KIND_CSI_MOUNT").is_some()
+    {
         240
     } else {
         120
@@ -207,7 +210,7 @@ async fn verify_fixture(config: Config) {
         )
         .await
         .unwrap();
-    let scope = Scope {
+    let mut scope = Scope {
         namespace: ns.name_any(),
         namespace_uid: ns.uid().unwrap(),
         installation_id: if env::var_os("GH_KIND_GATEWAY_BINARY").is_some() {
@@ -224,14 +227,16 @@ async fn verify_fixture(config: Config) {
             guard_image,
         }),
         agent_image: agent_image.clone(),
+        managed_volumes: None,
     };
+    if env::var_os("GH_KIND_CSI_MOUNT").is_some() {
+        assert!(agent_image.is_some());
+        scope.managed_volumes = Some(fixture_storage(client.clone(), &scope).await);
+    }
     let accounts: Api<ServiceAccount> = Api::namespaced(client.clone(), &scope.namespace);
     while accounts.get_opt("default").await.unwrap().is_none() {
         sleep(Duration::from_millis(150)).await;
     }
-    let mut foreign_scope = scope.clone();
-    foreign_scope.namespace_uid = Uuid::new_v4().to_string();
-    let foreign_reconciler = Reconciler::new(config.clone(), foreign_scope).unwrap();
     let fixture = Fixture {
         reconciler: Reconciler::new(config.clone(), scope.clone()).unwrap(),
         allocations: Api::namespaced(client.clone(), &scope.namespace),
@@ -242,6 +247,9 @@ async fn verify_fixture(config: Config) {
         Box::pin(node_route::verify_exit(config, &fixture, &image)).await;
         return;
     }
+    let mut foreign_scope = fixture.scope.clone();
+    foreign_scope.namespace_uid = Uuid::new_v4().to_string();
+    let foreign_reconciler = Reconciler::new(config.clone(), foreign_scope).unwrap();
     let deadline = Utc::now() + TimeDelta::minutes(2);
     let first = fixture.allocation(deadline).await;
     let first_name = first.name_any();
@@ -514,5 +522,38 @@ async fn verify_fixture(config: Config) {
     }
     if let Ok(image) = env::var("GH_KIND_ACTIVATION_WORKLOAD_IMAGE") {
         Box::pin(activation::verify(config, &fixture, &image)).await;
+    }
+}
+
+async fn fixture_storage(client: Client, scope: &Scope) -> crate::KubernetesVolumeScope {
+    use k8s_openapi::api::storage::v1::{CSIDriver, StorageClass};
+    let driver = Api::<CSIDriver>::all(client.clone())
+        .get("hostpath.csi.k8s.io")
+        .await
+        .expect("fixture requires its CSI driver");
+    let class = Api::<StorageClass>::all(client)
+        .create(
+            &PostParams::default(),
+            &StorageClass {
+                metadata: ObjectMeta {
+                    name: Some("gh-fixture-mount-immediate".into()),
+                    ..Default::default()
+                },
+                provisioner: driver.name_any(),
+                volume_binding_mode: Some("Immediate".into()),
+                reclaim_policy: Some("Delete".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    crate::KubernetesVolumeScope {
+        installation_id: scope.installation_id,
+        namespace: scope.namespace.clone(),
+        namespace_uid: scope.namespace_uid.parse().unwrap(),
+        storage_class: class.name_any(),
+        storage_class_uid: class.uid().unwrap().parse().unwrap(),
+        provisioner: driver.name_any(),
+        mount_driver_uid: Some(driver.uid().unwrap().parse().unwrap()),
     }
 }

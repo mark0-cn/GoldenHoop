@@ -45,8 +45,16 @@ pub(super) fn claim_policy_name(scope: &KubernetesVolumeScope) -> String {
     )
 }
 
-/// Protect the reserved claim names, and prevent any Pod from attaching them
-/// until the separate original Pod mount and node collection path is enabled.
+const MOUNT_GUARD: &str = "GoldenHoop managed claims require verified workload attachment";
+
+fn mount_policy_name(scope: &KubernetesVolumeScope) -> String {
+    format!(
+        "goldenhoop-managed-mount-{}",
+        scope.installation_id.simple()
+    )
+}
+
+/// Protect reserved claim names and restrict mounts to the guarded operator.
 pub fn volume_admission(scope: &KubernetesVolumeScope) -> Result<Value, VolumeError> {
     scope.validate()?;
     let ns = json!(scope.namespace);
@@ -139,15 +147,39 @@ pub fn volume_admission(scope: &KubernetesVolumeScope) -> Result<Value, VolumeEr
                 "GoldenHoop volume writer can delete only its original bound claim"),
         ],
     );
-    let embargo = format!(
-        "goldenhoop-managed-mount-{}",
-        scope.installation_id.simple()
-    );
+    let mount_policy = mount_policy_name(scope);
+    let allow_mount = if scope.mount_driver_uid.is_some() {
+        let operator = json!(format!(
+            "system:serviceaccount:{}:goldenhoop-reservations-{}",
+            scope.namespace,
+            scope.installation_id.simple()
+        ));
+        let name = json!(r"^/workspace/volumes/[A-Za-z0-9][A-Za-z0-9_-]{0,47}$");
+        format!(
+            "request.userInfo.username == {operator} &&
+          has(object.metadata.labels) && object.metadata.labels['{INSTALLATION}'] == {install} &&
+          has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(
+              r, r.kind == 'PodAllocation' && r.apiVersion == 'goldenhoop.io/v1alpha1' &&
+                 r.name == object.metadata.name && has(r.controller) && r.controller) &&
+          size(object.spec.containers) == 1 && object.spec.containers[0].name == 'workload' &&
+          has(object.spec.containers[0].volumeMounts) &&
+          object.spec.volumes.filter(v, has(v.persistentVolumeClaim) &&
+             v.persistentVolumeClaim.claimName.startsWith('{PREFIX}')).all(v,
+               v.name == v.persistentVolumeClaim.claimName &&
+               object.spec.containers[0].volumeMounts.exists_one(m,
+                 m.name == v.name && m.mountPath.matches({name}) &&
+                 !has(m.subPath) && !has(m.subPathExpr) &&
+                 ((!has(m.readOnly) || !m.readOnly) ==
+                  (!has(v.persistentVolumeClaim.readOnly) || !v.persistentVolumeClaim.readOnly))))"
+        )
+    } else {
+        "false".into()
+    };
     let mount_docs = policies(
-        scope, &embargo, "pods", &["CREATE"],
+        scope, &mount_policy, "pods", &["CREATE"],
         format!("has(object.spec.volumes) && object.spec.volumes.exists(v,
                  has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName.startsWith('{PREFIX}'))"),
-        vec![deny("false".into(), "GoldenHoop managed claims require verified workload attachment")],
+        vec![deny(allow_mount, MOUNT_GUARD)],
     );
     Ok(json!({"apiVersion":"v1","kind":"List",
               "items":claim_docs.into_iter().chain(mount_docs).collect::<Vec<_>>() }))
@@ -181,4 +213,41 @@ fn policies(
 
 fn deny(expression: String, message: &str) -> Value {
     json!({"expression":expression,"message":message,"reason":"Forbidden"})
+}
+
+pub(crate) async fn prove_mount_policy(
+    scope: &crate::Scope,
+    api: &kube::Api<k8s_openapi::api::core::v1::Pod>,
+    expected: &k8s_openapi::api::core::v1::Pod,
+) -> Result<(), crate::ReconcileError> {
+    let Some(scope) = scope.managed_volumes.as_ref() else {
+        return Err(crate::ReconcileError::VolumeUnverified);
+    };
+    let mut invalid = expected.clone();
+    let wrong = invalid
+        .spec
+        .as_mut()
+        .and_then(|spec| spec.containers.first_mut())
+        .and_then(|workload| workload.volume_mounts.as_mut())
+        .and_then(|mounts| mounts.iter_mut().find(|m| m.name.starts_with(PREFIX)))
+        .ok_or(crate::ReconcileError::VolumeUnverified)?;
+    wrong.mount_path = "/workspace/non-attested-volume".into();
+    let policy = mount_policy_name(scope);
+    let result = api
+        .create(
+            &kube::api::PostParams {
+                dry_run: true,
+                ..Default::default()
+            },
+            &invalid,
+        )
+        .await;
+    if matches!(result, Err(kube::Error::Api(error)) if error.code == 403
+        && error.message.contains(MOUNT_GUARD) && error.message.contains(&policy)
+        && error.message.contains(&format!("{policy}-deny")))
+    {
+        Ok(())
+    } else {
+        Err(crate::ReconcileError::VolumeUnverified)
+    }
 }

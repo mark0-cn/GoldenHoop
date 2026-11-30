@@ -2,8 +2,8 @@
 
 The Rust provider provisions and collects filesystem PVCs in a dedicated
 namespace. It uses a separate storage identity and PostgreSQL journal.
-Workload mounting, node unmount confirmation, and public volume admission
-for Kubernetes are still open.
+An optional guarded gVisor reservation can mount a provider-owned claim.
+The public Kubernetes volume capability is not yet enabled.
 
 Configure the exact namespace and StorageClass identities. The class must
 use a CSI provisioner, `Immediate` binding, the `Delete` reclaim policy,
@@ -29,8 +29,8 @@ volumes.json` before the service account and permissions from
 `volume-writer-rbac --scope volumes.json`. The writer reads its namespace,
 its StorageClass and bound PVs, and manages its original claims. It has
 no grants for workload Pods, Secrets, or PV mutation. Admission reserves
-`ghv-` claim names, protects the original receipt hold, and refuses Pod
-mounts of those claims until the attachment lifecycle is enabled.
+`ghv-` claim names and protects the original receipt hold. With the default
+volume scope, it refuses Pod mounts of those claims.
 
 Install `KUBERNETES_VOLUME_JOURNAL_SCHEMA` (the SQL under
 `crates/kubernetes/src/volume/journal-v1.sql`) before starting the
@@ -59,8 +59,34 @@ before removing the storage controller or the dedicated namespace.
 [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox/blob/main/docs/examples/kubernetes-pvc-volume-mount.md)
 also distinguishes retained PVCs from the sandbox that consumes them.
 GoldenHoop keeps creation, reuse decisions, and explicit collection under
-its own original volume ID. Mount authorization will use the Pod's
-original allocation and the existing public volume lease.
+its own original volume ID.
+
+For guarded reservations, add the original CSIDriver UID as
+`mountDriverUid` and include that volume scope as `managedVolumes` in the
+operator and node reader scope. The CSI driver must publish filesystem
+mounts without a controller attachment or workload tokens. Install
+`KUBERNETES_VOLUME_ATTACHMENT_SCHEMA` after both journals with their
+writers stopped. The trusted database roles must allow the triggers to
+lock the original volume row and write its lease in the allocation
+transaction. The volume must be Ready and its original PVC and PV must
+be verified. PostgreSQL grants one holder per volume, including for
+read-only mounts, and refuses provider deletion while that holder is live.
+Mounted submissions use `DurableReservations`; the direct reservation
+submit method refuses them.
+
+The operator reads the claim and its backing again, then mounts it only
+in the guarded workload under `/workspace/volumes/<name>`. The node route
+matches the original CSI publish in kubelet's mount namespace and checks
+the original container's private bind and access mode in containerd's
+runtime spec. It refuses nested host mounts under the CSI target. The
+host CSI mount can be writable while the sandbox's bind is read-only.
+Collection keeps the lease until the
+original Pod has exited and disappeared, the authenticated node route
+has checked the original CSI mounts and metadata are absent in kubelet's
+mount namespace, and PostgreSQL has committed the allocation receipt and
+acknowledgment. If the node is unavailable, collection stays pending.
+[Kubernetes' CSI unpublish issue](https://github.com/kubernetes/kubernetes/issues/122342)
+illustrates why a successful CSI response alone is insufficient.
 
 The [real kind fixture](evidence/m5-kubernetes-csi-volume-kind.json)
 uses the upstream [CSI hostpath sample](https://github.com/kubernetes-csi/csi-driver-host-path/tree/v1.16.1/deploy/kubernetes-1.30)
@@ -75,6 +101,19 @@ single-context kubeconfig and disposable loopback database, then run:
 ```sh
 cargo test --locked -p goldenhoop-kubernetes --features postgres \
   real_kind_csi_recovers_original_volume_and_waits_for_backing_reclaim \
+  -- --ignored --nocapture
+```
+
+To exercise attachment in the same type of disposable cluster, configure
+the [guarded gVisor fixture](kubernetes-reservation.md) with the node route
+and operator binaries, the pinned agent and guard images, and a kubelet
+Pod PID limit of 256. Keep the loopback PostgreSQL connection in
+`GH_VOLUME_FIXTURE_POSTGRES` and run the reservation fixture with
+`GH_KIND_CSI_MOUNT=1`:
+
+```sh
+GH_KIND_CSI_MOUNT=1 cargo test --locked -p goldenhoop-kubernetes \
+  --features postgres --lib real_api_preserves_original_reservation_and_collects_only_owned_uid \
   -- --ignored --nocapture
 ```
 

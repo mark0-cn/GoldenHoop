@@ -1,7 +1,7 @@
 //! Dedicated storage scope for persistent Kubernetes claims. Workload
 //! attachment and node teardown are separate, and do not use these grants.
-#[cfg(feature = "postgres")]
 use goldenhoop_protocol::{MAX_MANAGED_VOLUME_BYTES, MIN_MANAGED_VOLUME_BYTES};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
@@ -13,15 +13,48 @@ mod admission;
 mod journal;
 #[cfg(feature = "postgres")]
 mod native;
+#[cfg(target_os = "linux")]
+pub(crate) mod node;
+mod projection;
 #[cfg(all(test, feature = "postgres"))]
 mod tests;
 
+pub(crate) use admission::prove_mount_policy;
 pub use admission::{volume_admission, volume_writer_identity, volume_writer_rbac};
 #[cfg(feature = "postgres")]
 pub use journal::{
     DurableKubeVolumes, KUBERNETES_VOLUME_JOURNAL_SCHEMA, KubernetesVolumeBacking,
     KubernetesVolumePhase, KubernetesVolumeRecord,
 };
+pub use projection::KubernetesVolumeMount;
+pub(crate) use projection::{mount_set_valid, project_mounts, verify_mount_backings};
+
+#[cfg(feature = "postgres")]
+pub const KUBERNETES_VOLUME_ATTACHMENT_SCHEMA: &str = include_str!("volume/leases-v1.sql");
+
+#[cfg(feature = "postgres")]
+pub(crate) async fn verify_attachment_schema(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
+    let found: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_trigger
+         WHERE tgenabled IN ('O','A') AND (
+           (tgrelid=to_regclass('goldenhoop_kube_allocations_v1') AND tgname IN
+             ('goldenhoop_kube_reserve_volume_leases','goldenhoop_kube_release_volume_leases'))
+           OR (tgrelid=to_regclass('goldenhoop_kube_volumes_v1')
+             AND tgname='goldenhoop_kube_collect_unleased_volume')
+         )",
+    )
+    .fetch_one(pool)
+    .await?;
+    if found != 3 {
+        return Err(sqlx::Error::Protocol(
+            "Kubernetes volume lease triggers are absent".into(),
+        ));
+    }
+    sqlx::query("SELECT released FROM goldenhoop_kube_volume_leases_v1 LIMIT 0")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
 
 const PREFIX: &str = "ghv-";
 const HOLD: &str = "goldenhoop.io/volume-receipt";
@@ -41,10 +74,13 @@ pub struct KubernetesVolumeScope {
     pub storage_class: String,
     pub storage_class_uid: Uuid,
     pub provisioner: String,
+    /// Optional pinned CSI driver object for the guarded Pod mount path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount_driver_uid: Option<Uuid>,
 }
 
 impl KubernetesVolumeScope {
-    fn validate(&self) -> Result<(), VolumeError> {
+    pub(crate) fn validate(&self) -> Result<(), VolumeError> {
         if !dns_name(&self.namespace)
             || self.namespace.contains('.')
             || self.namespace.len() > 63
@@ -52,6 +88,7 @@ impl KubernetesVolumeScope {
             || self.provisioner.is_empty()
             || self.provisioner.len() > 253
             || !self.provisioner.split('/').all(dns_name)
+            || self.mount_driver_uid.is_some_and(|uid| uid.is_nil())
             || [
                 self.installation_id,
                 self.namespace_uid,
@@ -66,7 +103,7 @@ impl KubernetesVolumeScope {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KubernetesVolumeIntent {
     pub installation_id: Uuid,
@@ -81,7 +118,6 @@ impl KubernetesVolumeIntent {
         format!("{PREFIX}{}", self.volume_id.simple())
     }
 
-    #[cfg(feature = "postgres")]
     fn validate(&self, scope: &KubernetesVolumeScope) -> Result<(), VolumeError> {
         let ids = [
             self.installation_id,

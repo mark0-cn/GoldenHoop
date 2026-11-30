@@ -49,6 +49,7 @@ pub(crate) async fn verify(
         confirm_native_exit: false,
         supervised_agent: false,
         host_task_limit: None,
+        volume_mounts: Vec::new(),
     };
     let fenced = verify_preparation_fence(&left, &right, &request).await;
     let fenced_name = format!("ghp-{}", fenced.sandbox_id.simple());
@@ -368,6 +369,7 @@ async fn real_postgres_fences_unopened_generation() {
             guard_image: image.clone(),
         }),
         agent_image: None,
+        managed_volumes: None,
     };
     let writer = Config::new("https://127.0.0.1:1".parse().unwrap());
     let left = controller(&left_pool, &writer, &scope).await;
@@ -382,6 +384,7 @@ async fn real_postgres_fences_unopened_generation() {
         confirm_native_exit: false,
         supervised_agent: false,
         host_task_limit: None,
+        volume_mounts: Vec::new(),
     };
     let key = verify_preparation_fence(&left, &right, &request).await;
     drop((left, right));

@@ -66,6 +66,7 @@ pub struct ReservationRequest {
     pub confirm_native_exit: bool,
     pub supervised_agent: bool,
     pub host_task_limit: Option<u32>,
+    pub volume_mounts: Vec<crate::KubernetesVolumeMount>,
 }
 
 /// Persist this prepared intent before sending its single dispatch. Recover
@@ -97,6 +98,7 @@ impl AllocationIntent {
             || !digest_pinned(&self.spec.image)
             || (self.spec.supervised_agent && !self.spec.confirm_native_exit)
             || !self.spec.valid_host_task_limit()
+            || !crate::reservation::valid_volume_mounts(&self.spec, scope)
             || !(1..=9_007_199_254_740_991).contains(&self.spec.generation)
             || !(1..=64_000).contains(&self.spec.cpu_millis)
             || !(32..=262_144).contains(&self.spec.memory_mib)
@@ -165,6 +167,7 @@ impl ControlReservations {
                 confirm_native_exit: request.confirm_native_exit,
                 supervised_agent: request.supervised_agent,
                 host_task_limit: request.host_task_limit,
+                volume_mounts: request.volume_mounts,
                 image: request.image,
                 cpu_millis: request.cpu_millis,
                 memory_mib: request.memory_mib,
@@ -179,10 +182,14 @@ impl ControlReservations {
 
     /// Submit exactly one create after proving the installation's active
     /// admission. A missing or lost response never triggers another create.
+    /// Mounted allocations must go through the durable reservation journal.
     pub async fn submit_once(
         &self,
         intent: &AllocationIntent,
     ) -> Result<AllocationObservation, ControlError> {
+        if !intent.spec.volume_mounts.is_empty() {
+            return Err(ControlError::Intent);
+        }
         let proposed = Box::pin(self.verify_submission(intent)).await?;
         Box::pin(self.dispatch_verified(intent, &proposed)).await
     }

@@ -1,5 +1,19 @@
 # Progress
 
+The private guarded gVisor reservation path mounts a managed CSI volume
+under `/workspace/volumes`. In the
+[kind attachment fixture](evidence/m5-kubernetes-csi-attachment-kind.json),
+one Pod wrote bytes to the original claim and a different Pod read them
+back with read-only access. Opening the file for writing returned
+`EROFS` inside the latter sandbox.
+
+The same test refused direct submissions without a journal, a second
+holder while the original was running or collecting, and reuse after
+unmount while the collection record still awaited acknowledgment. The
+original node's CSI teardown and PostgreSQL receipts freed each lease.
+Explicit deletion reclaimed the PVC, PV and CSI backing directory.
+Public Kubernetes volume admission and full M5 acceptance remain open.
+
 The [Kubernetes managed volume provider](kubernetes-managed-volumes.md)
 commits one CSI claim creation decision to PostgreSQL and binds the
 original PVC and PV UIDs. In the
@@ -15,8 +29,8 @@ attempted an unauthorized mount. During collection the record stayed
 pending after the PVC was gone and the original PV was still held. The
 test confirmed removal of the original CSI backend directory and recovered
 the durable collection receipt from a fresh connection. The fixture was
-removed. Kubernetes workload attachment, verified unmount, and the
-public volume capability still require their own integration and tests.
+removed. This provider test exercises provisioning and reclamation on
+their own, without a workload.
 
 The public warm pool keeps ready Kubernetes gVisor sandboxes private
 until assignment. Competing claims for one slot produced one assignment.

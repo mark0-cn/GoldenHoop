@@ -103,6 +103,8 @@ pub enum JournalError {
     Conflict,
     #[error("a submitted allocation still fences this Kubernetes name")]
     ActiveGeneration,
+    #[error("the original CSI volume already has a Pod holder or is unavailable")]
+    VolumeUnavailable,
     #[error("no allocation was prepared for this key")]
     Missing,
     #[error("the original allocation key was closed before preparation")]
@@ -191,6 +193,9 @@ impl DurableReservations {
                 .execute(&pool),
         )
         .await?;
+        if control.scope().managed_volumes.is_some() {
+            database(crate::volume::verify_attachment_schema(&pool)).await?;
+        }
         Ok(Self { pool, control })
     }
 
@@ -555,6 +560,7 @@ fn matching_request(
         || spec.confirm_native_exit != request.confirm_native_exit
         || spec.supervised_agent != request.supervised_agent
         || spec.host_task_limit != request.host_task_limit
+        || spec.volume_mounts != request.volume_mounts
     {
         return Err(JournalError::Conflict);
     }
@@ -584,7 +590,24 @@ async fn database<T>(
     timeout(DB_BUDGET, call)
         .await
         .map_err(|_| JournalError::DatabaseDeadline)?
-        .map_err(JournalError::Database)
+        .map_err(|error| {
+            if error
+                .as_database_error()
+                .and_then(|db| db.constraint())
+                .is_some_and(|name| {
+                    matches!(
+                        name,
+                        "goldenhoop_kube_volume_one_holder"
+                            | "goldenhoop_kube_volume_not_ready"
+                            | "goldenhoop_kube_volume_leases_v1_pkey"
+                    )
+                })
+            {
+                JournalError::VolumeUnavailable
+            } else {
+                JournalError::Database(error)
+            }
+        })
 }
 
 fn reassess_on_conflict(write: Result<(), ControlError>) -> Result<(), ControlError> {

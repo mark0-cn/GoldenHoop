@@ -69,6 +69,47 @@ impl Cri {
         self.running_container(target).await.map(|_| ())
     }
 
+    pub(crate) async fn check_volume_mounts(
+        &mut self,
+        target: &ExecutionTarget,
+        bindings: &[crate::KubernetesVolumeMount],
+    ) -> Result<(), NodeExecError> {
+        let info = self.running_container(target).await?;
+        let spec: RuntimeMountSpec =
+            serde_json::from_value(info.runtime_spec.ok_or(NodeExecError::Unconfirmed)?)
+                .map_err(|_| NodeExecError::Unconfirmed)?;
+        let mounts: Vec<_> = spec
+            .mounts
+            .iter()
+            .filter(|m| {
+                m.destination == "/workspace/volumes"
+                    || m.destination.starts_with("/workspace/volumes/")
+            })
+            .collect();
+        if mounts.len() != bindings.len()
+            || !bindings.iter().all(|binding| {
+                let destination = binding.workspace_path();
+                let source = crate::volume::node::published_mount_path(
+                    &target.pod_uid,
+                    &binding.persistent_volume,
+                );
+                let access = if binding.read_only { "ro" } else { "rw" };
+                let mut at_destination = mounts.iter().filter(|m| m.destination == destination);
+                at_destination.next().is_some_and(|m| {
+                    m.source == source
+                        && m.kind == "bind"
+                        && m.options.len() == 3
+                        && ["rbind", "rprivate", access]
+                            .iter()
+                            .all(|required| m.options.iter().any(|option| option == required))
+                }) && at_destination.next().is_none()
+            })
+        {
+            return Err(NodeExecError::Unconfirmed);
+        }
+        Ok(())
+    }
+
     pub(crate) async fn check_agent_target(
         &mut self,
         target: &ExecutionTarget,
@@ -304,6 +345,24 @@ struct ContainerInfo {
     runtime_type: String,
     pid: u32,
     removing: bool,
+    runtime_spec: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct RuntimeMountSpec {
+    #[serde(default)]
+    mounts: Vec<RuntimeMount>,
+}
+
+#[derive(Deserialize)]
+struct RuntimeMount {
+    destination: String,
+    #[serde(default)]
+    source: String,
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    options: Vec<String>,
 }
 
 #[derive(Message)]
