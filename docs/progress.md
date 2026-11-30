@@ -1,5 +1,13 @@
 # Progress
 
+Configured Firecracker volumes pass all 15 original hardware cases
+in [KVM run 46342456955](evidence/m4-native-volume-mount-46342456955-archive.json), with Complete collection and
+[full CI 46342352696](evidence/m4-native-volume-mount-ci-46342352696.json). Eight 48-byte names boot with
+four read-write and four read-only mounts. The guest observes
+1455 command-line bytes, including a 895-byte volume plan.
+The [acceptance record](evidence/m4-native-volume-mount-cmdline-kvm-acceptance.json) covers the tested profile.
+Volume snapshots, public volume operations and combined M4 through M6 remain required.
+
 The pinned [Firecracker x86 layout](https://github.com/firecracker-microvm/firecracker/blob/eaf83bb718a559d324613d566eaf776b31a62340/src/vmm/src/arch/x86_64/layout.rs#L14-L17)
 allows a 2,048-byte kernel command line. The previous base64 JSON plan
 exceeded that limit for eight permitted long names. The compact versioned
