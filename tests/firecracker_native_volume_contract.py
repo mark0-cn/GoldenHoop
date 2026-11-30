@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import tarfile
@@ -27,6 +28,45 @@ import uuid
 from firecracker_guest_contract import artifact, digest, download, run
 from firecracker_manager_fixture import Manager
 from rootfs_host_fixture import absent as host_absent, identity as host_identity, observe as host_observe
+
+
+def socket_path_preflight(fixture, data_root):
+    """Bind the real fixed VM socket paths before any manager or claim exists."""
+    assert data_root.is_relative_to(fixture) and data_root != fixture
+    generation = uuid.uuid4()
+    root = data_root / 'vm' / generation.hex[:12]
+    jail = root / 'j/firecracker' / str(generation) / 'root'
+    created = []
+    bound = []
+    observations = []
+    try:
+        for path in [jail / 'api.sock', jail / 'vsock.sock', root / 'control.sock']:
+            parent = fixture
+            for part in path.parent.relative_to(fixture).parts:
+                parent = parent / part
+                try:
+                    parent.mkdir(mode=0o700)
+                    created.append(parent)
+                except FileExistsError:
+                    metadata = parent.lstat()
+                    assert stat.S_ISDIR(metadata.st_mode) and metadata.st_uid == 0 and not metadata.st_mode & 0o022
+            assert not os.path.lexists(path)
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as endpoint:
+                endpoint.bind(str(path))
+                metadata = path.lstat()
+                assert stat.S_ISSOCK(metadata.st_mode)
+                bound.append((path, metadata.st_dev, metadata.st_ino))
+                observations.append(dict(path=str(path), encoded_bytes=len(os.fsencode(path)), actual_bind=True))
+    finally:
+        for path, device, inode in reversed(bound):
+            metadata = path.lstat()
+            assert stat.S_ISSOCK(metadata.st_mode) and (metadata.st_dev, metadata.st_ino) == (device, inode)
+            path.unlink()
+            assert not os.path.lexists(path)
+        for path in reversed(created):
+            path.rmdir()
+            assert not os.path.lexists(path)
+    return dict(data_root=str(data_root), sockets=observations, original_preflight_sockets_and_directories_absent=True)
 
 
 def diagnostic_file(root, path, limit=131072, tail=False):
@@ -311,7 +351,7 @@ def main():
             return
         path, expected, identity, guard = shared_fixture
         assert manager and manager.diagnostics()['process_collected'], 'shared rejection manager must be physically collected first'
-        for journal in sorted((path / 'driver/records').glob('*.json')):
+        for journal in sorted((path / 'records').glob('*.json')):
             value = json.loads(journal.read_bytes())
             assert value['phase'] == 'collected', value
             observed = manager.observe(value)
@@ -409,21 +449,25 @@ def main():
             native_volumes=dict(path=str(store), policy=policy))
         # A synthetic empty shared destination inside this private namespace
         # must be refused before the first alias or attachment lease exists.
-        shared = fixture / 'shared-destination'; shared.mkdir(mode=0o700)
+        shared = fixture / 's'
+        shared_cfg = copy.deepcopy(cfg); shared_cfg['data_root'] = str(shared)
+        report['socket_path_preflight'] = [socket_path_preflight(fixture, Path(value['data_root']))
+                                            for value in [cfg, shared_cfg]]
+        save()
+        shared.mkdir(mode=0o700)
         libc = ctypes.CDLL(None, use_errno=True)
         assert libc.mount(os.fsencode(shared), os.fsencode(shared), None, 1 << 12, None) == 0, os.strerror(ctypes.get_errno())
         guard = os.open(shared, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
         metadata = os.fstat(guard)
         shared_fixture = (shared, mount_id(guard), (metadata.st_dev, metadata.st_ino), guard)
         assert libc.mount(None, os.fsencode(shared), None, 1 << 20, None) == 0, os.strerror(ctypes.get_errno())
-        shared_cfg = copy.deepcopy(cfg); shared_cfg['data_root'] = str(shared / 'driver')
         write(config, shared_cfg)
         manager = Manager(binary, config, shared_cfg); manager.start()
         rejected_intent = creation(); report['creation_intents'].append(rejected_intent); save()
         rejected = call(rejected_intent, expect=False)
         assert rejected['code'] == 'backend_unavailable', rejected
         assert not list(store.glob('??/alias-*.lock')) and not list(store.glob('??/lease-*.lock'))
-        journals = sorted((shared / 'driver/records').glob('*.json'))
+        journals = sorted((shared / 'records').glob('*.json'))
         assert len(journals) == 1
         rejected_record = json.loads(journals[0].read_bytes())
         assert not rejected_record['ever_ready'] and rejected_record['process'] is None
