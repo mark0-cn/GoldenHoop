@@ -1,5 +1,15 @@
 # Progress
 
+The [next combined M4 stage](https://github.com/mark0-cn/GoldenHoop/actions/runs/46440079094)
+reached the sixth manager metadata cut. The test accepted the first pending
+`manager.json` with that target, even while the preceding unready write
+was passing through. It failed the ready check and confirmed fixture
+collection. The test now reads the original tracee's exact, still pending
+`renameat2` entry and verifies its pending file and actor before signaling.
+[Replay of both real reports](evidence/m4-metadata-rename-cut-replay.json)
+identifies the intended write and refuses the preceding or completed one.
+The focused KVM continuation gate must pass on the corrected fixture.
+
 The [combined M4 stage](https://github.com/mark0-cn/GoldenHoop/actions/runs/46428542810)
 verified 90 of 91 reports. The runc job hit its 45-minute deadline during
 the public API suite, after taking 34 minutes to reach it. The missing

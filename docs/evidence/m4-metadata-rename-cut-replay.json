@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "source_commit": "21f9dfc40069d848cc2fc51130d3a1b56fd4d90c",
+  "result": "fixture_replay_passed_hardware_retest_required",
+  "baseline": {
+    "run_id": 46428542810,
+    "source_commit": "7ce65e9421330238dacd61e6fbebd9f81cff68ba",
+    "metadata_result": "passed"
+  },
+  "failure": {
+    "run_id": 46440079094,
+    "job_id": 141922431712,
+    "artifact_id": 15391291319,
+    "raw_report_sha256": "f086adc8fa0d2d46eab179b50f4572d2aebaf7e189fef046f10f92b00144f8bf",
+    "metadata_cases_completed": [
+      1,
+      2,
+      3,
+      5
+    ],
+    "failing_cut": 6,
+    "file": "tests/firecracker_metadata_contract.py",
+    "line": 117,
+    "assertion": "contents['ready'] is (ordinal==6)",
+    "cleanup": "complete",
+    "root_and_cgroup_sections": "passed"
+  },
+  "replay": {
+    "result": "passed",
+    "passing_run": "46428542810",
+    "failed_run": "46440079094",
+    "real_previous_cuts": 5,
+    "prior_pending": ".gh-meta-16eb8ae8-0ff7-47eb-ace0-9b40bdc3a3f1.pending",
+    "observed_cut_pending": ".gh-meta-61132c59-500e-45a7-9b01-bc611ee50ba4.pending",
+    "earlier_manager_write_refused": true,
+    "wrong_target_unsafe_path_and_completed_cut_refused": true,
+    "failed_trace_sha256": "08ef7d8579cde107eba6ef5e8c3d5637e0f4efa29b479d590528788edded31e3",
+    "failing_source_sha256": "1125119faf35853df0f2495b07fb448ab1a94be7c3df9dba826d059db6e5c3a3",
+    "corrected_fixture_sha256": "8ea216a54bcf07596be725a1599dc9ea9729653836d386b7a4abe361003154d6"
+  },
+  "correction": "Read the original tracee's flushed, still unreturned renameat2 entry at the requested ordinal. Inspect only the source pending name from that entry, then check the same cut immediately before signaling. Keep the actor, inode, bytes, manager activation state, actual recovery and collection requirements.",
+  "upstream": "https://github.com/strace/strace/blob/v6.19/src/syscall.c"
+}
