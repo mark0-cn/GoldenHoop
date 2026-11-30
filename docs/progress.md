@@ -1,5 +1,30 @@
 # Progress
 
+The private Firecracker restore can now import a complete snapshot into
+fresh native volume identities. A shared read pin and exact content hashes
+protect the immutable source during copying. Each independent target inode
+has a durable receipt before publication. Target attachment admission requires
+the committed full set; a lost partial operation cannot be copied again under
+the old claim. A restored guest retains the captured ext4 UUID and mount
+access mode, while fresh v1 volume references and their request digests stay
+compatible with existing records.
+
+[Exact Linux checks](evidence/m4-native-volume-snapshot-restore-linux.json)
+pass 164 Firecracker library tests and strict workspace Clippy. The new
+import test verifies independent backings, source snapshot collection before
+target collection, reversed request refusal and RO lineage. The
+[23-case KVM preflight](evidence/m4-native-volume-snapshot-restore-fixture-preflight.json)
+also checks a new VM boot after collecting the source VM, original disks and
+snapshot. Real restored boot, a public volume restore API and full M4
+acceptance remain unverified.
+
+The earlier [21-case KVM capture](evidence/m4-native-volume-snapshot-supervisor-46355134967-archive.json)
+verified all 502 recorded inputs against commit `3e3362e`. The original VM
+recovered after its manager died while paused and before publication. The lost
+copy was never retried and the verified capture survived original VM removal.
+The job checked the absence of all fixture resources. This capture evidence
+does not include the new cold restore.
+
 Private Firecracker volume snapshot capture now runs under a durable
 supervisor hold. The manager pins the original VM and volume plan, freezes the
 original guest filesystems, verifies VMM pause, copies through the verified

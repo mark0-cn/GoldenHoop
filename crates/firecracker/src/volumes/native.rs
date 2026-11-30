@@ -25,6 +25,7 @@ mod boot;
 mod files;
 mod leases;
 mod prepared;
+mod restore;
 mod snapshot_store;
 mod upgrade;
 pub(crate) use aliases::{NativeNamedVolumeBoot, VolumeBootBinding};
@@ -158,6 +159,8 @@ struct VolumeHeader {
     format: u16,
     store: Uuid,
     request: ManagedVolumeRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restore: Option<Uuid>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -177,11 +180,48 @@ struct DiskReceipt {
     identity: BackingIdentity,
 }
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum VolumeIntent {
+    Format(Box<FormatIntent>),
+    Restore(Box<RestoreVolumeIntent>),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestoreVolumeIntent {
+    volume: ManagedVolumeRequest,
+    origin: VolumeRestoreLineage,
+}
+
+impl VolumeIntent {
+    fn request(&self) -> &ManagedVolumeRequest {
+        match self {
+            Self::Format(intent) => &intent.volume,
+            Self::Restore(intent) => &intent.volume,
+        }
+    }
+
+    fn format(&self) -> Result<&FormatIntent> {
+        match self {
+            Self::Format(intent) => Ok(intent),
+            Self::Restore(_) => Err(invalid("restored volumes cannot invoke the formatter").into()),
+        }
+    }
+
+    fn origin(&self) -> Option<&VolumeRestoreLineage> {
+        match self {
+            Self::Restore(intent) => Some(&intent.origin),
+            Self::Format(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
     format: u16,
     store: Uuid,
-    intent: FormatIntent,
+    intent: VolumeIntent,
     producer: Actor,
     producer_settled: bool,
     mutex: BackingIdentity,
@@ -196,11 +236,16 @@ struct Record {
     error: Option<String>,
 }
 impl Record {
+    fn request(&self) -> &ManagedVolumeRequest {
+        self.intent.request()
+    }
+
     fn validate(&self, root: &Root) -> Result<()> {
-        let request = &self.intent.volume;
-        self.intent.request()?;
+        let request = self.request();
+        request.validate()?;
+        let origin = self.intent.origin();
         self.producer.validate()?;
-        if self.format != 1
+        if self.format != if origin.is_some() { 2 } else { 1 }
             || self.store != root.store()
             || request.installation != root.installation()
             || self.disk_id.is_nil()
@@ -211,8 +256,14 @@ impl Record {
                 && (self.closed
                     || !self.producer_settled
                     || self.reference.is_none()
-                    || self.manifest.is_none())
-            || self.reference.is_some() != self.manifest.is_some()
+                    || origin.is_none() && self.manifest.is_none())
+            || origin.is_none() && self.reference.is_some() != self.manifest.is_some()
+            || origin.is_some()
+                && (root.version() != 2
+                    || self.manifest.is_some()
+                    || self.formatter.is_some()
+                    || self.phase == NativeVolumePhase::Formatting
+                    || self.phase == NativeVolumePhase::Publishing && self.reference.is_none())
             || self
                 .error
                 .as_ref()
@@ -220,6 +271,11 @@ impl Record {
             || serde_json::to_vec(self)?.len() > 65536
         {
             return Err(invalid("native volume original record differs").into());
+        }
+        if let Some(origin) = origin {
+            origin.validate_target(request)?;
+        } else {
+            self.intent.format()?.request()?;
         }
         if let Some(disk) = &self.disk
             && (disk.format != 1
@@ -231,16 +287,17 @@ impl Record {
             return Err(invalid("native volume original backing receipt differs").into());
         }
         if let Some(child) = &self.formatter {
-            if child.intent.fingerprint()? != self.intent.fingerprint()? || self.disk.is_none() {
+            let intent = self.intent.format()?;
+            if child.intent.fingerprint()? != intent.fingerprint()? || self.disk.is_none() {
                 return Err(invalid("native volume formatter intent differs").into());
             }
-            child.validate(&self.intent, &child.engine_id, child.host_boot_id)?;
+            child.validate(intent, &child.engine_id, child.host_boot_id)?;
             if self.producer_settled && child.phase != FormatPhase::Collected {
                 return Err(invalid("native formatter collection remains unconfirmed").into());
             }
         }
         if let Some(manifest) = &self.manifest {
-            manifest.validate_for(&self.intent.request()?)?;
+            manifest.validate_for(&self.intent.format()?.request()?)?;
             let original = self
                 .formatter
                 .as_ref()
@@ -258,12 +315,16 @@ impl Record {
                 .disk
                 .as_ref()
                 .ok_or_else(|| invalid("native ready backing receipt absent"))?;
-            let manifest = self.manifest.as_ref().expect("paired manifest");
             if reference.store != self.store
                 || reference.disk != self.disk_id
                 || reference.backing != disk.identity
-                || reference.initial_format_sha256
-                    != format!("{:x}", Sha256::digest(serde_json::to_vec(manifest)?))
+                || reference.restored.as_ref() != origin
+                || if let Some(manifest) = &self.manifest {
+                    reference.initial_format_sha256
+                        != format!("{:x}", Sha256::digest(serde_json::to_vec(manifest)?))
+                } else {
+                    origin.is_none()
+                }
             {
                 return Err(
                     invalid("native volume ready reference differs from original backing").into(),
@@ -274,7 +335,7 @@ impl Record {
     }
     fn status(&self) -> NativeVolumeStatus {
         NativeVolumeStatus {
-            request: self.intent.volume.clone(),
+            request: self.request().clone(),
             phase: self.phase,
             closed: self.closed,
             reserved: self.reserved,
@@ -385,8 +446,8 @@ impl NativeVolumeStore {
         } else if name.starts_with("volume-") && name.ends_with(".json") {
             let record: Record = serde_json::from_slice(bytes)?;
             record.validate(&self.root)?;
-            if volume_record(record.intent.volume.volume) != name
-                || !scope.contains(record.intent.volume.volume)
+            if volume_record(record.request().volume) != name
+                || !scope.contains(record.request().volume)
             {
                 return Err(invalid("pending native volume filename differs").into());
             }
@@ -401,6 +462,10 @@ impl NativeVolumeStore {
         } else if name.starts_with("alias-") && (name.ends_with(".json") || name.ends_with(".lock"))
         {
             self.validate_alias_pending(scope, name, bytes)?;
+        } else if name.starts_with("restore-")
+            && (name.ends_with(".json") || name.ends_with(".lock"))
+        {
+            self.validate_restore_pending(scope, name, bytes)?;
         } else {
             return Err(invalid("unexpected native volume metadata publication").into());
         }
@@ -413,8 +478,10 @@ impl NativeVolumeStore {
         header: &VolumeHeader,
     ) -> Result<()> {
         header.request.validate()?;
-        if header.format != 1
-            || header.store != self.root.store()
+        if match header.restore {
+            Some(id) => header.format != 2 || self.root.version() != 2 || id.is_nil(),
+            None => header.format != 1,
+        } || header.store != self.root.store()
             || header.request.installation != self.root.installation()
             || volume_mutex(header.request.volume) != name
             || !scope.contains(header.request.volume)
@@ -438,8 +505,8 @@ impl NativeVolumeStore {
     fn save(&self, record: &Record) -> Result<()> {
         record.validate(&self.root)?;
         self.root.current()?;
-        self.root.scope(record.intent.volume.volume)?.write(
-            &volume_record(record.intent.volume.volume),
+        self.root.scope(record.request().volume)?.write(
+            &volume_record(record.request().volume),
             record,
             true,
         )
@@ -448,17 +515,18 @@ impl NativeVolumeStore {
         let record: Option<Record> = scope.read(&volume_record(request.volume))?;
         if let Some(record) = &record {
             record.validate(&self.root)?;
-            if record.intent.volume != *request {
+            if record.request() != request {
                 return Err(invalid("native volume original request conflicts").into());
             }
         }
         Ok(record)
     }
-    fn header(&self, request: &ManagedVolumeRequest) -> VolumeHeader {
+    fn header(&self, request: &ManagedVolumeRequest, restore: Option<Uuid>) -> VolumeHeader {
         VolumeHeader {
-            format: 1,
+            format: if restore.is_some() { 2 } else { 1 },
             store: self.root.store(),
             request: request.clone(),
+            restore,
         }
     }
     fn lock_volume(
@@ -469,7 +537,12 @@ impl NativeVolumeStore {
     ) -> Result<(File, BackingIdentity)> {
         scope.mutex(
             &volume_mutex(request.volume),
-            &self.header(request),
+            &self.header(
+                request,
+                record
+                    .and_then(|r| r.intent.origin())
+                    .map(|origin| origin.restore),
+            ),
             record.map(|r| &r.mutex),
         )
     }
@@ -506,6 +579,7 @@ impl NativeVolumeStore {
                 let record = self.load(&scope, &header.request)?;
                 if record.as_ref().is_some_and(|r| {
                     scope.identity(&volume_mutex(id)).as_ref().ok() != Some(&r.mutex)
+                        || r.intent.origin().map(|origin| origin.restore) != header.restore
                 }) {
                     return Err(invalid("native volume permanent mutex identity differs").into());
                 }
@@ -531,13 +605,13 @@ impl NativeVolumeStore {
                 let file = scope
                     .owned(receipt, false)?
                     .ok_or_else(|| invalid("native disk disappeared"))?;
-                if !record.reserved
-                    || file.metadata()?.len() > record.intent.volume.spec.capacity_bytes
+                if !record.reserved || file.metadata()?.len() > record.request().spec.capacity_bytes
                 {
                     return Err(invalid("native backing reservation or extent differs").into());
                 }
             }
         }
+        requests.extend(self.restore_history()?);
         let mut history = std::collections::BTreeMap::new();
         for request in requests.into_iter().chain(
             self.lease_headers()?
@@ -591,6 +665,13 @@ impl NativeVolumeStore {
         }
         let (active, bytes, requests) = self.inventory()?;
         admit_history(request, &requests)?;
+        if self
+            .restore_history()?
+            .iter()
+            .any(|v| v.volume == request.volume)
+        {
+            return Err(invalid("volume is reserved by its original restore group").into());
+        }
         if !closed {
             if existing_header {
                 return Err(
@@ -619,7 +700,7 @@ impl NativeVolumeStore {
         let record = Record {
             format: 1,
             store: self.root.store(),
-            intent: self.policy.intent(request)?,
+            intent: VolumeIntent::Format(Box::new(self.policy.intent(request)?)),
             producer: Actor::current()?,
             producer_settled: closed,
             mutex,
@@ -645,6 +726,7 @@ impl NativeVolumeStore {
         if record.phase != NativeVolumePhase::Ready || record.closed || !record.producer_settled {
             return Err(invalid("native volume provisioning remains unconfirmed").into());
         }
+        self.require_committed_restore(record)?;
         let receipt = record
             .disk
             .as_ref()
@@ -655,12 +737,12 @@ impl NativeVolumeStore {
         let m = file.metadata()?;
         if m.gid() != VMM_GROUP
             || m.mode() & 0o7777 != 0o660
-            || m.len() != record.intent.volume.spec.capacity_bytes
+            || m.len() != record.request().spec.capacity_bytes
         {
             return Err(invalid("native backing owner, geometry or extent differs").into());
         }
         ManagedVolumeProvisioned::from_provider(
-            &record.intent.volume,
+            record.request(),
             record
                 .reference
                 .as_ref()
@@ -739,13 +821,13 @@ impl NativeVolumeStore {
     }
     async fn format_original(&self, scope: &Scope, record: &mut Record) -> Result<()> {
         let file = scope.anonymous()?;
-        let receipt = scope.stamp(&file, &record.intent.volume, record.disk_id)?;
+        let receipt = scope.stamp(&file, record.request(), record.disk_id)?;
         record.disk = Some(receipt.clone());
         self.save(record)?;
         // The original inode receipt is durable before it acquires a name.
         scope.publish(&file, &receipt)?;
         let formatter = VolumeFormatter::connect(self.policy.allow_runc_development).await?;
-        let mut child = formatter.reserve(record.intent.clone(), &file)?;
+        let mut child = formatter.reserve(record.intent.format()?.clone(), &file)?;
         record.phase = NativeVolumePhase::Formatting;
         self.save_child(record, &child)?;
         let result = formatter
@@ -775,7 +857,7 @@ impl NativeVolumeStore {
         output: VerifiedVolumeDisk,
     ) -> Result<()> {
         let (intent, manifest, file) = output.into_parts();
-        if intent.fingerprint()? != record.intent.fingerprint()? {
+        if intent.fingerprint()? != record.intent.format()?.fingerprint()? {
             return Err(invalid("native volume verified formatter output differs").into());
         }
         record.manifest = Some(manifest);
@@ -785,13 +867,19 @@ impl NativeVolumeStore {
         self.finish_publication(scope, record, file)
     }
     fn reference(&self, record: &Record) -> Result<NativeVolumeReference> {
-        let request = &record.intent.volume;
-        let manifest = record
-            .manifest
-            .as_ref()
-            .ok_or_else(|| invalid("native format manifest absent"))?;
+        let request = record.request();
+        let origin = record.intent.origin();
+        let initial_format_sha256 = if let Some(origin) = origin {
+            origin.fingerprint()?
+        } else {
+            let manifest = record
+                .manifest
+                .as_ref()
+                .ok_or_else(|| invalid("native format manifest absent"))?;
+            format!("{:x}", Sha256::digest(serde_json::to_vec(manifest)?))
+        };
         let value = NativeVolumeReference {
-            format: 1,
+            format: record.format,
             store: self.root.store(),
             disk: record.disk_id,
             installation: request.installation,
@@ -799,7 +887,7 @@ impl NativeVolumeStore {
             generation: request.generation,
             creation: request.creation,
             request_sha256: request.fingerprint()?,
-            filesystem_uuid: request.generation,
+            filesystem_uuid: origin.map_or(request.generation, |origin| origin.filesystem_uuid),
             capacity_bytes: request.spec.capacity_bytes,
             backing: record
                 .disk
@@ -807,7 +895,8 @@ impl NativeVolumeStore {
                 .ok_or_else(|| invalid("native backing receipt absent"))?
                 .identity
                 .clone(),
-            initial_format_sha256: format!("{:x}", Sha256::digest(serde_json::to_vec(manifest)?)),
+            initial_format_sha256,
+            restored: origin.cloned(),
         };
         value.validate_for(request)?;
         Ok(value)
@@ -910,6 +999,9 @@ impl NativeVolumeStore {
             self.ready(&scope, &record)?;
             return Ok(record.status());
         }
+        if record.intent.origin().is_some() {
+            return Err(invalid("volume import must reconcile its original complete group").into());
+        }
         if record.phase == NativeVolumePhase::Publishing {
             record.producer.stopped_or_current()?;
             let file = scope
@@ -923,6 +1015,9 @@ impl NativeVolumeStore {
     }
     pub async fn collect(&self, request: &ManagedVolumeRequest) -> Result<ManagedVolumeCollected> {
         let (scope, _lease, mut record, _) = self.reserve(request, true)?;
+        if record.phase != NativeVolumePhase::Collected {
+            self.require_committed_restore(&record)?;
+        }
         if !record.closed {
             record.closed = true;
             record.phase = NativeVolumePhase::Collecting;

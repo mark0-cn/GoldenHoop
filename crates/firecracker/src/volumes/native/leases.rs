@@ -97,7 +97,12 @@ impl NativeVolumeStore {
         }
         self.ready(&volume_scope, &volume)?;
         let reference = volume.reference.as_ref().expect("ready reference");
-        if request.reference_sha256 != reference.fingerprint()? {
+        if request.reference_sha256 != reference.fingerprint()?
+            || reference
+                .restored
+                .as_ref()
+                .is_some_and(|origin| origin.read_only != request.read_only)
+        {
             return Err(invalid("native attachment refers to another original backing").into());
         }
         let all = self.lease_headers()?;

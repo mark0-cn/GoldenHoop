@@ -5,7 +5,7 @@ use goldenhoop_image_builder::Content;
 use goldenhoop_runtime::volumes::ManagedVolumeSpec;
 use std::io::Write;
 
-fn policy() -> NativeVolumePolicy {
+pub(super) fn policy() -> NativeVolumePolicy {
     let tool = Content {
         sha256: "a".repeat(64),
         size_bytes: 512,
@@ -70,7 +70,7 @@ fn close(directory: tempfile::TempDir) {
 fn original_disk(store: &NativeVolumeStore, scope: &Scope, record: &mut Record) -> File {
     let file = scope.anonymous().unwrap();
     let receipt = scope
-        .stamp(&file, &record.intent.volume, record.disk_id)
+        .stamp(&file, record.request(), record.disk_id)
         .unwrap();
     record.disk = Some(receipt.clone());
     store.save(record).unwrap();
@@ -110,7 +110,14 @@ fn ready_fixture(
     file.rewind().unwrap();
     let manifest = FormattedVolume {
         format: 1,
-        request_sha256: record.intent.request().unwrap().fingerprint().unwrap(),
+        request_sha256: record
+            .intent
+            .format()
+            .unwrap()
+            .request()
+            .unwrap()
+            .fingerprint()
+            .unwrap(),
         filesystem: "ext4".into(),
         filesystem_uuid: request.generation,
         block_bytes: 4096,
@@ -118,7 +125,7 @@ fn ready_fixture(
         root_gid: 1000,
         root_mode: 0o700,
         disk: Content { sha256, size_bytes },
-        inventory: record.intent.inventory.clone(),
+        inventory: record.intent.format().unwrap().inventory.clone(),
     };
     let metadata = file.metadata().unwrap();
     let output = serde_json::json!({"device":metadata.dev(),"inode":metadata.ino(),"mount_id":1});
@@ -355,7 +362,7 @@ async fn uncertain_original_header_reserves_capacity_until_positive_closure_with
     let req = request(&store);
     let scope = store.root.scope(req.volume).unwrap();
     let (lease, _) = scope
-        .mutex(&volume_mutex(req.volume), &store.header(&req), None)
+        .mutex(&volume_mutex(req.volume), &store.header(&req, None), None)
         .unwrap();
     drop(lease);
     assert!(store.reserve(&req, false).is_err());

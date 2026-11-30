@@ -94,6 +94,7 @@ impl Fixture {
                     birth_nanoseconds: birth.subsec_nanos(),
                 },
                 initial_format_sha256: "b".repeat(64),
+                restored: None,
             };
             let device = GuestVolumeDevice {
                 mount_name: name.into(),

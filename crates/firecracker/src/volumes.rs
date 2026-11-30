@@ -3,6 +3,7 @@
 use goldenhoop_protocol::{ApiError, ErrorCode};
 use goldenhoop_runtime::volumes::{ManagedVolumeAttachment, ManagedVolumeRequest};
 use serde::{Deserialize, Serialize};
+use snapshot::VolumeRestoreLineage;
 use uuid::Uuid;
 
 pub mod snapshot;
@@ -46,10 +47,17 @@ pub struct NativeVolumeReference {
     filesystem_uuid: Uuid,
     capacity_bytes: u64,
     backing: BackingIdentity,
-    /// Original immutable format manifest, not a live content checksum.
+    /// Hash of the original format manifest (v1) or restore receipt (v2).
     initial_format_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restored: Option<VolumeRestoreLineage>,
 }
 impl NativeVolumeReference {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_restored(&self) -> bool {
+        self.restored.is_some()
+    }
+
     pub fn validate_for(&self, request: &ManagedVolumeRequest) -> Result<(), ApiError> {
         let bad = || {
             ApiError::new(
@@ -58,8 +66,7 @@ impl NativeVolumeReference {
             )
         };
         request.validate()?;
-        if self.format != 1
-            || self.store.is_nil()
+        if self.store.is_nil()
             || self.disk.is_nil()
             || self.store == self.disk
             || self.installation != request.installation
@@ -67,13 +74,26 @@ impl NativeVolumeReference {
             || self.generation != request.generation
             || self.creation != request.creation
             || self.request_sha256 != request.fingerprint()?
-            || self.filesystem_uuid != request.generation
             || self.capacity_bytes != request.spec.capacity_bytes
             || self.backing.inode == 0
             || self.backing.birth_nanoseconds >= 1_000_000_000
             || !sha(&self.initial_format_sha256)
         {
             return Err(bad());
+        }
+        match (&self.restored, self.format) {
+            (None, 1) if self.filesystem_uuid == request.generation => {}
+            (Some(lineage), 2) => {
+                lineage.validate_target(request)?;
+                if self.filesystem_uuid != lineage.filesystem_uuid
+                    || self.backing == lineage.source_backing
+                    || self.disk == lineage.source_disk
+                    || self.initial_format_sha256 != lineage.fingerprint()?
+                {
+                    return Err(bad());
+                }
+            }
+            _ => return Err(bad()),
         }
         Ok(())
     }

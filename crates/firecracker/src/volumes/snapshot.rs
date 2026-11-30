@@ -1,6 +1,6 @@
 //! The original, ordered data volume set and the exact bytes copied at its
 //! guest barrier. These types describe content, not VM or lease authority.
-use super::{NativeVolumeReference, sha};
+use super::{BackingIdentity, NativeVolumeReference, sha};
 use crate::{
     checkpoint::CaptureIdentity,
     control::{
@@ -9,7 +9,9 @@ use crate::{
     },
 };
 use goldenhoop_protocol::{ApiError, ErrorCode};
-use goldenhoop_runtime::volumes::{MAX_MANAGED_VOLUME_BYTES, ManagedVolumeAttachment};
+use goldenhoop_runtime::volumes::{
+    MAX_MANAGED_VOLUME_BYTES, ManagedVolumeAttachment, ManagedVolumeRequest,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -168,6 +170,151 @@ pub struct VolumeSnapshotReference {
     pub installation: Uuid,
     pub capture: Uuid,
     pub manifest_sha256: String,
+}
+
+/// Cold import into new volume identities, ordered exactly like the snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeRestoreRequest {
+    pub restore: Uuid,
+    pub snapshot: VolumeSnapshotReference,
+    pub volumes: Vec<ManagedVolumeRequest>,
+}
+
+impl VolumeRestoreRequest {
+    pub fn validate(&self, installation: Uuid) -> Result<u64, ApiError> {
+        let mut ids = BTreeSet::from([installation, self.restore, self.snapshot.capture]);
+        if self.snapshot.installation != installation
+            || ids.len() != 3
+            || ids.contains(&Uuid::nil())
+            || !sha(&self.snapshot.manifest_sha256)
+            || !(1..=MAX_BOOT_VOLUMES).contains(&self.volumes.len())
+        {
+            return Err(conflict("volume restore original request is invalid"));
+        }
+        let mut bytes = 0_u64;
+        for volume in &self.volumes {
+            volume.validate()?;
+            if volume.installation != installation
+                || ![volume.volume, volume.generation, volume.creation]
+                    .into_iter()
+                    .all(|id| ids.insert(id))
+            {
+                return Err(conflict(
+                    "volume restore needs a distinct identity for each target",
+                ));
+            }
+            bytes += volume.spec.capacity_bytes;
+        }
+        Ok(bytes)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VolumeRestorePhase {
+    Reserved,
+    Publishing,
+    Ready,
+    Aborting,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeRestoreStatus {
+    pub restore: Uuid,
+    pub phase: VolumeRestorePhase,
+    pub references: Vec<NativeVolumeReference>,
+}
+
+/// Immutable origin of one imported disk. Only the predecessor fingerprint is
+/// retained, so repeatedly snapshotting restored disks does not nest metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct VolumeRestoreLineage {
+    pub(super) restore: Uuid,
+    pub(super) snapshot: VolumeSnapshotReference,
+    pub(super) slot: usize,
+    pub(super) source_store: Uuid,
+    pub(super) source_volume: Uuid,
+    pub(super) source_generation: Uuid,
+    pub(super) source_disk: Uuid,
+    pub(super) source_backing: BackingIdentity,
+    pub(super) source_reference_sha256: String,
+    pub(super) filesystem_uuid: Uuid,
+    pub(super) read_only: bool,
+    pub(super) artifact: VolumeSnapshotArtifact,
+}
+
+impl VolumeRestoreLineage {
+    #[cfg(target_os = "linux")]
+    pub(super) fn from_manifest(
+        manifest: &VolumeSnapshotManifest,
+        snapshot: &VolumeSnapshotReference,
+        restore: Uuid,
+        slot: usize,
+    ) -> Result<Self, ApiError> {
+        let source = manifest
+            .intent
+            .slots
+            .get(slot)
+            .ok_or_else(|| conflict("volume restore slot is outside its original manifest"))?;
+        let artifact = manifest
+            .artifacts
+            .get(slot)
+            .ok_or_else(|| conflict("volume restore artifact is absent"))?;
+        Ok(Self {
+            restore,
+            snapshot: snapshot.clone(),
+            slot,
+            source_store: source.backing.store,
+            source_volume: source.backing.volume,
+            source_generation: source.backing.generation,
+            source_disk: source.backing.disk,
+            source_backing: source.backing.backing.clone(),
+            source_reference_sha256: source.attachment.reference_sha256.clone(),
+            filesystem_uuid: source.backing.filesystem_uuid,
+            read_only: source.attachment.read_only,
+            artifact: artifact.clone(),
+        })
+    }
+
+    pub(super) fn validate_target(&self, target: &ManagedVolumeRequest) -> Result<(), ApiError> {
+        if self.snapshot.installation != target.installation
+            || self.slot >= MAX_BOOT_VOLUMES
+            || [
+                self.restore,
+                self.snapshot.capture,
+                self.source_store,
+                self.source_volume,
+                self.source_generation,
+                self.source_disk,
+                self.filesystem_uuid,
+                self.artifact.id,
+            ]
+            .into_iter()
+            .any(|id| id.is_nil())
+            || self.restore == self.snapshot.capture
+            || target.volume == self.source_volume
+            || target.generation == self.source_generation
+            || self.artifact.size_bytes != target.spec.capacity_bytes
+            || self.source_backing.inode == 0
+            || self.source_backing.birth_nanoseconds >= 1_000_000_000
+            || !sha(&self.snapshot.manifest_sha256)
+            || !sha(&self.source_reference_sha256)
+            || !sha(&self.artifact.sha256)
+        {
+            return Err(conflict(
+                "restored volume differs from its original slot lineage",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn fingerprint(&self) -> Result<String, ApiError> {
+        fingerprint(b"goldenhoop.native-volume.restore-slot.v1\0", self)
+    }
 }
 
 impl VolumeSnapshotManifest {

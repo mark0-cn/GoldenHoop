@@ -2,7 +2,8 @@
 
 Python prepares owned fixtures and observes effects. Formatting, VM creation,
 mounts, snapshot capture, recovery and collection all use production Rust.
-Public volumes and snapshot restore are outside this fixture.
+The private volume snapshot is restored into independent native volumes.
+Public volume operations are outside this fixture.
 """
 import argparse
 import base64
@@ -254,7 +255,7 @@ def main():
         mount_scope=dict(original_namespace=args.original_mount_namespace, actual_namespace=current_namespace,
                          boundary='independently held private mount namespace; original host mounts are not changed'),
         public_volume_capability=False, volume_snapshot_acceptance='unverified',
-        scope='Configured private native volume boots, guest data access, freeze and thaw, snapshot copy, and same-boot recovery. Public volume operations, snapshot restore and full M4-M6 remain unverified.')
+        scope='Private native volume boots, guest data access, freeze and thaw, snapshot copy, recovery, and cold volume restore. Public volume operations and full M4-M6 remain unverified.')
     report['barrier_probe_sha256'] = digest(barrier_binary)
     manager = None
     handles = {}
@@ -268,6 +269,7 @@ def main():
     store = fixture / 'store'
     snapshot_store = fixture / 'd/volume-snapshots'
     snapshot_jobs = {}
+    restore_jobs = {}
     config = fixture / 'driver.json'
     request_path = fixture / 'request.json'
     binary = fixture / 'goldenhoop-firecracker'
@@ -320,6 +322,14 @@ def main():
 
     def snapshot_files(capture_id):
         return sorted(snapshot_path(capture_id).parent.glob(f'snapshot-{capture_id}-*.disk'))
+
+    def native_disk(volume):
+        return store / uuid.UUID(volume).hex[:2] / f'volume-{volume}.disk'
+
+    def restore_call(request, handle=None, expect=True):
+        if handle is not None:
+            return call(dict(operation='volume_snapshot_restore', handle=handle, request=request), expect=expect)
+        return call(dict(operation='volume_snapshot_restore_reconcile', request=request), expect=expect)
 
     def start_snapshot(handle):
         capture_id = str(uuid.uuid4())
@@ -510,7 +520,7 @@ def main():
         until = time.monotonic() + 15
         while not host_absent(host):
             assert time.monotonic() < until; time.sleep(.05)
-        policy = dict(profile='local-firecracker', max_volumes=8, max_bytes=128 * 1024**2,
+        policy = dict(profile='local-firecracker', max_volumes=16, max_bytes=256 * 1024**2,
             builder_image=builder['Id'], inventory=inventory, runtime='runsc', allow_runc_development=False)
         write(policy_path, policy)
         report['legacy_producer'] = dict(source=LEGACY_VOLUME_SOURCE, binary_sha256=legacy_sha256)
@@ -806,6 +816,11 @@ for tick in range(2000):
             return mounted
 
         original_mounts = same_original_mounts()
+        restore_nonce = str(uuid.uuid4())
+        restore_marker = "from pathlib import Path\n" + f"paths = {paths!r}\nnonce = {restore_nonce!r}\n"
+        assert command(maximum, restore_marker
+                       + "for p in paths: Path(p).with_name('snapshot-marker').write_text(nonce)\n"
+                       + "print(nonce)") == restore_nonce
         captured = start_snapshot(maximum)
         published = wait_snapshot(maximum, captured, 'ready')
         assert published['control'] == dict(freeze_dispatched=True, pause_dispatched=True,
@@ -914,6 +929,54 @@ for tick in range(2000):
         refused = snapshot_call('collect', first, captured, expect=False)
         assert refused['code'] in ('backend_unavailable', 'conflict', 'invalid_state'), refused
         assert all(disk.is_file() for disk in disks)
+
+        targets = [dict(installation=installation, volume=str(uuid.uuid4()), generation=str(uuid.uuid4()),
+                        creation=str(uuid.uuid4()), spec=slot['attachment']['volume']['spec'])
+                   for slot in manifest['intent']['slots']]
+        restore_id = str(uuid.uuid4())
+        restore_intent = dict(restore=restore_id, snapshot=published['reference'], volumes=targets)
+        foreign = restore_call(restore_intent, handle=first, expect=False)
+        assert foreign['code'] in ('backend_unavailable', 'conflict', 'invalid_state'), foreign
+        changed = dict(restore_intent, snapshot=dict(published['reference'], manifest_sha256='0' * 64))
+        assert restore_call(changed, handle=maximum, expect=False)['code'] == 'invalid_state'
+        assert not any(native_disk(item['volume']).exists() for item in targets)
+        restore_jobs[restore_id] = restore_intent
+        report['restore_intent'] = restore_intent; save()
+        restored = restore_call(restore_intent, handle=maximum)
+        assert restored['phase'] == 'ready' and restored['restore'] == restore_id
+        assert len(restored['references']) == len(targets)
+        assert restore_call(restore_intent) == restored
+        crossed = dict(restore_intent, volumes=list(reversed(targets)))
+        assert restore_call(crossed, expect=False)['code'] in ('backend_unavailable', 'conflict', 'invalid_state')
+        assert restore_call(restore_intent, handle=maximum, expect=False)['code'] in ('backend_unavailable', 'conflict')
+        restored_slots = []
+        restored_objects = []
+        for i, (reference, target, original_slot) in enumerate(zip(restored['references'], targets, manifest['intent']['slots'])):
+            original_mode = original_slot['attachment']['read_only']
+            assert reference['format'] == 2 and reference['generation'] == target['generation']
+            assert reference['volume'] == target['volume'] and reference['creation'] == target['creation']
+            assert reference['filesystem_uuid'] == original_slot['backing']['filesystem_uuid']
+            assert reference['filesystem_uuid'] != reference['generation']
+            original = reference['restored']
+            assert original['read_only'] is original_mode and original['restore'] == restore_id
+            assert original['snapshot'] == published['reference'] and original['slot'] == i
+            assert original['source_volume'] == original_slot['backing']['volume']
+            assert original['source_reference_sha256'] == original_slot['attachment']['reference_sha256']
+            file = native_disk(target['volume'])
+            metadata = file.lstat()
+            assert stat.S_ISREG(metadata.st_mode) and stat.S_IMODE(metadata.st_mode) == 0o660
+            assert (metadata.st_uid, metadata.st_gid, metadata.st_nlink) == (0, 10000, 1)
+            assert (metadata.st_dev, metadata.st_ino) == (reference['backing']['device'], reference['backing']['inode'])
+            assert (metadata.st_dev, metadata.st_ino) not in {
+                (item['device'], item['inode']) for item in original_mounts + verified_disks}
+            assert digest(file) == verified_disks[i]['sha256'] == original['artifact']['sha256']
+            restored_slots.append((original_slot['attachment']['mount_name'],
+                                   dict(request=target, reference=reference), original_mode))
+            restored_objects.append(dict(path=str(file), inode=metadata.st_ino, device=metadata.st_dev,
+                                         sha256=verified_disks[i]['sha256']))
+        assert len({(v['device'], v['inode']) for v in restored_objects}) == len(targets)
+        case('original_snapshot_import_publishes_the_complete_independent_native_volume_set',
+             dict(status=restored, objects=restored_objects, foreign=foreign))
         case('ready_snapshot_survives_original_vm_removal_until_exact_owner_collects_it',
              dict(retained=published, refused=refused, collection=collect_snapshot(maximum, captured)))
         report['volume_snapshot_acceptance'] = 'private_capture'
@@ -948,6 +1011,47 @@ for tick in range(2000):
             assert collected['status']['phase'] == 'collected' and not collected['status']['reserved']
             item['final_collection'] = collected
         case('original_backings_collected_only_after_all_vm_aliases_and_leases_close', {'volumes': len(report['volumes'])})
+        assert not snapshot_files(captured) and not any(native_disk(item['request']['volume']).exists() for item in report['volumes'])
+        assert restore_call(restore_intent) == restored
+        restored_intent = creation(restored_slots)
+        report['creation_intents'].append(restored_intent); save()
+        flipped = copy.deepcopy(restored_intent)
+        flipped['attachments'][1]['read_only'] = False
+        assert call(flipped, expect=False)['code'] in ('backend_unavailable', 'conflict', 'invalid_state')
+        assert not (fixture / 'd/records' / (flipped['sandbox']['id'] + '.json')).exists()
+        restored_vm = call(restored_intent)
+        handles[restored_vm['sandbox_id']] = restored_vm
+        restored_native = record(restored_vm)
+        assert restored_native['ever_ready'] and restored_native['owner']['generation'] != str(vm_generation)
+        assert restored_native['volume_boot']['restored_references'] == restored['references']
+        assert all(after['serial'] != before['serial']
+                   and after['filesystem_uuid'] == before['filesystem_uuid']
+                   and after['read_only'] == before['read_only']
+                   for after, before in zip(restored_native['volume_boot']['guest']['devices'],
+                                            maximum_record['volume_boot']['guest']['devices']))
+        ro_paths = ['/workspace/volumes/' + name for name, _, ro in restored_slots if ro]
+        proof = command(restored_vm, restore_marker + "import errno\n" + f"read_only = {ro_paths!r}\n"
+            "for p in paths:\n"
+            "    original=Path(p).with_name('snapshot-marker')\n"
+            "    assert original.read_text()==nonce\n"
+            "    original.write_text('independent:'+nonce)\n"
+            "    assert original.read_text()=='independent:'+nonce\n"
+            "for p in read_only:\n"
+            "    try: (Path(p)/'snapshot-mutation').write_text(nonce)\n"
+            "    except OSError as e: assert e.errno==errno.EROFS\n"
+            "    else: raise AssertionError('restored RO drive allowed write')\n"
+            "print(nonce)")
+        assert proof == restore_nonce
+        target_collection = remove(restored_vm)
+        for item in targets:
+            final = volume_call('collect', item)
+            assert final['status']['phase'] == 'collected' and not final['status']['reserved']
+            assert not native_disk(item['volume']).exists()
+        restore_jobs.pop(restore_id)
+        case('fresh_kvm_boot_reads_restored_data_after_original_collection_and_preserves_ro',
+             dict(guest_nonce=proof, journal=restored_native, collection=target_collection,
+                  restored_backings_absent=True, original_mounts_and_backings_absent=True))
+        report['volume_snapshot_acceptance'] = 'private_capture_and_cold_restore'
         report['result'] = 'passed'
     except Exception as error:
         report.update(result='failed', error=f'{type(error).__name__}: {error}', traceback=traceback.format_exc())
@@ -972,6 +1076,17 @@ for tick in range(2000):
                             collect_snapshot(handle, capture_id)
                     except Exception as error:
                         cleanup_errors.append('original volume snapshot: ' + str(error))
+                for restore_id, intent in list(restore_jobs.items()):
+                    try:
+                        claim = store / uuid.UUID(restore_id).hex[:2] / f'restore-{restore_id}.lock'
+                        if claim.exists():
+                            status = restore_call(intent)
+                            assert status['phase'] in ('ready', 'failed'), status
+                            for volume in intent['volumes']:
+                                final = volume_call('collect', volume)
+                                assert final['status']['phase'] == 'collected' and not native_disk(volume['volume']).exists()
+                    except Exception as error:
+                        cleanup_errors.append('original volume restore: ' + str(error))
             except Exception as error:
                 cleanup_errors.append('manager recovery: ' + str(error))
             try:

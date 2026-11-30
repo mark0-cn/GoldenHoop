@@ -21,6 +21,8 @@ pub(crate) struct VolumeBootBinding {
     pub store: Uuid,
     pub requests: Vec<ManagedVolumeAttachment>,
     pub guest: Option<GuestVolumeBoot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_references: Option<Vec<NativeVolumeReference>>,
 }
 impl VolumeBootBinding {
     pub(crate) fn validate(&self, installation: Uuid, target: Uuid) -> Result<()> {
@@ -42,19 +44,46 @@ impl VolumeBootBinding {
                 return Err(invalid("native VM original volume intent differs").into());
             }
         }
+        if let Some(originals) = &self.restored_references {
+            if originals.len() != self.requests.len()
+                || !originals.iter().any(|r| r.restored.is_some())
+            {
+                return Err(
+                    invalid("native restored volume set differs from original requests").into(),
+                );
+            }
+            for (reference, request) in originals.iter().zip(&self.requests) {
+                reference.validate_for(&request.volume)?;
+                if reference.store != self.store
+                    || reference.fingerprint()? != request.reference_sha256
+                    || reference
+                        .restored
+                        .as_ref()
+                        .is_some_and(|origin| origin.read_only != request.read_only)
+                {
+                    return Err(
+                        invalid("native restored volume identity or access mode differs").into(),
+                    );
+                }
+            }
+        }
         if let Some(guest) = &self.guest {
             guest.validate(guest.generation).map_err(invalid)?;
             if guest.devices.len() != self.requests.len()
-                || guest
-                    .devices
-                    .iter()
-                    .zip(&self.requests)
-                    .any(|(device, request)| {
+                || guest.devices.iter().zip(&self.requests).enumerate().any(
+                    |(slot, (device, request))| {
+                        let uuid = self
+                            .restored_references
+                            .as_ref()
+                            .map_or(request.volume.generation, |originals| {
+                                originals[slot].filesystem_uuid
+                            });
                         device.mount_name != request.mount_name
                             || device.read_only != request.read_only
-                            || device.filesystem_uuid != request.volume.generation
+                            || device.filesystem_uuid != uuid
                             || device.capacity_bytes != request.volume.spec.capacity_bytes
-                    })
+                    },
+                )
             {
                 return Err(
                     invalid("native VM guest volume plan differs from original requests").into(),
@@ -64,16 +93,28 @@ impl VolumeBootBinding {
         Ok(())
     }
     pub(crate) fn same_intent(&self, other: &Self) -> bool {
-        self.store == other.store && self.requests == other.requests
+        self.store == other.store
+            && self.requests == other.requests
+            && self.restored_references == other.restored_references
     }
     pub(crate) fn digest(&self, base: &str) -> Result<String> {
         if !sha(base) {
             return Err(invalid("native VM base request digest differs").into());
         }
         let mut hash = Sha256::new();
-        hash.update(b"goldenhoop.native-volume-vm.v1\0");
-        hash.update(base.as_bytes());
-        hash.update(serde_json::to_vec(&(self.store, &self.requests))?);
+        if let Some(originals) = &self.restored_references {
+            hash.update(b"goldenhoop.native-volume-vm.v2\0");
+            hash.update(base.as_bytes());
+            hash.update(serde_json::to_vec(&(
+                self.store,
+                &self.requests,
+                originals,
+            ))?);
+        } else {
+            hash.update(b"goldenhoop.native-volume-vm.v1\0");
+            hash.update(base.as_bytes());
+            hash.update(serde_json::to_vec(&(self.store, &self.requests))?);
+        }
         Ok(format!("{:x}", hash.finalize()))
     }
 }
@@ -99,6 +140,7 @@ impl Header {
             store: self.store,
             requests: self.requests.clone(),
             guest: None,
+            restored_references: None,
         }
         .validate(root.installation(), self.target.owner.sandbox_id)?;
         if self.format != 1
@@ -174,6 +216,11 @@ impl AliasRecord {
                     || link.reference.store != root.store()
                     || link.slot != slot(index)?
                     || link.reference.fingerprint()? != request.reference_sha256
+                    || link
+                        .reference
+                        .restored
+                        .as_ref()
+                        .is_some_and(|origin| origin.read_only != request.read_only)
                     || link.mount_unique_id == 0
                     || !ids.insert(link.mount_unique_id)
                     || link.placeholder.inode == 0
@@ -910,6 +957,7 @@ mod tests {
             store: Uuid::new_v4(),
             requests: vec![request],
             guest: None,
+            restored_references: None,
         };
         binding.validate(installation, target).unwrap();
         let base = "a".repeat(64);

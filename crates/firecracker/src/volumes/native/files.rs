@@ -542,7 +542,9 @@ impl Scope {
                 name.ends_with(".lock")
                     && match self.role {
                         RootRole::Volume => {
-                            name.starts_with("volume-") || name.starts_with("lease-")
+                            name.starts_with("volume-")
+                                || name.starts_with("lease-")
+                                || name.starts_with("restore-")
                         }
                         RootRole::Snapshot => name.starts_with("snapshot-"),
                     }
@@ -747,12 +749,31 @@ impl Scope {
         request: &ManagedVolumeRequest,
         disk: Uuid,
     ) -> Result<DiskReceipt> {
+        self.stamp_sized(file, request, disk, 0)
+    }
+
+    pub(super) fn stamp_import(
+        &self,
+        file: &File,
+        request: &ManagedVolumeRequest,
+        disk: Uuid,
+    ) -> Result<DiskReceipt> {
+        self.stamp_sized(file, request, disk, request.spec.capacity_bytes)
+    }
+
+    fn stamp_sized(
+        &self,
+        file: &File,
+        request: &ManagedVolumeRequest,
+        disk: Uuid,
+        size: u64,
+    ) -> Result<DiskReceipt> {
         let m = file.metadata()?;
         if !m.is_file()
             || m.uid() != 0
             || m.gid() != 0
             || m.mode() & 0o7777 != 0o600
-            || m.len() != 0
+            || m.len() != size
             || m.nlink() != 0
             || m.dev() != self.file.metadata()?.dev()
             || disk.is_nil()

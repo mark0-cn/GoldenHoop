@@ -265,7 +265,12 @@ impl NativeVolumeStore {
         let (_volume, record) = self.locked_record(&scope, &request.volume, record)?;
         self.ready(&scope, &record)?;
         let reference = record.reference.as_ref().expect("ready reference");
-        if reference.fingerprint()? != request.reference_sha256 {
+        if reference.fingerprint()? != request.reference_sha256
+            || reference
+                .restored
+                .as_ref()
+                .is_some_and(|origin| origin.read_only != request.read_only)
+        {
             return Err(invalid("mount preparation refers to another backing").into());
         }
         let lease_scope = self.root.scope(request.attachment)?;

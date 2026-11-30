@@ -129,24 +129,33 @@ impl NativeEngine {
             })?;
             let store = config.open(self.inner.cfg.installation_id)?;
             attachments.sort_by(|a, b| a.mount_name.cmp(&b.mount_name));
-            let binding = crate::volumes::VolumeBootBinding {
+            let mut binding = crate::volumes::VolumeBootBinding {
                 store: store.store_id(),
                 requests: attachments,
                 guest: None,
+                restored_references: None,
             };
             binding.validate(self.inner.cfg.installation_id, sandbox.id)?;
+            let mut originals = Vec::with_capacity(binding.requests.len());
             for attachment in &binding.requests {
                 let ready = store.observe_ready(&attachment.volume)?;
-                if goldenhoop_runtime::volumes::ManagedVolumeAttachment::reference_fingerprint(
-                    ready.reference(),
-                )? != attachment.reference_sha256
-                {
+                let reference: crate::volumes::NativeVolumeReference =
+                    serde_json::from_value(ready.reference().clone())?;
+                if reference.fingerprint()? != attachment.reference_sha256 {
                     return Err(ApiError::new(
                         ErrorCode::Conflict,
                         "native original volume reference differs",
                     )
                     .into());
                 }
+                originals.push(reference);
+            }
+            if originals
+                .iter()
+                .any(crate::volumes::NativeVolumeReference::is_restored)
+            {
+                binding.restored_references = Some(originals);
+                binding.validate(self.inner.cfg.installation_id, sandbox.id)?;
             }
             Ok(binding)
         })()

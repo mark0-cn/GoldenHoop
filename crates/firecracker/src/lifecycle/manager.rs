@@ -222,6 +222,17 @@ impl FirecrackerDriver {
         })
         .await
     }
+    pub async fn volume_snapshot_restore(
+        &self,
+        source: Option<RuntimeHandle>,
+        request: crate::volumes::snapshot::VolumeRestoreRequest,
+    ) -> std::result::Result<crate::volumes::snapshot::VolumeRestoreStatus, ApiError> {
+        self.call(match source {
+            Some(handle) => DriverCall::VolumeSnapshotRestore { handle, request },
+            None => DriverCall::VolumeSnapshotRestoreReconcile { request },
+        })
+        .await
+    }
     async fn rootfs_original_observation(
         &self,
         request: &RootfsCaptureRequest,
@@ -959,6 +970,14 @@ async fn dispatch(
         }
         DriverCall::VolumeSnapshotCollect { handle, capture } => {
             serde_json::to_value(engine.volume_snapshot_read(&handle, capture, true).await?)
+        }
+        DriverCall::VolumeSnapshotRestore { handle, request } => serde_json::to_value(
+            engine
+                .volume_snapshot_restore(Some(&handle), request)
+                .await?,
+        ),
+        DriverCall::VolumeSnapshotRestoreReconcile { request } => {
+            serde_json::to_value(engine.volume_snapshot_restore(None, request).await?)
         }
         DriverCall::RootfsCapture { handle, capture } => {
             Ok(engine.rootfs_capture(&handle, capture).await?)
