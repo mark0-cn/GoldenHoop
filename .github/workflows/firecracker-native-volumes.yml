@@ -1,6 +1,14 @@
 name: Firecracker configured native data-volume boots
 on:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Native volume acceptance scope
+        type: choice
+        options:
+          - full
+          - public
+        default: full
   workflow_call:
 permissions:
   contents: read
@@ -12,6 +20,7 @@ env:
   M4_IMAGE: goldenhoop-native-volume-guest:${{ github.run_id }}-${{ github.run_attempt }}
   M4_BUILDER: goldenhoop-native-volume-builder:${{ github.run_id }}-${{ github.run_attempt }}
   M4_LEGACY_VOLUME_SOURCE: 8cd6820eae018027e276aaca21e24757ebb1cf42
+  M4_TEST_SCOPE: ${{ inputs.scope || 'full' }}
 jobs:
   kvm:
     runs-on: ubuntu-latest
@@ -42,6 +51,7 @@ jobs:
           sudo systemctl reload docker
           runsc --version
       - name: Build the original format 1 volume producer
+        if: inputs.scope != 'public'
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$M4_LEGACY_VOLUME_SOURCE"
@@ -103,12 +113,13 @@ jobs:
             --images-binary "$PWD/target/release/goldenhoop-images" \
             --legacy-volumes-binary "$RUNNER_TEMP/gh-native-format1-$M4_OWNER" \
             --legacy-volumes-source "$M4_LEGACY_VOLUME_SOURCE" \
+            --scope "$M4_TEST_SCOPE" \
             --image "$M4_IMAGE" --builder-image "$M4_BUILDER" --owner "$M4_OWNER" \
             --original-mount-namespace "$original_namespace" \
             --source-commit "$GITHUB_SHA" --output "$PWD/evidence/firecracker-native-volumes.json"
           test "$(readlink /proc/self/ns/mnt)" = "$original_namespace"
       - name: Collect the original format 1 fixture binary
-        if: always()
+        if: always() && inputs.scope != 'public'
         run: |
           set -euo pipefail
           legacy="$RUNNER_TEMP/gh-native-format1-$M4_OWNER"

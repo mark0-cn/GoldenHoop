@@ -197,24 +197,28 @@ def diagnostics(fixture, installation, manager):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ['binary', 'volumes-binary', 'legacy-volumes-binary', 'volume-barrier-binary',
+    for name in ['binary', 'volumes-binary', 'volume-barrier-binary',
                  'control-binary', 'images-binary', 'output']:
         parser.add_argument('--' + name, type=Path, required=True)
     for name in ['image', 'builder-image', 'owner', 'source-commit']:
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--original-mount-namespace', required=True)
-    parser.add_argument('--legacy-volumes-source', required=True)
+    parser.add_argument('--legacy-volumes-binary', type=Path)
+    parser.add_argument('--legacy-volumes-source')
+    parser.add_argument('--scope', choices=('full', 'public'), default='full')
     args = parser.parse_args()
     assert os.geteuid() == 0 and re.fullmatch(r'[0-9]+-[0-9]+', args.owner)
     assert re.fullmatch(r'[0-9a-f]{40}', args.source_commit)
-    assert args.legacy_volumes_source == LEGACY_VOLUME_SOURCE
     volume_binary = args.volumes_binary.resolve(strict=True)
-    legacy_binary = args.legacy_volumes_binary.resolve(strict=True)
     barrier_binary = args.volume_barrier_binary.resolve(strict=True)
     control_binary = args.control_binary.resolve(strict=True)
     images_binary = args.images_binary.resolve(strict=True)
-    legacy_sha256 = digest(legacy_binary)
-    assert legacy_sha256 != digest(volume_binary)
+    legacy_binary = legacy_sha256 = None
+    if args.scope == 'full':
+        assert args.legacy_volumes_source == LEGACY_VOLUME_SOURCE and args.legacy_volumes_binary
+        legacy_binary = args.legacy_volumes_binary.resolve(strict=True)
+        legacy_sha256 = digest(legacy_binary)
+        assert legacy_sha256 != digest(volume_binary)
     assert re.fullmatch(r'mnt:\[[0-9]+\]', args.original_mount_namespace)
     current_namespace = os.readlink('/proc/self/ns/mnt')
     assert current_namespace != args.original_mount_namespace, 'fixture requires an independently held mount namespace'
@@ -254,6 +258,7 @@ def main():
         mount_scope=dict(original_namespace=args.original_mount_namespace, actual_namespace=current_namespace,
                          boundary='independently held private mount namespace; original host mounts are not changed'),
         public_volume_capability=False, volume_snapshot_acceptance='unverified',
+        gate_scope=args.scope,
         scope='Private native volume capture and cold restore, plus authenticated REST volume creation, prepared-image boot, restart and collection. Public volume snapshots and full M4-M6 remain unverified.')
     report['barrier_probe_sha256'] = digest(barrier_binary)
     manager = None
@@ -272,6 +277,8 @@ def main():
     config = fixture / 'driver.json'
     request_path = fixture / 'request.json'
     binary = fixture / 'goldenhoop-firecracker'
+    public_data = fixture / 'q'
+    cfg = None
     legacy_lease = None
 
     def save():
@@ -459,8 +466,11 @@ def main():
         assert not [line for line in Path('/proc/thread-self/mountinfo').read_text().splitlines() if int(line.split()[0]) == expected]
         shared_fixture = None
 
-    save()
-    try:
+    def exercise():
+        nonlocal cfg, manager, foreign, shared_fixture, legacy_lease, inventory_client, inventory_host
+        paths = (fixture / 'd', fixture / 's', public_data) if args.scope == 'full' else (public_data,)
+        report['socket_path_preflight'] = [socket_path_preflight(fixture, path) for path in paths]
+        save()
         upstream = json.loads((repo / 'images/microvm/upstream.json').read_bytes())
         download(upstream['firecracker'], fixture / 'firecracker.tgz')
         with tarfile.open(fixture / 'firecracker.tgz', 'r:gz') as archive:
@@ -523,6 +533,16 @@ def main():
             assert time.monotonic() < until; time.sleep(.05)
         policy = dict(profile='local-firecracker', max_volumes=16, max_bytes=256 * 1024**2,
             builder_image=builder['Id'], inventory=volume_inventory, runtime='runsc', allow_runc_development=False)
+        cfg = dict(installation_id=installation, data_root=str(fixture / 'd'), artifacts=boot,
+            supervisor=artifact(binary), image='sha256:' + boot['rootfs']['sha256'],
+            max_resources=dict(cpu_millis=2000, memory_bytes=512 * 1024**2, pids=256),
+            capacity=dict(cpu_millis=2000, memory_bytes=2 * 1024**3, max_vms=2), max_ttl_seconds=300,
+            native_volumes=dict(path=str(store), policy=policy),
+            volume_snapshots=dict(store=dict(max_captures=2, max_bytes=256 * 1024**2), copy_timeout_seconds=45))
+        if args.scope == 'public':
+            report['scope'] = 'Authenticated REST volume lifecycle and prepared-image boot; private capture/restore and full M4-M6 are separate gates.'
+            exercise_public(builder['Id'], prepared_inventory)
+            return
         write(policy_path, policy)
         report['legacy_producer'] = dict(source=LEGACY_VOLUME_SOURCE, binary_sha256=legacy_sha256)
         volume_call('initialize', executable=legacy_binary)
@@ -574,19 +594,10 @@ def main():
         for slot in range(2, 8):
             provision(f'extra-{slot}', volume_binary)
         case('actual_runsc_formatted_backings_before_vm_boot', {'inventory': volume_inventory, 'original_inventory_host_absent': True})
-        cfg = dict(installation_id=installation, data_root=str(fixture / 'd'), artifacts=boot,
-            supervisor=artifact(binary), image='sha256:' + boot['rootfs']['sha256'],
-            max_resources=dict(cpu_millis=2000, memory_bytes=512 * 1024**2, pids=256),
-            capacity=dict(cpu_millis=2000, memory_bytes=2 * 1024**3, max_vms=2), max_ttl_seconds=300,
-            native_volumes=dict(path=str(store), policy=policy),
-            volume_snapshots=dict(store=dict(max_captures=2, max_bytes=256 * 1024**2), copy_timeout_seconds=45))
         # A synthetic empty shared destination inside this private namespace
         # must be refused before the first alias or attachment lease exists.
         shared = fixture / 's'
         shared_cfg = copy.deepcopy(cfg); shared_cfg['data_root'] = str(shared)
-        report['socket_path_preflight'] = [socket_path_preflight(fixture, Path(value['data_root']))
-                                            for value in [cfg, shared_cfg]]
-        save()
         shared.mkdir(mode=0o700)
         libc = ctypes.CDLL(None, use_errno=True)
         assert libc.mount(os.fsencode(shared), os.fsencode(shared), None, 1 << 12, None) == 0, os.strerror(ctypes.get_errno())
@@ -1072,8 +1083,11 @@ for tick in range(2000):
              dict(guest_nonce=proof, journal=restored_native, collection=target_collection,
                   restored_backings_absent=True, original_mounts_and_backings_absent=True))
         report['volume_snapshot_acceptance'] = 'private_capture_and_cold_restore'
+        exercise_public(builder['Id'], prepared_inventory)
+
+    def exercise_public(builder, inventory):
         public_volume = public_volume_suite(control_binary, binary, volume_binary, cfg, fixture,
-                                            images_binary, args.image, builder['Id'], prepared_inventory)
+                                            public_data, images_binary, args.image, builder, inventory)
         report['public_volume_validation'] = public_volume; save()
         assert public_volume['result'] == 'passed' and public_volume['cleanup'] == 'complete', (
             public_volume.get('error'), public_volume.get('cleanup_errors'), public_volume['cases'])
@@ -1081,6 +1095,10 @@ for tick in range(2000):
         case('authenticated_gateway_worker_and_native_probe_observe_real_managed_volume_lifecycle',
              {'observed_public_cases': public_volume['cases'], 'cleanup': public_volume['cleanup']})
         report['result'] = 'passed'
+
+    save()
+    try:
+        exercise()
     except Exception as error:
         report.update(result='failed', error=f'{type(error).__name__}: {error}', traceback=traceback.format_exc())
         capture('operation_failure_before_cleanup')
