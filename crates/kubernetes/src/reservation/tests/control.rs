@@ -10,7 +10,52 @@ use crate::{
     ReservationRequest, control::RECEIPT_HOLD, control_admission, control_identity, control_rbac,
 };
 
-pub(super) async fn verify(admin: Config, fixture: &Fixture, image: &str) {
+pub(super) struct ControlFixture {
+    #[cfg(feature = "postgres")]
+    writer: Config,
+    #[cfg(feature = "postgres")]
+    operator: Config,
+    #[cfg(feature = "postgres")]
+    scope: Scope,
+}
+
+impl ControlFixture {
+    #[cfg(feature = "postgres")]
+    pub(super) async fn verify_postgres(self, fixture: &Fixture, image: &str, url: &str) {
+        let (stop, task) = operator::start(self.operator, self.scope.clone());
+        let allocations = fixture.allocations.clone();
+        let (image, url) = (image.to_owned(), url.to_owned());
+        let (done, completed) = tokio::sync::oneshot::channel();
+        // The debug fixture composes two client stacks and concurrent SQL
+        // transactions. Keep this explicit stack budget local to the test.
+        let thread = std::thread::Builder::new()
+            .name("goldenhoop-postgres-kind".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(Box::pin(crate::durable::tests::verify(
+                    self.writer,
+                    &self.scope,
+                    &allocations,
+                    &image,
+                    &url,
+                )));
+                let _ = done.send(());
+            })
+            .unwrap();
+        let outcome = completed.await;
+        thread
+            .join()
+            .expect("PostgreSQL kind fixture thread failed");
+        outcome.expect("PostgreSQL fixture outcome was not reported");
+        operator::shutdown(stop, task).await;
+    }
+}
+
+pub(super) async fn verify(admin: Config, fixture: &Fixture, image: &str) -> ControlFixture {
     let scope = Scope {
         installation_id: Uuid::new_v4(),
         ..fixture.scope.clone()
@@ -92,6 +137,8 @@ pub(super) async fn verify(admin: Config, fixture: &Fixture, image: &str) {
     // serialized intent with a fresh, separately constructed client.
     drop(Box::pin(control.submit_once(&intent)).await.unwrap());
     drop(control);
+    #[cfg(feature = "postgres")]
+    let durable_writer = writer.clone();
     let writer = ControlReservations::new(writer, scope.clone()).unwrap();
     let intent: AllocationIntent = serde_json::from_slice(&saved_intent).unwrap();
     let recovered = writer.recover(&intent).await.unwrap().unwrap();
@@ -256,6 +303,10 @@ pub(super) async fn verify(admin: Config, fixture: &Fixture, image: &str) {
     assert!(replacement_unchanged.metadata.deletion_timestamp.is_none());
     let fresh = writer.recover(&intent).await.unwrap().unwrap().receipt;
     writer.request_collection(&intent, &fresh).await.unwrap();
+    #[cfg(feature = "postgres")]
+    let postgres_operator = operator_config.clone();
+    #[cfg(feature = "postgres")]
+    let postgres_scope = scope.clone();
     let (stop, task) = operator::start(operator_config, scope);
     let undispatched =
         await_observation(&writer, &intent, &fresh, |o| o.pod_object_collected).await;
@@ -288,6 +339,14 @@ pub(super) async fn verify(admin: Config, fixture: &Fixture, image: &str) {
             "original_and_fixture_replacement_receipts_removed":true
         })
     );
+    ControlFixture {
+        #[cfg(feature = "postgres")]
+        writer: durable_writer,
+        #[cfg(feature = "postgres")]
+        operator: postgres_operator,
+        #[cfg(feature = "postgres")]
+        scope: postgres_scope,
+    }
 }
 
 fn dry_run() -> PostParams {

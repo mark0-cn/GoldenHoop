@@ -322,3 +322,43 @@ The fixture starts the actual guarded workload, stops the operator while
 requesting deletion, restarts it, then verifies both the API receipt and the
 original native sandbox and container state on the reachable node. It checks
 receipt removal and stale UID rejection against a same-name replacement.
+
+## PostgreSQL dispatch journal
+
+The optional `postgres` build feature adds `DurableReservations`. Install
+the versioned `ALLOCATION_JOURNAL_SCHEMA` in the control database before
+starting the control process. Use a writable PostgreSQL server with
+`fsync` enabled and an administrator configured SQLx pool with verified
+TLS for remote connections. Give the runtime database role SELECT, INSERT,
+and UPDATE on the journal; schema installation is an administrative step.
+
+`prepare` stores the exact intent and absolute expiry. For the same sandbox
+and generation, changed parameters are rejected. The database records
+a single create decision before a Kubernetes request may be sent. A
+controller arriving after that decision can only recover the original
+submission by observation. If no original is visible, keep the decision
+unresolved and keep its name fenced. Explicit stop before a decision
+withdraws it without creating anything. A stop after an unresolved
+decision remains pending and does not permit another submission.
+
+`request_collection` stores the stop decision before the controller can
+send an API delete. `reconcile` stores the exact collection observation
+and original UID before acknowledging the Kubernetes receipt. A fresh
+controller can finish that acknowledgement from the database. The
+acknowledged row retains the collection observation and continues to
+fence the name because API collection does not prove node process exit.
+Writes that authorize or confirm effects use their own synchronous commit
+even if the connection's session default is asynchronous.
+
+A Kubernetes revision conflict leaves the recorded decision in place.
+The next reconciliation uses the same UID and a fresh resource version.
+An uncertain reply is retained as an error and does not authorize another
+create or count as collection evidence.
+
+For the disposable kind test, enable `--features postgres` and set
+`GH_KIND_POSTGRES_FIXTURE_URL` to the loopback PostgreSQL fixture in
+addition to `GH_KIND_CONTROL_WORKLOAD_IMAGE` and the normal kind settings.
+The fixture compares two independent pools and reconnects after
+discarding a real API response and after storing collection. This is
+an internal allocation journal; the public Gateway and other control
+state still require integration.

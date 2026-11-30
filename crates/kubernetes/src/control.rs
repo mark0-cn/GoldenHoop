@@ -44,6 +44,8 @@ pub enum ControlError {
     Deadline,
     #[error("the allocation write ended without a confirmed result")]
     Unconfirmed,
+    #[error("the original allocation changed before its conditional write")]
+    ConcurrentChange,
     #[error(transparent)]
     Reconcile(#[from] ReconcileError),
 }
@@ -54,6 +56,7 @@ impl From<kube::Error> for ControlError {
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct ReservationRequest {
     pub sandbox_id: Uuid,
     pub generation: u64,
@@ -68,8 +71,8 @@ pub struct ReservationRequest {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AllocationIntent {
-    namespace_uid: String,
-    spec: AllocationSpec,
+    pub(crate) namespace_uid: String,
+    pub(crate) spec: AllocationSpec,
 }
 
 impl AllocationIntent {
@@ -77,7 +80,7 @@ impl AllocationIntent {
         format!("ghp-{}", self.spec.sandbox_id.simple())
     }
 
-    fn validate(&self, scope: &Scope) -> Result<(), ControlError> {
+    pub(crate) fn validate(&self, scope: &Scope) -> Result<(), ControlError> {
         if self.namespace_uid != scope.namespace_uid
             || self.spec.installation_id != scope.installation_id
             || self.spec.sandbox_id.is_nil()
@@ -170,6 +173,14 @@ impl ControlReservations {
         &self,
         intent: &AllocationIntent,
     ) -> Result<AllocationObservation, ControlError> {
+        let proposed = Box::pin(self.verify_submission(intent)).await?;
+        Box::pin(self.dispatch_verified(intent, &proposed)).await
+    }
+
+    pub(crate) async fn verify_submission(
+        &self,
+        intent: &AllocationIntent,
+    ) -> Result<PodAllocation, ControlError> {
         let scope = &self.0.scope;
         intent.validate(scope)?;
         let namespace = bounded(self.0.bound_namespace()).await?;
@@ -206,8 +217,20 @@ impl ControlReservations {
             return Err(ControlError::Admission);
         }
 
-        let created = write(api.create(&PostParams::default(), &original)).await?;
-        if !fresh_object_matches(&created, &original) {
+        Ok(original)
+    }
+
+    pub(crate) async fn dispatch_verified(
+        &self,
+        intent: &AllocationIntent,
+        proposed: &PodAllocation,
+    ) -> Result<AllocationObservation, ControlError> {
+        let namespace = bounded(self.0.bound_namespace()).await?;
+        if namespace.metadata.deletion_timestamp.is_some() || Utc::now() >= intent.spec.expires_at {
+            return Err(ControlError::Intent);
+        }
+        let created = write(self.api().create(&PostParams::default(), proposed)).await?;
+        if !fresh_object_matches(&created, proposed) {
             return Err(ControlError::Unconfirmed);
         }
         if bounded(self.0.bound_namespace()).await.is_err() {
@@ -215,6 +238,30 @@ impl ControlReservations {
         }
         self.observation(intent, &created)
             .map_err(|_| ControlError::Unconfirmed)
+    }
+
+    #[cfg(feature = "postgres")]
+    pub(crate) fn scope(&self) -> &Scope {
+        &self.0.scope
+    }
+
+    #[cfg(feature = "postgres")]
+    pub(crate) async fn original_api_object_absent(
+        &self,
+        intent: &AllocationIntent,
+        receipt: &AllocationReceipt,
+    ) -> Result<bool, ControlError> {
+        let object = self.read(&self.api(), intent).await?;
+        match object {
+            None => Ok(true),
+            Some(object) => {
+                let uid = object
+                    .uid()
+                    .filter(|id| !id.is_empty())
+                    .ok_or(ControlError::OriginalUnavailable)?;
+                Ok(uid != receipt.allocation_uid)
+            }
+        }
     }
 
     /// Recover only the prepared, immutable intent. Observed absence does
@@ -252,7 +299,7 @@ impl ControlReservations {
         let (original, observed) = self.original(&api, intent, receipt).await?;
         if !observed.deletion_requested {
             let version = resource_version(&original.metadata)?;
-            write(api.delete(
+            write_original(api.delete(
                 &receipt.allocation,
                 &DeleteParams {
                     propagation_policy: Some(PropagationPolicy::Background),
@@ -284,7 +331,7 @@ impl ControlReservations {
             return Err(ControlError::CollectionPending);
         }
         let version = resource_version(&original.metadata)?;
-        write(api.patch(
+        write_original(api.patch(
             &receipt.allocation,
             &PatchParams::default(),
             &Patch::Merge(json!({"metadata": {
@@ -407,4 +454,16 @@ async fn write<T>(call: impl Future<Output = Result<T, kube::Error>>) -> Result<
         .await
         .map_err(|_| ControlError::Unconfirmed)?
         .map_err(|_| ControlError::Unconfirmed)
+}
+
+pub(crate) async fn write_original<T>(
+    call: impl Future<Output = Result<T, kube::Error>>,
+) -> Result<T, ControlError> {
+    timeout(API_BUDGET, call)
+        .await
+        .map_err(|_| ControlError::Unconfirmed)?
+        .map_err(|error| match error {
+            kube::Error::Api(response) if response.code == 409 => ControlError::ConcurrentChange,
+            _ => ControlError::Unconfirmed,
+        })
 }
