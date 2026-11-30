@@ -19,6 +19,7 @@ mod operator;
 mod rbac;
 mod reservation;
 mod supervisor;
+mod volume;
 
 pub use admission::operator_admission;
 pub use control::{
@@ -50,4 +51,13 @@ pub use reservation::{
     AllocationPhase, AllocationSpec, AllocationStatus, Isolation, NativePodBinding, NativePodExit,
     Outcome, PodAllocation, PodTerminationReceipt, ReconcileError, Reconciler, Scope,
     allocation_crd,
+};
+#[cfg(feature = "postgres")]
+pub use volume::{
+    DurableKubeVolumes, KUBERNETES_VOLUME_JOURNAL_SCHEMA, KubernetesVolumeBacking,
+    KubernetesVolumePhase, KubernetesVolumeRecord,
+};
+pub use volume::{
+    KubernetesVolumeIntent, KubernetesVolumeScope, VolumeError, volume_admission,
+    volume_writer_identity, volume_writer_rbac,
 };

@@ -1,5 +1,23 @@
 # Progress
 
+The [Kubernetes managed volume provider](kubernetes-managed-volumes.md)
+commits one CSI claim creation decision to PostgreSQL and binds the
+original PVC and PV UIDs. In the
+[real kind fixture](evidence/m5-kubernetes-csi-volume-kind.json), two
+database connections raced for one dispatch. A new connection recovered
+the original binding after the create reply was discarded. A stop before
+dispatch stayed withdrawn, while absence after a committed but uncertain
+dispatch stayed unresolved.
+
+The scoped writer could not remove an unrelated claim or access workload
+Pods or Secrets. Admission refused a replacement claim and a Pod that
+attempted an unauthorized mount. During collection the record stayed
+pending after the PVC was gone and the original PV was still held. The
+test confirmed removal of the original CSI backend directory and recovered
+the durable collection receipt from a fresh connection. The fixture was
+removed. Kubernetes workload attachment, verified unmount, and the
+public volume capability still require their own integration and tests.
+
 The public warm pool keeps ready Kubernetes gVisor sandboxes private
 until assignment. Competing claims for one slot produced one assignment.
 Its key returned the same sandbox and create operation after the pool

@@ -2,8 +2,9 @@ use std::{error::Error, fs, path::PathBuf};
 
 use clap::{Parser, Subcommand};
 use goldenhoop_kubernetes::{
-    Scope, allocation_crd, control_admission, control_rbac, node_reader_rbac, operator_admission,
-    operator_network_policy, operator_rbac, run_operator,
+    KubernetesVolumeScope, Scope, allocation_crd, control_admission, control_rbac,
+    node_reader_rbac, operator_admission, operator_network_policy, operator_rbac, run_operator,
+    volume_admission, volume_writer_rbac,
 };
 use kube::{
     Config,
@@ -38,6 +39,16 @@ enum Command {
     },
     /// Print the control-plane writer's scoped permissions.
     ControlRbac {
+        #[arg(long)]
+        scope: PathBuf,
+    },
+    /// Print the storage writer's scoped permissions.
+    VolumeWriterRbac {
+        #[arg(long)]
+        scope: PathBuf,
+    },
+    /// Print the admission guards for managed PVC identities and holds.
+    VolumeAdmission {
         #[arg(long)]
         scope: PathBuf,
     },
@@ -101,6 +112,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Command::ControlRbac { scope } => {
             let scope: Scope = serde_json::from_slice(&fs::read(scope)?)?;
             println!("{}", serde_json::to_string_pretty(&control_rbac(&scope)?)?);
+        }
+        Command::VolumeWriterRbac { scope } => {
+            let scope: KubernetesVolumeScope = serde_json::from_slice(&fs::read(scope)?)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&volume_writer_rbac(&scope)?)?
+            );
+        }
+        Command::VolumeAdmission { scope } => {
+            let scope: KubernetesVolumeScope = serde_json::from_slice(&fs::read(scope)?)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&volume_admission(&scope)?)?
+            );
         }
         Command::Admission { scope } => {
             let scope: Scope = serde_json::from_slice(&fs::read(scope)?)?;
