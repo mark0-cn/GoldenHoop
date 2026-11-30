@@ -1,5 +1,15 @@
 # Progress
 
+The original [18-case KVM run 46348409013](evidence/m4-native-volume-mount-46348409013-archive.json)
+accepted the private guest freeze on source `e2f38a7`. Four writable
+mounts froze and kept their backing digests stable while all four read-only
+mounts remained attached with no freeze dispatch. A foreign thaw and a spent
+capture were both refused. The original guest job wrote again to all four
+backings on thaw; workload admission and exact VM, mount, lease and image
+collection were observed. The immutable source matched 493 runtime inputs.
+This hardware result predates the new copy engine below. Durable publication,
+snapshot restore boot and combined M4 acceptance remain unverified.
+
 A private volume snapshot now copies the complete frozen mount set from
 the original native inode descriptors. The manifest binds the guest generation,
 mount order, read-only modes, backing lineage, exact lengths and SHA-256. Copy
