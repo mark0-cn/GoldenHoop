@@ -203,7 +203,8 @@ def diagnostics(fixture, installation, manager):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ['binary', 'volumes-binary', 'legacy-volumes-binary', 'volume-barrier-binary', 'control-binary', 'output']:
+    for name in ['binary', 'volumes-binary', 'legacy-volumes-binary', 'volume-barrier-binary',
+                 'control-binary', 'images-binary', 'output']:
         parser.add_argument('--' + name, type=Path, required=True)
     for name in ['image', 'builder-image', 'owner', 'source-commit']:
         parser.add_argument('--' + name, required=True)
@@ -217,6 +218,7 @@ def main():
     legacy_binary = args.legacy_volumes_binary.resolve(strict=True)
     barrier_binary = args.volume_barrier_binary.resolve(strict=True)
     control_binary = args.control_binary.resolve(strict=True)
+    images_binary = args.images_binary.resolve(strict=True)
     legacy_sha256 = digest(legacy_binary)
     assert legacy_sha256 != digest(volume_binary)
     assert re.fullmatch(r'mnt:\[[0-9]+\]', args.original_mount_namespace)
@@ -228,7 +230,7 @@ def main():
         'images/host/Dockerfile', 'spec/domain.openapi.json', 'images/microvm/upstream.json',
         'tests/firecracker_native_volume_contract.py', 'tests/firecracker_guest_contract.py',
         'tests/firecracker_manager_fixture.py', 'tests/rootfs_host_fixture.py',
-        'tests/firecracker_public_volume_contract.py',
+        'tests/firecracker_public_volume_contract.py', 'tests/firecracker_prepared_volume_fixture.py',
         '.github/workflows/firecracker-native-volumes.yml']]
     sources += sorted(p for p in (repo / 'crates').rglob('*') if p.is_file() and '__pycache__' not in p.parts)
     inputs = {p.relative_to(repo).as_posix(): digest(p) for p in sources}
@@ -258,7 +260,7 @@ def main():
         mount_scope=dict(original_namespace=args.original_mount_namespace, actual_namespace=current_namespace,
                          boundary='independently held private mount namespace; original host mounts are not changed'),
         public_volume_capability=False, volume_snapshot_acceptance='unverified',
-        scope='Private native volume capture and cold restore, plus authenticated REST volume creation, boot, restart and collection. Public volume snapshots and full M4-M6 remain unverified.')
+        scope='Private native volume capture and cold restore, plus authenticated REST volume creation, prepared-image boot, restart and collection. Public volume snapshots and full M4-M6 remain unverified.')
     report['barrier_probe_sha256'] = digest(barrier_binary)
     manager = None
     handles = {}
@@ -495,6 +497,7 @@ def main():
         builder = json.loads(run(['docker', 'image', 'inspect', args.builder_image]))[0]
         assert builder['Config']['Labels']['dev.goldenhoop.owner'] == args.owner
         assert builder['Config']['Labels']['dev.goldenhoop.source'] == args.source_commit
+        assert builder['Config']['Labels']['dev.goldenhoop.task'] == 'm4-native-volume-boot-builder'
         inventory_name = 'ghnv-' + uuid.UUID(installation).hex + '-inventory'
         containers.append(inventory_name)
         container_ids[inventory_name] = run(['docker', 'create', '-i', '--name', inventory_name, '--label', 'dev.goldenhoop.owner=' + installation,
@@ -502,7 +505,8 @@ def main():
             '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '512m',
             '--memory-swap', '512m', '--pids-limit', '64', '--cpu-period', '100000', '--cpu-quota', '100000',
             '--entrypoint', '/bin/sh', builder['Id'],
-            '-c', 'read release; test "$release" = go; exec /usr/local/bin/goldenhoop-image-builder volume-inventory']).decode().strip()
+            '-c', 'set -e; read release; test "$release" = go; cat /opt/goldenhoop/inventory.json; '
+                  'printf "\\n---\\n"; exec /usr/local/bin/goldenhoop-image-builder volume-inventory']).decode().strip()
         inventory_client = subprocess.Popen(['docker', 'start', '-ai', inventory_name], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         until = time.monotonic() + 30
@@ -518,13 +522,13 @@ def main():
         assert all(host[key] == inventory_host[key] for key in inventory_host)
         stdout, stderr = inventory_client.communicate(b'go\n', timeout=30)
         assert inventory_client.returncode == 0, stderr
-        inventory = json.loads(stdout)
+        prepared_inventory, volume_inventory = map(json.loads, stdout.split(b'\n---\n', 1))
         run(['docker', 'rm', inventory_name]); containers.remove(inventory_name)
         until = time.monotonic() + 15
         while not host_absent(host):
             assert time.monotonic() < until; time.sleep(.05)
         policy = dict(profile='local-firecracker', max_volumes=16, max_bytes=256 * 1024**2,
-            builder_image=builder['Id'], inventory=inventory, runtime='runsc', allow_runc_development=False)
+            builder_image=builder['Id'], inventory=volume_inventory, runtime='runsc', allow_runc_development=False)
         write(policy_path, policy)
         report['legacy_producer'] = dict(source=LEGACY_VOLUME_SOURCE, binary_sha256=legacy_sha256)
         volume_call('initialize', executable=legacy_binary)
@@ -575,7 +579,7 @@ def main():
         legacy_lease = None
         for slot in range(2, 8):
             provision(f'extra-{slot}', volume_binary)
-        case('actual_runsc_formatted_backings_before_vm_boot', {'inventory': inventory, 'original_inventory_host_absent': True})
+        case('actual_runsc_formatted_backings_before_vm_boot', {'inventory': volume_inventory, 'original_inventory_host_absent': True})
         cfg = dict(installation_id=installation, data_root=str(fixture / 'd'), artifacts=boot,
             supervisor=artifact(binary), image='sha256:' + boot['rootfs']['sha256'],
             max_resources=dict(cpu_millis=2000, memory_bytes=512 * 1024**2, pids=256),
@@ -1055,7 +1059,8 @@ for tick in range(2000):
              dict(guest_nonce=proof, journal=restored_native, collection=target_collection,
                   restored_backings_absent=True, original_mounts_and_backings_absent=True))
         report['volume_snapshot_acceptance'] = 'private_capture_and_cold_restore'
-        public_volume = public_volume_suite(control_binary, binary, volume_binary, cfg, fixture)
+        public_volume = public_volume_suite(control_binary, binary, volume_binary, cfg, fixture,
+                                            images_binary, args.image, builder['Id'], prepared_inventory)
         report['public_volume_validation'] = public_volume; save()
         assert public_volume['result'] == 'passed' and public_volume['cleanup'] == 'complete', (
             public_volume.get('error'), public_volume.get('cleanup_errors'), public_volume['cases'])

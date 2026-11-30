@@ -36,7 +36,13 @@ impl Worker {
                 .await;
         }
         driver
-            .create_workload_with_volumes(&stored.sandbox, &request, mounts)
+            .create_workload_with_volumes(
+                &self.store,
+                &self.artifacts,
+                &stored.sandbox,
+                &request,
+                mounts,
+            )
             .await
     }
 

@@ -10,13 +10,15 @@ import traceback
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 from firecracker_guest_contract import digest, run
 from firecracker_manager_fixture import Manager
+from firecracker_prepared_volume_fixture import PreparedVolumeFixture
 
 
-def suite(control, native, volume_binary, source_config, fixture):
+def suite(control, native, volume_binary, source_config, fixture, images, base, builder, inventory):
     public = fixture / 'p'
     public.mkdir(mode=0o700)
     data, store, config, database = (public / name for name in ('d', 'v', 'driver.json', 'control.db'))
@@ -30,6 +32,8 @@ def suite(control, native, volume_binary, source_config, fixture):
                   control_sha256=digest(control))
     installation, endpoint, manager = None, None, None
     policy_path = public / 'volume-policy.json'
+    prepared = PreparedVolumeFixture(public, database, images, base, builder, inventory)
+    report['images_binary_sha256'] = digest(images)
 
     def write(path, value):
         path.write_text(json.dumps(value)); path.chmod(0o600)
@@ -57,9 +61,10 @@ def suite(control, native, volume_binary, source_config, fixture):
         else:
             args += ['--runtime', 'firecracker', '--firecracker-config', str(config),
                      '--artifact-root', str(public / 'artifacts')]
+        env = owner_env if name == 'api' else dict(owner_env, DOCKER_HOST='unix:///var/run/docker.sock')
         with (public / f'{name}.log').open('ab') as output:
             child = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=output,
-                                     stderr=subprocess.STDOUT, env=owner_env)
+                                      stderr=subprocess.STDOUT, env=env)
         processes[name] = child
         deadline = time.monotonic() + 300
         while len(events(name)) == before:
@@ -128,7 +133,7 @@ def suite(control, native, volume_binary, source_config, fixture):
         return store / uuid.UUID(volume).hex[:2] / f'volume-{volume}.disk'
 
     def boot_request(volume, read_only=False):
-        return dict(profile='local-firecracker', image=source_config['image'], ttl_seconds=300,
+        return dict(profile='local-firecracker', image=selected_image, ttl_seconds=300,
                     resources=dict(cpu_millis=500, memory_bytes=256*1024**2, pids=32),
                     required_capabilities=['commands', 'network_isolation', 'managed_volumes'],
                     volumes=[dict(volume_id=volume, mount_name='data', read_only=read_only)])
@@ -155,6 +160,18 @@ def suite(control, native, volume_binary, source_config, fixture):
         assert value['exit_code'] == 0 and value['cleanup'] == 'complete', value
         return value['id']
 
+    def selected(record, volume):
+        assert record['selected_image'] == prepared.info
+        assert record['artifacts']['rootfs']['sha256'] == prepared.info['manifest']['disk']['sha256']
+        assert [item['volume']['volume'] for item in record['volume_boot']['requests']] == [volume]
+
+    def image_job():
+        if not prepared.submitted:
+            return None
+        with closing(sqlite3.connect('file:' + str(database) + '?mode=ro', uri=True)) as connection:
+            found = connection.execute('SELECT payload_json FROM image_jobs WHERE id=?', (prepared.job,)).fetchone()
+            return json.loads(found[0]) if found else None
+
     try:
         ready = start('api')
         installation = str(uuid.UUID(ready['installation_id']))
@@ -165,8 +182,10 @@ def suite(control, native, volume_binary, source_config, fixture):
         result = run([str(volume_binary), '--root', str(store), '--installation', installation,
                       '--policy', str(write(policy_path, policy)), 'initialize'])
         assert json.loads(result)['root_format'] == 2
+        selected_image = prepared.prepare()
         cfg = dict(source_config, installation_id=installation, data_root=str(data),
-                   native_volumes=dict(path=str(store), policy=policy), volume_snapshots=None)
+                   native_volumes=dict(path=str(store), policy=policy), volume_snapshots=None,
+                   prepared_images=prepared.policy(source_config['artifacts']['rootfs']['size']))
         write(config, cfg)
         manager = Manager(native, config, cfg); manager.start()
         start('worker')
@@ -201,8 +220,10 @@ def suite(control, native, volume_binary, source_config, fixture):
         assert [item['id'] for item in http('GET', '/v1/sandboxes')['items']] == [original]
         nonce = str(uuid.uuid4())
         path = '/workspace/volumes/data/nonce'
-        command(original, f"from pathlib import Path\np=Path({path!r}); p.write_text({nonce!r}); assert p.read_text()=={nonce!r}")
+        image_marker = f"assert Path('/prepared-volume-marker').read_text()=={prepared.owner!r}"
+        command(original, f"from pathlib import Path\n{image_marker}\np=Path({path!r}); p.write_text({nonce!r}); assert p.read_text()=={nonce!r}")
         old = journal(original)
+        selected(old, volume)
         assert not old['volume_boot']['guest']['devices'][0]['read_only']
         first_absence = terminate(original)
         assert disk(volume).stat().st_ino == backing.st_ino and http('GET', '/v1/volumes/' + volume)['state'] == 'ready'
@@ -210,10 +231,12 @@ def suite(control, native, volume_binary, source_config, fixture):
         reader, _ = boot(boot_request(volume, True), 'reader')
         assert reader != original
         reader_record = journal(reader)
+        selected(reader_record, volume)
         assert reader_record['owner']['generation'] != old['owner']['generation']
         assert reader_record['volume_boot']['guest']['devices'][0]['read_only']
         read_only = f"""from pathlib import Path
 import errno
+{image_marker}
 p=Path({path!r})
 assert p.read_text()=={nonce!r}
 try:
@@ -224,19 +247,26 @@ else:
     raise AssertionError('read-only volume changed')
 """
         command(reader, read_only)
+        prepared.collect_image()
         deleting = http('DELETE', '/v1/volumes/' + volume, expected=202)
         assert deleting['state'] == 'deleting' and deleting['cleanup'] == 'pending'
         http('POST', '/v1/sandboxes', boot_request(volume, True), 'closed-admission', 409)
-        stop('worker', kill=True); start('worker')
+        stop('worker', kill=True); manager.hard_kill(); manager.start(); start('worker')
         assert list((data / 'volume-probes').glob('*.json')) == probes, 'worker restart must reuse a settled probe'
         assert 'managed_volumes' in http('GET', '/v1/profiles')[0]['capabilities']
-        assert journal(reader)['owner'] == reader_record['owner'] and disk(volume).stat().st_ino == backing.st_ino
+        recovered = journal(reader)
+        for name in ('owner', 'process', 'supervisor', 'selected_image', 'volume_boot'):
+            assert recovered[name] == reader_record[name], name
+        assert disk(volume).stat().st_ino == backing.st_ino
         assert http('GET', '/v1/volumes/' + volume)['state'] == 'deleting'
         command(reader, read_only)
         second_absence = terminate(reader)
         settled = wait('/v1/volumes/' + volume, 'collected')
         assert settled['cleanup'] == 'complete' and not disk(volume).exists()
         report['cases'].append('rest_mount_conflict_read_only_restart_deferred_delete_and_physical_collection')
+        assert image_job()['phase'] == 'collected'
+        prepared.assert_artifact_absent()
+        report['cases'].append('selected_prepared_image_and_exact_volume_readback_survive_manager_and_worker_restart_after_image_gc')
         report['observations'].update(profiles=profiles, probe=probe, probe_absence=probe_absent,
             volume=settled, writer=old, reader=reader_record, writer_absence=first_absence,
             reader_absence=second_absence)
@@ -291,6 +321,15 @@ else:
                 except Exception as error:
                     errors.append(f'manager collection: {error}')
                 report['observations']['manager'] = manager.diagnostics()
+        try:
+            job = image_job()
+        except Exception as error:
+            errors.append(f'prepared image fixture collection: {error}')
+            job = None
+        prepared_errors = prepared.cleanup(job['phase'] if job else None)
+        errors.extend(prepared_errors)
+        if not prepared_errors and job and job['phase'] == 'collected':
+            report['observations']['prepared_artifact_source_and_staging_absent'] = True
         try:
             assert not list(store.glob('??/volume-*.disk'))
             if installation:

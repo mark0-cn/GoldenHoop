@@ -1,5 +1,23 @@
 # Progress
 
+Prepared images can now boot with the exact admitted volume set. The worker
+passes the authenticated image descriptor and the original volume attachments
+to the native manager together. Recovery keeps both bindings on the same
+generation and does not require the source image to remain available.
+
+The [local composition increment](evidence/m4-native-prepared-image-volume-linux.json)
+passes 56 focused Linux tests, format and strict workspace Clippy. Windows
+checked the control targets and both workflow binaries. The new
+[fixture preflight](evidence/m4-native-prepared-image-volume-fixture-preflight.json)
+checks the entry point and shell syntax. Real composed boot, read-only
+remount and restart after prepared-image collection await KVM acceptance.
+
+The [corrected native cold restore run](evidence/m4-native-volume-snapshot-volume-api-46360062841-archive.json)
+passed all 23 KVM groups on 9d60ff2 with 507 verified source inputs and
+complete fixture collection. It closes the prior fixture cleanup gap.
+Public volume lifecycle has its own in-flight run, 46361874370 on 65a02af.
+Public volume snapshot and restore routes are still outstanding.
+
 The native manager can advertise managed volumes only after an actual
 local probe formats and mounts a uniquely owned volume, verifies a guest
 write and read, and confirms the original VM, alias, lease and backing are

@@ -42,6 +42,8 @@ pub(super) trait WorkerDriver: SandboxRuntime {
     }
     async fn create_workload_with_volumes(
         &self,
+        _store: &Store,
+        _blobs: &goldenhoop_artifacts::BlobStore,
         _sandbox: &Sandbox,
         _request: &CreateSandbox,
         _attachments: Vec<ManagedVolumeAttachment>,
@@ -87,19 +89,33 @@ impl WorkerDriver for goldenhoop_firecracker::lifecycle::FirecrackerDriver {
                 "original volume boot bindings are required",
             ));
         }
-        if !request.image.starts_with("prepared:") {
-            return self.create(sandbox, request).await;
-        }
+        self.create_workload_with_volumes(store, blobs, sandbox, request, Vec::new())
+            .await
+    }
+    async fn create_workload_with_volumes(
+        &self,
+        store: &Store,
+        blobs: &goldenhoop_artifacts::BlobStore,
+        sandbox: &Sandbox,
+        request: &CreateSandbox,
+        attachments: Vec<ManagedVolumeAttachment>,
+    ) -> Result<RuntimeHandle, ApiError> {
         // Existing generations carry their selected manifest and independent
         // writable disk. Recovery must not require the original image job to
         // remain Ready or its source blobs to remain stored.
-        if self
-            .discover()
-            .await?
-            .iter()
-            .any(|handle| handle.sandbox_id == sandbox.id)
+        if !request.image.starts_with("prepared:")
+            || self
+                .discover()
+                .await?
+                .iter()
+                .any(|handle| handle.sandbox_id == sandbox.id)
         {
-            return self.create(sandbox, request).await;
+            return if attachments.is_empty() {
+                self.create(sandbox, request).await
+            } else {
+                self.create_with_volumes(sandbox, request, attachments)
+                    .await
+            };
         }
         let reference = request
             .image
@@ -149,21 +165,7 @@ impl WorkerDriver for goldenhoop_firecracker::lifecycle::FirecrackerDriver {
             ));
         }
         let (info, file) = copy.into_parts();
-        self.create_prepared(sandbox, request, info, file).await
-    }
-    async fn create_workload_with_volumes(
-        &self,
-        sandbox: &Sandbox,
-        request: &CreateSandbox,
-        attachments: Vec<ManagedVolumeAttachment>,
-    ) -> Result<RuntimeHandle, ApiError> {
-        if request.image.starts_with("prepared:") {
-            return Err(ApiError::new(
-                ErrorCode::UnsupportedCapability,
-                "prepared image volume boot is not verified",
-            ));
-        }
-        self.create_with_volumes(sandbox, request, attachments)
+        self.create_prepared_with_volumes(sandbox, request, info, file, attachments)
             .await
     }
     async fn profile_snapshot(&self) -> RuntimeProfile {
