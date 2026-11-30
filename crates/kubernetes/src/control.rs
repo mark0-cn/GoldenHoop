@@ -1,0 +1,410 @@
+//! Control-side reservation intents and acknowledgements. Only the operator
+//! owns Pod effects; these receipts report Kubernetes objects, not node exit.
+
+use std::{future::Future, time::Duration};
+
+use chrono::{DateTime, Utc};
+use kube::{
+    Api, Config, ResourceExt,
+    api::{
+        DeleteParams, ObjectMeta, Patch, PatchParams, PostParams, Preconditions, PropagationPolicy,
+    },
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use thiserror::Error;
+use tokio::time::timeout;
+use uuid::Uuid;
+
+use crate::{
+    AllocationPhase, AllocationSpec, AllocationStatus, Isolation, PodAllocation, ReconcileError,
+    Reconciler, Scope,
+    control_admission::missing_hold_denied,
+    reservation::{FINALIZER, digest_pinned},
+};
+
+pub(crate) const RECEIPT_HOLD: &str = "goldenhoop.io/control-collection-receipt";
+const API_BUDGET: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Error)]
+pub enum ControlError {
+    #[error("invalid prepared allocation intent")]
+    Intent,
+    #[error(
+        "a reservation already occupies this name; recover the submitted intent by observation"
+    )]
+    AlreadyPresent,
+    #[error("the original allocation is absent or cannot be identified")]
+    OriginalUnavailable,
+    #[error("Kubernetes admission does not confirm the control receipt hold")]
+    Admission,
+    #[error("the operator has not confirmed collection of the original Pod object")]
+    CollectionPending,
+    #[error("control reservation observation timed out")]
+    Deadline,
+    #[error("the allocation write ended without a confirmed result")]
+    Unconfirmed,
+    #[error(transparent)]
+    Reconcile(#[from] ReconcileError),
+}
+
+impl From<kube::Error> for ControlError {
+    fn from(error: kube::Error) -> Self {
+        Self::Reconcile(ReconcileError::Api(error))
+    }
+}
+
+pub struct ReservationRequest {
+    pub sandbox_id: Uuid,
+    pub generation: u64,
+    pub expires_at: DateTime<Utc>,
+    pub image: String,
+    pub cpu_millis: u32,
+    pub memory_mib: u32,
+}
+
+/// Persist this prepared intent before sending its single dispatch. Recover
+/// with this same value after a lost reply, rather than preparing a new one.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AllocationIntent {
+    namespace_uid: String,
+    spec: AllocationSpec,
+}
+
+impl AllocationIntent {
+    pub fn name(&self) -> String {
+        format!("ghp-{}", self.spec.sandbox_id.simple())
+    }
+
+    fn validate(&self, scope: &Scope) -> Result<(), ControlError> {
+        if self.namespace_uid != scope.namespace_uid
+            || self.spec.installation_id != scope.installation_id
+            || self.spec.sandbox_id.is_nil()
+            || self.spec.submission_id.is_none_or(|id| id.is_nil())
+            || self.spec.isolation != Isolation::Gvisor
+            || !self.spec.activate
+            || !self
+                .spec
+                .loopback_guard_image
+                .as_deref()
+                .is_some_and(digest_pinned)
+            || !digest_pinned(&self.spec.image)
+            || !(1..=9_007_199_254_740_991).contains(&self.spec.generation)
+            || !(1..=64_000).contains(&self.spec.cpu_millis)
+            || !(32..=262_144).contains(&self.spec.memory_mib)
+        {
+            return Err(ControlError::Intent);
+        }
+        Ok(())
+    }
+
+    fn allocation(&self, scope: &Scope) -> PodAllocation {
+        let mut value = PodAllocation::new(&self.name(), self.spec.clone());
+        value.metadata.namespace = Some(scope.namespace.clone());
+        value.metadata.finalizers = Some(vec![FINALIZER.into(), RECEIPT_HOLD.into()]);
+        value
+    }
+}
+
+/// Persist this exact Kubernetes identity when it is first observed.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AllocationReceipt {
+    pub allocation: String,
+    pub allocation_uid: String,
+    pub namespace_uid: String,
+    pub installation_id: Uuid,
+    pub submission_id: Uuid,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AllocationObservation {
+    pub receipt: AllocationReceipt,
+    pub status: Option<AllocationStatus>,
+    pub deletion_requested: bool,
+    /// This covers only the original Pod's Kubernetes object. Command
+    /// termination and reachable-node cleanup have their own evidence.
+    pub pod_object_collected: bool,
+}
+
+pub struct ControlReservations(Reconciler);
+
+impl ControlReservations {
+    pub fn new(config: Config, scope: Scope) -> Result<Self, ControlError> {
+        Ok(Self(Reconciler::new(config, scope)?))
+    }
+
+    pub fn prepare(&self, request: ReservationRequest) -> Result<AllocationIntent, ControlError> {
+        let scope = &self.0.scope;
+        let guard = scope.gvisor_loopback.as_ref().ok_or(ControlError::Intent)?;
+        let intent = AllocationIntent {
+            namespace_uid: scope.namespace_uid.clone(),
+            spec: AllocationSpec {
+                installation_id: scope.installation_id,
+                sandbox_id: request.sandbox_id,
+                submission_id: Some(Uuid::new_v4()),
+                generation: request.generation,
+                expires_at: request.expires_at,
+                isolation: Isolation::Gvisor,
+                runtime_class: guard.runtime_class.clone(),
+                runtime_class_uid: scope.runtime_classes[&guard.runtime_class].clone(),
+                loopback_guard_image: Some(guard.guard_image.clone()),
+                activate: true,
+                image: request.image,
+                cpu_millis: request.cpu_millis,
+                memory_mib: request.memory_mib,
+            },
+        };
+        intent.validate(scope)?;
+        if intent.spec.expires_at <= Utc::now() {
+            return Err(ControlError::Intent);
+        }
+        Ok(intent)
+    }
+
+    /// Submit exactly one create after proving the installation's active
+    /// admission. A missing or lost response never triggers another create.
+    pub async fn submit_once(
+        &self,
+        intent: &AllocationIntent,
+    ) -> Result<AllocationObservation, ControlError> {
+        let scope = &self.0.scope;
+        intent.validate(scope)?;
+        let namespace = bounded(self.0.bound_namespace()).await?;
+        if namespace.metadata.deletion_timestamp.is_some() || Utc::now() >= intent.spec.expires_at {
+            return Err(ControlError::Intent);
+        }
+        bounded(self.0.verify_class(&intent.spec)).await?;
+        let api = self.api();
+        let original = intent.allocation(scope);
+        if bounded(api.get_opt(&intent.name())).await?.is_some() {
+            return Err(ControlError::AlreadyPresent);
+        }
+        let dry_run = PostParams {
+            dry_run: true,
+            ..Default::default()
+        };
+        let mut invalid = original.clone();
+        invalid.metadata.finalizers = Some(vec![FINALIZER.into()]);
+        let result = bounded(api.create(&dry_run, &invalid)).await;
+        if !matches!(result, Err(ControlError::Reconcile(ReconcileError::Api(kube::Error::Api(ref response)))
+            ) if missing_hold_denied(scope, response))
+        {
+            return Err(ControlError::Admission);
+        }
+        let preview = bounded(api.create(&dry_run, &original)).await?;
+        if !fresh_object_matches(&preview, &original)
+            || bounded(self.0.bound_namespace())
+                .await?
+                .metadata
+                .deletion_timestamp
+                .is_some()
+            || Utc::now() >= intent.spec.expires_at
+        {
+            return Err(ControlError::Admission);
+        }
+
+        let created = write(api.create(&PostParams::default(), &original)).await?;
+        if !fresh_object_matches(&created, &original) {
+            return Err(ControlError::Unconfirmed);
+        }
+        if bounded(self.0.bound_namespace()).await.is_err() {
+            return Err(ControlError::Unconfirmed);
+        }
+        self.observation(intent, &created)
+            .map_err(|_| ControlError::Unconfirmed)
+    }
+
+    /// Recover only the prepared, immutable intent. Observed absence does
+    /// not say whether a previous request was sent or was collected.
+    pub async fn recover(
+        &self,
+        intent: &AllocationIntent,
+    ) -> Result<Option<AllocationObservation>, ControlError> {
+        let api = self.api();
+        let current = self.read(&api, intent).await?;
+        current
+            .as_ref()
+            .map(|obj| self.observation(intent, obj))
+            .transpose()
+    }
+
+    pub async fn observe(
+        &self,
+        intent: &AllocationIntent,
+        receipt: &AllocationReceipt,
+    ) -> Result<AllocationObservation, ControlError> {
+        let (_, observed) = self.original(&self.api(), intent, receipt).await?;
+        Ok(observed)
+    }
+
+    /// The operator independently observes deletionTimestamp and collects
+    /// the Pod. Background propagation and the finalizers preserve the
+    /// original receipt until the observation is acknowledged.
+    pub async fn request_collection(
+        &self,
+        intent: &AllocationIntent,
+        receipt: &AllocationReceipt,
+    ) -> Result<(), ControlError> {
+        let api = self.api();
+        let (original, observed) = self.original(&api, intent, receipt).await?;
+        if !observed.deletion_requested {
+            let version = resource_version(&original.metadata)?;
+            write(api.delete(
+                &receipt.allocation,
+                &DeleteParams {
+                    propagation_policy: Some(PropagationPolicy::Background),
+                    preconditions: Some(Preconditions {
+                        uid: Some(receipt.allocation_uid.clone()),
+                        resource_version: Some(version.to_owned()),
+                    }),
+                    ..Default::default()
+                },
+            ))
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Only call after persisting the original API collection observation.
+    /// A successful acknowledgement removes its audit hold, not a Pod.
+    pub async fn acknowledge_api_collection(
+        &self,
+        intent: &AllocationIntent,
+        receipt: &AllocationReceipt,
+    ) -> Result<(), ControlError> {
+        let api = self.api();
+        let (original, observed) = self.original(&api, intent, receipt).await?;
+        if !observed.deletion_requested
+            || !observed.pod_object_collected
+            || original.finalizers() != [RECEIPT_HOLD]
+        {
+            return Err(ControlError::CollectionPending);
+        }
+        let version = resource_version(&original.metadata)?;
+        write(api.patch(
+            &receipt.allocation,
+            &PatchParams::default(),
+            &Patch::Merge(json!({"metadata": {
+                "uid": receipt.allocation_uid,
+                "resourceVersion": version,
+                "finalizers": [],
+            }})),
+        ))
+        .await?;
+        Ok(())
+    }
+
+    fn api(&self) -> Api<PodAllocation> {
+        Api::namespaced(self.0.client.clone(), &self.0.scope.namespace)
+    }
+
+    async fn read(
+        &self,
+        api: &Api<PodAllocation>,
+        intent: &AllocationIntent,
+    ) -> Result<Option<PodAllocation>, ControlError> {
+        intent.validate(&self.0.scope)?;
+        bounded(self.0.bound_namespace()).await?;
+        bounded(api.get_opt(&intent.name())).await
+    }
+
+    async fn original(
+        &self,
+        api: &Api<PodAllocation>,
+        intent: &AllocationIntent,
+        receipt: &AllocationReceipt,
+    ) -> Result<(PodAllocation, AllocationObservation), ControlError> {
+        let current = self
+            .read(api, intent)
+            .await?
+            .ok_or(ControlError::OriginalUnavailable)?;
+        let observed = self.observation(intent, &current)?;
+        if &observed.receipt != receipt {
+            return Err(ControlError::OriginalUnavailable);
+        }
+        Ok((current, observed))
+    }
+
+    fn observation(
+        &self,
+        intent: &AllocationIntent,
+        observed: &PodAllocation,
+    ) -> Result<AllocationObservation, ControlError> {
+        if observed.spec != intent.spec
+            || observed.metadata.namespace.as_deref() != Some(self.0.scope.namespace.as_str())
+            || observed.name_any() != intent.name()
+            || !observed.owner_references().is_empty()
+            || !observed
+                .finalizers()
+                .iter()
+                .any(|name| name == RECEIPT_HOLD)
+        {
+            return Err(ControlError::OriginalUnavailable);
+        }
+        let allocation_uid = observed
+            .uid()
+            .filter(|uid| !uid.is_empty())
+            .ok_or(ControlError::OriginalUnavailable)?;
+        let pod_object_collected = observed
+            .status
+            .as_ref()
+            .is_some_and(|status| status.phase == AllocationPhase::Collected)
+            && !observed.finalizers().iter().any(|name| name == FINALIZER);
+        if !pod_object_collected && !observed.finalizers().iter().any(|name| name == FINALIZER) {
+            return Err(ControlError::OriginalUnavailable);
+        }
+        Ok(AllocationObservation {
+            receipt: AllocationReceipt {
+                allocation: intent.name(),
+                allocation_uid,
+                namespace_uid: intent.namespace_uid.clone(),
+                installation_id: intent.spec.installation_id,
+                submission_id: intent.spec.submission_id.ok_or(ControlError::Intent)?,
+            },
+            status: observed.status.clone(),
+            deletion_requested: observed.metadata.deletion_timestamp.is_some(),
+            pod_object_collected,
+        })
+    }
+}
+
+fn fresh_object_matches(observed: &PodAllocation, request: &PodAllocation) -> bool {
+    observed.metadata.name == request.metadata.name
+        && observed.metadata.namespace == request.metadata.namespace
+        && observed.spec == request.spec
+        && observed.metadata.deletion_timestamp.is_none()
+        && observed.owner_references().is_empty()
+        && observed.status.is_none()
+        && observed.finalizers().len() == 2
+        && observed.finalizers().iter().any(|name| name == FINALIZER)
+        && observed
+            .finalizers()
+            .iter()
+            .any(|name| name == RECEIPT_HOLD)
+}
+
+fn resource_version(meta: &ObjectMeta) -> Result<&str, ControlError> {
+    meta.resource_version
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .ok_or(ControlError::OriginalUnavailable)
+}
+
+async fn bounded<T, E: Into<ControlError>>(
+    call: impl Future<Output = Result<T, E>>,
+) -> Result<T, ControlError> {
+    timeout(API_BUDGET, call)
+        .await
+        .map_err(|_| ControlError::Deadline)?
+        .map_err(Into::into)
+}
+
+async fn write<T>(call: impl Future<Output = Result<T, kube::Error>>) -> Result<T, ControlError> {
+    timeout(API_BUDGET, call)
+        .await
+        .map_err(|_| ControlError::Unconfirmed)?
+        .map_err(|_| ControlError::Unconfirmed)
+}

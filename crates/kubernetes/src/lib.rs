@@ -1,6 +1,8 @@
 //! Internal Kubernetes allocation, guarded activation, and node execution.
 
 mod admission;
+mod control;
+mod control_admission;
 #[cfg(target_os = "linux")]
 mod cri;
 mod guard;
@@ -14,6 +16,11 @@ mod rbac;
 mod reservation;
 
 pub use admission::operator_admission;
+pub use control::{
+    AllocationIntent, AllocationObservation, AllocationReceipt, ControlError, ControlReservations,
+    ReservationRequest,
+};
+pub use control_admission::control_admission;
 pub use guard::GvisorLoopback;
 pub use network::operator_network_policy;
 #[cfg(target_os = "linux")]
@@ -21,7 +28,10 @@ pub use node_exec::{NodeCommand, NodeExecError, NodeExit, execute_on_node};
 #[cfg(target_os = "linux")]
 pub use node_route::{NodeRoute, NodeRouter, NodeWorker, RouteError};
 pub use operator::{OperatorError, run_operator};
-pub use rbac::{node_reader_identity, node_reader_rbac, operator_identity, operator_rbac};
+pub use rbac::{
+    control_identity, control_rbac, node_reader_identity, node_reader_rbac, operator_identity,
+    operator_rbac,
+};
 pub use reservation::{
     AllocationPhase, AllocationSpec, AllocationStatus, Isolation, Outcome, PodAllocation,
     ReconcileError, Reconciler, Scope, allocation_crd,

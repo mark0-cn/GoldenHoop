@@ -17,6 +17,24 @@ pub fn node_reader_identity(scope: &Scope) -> String {
     format!("goldenhoop-node-reader-{}", scope.installation_id.simple())
 }
 
+pub fn control_identity(scope: &Scope) -> String {
+    format!("goldenhoop-control-{}", scope.installation_id.simple())
+}
+
+/// The control process can manage allocation intents, not Pods or status.
+/// Install the matching admission policy before installing this account.
+pub fn control_rbac(scope: &Scope) -> Result<Value, ReconcileError> {
+    scoped_rbac(
+        scope,
+        control_identity(scope),
+        vec![rule(
+            GROUP,
+            "podallocations",
+            &["get", "create", "delete", "patch"],
+        )],
+    )
+}
+
 /// Generate administrative install objects. The running service account
 /// cannot install CRDs/RBAC, bind Pods, or reach other
 /// namespaces. Each installation uses a dedicated workload namespace.
