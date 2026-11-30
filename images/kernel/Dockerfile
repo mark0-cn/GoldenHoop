@@ -6,12 +6,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends musl-tools \
     && rustup target add x86_64-unknown-linux-musl
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+ARG VALIDATE_WORKSPACE=1
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,id=goldenhoop-rust-target,target=/src/target \
-    cargo fmt --all --check \
-    && cargo clippy --locked --workspace --all-targets -- -D warnings \
-    && cargo test --locked --workspace \
+    find crates -type f -exec touch {} + \
+    && if [ "$VALIDATE_WORKSPACE" = "1" ]; then \
+         cargo fmt --all --check \
+         && cargo clippy --locked --workspace --all-targets -- -D warnings \
+         && cargo test --locked --workspace -- --test-threads=2; \
+       elif [ "$VALIDATE_WORKSPACE" != "0" ]; then exit 64; fi \
     && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-jupyter --example kernel_peer \
     && cp /src/target/x86_64-unknown-linux-musl/release/examples/kernel_peer /kernel-peer
 

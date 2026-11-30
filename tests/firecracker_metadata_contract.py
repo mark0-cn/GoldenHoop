@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import stat
 import subprocess
@@ -17,14 +18,32 @@ import uuid
 from firecracker_manager_fixture import Manager
 
 ATTRIBUTE = 'user.goldenhoop.metadata.v1'
+RENAME_ENTRY = re.compile(
+    r'renameat2\((?:[0-9]+|AT_FDCWD), '
+    r'"(\.gh-meta-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.pending)", '
+    r'(?:[0-9]+|AT_FDCWD), "([a-z.]+)", (?:0|RENAME_NOREPLACE)'
+)
+
+
+def pending_at_rename_entry(trace, ordinal, target):
+    """Select the original tracee's actual injected entry, not a prior pending file."""
+    lines = trace.splitlines()
+    calls = [line for line in lines if line.startswith('renameat2(')]
+    if not calls or len(calls) != ordinal or lines[-1] != calls[-1]:
+        return None
+    if any(not line.endswith(') = 0') for line in calls[:-1]):
+        return None
+    entry = RENAME_ENTRY.fullmatch(calls[-1])
+    return entry[1] if entry and entry[2] == target else None
 
 
 def wait_original_absent(tracee):
     proc = Path('/proc')/str(tracee['pid']); until = time.monotonic()+15
-    while proc.exists():
+    while True:
         try:
             parts = (proc/'stat').read_text().rsplit(')',1)[1].split()
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
+            # procfs can open stat before the task exits and return ESRCH on read.
             break
         if int(parts[19])!=tracee['start_ticks']:
             break
@@ -82,25 +101,28 @@ def suite(binary, boot, fixture):
                             if executable==binary_sha and int(parts[1])==tracer.pid:
                                 tracee={'pid':int(candidate),'start_ticks':int(parts[19])}
                                 observed['owned_tracee_before_barrier']=tracee
-                    found = []
-                    if root.exists():
-                        for path in root.glob('.gh-meta-*.pending'):
-                            try:
-                                value = path.lstat(); raw = path.read_bytes()
-                                header = json.loads(os.getxattr(path,ATTRIBUTE))
-                            except FileNotFoundError:
-                                continue
-                            if header['binding']['target']!=target:
-                                continue
+                    if tracee:
+                        trace_file = fixture/f'{trace_prefix.name}.{tracee["pid"]}'
+                        try:
+                            pending_name = pending_at_rename_entry(
+                                trace_file.read_text(errors='replace'), ordinal, target
+                            )
+                        except FileNotFoundError:
+                            pending_name = None
+                        if pending_name:
+                            # strace flushes the syscall entry before restarting
+                            # the tracee. Its delay holds this exact source name.
+                            pending = root/pending_name
+                            value = pending.lstat()
+                            raw = pending.read_bytes()
+                            receipt = json.loads(os.getxattr(pending, ATTRIBUTE))
                             assert stat.S_ISREG(value.st_mode) and value.st_uid==0 and value.st_mode&0o777==0o600
-                            assert value.st_nlink==1 and header['binding']['directory']==str(root)
-                            assert header['content']=={'inode':{'device':value.st_dev,'inode':value.st_ino},
-                                                      'length':len(raw),'sha256':hashlib.sha256(raw).hexdigest()}
-                            found.append((path,header,json.loads(raw)))
-                    if found:
-                        assert len(found)==1
-                        pending, receipt, contents = found[0]
-                        break
+                            assert value.st_nlink==1 and receipt['binding']['directory']==str(root)
+                            assert receipt['binding']['target']==target
+                            assert receipt['content']=={'inode':{'device':value.st_dev,'inode':value.st_ino},
+                                                        'length':len(raw),'sha256':hashlib.sha256(raw).hexdigest()}
+                            contents = json.loads(raw)
+                            break
                     time.sleep(.02)
                 producer = receipt['actor']['process']
                 if tracee:
@@ -119,6 +141,10 @@ def suite(binary, boot, fixture):
                 observed['before_kill']={'receipt':receipt,'contents':contents,'pending':str(pending)}
                 pidfd = os.pidfd_open(pid)
                 assert int((proc/'stat').read_text().rsplit(')',1)[1].split()[19])==tracee['start_ticks']
+                assert pending_at_rename_entry(trace_file.read_text(errors='replace'), ordinal, target)==pending.name, (
+                    'original metadata syscall left its entry before the cut'
+                )
+                observed['rename_entry_pending'] = pending.name
                 signal.pidfd_send_signal(pidfd,signal.SIGKILL)
                 observed['writer_sigkill_sent_via_pidfd']=True
                 # The owned observer can retain its injection timer after the

@@ -190,7 +190,31 @@ impl Worker {
         }
         stored.handle = self.recovered_handle(&stored, driver).await?;
         let observation = if let Some(handle) = &stored.handle {
-            Some(driver.inspect(handle).await?)
+            match driver.inspect(handle).await {
+                Ok(observed) => Some(observed),
+                Err(error)
+                    if stored.ever_running
+                        && !stored.request.volumes.is_empty()
+                        && matches!(
+                            stored.sandbox.state,
+                            SandboxState::Running | SandboxState::Paused
+                        )
+                        && goldenhoop_firecracker::volumes::volume_metadata_busy(&error) =>
+                {
+                    // The read was deferred before any runtime effect. Keep
+                    // the last confirmed state until this generation is read
+                    // again. Dispatch still checks the native mount bindings.
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({
+                            "event": "native_volume_observation_deferred",
+                            "sandbox_id": id,
+                        })
+                    );
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            }
         } else {
             None
         };

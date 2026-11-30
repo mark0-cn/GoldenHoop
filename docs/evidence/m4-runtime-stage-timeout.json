@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "stage_run": 46428542810,
+  "candidate": "7ce65e9421330238dacd61e6fbebd9f81cff68ba",
+  "result": "failed",
+  "raw_stage_report_sha256": "fce88677bc6f92729d20592420107a401561eab4ddb0729e67f2720174a3907d",
+  "required_job_groups": 28,
+  "expected_reports": 91,
+  "verified_reports": 90,
+  "stage_failures": [
+    "runtime: cancelled",
+    "agent-runc/api-runc.json: required artifact file missing or not regular"
+  ],
+  "runc": {
+    "ci_job": 141881795672,
+    "job_timeout_minutes": 45,
+    "started_at": "2026-11-30T13:38:24Z",
+    "agent_image_build_and_root_workspace_verification_seconds": 1348,
+    "before_api_suite_seconds": 2030,
+    "api_suite_before_cancellation_seconds": 683,
+    "api_result": "unconfirmed",
+    "scoped_collection": "unconfirmed"
+  },
+  "gvisor": {
+    "agent_image_build_seconds": 428,
+    "api_suite_seconds": 1014,
+    "api_result": "passed"
+  },
+  "correction": {
+    "host_workspace_and_container_root_validation": "retained; host CI is not a substitute for the container's root-only tests",
+    "agent_job_timeout_minutes": 75,
+    "api_step_timeout_minutes": 25,
+    "api_and_cleanup_evidence_requirements": "unchanged"
+  }
+}

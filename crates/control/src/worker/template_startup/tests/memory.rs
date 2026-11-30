@@ -7,14 +7,15 @@ async fn startup_cancellation_before_launch_after_launch_and_timeout_collect_the
         checked(|w, backend, _, _| async move {
             let (_, id, startup, _) = target(&w, &backend).await;
             if mode != 0 {
-                w.reconcile(id).await.unwrap();
+                // Keep the full worker future out of this test's stack frame.
+                Box::pin(w.reconcile(id)).await.unwrap();
             }
             if mode == 2 {
                 backend.complete(startup, ExecutionState::TimedOut);
             } else {
                 w.store.cancel_execution(startup).await.unwrap();
             }
-            w.reconcile(id).await.unwrap();
+            Box::pin(w.reconcile(id)).await.unwrap();
             let execution = w.store.execution(startup).await.unwrap().execution;
             assert_eq!(
                 execution.state,

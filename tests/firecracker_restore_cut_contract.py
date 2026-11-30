@@ -15,6 +15,8 @@ import subprocess
 import time
 import uuid
 
+from firecracker_manager_fixture import inspect_checkpoint
+
 
 def observe(pid):
     proc=Path('/proc')/str(pid)
@@ -45,10 +47,11 @@ def exercise(binary,root,cfg,manager,request,call,rpc,record,remove,handles,repo
     source=call(request(ttl=300));handles[source['sandbox_id']]=source
     capture=str(uuid.uuid4())
     ready=call({'operation':'checkpoint_capture','handle':source,'capture':capture})
+
     until=time.monotonic()+150
     while ready['phase']!='ready':
         assert ready['capture_outcome']=='pending' and time.monotonic()<until,ready
-        time.sleep(.1);ready=call({'operation':'checkpoint_inspect','capture':capture})
+        time.sleep(.1);ready=inspect_checkpoint(call,capture,until)
     assert ready['content_verified']
     observed['source_collected']=remove(source)
     observed['ready']=ready
@@ -152,7 +155,7 @@ def exercise(binary,root,cfg,manager,request,call,rpc,record,remove,handles,repo
             pass
         exited=select.poll();exited.register(vmm_fd,select.POLLIN)
         assert any(flags&select.POLLIN for _,flags in exited.poll(0)),'original VMM exit is unconfirmed'
-        retained=call({'operation':'checkpoint_inspect','capture':capture})
+        retained=inspect_checkpoint(call,capture,time.monotonic()+10)
         final=retained['restoration'];observed['closed_restoration']=final
         assert retained['content_verified'] and retained['reserved_bytes']==ready['reserved_bytes']
         assert final['phase']=='closed' and final['outcome']=='unconfirmed' and final['writer'] is None

@@ -494,6 +494,507 @@ mounts, confirms resumed writes by the same guest job, and collects that job
 and VM. This fixture is only prepared locally until its original KVM run
 reports the effects and positive cleanup.
 
+M4 is accepted and its exact implementation revision `1dd6ccc` is on
+`main`. The [combined stage run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46451195398)
+passed all 28 required jobs. Its [archived report](evidence/m4-stage-46451195398-report.json)
+matches the merged revision and verifies the source fingerprints and
+required collection evidence of all 91 reports. This covers the tested
+Firecracker/KVM contracts and the retained Linux, gVisor, network and
+S3 regressions. M5 cluster and M6 release acceptance remain open.
+
+The [next combined M4 stage](https://github.com/mark0-cn/GoldenHoop/actions/runs/46440079094)
+reached the sixth manager metadata cut. The test accepted the first pending
+`manager.json` with that target, even while the preceding unready write
+was passing through. It failed the ready check and confirmed fixture
+collection. The test now reads the original tracee's exact, still pending
+`renameat2` entry and verifies its pending file and actor before signaling.
+[Replay of both real reports](evidence/m4-metadata-rename-cut-replay.json)
+identifies the intended write and refuses the preceding or completed one.
+The focused KVM continuation gate must pass on the corrected fixture.
+
+The [combined M4 stage](https://github.com/mark0-cn/GoldenHoop/actions/runs/46428542810)
+verified 90 of 91 reports. The runc job hit its 45-minute deadline during
+the public API suite, after taking 34 minutes to reach it. The missing
+report and unconfirmed cleanup keep the stage unaccepted. Keep the Linux
+container's root workspace checks and give the API suite a separate
+deadline within a longer job budget, leaving time to verify collection
+and upload reports. See [timing and verifier evidence](evidence/m4-runtime-stage-timeout.json).
+
+The [next continuation retest](https://github.com/mark0-cn/GoldenHoop/actions/runs/46418868581)
+passed actual root collection, metadata recovery, and the guest barrier.
+It reached managed snapshot capture, where the test rejected the native
+checkpoint store's retryable lock response while observing the submitted
+capture. The test now reads the same capture through the original source
+handle under one deadline. It accepts the exact metadata lock response
+and, until the first observation, the explicit absence of that intent.
+It still requires verified Ready content and does not submit another
+capture during observation. [Replay of the real response](evidence/m4-managed-capture-inspection-repair.json)
+passed; the corrected hardware continuation contract is still unverified.
+
+All three network jobs in the [second combined stage](https://github.com/mark0-cn/GoldenHoop/actions/runs/46409999520)
+passed. The [continuation retest](https://github.com/mark0-cn/GoldenHoop/actions/runs/46414566234)
+stopped in VM root collection before reaching the guest barrier: Linux
+returned `ESRCH` when an original process disappeared between opening and
+reading its `/proc` stat file. The test now treats that result as process
+absence while retaining PID start-time comparison, the timeout, and the
+separate cgroup and root collection checks. A [local Linux reproduction](evidence/m4-proc-observation-repair.json)
+confirmed the real kernel error and the corrected behavior. The hardware
+continuation gate still requires a passing run.
+
+The second stage's gVisor job reached a redundant workspace run in the
+kernel fixture image and hit the same stale stop test. The fixture
+build now follows the existing workspace validation switch. The
+runtime workflow still builds the real kernel peer and runs the
+actual IPC contract for both runtimes.
+
+The [second stage's continuation job](https://github.com/mark0-cn/GoldenHoop/actions/runs/46409999520/job/141818141675)
+reached the real guest barrier and failed an old membership assertion.
+The [same-stage task fixture](https://github.com/mark0-cn/GoldenHoop/actions/runs/46409999520)
+observed three original tasks under distinct execution cgroups and
+confirmed collection. The barrier fixture now submits its own execution
+ID and requires that ID's exact child cgroup. It still verifies the
+independent control PID and the aggregate task limit. A new targeted
+continuation run must confirm the rest of the real barrier and restore
+contract.
+
+The [second stage's full KVM volume job](evidence/m4-volume-v2-46409999520-archive.json)
+passed the native and public contracts with complete collection and 523
+matching source inputs. Two Linux software jobs instead failed on the
+same stale stop test fixture. It now uses the exact production lock-busy
+error and also verifies that an unrelated retryable backend error does
+not enter the lock wait. The [targeted Linux test](evidence/m4-volume-stop-fixture-repair.json)
+passed. The production code for this test-only correction is unchanged.
+
+The [full volume KVM retest](evidence/m4-volume-full-46405521080-archive.json)
+passed 24 native and seven public cases on `0efb813`. It observed a live
+worker read under the original quota lock with the public sandbox still
+Running, independent writable and read-only restored guests, and complete
+collection. The verifier matched all 523 captured source inputs against
+Git. This is readiness evidence for another combined stage run.
+
+The first combined run timed out in the host packet-filter and gVisor
+jobs after they built images with full Rust workspace checks. The
+[stage workflow](m4-stage-acceptance.md) retains the host software matrix
+and the runc container workspace checks, and removes duplicate workspace
+checks from the stage's other runtime, network and S3 image builds.
+It keeps their separate real-backend requirements and evidence collection.
+
+The [first stage report](evidence/m4-stage-46399553688-report.json)
+verified 71 of 91 required reports and recorded a failed aggregate
+download. The collector now excludes separate Docker build records;
+the required stage report set and its verification remain unchanged.
+
+The [focused public KVM run 46396800912](https://github.com/mark0-cn/GoldenHoop/actions/runs/46396800912)
+passed seven public groups and completed collection on `ce5568c`. The
+[same-source stage run 46399553688](https://github.com/mark0-cn/GoldenHoop/actions/runs/46399553688)
+then exposed several kinds of failure. It is not acceptance evidence.
+
+The Windows stack overflow reproduced locally in the startup cancellation
+test. Boxing the worker future let all 56 control library tests pass with
+strict lint checks. Two Linux rootfs publication and recovery tests also
+passed in an offline build with the bounded producer deadline adjusted for
+the observed hosted slowdown. Both native memory fixtures now retry only
+the original capture read on the confirmed metadata-lock response; the
+configured rootfs and memory probes are allowed to report capabilities
+that their actual checks verified.
+
+The combined KVM fixture refused a command right after a read-only volume
+restore, while native metadata reads could return a temporary busy
+response. The worker now preserves the last confirmed state on that
+specific status read, and the hardware contract requires an actual worker
+observation and an unchanged public state while holding the original
+lock. The task fixture waits for dispatch via the execution API before
+reading guest marker files. An exact Maven fixture cache hit now makes
+the two relevant workflows build with Maven offline. The candidate still
+requires real backend validation and combined stage acceptance.
+
+The [second public KVM run](evidence/m4-volume-snapshot-hardware-receipts.json)
+passed the installed probe and independent read-write restore. The original
+live writer encountered a busy store lock during a supervisor status read.
+The old handler changed the VM phase to Unknown and collected it without
+normal shutdown, leaving ext4 unable to boot read-only. The fixture and its
+backings were collected; the remaining public restore coverage is unverified.
+
+A busy native metadata read before a lifecycle effect now yields a retryable
+response while preserving the original VM. An explicit stop gives its
+original mount read one bounded retry interval before requesting guest
+quiescence. Changed identity and uncertain post-effect replies keep the
+existing fencing behavior. The next [KVM fixture](evidence/m4-volume-metadata-contention-fixture-preflight.json)
+holds the exact owned quota lock and confirms that the same writer survives,
+then checks clean stop and both public restore modes. The
+[focused Linux evidence](evidence/m4-volume-metadata-contention-linux.json)
+also checks bounded retry and refusal of a changed mount identity.
+
+The [M4 stage acceptance workflow](m4-stage-acceptance.md) now calls the
+software, retained backend and required Firecracker contracts from one
+commit. Its verifier expects 28 jobs and 91 reports, checks source
+fingerprints against Git blobs and requires runtime collection evidence.
+The workflow is prepared; a focused public KVM pass is required before the
+full stage run can supply acceptance evidence.
+
+The [native bound-restore KVM run](evidence/m4-volume-snapshot-hardware-receipts.json)
+passed 24 groups and completed collection. The first public run reached
+the point where its installed probe had imported the snapshot, then could
+not start a second VM under the fixture's memory and rootfs budgets. It
+collected both original backings, the snapshot, and the fixture.
+
+The installed probe now releases the source VM before starting the restored
+VM. It measures the original detached disk before and after the restored
+guest writes to its copy. The public fixture budgets two live rootfs
+instances because it deliberately tests both workloads running together.
+A named-volume boot can require the installed snapshot capability when its
+probe has passed.
+
+An unsettled create can now ask the authenticated manager about physical
+collection of its original generation. Request, expiry, selected image and
+mount identities must agree. An absent lookup or an unclassified error
+leaves collection unconfirmed. An observed startup failure retains its
+result through cleanup retries until its original VM and leases are closed.
+
+[Focused Linux validation](evidence/m4-volume-snapshot-boot-closure-linux.json)
+and [public KVM fixture preflight](evidence/m4-volume-snapshot-boot-closure-fixture-preflight.json)
+cover this increment. The new public hardware gate and combined M4 stage
+acceptance remain pending.
+
+The Firecracker installation now checks volume snapshot readiness before
+advertising it. The probe writes a nonce to an owned guest disk, captures and
+restores it, changes the restored copy, and rereads the unchanged source.
+It records the original capture, restore, volume and lease identities before
+issuing side effects. Restart recovers incomplete probes first. A cached
+success must match the current configuration and the original stores, and
+the manager must recheck the exact cleanup of both VMs and all three disks.
+
+[Focused Linux validation](evidence/m4-installed-volume-snapshot-probe-linux.json)
+passed 57 test executions on 512 exact inputs; workspace Clippy, formatting
+and schema export comparison passed. The
+[public KVM fixture preflight](evidence/m4-installed-volume-snapshot-probe-fixture-preflight.json)
+checks the fixture and its case plan. The installed probe and authenticated
+read-write and read-only restore on hardware are pending this gate.
+
+Volume snapshot restoration now calls the authenticated Firecracker manager.
+It verifies the original snapshot publication and destination store, spends
+one import permit, and reconciles under the original binding after a lost
+reply. Under the destination quota lock, an unused restore is permanently
+closed at the same name the producer must claim. Its output IDs remain in
+history, so neither a delayed import nor the blank-volume formatter can
+adopt them. A missing lookup, replaced store or unowned disk proves nothing.
+A failed original import requires freshly observed absence and closed leases
+for the complete group before SQL releases resources.
+
+The Worker boots only after recording all original import references and
+leases. The successful restoration response returns the newly mounted volume
+IDs, names and read-only settings; rootfs and memory responses are unchanged.
+Cancellation retains the original import and disposes of any late outputs.
+
+[Focused Linux validation](evidence/m4-volume-bound-restore-linux.json) passed
+57 test executions, including root-owned file tests
+for fail-closed import, refusal replay, orphan preservation and collection.
+The Worker restart test uses synthetic native replies. Strict workspace
+Clippy, formatting and schema export comparison passed.
+The [hardware fixture preflight](evidence/m4-volume-bound-restore-fixture-preflight.json) covers
+the planned inputs only. The installed volume snapshot capability and
+end-to-end public KVM restore remain unverified and unadvertised.
+
+SQLite v29 now reserves an independent sandbox, the original provider and
+snapshot binding, new volume and lease identities, and the full quota in one
+cold volume-restore transaction. The ordinary volume scheduler cannot
+format or dispose of these reserved outputs. Only a complete original import
+receipt commits all new backing references and mount leases. A real guest
+mount acknowledgement is still required before the target or its operation
+can become Running or Succeeded.
+
+Terminating a target retires an undispatched group locally. If import may
+have started, the original snapshot remains pinned and capacity remains
+reserved. A late positive import is disposed of without booting a guest;
+only exact member-wide collection frees the original reservation. A
+cancelled operation keeps its outcome while this collection proceeds.
+Successful outputs are independent managed volumes.
+
+[Focused Linux verification](evidence/m4-volume-restore-ledger-linux.json) passed
+65 test executions, including transaction rollback
+after a second lease insert is refused, durable restart, quota exclusivity,
+positive mount gating and cancellation/collection. Formatting and strict
+workspace Clippy passed. The provider replies in these tests are synthetic.
+The authenticated native import and public worker route, installed capability
+probe, and real KVM restore acceptance remain open.
+
+The [public volume KVM gate](evidence/m4-public-volume-focused-46371782863-archive.json)
+passed all four groups on `665416b`. The original ext4 backing was dirty
+while writable and clean after explicit stop; the read-only remount read the
+original contents and rejected writes. Manager and worker restart, prepared
+image artifact collection, and exact fixture/resource cleanup passed. This
+gate did not exercise the new bound snapshot producer or restore.
+
+Volume snapshot capture now commits the original native store UUID and the
+complete mounted-group request hash in the same SQLite transaction that
+grants first dispatch. A restarted Worker reconciles only that binding.
+Missing or uncertain status keeps the source fenced unless an exclusive
+unused-ID closure is observed. Ready requires the original publication,
+all slot digests and release of the original source hold. Failed capture,
+source release, and physical collection are tracked independently. A volume
+snapshot can be deleted without destroying the original workload.
+
+[Linux verification](evidence/m4-volume-capture-worker-linux.json) passed
+60 relevant tests, formatting and strict workspace
+Clippy. The updated [KVM fixture preflight](evidence/m4-volume-capture-worker-fixture-preflight.json)
+does not prove the new authenticated capture and collection paths on real
+hardware. Public restore allocation and the installation's capture/restore
+capability probe are still required before advertising volume snapshots.
+
+The [focused REST/KVM run](evidence/m4-public-volume-focused-46368463937-archive.json)
+passed the installed volume probe, REST provisioning, and prepared-image
+read/write boot. The read-only remount timed out after the native generation
+was collected. The report retained retries rather than the original start
+error. Fixture and image collection both passed.
+
+An explicit stop now commits native collection intent, then gives PID1 a
+bounded chance to quiesce the original volume set before killing the VM.
+The supervisor does not resume a paused VM or interfere with original
+capture holds. Force collection still proceeds if quiescence is uncertain.
+The next public KVM run checks the original disk's ext4 state before and after
+stop, keeps first failures, and attempts the exact read-only remount.
+
+[Local verification](evidence/m4-native-volume-clean-stop-linux.json) passes
+29 relevant tests, format and strict workspace Clippy. The
+[fixture preflight](evidence/m4-native-volume-clean-stop-fixture-preflight.json)
+does not prove the actual Firecracker stop or read-only boot. Public snapshot
+dispatch and restore remain outstanding.
+
+A volume capture now has one durable native claim, regardless of whether
+reservation or pre-reservation closure wins. The manager verifies the
+original VM, attached volume set and protected store, and excludes an
+original source hold before closing an unused ID. Existing reservations
+retain their dispatch and quota; the closed ID cannot be reserved later.
+The record survives manager replacement without allocating a snapshot disk.
+
+[Local Linux verification](evidence/m4-native-volume-capture-closure-linux.json)
+passes 7 focused tests, including actual native claim races, original
+metadata reopening and orphan preservation, plus format and strict Clippy.
+Windows checked the control and Firecracker targets. The full KVM fixture
+[preflight](evidence/m4-native-volume-capture-closure-preflight.json) includes
+the private manager exchange and same receipt after replacement. This is
+still pending real KVM execution for the new source. Worker dispatch,
+public capture and restore, and installed capability proof remain pending.
+
+The [prepared-image REST gate](evidence/m4-native-prepared-volume-46364722505-archive.json)
+finished the 23 private KVM groups. The additional public manager then refused
+its nested data root because the resulting Unix socket pathname was too long.
+Its process and owned workflow images were collected, while final fixture
+directory collection remained unconfirmed in that run.
+
+The public manager now uses a short sibling directory within the same owned
+fixture. The [Linux preflight](evidence/m4-public-volume-socket-preflight-linux.json)
+reproduces the old kernel refusal and actually binds the three new sockpaths
+(105, 107, and 53 bytes), then verifies socket, directory and container
+collection. The KVM runner checks its exact roots before building a runtime.
+The workflow can run just the public prepared-volume lifecycle during
+development. Stage acceptance retains the full workflow by default.
+
+Volume snapshot publication now binds to the original sandbox handle and
+complete observed attachment set. The native manager reads the same retained
+publication after source release; it verifies all original object identities
+and returns only the source-bound artifact IDs, sizes and digests. The store
+atomically publishes the safe manifest, lifts the source fence and settles
+the creation operation. Unknown dispatch and partial or substituted
+evidence cannot release that fence.
+
+[Local Linux verification](evidence/m4-native-volume-publication-linux.json)
+passes 79 focused cases, format and strict workspace Clippy. The
+SQLite restart case uses synthetic provider replies; it does not establish
+native readiness. Windows compiled control and Firecracker targets. The
+[KVM fixture preflight](evidence/m4-native-volume-publication-fixture-preflight.json)
+adds original eight-object publication, partial-set refusal, source-absent
+retention, and refusal after artifact collection. Its actual run is pending.
+
+This increment does not enable the public VolumeSnapshot capability. The
+worker still needs capture dispatch/reconciliation and unused-ID closure,
+the restore admission and target mount path, and actual installed capability
+evidence. M4-M6 remain open.
+
+The [first REST volume gate](evidence/m4-native-volume-probe-46361874370-archive.json)
+completed the 23 private KVM groups and verified cleanup. Its public fixture
+stopped before starting the manager: it expected a format field that exists
+on the upgrade response only. The corrected fixture checks the actual
+initialization output and the format 2 marker on the owned store. The
+[fixture preflight](evidence/m4-native-prepared-image-volume-initialized-fixture-preflight.json)
+is local evidence; the public lifecycle and prepared-image composition both
+await a new real KVM result.
+
+Prepared images can now boot with the exact admitted volume set. The worker
+passes the authenticated image descriptor and the original volume attachments
+to the native manager together. Recovery keeps both bindings on the same
+generation and does not require the source image to remain available.
+
+The [local composition increment](evidence/m4-native-prepared-image-volume-linux.json)
+passes 56 focused Linux tests, format and strict workspace Clippy. Windows
+checked the control targets and both workflow binaries. The new
+[fixture preflight](evidence/m4-native-prepared-image-volume-fixture-preflight.json)
+checks the entry point and shell syntax. Real composed boot, read-only
+remount and restart after prepared-image collection await KVM acceptance.
+
+The [corrected native cold restore run](evidence/m4-native-volume-snapshot-volume-api-46360062841-archive.json)
+passed all 23 KVM groups on 9d60ff2 with 507 verified source inputs and
+complete fixture collection. It closes the prior fixture cleanup gap.
+Public volume lifecycle has its own in-flight run, 46361874370 on 65a02af.
+Public volume snapshot and restore routes are still outstanding.
+
+The native manager can advertise managed volumes only after an actual
+local probe formats and mounts a uniquely owned volume, verifies a guest
+write and read, and confirms the original VM, alias, lease and backing are
+gone. Recovery closes the previous probe before starting another. Cached
+evidence is tied to the installation, actual data mount and namespace,
+store, boot and configuration, and collection is re-observed on reuse.
+
+The [local probe increment](evidence/m4-native-managed-volume-probe-linux.json)
+passes 53 targeted Linux tests, format and strict workspace
+Clippy. Windows checked all control targets. The
+[24-case KVM fixture](evidence/m4-native-volume-snapshot-volume-probe-fixture-preflight.json)
+adds an actual REST gateway and worker, protected native provider, original
+probe cleanup, idempotent volume creation, writer conflict, fresh read-only
+boot, worker restart and deferred backing deletion. Real public capability
+acceptance still requires this gate. Prepared-image volume boot and the
+public volume snapshot and restore routes remain outstanding.
+
+Managed volume intents now use the authenticated worker and Firecracker
+installation manager. The public schema accepts explicit volume IDs, validated
+mount names and read-only modes. Admission commits the source volume leases
+with the new sandbox in one transaction. The worker dispatches the original
+creation, observes the complete mounted set before reporting Running, and
+requires provider closure of each dispatched lease before reporting cleanup.
+Volume deletion stops new admissions and waits for existing leases to close.
+No public runtime has been advertised yet; it needs its own installation
+probe and real gateway-to-KVM validation. Public volume snapshot routes and
+prepared-image volume boot are not enabled by this increment.
+
+[Local API and store checks](evidence/m4-native-managed-volume-api-linux.json)
+pass 26 targeted tests plus format and strict workspace Clippy.
+The SQLite test verifies all-or-nothing admission, original dispatch identity,
+rejection of partial observation, and closure before freeing the reservation.
+Windows checked all control targets. The build leaves no owned container or
+image.
+
+The [earlier cold restore run](evidence/m4-native-volume-snapshot-restore-46357453420-archive.json)
+recorded all 23 functional cases, including a new VM reading recovered data
+after source resources were gone. The fixture used the wrong variable for its
+owned foreign mount during final cleanup, so the job failed and directory
+collection is unconfirmed. The fixture now retains its original mount guard
+and a new exact-source KVM gate must confirm complete cleanup.
+
+The private Firecracker restore can now import a complete snapshot into
+fresh native volume identities. A shared read pin and exact content hashes
+protect the immutable source during copying. Each independent target inode
+has a durable receipt before publication. Target attachment admission requires
+the committed full set; a lost partial operation cannot be copied again under
+the old claim. A restored guest retains the captured ext4 UUID and mount
+access mode, while fresh v1 volume references and their request digests stay
+compatible with existing records.
+
+[Exact Linux checks](evidence/m4-native-volume-snapshot-restore-linux.json)
+pass 164 Firecracker library tests and strict workspace Clippy. The new
+import test verifies independent backings, source snapshot collection before
+target collection, reversed request refusal and RO lineage. The
+[23-case KVM preflight](evidence/m4-native-volume-snapshot-restore-fixture-preflight.json)
+also checks a new VM boot after collecting the source VM, original disks and
+snapshot. Real restored boot, a public volume restore API and full M4
+acceptance remain unverified.
+
+The earlier [21-case KVM capture](evidence/m4-native-volume-snapshot-supervisor-46355134967-archive.json)
+verified all 502 recorded inputs against commit `3e3362e`. The original VM
+recovered after its manager died while paused and before publication. The lost
+copy was never retried and the verified capture survived original VM removal.
+The job checked the absence of all fixture resources. This capture evidence
+does not include the new cold restore.
+
+Private Firecracker volume snapshot capture now runs under a durable
+supervisor hold. The manager pins the original VM and volume plan, freezes the
+original guest filesystems, verifies VMM pause, copies through the verified
+original mount descriptors, and confirms original thaw and guest readiness
+before releasing the hold. Recovery never repeats a lost copy. If the source
+is gone, closure requires physical collection of the original process, cgroups,
+mounts and leases before recording source absence. Ready is not exposed while
+the supervisor hold remains in the journal.
+
+[Local Linux checks](evidence/m4-native-volume-snapshot-supervisor-linux.json)
+pass 163 Firecracker library tests, formatting and strict workspace Clippy.
+Windows checks all Firecracker targets. No owned image or container remains.
+The [21-case fixture preflight](evidence/m4-native-volume-snapshot-supervisor-fixture-preflight.json)
+includes a successful capture, manager death after pause and before publication,
+and snapshot retention after VM removal. KVM capture and recovery, restore
+boot, public volume snapshot capability and full M4 acceptance are unverified.
+
+Native data snapshot objects now have a separate protected store. Admission
+reserves the complete set and preserves a permanent operation claim. Exact
+inode and content receipts precede any no-replace link, and all links precede
+the captured phase. Reopening an interrupted publisher can verify the complete
+original set, or permanently close a lost partial set with quota retained
+through collection. Ready requires the original source thaw receipt. Shared
+restore readers pin the set, verify copied bytes against the manifest and
+produce independent inodes. Collection checks all original named identities
+before unlink and keeps a tombstone for the spent ID.
+
+[Local Linux evidence](evidence/m4-native-volume-snapshot-store-linux.json)
+passes 163 Firecracker library tests and strict workspace Clippy,
+including SIGKILL after the first and last link, exact source release, reader
+pins, and preservation of a substituted file. Windows checks all Firecracker
+targets. The local checks leave no owned image or container. The source
+supervisor orchestration, guest restore boot, public capability and full M4
+acceptance are still outstanding.
+
+The original [18-case KVM run 46348409013](evidence/m4-native-volume-mount-46348409013-archive.json)
+accepted the private guest freeze on source `e2f38a7`. Four writable
+mounts froze and kept their backing digests stable while all four read-only
+mounts remained attached with no freeze dispatch. A foreign thaw and a spent
+capture were both refused. The original guest job wrote again to all four
+backings on thaw; workload admission and exact VM, mount, lease and image
+collection were observed. The immutable source matched 493 runtime inputs.
+This hardware result predates the new copy engine below. Durable publication,
+snapshot restore boot and combined M4 acceptance remain unverified.
+
+A private volume snapshot now copies the complete frozen mount set from
+the original native inode descriptors. The manifest binds the guest generation,
+mount order, read-only modes, backing lineage, exact lengths and SHA-256. Copy
+and restore use the same bounded sparse transfer as rootfs. Restore verifies
+the independently pinned manifest and reads back every new object before
+returning private, independent writable inodes for target publication. Dropping
+an incomplete group leaves no named artifact. Ready publication and source
+recovery remain the durable supervisor's next step.
+
+[Local Linux verification](evidence/m4-native-volume-snapshot-copy-linux.json)
+passes 160 Firecracker library tests, format and strict workspace Clippy,
+including source substitution, corrupted restore, deadline and independent
+copy cases. Windows checks all Firecracker targets. The
+[Linux descriptor probe](evidence/m4-native-volume-snapshot-reopened-link.json)
+verifies that a sealed read-only descriptor can be named once without overwrite
+and cannot be republished after exact unlink. The local check leaves no owned
+container or image. These checks do not establish a durable snapshot catalog,
+actual guest volume restore, public capability or full M4 acceptance.
+
+The private Firecracker guest control can now fence the original data mount
+set for a volume-only capture. PID1 drains agent admission, freezes the
+workload cgroup and freezes the verified writable ext4 mounts in boot slot
+order. Read-only mounts are verified and receive no freeze ioctl. Receipts
+bind the original generation and every mounted device. Recovery thaws the same
+writable mounts in reverse order, preserves uncertain ownership, and prevents
+the same operation from being captured again after release. A memory or rootfs
+barrier cannot overlap this operation. The [pinned ext4 implementation](https://github.com/gregkh/linux/blob/v6.18.62/fs/ext4/super.c#L6025-L6078)
+informs the barrier; it does not prove that a new mount mode will work.
+
+[Local Linux evidence](evidence/m4-native-volume-snapshot-barrier-linux.json)
+passes 198 Firecracker and guest-init tests, workspace format and strict
+all-target Clippy checks, with no generated image or container. The two new
+control receipt tests also pass on Windows. This increment does not yet have
+physical guest freeze acceptance, and it has no snapshot object, restore,
+public volume capability or combined M4 acceptance.
+
+The [18-case hardware fixture preflight](evidence/m4-native-volume-barrier-fixture-local.json)
+compiles the Linux probe and preserves the original 17 cases. Its added case
+starts one writer on the four writable backing disks, observes successful
+freezes on the original PID1 mount set, checks that the four digests stay
+stable, and refuses a thaw from a different ID. It then thaws the original
+mounts, confirms resumed writes by the same guest job, and collects that job
+and VM. This fixture is only prepared locally until its original KVM run
+reports the effects and positive cleanup.
+
 Configured Firecracker volumes pass all 17 original hardware cases
 in [KVM run 46344941241](evidence/m4-native-volume-mount-46344941241-archive.json), with Complete collection and
 [full CI 46342352696](evidence/m4-native-volume-mount-ci-46342352696.json). Eight 48-byte names boot with

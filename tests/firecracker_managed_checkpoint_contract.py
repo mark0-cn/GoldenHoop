@@ -8,6 +8,25 @@ import subprocess
 import time
 import uuid
 
+from firecracker_manager_fixture import inspect_checkpoint
+
+
+def await_capture_ready(call, source, capture, until, transitions, retries):
+    while True:
+        status = inspect_checkpoint(
+            call, capture, until, source=source, await_publication=not transitions, retries=retries)
+        assert status['capture'] == capture, status
+        state = {key:status[key] for key in ['phase','capture_outcome','content_verified','reserved_bytes']}
+        if not transitions or transitions[-1] != state:
+            transitions.append(state)
+        assert status['capture_outcome'] != 'failed', status
+        if status['phase'] == 'ready':
+            return status
+        assert status['capture_outcome'] == 'pending', status
+        remaining = until - time.monotonic()
+        assert remaining > 0, {'capture_deadline':transitions}
+        time.sleep(min(.1, remaining))
+
 
 def exercise(binary, config, root, cfg, manager, request, call, rpc, command,
              record, remove, handles, report):
@@ -35,22 +54,8 @@ def exercise(binary, config, root, cfg, manager, request, call, rpc, command,
         client.shutdown(socket.SHUT_WR)
     observations['submitting_client_closed_without_reply'] = True
     transitions = observations['capture_status'] = []
-    until = time.monotonic()+150
-    while True:
-        answer = call({'operation':'checkpoint_inspect','capture':capture}, expect=None)
-        if answer['ok']:
-            status = answer['data']
-            state = {key:status[key] for key in ['phase','capture_outcome','content_verified','reserved_bytes']}
-            if not transitions or transitions[-1] != state:
-                transitions.append(state)
-            assert status['capture_outcome'] != 'failed', status
-            if status['phase'] == 'ready':
-                break
-            assert status['capture_outcome'] == 'pending', status
-        else:
-            assert answer['error']['code'] == 'backend_unavailable' and answer['error']['retryable'] is False, answer
-        assert time.monotonic() < until, {'capture_deadline':transitions}
-        time.sleep(.1)
+    retries = observations['capture_observation_retries'] = {}
+    status = await_capture_ready(call, source, capture, time.monotonic()+150, transitions, retries)
     assert status['content_verified'] and status['capture_outcome'] == 'ready'
     reference = status['reference']; observations['ready'] = status
     expected_reservation = 2*(original['resources']['memory_bytes']+16*1024**2)+original['artifacts']['rootfs']['size']
@@ -83,7 +88,7 @@ def exercise(binary, config, root, cfg, manager, request, call, rpc, command,
     conflict = call({'operation':'checkpoint_capture','handle':other,'capture':capture}, expect=False)
     assert conflict['code'] == 'conflict', conflict
     call({'operation':'checkpoint_collect','capture':capture}, expect=False)
-    assert call({'operation':'checkpoint_inspect','capture':capture})['reserved_bytes'] == expected_reservation
+    assert inspect_checkpoint(call, capture, time.monotonic()+10)['reserved_bytes'] == expected_reservation
     report['cases'].append('managed_capture_exact_retry_conflict_source_hold_and_early_collection_refusal')
 
     observations['manager_death'] = manager.hard_kill()
@@ -94,12 +99,12 @@ def exercise(binary, config, root, cfg, manager, request, call, rpc, command,
     assert now['capture_hold'] == capture
     assert call({'operation':'inspect','handle':source})['state'] == 'paused'
     call({'operation':'resume','handle':source}, expect=False)
-    assert call({'operation':'checkpoint_inspect','capture':capture})['reference'] == reference
+    assert inspect_checkpoint(call, capture, time.monotonic()+10)['reference'] == reference
     assert command(other, "print('other-after-manager-reconnect')") == 'other-after-manager-reconnect'
     report['cases'].append('managed_capture_Ready_content_and_same_source_hold_survive_actual_manager_SIGKILL_reconnect')
 
     remove(source)
-    retained = call({'operation':'checkpoint_inspect','capture':capture})
+    retained = inspect_checkpoint(call, capture, time.monotonic()+10)
     assert retained['content_verified'] and retained['reference'] == reference
     disk = root/'checkpoints'/f'capture-{capture}-disk.bin'
     result = subprocess.run(['debugfs','-R','cat /workspace/managed-checkpoint.txt',str(disk)],

@@ -18,8 +18,13 @@ on:
       credential_only:
         type: boolean
         default: false
+      workspace_validated_in_stage:
+        type: boolean
+        default: false
 permissions:
   contents: read
+env:
+  VALIDATE_WORKSPACE: ${{ inputs.workspace_validated_in_stage && '0' || '1' }}
 jobs:
   host-netfilter:
     if: ${{ !inputs.creation_only && !inputs.credential_only }}
@@ -31,8 +36,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the trusted base and disposable network fixture
         run: |
-          docker build --label dev.goldenhoop.build=network-prerequisites -f images/agent/Dockerfile -t goldenhoop-agent:test .
-          docker build --target host-egress -f images/agent/Dockerfile -t goldenhoop-egress:test .
+          docker build --build-arg VALIDATE_WORKSPACE --label dev.goldenhoop.build=network-prerequisites -f images/agent/Dockerfile -t goldenhoop-agent:test .
+          docker build --build-arg VALIDATE_WORKSPACE --target host-egress -f images/agent/Dockerfile -t goldenhoop-egress:test .
           docker build -f tests/fixtures/network.Dockerfile -t goldenhoop-network-fixture:test .
       - name: Check host packet-filter primitives without publishing a policy
         run: python3 -B tests/network_capabilities.py --output evidence/network-prerequisites.json
@@ -147,8 +152,8 @@ jobs:
       - name: Build the actual agent base and public network fixture
         if: ${{ !inputs.credential_only || steps.credential-images.outputs.cache-hit != 'true' }}
         run: |
-          docker build --label dev.goldenhoop.build=network-prototype -f images/agent/Dockerfile -t goldenhoop-agent:test .
-          docker build --target host-egress -f images/agent/Dockerfile -t goldenhoop-egress:test .
+          docker build --build-arg VALIDATE_WORKSPACE --label dev.goldenhoop.build=network-prototype -f images/agent/Dockerfile -t goldenhoop-agent:test .
+          docker build --build-arg VALIDATE_WORKSPACE --target host-egress -f images/agent/Dockerfile -t goldenhoop-egress:test .
           docker build -f tests/fixtures/network.Dockerfile -t goldenhoop-network-fixture:test .
       - name: Export verified focused prerequisites before functional tests
         if: inputs.credential_only && steps.credential-images.outputs.cache-hit != 'true'
