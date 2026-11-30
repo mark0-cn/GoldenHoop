@@ -4,8 +4,8 @@ Managed volumes are available on a Firecracker installation that passes its
 local capability probe. The [public KVM receipt](evidence/m4-public-volume-focused-46371782863-archive.json)
 covers prepared-image boot, persistent data, read-only remount and cleanup.
 The `volume_snapshot` capability requires a separate local check of capture,
-independent restore and cleanup. An installation with disabled snapshot
-storage or an incomplete probe retains only its previously established
+independent restore and cleanup using one VM slot at a time. An installation
+with disabled snapshot storage or an incomplete probe retains only its previously established
 capabilities. The public KVM test of the new probe and restore is pending.
 Kubernetes/PVC placement is separate M5 work.
 

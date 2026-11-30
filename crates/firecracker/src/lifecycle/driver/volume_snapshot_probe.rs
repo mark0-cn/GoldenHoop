@@ -198,6 +198,8 @@ struct Probe {
     restore_binding: Option<VolumeRestoreBinding>,
     imported: Option<NativeVolumeReference>,
     checked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_unchanged_sha256: Option<String>,
     failure: Option<String>,
     closure: Option<Closure>,
 }
@@ -307,6 +309,13 @@ impl Probe {
                 && (self.source.handle.is_none()
                     || self.target.handle.is_none()
                     || self.imported.is_none())
+            || self.source_unchanged_sha256.as_ref().is_some_and(|sha| {
+                !self.checked
+                    || sha.len() != 64
+                    || !sha
+                        .bytes()
+                        .all(|v| v.is_ascii_digit() || (b'a'..=b'f').contains(&v))
+            })
         {
             return Err(
                 invalid("volume snapshot probe has incomplete positive observations").into(),
@@ -551,6 +560,20 @@ impl NativeEngine {
             }
             tokio::time::sleep(Duration::from_millis(80)).await;
         };
+        // Capture is durable. Retain only the original detached disk while
+        // the restored generation boots, so this probe fits one VM slot.
+        self.close_snapshot_probe_vm(&probe.source, probe.data_store, false)
+            .await?;
+        let data = self.managed_store()?;
+        if data.store_id() != probe.data_store {
+            return Err(invalid("snapshot probe source store differs").into());
+        }
+        let original_mount = capture
+            .request
+            .attachments
+            .first()
+            .ok_or_else(|| invalid("snapshot probe source mount absent"))?;
+        let source_before = data.detached_probe_digest(original_mount)?;
         let restore = VolumeRestoreBinding {
             source: self.bind_volume_restore(&capture, &reference).await?,
             restore: probe.restore,
@@ -581,8 +604,11 @@ impl NativeEngine {
         );
         self.snapshot_probe_command(&target, &update, &after)
             .await?;
-        let read = format!("with open({file:?},'rb') as f: print(f.read().decode(),flush=True)");
-        self.snapshot_probe_command(&source, &read, &before).await?;
+        let source_after = data.detached_probe_digest(original_mount)?;
+        if source_after != source_before {
+            return Err(invalid("restored write changed the original snapshot probe disk").into());
+        }
+        probe.source_unchanged_sha256 = Some(source_after);
         probe.checked = true;
         probe.save(cfg)
     }
@@ -828,6 +854,7 @@ impl NativeEngine {
                 restore_binding: None,
                 imported: None,
                 checked: false,
+                source_unchanged_sha256: None,
                 failure: None,
                 closure: None,
             };

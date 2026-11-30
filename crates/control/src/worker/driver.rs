@@ -55,6 +55,14 @@ pub(super) trait WorkerDriver: SandboxRuntime {
     ) -> Result<RuntimeHandle, ApiError> {
         Err(goldenhoop_runtime::volumes::managed_volumes_unsupported())
     }
+    async fn observe_initial_boot_closure(
+        &self,
+        _sandbox: &Sandbox,
+        _request: &CreateSandbox,
+        _attachments: Vec<ManagedVolumeAttachment>,
+    ) -> Result<Option<InitialBootClosure>, ApiError> {
+        Ok(None)
+    }
     async fn bind_volume_capture(
         &self,
         _request: &VolumeCaptureRequest,
@@ -120,6 +128,15 @@ impl WorkerDriver for DockerDriver {
 #[cfg(target_os = "linux")]
 #[async_trait]
 impl WorkerDriver for goldenhoop_firecracker::lifecycle::FirecrackerDriver {
+    async fn observe_initial_boot_closure(
+        &self,
+        sandbox: &Sandbox,
+        request: &CreateSandbox,
+        attachments: Vec<ManagedVolumeAttachment>,
+    ) -> Result<Option<InitialBootClosure>, ApiError> {
+        self.observe_initial_boot_closure(sandbox, request, attachments)
+            .await
+    }
     async fn bind_volume_restore(
         &self,
         capture: &VolumeCaptureBinding,

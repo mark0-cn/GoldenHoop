@@ -572,6 +572,11 @@ pub enum DriverCall {
         request: CreateSandbox,
         attachments: Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachment>,
     },
+    ObserveInitialBootClosure {
+        sandbox: Sandbox,
+        request: CreateSandbox,
+        attachments: Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachment>,
+    },
     Inspect {
         handle: goldenhoop_runtime::RuntimeHandle,
     },
@@ -741,6 +746,16 @@ pub async fn run_driver_call(config: PathBuf, request: PathBuf) -> Result<serde_
             } => serde_json::to_value(
                 driver
                     .create_with_volumes(&sandbox, &request, attachments)
+                    .await?,
+            )
+            .unwrap(),
+            DriverCall::ObserveInitialBootClosure {
+                sandbox,
+                request,
+                attachments,
+            } => serde_json::to_value(
+                driver
+                    .observe_initial_boot_closure(&sandbox, &request, attachments)
                     .await?,
             )
             .unwrap(),

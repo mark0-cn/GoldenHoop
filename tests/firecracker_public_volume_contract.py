@@ -219,9 +219,12 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
                     clean=(state & 3) == 1 and not bool(features & 4))
 
     def boot_request(volume, read_only=False):
+        caps = ['commands', 'network_isolation', 'managed_volumes']
+        if snapshot_support:
+            caps.append('volume_snapshot')
         return dict(profile='local-firecracker', image=selected_image, ttl_seconds=300,
                     resources=dict(cpu_millis=500, memory_bytes=256*1024**2, pids=32),
-                    required_capabilities=['commands', 'network_isolation', 'managed_volumes'],
+                    required_capabilities=caps,
                     volumes=[dict(volume_id=volume, mount_name='data', read_only=read_only)])
 
     def boot(body, key):
@@ -273,10 +276,17 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
         assert binding['format'] == 2
         report['observations']['native_root_binding'] = binding
         selected_image = prepared.prepare()
-        cfg = dict(source_config, installation_id=installation, data_root=str(data),
+        base_disk = source_config['artifacts']['rootfs']['size']
+        images_policy = prepared.policy(base_disk)
+        capacity = dict(source_config['capacity'])
+        if snapshot_support:
+            # The public isolation test deliberately keeps both generations live.
+            capacity['memory_bytes'] = max(capacity['memory_bytes'], 2304 * 1024**2)
+            images_policy['disk_budget_bytes'] = 2 * max(base_disk, images_policy['max_disk_bytes'])
+        cfg = dict(source_config, installation_id=installation, data_root=str(data), capacity=capacity,
                    native_volumes=dict(path=str(store), policy=policy),
                    volume_snapshots=source_config['volume_snapshots'] if snapshot_support else None,
-                   prepared_images=prepared.policy(source_config['artifacts']['rootfs']['size']))
+                   prepared_images=images_policy)
         write(config, cfg)
         manager = Manager(native, config, cfg); manager.start()
         start('worker')
@@ -290,6 +300,7 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
         if snapshot_support:
             proof, = report['observations']['snapshot_probe_records']
             assert proof['checked'] and proof['failure'] is None
+            assert re.fullmatch(r'[a-f0-9]{64}', proof['source_unchanged_sha256'])
             assert proof['data_store'] == binding['store'] and proof['snapshot_store'] != proof['data_store']
             closure = proof['closure']
             assert closure['capture'] == dict(kind='collected', capture=proof['capture'])

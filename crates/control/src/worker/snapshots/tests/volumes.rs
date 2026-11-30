@@ -12,7 +12,10 @@ use goldenhoop_runtime::{
         VolumeCaptureRuntime, VolumeCaptureState, VolumeRestoreImported,
         VolumeRestoreRefusalReceipt,
     },
-    volumes::{ManagedVolumeAttachmentObservation, ManagedVolumeProvisioned, ManagedVolumeSpec},
+    volumes::{
+        ManagedVolumeAttachment, ManagedVolumeAttachmentObservation, ManagedVolumeProvisioned,
+        ManagedVolumeSpec,
+    },
 };
 use goldenhoop_store::ManagedVolumeQuota;
 use std::collections::VecDeque;
@@ -46,6 +49,13 @@ pub(super) struct Fixture {
     restore_replies: std::sync::Mutex<VecDeque<RestoreReply>>,
     restore_calls: std::sync::Mutex<Vec<(VolumeRestoreAction, VolumeRestoreBinding)>>,
     pub(super) boots: AtomicUsize,
+    pub(super) initial_boot: std::sync::Mutex<Option<InitialBootFixture>>,
+}
+
+pub(super) struct InitialBootFixture {
+    pub request: serde_json::Value,
+    pub attachments: Vec<ManagedVolumeAttachment>,
+    pub closed: Option<InitialBootClosure>,
 }
 
 impl Default for Fixture {
@@ -59,6 +69,7 @@ impl Default for Fixture {
             restore_replies: Default::default(),
             restore_calls: Default::default(),
             boots: AtomicUsize::new(0),
+            initial_boot: Default::default(),
         }
     }
 }
@@ -330,7 +341,7 @@ async fn volume_restore_worker_restarts_without_reimporting_and_gates_new_mounts
     .await;
 }
 
-async fn volume_source(worker: &Worker) -> Uuid {
+async fn pending_volume_boot(worker: &Worker) -> (SandboxCreated, CreateSandbox) {
     let profile = profile();
     let volume = worker
         .store
@@ -368,12 +379,17 @@ async fn volume_source(worker: &Worker) -> Uuid {
         mount_name: "data".into(),
         read_only: false,
     });
-    let id = store
+    let created = store
         .create_sandbox(&profile, &request, "volume-source")
         .await
-        .unwrap()
-        .sandbox
-        .id;
+        .unwrap();
+    (created, request)
+}
+
+async fn volume_source(worker: &Worker) -> Uuid {
+    let (created, request) = pending_volume_boot(worker).await;
+    let id = created.sandbox.id;
+    let store = &worker.store;
     let attachments = store.begin_sandbox_volume_boot(id).await.unwrap();
     let mut stored = store.sandbox(id).await.unwrap();
     stored.sandbox.state = SandboxState::Starting;
@@ -396,11 +412,120 @@ async fn volume_source(worker: &Worker) -> Uuid {
     stored.sandbox.state = SandboxState::Running;
     stored.handle = Some(RuntimeHandle {
         sandbox_id: id,
-        profile: profile.id,
+        profile: created.sandbox.profile,
         backend_ref: format!("synthetic-volume-source-{}", Uuid::new_v4()),
     });
     store.observe(stored).await.unwrap();
     id
+}
+
+#[tokio::test]
+async fn closed_initial_boot_settles_original_create_only_after_lease_collection() {
+    checked(|original, backend, path| async move {
+        let (created, request) = pending_volume_boot(&original).await;
+        let id = created.sandbox.id;
+        let operation = created.operation.id;
+        let attachments = original.store.begin_sandbox_volume_boot(id).await.unwrap();
+        *backend.volumes.initial_boot.lock().unwrap() = Some(InitialBootFixture {
+            request: serde_json::to_value(request).unwrap(),
+            attachments: attachments.clone(),
+            closed: None,
+        });
+        let error = original.reconcile(id).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidState);
+        original.record_error(id, &error).await.unwrap();
+        assert_eq!(
+            original.store.operation(operation).await.unwrap().state,
+            OperationState::Running
+        );
+        assert_eq!(
+            original.store.sandbox(id).await.unwrap().sandbox.state,
+            SandboxState::Unknown
+        );
+        assert_eq!(backend.volumes.boots.load(Ordering::SeqCst), 1);
+        assert_eq!(backend.removals.load(Ordering::SeqCst), 0);
+
+        original.store.close().await;
+        let resumed = worker(
+            Store::open(&path).await.unwrap(),
+            backend.clone(),
+            original.artifacts.clone(),
+        );
+        let result = AssertUnwindSafe(async {
+            let mut closed = InitialBootClosure {
+                handle: RuntimeHandle {
+                    sandbox_id: Uuid::new_v4(),
+                    profile: created.sandbox.profile,
+                    backend_ref: "synthetic-original-failed-generation".into(),
+                },
+                ever_ready: false,
+            };
+            backend
+                .volumes
+                .initial_boot
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .closed = Some(closed.clone());
+            assert_eq!(
+                resumed.reconcile(id).await.unwrap_err().code,
+                ErrorCode::Conflict
+            );
+            assert_eq!(backend.removals.load(Ordering::SeqCst), 0);
+
+            closed.handle.sandbox_id = id;
+            backend
+                .volumes
+                .initial_boot
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .closed = Some(closed);
+            backend.collect_fails.store(true, Ordering::SeqCst);
+            let error = resumed.reconcile(id).await.unwrap_err();
+            resumed.record_error(id, &error).await.unwrap();
+            let pending = resumed.store.sandbox(id).await.unwrap();
+            assert_eq!(pending.sandbox.state, SandboxState::Failed);
+            assert_eq!(pending.sandbox.cleanup, CleanupState::Unknown);
+            assert!(!pending.ever_running);
+            assert_eq!(
+                resumed.store.operation(operation).await.unwrap().state,
+                OperationState::Running
+            );
+            let lease = resumed
+                .store
+                .sandbox_volume_attachments(id)
+                .await
+                .unwrap()
+                .pop()
+                .unwrap();
+            assert_eq!(lease.request, attachments[0]);
+            assert!(lease.closing && !lease.closed);
+
+            backend.collect_fails.store(false, Ordering::SeqCst);
+            resumed.reconcile(id).await.unwrap();
+            let settled = resumed.store.operation(operation).await.unwrap();
+            let sandbox = resumed.store.sandbox(id).await.unwrap();
+            assert_eq!(settled.state, OperationState::Failed);
+            assert_eq!(
+                settled.error.unwrap().message,
+                "original runtime stopped before acknowledging guest readiness"
+            );
+            assert_eq!(sandbox.sandbox.cleanup, CleanupState::Complete);
+            assert!(sandbox.handle.is_none() && !sandbox.ever_running);
+            assert!(resumed.store.sandbox_volume_attachments(id).await.unwrap()[0].closed);
+            assert_eq!(backend.volumes.boots.load(Ordering::SeqCst), 1);
+        })
+        .catch_unwind()
+        .await;
+        resumed.store.close().await;
+        if let Err(error) = result {
+            std::panic::resume_unwind(error);
+        }
+    })
+    .await;
 }
 
 fn intent() -> CreateSnapshot {

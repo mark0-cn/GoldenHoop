@@ -26,6 +26,15 @@ pub struct RuntimeHandle {
     pub backend_ref: String,
 }
 
+/// Private runtime evidence for a collected generation whose create is unsettled.
+/// A missing lookup or an unclassified create error cannot produce this proof.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InitialBootClosure {
+    pub handle: RuntimeHandle,
+    pub ever_ready: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObservedState {
