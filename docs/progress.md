@@ -1,5 +1,14 @@
 # Progress
 
+M5 has an internal Kubernetes Pod reservation reconciler. It records a
+create attempt before sending it, recovers only a Pod matching the original
+allocation, and collects by the observed Pod UID. A real Kubernetes v1.36.4
+scheduler kept the reservation gated; the test also verified that a same-name
+replacement survives collection. Both fixture clusters and temporary files
+were removed. See the [reservation contract](kubernetes-reservation.md) and
+[fixture evidence](evidence/m5-kubernetes-reservation-kind.json). This step
+does not register a runnable Kubernetes profile.
+
 The [second public KVM run](evidence/m4-volume-snapshot-hardware-receipts.json)
 passed the installed probe and independent read-write restore. The original
 live writer encountered a busy store lock during a supervisor status read.

@@ -1,0 +1,20 @@
+[package]
+name = "goldenhoop-kubernetes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+chrono.workspace = true
+k8s-openapi = { version = "=0.29.0", features = ["v1_36", "schemars"] }
+kube = { version = "=5.2.0", default-features = false, features = ["client", "derive", "rustls-tls", "ring"] }
+schemars = { version = "1", features = ["chrono04", "uuid1"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror = "2"
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
