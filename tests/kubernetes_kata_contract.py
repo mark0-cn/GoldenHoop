@@ -2,6 +2,7 @@
 """Check the original QEMU/KVM epoch and its exit on a fresh, owned kind node."""
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -184,7 +185,7 @@ def fixture_config(path):
     assert config["runtime"]["enable_debug"] is True and config["runtime"]["log_level"] == "debug"
     assert config["runtime"]["internetworking_model"] == "none"
     path.write_text(amended, encoding="utf-8")
-    return config["hypervisor"]["qemu"]["path"]
+    return config["hypervisor"]["qemu"]["path"], config["hypervisor"]["qemu"]["image"]
 
 
 def prepare_archive(archive, scratch):
@@ -196,13 +197,17 @@ def prepare_archive(archive, scratch):
 
     config_path = local(KATA_CONFIG).resolve(strict=True)
     assert config_path.is_relative_to(installation) and config_path.is_file()
-    qemu = fixture_config(config_path)
+    qemu, guest_image = fixture_config(config_path)
     for executable in (qemu, SHIM):
         path = local(executable).resolve(strict=True)
         assert path.is_relative_to(installation) and path.is_file()
         run("sudo", "-n", "chown", "0:0", str(path))
         run("sudo", "-n", "chmod", "0755", str(path))
-    return installation, qemu
+    path = local(guest_image).resolve(strict=True)
+    assert path.is_relative_to(installation) and path.is_file()
+    run("sudo", "-n", "chown", "0:0", str(path))
+    run("sudo", "-n", "chmod", "0644", str(path))
+    return installation, qemu, guest_image
 
 
 def configure_runtime(cluster, base, kata, detached=True):
@@ -310,7 +315,118 @@ def probe_pod(name, image):
     }
 
 
-def verify(cluster, binary, qemu, operator, dummy, probe, start_guard, report):
+def verify_guarded_reservation(cluster, operator, scope, guard_image):
+    """Use the production controller identity and the real Kubernetes admission API."""
+    k = cluster.kubectl
+    namespace = "goldenhoop-kata-reservations"
+    local_namespace = cluster.create({
+        "apiVersion": "v1", "kind": "Namespace",
+        "metadata": {"name": namespace, "labels": {"pod-security.kubernetes.io/enforce": "restricted"}},
+    })
+    installation = scope["installationId"].replace("-", "")
+    actor = f"goldenhoop-reservations-{installation}"
+    scope_path = cluster.scratch / "reservation-scope.json"
+    credential_path = cluster.scratch / "reservation-kubeconfig.json"
+    gvisor = cluster.create({
+        "apiVersion": "node.k8s.io/v1", "kind": "RuntimeClass",
+        "metadata": {"name": "goldenhoop-kata-unused-gvisor"}, "handler": "runsc-loopback",
+    })["metadata"]
+    scope = {
+        **scope, "namespace": namespace, "namespaceUid": local_namespace["metadata"]["uid"],
+        "runtimeClasses": {**scope["runtimeClasses"], gvisor["name"]: gvisor["uid"]},
+        "kataDetached": {"runtimeClass": RUNTIME_CLASS, "guardImage": guard_image},
+        # This makes the actual Operator's Pod patch permission available for
+        # the negative test. Only the Kata reservation will be created.
+        "gvisorLoopback": {"runtimeClass": gvisor["name"], "guardImage": guard_image},
+    }
+    scope_path.write_text(json.dumps(scope), encoding="utf-8")
+    k("create", "-f", "-", stdin=run(str(operator), "crd"))
+    k("wait", "--for=condition=Established", "--timeout=30s", "crd/podallocations.goldenhoop.io")
+    for command in ("rbac", "admission", "network-policy"):
+        k("create", "-f", "-", stdin=run(str(operator), command, "--scope", str(scope_path)))
+    original_context = json.loads(k("config", "view", "--minify", "--raw", "-o", "json"))
+    cluster_record, = original_context["clusters"]
+    # Do not pass the administrator credentials to the Operator.
+    delegated = {
+        "apiVersion": "v1", "kind": "Config", "clusters": [cluster_record],
+        "contexts": [{"name": "operator", "context": {"cluster": cluster_record["name"], "user": actor}}],
+        "current-context": "operator",
+        "users": [{"name": actor, "user": {"token": k("-n", namespace, "create", "token", actor)}}],
+    }
+    with os.fdopen(os.open(credential_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as credentials:
+        json.dump(delegated, credentials)
+    with subprocess.Popen(
+        [str(operator), "run", "--scope", str(scope_path), "--kubeconfig", str(credential_path)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+    ) as controller:
+        try:
+            sandbox = uuid4()
+            name = f"ghp-{sandbox.hex}"
+            deadline = (datetime.now(timezone.utc) + timedelta(seconds=24)).isoformat()
+            allocation = cluster.create({
+                "apiVersion": "goldenhoop.io/v1alpha1", "kind": "PodAllocation",
+                "metadata": {"namespace": namespace, "name": name},
+                "spec": {
+                    "installationId": scope["installationId"], "sandboxId": str(sandbox),
+                    "generation": 1, "expiresAt": deadline, "isolation": "kata", "activate": True,
+                    "runtimeClass": RUNTIME_CLASS, "runtimeClassUid": scope["runtimeClasses"][RUNTIME_CLASS],
+                    "loopbackGuardImage": guard_image, "image": f"example.invalid/inert@sha256:{'42' * 32}",
+                    "cpuMillis": 100, "memoryMib": 128,
+                },
+            })
+
+            def read(resource):
+                value = k("-n", namespace, "get", resource, name, "--ignore-not-found", "-o", "json")
+                return json.loads(value) if value else {}
+
+            def is_recorded():
+                assert controller.poll() is None, "the reservation controller exited"
+                return read("podallocation").get("status", {}).get("phase") == "recorded"
+
+            until(is_recorded, 14, "the Operator did not record its original gated Kata Pod")
+            pod = read("pod")
+            uid = pod["metadata"]["uid"]
+            spec = pod["spec"]
+            assert read("podallocation")["status"]["podUid"] == uid
+            assert pod["metadata"]["ownerReferences"][0]["uid"] == allocation["metadata"]["uid"]
+            assert pod["metadata"]["annotations"]["goldenhoop.io/activation"] == "kata-detached"
+            assert spec["runtimeClassName"] == RUNTIME_CLASS and not spec.get("nodeName")
+            assert spec["schedulingGates"] == [{"name": "goldenhoop.io/runtime-verified"}]
+            guard, = spec["initContainers"]
+            assert guard["name"] == GUARD and guard["image"] == guard_image and guard["args"] == ["kata-hold"]
+            try:
+                k("-n", namespace, "--as", f"system:serviceaccount:{namespace}:{actor}",
+                  "patch", "pod", name, "--dry-run=server", "--type=merge", "-p", json.dumps({
+                      "metadata": {"annotations": {"goldenhoop.io/released-pod-uid": uid}},
+                      "spec": {"schedulingGates": None},
+                  }))
+            except RuntimeError as error:
+                assert f"goldenhoop-reservation-gate-{installation}" in str(error), error
+                assert "must remain unbound with its scheduling gate" in str(error), error
+            else:
+                raise AssertionError("the API permitted early scheduling of the guarded Kata Pod")
+
+            until(lambda: read("podallocation").get("status", {}).get("phase") == "collected",
+                  45, "the Operator did not collect the expired Kata reservation")
+            receipt = read("podallocation")["status"]
+            assert receipt["podUid"] == uid and "nodeName" not in receipt and not read("pod")
+            k("-n", namespace, "delete", "podallocation", name, "--timeout=20s")
+            return {"originalPodUid": uid, "earlySchedulingDenied": True, "expiredPodCollected": True}
+        finally:
+            if controller.poll() is None:
+                controller.terminate()
+            try:
+                _, errors = controller.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                controller.kill()
+                _, errors = controller.communicate(timeout=10)
+            credential_path.unlink()
+            scope_path.unlink()
+            if errors:
+                print(errors[-3000:], flush=True)
+
+
+def verify(cluster, binary, qemu, guest_image, operator, dummy, probe, start_guard, report):
     node = cluster.node
     k = cluster.kubectl
 
@@ -365,7 +481,9 @@ def verify(cluster, binary, qemu, operator, dummy, probe, start_guard, report):
         return uid, sandbox["id"], workload["id"]
 
     def observation(name, uid, guard_image=None):
-        action = ["observe-kata"] if guard_image is None else ["authorize-kata-start", "--guard-image", guard_image]
+        action = ["observe-kata"] if guard_image is None else [
+            "authorize-kata-start", "--guard-image", guard_image, "--guest-image", guest_image,
+        ]
         return call(
             "docker", "exec", cluster.node_name, OBSERVER, "--scope", SCOPE,
             "--kubeconfig", "/etc/kubernetes/admin.conf", *action,
@@ -427,6 +545,7 @@ def verify(cluster, binary, qemu, operator, dummy, probe, start_guard, report):
     })
     guard_image = import_guard(cluster, copy_to_node, start_guard)
     report["startupGuardImage"] = guard_image
+    report["operatorGuardedReservation"] = verify_guarded_reservation(cluster, operator, scope, guard_image)
 
     # Same real handler, VM and trusted init; the node still refuses to
     # authorize if containerd attaches the ordinary CNI instead of the dummy.
@@ -543,10 +662,10 @@ def main():
             scratch = Path(name)
             cluster = Cluster(args.kind.resolve(strict=True), scratch)
             try:
-                install, qemu = prepare_archive(args.archive, scratch)
+                install, qemu, guest_image = prepare_archive(args.archive, scratch)
                 cluster.start(install)
                 verify(
-                    cluster, args.binary.resolve(strict=True), qemu, args.operator.resolve(strict=True),
+                    cluster, args.binary.resolve(strict=True), qemu, guest_image, args.operator.resolve(strict=True),
                     args.cni_dummy.resolve(strict=True), args.net_probe.resolve(strict=True),
                     args.start_guard.resolve(strict=True), report,
                 )

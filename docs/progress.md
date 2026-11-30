@@ -11,10 +11,18 @@ gone after deletion. Its [receipt](evidence/m5-kubernetes-kata-native-4652225430
 also records the original 64 MiB shared memory mount, the VM's use of the
 fixture's 3 GiB mount and restoration and collection of the fixture.
 
-The reservation controller now accepts the same exact Kata handler.
-Legacy handler aliases are rejected, and the Kata reservation stays
-gated. Kata's network boundary, workload dispatch and public capability
-registration still require separate verification.
+The reservation controller accepts the same exact Kata handler.
+Administrators can select a disconnected Kata reservation profile by
+pinning its RuntimeClass and startup guard digest. The controller records
+the original Pod with its guard and leaves it unscheduled. Admission
+rejects changes to the approved guard and early scheduling, including
+requests from the Operator. The guarded reservation can still expire and
+be collected. Kata workload dispatch through the node route and public
+capability registration remain separate milestones.
+The focused local Kubernetes v1.36.4 kind fixture recorded its original
+Pod, denied a scheduling gate removal dry run from the Operator account
+and collected the original unbound Pod at expiry. The Linux Kubernetes
+crate suite passed 10 tests; three separate backend tests were skipped.
 
 The [native Kata network run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46525263017)
 at `19ef3f2` verified a separate CNI dummy link for containerd's required
@@ -45,10 +53,12 @@ local kind, including digest import and init refusal with an attached NIC.
 The [next native run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46529897199)
 kept the correct init held because its QEMU options included Kata's
 inherited root disk descriptor. The [failed receipt](evidence/m5-kubernetes-kata-startup-storage-46529897199.json)
-is retained. The node now validates the exact Kata storage argument and
-checks that the original descriptor is an open, read-only file or block
-device. VM option, namespace and CNI topology failures are distinct; the
-ordinary CNI refusal must be a topology failure in the hardware gate.
+is retained. The [follow-up run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46531435076)
+showed that checking the launch descriptor number was still wrong:
+[QEMU duplicates that descriptor and then closes the original number](https://github.com/qemu/qemu/blob/66964fa3f38311d8deb700c8ef5fc52578573c6b/system/vl.c#L587-L615).
+Startup verification now checks the matching read-only block node and
+uses the trusted guest image inode to find a live read-only descriptor.
+The CNI topology and VM options must both pass before authorization.
 
 The [first hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46517102624)
 passed the same-handler runc refusal and collected its disposable cluster,

@@ -138,6 +138,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             /// The approved init image digest from trusted installation configuration.
             #[arg(long)]
             guard_image: String,
+            /// Administrator-pinned path of the Kata guest's read-only root image on this node.
+            #[arg(long)]
+            guest_image: PathBuf,
         },
         /// Send one typed agent RPC supplied on stdin to its original Pod.
         AgentRpc(WorkloadRoute),
@@ -216,13 +219,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", serde_json::to_string(&observed)?);
         }
         #[cfg(target_arch = "x86_64")]
-        Action::AuthorizeKataStart { route, guard_image } => {
+        Action::AuthorizeKataStart {
+            route,
+            guard_image,
+            guest_image,
+        } => {
             let (cri_socket, target) = route.into_target();
             let authorized = goldenhoop_kubernetes::authorize_kata_start_on_node(
                 &reader,
                 &cri_socket,
                 target,
                 &guard_image,
+                &guest_image,
             )
             .await?;
             println!("{}", serde_json::to_string(&authorized)?);

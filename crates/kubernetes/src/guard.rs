@@ -10,7 +10,6 @@ use crate::reservation::restricted_container;
 
 pub(crate) const LOOPBACK_HANDLER: &str = "runsc-loopback";
 pub(crate) const GUARD_NAME: &str = "goldenhoop-runtime-guard";
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) const KATA_GUARD_NAME: &str = "goldenhoop-kata-start-guard";
 pub(crate) const GUARD_COMMAND: &str = "/goldenhoop-kube-guard";
 
@@ -20,6 +19,23 @@ pub struct GvisorLoopback {
     pub runtime_class: String,
     /// Digest-pinned image built from the trusted runtime guard source.
     pub guard_image: String,
+}
+
+/// Administrator-selected profile for a guarded, disconnected Kata Pod.
+/// The reservation remains unscheduled until a native startup route is installed.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct KataDetached {
+    pub runtime_class: String,
+    pub guard_image: String,
+}
+
+pub(crate) fn kata_init_container(image: &str) -> Container {
+    Container {
+        name: KATA_GUARD_NAME.into(),
+        args: Some(vec!["kata-hold".into()]),
+        ..init_container(image)
+    }
 }
 
 pub(crate) fn init_container(image: &str) -> Container {

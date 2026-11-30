@@ -24,7 +24,9 @@ use serde_json::json;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::guard::{GvisorLoopback, LOOPBACK_HANDLER, init_container};
+use crate::guard::{
+    GvisorLoopback, KataDetached, LOOPBACK_HANDLER, init_container, kata_init_container,
+};
 use crate::supervisor::{self, AGENT_ANNOTATION, AGENT_MODE};
 
 #[cfg(target_os = "linux")]
@@ -48,6 +50,7 @@ pub(crate) const GATE: &str = "goldenhoop.io/runtime-verified";
 pub(crate) const ACTIVATE_ANNOTATION: &str = "goldenhoop.io/activation";
 pub(crate) const RELEASE_UID_ANNOTATION: &str = "goldenhoop.io/released-pod-uid";
 pub(crate) const LOOPBACK_MODE: &str = "gvisor-loopback";
+pub(crate) const KATA_DETACHED_MODE: &str = "kata-detached";
 pub(crate) const CONTAINER: &str = "workload";
 pub(crate) const KATA_QEMU_HANDLER: &str = "kata-qemu-runtime-rs";
 const USER: i64 = 65532;
@@ -90,7 +93,7 @@ pub struct AllocationSpec {
     pub isolation: Isolation,
     pub runtime_class: String,
     pub runtime_class_uid: String,
-    /// Original trusted guard image for a gVisor loopback reservation.
+    /// Original trusted guard image for the selected isolated profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loopback_guard_image: Option<String>,
     #[serde(default)]
@@ -248,6 +251,8 @@ pub struct Scope {
     pub runtime_classes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gvisor_loopback: Option<GvisorLoopback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kata_detached: Option<KataDetached>,
     /// Only this administrator-pinned image can run the guest supervisor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_image: Option<String>,
@@ -271,6 +276,14 @@ impl Scope {
             || self.gvisor_loopback.as_ref().is_some_and(|profile| {
                 !self.runtime_classes.contains_key(&profile.runtime_class)
                     || !digest_pinned(&profile.guard_image)
+            })
+            || self.kata_detached.as_ref().is_some_and(|profile| {
+                !self.runtime_classes.contains_key(&profile.runtime_class)
+                    || !digest_pinned(&profile.guard_image)
+                    || self
+                        .gvisor_loopback
+                        .as_ref()
+                        .is_some_and(|gvisor| gvisor.runtime_class == profile.runtime_class)
             })
             || self
                 .agent_image
@@ -611,7 +624,7 @@ impl Reconciler {
                     return Ok(Outcome::CollectionPending);
                 }
                 match phase {
-                    AllocationPhase::Recorded if allocation.spec.activate => {
+                    AllocationPhase::Recorded if intent.can_release() => {
                         write_status(
                             &allocations,
                             &mut allocation,
@@ -741,9 +754,17 @@ impl Reconciler {
             .gvisor_loopback
             .as_ref()
             .filter(|profile| profile.runtime_class == spec.runtime_class);
+        let required_guard = if spec.isolation == Isolation::Kata && spec.activate {
+            self.scope
+                .kata_detached
+                .as_ref()
+                .filter(|profile| profile.runtime_class == spec.runtime_class)
+                .map(|profile| profile.guard_image.as_str())
+        } else {
+            loopback.map(|profile| profile.guard_image.as_str())
+        };
         if allowed != Some(&spec.runtime_class_uid)
-            || loopback.map(|profile| profile.guard_image.as_str())
-                != spec.loopback_guard_image.as_deref()
+            || required_guard != spec.loopback_guard_image.as_deref()
             || (spec.supervised_agent && self.scope.agent_image.as_deref() != Some(&spec.image))
         {
             return Err(ReconcileError::Isolation);
@@ -796,9 +817,24 @@ struct Intent {
     name: String,
     allocation_uid: String,
     labels: BTreeMap<String, String>,
-    activate: bool,
+    activation: Option<Activation>,
     confirm_native_exit: bool,
     supervised_agent: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Activation {
+    GvisorLoopback,
+    KataDetached,
+}
+
+impl Activation {
+    fn marker(self) -> &'static str {
+        match self {
+            Self::GvisorLoopback => LOOPBACK_MODE,
+            Self::KataDetached => KATA_DETACHED_MODE,
+        }
+    }
 }
 
 impl Intent {
@@ -837,7 +873,15 @@ impl Intent {
             || spec
                 .loopback_guard_image
                 .as_ref()
-                .is_some_and(|image| spec.isolation != Isolation::Gvisor || !digest_pinned(image))
+                .is_some_and(|image| !digest_pinned(image))
+            || (spec.isolation == Isolation::Kata
+                && (spec.activate != spec.loopback_guard_image.is_some()
+                    || (spec.activate
+                        && !scope.kata_detached.as_ref().is_some_and(|profile| {
+                            profile.runtime_class == spec.runtime_class
+                                && spec.loopback_guard_image.as_deref()
+                                    == Some(profile.guard_image.as_str())
+                        }))))
         {
             return Err(ReconcileError::Intent);
         }
@@ -845,7 +889,10 @@ impl Intent {
             namespace: scope.namespace.clone(),
             name: name.into(),
             allocation_uid: uid,
-            activate: spec.activate,
+            activation: spec.activate.then_some(match spec.isolation {
+                Isolation::Gvisor => Activation::GvisorLoopback,
+                Isolation::Kata => Activation::KataDetached,
+            }),
             confirm_native_exit: spec.confirm_native_exit,
             supervised_agent: spec.supervised_agent,
             labels: BTreeMap::from([
@@ -854,6 +901,12 @@ impl Intent {
                 (GENERATION_LABEL.into(), spec.generation.to_string()),
             ]),
         })
+    }
+
+    fn can_release(&self) -> bool {
+        // Kata can only be scheduled once the original VM can be authorized
+        // and collected through the authenticated node route.
+        self.activation == Some(Activation::GvisorLoopback)
     }
 
     fn owner(&self) -> OwnerReference {
@@ -883,8 +936,8 @@ impl Intent {
             ("memory".into(), Quantity(memory)),
         ]);
         let mut annotations = BTreeMap::new();
-        if self.activate {
-            annotations.insert(ACTIVATE_ANNOTATION.into(), LOOPBACK_MODE.into());
+        if let Some(mode) = self.activation {
+            annotations.insert(ACTIVATE_ANNOTATION.into(), mode.marker().into());
         }
         if self.confirm_native_exit {
             annotations.insert(EXIT_ANNOTATION.into(), EXIT_MODE.into());
@@ -927,7 +980,10 @@ impl Intent {
             volumes = Some(mounts);
         }
         let init_containers = spec.loopback_guard_image.as_deref().map(|image| {
-            let mut guard = init_container(image);
+            let mut guard = match self.activation {
+                Some(Activation::KataDetached) => kata_init_container(image),
+                _ => init_container(image),
+            };
             if self.supervised_agent {
                 let context = guard
                     .security_context
@@ -980,7 +1036,7 @@ impl Intent {
                 .annotations()
                 .get(ACTIVATE_ANNOTATION)
                 .map(String::as_str)
-                == self.activate.then_some(LOOPBACK_MODE)
+                == self.activation.map(Activation::marker)
             && pod.annotations().get(EXIT_ANNOTATION).map(String::as_str)
                 == self.confirm_native_exit.then_some(EXIT_MODE)
             && pod.annotations().get(AGENT_ANNOTATION).map(String::as_str)
@@ -1007,7 +1063,7 @@ impl Intent {
     }
 
     fn require_released(&self, pod: &Pod, spec: &AllocationSpec) -> Result<(), ReconcileError> {
-        let valid = self.activate
+        let valid = self.can_release()
             && (!spec.confirm_native_exit
                 || pod.metadata.deletion_timestamp.is_some()
                 || pod.finalizers().iter().any(|f| f == EXIT_FINALIZER))
@@ -1037,7 +1093,7 @@ impl Intent {
             self.require_released(pod, spec)?;
             Ok(true)
         } else {
-            if phase == AllocationPhase::Releasing && !self.activate {
+            if phase == AllocationPhase::Releasing && !self.can_release() {
                 return Err(ReconcileError::Intent);
             }
             self.require_gate(pod, spec)?;
@@ -1047,36 +1103,35 @@ impl Intent {
 
     fn matches_workload(&self, pod: &Pod, spec: &AllocationSpec) -> bool {
         let requires = self.pod(spec).spec.expect("the projected pod has a spec");
-        (!self.activate
-            || !pod
-                .annotations()
-                .keys()
-                .any(|key| key.starts_with("dev.gvisor.")))
-            && pod.spec.as_ref().is_some_and(|actual| {
-                actual.runtime_class_name == requires.runtime_class_name
-                    && actual.automount_service_account_token == Some(false)
-                    && actual.enable_service_links == Some(false)
-                    && actual.restart_policy == requires.restart_policy
-                    && (!self.supervised_agent
-                        || actual.termination_grace_period_seconds
-                            == requires.termination_grace_period_seconds)
-                    && actual.security_context == requires.security_context
-                    && actual.host_network != Some(true)
-                    && actual.host_pid != Some(true)
-                    && actual.host_ipc != Some(true)
-                    && actual.share_process_namespace != Some(true)
-                    && actual.resource_claims.as_ref().is_none_or(Vec::is_empty)
-                    && actual.resources.is_none()
-                    && actual.volumes.as_deref().unwrap_or_default()
-                        == requires.volumes.as_deref().unwrap_or_default()
-                    && actual.init_containers.as_deref().unwrap_or_default()
-                        == requires.init_containers.as_deref().unwrap_or_default()
-                    && actual
-                        .ephemeral_containers
-                        .as_ref()
-                        .is_none_or(Vec::is_empty)
-                    && actual.containers == requires.containers
-            })
+        !pod.annotations().keys().any(|key| match self.activation {
+            Some(Activation::GvisorLoopback) => key.starts_with("dev.gvisor."),
+            Some(Activation::KataDetached) => key.starts_with("io.katacontainers."),
+            None => false,
+        }) && pod.spec.as_ref().is_some_and(|actual| {
+            actual.runtime_class_name == requires.runtime_class_name
+                && actual.automount_service_account_token == Some(false)
+                && actual.enable_service_links == Some(false)
+                && actual.restart_policy == requires.restart_policy
+                && (!self.supervised_agent
+                    || actual.termination_grace_period_seconds
+                        == requires.termination_grace_period_seconds)
+                && actual.security_context == requires.security_context
+                && actual.host_network != Some(true)
+                && actual.host_pid != Some(true)
+                && actual.host_ipc != Some(true)
+                && actual.share_process_namespace != Some(true)
+                && actual.resource_claims.as_ref().is_none_or(Vec::is_empty)
+                && actual.resources.is_none()
+                && actual.volumes.as_deref().unwrap_or_default()
+                    == requires.volumes.as_deref().unwrap_or_default()
+                && actual.init_containers.as_deref().unwrap_or_default()
+                    == requires.init_containers.as_deref().unwrap_or_default()
+                && actual
+                    .ephemeral_containers
+                    .as_ref()
+                    .is_none_or(Vec::is_empty)
+                && actual.containers == requires.containers
+        })
     }
 }
 

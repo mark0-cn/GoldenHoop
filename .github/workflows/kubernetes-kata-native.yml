@@ -20,6 +20,8 @@ on:
       - 'crates/kubernetes/src/bin/operator.rs'
       - 'crates/kubernetes/src/bin/runtime_guard.rs'
       - 'crates/kubernetes/src/guard.rs'
+      - 'crates/kubernetes/src/reservation.rs'
+      - 'crates/kubernetes/src/admission.rs'
 permissions:
   contents: read
 jobs:
