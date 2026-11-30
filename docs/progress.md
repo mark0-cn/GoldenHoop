@@ -1,5 +1,18 @@
 # Progress
 
+Private-destination source efa2ce8 passes original
+[complete CI 46336102162](evidence/m4-native-volume-mount-ci-46336102162.json): 1,153 Rust / 86 SDK tests,
+unchanged Windows/Linux formatting, strict all-target Clippy and static guest/musl
+checks on 508 Git-exact product inputs. The original TLS test passes unchanged.
+[Software acceptance](evidence/m4-native-volume-mount-private-software-acceptance.json) accepts this software only.
+Original 14-group [KVM run 46336190350](https://github.com/mark0-cn/GoldenHoop/actions/runs/46336190350)
+is dispatched exactly once and remains a separate acceptance gate. Actual guest
+access/recovery, private named mounts and physical collection remain unverified.
+No public volume capability or full M4 acceptance is added. Legacy upgrade,
+all fault cuts, coordinated snapshots, public volumes, M5 and full M6 including
+durable namespace installation/recovery remain required. Earlier pending-CI
+wording below records the prior state only.
+
 The original diagnostic
 [KVM run 46292839726](evidence/m4-native-volume-mount-46292839726-archive.json)
 confirms the first-create failure: the runner root is shared, and the private
