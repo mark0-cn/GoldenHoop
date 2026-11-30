@@ -18,6 +18,13 @@ from firecracker_manager_fixture import Manager
 from firecracker_prepared_volume_fixture import PreparedVolumeFixture
 
 
+def volume_root_binding(store, installation):
+    value = json.loads(os.getxattr(store, 'user.goldenhoop.volume.store.v1', follow_symlinks=False))
+    assert value['format'] in (1, 2) and value['installation'] == installation
+    assert value['path'] == str(store) and uuid.UUID(value['store']).int
+    return value
+
+
 def suite(control, native, volume_binary, source_config, fixture, images, base, builder, inventory):
     public = fixture / 'p'
     public.mkdir(mode=0o700)
@@ -181,7 +188,11 @@ def suite(control, native, volume_binary, source_config, fixture, images, base, 
         assert policy['runtime'] == 'runsc' and not policy.get('allow_runc_development')
         result = run([str(volume_binary), '--root', str(store), '--installation', installation,
                       '--policy', str(write(policy_path, policy)), 'initialize'])
-        assert json.loads(result)['root_format'] == 2
+        assert json.loads(result) == dict(result='initialized', installation=installation,
+                                          lease_dispatch_supported=False)
+        binding = volume_root_binding(store, installation)
+        assert binding['format'] == 2
+        report['observations']['native_root_binding'] = binding
         selected_image = prepared.prepare()
         cfg = dict(source_config, installation_id=installation, data_root=str(data),
                    native_volumes=dict(path=str(store), policy=policy), volume_snapshots=None,

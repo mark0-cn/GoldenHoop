@@ -1,5 +1,14 @@
 # Progress
 
+The [first REST volume gate](evidence/m4-native-volume-probe-46361874370-archive.json)
+completed the 23 private KVM groups and verified cleanup. Its public fixture
+stopped before starting the manager: it expected a format field that exists
+on the upgrade response only. The corrected fixture checks the actual
+initialization output and the format 2 marker on the owned store. The
+[fixture preflight](evidence/m4-native-prepared-image-volume-initialized-fixture-preflight.json)
+is local evidence; the public lifecycle and prepared-image composition both
+await a new real KVM result.
+
 Prepared images can now boot with the exact admitted volume set. The worker
 passes the authenticated image descriptor and the original volume attachments
 to the native manager together. Recovery keeps both bindings on the same
