@@ -10,6 +10,8 @@ mod durable;
 #[cfg(all(target_os = "linux", feature = "runtime"))]
 mod gateway;
 mod guard;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod kata;
 mod network;
 #[cfg(target_os = "linux")]
 mod node_exec;
@@ -35,6 +37,8 @@ pub use durable::{
 #[cfg(all(target_os = "linux", feature = "runtime"))]
 pub use gateway::{KUBERNETES_GVISOR, KubernetesDriver};
 pub use guard::GvisorLoopback;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use kata::{KataObservationError, KataQemuObservation, KataQemuWorkload, observe_kata_on_node};
 pub use network::operator_network_policy;
 #[cfg(target_os = "linux")]
 pub use node_exec::{NodeCommand, NodeExecError, NodeExit, execute_on_node};

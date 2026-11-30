@@ -506,7 +506,7 @@ impl NodeWorker {
 /// A worker process can restart without changing this identity. A different
 /// kernel boot or containerd endpoint cannot use an empty inventory to close
 /// the prior instance. The client also pins the original worker certificate.
-async fn runtime_identity(socket: &Path) -> Result<String, NodeExecError> {
+pub(crate) async fn runtime_identity(socket: &Path) -> Result<String, NodeExecError> {
     let boot = tokio::fs::read_to_string("/proc/sys/kernel/random/boot_id")
         .await
         .ok()

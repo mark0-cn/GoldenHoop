@@ -91,6 +91,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         /// Read CRI inventory for the original Pod, including a retained API receipt.
         Observe(WorkloadRoute),
+        #[cfg(target_arch = "x86_64")]
+        /// Read the original Kata QEMU VM evidence on this trusted node.
+        ObserveKata {
+            #[arg(long)]
+            node: String,
+            #[arg(long)]
+            pod: String,
+            #[arg(long)]
+            pod_uid: Uuid,
+            #[arg(long)]
+            runtime_class: String,
+            #[arg(long)]
+            qemu_binary: PathBuf,
+            #[arg(long)]
+            shim_binary: PathBuf,
+            #[arg(long, default_value = "/run/containerd/containerd.sock")]
+            cri_socket: PathBuf,
+        },
         /// Send one typed agent RPC supplied on stdin to its original Pod.
         AgentRpc(WorkloadRoute),
     }
@@ -159,6 +177,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .observe(&route.allocation, route.pod_uid)
                 .await?;
             println!("{}", serde_json::to_string(&inventory)?);
+        }
+        #[cfg(target_arch = "x86_64")]
+        Action::ObserveKata {
+            node,
+            pod,
+            pod_uid,
+            runtime_class,
+            qemu_binary,
+            shim_binary,
+            cri_socket,
+        } => {
+            let observed = goldenhoop_kubernetes::observe_kata_on_node(
+                &reader,
+                &cri_socket,
+                goldenhoop_kubernetes::KataQemuWorkload {
+                    node,
+                    pod,
+                    pod_uid,
+                    runtime_class,
+                    qemu_binary,
+                    shim_binary,
+                },
+            )
+            .await?;
+            println!("{}", serde_json::to_string(&observed)?);
         }
         Action::AgentRpc(route) => {
             let mut bytes = Vec::new();

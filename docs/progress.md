@@ -1,5 +1,13 @@
 # Progress
 
+The Kubernetes node reader has a private Kata runtime-rs QEMU observer.
+It checks the original Pod, pinned RuntimeClass, containerd sandbox, Kata
+state and QEMU's original shim. A live VM must hold a KVM VM descriptor;
+opening the KVM device alone is insufficient. Linux compilation and the
+targeted software tests pass. The separate Kubernetes Kata native workflow
+must still confirm the real Pod, wrong-runtime refusal and original VM
+collection. This does not enable a public Kata profile.
+
 The public Kubernetes gVisor profile now admits managed CSI volumes
 after a writable and read-only startup probe and collection of its
 original backing. The [real public contract](evidence/m5-kubernetes-public-csi-kind.json)

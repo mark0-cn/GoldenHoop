@@ -1,0 +1,230 @@
+//! Read-only proof of the original rootful Kata runtime-rs QEMU VM. This
+//! observer never grants command handling, dispatch, or collection.
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use k8s_openapi::api::{core::v1::Pod, node::v1::RuntimeClass};
+use kube::{Api, ResourceExt};
+use serde::Serialize;
+use thiserror::Error;
+use tokio::time::timeout;
+use uuid::Uuid;
+
+use crate::{
+    ReconcileError, Reconciler,
+    cri::Cri,
+    node_route::runtime_identity,
+    reservation::{CONTAINER, dns_name, native_id},
+};
+
+mod host;
+
+pub(crate) const KATA_QEMU_HANDLER: &str = "kata-qemu-runtime-rs";
+const OBSERVATION_BUDGET: Duration = Duration::from_secs(24);
+
+/// The node administrator pins the two original executables. No file path
+/// or process ID is taken from a Pod, annotation, or runtime response.
+pub struct KataQemuWorkload {
+    pub node: String,
+    pub pod: String,
+    pub pod_uid: Uuid,
+    pub runtime_class: String,
+    pub qemu_binary: PathBuf,
+    pub shim_binary: PathBuf,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KataQemuObservation {
+    pub pod_uid: Uuid,
+    pub node: String,
+    pub runtime_class_uid: String,
+    pub runtime_handler: &'static str,
+    pub container_id: String,
+    pub sandbox_id: String,
+    pub runtime_id: String,
+    pub qemu_pid: u32,
+    pub qemu_start_ticks: u64,
+    pub shim_pid: u32,
+    pub shim_start_ticks: u64,
+    pub kvm_vm_open: bool,
+}
+
+#[derive(Debug, Error)]
+pub enum KataObservationError {
+    #[error("invalid Kata node observation intent")]
+    Intent,
+    #[error("the original Kata Pod or pinned RuntimeClass is unconfirmed")]
+    Placement,
+    #[error("the original Kata containerd sandbox is unconfirmed")]
+    Runtime,
+    #[error("the original Kata QEMU process or its KVM VM descriptor is unconfirmed")]
+    VirtualMachine,
+    #[error("Kata node observation exceeded its deadline")]
+    Deadline,
+    #[error(transparent)]
+    Api(#[from] kube::Error),
+    #[error(transparent)]
+    Scope(#[from] ReconcileError),
+}
+
+/// Inspect an existing Pod from a trusted Linux node. Kubernetes supplies
+/// its exact container ID, CRI supplies the original sandbox, and host
+/// process observation requires the sandbox's shim and a real KVM VM.
+pub async fn observe_kata_on_node(
+    reader: &Reconciler,
+    socket: &Path,
+    workload: KataQemuWorkload,
+) -> Result<KataQemuObservation, KataObservationError> {
+    if workload.pod_uid.is_nil()
+        || !dns_name(&workload.node)
+        || !dns_name(&workload.pod)
+        || !dns_name(&workload.runtime_class)
+        || workload.qemu_binary.file_name().and_then(|v| v.to_str()) != Some("qemu-system-x86_64")
+        || workload.shim_binary.file_name().and_then(|v| v.to_str())
+            != Some("containerd-shim-kata-v2")
+        || !workload.qemu_binary.is_absolute()
+        || !workload.shim_binary.is_absolute()
+    {
+        return Err(KataObservationError::Intent);
+    }
+    timeout(OBSERVATION_BUDGET, observe(reader, socket, workload))
+        .await
+        .map_err(|_| KataObservationError::Deadline)?
+}
+
+async fn observe(
+    reader: &Reconciler,
+    socket: &Path,
+    workload: KataQemuWorkload,
+) -> Result<KataQemuObservation, KataObservationError> {
+    let expected_class = reader
+        .scope
+        .runtime_classes
+        .get(&workload.runtime_class)
+        .ok_or(KataObservationError::Placement)?;
+    let container_id = read_placement(reader, &workload, expected_class).await?;
+    let uid = workload.pod_uid.to_string();
+    let runtime = runtime_identity(socket)
+        .await
+        .map_err(|_| KataObservationError::Runtime)?;
+    let mut cri = Cri::connect(socket)
+        .await
+        .map_err(|_| KataObservationError::Runtime)?;
+    let namespace = &reader.scope.namespace;
+    let sandbox = cri
+        .running_kata_sandbox(namespace, &workload.pod, &uid, &container_id)
+        .await
+        .map_err(|_| KataObservationError::Runtime)?;
+    let host_sandbox = sandbox.clone();
+    let qemu = workload.qemu_binary.clone();
+    let shim = workload.shim_binary.clone();
+    let original = tokio::task::spawn_blocking(move || host::attest(&host_sandbox, &qemu, &shim))
+        .await
+        .ok()
+        .flatten()
+        .ok_or(KataObservationError::VirtualMachine)?;
+
+    if read_placement(reader, &workload, expected_class).await? != container_id {
+        return Err(KataObservationError::Placement);
+    }
+    if cri
+        .running_kata_sandbox(namespace, &workload.pod, &uid, &container_id)
+        .await
+        .map_err(|_| KataObservationError::Runtime)?
+        != sandbox
+        || runtime_identity(socket)
+            .await
+            .map_err(|_| KataObservationError::Runtime)?
+            != runtime
+    {
+        return Err(KataObservationError::Runtime);
+    }
+    // The process may exit while the API and CRI observations are in flight.
+    let final_sample = tokio::task::spawn_blocking({
+        let sandbox = sandbox.clone();
+        move || host::attest(&sandbox, &workload.qemu_binary, &workload.shim_binary)
+    })
+    .await
+    .ok()
+    .flatten();
+    if final_sample != Some(original) {
+        return Err(KataObservationError::VirtualMachine);
+    }
+    Ok(KataQemuObservation {
+        pod_uid: workload.pod_uid,
+        node: workload.node,
+        runtime_class_uid: expected_class.to_owned(),
+        runtime_handler: KATA_QEMU_HANDLER,
+        container_id,
+        sandbox_id: sandbox,
+        runtime_id: runtime,
+        qemu_pid: original.qemu_pid,
+        qemu_start_ticks: original.qemu_start_ticks,
+        shim_pid: original.shim_pid,
+        shim_start_ticks: original.shim_start_ticks,
+        kvm_vm_open: true,
+    })
+}
+
+async fn read_placement(
+    reader: &Reconciler,
+    workload: &KataQemuWorkload,
+    expected_class: &str,
+) -> Result<String, KataObservationError> {
+    let namespace = reader.bound_namespace().await?;
+    if namespace.metadata.deletion_timestamp.is_some() {
+        return Err(KataObservationError::Placement);
+    }
+    let class = Api::<RuntimeClass>::all(reader.client.clone())
+        .get_opt(&workload.runtime_class)
+        .await?
+        .ok_or(KataObservationError::Placement)?;
+    if class.uid().as_deref() != Some(expected_class)
+        || class.handler != KATA_QEMU_HANDLER
+        || class.metadata.deletion_timestamp.is_some()
+    {
+        return Err(KataObservationError::Placement);
+    }
+    let pod = Api::<Pod>::namespaced(reader.client.clone(), &reader.scope.namespace)
+        .get_opt(&workload.pod)
+        .await?
+        .ok_or(KataObservationError::Placement)?;
+    let uid = workload.pod_uid.to_string();
+    if pod.uid().as_deref() != Some(uid.as_str())
+        || pod.metadata.deletion_timestamp.is_some()
+        || !pod.spec.as_ref().is_some_and(|spec| {
+            spec.runtime_class_name.as_deref() == Some(&workload.runtime_class)
+                && spec.node_name.as_deref() == Some(&workload.node)
+        })
+    {
+        return Err(KataObservationError::Placement);
+    }
+    let status = pod
+        .status
+        .as_ref()
+        .filter(|s| s.phase.as_deref() == Some("Running"))
+        .ok_or(KataObservationError::Placement)?;
+    let [original] = status.container_statuses.as_deref().unwrap_or_default() else {
+        return Err(KataObservationError::Placement);
+    };
+    if original.name != CONTAINER
+        || original.restart_count != 0
+        || original
+            .state
+            .as_ref()
+            .and_then(|s| s.running.as_ref())
+            .is_none()
+    {
+        return Err(KataObservationError::Placement);
+    }
+    original
+        .container_id
+        .as_deref()
+        .and_then(|id| id.strip_prefix("containerd://"))
+        .filter(|id| native_id(id))
+        .map(str::to_owned)
+        .ok_or(KataObservationError::Placement)
+}

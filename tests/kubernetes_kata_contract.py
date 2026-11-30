@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""Check the original QEMU/KVM epoch and its exit on a fresh, owned kind node."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+import tempfile
+import time
+import tomllib
+from uuid import uuid4
+
+
+NODE_IMAGE = "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"
+HANDLER = "kata-qemu-runtime-rs"
+SHIM = "/opt/kata/runtime-rs/bin/containerd-shim-kata-v2"
+KATA_CONFIG = "/opt/kata/share/defaults/kata-containers/configuration-qemu-runtime-rs.toml"
+NAMESPACE = "goldenhoop-kata-contract"
+RUNTIME_CLASS = "goldenhoop-kata-contract"
+SCOPE = "/run/goldenhoop-kata-contract-scope.json"
+OBSERVER = "/usr/local/bin/goldenhoop-kube-node-route"
+LABEL = "goldenhoop.check"
+
+
+def call(*cmd, stdin=None, env=None, timeout=60):
+    return subprocess.run(
+        cmd, input=stdin, env=env, text=True, encoding="utf-8",
+        capture_output=True, timeout=timeout, check=False,
+    )
+
+
+def run(*cmd, **kwargs):
+    result = call(*cmd, **kwargs)
+    if result.returncode:
+        raise RuntimeError(f"{cmd[0]} exited {result.returncode}: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def until(predicate, timeout, issue):
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() >= deadline:
+            raise RuntimeError(issue)
+        time.sleep(1)
+
+
+class Cluster:
+    def __init__(self, kind, scratch):
+        self.kind = kind
+        self.scratch = scratch
+        self.owner = f"gh-kata-{uuid4().hex[:16]}"
+        self.node_name = f"{self.owner}-control-plane"
+        self.kubeconfig = scratch / "kubeconfig"
+        self.env = {
+            **os.environ, "KIND_EXPERIMENTAL_PROVIDER": "docker",
+            "KIND_EXPERIMENTAL_DOCKER_NETWORK": self.owner,
+        }
+        self.network_id = None
+        self.cluster_started = False
+
+    def kind_call(self, *args, **kwargs):
+        return run(str(self.kind), *args, env=self.env, **kwargs)
+
+    def kubectl(self, *args, **kwargs):
+        return run(
+            "kubectl", "--kubeconfig", str(self.kubeconfig), "--context", f"kind-{self.owner}",
+            "--request-timeout=60s", *args, **kwargs,
+        )
+
+    def node(self, *args, **kwargs):
+        return run("docker", "exec", "-i", self.node_name, *args, **kwargs)
+
+    def create(self, data):
+        return json.loads(self.kubectl("create", "-f", "-", "-o", "json", stdin=json.dumps(data)))
+
+    def start(self, install):
+        self.network_id = run("docker", "network", "create", "--label", f"{LABEL}={self.owner}", self.owner)
+        config = self.scratch / "kind.json"
+        config.write_text(json.dumps({
+            "kind": "Cluster",
+            "apiVersion": "kind.x-k8s.io/v1alpha4",
+            "nodes": [{
+                "role": "control-plane",
+                "extraMounts": [{"hostPath": str(install), "containerPath": "/opt/kata", "readOnly": True}],
+            }],
+        }), encoding="utf-8")
+        assert self.owner not in self.kind_call("get", "clusters").splitlines()
+        self.cluster_started = True
+        self.kind_call(
+            "create", "cluster", "--name", self.owner, "--image", NODE_IMAGE,
+            "--config", str(config), "--kubeconfig", str(self.kubeconfig), "--wait", "160s",
+            "--retain", timeout=320,
+        )
+        assert self.owned_nodes() == [self.node_name]
+        self.node("test", "-c", "/dev/kvm")
+        self.node("test", "-c", "/dev/vhost-vsock")
+
+    def owned_nodes(self):
+        reported = self.kind_call("get", "nodes", "--name", self.owner).splitlines()
+        for name in reported:
+            cluster_label = run(
+                "docker", "inspect", "--format", '{{index .Config.Labels "io.x-k8s.kind.cluster"}}', name,
+            )
+            if name != self.node_name or cluster_label != self.owner:
+                raise RuntimeError("unexpected cluster container identity")
+        return reported
+
+    def diagnostics(self):
+        if not self.kubeconfig.is_file() or self.node_name not in run(
+            "docker", "ps", "--filter", f"label=io.x-k8s.kind.cluster={self.owner}",
+            "--format", "{{.Names}}",
+        ).splitlines():
+            return
+        for cmd in (
+            ["kubectl", "--kubeconfig", str(self.kubeconfig), "get", "events", "-n", NAMESPACE],
+            ["docker", "exec", self.node_name, "journalctl", "-u", "containerd", "-u", "kubelet", "-n", "90", "--no-pager"],
+        ):
+            r = call(*cmd)
+            print(r.stdout[-16000:], r.stderr[-2000:], flush=True)
+
+    def close(self):
+        volumes = []
+        if self.cluster_started:
+            for name in self.owned_nodes():
+                mounts = json.loads(run("docker", "inspect", "--format", "{{json .Mounts}}", name))
+                volumes.extend(m["Name"] for m in mounts if m["Type"] == "volume" and m["Destination"] == "/var")
+            self.kind_call("delete", "cluster", "--name", self.owner, "--kubeconfig", str(self.kubeconfig), timeout=75)
+            assert not run("docker", "ps", "-aq", "--filter", f"label=io.x-k8s.kind.cluster={self.owner}")
+        for volume in volumes:
+            assert re.fullmatch("[0-9a-f]{64}", volume), "only anonymous node volumes can be collected"
+            if volume in run("docker", "volume", "ls", "-q").splitlines():
+                assert not run("docker", "ps", "-aq", "--filter", f"volume={volume}")
+                run("docker", "volume", "rm", volume)
+            assert volume not in run("docker", "volume", "ls", "-q").splitlines()
+        if self.network_id:
+            (net,) = json.loads(run("docker", "network", "inspect", self.network_id))
+            assert net["Name"] == self.owner and net["Labels"][LABEL] == self.owner and not net["Containers"]
+            run("docker", "network", "rm", self.network_id)
+            assert self.owner not in run("docker", "network", "ls", "--format", "{{.Name}}").splitlines()
+        return {"cluster": self.owner, "nodeAbsent": True, "networkAbsent": True, "nodeVolumesAbsent": True}
+
+
+def prepare_archive(archive, scratch):
+    run("tar", "--zstd", "--no-same-owner", "-xf", str(archive), "-C", str(scratch), timeout=180)
+    installation = (scratch / "opt/kata").resolve(strict=True)
+
+    def local(node_path):
+        return installation / PurePosixPath(node_path).relative_to("/opt/kata")
+
+    qemu = tomllib.loads(local(KATA_CONFIG).read_text(encoding="utf-8"))["hypervisor"]["qemu"]["path"]
+    for executable in (qemu, SHIM):
+        path = local(executable).resolve(strict=True)
+        assert path.is_relative_to(installation) and path.is_file()
+        run("sudo", "-n", "chown", "0:0", str(path))
+        run("sudo", "-n", "chmod", "0755", str(path))
+    return installation, qemu
+
+
+def configure_runtime(cluster, base, kata):
+    version = tomllib.loads(base)["version"]
+    plugin = {2: "io.containerd.grpc.v1.cri", 3: "io.containerd.cri.v1.runtime"}[version]
+    table = f'[plugins."{plugin}".containerd.runtimes."{HANDLER}"'
+    if kata:
+        settings = (
+            f'{table}]\nruntime_type = "io.containerd.{HANDLER}.v2"\n'
+            f'runtime_path = "{SHIM}"\nprivileged_without_host_devices = true\n'
+            f'{table}.options]\nConfigPath = "{KATA_CONFIG}"\n'
+        )
+    else:
+        # Only the inert fixture Pod is admitted under this deliberately wrong mapping.
+        settings = (
+            f'{table}]\nruntime_type = "io.containerd.runc.v2"\n'
+            f'{table}.options]\nSystemdCgroup = true\n'
+        )
+    cluster.node("sh", "-ec", "cat > /etc/containerd/config.toml", stdin=f"{base}\n\n{settings}")
+    cluster.node("systemctl", "restart", "containerd")
+    cluster.node("crictl", "info")
+
+
+def probe_pod(name, image):
+    return {
+        "apiVersion": "v1", "kind": "Pod", "metadata": {"name": name, "namespace": NAMESPACE},
+        "spec": {
+            "runtimeClassName": RUNTIME_CLASS, "restartPolicy": "Never",
+            "automountServiceAccountToken": False, "enableServiceLinks": False,
+            "securityContext": {
+                "runAsNonRoot": True, "runAsUser": 65532, "runAsGroup": 65532,
+                "seccompProfile": {"type": "RuntimeDefault"},
+            },
+            "containers": [{
+                "name": "workload", "image": image, "imagePullPolicy": "Never",
+                "securityContext": {
+                    "readOnlyRootFilesystem": True, "allowPrivilegeEscalation": False,
+                    "capabilities": {"drop": ["ALL"]},
+                },
+                "resources": {"requests": {"cpu": "100m", "memory": "64Mi"}},
+            }],
+        },
+    }
+
+
+def verify(cluster, binary, qemu, report):
+    node = cluster.node
+    k = cluster.kubectl
+    run("docker", "cp", str(binary), f"{cluster.node_name}:{OBSERVER}")
+    assert node("sha256sum", OBSERVER).split()[0] == report["binarySha256"]
+    namespace = cluster.create({
+        "apiVersion": "v1", "kind": "Namespace",
+        "metadata": {"name": NAMESPACE, "labels": {"pod-security.kubernetes.io/enforce": "restricted"}},
+    })
+    runtime_class = cluster.create({
+        "apiVersion": "node.k8s.io/v1", "kind": "RuntimeClass",
+        "metadata": {"name": RUNTIME_CLASS}, "handler": HANDLER,
+        "scheduling": {"nodeSelector": {"kubernetes.io/hostname": cluster.node_name}},
+    })
+    class_uid = runtime_class["metadata"]["uid"]
+    scope = {
+        "namespace": NAMESPACE, "namespaceUid": namespace["metadata"]["uid"],
+        "installationId": str(uuid4()), "runtimeClasses": {RUNTIME_CLASS: class_uid},
+    }
+    node("sh", "-ec", 'umask 077; cat > "$1"', "scope", SCOPE, stdin=json.dumps(scope))
+    image_records = json.loads(node("crictl", "images", "-o", "json"))["images"]
+    ((image, image_id),) = [
+        (tag, item["id"]) for item in image_records for tag in item.get("repoTags", [])
+        if re.fullmatch(r"registry\.k8s\.io/pause:[0-9.]+", tag)
+    ]
+    report.update({"kindNodeImage": NODE_IMAGE, "fixturePauseImage": image, "fixturePauseImageId": image_id})
+
+    def inventory(uid):
+        label = f"io.kubernetes.pod.uid={uid}"
+        sandboxes = json.loads(node("crictl", "pods", "--label", label, "-o", "json"))
+        containers = json.loads(node("crictl", "ps", "-a", "--label", label, "-o", "json"))
+        return sandboxes.get("items") or [], containers.get("containers") or []
+
+    def ready(name, real):
+        created = cluster.create(probe_pod(name, image))
+        uid = created["metadata"]["uid"]
+        k("-n", NAMESPACE, "wait", "--for=condition=Ready", "--timeout=55s", f"pod/{name}")
+        current = json.loads(k("-n", NAMESPACE, "get", "pod", name, "-o", "json"))
+        assert current["metadata"]["uid"] == uid
+        assert current["spec"]["runtimeClassName"] == RUNTIME_CLASS and current["spec"]["nodeName"] == cluster.node_name
+        ((sandbox,), (workload,)) = inventory(uid)
+        assert sandbox["metadata"]["uid"] == uid
+        status = json.loads(node("crictl", "inspectp", sandbox["id"]))
+        assert status["status"]["state"] == "SANDBOX_READY"
+        expected = f"io.containerd.{HANDLER}.v2" if real else "io.containerd.runc.v2"
+        assert status["info"]["runtimeType"] == expected
+        assert current["status"]["containerStatuses"][0]["containerID"] == f'containerd://{workload["id"]}'
+        return uid, sandbox["id"], workload["id"]
+
+    def observation(name, uid):
+        return call(
+            "docker", "exec", cluster.node_name, OBSERVER, "--scope", SCOPE,
+            "--kubeconfig", "/etc/kubernetes/admin.conf", "observe-kata",
+            "--node", cluster.node_name, "--pod", name, "--pod-uid", uid,
+            "--runtime-class", RUNTIME_CLASS, "--qemu-binary", qemu, "--shim-binary", SHIM,
+        )
+
+    def delete(name, uid):
+        assert k("-n", NAMESPACE, "get", "pod", name, "-o", "jsonpath={.metadata.uid}") == uid
+        k("-n", NAMESPACE, "delete", "pod", name, "--wait=true", "--timeout=55s")
+
+    base = node("cat", "/etc/containerd/config.toml")
+    configure_runtime(cluster, base, False)
+    uid, _, _ = ready("wrong-runtime", False)
+    denied = observation("wrong-runtime", uid)
+    assert denied.returncode != 0 and denied.stderr.strip() == "Error: Runtime", denied.stderr
+    delete("wrong-runtime", uid)
+    report["runcBehindIdenticalHandlerRefused"] = True
+
+    configure_runtime(cluster, base, True)
+    uid, sid, cid = ready("kata", True)
+    observed = observation("kata", uid)
+    assert observed.returncode == 0, observed.stderr
+    evidence = json.loads(observed.stdout)
+    assert evidence["podUid"] == uid and evidence["runtimeClassUid"] == class_uid
+    assert evidence["sandboxId"] == sid and evidence["containerId"] == cid
+    assert evidence["node"] == cluster.node_name and evidence["runtimeHandler"] == HANDLER
+    assert evidence["kvmVmOpen"] is True and evidence["qemuPid"] != evidence["shimPid"]
+    report["originalNativeVm"] = evidence
+    denied = observation("kata", str(uuid4()))
+    assert denied.returncode != 0 and denied.stderr.strip() == "Error: Placement", denied.stderr
+    report["wrongPodUidRefused"] = True
+
+    def same_epoch(pid, started):
+        raw = node("sh", "-ec", 'if test -e "/proc/$1/stat"; then cat "/proc/$1/stat"; fi', "stat", str(pid))
+        return bool(raw) and int(raw.rsplit(") ", 1)[1].split()[19]) == started
+
+    assert same_epoch(evidence["qemuPid"], evidence["qemuStartTicks"])
+    assert same_epoch(evidence["shimPid"], evidence["shimStartTicks"])
+    delete("kata", uid)
+
+    def gone():
+        return (
+            inventory(uid) == ([], [])
+            and not same_epoch(evidence["qemuPid"], evidence["qemuStartTicks"])
+            and not same_epoch(evidence["shimPid"], evidence["shimStartTicks"])
+            and node(
+                "sh", "-ec", 'if ! test -e "/run/kata/$1" && ! test -e "/run/containerd/io.containerd.runtime.v2.task/k8s.io/$1"; then printf gone; fi',
+                "state", sid,
+            ) == "gone"
+        )
+
+    until(gone, 160, "original Kata CRI, process and state collection was not confirmed")
+    report["originalPodVmCriAndStateCollected"] = True
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("fixture assertions must be enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-commit", required=True)
+    parser.add_argument("--kind", required=True, type=Path)
+    parser.add_argument("--archive", required=True, type=Path)
+    parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    assert args.source_commit == run("git", "rev-parse", "HEAD")
+    report = {"sourceCommit": args.source_commit, "binarySha256": sha256(args.binary), "result": "failed"}
+    try:
+        with tempfile.TemporaryDirectory(prefix="fixture-", dir=args.archive.resolve().parent) as name:
+            scratch = Path(name)
+            cluster = Cluster(args.kind.resolve(strict=True), scratch)
+            try:
+                install, qemu = prepare_archive(args.archive, scratch)
+                cluster.start(install)
+                verify(cluster, args.binary.resolve(strict=True), qemu, report)
+            except Exception:
+                try:
+                    cluster.diagnostics()
+                except Exception as error:
+                    print(f"fixture diagnostics unavailable: {error}", flush=True)
+                raise
+            finally:
+                report["fixtureCleanup"] = cluster.close()
+        report["result"] = "passed"
+    finally:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
