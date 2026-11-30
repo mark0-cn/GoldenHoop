@@ -23,13 +23,6 @@ pub(super) async fn restore(
         ));
     }
     let kind = app.store.snapshot(id).await?.snapshot.kind;
-    if kind == SnapshotKind::Volumes {
-        return Err(ApiError::new(
-            ErrorCode::UnsupportedCapability,
-            "volume snapshot restoration is not implemented",
-        )
-        .into());
-    }
     let profile = profile(&app, &request.target.profile, Some(capability(kind))).await?;
     if profile.availability != Availability::Available {
         return Err(ApiError::new(

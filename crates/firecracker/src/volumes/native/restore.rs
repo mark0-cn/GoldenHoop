@@ -8,7 +8,10 @@ use crate::{
     },
 };
 use goldenhoop_protocol::{ApiError, ErrorCode};
+use goldenhoop_runtime::volume_snapshots::{VolumeRestoreBinding, VolumeRestoreRefusalReceipt};
 use std::time::{Duration, Instant};
+mod claim;
+use claim::Claim;
 
 fn mutex_name(id: Uuid) -> String {
     format!("restore-{id}.lock")
@@ -25,6 +28,9 @@ struct Header {
     request: VolumeRestoreRequest,
     origins: Vec<VolumeRestoreLineage>,
     producer: Actor,
+    // Legacy private requests keep their original wire representation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding_sha256: Option<String>,
 }
 impl Header {
     fn id(&self) -> Uuid {
@@ -38,6 +44,12 @@ impl Header {
             || self.store != root.store()
             || !scope.contains(self.id())
             || self.origins.len() != self.request.volumes.len()
+            || self.binding_sha256.as_ref().is_some_and(|hash| {
+                hash.len() != 64
+                    || !hash
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
         {
             return Err(invalid("volume restore original group differs").into());
         }
@@ -51,6 +63,17 @@ impl Header {
             {
                 return Err(invalid("volume restore crosses original snapshot slots").into());
             }
+        }
+        Ok(())
+    }
+
+    fn require_request(&self, request: &VolumeRestoreRequest, binding: Option<&str>) -> Result<()> {
+        if self.request != *request || self.binding_sha256.as_deref() != binding {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "volume restore request differs from its original claim",
+            )
+            .into());
         }
         Ok(())
     }
@@ -124,6 +147,21 @@ struct Member {
     record: Record,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum BoundVolumeRestoreOutcome {
+    Pending,
+    Imported {
+        references: Vec<crate::volumes::NativeVolumeReference>,
+    },
+    Refused {
+        receipt: VolumeRestoreRefusalReceipt,
+    },
+    Retired {
+        receipts: Vec<serde_json::Value>,
+    },
+}
+
 impl NativeVolumeStore {
     pub(super) fn validate_restore_pending(
         &self,
@@ -132,9 +170,9 @@ impl NativeVolumeStore {
         bytes: &[u8],
     ) -> Result<()> {
         if name.ends_with(".lock") {
-            let header: Header = serde_json::from_slice(bytes)?;
-            header.validate(&self.root, scope)?;
-            if mutex_name(header.id()) != name {
+            let claim: Claim = serde_json::from_slice(bytes)?;
+            claim.validate(self, scope, claim.id())?;
+            if mutex_name(claim.id()) != name {
                 return Err(invalid("volume restore permanent claim filename differs").into());
             }
         } else {
@@ -152,26 +190,33 @@ impl NativeVolumeStore {
         let mut targets = Vec::new();
         for scope in self.root.scopes()? {
             for id in scope.names("restore-", ".lock")? {
-                let header = self.restore_header(&scope, id)?;
-                self.load_restore(&scope, &header)?;
-                if targets.len() + header.request.volumes.len() > MAX_VOLUMES {
+                let volumes = match self.restore_claim(&scope, id)? {
+                    Some(Claim::Import(header)) => {
+                        self.load_restore(&scope, &header)?;
+                        header.request.volumes
+                    }
+                    Some(Claim::Closed(closed)) => closed.into_volumes(),
+                    None => return Err(invalid("original restore history disappeared").into()),
+                };
+                if targets.len() + volumes.len() > MAX_VOLUMES {
                     return Err(invalid("native restore history exceeds bound").into());
                 }
-                targets.extend(header.request.volumes);
+                targets.extend(volumes);
             }
         }
         Ok(targets)
     }
 
     fn restore_header(&self, scope: &Scope, id: Uuid) -> Result<Header> {
-        let header: Header = scope
-            .read(&mutex_name(id))?
-            .ok_or_else(|| invalid("original volume restore claim absent"))?;
-        header.validate(&self.root, scope)?;
-        if header.id() != id {
-            return Err(invalid("original volume restore claim identity differs").into());
+        match self.restore_claim(scope, id)? {
+            Some(Claim::Import(header)) => Ok(*header),
+            Some(Claim::Closed(_)) => Err(ApiError::new(
+                ErrorCode::InvalidState,
+                "original volume restore was closed before import",
+            )
+            .into()),
+            None => Err(invalid("original volume restore claim absent").into()),
         }
-        Ok(header)
     }
 
     fn check_restore_claim(&self, scope: &Scope, state: &State) -> Result<()> {
@@ -401,6 +446,16 @@ impl NativeVolumeStore {
         source: &VolumeSnapshotReadLease,
         policy: VolumeSnapshotCopyPolicy,
     ) -> Result<VolumeRestoreStatus> {
+        self.restore_snapshot_set_inner(request, source, policy, None)
+    }
+
+    fn restore_snapshot_set_inner(
+        &self,
+        request: &VolumeRestoreRequest,
+        source: &VolumeSnapshotReadLease,
+        policy: VolumeSnapshotCopyPolicy,
+        binding_sha256: Option<String>,
+    ) -> Result<VolumeRestoreStatus> {
         let bytes = request.validate(self.root.installation())?;
         let manifest = source.manifest();
         manifest.admit(&request.snapshot, policy.max_bytes)?;
@@ -423,6 +478,7 @@ impl NativeVolumeStore {
             request: request.clone(),
             origins,
             producer: Actor::current()?,
+            binding_sha256,
         };
         let group = self.root.scope(header.id())?;
         header.validate(&self.root, &group)?;
@@ -548,6 +604,15 @@ impl NativeVolumeStore {
         request: &VolumeRestoreRequest,
         timeout: Duration,
     ) -> Result<VolumeRestoreStatus> {
+        self.reconcile_snapshot_restore_inner(request, timeout, None)
+    }
+
+    fn reconcile_snapshot_restore_inner(
+        &self,
+        request: &VolumeRestoreRequest,
+        timeout: Duration,
+        binding_sha256: Option<&str>,
+    ) -> Result<VolumeRestoreStatus> {
         request.validate(self.root.installation())?;
         if timeout.is_zero() || timeout > Duration::from_secs(900) {
             return Err(invalid("volume restore recovery timeout exceeds bounds").into());
@@ -558,9 +623,7 @@ impl NativeVolumeStore {
             self.recover_all_headers()?;
             self.recover(&group, &[&state_name(request.restore)])?;
             let header = self.restore_header(&group, request.restore)?;
-            if header.request != *request {
-                return Err(invalid("volume restore retry differs from original request").into());
-            }
+            header.require_request(request, binding_sha256)?;
             let before = self.load_restore(&group, &header)?;
             let (guard, mutex) = group.mutex(
                 &mutex_name(header.id()),
@@ -602,5 +665,157 @@ impl NativeVolumeStore {
             self.abort_restore(&group, &mut state, &mut members)?;
         }
         Ok(state.status())
+    }
+
+    fn original_bound_request(
+        &self,
+        binding: &VolumeRestoreBinding,
+    ) -> Result<VolumeRestoreRequest> {
+        binding.validate()?;
+        if binding.source.destination != self.root.store()
+            || binding.source.reference.installation != self.root.installation()
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "original restore destination store differs",
+            )
+            .into());
+        }
+        Ok(VolumeRestoreRequest {
+            restore: binding.restore,
+            snapshot: binding.source.reference.clone(),
+            volumes: binding
+                .slots
+                .iter()
+                .map(|slot| slot.volume.clone())
+                .collect(),
+        })
+    }
+
+    fn bound_restore_outcome(
+        &self,
+        binding: &VolumeRestoreBinding,
+        request: &VolumeRestoreRequest,
+        status: VolumeRestoreStatus,
+    ) -> Result<BoundVolumeRestoreOutcome> {
+        if status.restore != binding.restore {
+            return Err(invalid("native restore status belongs to another group").into());
+        }
+        match status.phase {
+            VolumeRestorePhase::Ready => {
+                if status.references.len() != request.volumes.len() {
+                    return Err(
+                        invalid("original restore publication has incomplete references").into(),
+                    );
+                }
+                for (volume, reference) in request.volumes.iter().zip(&status.references) {
+                    let proof = self.observe_ready(volume)?;
+                    if proof.reference() != &reference.value()? {
+                        return Err(invalid(
+                            "native restored backing no longer matches its publication",
+                        )
+                        .into());
+                    }
+                }
+                Ok(BoundVolumeRestoreOutcome::Imported {
+                    references: status.references,
+                })
+            }
+            VolumeRestorePhase::Failed => {
+                let _quota = self.root.quota(false)?;
+                let group = self.root.scope(binding.restore)?;
+                let header = self.restore_header(&group, binding.restore)?;
+                header.require_request(request, Some(&binding.fingerprint()?))?;
+                let state = self
+                    .load_restore(&group, &header)?
+                    .ok_or_else(|| invalid("original restore failure is unconfirmed"))?;
+                if state.phase != VolumeRestorePhase::Failed {
+                    return Err(invalid("original restore failure changed").into());
+                }
+                let members = self.lock_members(&header, false)?;
+                let mut receipts = Vec::with_capacity(members.len());
+                for member in members {
+                    let record = &member.record;
+                    let request = record.request();
+                    if record.phase != NativeVolumePhase::Collected
+                        || !record.closed
+                        || record.reserved
+                        || !record.producer_settled
+                        || member.scope.exists(&volume_disk(request.volume))?
+                        || !self.open_leases(request.volume)?.is_empty()
+                    {
+                        return Err(invalid(
+                            "original failed restore member collection is unconfirmed",
+                        )
+                        .into());
+                    }
+                    receipts.push(serde_json::json!({
+                        "format": 1, "store": self.root.store(), "restore": binding.restore,
+                        "volume": request.volume, "generation": request.generation, "disk": record.disk_id,
+                        "backing_absent": true, "all_native_leases_closed": true,
+                    }));
+                }
+                Ok(BoundVolumeRestoreOutcome::Retired { receipts })
+            }
+            _ => Ok(BoundVolumeRestoreOutcome::Pending),
+        }
+    }
+
+    pub(crate) fn start_bound_restore(
+        &self,
+        binding: &VolumeRestoreBinding,
+        source: &VolumeSnapshotReadLease,
+        policy: VolumeSnapshotCopyPolicy,
+    ) -> Result<BoundVolumeRestoreOutcome> {
+        let request = self.original_bound_request(binding)?;
+        let original = &binding.source.capture.request;
+        let identity = &source.manifest().intent.source;
+        if source.store_id() != binding.source.capture.store
+            || identity.sandbox != original.source.sandbox_id
+            || identity.installation != original.installation
+            || identity.capture != original.capture
+            || original.source.backend_ref
+                != format!(
+                    "fc1:{}:{}",
+                    identity.installation, identity.source_generation
+                )
+            || !source
+                .manifest()
+                .intent
+                .slots
+                .iter()
+                .map(|slot| &slot.attachment)
+                .eq(&original.attachments)
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "original restore source store or mounts differ",
+            )
+            .into());
+        }
+        let status = self.restore_snapshot_set_inner(
+            &request,
+            source,
+            policy,
+            Some(binding.fingerprint()?),
+        )?;
+        self.bound_restore_outcome(binding, &request, status)
+    }
+
+    pub(crate) fn reconcile_bound_restore(
+        &self,
+        binding: &VolumeRestoreBinding,
+        timeout: Duration,
+    ) -> Result<BoundVolumeRestoreOutcome> {
+        let request = self.original_bound_request(binding)?;
+        if let Some(receipt) = self.close_unstarted_restore(binding, &request)? {
+            return Ok(BoundVolumeRestoreOutcome::Refused { receipt });
+        }
+        let status = self.reconcile_snapshot_restore_inner(
+            &request,
+            timeout,
+            Some(&binding.fingerprint()?),
+        )?;
+        self.bound_restore_outcome(binding, &request, status)
     }
 }

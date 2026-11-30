@@ -1,0 +1,46 @@
+{
+  "files_sha256": {
+    ".github/workflows/firecracker-native-volumes.yml": "b32331eb2f113022a022c76ba4f26295e83670c13028a80bce68b222faf50532",
+    "tests/firecracker_native_volume_contract.py": "4dcb4837bfcf3ec7818187e211402161d2d8ca4fd3e3e0ff7a3a18cb08c7a570",
+    "tests/firecracker_public_volume_contract.py": "d262b313604b6fce402a2d06169937d0165a5dffc8dd9f586830820c2dcc7629"
+  },
+  "scope": "full",
+  "planned_actual_cases": [
+    "original_format1_open_and_upgrade_refusals_preserve_original_backings",
+    "settled_format1_upgrade_preserves_volume_identity_bytes_and_closed_history",
+    "actual_runsc_formatted_backings_before_vm_boot",
+    "shared_destination_refused_before_aliases_or_leases_and_physically_collected",
+    "actual_jail_aliases_vmm_drives_and_pid1_inventory_before_ready",
+    "changed_attachment_intent_preserves_original_live_vm",
+    "guest_rw_roundtrip_ro_kernel_write_denial_and_anchor_rename_refusal",
+    "pause_resume_retains_original_volume_data",
+    "manager_sigkill_adopts_original_supervisor_and_mounts_without_republication",
+    "foreign_same_inode_bind_mount_survives_product_collection_refusal",
+    "fixture_collects_only_its_original_foreign_mount_before_product_retry",
+    "first_vm_positive_process_cgroup_mount_and_lease_collection",
+    "original_guest_volume_set_freezes_stable_backings_and_thaws_original_writer",
+    "production_snapshot_copies_exact_original_volume_set_and_releases_same_vm",
+    "manager_death_before_snapshot_publication_requires_original_thaw_without_recopy",
+    "eight_long_named_volumes_boot_within_x86_vmm_budget_and_collect",
+    "original_snapshot_import_publishes_the_complete_independent_native_volume_set",
+    "ready_snapshot_survives_original_vm_removal_until_exact_owner_collects_it",
+    "fresh_rw_guest_recovers_original_ext4_data_after_prior_vmm_collection",
+    "native_collection_refuses_original_live_vm_leases",
+    "original_supervisor_sigkill_then_original_vm_and_mount_collection",
+    "original_backings_collected_only_after_all_vm_aliases_and_leases_close",
+    "fresh_kvm_boot_reads_restored_data_after_original_collection_and_preserves_ro",
+    "authenticated_gateway_worker_and_native_probe_observe_real_managed_volume_lifecycle"
+  ],
+  "planned_public_cases": [
+    "real_installed_runtime_capability_requires_original_probe_volume_and_vm_collection",
+    "authenticated_rest_volume_creation_is_idempotent_and_observes_owned_backing",
+    "rest_mount_conflict_read_only_restart_deferred_delete_and_physical_collection",
+    "selected_prepared_image_and_exact_volume_readback_survive_manager_and_worker_restart_after_image_gc"
+  ],
+  "native_bound_import_kvm": "unverified",
+  "public_volume_restore_kvm": "unverified",
+  "checked": [
+    "Python fixture compiles",
+    "fixture exercises closed-ID replay, bound admission and exact original mount identities"
+  ]
+}

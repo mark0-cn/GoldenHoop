@@ -1,7 +1,7 @@
 //! Public snapshot resources; backend references remain private worker state.
 use crate::{
     ApiError, CleanupState, CreateSandbox, Execution, Operation, Sandbox, SnapshotKind,
-    SnapshotManifest,
+    SnapshotManifest, VolumeMount,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -69,4 +69,7 @@ pub struct SnapshotRestored {
     pub operation: Operation,
     /// New public IDs explicitly bound to retained agent executions, never Start.
     pub executions: Vec<RestoredExecution>,
+    /// The fresh independent volumes of a successful data-volume restore.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<VolumeMount>,
 }

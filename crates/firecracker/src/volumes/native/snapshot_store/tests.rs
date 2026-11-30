@@ -97,6 +97,210 @@ fn worker_binding(
     }
 }
 
+fn installed_bound_restore(
+    fixture: &CopyFixture,
+) -> (
+    VolumeSnapshotStore,
+    super::super::NativeVolumeStore,
+    goldenhoop_runtime::volume_snapshots::VolumeRestoreBinding,
+) {
+    use goldenhoop_runtime::volume_snapshots::{
+        VolumeRestoreBinding, VolumeRestoreSlot, VolumeRestoreSource,
+    };
+    let snapshots = installed(fixture);
+    let mut capture = paused(&snapshots, fixture.intent.clone(), fixture.frozen.clone());
+    capture.capture(&fixture.sources, COPY).unwrap();
+    capture.resume_started().unwrap();
+    let reference = capture
+        .confirm_source_thawed(thaw(&fixture.frozen))
+        .unwrap()
+        .reference
+        .unwrap();
+    drop(capture);
+    let volumes = super::super::NativeVolumeStore::initialize(
+        &fixture.root.path().join("bound-restore"),
+        reference.installation,
+        super::super::tests::policy(),
+    )
+    .unwrap();
+    let source = VolumeRestoreSource {
+        capture: worker_binding(&snapshots, &fixture.intent),
+        reference,
+        destination: volumes.store_id(),
+    };
+    let slots = source
+        .capture
+        .request
+        .attachments
+        .iter()
+        .map(|original| {
+            let mut volume = original.volume.clone();
+            volume.volume = Uuid::new_v4();
+            volume.creation = Uuid::new_v4();
+            volume.generation = Uuid::new_v4();
+            VolumeRestoreSlot {
+                volume,
+                attachment: Uuid::new_v4(),
+            }
+        })
+        .collect();
+    (
+        snapshots,
+        volumes,
+        VolumeRestoreBinding {
+            source,
+            restore: Uuid::new_v4(),
+            target: Uuid::new_v4(),
+            slots,
+        },
+    )
+}
+
+#[tokio::test]
+async fn native_closed_restore_blocks_late_import_and_blank_creation_and_preserves_orphans() {
+    use super::super::BoundVolumeRestoreOutcome as Outcome;
+    let Some(fixture) = CopyFixture::new() else {
+        return;
+    };
+    let (snapshots, volumes, binding) = installed_bound_restore(&fixture);
+    let orphan_id = binding.slots[1].volume.volume;
+    let orphan = fixture
+        .root
+        .path()
+        .join("bound-restore")
+        .join(format!("{:02x}", orphan_id.as_bytes()[0]))
+        .join(files::volume_disk(orphan_id));
+    let contents = b"unowned disk must survive";
+    std::fs::write(&orphan, contents).unwrap();
+    assert!(
+        volumes
+            .reconcile_bound_restore(&binding, COPY.timeout)
+            .is_err()
+    );
+    assert_eq!(&std::fs::read(&orphan).unwrap(), contents);
+    std::fs::remove_file(&orphan).unwrap();
+    let Outcome::Refused { receipt } = volumes
+        .reconcile_bound_restore(&binding, COPY.timeout)
+        .unwrap()
+    else {
+        panic!("unstarted original restore did not close");
+    };
+    receipt.validate_for(&binding).unwrap();
+    drop(volumes);
+    let volumes = super::super::NativeVolumeStore::open(
+        &fixture.root.path().join("bound-restore"),
+        binding.source.reference.installation,
+        super::super::tests::policy(),
+    )
+    .unwrap();
+    let Outcome::Refused { receipt: replay } = volumes
+        .reconcile_bound_restore(&binding, COPY.timeout)
+        .unwrap()
+    else {
+        panic!("original refusal disappeared on reload");
+    };
+    assert_eq!(replay, receipt);
+    let mut wrong = binding.clone();
+    wrong.target = Uuid::new_v4();
+    assert!(
+        volumes
+            .reconcile_bound_restore(&wrong, COPY.timeout)
+            .is_err()
+    );
+    let pin = snapshots.read(&binding.source.reference).unwrap();
+    assert!(volumes.start_bound_restore(&binding, &pin, COPY).is_err());
+    assert!(volumes.provision(&binding.slots[0].volume).await.is_err());
+    assert!(volumes.inventory().unwrap().0 == 0 && !orphan.exists());
+}
+
+#[tokio::test]
+async fn bound_restore_reconciles_a_complete_import_and_requires_each_failed_member_absent() {
+    use super::super::BoundVolumeRestoreOutcome as Outcome;
+    let Some(fixture) = CopyFixture::new() else {
+        return;
+    };
+    let (snapshots, volumes, binding) = installed_bound_restore(&fixture);
+    let pin = snapshots.read(&binding.source.reference).unwrap();
+    let Outcome::Imported { references } =
+        volumes.start_bound_restore(&binding, &pin, COPY).unwrap()
+    else {
+        panic!("original restore did not import");
+    };
+    assert_eq!(references.len(), binding.slots.len());
+    let Outcome::Imported { references: after } = volumes
+        .reconcile_bound_restore(&binding, COPY.timeout)
+        .unwrap()
+    else {
+        panic!("unable to observe exact original outputs");
+    };
+    assert_eq!(after, references);
+    let mut crossed = binding.clone();
+    crossed.slots[1].attachment = Uuid::new_v4();
+    assert!(
+        volumes
+            .reconcile_bound_restore(&crossed, COPY.timeout)
+            .is_err()
+    );
+    // The fixture permits two active outputs. Retire the positive import
+    // before injecting the next group's copy failure, so quota does not mask it.
+    for slot in &binding.slots {
+        volumes.collect(&slot.volume).await.unwrap();
+    }
+    let mut failure = binding.clone();
+    failure.restore = Uuid::new_v4();
+    failure.target = Uuid::new_v4();
+    for slot in &mut failure.slots {
+        slot.attachment = Uuid::new_v4();
+        slot.volume.volume = Uuid::new_v4();
+        slot.volume.generation = Uuid::new_v4();
+        slot.volume.creation = Uuid::new_v4();
+    }
+    // Corrupt a pinned, test-owned artifact after the read lease was issued.
+    // This fails inside copy, after the native group reserve has committed.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(disk(&path(&fixture), failure.source.reference.capture, 1))
+        .unwrap()
+        .write_all_at(b"fixture corruption", 64)
+        .unwrap();
+    assert!(volumes.start_bound_restore(&failure, &pin, COPY).is_err());
+    assert!(
+        fixture
+            .root
+            .path()
+            .join("bound-restore")
+            .join(format!("{:02x}", failure.restore.as_bytes()[0]))
+            .join(format!("restore-{}.json", failure.restore))
+            .is_file()
+    );
+    let Outcome::Retired { receipts } = volumes
+        .reconcile_bound_restore(&failure, COPY.timeout)
+        .unwrap()
+    else {
+        panic!("original failed import was not independently collected");
+    };
+    assert_eq!(receipts.len(), failure.slots.len());
+    for (proof, slot) in receipts.iter().zip(&failure.slots) {
+        assert_eq!(proof["volume"], slot.volume.volume.to_string());
+        assert_eq!(proof["backing_absent"], true);
+        assert_eq!(proof["all_native_leases_closed"], true);
+    }
+    let volume = failure.slots[0].volume.volume;
+    let injected = fixture
+        .root
+        .path()
+        .join("bound-restore")
+        .join(format!("{:02x}", volume.as_bytes()[0]))
+        .join(files::volume_disk(volume));
+    std::fs::write(&injected, b"orphan after closed group").unwrap();
+    assert!(
+        volumes
+            .reconcile_bound_restore(&failure, COPY.timeout)
+            .is_err()
+    );
+    assert!(injected.exists());
+}
+
 #[test]
 fn closed_volume_capture_identity_survives_restart_and_preserves_live_reservations() {
     let Some(fixture) = CopyFixture::new() else {

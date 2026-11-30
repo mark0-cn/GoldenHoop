@@ -1,4 +1,5 @@
 use super::*;
+use goldenhoop_store::VolumeRestorationPhase as VolumeRestorePhase;
 
 impl Worker {
     pub(super) fn runtime_request(
@@ -57,6 +58,16 @@ impl Worker {
         {
             return self
                 .reconcile_restoration(stored, restoration, driver.as_ref())
+                .await;
+        }
+        if let Some(restoration) = self.store.volume_restoration(id).await?
+            && !matches!(
+                restoration.phase,
+                VolumeRestorePhase::Materialized | VolumeRestorePhase::Active
+            )
+        {
+            return self
+                .reconcile_volume_restoration(stored, restoration, driver.as_ref())
                 .await;
         }
         if let Some(startup) = self.store.template_startup(id).await? {
@@ -360,6 +371,18 @@ impl Worker {
         }
         self.close_workload_mounts(&stored, driver).await?;
         stored.handle = None;
+        if self
+            .store
+            .volume_restoration(id)
+            .await?
+            .is_some_and(|r| r.phase == VolumeRestorePhase::Materialized)
+        {
+            self.store.discard_volume_restoration(id).await?;
+            let phase = stored.sandbox.state;
+            self.save(stored, phase, CleanupState::Pending, Some(reason.into()))
+                .await?;
+            return Ok(());
+        }
         for execution in self.store.execution_work(id).await? {
             self.store
                 .finish_execution(
@@ -442,6 +465,46 @@ impl Worker {
     pub(super) async fn record_error(&self, id: Uuid, error: &ApiError) -> Result<(), ApiError> {
         let mut stored = self.store.sandbox(id).await?;
         if stored.sandbox.cleanup == CleanupState::Complete {
+            return Ok(());
+        }
+        if let Some(restore) = self.store.volume_restoration(id).await?
+            && restore.phase != VolumeRestorePhase::Active
+        {
+            if restore.phase != VolumeRestorePhase::Materialized {
+                // Before import settles, generic create errors cannot retire
+                // its native authority, quota or source reference.
+                return Ok(());
+            }
+            if !stored.ever_running
+                && matches!(
+                    error.code,
+                    ErrorCode::InvalidRequest
+                        | ErrorCode::UnsupportedCapability
+                        | ErrorCode::NotFound
+                        | ErrorCode::QuotaExceeded
+                )
+            {
+                let driver = self
+                    .drivers
+                    .get(&stored.sandbox.profile)
+                    .map(Arc::as_ref)
+                    .ok_or_else(|| error.clone())?;
+                return self
+                    .stop(
+                        stored,
+                        driver,
+                        "restored sandbox boot was refused",
+                        ExecutionState::Failed,
+                    )
+                    .await;
+            }
+            self.save(
+                stored,
+                SandboxState::Unknown,
+                CleanupState::Unknown,
+                Some("original restored sandbox boot remains unresolved".into()),
+            )
+            .await?;
             return Ok(());
         }
         if !stored.ever_running {

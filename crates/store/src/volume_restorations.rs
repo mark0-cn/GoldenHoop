@@ -2,10 +2,11 @@
 use super::*;
 use goldenhoop_runtime::{
     volume_snapshots::{
-        VolumeCaptureBinding, VolumeRestoreBinding, VolumeRestoreImported, VolumeRestoreSlot,
-        VolumeRestoreSource, VolumeSnapshotReference,
+        VolumeCaptureBinding, VolumeRestoreBinding, VolumeRestoreImported,
+        VolumeRestoreRefusalReceipt, VolumeRestoreRetired, VolumeRestoreSlot, VolumeRestoreSource,
+        VolumeSnapshotReference,
     },
-    volumes::{ManagedVolumeAttachment, ManagedVolumeRequest},
+    volumes::{ManagedVolumeAttachment, ManagedVolumeCollected, ManagedVolumeRequest},
 };
 use volumes::{
     ManagedVolumePhase, ManagedVolumeQuota, close_undispatched_volume, insert_volume_reservation,
@@ -416,6 +417,7 @@ impl Store {
             sandbox: created.sandbox,
             operation: created.operation,
             executions: Vec::new(),
+            volumes: Vec::new(),
         })
     }
 
@@ -427,6 +429,33 @@ impl Store {
         let value = load(&mut tx, target).await?;
         tx.commit().await.map_err(db)?;
         Ok(value)
+    }
+
+    pub(super) async fn volume_restored(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<SnapshotRestored>, ApiError> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let Some(restore) = load(&mut tx, id).await? else {
+            tx.commit().await.map_err(db)?;
+            return Ok(None);
+        };
+        let target = super::isolated::source(&mut tx, id).await?;
+        let payload: String = sqlx::query_scalar("SELECT payload FROM operations WHERE id=? AND resource_id=? AND kind='snapshot_restore'")
+            .bind(restore.binding.restore.to_string()).bind(id.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
+        let operation = decode(&payload)?;
+        tx.commit().await.map_err(db)?;
+        Ok(Some(SnapshotRestored {
+            snapshot_id: restore.binding.source.reference.capture,
+            sandbox: target.sandbox,
+            operation,
+            executions: Vec::new(),
+            volumes: if restore.phase == Phase::Active {
+                target.request.volumes
+            } else {
+                Vec::new()
+            },
+        }))
     }
 
     /// The import permit covers the entire immutable group. Recovery receives
@@ -520,6 +549,111 @@ impl Store {
             }
         }
         tx.commit().await.map_err(db)
+    }
+
+    /// Group closure is one native effect that covers every output ID. A
+    /// missing lookup or an RPC error cannot construct either of these proofs.
+    pub async fn record_volume_restore_refusal(
+        &self,
+        receipt: &VolumeRestoreRefusalReceipt,
+    ) -> Result<(), ApiError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let stored = require_restore(&mut tx, receipt.target).await?;
+        receipt.validate_for(&stored.binding)?;
+        let proofs = stored
+            .binding
+            .slots
+            .iter()
+            .map(|slot| {
+                ManagedVolumeCollected::from_provider(
+                    &slot.volume,
+                    serde_json::json!({"original_unused_restore": receipt}),
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.settle_volume_restore_failure(
+            &mut tx,
+            &stored,
+            &proofs,
+            "native volume restore was durably closed before import",
+        )
+        .await?;
+        tx.commit().await.map_err(db)
+    }
+
+    pub async fn record_volume_restore_retirement(
+        &self,
+        evidence: &VolumeRestoreRetired,
+    ) -> Result<(), ApiError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let stored = require_restore(&mut tx, evidence.target()).await?;
+        evidence.validate_for(&stored.binding)?;
+        self.settle_volume_restore_failure(
+            &mut tx,
+            &stored,
+            evidence.volumes(),
+            "original volume restore failed and its outputs were collected",
+        )
+        .await?;
+        tx.commit().await.map_err(db)
+    }
+
+    async fn settle_volume_restore_failure(
+        &self,
+        tx: &mut Transaction<'_>,
+        stored: &StoredVolumeRestoration,
+        proofs: &[ManagedVolumeCollected],
+        reason: &'static str,
+    ) -> Result<(), ApiError> {
+        let first = stored.phase == Phase::Importing;
+        let target = stored.binding.target;
+        if !stored.dispatched
+            || !matches!(stored.phase, Phase::Importing | Phase::Discarded)
+            || proofs.len() != stored.binding.slots.len()
+        {
+            return Err(conflict(
+                "native restore closure differs from an unresolved dispatch",
+            ));
+        }
+        for (proof, slot) in proofs.iter().zip(&stored.binding.slots) {
+            proof.validate_for(&slot.volume)?;
+            let receipt = serde_json::json!({
+                "request_sha256": slot.volume.fingerprint()?, "receipt": proof.receipt()
+            });
+            let old = read_volume(tx, slot.volume.volume, self.installation_id).await?;
+            if old.request != slot.volume || old.reference.is_some() {
+                return Err(conflict(
+                    "failed restore output crosses an observed backing",
+                ));
+            }
+            if !first {
+                if old.phase != ManagedVolumePhase::Collected
+                    || old.collection.as_ref() != Some(&receipt)
+                {
+                    return Err(conflict("original restore closure is immutable"));
+                }
+                continue;
+            }
+            if old.phase != ManagedVolumePhase::Provisioning || !old.reserved || !old.dispatched {
+                return Err(conflict(
+                    "restore closure lacks its dispatched member reservation",
+                ));
+            }
+            sqlx::query("UPDATE managed_volumes SET delete_requested=1,delete_dispatched=1,phase='collected',reserved=0,collection=? WHERE id=?")
+                .bind(encode(&receipt)?).bind(slot.volume.volume.to_string()).execute(&mut **tx).await.map_err(db)?;
+        }
+        if first {
+            phase(tx, target, Phase::Discarding).await?;
+            phase(tx, target, Phase::Discarded).await?;
+            operation(
+                tx,
+                &stored.binding,
+                OperationState::Failed,
+                Some(invalid(reason)),
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     /// Retire only this restore's resources. A dispatched but unresolved import

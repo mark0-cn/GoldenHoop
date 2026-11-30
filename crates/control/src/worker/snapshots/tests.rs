@@ -125,6 +125,32 @@ impl Backend {
 }
 #[async_trait]
 impl RuntimeDriver for Backend {
+    async fn managed_volume_limits(
+        &self,
+    ) -> Result<goldenhoop_runtime::volumes::ManagedVolumeLimits, ApiError> {
+        Ok(goldenhoop_runtime::volumes::ManagedVolumeLimits {
+            count: 16,
+            capacity_bytes: 64 * 1024 * 1024,
+        })
+    }
+    async fn observe_volume_mounts(
+        &self,
+        handle: &RuntimeHandle,
+        attachments: &[goldenhoop_runtime::volumes::ManagedVolumeAttachment],
+    ) -> Result<Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachmentObservation>, ApiError>
+    {
+        attachments
+            .iter()
+            .map(|attachment| {
+                assert_eq!(attachment.target, handle.sandbox_id);
+                goldenhoop_runtime::volumes::ManagedVolumeAttachmentObservation::from_provider(
+                    attachment,
+                    false,
+                    serde_json::json!({"synthetic_mount": attachment.attachment}),
+                )
+            })
+            .collect()
+    }
     fn supports_memory_capture(&self) -> bool {
         !self.unsupported.load(Ordering::SeqCst)
     }
@@ -237,6 +263,50 @@ impl AgentTransport for Backend {
 }
 #[async_trait]
 impl WorkerDriver for Backend {
+    async fn bind_volume_restore(
+        &self,
+        capture: &volumes::VolumeCaptureBinding,
+        reference: &volumes::VolumeSnapshotReference,
+    ) -> Result<volumes::VolumeRestoreSource, ApiError> {
+        Ok(self.volumes.bind_restore(capture, reference))
+    }
+    async fn advance_volume_restore(
+        &self,
+        binding: &volumes::VolumeRestoreBinding,
+        action: volumes::VolumeRestoreAction,
+    ) -> Result<volumes::VolumeRestoreObservation, ApiError> {
+        self.volumes.restore(binding, action)
+    }
+    async fn create_workload_with_volumes(
+        &self,
+        store: &Store,
+        _blobs: &goldenhoop_artifacts::BlobStore,
+        sandbox: &Sandbox,
+        _: &CreateSandbox,
+        attachments: Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachment>,
+    ) -> Result<RuntimeHandle, ApiError> {
+        let restore = store.volume_restoration(sandbox.id).await.unwrap().unwrap();
+        assert_eq!(
+            restore.phase,
+            goldenhoop_store::VolumeRestorationPhase::Materialized
+        );
+        assert_eq!(attachments.len(), restore.binding.slots.len());
+        assert!(
+            attachments
+                .iter()
+                .zip(&restore.binding.slots)
+                .all(
+                    |(attachment, slot)| attachment.attachment == slot.attachment
+                        && attachment.volume == slot.volume
+                )
+        );
+        self.volumes.boots.fetch_add(1, Ordering::SeqCst);
+        Ok(RuntimeHandle {
+            sandbox_id: sandbox.id,
+            profile: sandbox.profile.clone(),
+            backend_ref: "synthetic-restore-generation".into(),
+        })
+    }
     async fn bind_volume_capture(
         &self,
         request: &volumes::VolumeCaptureRequest,

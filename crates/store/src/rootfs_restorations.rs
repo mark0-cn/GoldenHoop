@@ -260,6 +260,7 @@ impl Store {
             sandbox: self.sandbox(target).await?.sandbox,
             operation: self.operation(r.request.restoration).await?,
             executions: Vec::new(),
+            volumes: Vec::new(),
         })
     }
     pub async fn create_rootfs_restoration(

@@ -1,5 +1,29 @@
 # Progress
 
+Volume snapshot restoration now calls the authenticated Firecracker manager.
+It verifies the original snapshot publication and destination store, spends
+one import permit, and reconciles under the original binding after a lost
+reply. Under the destination quota lock, an unused restore is permanently
+closed at the same name the producer must claim. Its output IDs remain in
+history, so neither a delayed import nor the blank-volume formatter can
+adopt them. A missing lookup, replaced store or unowned disk proves nothing.
+A failed original import requires freshly observed absence and closed leases
+for the complete group before SQL releases resources.
+
+The Worker boots only after recording all original import references and
+leases. The successful restoration response returns the newly mounted volume
+IDs, names and read-only settings; rootfs and memory responses are unchanged.
+Cancellation retains the original import and disposes of any late outputs.
+
+[Focused Linux validation](evidence/m4-volume-bound-restore-linux.json) passed
+57 test executions, including root-owned file tests
+for fail-closed import, refusal replay, orphan preservation and collection.
+The Worker restart test uses synthetic native replies. Strict workspace
+Clippy, formatting and schema export comparison passed.
+The [hardware fixture preflight](evidence/m4-volume-bound-restore-fixture-preflight.json) covers
+the planned inputs only. The installed volume snapshot capability and
+end-to-end public KVM restore remain unverified and unadvertised.
+
 SQLite v29 now reserves an independent sandbox, the original provider and
 snapshot binding, new volume and lease identities, and the full quota in one
 cold volume-restore transaction. The ordinary volume scheduler cannot

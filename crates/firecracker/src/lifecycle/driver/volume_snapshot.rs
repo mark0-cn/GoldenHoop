@@ -7,7 +7,8 @@ use crate::volumes::snapshot::{
 };
 use goldenhoop_runtime::volume_snapshots::{
     VolumeCaptureAction, VolumeCaptureArtifact, VolumeCaptureBinding, VolumeCaptureReady,
-    VolumeCaptureRefusalReceipt, VolumeCaptureRequest, VolumeCaptureRuntime,
+    VolumeCaptureRefusalReceipt, VolumeCaptureRequest, VolumeCaptureRuntime, VolumeRestoreAction,
+    VolumeRestoreBinding, VolumeRestoreSource, VolumeSnapshotReference,
 };
 
 fn known_error(error: Box<dyn std::error::Error + Send + Sync>) -> ApiError {
@@ -687,6 +688,114 @@ impl NativeEngine {
                 }
             })
             .await?
+        }
+        .await;
+        result.map_err(known_error)
+    }
+
+    pub(in crate::lifecycle) async fn bind_volume_restore(
+        &self,
+        capture: &VolumeCaptureBinding,
+        reference: &VolumeSnapshotReference,
+    ) -> std::result::Result<VolumeRestoreSource, ApiError> {
+        capture.validate()?;
+        let observed = self
+            .volume_snapshot_publication(&capture.request, Some(capture.store))
+            .await?;
+        if observed.reference != *reference {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "original restore snapshot publication differs",
+            ));
+        }
+        let value = VolumeRestoreSource {
+            capture: capture.clone(),
+            reference: observed.reference,
+            destination: self.managed_store().map_err(known_error)?.store_id(),
+        };
+        value.validate()?;
+        Ok(value)
+    }
+
+    pub(in crate::lifecycle) async fn volume_restore_drive(
+        &self,
+        binding: VolumeRestoreBinding,
+        action: VolumeRestoreAction,
+    ) -> std::result::Result<super::super::manager::VolumeRestoreDrive, ApiError> {
+        let result: Result<_> = async {
+            let binding_sha256 = binding.fingerprint()?;
+            let source = &binding.source;
+            let snapshots = self.capture_store(Some(source.capture.store), false)?;
+            let store = self.managed_store()?;
+            if store.store_id() != source.destination {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "original restore destination store changed",
+                )
+                .into());
+            }
+            let timeout = Duration::from_secs(
+                self.inner
+                    .cfg
+                    .volume_snapshots
+                    .as_ref()
+                    .ok_or_else(|| invalid("original volume snapshot configuration is absent"))?
+                    .copy_timeout_seconds,
+            );
+            // The semaphore is shared with capture and stays alive in the
+            // producer, including when the original RPC reply is lost.
+            let permit = self
+                .inner
+                .capture_slot
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| {
+                    ApiError::new(
+                        ErrorCode::BackendUnavailable,
+                        "native volume import or capture is busy",
+                    )
+                })?;
+            if action == VolumeRestoreAction::Start {
+                let observed = self
+                    .volume_snapshot_publication(
+                        &source.capture.request,
+                        Some(source.capture.store),
+                    )
+                    .await?;
+                if observed.reference != source.reference {
+                    return Err(ApiError::new(
+                        ErrorCode::Conflict,
+                        "original restore source publication changed",
+                    )
+                    .into());
+                }
+            }
+            let outcome = tokio::task::spawn_blocking(move || -> Result<_> {
+                let _original = permit;
+                match action {
+                    VolumeRestoreAction::Start => {
+                        let pin = snapshots.read(&binding.source.reference)?;
+                        let max_bytes = binding
+                            .slots
+                            .iter()
+                            .map(|slot| slot.volume.spec.capacity_bytes)
+                            .sum();
+                        store.start_bound_restore(
+                            &binding,
+                            &pin,
+                            VolumeSnapshotCopyPolicy { max_bytes, timeout },
+                        )
+                    }
+                    VolumeRestoreAction::Reconcile => {
+                        store.reconcile_bound_restore(&binding, timeout)
+                    }
+                }
+            })
+            .await??;
+            Ok(super::super::manager::VolumeRestoreDrive {
+                binding_sha256,
+                outcome,
+            })
         }
         .await;
         result.map_err(known_error)

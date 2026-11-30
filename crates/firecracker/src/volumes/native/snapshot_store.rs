@@ -67,6 +67,10 @@ pub struct VolumeSnapshotReadLease {
 }
 
 impl VolumeSnapshotReadLease {
+    pub(crate) fn store_id(&self) -> Uuid {
+        self.root.store()
+    }
+
     pub fn manifest(&self) -> &VolumeSnapshotManifest {
         &self.publication.manifest
     }

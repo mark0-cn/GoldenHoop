@@ -31,6 +31,7 @@ mod upgrade;
 pub(crate) use aliases::{NativeNamedVolumeBoot, VolumeBootBinding, volume_probe_mount_identity};
 pub use boot::{NativePreparedVolumeBoot, NativeVolumeBootPreparationObservation};
 pub use prepared::{NativeMountPreparationObservation, NativePreparedAttachment};
+pub(crate) use restore::BoundVolumeRestoreOutcome;
 pub use snapshot_store::{
     VolumeSnapshotCapture, VolumeSnapshotPhase, VolumeSnapshotReadLease, VolumeSnapshotStatus,
     VolumeSnapshotStore, VolumeSnapshotStorePolicy, VolumeSnapshotVmControl,
