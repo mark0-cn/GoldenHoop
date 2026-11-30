@@ -767,7 +767,7 @@ fn has_uid(meta: &ObjectMeta, uid: &str) -> bool {
     !uid.is_empty() && meta.uid.as_deref() == Some(uid)
 }
 
-fn dns_name(value: &str) -> bool {
+pub(crate) fn dns_name(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 253
         && value.split('.').all(|label| {

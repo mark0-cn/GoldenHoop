@@ -214,3 +214,70 @@ install it into the kind control-plane **node**. Set `GH_KIND_NODE_EXEC_BINARY`
 to its path inside that node along with the activation fixture settings. The
 test creates a short-lived read-only credential inside the control node, then
 checks its denied API operations and executes against the released Pod.
+
+## Private node routing
+
+`goldenhoop-kube-node-route` connects a trusted control process to an
+administrator-managed Linux node. Both sides use the scoped reader identity
+and the original installation scope. The router looks up the released Pod
+by UID, then uses its observed node from an administrator-owned registry.
+It does not use a Pod address, annotation or caller-provided destination.
+
+The internal Tonic connection requires mutual TLS. The control process
+checks the expected node's CA, DNS name and leaf certificate SHA-256.
+The worker validates the control certificate's CA and requires its leaf
+fingerprint in its own allowlist. Use separate private trust roots for the
+two roles and distinct node certificates. The worker binds the request to
+its own node name, installation, namespace UID, Pod UID and the full native
+container ID observed by the control process. Any mismatch is rejected
+before CRI dispatch.
+
+The router's registry is a JSON array, for example:
+
+```json
+[
+  {
+    "node": "worker-1",
+    "address": "192.0.2.10:38463",
+    "tlsName": "worker-1.internal.example",
+    "certificateSha256": "<64 hexadecimal characters of the DER leaf certificate hash>"
+  }
+]
+```
+
+Keep the server key, controller key, kubeconfig and containerd socket in the
+trusted processes. Bind the worker on a private infrastructure interface.
+Configure the registry independently of workload input and restart the
+router/worker with revised trust during certificate rotation. The worker can
+accept an overlap of authorized controller leaf fingerprints during rotation.
+
+```sh
+goldenhoop-kube-node-route --scope scope.json --kubeconfig reader.conf serve \
+  --node worker-1 --listen 192.0.2.10:38463 --controller-ca controllers-ca.pem \
+  --controller-certificate-sha256 <controller-leaf-sha256> \
+  --certificate worker-1.pem --key worker-1.key
+
+goldenhoop-kube-node-route --scope scope.json --kubeconfig reader.conf exec \
+  --routes nodes.json --node-ca nodes-ca.pem --certificate controller.pem \
+  --key controller.key --allocation ghp-<sandbox-id-without-hyphens> \
+  --pod-uid <original-Pod-UID> --timeout-seconds 10 -- /usr/bin/id
+```
+
+A confirmed result retains the native exit code and separate output bytes.
+A missing or unregistered route has no fallback. Losing a reply after
+dispatch leaves the result unconfirmed; the router never replays it.
+This internal unary contract does not establish the public Gateway,
+resumable events or disconnected execution recovery.
+
+To reproduce the two-node extension of the real fixture, use a disposable
+`gh-m5-route-*` kind cluster with a control-plane node and one worker.
+Cordon the worker and remove the control-plane `NoSchedule` taint in this
+fixture. This leaves the control-plane node eligible to host the guarded Pod
+while the other node sends the controller requests.
+Install the node route binary at the same path on both nodes, and set
+`GH_KIND_NODE_ROUTE_BINARY`, `GH_KIND_NODE_ROUTE_PRIMARY_IP` and
+`GH_KIND_NODE_ROUTE_SECONDARY_IP` in addition to the local executor fixture
+settings above. The test creates temporary CA and leaf keys, sends the
+requests from the worker node, and checks forbidden dispatches in the
+original Pod. The fixture listeners, test kubeconfigs and keys are scoped
+to these two nodes. Delete the kind cluster after either outcome.

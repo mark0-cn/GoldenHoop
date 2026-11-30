@@ -30,7 +30,12 @@ pub(super) async fn verify(admin: Config, fixture: &Fixture, image: &str) {
     admission::await_active(fixture, &scope, &replacement_case).await;
     Box::pin(verify_replacement(fixture, &reconciler, &replacement_case)).await;
 
-    let original = allocation(fixture, &scope, image, 45).await;
+    let ttl = if env::var_os("GH_KIND_NODE_ROUTE_BINARY").is_some() {
+        80
+    } else {
+        45
+    };
+    let original = allocation(fixture, &scope, image, ttl).await;
     let name = original.name_any();
     assert_eq!(reconciler.reconcile(&name).await.unwrap(), Outcome::Gated);
     let gated = fixture.pods.get(&name).await.unwrap();
@@ -160,7 +165,7 @@ pub(super) async fn verify(admin: Config, fixture: &Fixture, image: &str) {
         Err(env::VarError::NotPresent) => None,
         Err(error) => panic!("invalid fixture binary path: {error}"),
     };
-    timeout(Duration::from_secs(58), async {
+    timeout(Duration::from_secs(ttl as u64 + 13), async {
         loop {
             if status(fixture, &name).await.phase == AllocationPhase::Collected {
                 assert!(fixture.pods.get_opt(&name).await.unwrap().is_none());

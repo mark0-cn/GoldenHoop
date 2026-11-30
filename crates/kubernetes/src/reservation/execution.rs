@@ -7,6 +7,7 @@ pub(crate) struct ExecutionTarget {
     pub(crate) name: String,
     pub(crate) pod_uid: String,
     pub(crate) container_id: String,
+    pub(crate) node: String,
     pub(crate) expires_at: DateTime<Utc>,
 }
 
@@ -17,12 +18,10 @@ impl Reconciler {
         &self,
         name: &str,
         uid: &str,
-        node: &str,
     ) -> Result<ExecutionTarget, NodeExecError> {
         if !name
             .strip_prefix("ghp-")
             .is_some_and(|id| id.len() == 32 && lower_hex(id))
-            || !dns_name(node)
         {
             return Err(NodeExecError::Intent);
         }
@@ -58,15 +57,19 @@ impl Reconciler {
             .ok_or(NodeExecError::OriginalUnavailable)?;
         intent.owned_uid(&pod)?;
         intent.require_released(&pod, &allocation.spec)?;
-        if pod.spec.as_ref().and_then(|spec| spec.node_name.as_deref()) != Some(node) {
-            return Err(NodeExecError::OriginalUnavailable);
-        }
+        let node = pod
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.node_name.as_deref())
+            .filter(|name| dns_name(name))
+            .ok_or(NodeExecError::OriginalUnavailable)?;
         let container_id = running_id(&pod).ok_or(NodeExecError::OriginalUnavailable)?;
         Ok(ExecutionTarget {
             namespace: self.scope.namespace.clone(),
             name: name.into(),
             pod_uid: uid.into(),
             container_id: container_id.into(),
+            node: node.into(),
             expires_at: allocation.spec.expires_at,
         })
     }

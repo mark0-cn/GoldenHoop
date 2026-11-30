@@ -1,5 +1,16 @@
 # Progress
 
+A private Tonic route now uses the Kubernetes placement of the original
+released Pod and verifies the worker and controller TLS identities. The
+[two-node kind fixture](evidence/m5-kubernetes-node-route-kind.json)
+sent requests from the second node and received an exact exit code and output
+from the original workload. A missing mapping, an authenticated worker with
+the wrong node identity and unregistered certificates were refused. After
+the timeout reported an unconfirmed result, the workload showed just one
+dispatch. The original allocation was collected at TTL; both listeners,
+credentials, fixture nodes, their volumes and images were removed. The
+public Gateway, streaming and durable execution recovery remain unverified.
+
 Trusted Linux nodes can now execute a bounded command in the original released
 Kubernetes workload. The node checks the Pod UID, guarded state and native
 gVisor container before calling CRI. The [real kind fixture](evidence/m5-kubernetes-node-exec-kind.json)
