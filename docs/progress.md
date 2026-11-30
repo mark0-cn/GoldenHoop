@@ -1,5 +1,15 @@
 # Progress
 
+Configured Firecracker volumes pass all 17 original hardware cases
+in [KVM run 46344941241](evidence/m4-native-volume-mount-46344941241-archive.json), with Complete collection and
+[full CI 46342352696](evidence/m4-native-volume-mount-ci-46342352696.json). Eight 48-byte names boot with
+four read-write and four read-only mounts. The guest observes
+1455 command-line bytes, including a 895-byte volume plan.
+The original format-1 producer, refusal at an open lease,
+settled upgrade, preserved backing bytes and original lease history are verified.
+The [acceptance record](evidence/m4-native-volume-mount-migration-kvm-acceptance.json) covers the tested profile.
+Volume snapshots, public volume operations and combined M4 through M6 remain required.
+
 The 17-case native volume fixture builds the old format-1 producer from
 the [accepted original runtime source](evidence/m4-native-volume-46272720630-archive.json).
 It uses the old producer to format the first two volumes and reserve a real
