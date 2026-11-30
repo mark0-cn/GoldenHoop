@@ -107,12 +107,17 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
             assert result.code == expected, (method, route, result.code, value)
         return value
 
-    def wait(route, state, timeout=120):
+    def wait(route, state, timeout=120, starting=None):
         deadline = time.monotonic() + timeout
         while True:
             value = http('GET', route)
             if value['state'] == state:
                 return value
+            if starting is not None and (data/'records'/f'{starting}.json').exists():
+                original = journal(starting)
+                if original['phase'] in ('vm_collected', 'collected') and not original['ever_ready']:
+                    report['observations']['first_failed_boot'] = dict(api=value, original=original)
+                    raise AssertionError(f"original start closed before readiness: {original['error']}")
             assert value['state'] not in ('failed', 'cancelled', 'timed_out') and time.monotonic() < deadline, value
             time.sleep(.08)
 
@@ -140,6 +145,20 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
     def disk(volume):
         return store / uuid.UUID(volume).hex[:2] / f'volume-{volume}.disk'
 
+    def ext4_state(volume, backing):
+        fd = os.open(disk(volume), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            inode = os.fstat(fd)
+            assert (inode.st_dev, inode.st_ino, inode.st_size) == (backing.st_dev, backing.st_ino, backing.st_size)
+            block = os.pread(fd, 1024, 1024)
+        finally:
+            os.close(fd)
+        assert len(block) == 1024 and block[0x38:0x3a] == b'\x53\xef'
+        state = int.from_bytes(block[0x3a:0x3c], 'little')
+        features = int.from_bytes(block[0x60:0x64], 'little')
+        return dict(state=state, incompatible_features=features,
+                    clean=(state & 3) == 1 and not bool(features & 4))
+
     def boot_request(volume, read_only=False):
         return dict(profile='local-firecracker', image=selected_image, ttl_seconds=300,
                     resources=dict(cpu_millis=500, memory_bytes=256*1024**2, pids=32),
@@ -149,7 +168,7 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
     def boot(body, key):
         accepted = http('POST', '/v1/sandboxes', body, key, 202)
         sid = accepted['sandbox']['id']; sandboxes.add(sid)
-        wait('/v1/operations/' + accepted['operation']['id'], 'succeeded')
+        wait('/v1/operations/' + accepted['operation']['id'], 'succeeded', starting=sid)
         assert http('GET', '/v1/sandboxes/' + sid)['state'] == 'running'
         return sid, accepted
 
@@ -211,6 +230,7 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
         assert probe['checked'] and probe['closure']['backing']['backing_absent'] is True
         assert probe['closure']['lease']['closed'] is True and not disk(probe['volume']['volume']).exists()
         probe_absent = absent(journal(probe['sandbox']['id']))
+        report['observations'].update(profiles=profiles, probe=probe, probe_absence=probe_absent)
         report['cases'].append('real_installed_runtime_capability_requires_original_probe_volume_and_vm_collection')
 
         spec = dict(profile='local-firecracker', capacity_bytes=16*1024**2)
@@ -237,8 +257,14 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
         old = journal(original)
         selected(old, volume)
         assert not old['volume_boot']['guest']['devices'][0]['read_only']
+        mounted_ext4 = ext4_state(volume, backing)
+        report['observations'].update(writer=old, writer_mounted_ext4=mounted_ext4)
         first_absence = terminate(original)
         assert disk(volume).stat().st_ino == backing.st_ino and http('GET', '/v1/volumes/' + volume)['state'] == 'ready'
+        closed_ext4 = ext4_state(volume, backing)
+        report['observations'].update(writer_absence=first_absence, writer_collected_ext4=closed_ext4,
+                                      writer_collected_journal=journal(original))
+        assert closed_ext4['clean'], 'original writer did not leave clean ext4 for read-only boot'
 
         reader, _ = boot(boot_request(volume, True), 'reader')
         assert reader != original
@@ -279,12 +305,16 @@ else:
         assert image_job()['phase'] == 'collected'
         prepared.assert_artifact_absent()
         report['cases'].append('selected_prepared_image_and_exact_volume_readback_survive_manager_and_worker_restart_after_image_gc')
-        report['observations'].update(profiles=profiles, probe=probe, probe_absence=probe_absent,
-            volume=settled, writer=old, reader=reader_record, writer_absence=first_absence,
-            reader_absence=second_absence)
+        report['observations'].update(volume=settled, reader=reader_record, reader_absence=second_absence)
         report['result'] = 'passed'
     except Exception as error:
         report.update(error=f'{type(error).__name__}: {error}', traceback=traceback.format_exc())
+        path = public/'worker.log'
+        if path.exists():
+            with path.open('rb') as original_log:
+                distinct = list(dict.fromkeys(original_log.read(256*1024).decode(errors='replace')
+                                               .replace(token, '[fixture token]').splitlines()))
+            report['observations']['worker_first_diagnostics'] = [line[:1800] for line in distinct[:24]]
     finally:
         errors = []
         if endpoint and processes.get('worker') and processes['worker'].poll() is None:

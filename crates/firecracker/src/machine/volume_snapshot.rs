@@ -104,6 +104,48 @@ impl Machine {
         )?)
     }
 
+    /// A requested stop can leave the original ext4 volumes clean for a
+    /// subsequent read-only consumer. Do this after durable collection intent
+    /// and never thaw or resume the workload afterwards.
+    pub(crate) async fn quiesce_volumes_for_stop(&self) -> Result<()> {
+        let record = self.record();
+        if record.volume_boot.as_ref().is_none_or(|binding| {
+            !binding
+                .requests
+                .iter()
+                .any(|attachment| !attachment.read_only)
+        }) || !record.ever_ready
+            || record.capture_hold.is_some()
+            || record.rootfs_hold.is_some()
+            || record.volume_snapshot_hold.is_some()
+        {
+            return Ok(());
+        }
+        if record.phase != "collecting" {
+            return Err(invalid("volume shutdown requires durable collection intent").into());
+        }
+        self.verify_volume_mounts()?;
+        let api = self.api()?;
+        if api.instance_info().await?.state != InstanceState::Running {
+            return Err(
+                invalid("original volume VM cannot be quiesced without being resumed").into(),
+            );
+        }
+        let agent = self.volume_snapshot_agent(api)?;
+        let info = agent.control_info().await?;
+        self.validate_volume_guest(&info)?;
+        if info.pids != record.resources.pids {
+            return Err(invalid("volume shutdown guest task budget changed").into());
+        }
+        let original = info
+            .volumes
+            .ok_or_else(|| invalid("volume shutdown has no observed mounts"))?;
+        agent
+            .volume_barrier(&original, Uuid::new_v4(), Quiesce)
+            .await?;
+        Ok(())
+    }
+
     pub(crate) async fn volume_snapshot_intent(
         &self,
         capture: Uuid,
