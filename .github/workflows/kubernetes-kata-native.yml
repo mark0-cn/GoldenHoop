@@ -11,6 +11,7 @@ on:
       - 'crates/kubernetes/src/kata.rs'
       - 'crates/kubernetes/src/kata/**'
       - 'crates/kubernetes/src/cri.rs'
+      - 'crates/kubernetes/src/cri/**'
       - 'crates/kubernetes/src/bin/node_route.rs'
 permissions:
   contents: read

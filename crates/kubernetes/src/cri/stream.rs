@@ -168,6 +168,8 @@ mod tests {
         let url = format!("http://{}/exec/abcdef_1", listener.local_addr().unwrap());
         let worker = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
+            // The tungstenite callback fixes the rejection response type.
+            #[allow(clippy::result_large_err)]
             let mut stream =
                 tokio_tungstenite::accept_hdr_async(socket, |_: &Request, mut reply: Response| {
                     reply
