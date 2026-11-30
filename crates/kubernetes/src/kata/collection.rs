@@ -9,50 +9,48 @@ use std::{
 
 use k8s_openapi::api::core::v1::Pod;
 use kube::{Api, ResourceExt};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::{
     KataObservationError, KataQemuWorkload, OBSERVATION_BUDGET, host, runtime_identity, timeout,
 };
 use crate::{
-    Reconciler, Scope,
+    KataVmWitness, Reconciler, Scope,
     cri::Cri,
     kata_cni::lease_path,
+    kata_receipt::CniLease,
     reservation::{dns_name, native_id},
 };
 use uuid::Uuid;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct KataVmWitness {
-    pub(super) installation_id: Uuid,
-    pub(super) namespace_uid: String,
-    pub(super) node: String,
-    pub(super) pod: String,
-    pub(super) pod_uid: Uuid,
-    pub(super) runtime_class: String,
-    pub(super) runtime_class_uid: String,
-    pub(super) runtime_id: String,
-    pub(super) sandbox_id: String,
-    pub(super) init_container_id: String,
-    pub(super) qemu_pid: u32,
-    pub(super) qemu_start_ticks: u64,
-    pub(super) shim_pid: u32,
-    pub(super) shim_start_ticks: u64,
-    pub(super) network: CniLease,
-}
-
 impl KataVmWitness {
-    fn matches(&self, scope: &Scope, workload: &KataQemuWorkload) -> bool {
+    pub(crate) fn matches(&self, scope: &Scope, workload: &KataQemuWorkload) -> bool {
+        self.identifies(
+            scope,
+            &workload.node,
+            &workload.pod,
+            workload.pod_uid,
+            &workload.runtime_class,
+        )
+    }
+
+    pub(crate) fn identifies(
+        &self,
+        scope: &Scope,
+        node: &str,
+        pod: &str,
+        pod_uid: Uuid,
+        class: &str,
+    ) -> bool {
         self.installation_id == scope.installation_id
             && self.namespace_uid == scope.namespace_uid
-            && self.node == workload.node
+            && self.node == node
             && dns_name(&self.node)
-            && self.pod == workload.pod
+            && self.pod == pod
             && dns_name(&self.pod)
-            && self.pod_uid == workload.pod_uid
+            && self.pod_uid == pod_uid
             && !self.pod_uid.is_nil()
-            && self.runtime_class == workload.runtime_class
+            && self.runtime_class == class
             && scope.runtime_classes.get(&self.runtime_class) == Some(&self.runtime_class_uid)
             && native_id(&self.runtime_id)
             && native_id(&self.sandbox_id)
@@ -75,13 +73,6 @@ impl KataVmWitness {
             shim_start_ticks: self.shim_start_ticks,
         }
     }
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct CniLease {
-    namespace: Uuid,
-    address: Ipv4Addr,
 }
 
 impl CniLease {

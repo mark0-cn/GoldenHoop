@@ -13,16 +13,18 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::{
-    ReconcileError, Reconciler,
+    KataVmWitness, ReconcileError, Reconciler,
     cri::Cri,
+    kata_receipt::CniLease,
+    node_route::KataStep,
     node_route::runtime_identity,
-    reservation::{CONTAINER, KATA_QEMU_HANDLER, digest_pinned, dns_name, native_id},
+    reservation::{CONTAINER, KATA_QEMU_HANDLER, KataNodeKey, digest_pinned, dns_name, native_id},
 };
 
 mod collection;
 mod host;
 mod startup;
-pub use collection::{KataCollectionReceipt, KataVmWitness, confirm_kata_collection_on_node};
+pub use collection::{KataCollectionReceipt, confirm_kata_collection_on_node};
 
 const OBSERVATION_BUDGET: Duration = Duration::from_secs(24);
 
@@ -109,6 +111,7 @@ struct Startup<'a> {
     guard_image: &'a str,
     guest_image: &'a Path,
     authorize: Option<&'a KataVmWitness>,
+    fence: Option<&'a KataNodeKey>,
 }
 
 /// Read the paused guard and persist its original VM and resource evidence
@@ -128,6 +131,7 @@ pub async fn prepare_kata_start_on_node(
             guard_image,
             guest_image,
             authorize: None,
+            fence: None,
         }),
     )
     .await
@@ -152,9 +156,69 @@ pub async fn authorize_kata_start_on_node(
             guard_image,
             guest_image,
             authorize: Some(original),
+            fence: None,
         }),
     )
     .await
+}
+
+pub(crate) async fn authorize_kata_start_routed(
+    reader: &Reconciler,
+    socket: &Path,
+    workload: KataQemuWorkload,
+    guard_image: &str,
+    guest_image: &Path,
+    original: &KataVmWitness,
+    key: &KataNodeKey,
+) -> Result<KataQemuObservation, KataObservationError> {
+    observe_bounded(
+        reader,
+        socket,
+        workload,
+        Some(Startup {
+            guard_image,
+            guest_image,
+            authorize: Some(original),
+            fence: Some(key),
+        }),
+    )
+    .await
+}
+
+pub(crate) async fn confirm_kata_started(
+    reader: &Reconciler,
+    socket: &Path,
+    workload: KataQemuWorkload,
+    original: &KataVmWitness,
+) -> Result<String, KataObservationError> {
+    if !original.matches(&reader.scope, &workload) {
+        return Err(KataObservationError::Witness);
+    }
+    timeout(OBSERVATION_BUDGET, async {
+        let pod = Api::<Pod>::namespaced(reader.client.clone(), &reader.scope.namespace);
+        let before = startup::started_workload(&pod.get(&original.pod).await?, original)
+            .ok_or(KataObservationError::Placement)?;
+        let current = observe(reader, socket, workload, None).await?;
+        if current.pod_uid != original.pod_uid
+            || current.container_id != before
+            || current.sandbox_id != original.sandbox_id
+            || current.runtime_id != original.runtime_id
+            || current.qemu_pid != original.qemu_pid
+            || current.qemu_start_ticks != original.qemu_start_ticks
+            || current.shim_pid != original.shim_pid
+            || current.shim_start_ticks != original.shim_start_ticks
+        {
+            return Err(KataObservationError::Witness);
+        }
+        if startup::started_workload(&pod.get(&original.pod).await?, original).as_deref()
+            != Some(&before)
+        {
+            return Err(KataObservationError::Placement);
+        }
+        Ok(before)
+    })
+    .await
+    .map_err(|_| KataObservationError::Deadline)?
 }
 
 async fn observe_bounded(
@@ -230,11 +294,7 @@ async fn observe(
             .as_deref()
             .ok_or(KataObservationError::NetworkNamespace)?;
         startup::detached(original, &sandbox.id, netns, check.guest_image).await?;
-        Some(collection::CniLease::capture(
-            netns,
-            sandbox.ipv4,
-            &sandbox.id,
-        )?)
+        Some(CniLease::capture(netns, sandbox.ipv4, &sandbox.id)?)
     } else {
         None
     };
@@ -278,7 +338,7 @@ async fn observe(
             .as_deref()
             .ok_or(KataObservationError::NetworkNamespace)?;
         startup::detached(original, &sandbox.id, netns, check.guest_image).await?;
-        let current_network = collection::CniLease::capture(netns, sandbox.ipv4, &sandbox.id)?;
+        let current_network = CniLease::capture(netns, sandbox.ipv4, &sandbox.id)?;
         if network.as_ref() != Some(&current_network) {
             return Err(KataObservationError::NetworkLease);
         }
@@ -308,9 +368,26 @@ async fn observe(
             if &witness != recorded {
                 return Err(KataObservationError::Witness);
             }
+            if let Some(key) = check.fence {
+                let fenced = reader.kata_node_target(key, KataStep::Authorize).await?;
+                if !fenced
+                    .status
+                    .as_ref()
+                    .and_then(|status| status.kata_binding.as_ref())
+                    .is_some_and(|binding| &binding.vm == recorded)
+                    || runtime_identity(socket).await.ok().as_deref() != Some(&runtime)
+                    || chrono::Utc::now() + chrono::TimeDelta::seconds(8) >= fenced.spec.expires_at
+                {
+                    return Err(KataObservationError::Witness);
+                }
+            }
             cri.authorize_kata_guard(container_id.clone())
                 .await
                 .map_err(|_| KataObservationError::Authorization)?;
+        } else {
+            cri.check_kata_guard_ready(container_id.clone())
+                .await
+                .map_err(|_| KataObservationError::Placement)?;
         }
         Some(witness)
     } else {

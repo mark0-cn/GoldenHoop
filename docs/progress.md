@@ -14,11 +14,10 @@ fixture's 3 GiB mount and restoration and collection of the fixture.
 The reservation controller accepts the same exact Kata handler.
 Administrators can select a disconnected Kata reservation profile by
 pinning its RuntimeClass and startup guard digest. The controller records
-the original Pod with its guard and leaves it unscheduled. Admission
-rejects changes to the approved guard and early scheduling, including
-requests from the Operator. The guarded reservation can still expire and
-be collected. Kata workload dispatch through the node route and public
-capability registration remain separate milestones.
+the original Pod with its guard and leaves passive reservations unscheduled.
+Admission rejects changes to the approved guard and early scheduling of
+passive reservations, including requests from the Operator. A guarded
+reservation can still expire and be collected.
 The focused local Kubernetes v1.36.4 kind fixture recorded its original
 Pod, denied a scheduling gate removal dry run from the Operator account
 and collected the original unbound Pod at expiry. The Linux Kubernetes
@@ -48,7 +47,7 @@ at `dacffd8` refused ordinary CNI and a different guard digest. It observed
 the same QEMU and shim processes before authorization and after the
 workload became ready. Its [receipt](evidence/m5-kubernetes-kata-startup-46534159590.json)
 also records cleanup of the original VM, CRI objects, CNI resources and
-the test cluster. The public Operator path remains gated.
+the test cluster. The public Gateway does not advertise Kata.
 The [first startup run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46529192282)
 stopped while copying the OCI archive into kind's /run tmpfs. Copying
 through the disposable node's ordinary root filesystem was verified on
@@ -71,9 +70,27 @@ original Pod, VM and shim epochs, CRI records, state paths, network
 namespace, and original IPAM lease are all gone on the same runtime.
 The hardware fixture compares this receipt against independent inventory
 and checks that a live VM or a different Pod cannot be recorded as collected.
-Linux built the updated node binary and passed 11 Kubernetes crate tests.
-Three backend tests were skipped locally; the new receipt still requires
-the real Kata hardware run.
+The [native collection run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46536122609)
+at `3bdf4df` passed those checks and rejected a changed startup witness.
+The [raw report](evidence/m5-kubernetes-kata-collection-46536122609.json)
+ties the verified collection to the same original Pod, VM, and runtime.
+
+The Operator now has an internal Kata lifecycle for allocations that
+explicitly require native collection. The node worker uses the existing
+certificate pins and only accepts fixed Kata operations. It independently
+reads the original allocation and rejects changes to its generation, UID,
+or resource version, and refuses authorization near expiry. The Operator
+records the node certificate and VM witness before the single authorization
+attempt. After interruption it observes the same guard exit, running
+workload, and VM epoch before recording release. It retains the allocation
+until it receives collection evidence from the original worker. A bound Pod
+without a recoverable VM witness remains pending and cannot free capacity.
+The updated Linux Operator, node worker, and guard built and 11 Kubernetes
+crate tests passed. Local kind accepted the new CRD and admission objects,
+refused early scheduling for a passive reservation, and collected the
+original unbound Pod at expiry. The routed hardware case still needs to confirm that an
+unregistered certificate leaves the guard held and that restart preserves
+the original collection identity. Public Kata capability remains unregistered.
 
 The [first hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46517102624)
 passed the same-handler runc refusal and collected its disposable cluster,

@@ -27,10 +27,15 @@ use uuid::Uuid;
 use crate::guard::{
     GvisorLoopback, KataDetached, LOOPBACK_HANDLER, init_container, kata_init_container,
 };
+use crate::kata_receipt::{KataCollection, KataVmBinding};
 use crate::supervisor::{self, AGENT_ANNOTATION, AGENT_MODE};
 
 #[cfg(target_os = "linux")]
 mod execution;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod kata_lifecycle;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) use kata_lifecycle::KataNodeKey;
 mod termination;
 #[cfg(test)]
 mod tests;
@@ -39,6 +44,7 @@ pub(crate) use execution::{ExecutionTarget, HostBudget, InventoryTarget, native_
 #[cfg(target_os = "linux")]
 pub(crate) use termination::terminal_receipt;
 pub(crate) use termination::{EXIT_ANNOTATION, EXIT_FINALIZER, EXIT_MODE};
+pub(crate) const KATA_EXIT_MODE: &str = "containerd-kata-qemu-v1";
 pub use termination::{NativePodBinding, NativePodExit, PodTerminationReceipt};
 
 pub(crate) const GROUP: &str = "goldenhoop.io";
@@ -119,6 +125,10 @@ pub struct AllocationSpec {
 }
 
 impl AllocationSpec {
+    pub(crate) fn managed_kata(&self) -> bool {
+        self.isolation == Isolation::Kata && self.activate && self.confirm_native_exit
+    }
+
     pub(crate) fn valid_host_task_limit(&self) -> bool {
         self.host_task_limit.is_none_or(|limit| {
             self.supervised_agent && self.cpu_millis >= 50 && (64..=32_768).contains(&limit)
@@ -150,6 +160,13 @@ pub struct AllocationStatus {
     pub native_binding: Option<NativePodBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub termination: Option<PodTerminationReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kata_binding: Option<KataVmBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 64, max = 64))]
+    pub kata_workload_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kata_collection: Option<KataCollection>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub volume_mounts_collected: bool,
 }
@@ -158,7 +175,23 @@ impl AllocationStatus {
     pub(crate) fn closed(&self, spec: &AllocationSpec) -> bool {
         self.phase == AllocationPhase::Collected
             && (spec.volume_mounts.is_empty() || self.volume_mounts_collected)
-            && if spec.confirm_native_exit {
+            && if spec.managed_kata() {
+                match (
+                    self.pod_uid.as_deref(),
+                    self.node_name.as_deref(),
+                    self.kata_collection,
+                ) {
+                    (None, None, None) | (Some(_), None, Some(KataCollection::Unbound)) => {
+                        self.kata_binding.is_none() && self.kata_workload_id.is_none()
+                    }
+                    (Some(uid), Some(node), Some(KataCollection::Native)) => {
+                        self.kata_binding.as_ref().is_some_and(|binding| {
+                            binding.vm.pod_uid.to_string() == uid && binding.vm.node == node
+                        })
+                    }
+                    _ => false,
+                }
+            } else if spec.confirm_native_exit {
                 match self.pod_uid.as_deref() {
                     None => {
                         self.node_name.is_none()
@@ -201,7 +234,7 @@ pub fn allocation_crd() -> CustomResourceDefinition {
     }]);
     schema.x_kubernetes_validations = Some(vec![
         ValidationRule {
-            rule: "!(has(self.spec.confirmNativeExit) && self.spec.confirmNativeExit &&
+            rule: "!(self.spec.isolation != 'kata' && has(self.spec.confirmNativeExit) && self.spec.confirmNativeExit &&
                    has(self.status) && self.status.phase == 'collected' &&
                    has(self.status.podUid)) ||
                    (has(self.status.termination) &&
@@ -213,6 +246,32 @@ pub fn allocation_crd() -> CustomResourceDefinition {
             message: Some("collection requires the original Pod exit receipt".into()),
             ..Default::default()
         },
+        ValidationRule {
+            rule: "!(self.spec.isolation == 'kata' && has(self.spec.confirmNativeExit) &&
+                    self.spec.confirmNativeExit && has(self.status) &&
+                    self.status.phase == 'collected' && has(self.status.podUid)) ||
+                   (has(self.status.kataCollection) &&
+                    ((self.status.kataCollection == 'unbound' && !has(self.status.nodeName) &&
+                      !has(self.status.kataBinding)) ||
+                     (self.status.kataCollection == 'native' && has(self.status.kataBinding) &&
+                      has(self.status.nodeName) &&
+                      self.status.kataBinding.vm.podUid == self.status.podUid &&
+                      self.status.kataBinding.vm.node == self.status.nodeName)))".into(),
+            message: Some("Kata collection requires the original VM receipt or an unbound Pod".into()),
+            ..Default::default()
+        },
+        ValidationRule {
+            rule: "!(self.spec.isolation == 'kata' && has(self.status) && self.status.phase == 'released') ||
+                   (has(self.status.kataBinding) && has(self.status.kataWorkloadId) &&
+                    has(self.status.podUid) && has(self.status.nodeName) &&
+                    self.status.kataBinding.vm.podUid == self.status.podUid &&
+                    self.status.kataBinding.vm.node == self.status.nodeName)".into(),
+            message: Some("Kata release requires the verified original workload".into()),
+            ..Default::default()
+        },
+        monotone_status_field("kataBinding"),
+        monotone_status_field("kataWorkloadId"),
+        monotone_status_field("kataCollection"),
         ValidationRule {
             rule: "!has(oldSelf.status) || !has(oldSelf.status.termination) ||
                     (has(self.status) && has(self.status.termination) &&
@@ -239,6 +298,18 @@ pub fn allocation_crd() -> CustomResourceDefinition {
         },
     ]);
     crd
+}
+
+fn monotone_status_field(field: &str) -> ValidationRule {
+    ValidationRule {
+        rule: format!(
+            "!has(oldSelf.status) || !has(oldSelf.status.{field}) ||
+                      (has(self.status) && has(self.status.{field}) &&
+                       self.status.{field} == oldSelf.status.{field})"
+        ),
+        message: Some(format!("the recorded {field} cannot change")),
+        ..Default::default()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -409,6 +480,10 @@ impl Reconciler {
                 if allocation.spec.confirm_native_exit && !self.has_exit_route() {
                     return Err(ReconcileError::Isolation);
                 }
+                #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+                if allocation.spec.managed_kata() {
+                    return Err(ReconcileError::Isolation);
+                }
                 if !guarded {
                     let mut next = finalizers.to_vec();
                     next.push(FINALIZER.into());
@@ -505,6 +580,20 @@ impl Reconciler {
                     return Err(ReconcileError::Ownership);
                 }
                 let original = observed.filter(|pod| has_uid(&pod.metadata, &uid));
+                if allocation.spec.managed_kata() {
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                    return Box::pin(self.reconcile_kata(
+                        &allocations,
+                        &mut allocation,
+                        &pods,
+                        &intent,
+                        original.as_ref(),
+                        namespace.metadata.deletion_timestamp.is_some(),
+                    ))
+                    .await;
+                    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+                    return Err(ReconcileError::Isolation);
+                }
                 let released = if let Some(pod) = original.as_ref() {
                     intent.owned_uid(pod)?;
                     if allocation.spec.confirm_native_exit
@@ -534,6 +623,9 @@ impl Reconciler {
                                 node_name: node.map(str::to_owned),
                                 native_binding,
                                 termination: termination.clone(),
+                                kata_binding: None,
+                                kata_workload_id: None,
+                                kata_collection: None,
                                 volume_mounts_collected: false,
                             },
                         )
@@ -866,7 +958,8 @@ impl Intent {
             || !dns_name(&spec.runtime_class)
             || spec.runtime_class_uid.is_empty()
             || (spec.activate && spec.loopback_guard_image.is_none())
-            || (spec.confirm_native_exit && (!spec.activate || spec.isolation != Isolation::Gvisor))
+            || (spec.confirm_native_exit && !spec.activate)
+            || (spec.managed_kata() && (spec.submission_id.is_some() || spec.supervised_agent))
             || (spec.supervised_agent && !spec.confirm_native_exit)
             || !spec.valid_host_task_limit()
             || !valid_volume_mounts(spec, scope)
@@ -904,9 +997,15 @@ impl Intent {
     }
 
     fn can_release(&self) -> bool {
-        // Kata can only be scheduled once the original VM can be authorized
-        // and collected through the authenticated node route.
         self.activation == Some(Activation::GvisorLoopback)
+            || self.activation == Some(Activation::KataDetached) && self.confirm_native_exit
+    }
+
+    fn exit_mode(&self) -> Option<&'static str> {
+        self.confirm_native_exit.then_some(match self.activation {
+            Some(Activation::KataDetached) => KATA_EXIT_MODE,
+            _ => EXIT_MODE,
+        })
     }
 
     fn owner(&self) -> OwnerReference {
@@ -939,8 +1038,8 @@ impl Intent {
         if let Some(mode) = self.activation {
             annotations.insert(ACTIVATE_ANNOTATION.into(), mode.marker().into());
         }
-        if self.confirm_native_exit {
-            annotations.insert(EXIT_ANNOTATION.into(), EXIT_MODE.into());
+        if let Some(mode) = self.exit_mode() {
+            annotations.insert(EXIT_ANNOTATION.into(), mode.into());
         }
         let mut workload = Container {
             name: CONTAINER.into(),
@@ -1037,8 +1136,7 @@ impl Intent {
                 .get(ACTIVATE_ANNOTATION)
                 .map(String::as_str)
                 == self.activation.map(Activation::marker)
-            && pod.annotations().get(EXIT_ANNOTATION).map(String::as_str)
-                == self.confirm_native_exit.then_some(EXIT_MODE)
+            && pod.annotations().get(EXIT_ANNOTATION).map(String::as_str) == self.exit_mode()
             && pod.annotations().get(AGENT_ANNOTATION).map(String::as_str)
                 == self.supervised_agent.then_some(AGENT_MODE)
     }
@@ -1224,6 +1322,10 @@ async fn write_status(
         .and_then(|status| status.native_binding.clone());
     let volume_mounts_collected =
         phase == AllocationPhase::Collected && !allocation.spec.volume_mounts.is_empty();
+    let previous = allocation.status.as_ref();
+    let kata_binding = previous.and_then(|status| status.kata_binding.clone());
+    let kata_workload_id = previous.and_then(|status| status.kata_workload_id.clone());
+    let kata_collection = previous.and_then(|status| status.kata_collection);
     replace_status(
         api,
         allocation,
@@ -1233,6 +1335,9 @@ async fn write_status(
             node_name,
             native_binding,
             termination,
+            kata_binding,
+            kata_workload_id,
+            kata_collection,
             volume_mounts_collected,
         },
     )

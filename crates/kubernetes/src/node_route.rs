@@ -36,8 +36,14 @@ use crate::{
 };
 
 mod agent;
+#[cfg(target_arch = "x86_64")]
+mod kata;
 mod server;
 
+#[cfg(target_arch = "x86_64")]
+pub use kata::KataNodeConfiguration;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use kata::{KataReply, KataStep};
 pub use server::NodeWorker;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use server::runtime_identity;

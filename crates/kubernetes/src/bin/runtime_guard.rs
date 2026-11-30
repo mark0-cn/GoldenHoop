@@ -12,6 +12,7 @@ fn main() -> ExitCode {
             return match args.as_slice() {
                 [action] if action == "kata-hold" => kata::hold(),
                 [action] if action == "kata-authorize" => kata::authorize(),
+                [action] if action == "kata-ready" => kata::ready(),
                 _ => ExitCode::from(44),
             };
         }
@@ -62,6 +63,7 @@ mod kata {
 
     const GATE: &[u8] = b"goldenhoop-kata-start-v1";
     const REQUEST: &[u8; 9] = b"authorize";
+    const PROBE: &[u8; 9] = b"readiness";
     const ACK: &[u8; 8] = b"accepted";
     const IO: Duration = Duration::from_secs(2);
     const DEADLINE: Duration = Duration::from_secs(180);
@@ -71,7 +73,11 @@ mod kata {
     }
 
     pub(super) fn authorize() -> ExitCode {
-        finish(ask_guard())
+        finish(ask_guard(REQUEST, "kata-start-authorized"))
+    }
+
+    pub(super) fn ready() -> ExitCode {
+        finish(ask_guard(PROBE, "kata-start-ready"))
     }
 
     fn finish(result: io::Result<()>) -> ExitCode {
@@ -109,9 +115,14 @@ mod kata {
                     peer.set_read_timeout(Some(IO))?;
                     peer.set_write_timeout(Some(IO))?;
                     let mut request = [0; REQUEST.len()];
-                    if peer.read_exact(&mut request).is_ok() && &request == REQUEST {
+                    if peer.read_exact(&mut request).is_ok()
+                        && (&request == REQUEST || &request == PROBE)
+                    {
                         require_loopback()?;
                         peer.write_all(ACK)?;
+                        if &request == PROBE {
+                            continue;
+                        }
                         let mut end = [0];
                         if peer.read(&mut end)? == 0 {
                             // Kubernetes reports actual workload startup.
@@ -131,18 +142,18 @@ mod kata {
         ))
     }
 
-    fn ask_guard() -> io::Result<()> {
+    fn ask_guard(request: &[u8], receipt: &str) -> io::Result<()> {
         require_loopback()?;
         let mut peer = UnixStream::connect_addr(&SocketAddr::from_abstract_name(GATE)?)?;
         peer.set_read_timeout(Some(IO))?;
         peer.set_write_timeout(Some(IO))?;
-        peer.write_all(REQUEST)?;
+        peer.write_all(request)?;
         let mut reply = [0; ACK.len()];
         peer.read_exact(&mut reply)?;
         if &reply != ACK {
             return Err(io::Error::other("invalid guard acknowledgment"));
         }
-        println!("kata-start-authorized");
+        println!("{receipt}");
         io::stdout().flush()?;
         Ok(())
     }

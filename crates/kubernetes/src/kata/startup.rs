@@ -6,9 +6,54 @@ use serde::Deserialize;
 use tokio::process::Command;
 
 use crate::{
+    KataVmWitness,
     guard::{GUARD_COMMAND, KATA_GUARD_NAME},
-    reservation::{CONTAINER, restricted_container},
+    reservation::{CONTAINER, native_id, restricted_container},
 };
+
+pub(super) fn started_workload(pod: &Pod, original: &KataVmWitness) -> Option<String> {
+    if pod.metadata.uid.as_deref() != Some(original.pod_uid.to_string().as_str())
+        || pod.metadata.deletion_timestamp.is_some()
+    {
+        return None;
+    }
+    let status = pod
+        .status
+        .as_ref()
+        .filter(|status| status.phase.as_deref() == Some("Running"))?;
+    let [guard] = status.init_container_statuses.as_deref()? else {
+        return None;
+    };
+    let guard_id = guard
+        .container_id
+        .as_deref()?
+        .strip_prefix("containerd://")?;
+    let exited = guard.state.as_ref()?.terminated.as_ref()?;
+    if guard.name != KATA_GUARD_NAME
+        || guard.restart_count != 0
+        || guard_id != original.init_container_id
+        || exited.exit_code != 0
+        || exited.container_id.as_deref() != guard.container_id.as_deref()
+    {
+        return None;
+    }
+    let [workload] = status.container_statuses.as_deref()? else {
+        return None;
+    };
+    if workload.name != CONTAINER
+        || !workload.ready
+        || workload.restart_count != 0
+        || workload.state.as_ref()?.running.is_none()
+    {
+        return None;
+    }
+    workload
+        .container_id
+        .as_deref()?
+        .strip_prefix("containerd://")
+        .filter(|id| native_id(id) && *id != original.init_container_id)
+        .map(str::to_owned)
+}
 
 use super::{
     KataObservationError,

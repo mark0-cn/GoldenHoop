@@ -142,6 +142,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             certificate: PathBuf,
             #[arg(long)]
             key: PathBuf,
+            #[cfg(target_arch = "x86_64")]
+            /// Trusted local QEMU, Kata shim and guest root image paths.
+            #[arg(long)]
+            kata_config: Option<PathBuf>,
         },
         /// Locate the original released Pod and call its registered node.
         Exec {
@@ -192,8 +196,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             controller_certificate_sha256,
             certificate,
             key,
+            #[cfg(target_arch = "x86_64")]
+            kata_config,
         } => {
             let worker = NodeWorker::new(reader, node, cri_socket, &controller_certificate_sha256)?;
+            #[cfg(target_arch = "x86_64")]
+            let worker = match kata_config {
+                Some(path) => worker.with_kata(serde_json::from_slice(&fs::read(path)?)?)?,
+                None => worker,
+            };
             let listener = TcpListener::bind(listen).await?;
             let mut terminate = signal(SignalKind::terminate())?;
             let key = zeroize::Zeroizing::new(fs::read(key)?);

@@ -1,0 +1,246 @@
+"""Exercise the real Kata lifecycle with a restricted Operator and pinned node."""
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import socket
+import subprocess
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+
+NAMESPACE = "goldenhoop-kata-routed"
+TLS_NAME = "kata-worker.fixture"
+PORT = 57443
+
+
+def certificate(root, name, purpose, run):
+    key = root / f"{name}.key"
+    csr = root / f"{name}.csr"
+    cert = root / f"{name}.crt"
+    extension = root / f"{name}.cfg"
+    extension.write_text(
+        f"extendedKeyUsage={purpose}\n" + (f"subjectAltName=DNS:{TLS_NAME}\n" if purpose == "serverAuth" else ""),
+        encoding="utf-8",
+    )
+    run("openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+        "-nodes", "-subj", f"/CN={name}", "-keyout", str(key), "-out", str(csr))
+    run("openssl", "x509", "-req", "-in", str(csr), "-CA", str(root / "ca.crt"),
+        "-CAkey", str(root / "ca.key"), "-set_serial", str(uuid4().int >> 1), "-days", "1",
+        "-extfile", str(extension), "-out", str(cert))
+    der = subprocess.check_output(["openssl", "x509", "-in", str(cert), "-outform", "der"], timeout=10)
+    return cert, key, sha256(der).hexdigest()
+
+
+def credential(cluster, actor, kube_cluster):
+    return {
+        "apiVersion": "v1", "kind": "Config", "clusters": [kube_cluster],
+        "contexts": [{"name": "fixture", "context": {"cluster": kube_cluster["name"], "user": actor}}],
+        "current-context": "fixture",
+        "users": [{"name": actor, "user": {"token": cluster.kubectl("-n", NAMESPACE, "create", "token", actor)}}],
+    }
+
+
+@contextmanager
+def operator_process(operator, profile, credentials, routing, logs):
+    with logs.open("a", encoding="utf-8") as log:
+        with subprocess.Popen(
+            [str(operator), "run", "--scope", str(profile), "--kubeconfig", str(credentials),
+             "--exit-routes", str(routing)], stdout=log, stderr=log,
+        ) as process:
+            try:
+                yield process
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=12)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=6)
+
+
+def verify_routed_lifecycle(cluster, operator, node_binary, copy_to_node, runtime_class, class_uid,
+                            qemu, shim, guest_image, guard_image, workload_image, run, until):
+    k, node = cluster.kubectl, cluster.node
+    created = cluster.create({
+        "apiVersion": "v1", "kind": "Namespace",
+        "metadata": {"name": NAMESPACE, "labels": {"pod-security.kubernetes.io/enforce": "restricted"}},
+    })
+    installation = uuid4()
+    scope = {
+        "namespace": NAMESPACE, "namespaceUid": created["metadata"]["uid"],
+        "installationId": str(installation), "runtimeClasses": {runtime_class: class_uid},
+        "kataDetached": {"runtimeClass": runtime_class, "guardImage": guard_image},
+    }
+    kube_cluster, = json.loads(k("config", "view", "--minify", "--raw", "-o", "json"))["clusters"]
+    node_server = node("awk", "$1 == \"server:\" {print $2}", "/etc/kubernetes/admin.conf")
+    assert re.fullmatch(r"https://[a-z0-9.:-]+", node_server), node_server
+    node_cluster = {**kube_cluster, "cluster": {**kube_cluster["cluster"], "server": node_server}}
+    networks = json.loads(run(
+        "docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", cluster.node_name,
+    ))
+    address = networks[cluster.owner]["IPAddress"]
+    assert address
+    device = f"/root/{cluster.owner}-kata-route"
+    node("test", "!", "-e", device)
+    node("install", "-d", "-m", "0700", device)
+
+    with TemporaryDirectory(prefix="routed-credentials-", dir=cluster.scratch) as folder:
+        root = Path(folder)
+        logs = root / "operator.log"
+        profile = root / "scope.json"
+        profile.write_text(json.dumps(scope), encoding="utf-8")
+        for command in ("rbac", "node-reader-rbac", "admission", "network-policy"):
+            k("create", "-f", "-", stdin=run(str(operator), command, "--scope", str(profile)))
+        operator_creds = root / "operator.json"
+        operator_creds.write_text(json.dumps(credential(
+            cluster, f"goldenhoop-reservations-{installation.hex}", kube_cluster,
+        )), encoding="utf-8")
+        node_creds = root / "worker.json"
+        node_creds.write_text(json.dumps(credential(
+            cluster, f"goldenhoop-node-reader-{installation.hex}", node_cluster,
+        )), encoding="utf-8")
+        runtime_policy = root / "runtime.json"
+        runtime_policy.write_text(json.dumps({
+            "qemuBinary": qemu, "shimBinary": shim, "guestImage": guest_image,
+        }), encoding="utf-8")
+        ca = root / "ca.crt"
+        run("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+            "-nodes", "-subj", "/CN=GoldenHoop Kata fixture root", "-days", "1",
+            "-keyout", str(root / "ca.key"), "-out", str(ca))
+        worker_cert, worker_key, worker_pin = certificate(root, "worker", "serverAuth", run)
+        controller_cert, controller_key, controller_pin = certificate(root, "controller", "clientAuth", run)
+        wrong_cert, wrong_key, wrong_pin = certificate(root, "wrong", "clientAuth", run)
+        assert controller_pin != wrong_pin
+        for path in (profile, node_creds, runtime_policy, ca, worker_cert, worker_key):
+            copy_to_node(path, f"{device}/{path.name}")
+            node("chmod", "0600", f"{device}/{path.name}")
+
+        def routes(label, cert, key):
+            path = root / f"{label}.json"
+            path.write_text(json.dumps({
+                "routes": [{"node": cluster.node_name, "address": f"{address}:{PORT}",
+                            "tlsName": TLS_NAME, "certificateSha256": worker_pin}],
+                "nodeCa": str(ca), "certificate": str(cert), "key": str(key),
+            }), encoding="utf-8")
+            return path
+
+        registered = routes("registered", controller_cert, controller_key)
+        unregistered = routes("unregistered", wrong_cert, wrong_key)
+        command = [
+            node_binary, "--scope", f"{device}/{profile.name}", "--kubeconfig", f"{device}/{node_creds.name}",
+            "serve", "--node", cluster.node_name, "--listen", f"{address}:{PORT}",
+            "--controller-ca", f"{device}/{ca.name}", "--controller-certificate-sha256", controller_pin,
+            "--certificate", f"{device}/{worker_cert.name}", "--key", f"{device}/{worker_key.name}",
+            "--kata-config", f"{device}/{runtime_policy.name}",
+        ]
+        pidfile = f"{device}/worker.pid"
+        with subprocess.Popen(
+            ["docker", "exec", cluster.node_name, "sh", "-ec",
+             'printf "%s" "$$" > "$1"; shift; exec "$@"', "worker", pidfile, *command],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+        ) as worker:
+            try:
+                def listening():
+                    assert worker.poll() is None, "trusted node worker exited early"
+                    try:
+                        with socket.create_connection((address, PORT), timeout=1):
+                            return True
+                    except OSError:
+                        return False
+
+                until(listening, 15, "trusted node worker is unreachable")
+                sandbox = uuid4()
+                name = f"ghp-{sandbox.hex}"
+
+                def get(kind):
+                    result = k("-n", NAMESPACE, "get", kind, name, "-o", "json", "--ignore-not-found")
+                    return json.loads(result) if result else {}
+
+                def phase(phase_name):
+                    return get("podallocation").get("status", {}).get("phase") == phase_name
+
+                with operator_process(operator, profile, operator_creds, unregistered, logs) as controller:
+                    allocation = cluster.create({
+                        "apiVersion": "goldenhoop.io/v1alpha1", "kind": "PodAllocation",
+                        "metadata": {"namespace": NAMESPACE, "name": name},
+                        "spec": {
+                            "installationId": str(installation), "sandboxId": str(sandbox), "generation": 1,
+                            "expiresAt": (datetime.now(timezone.utc) + timedelta(seconds=125)).isoformat(),
+                            "runtimeClass": runtime_class, "runtimeClassUid": class_uid,
+                            "isolation": "kata", "activate": True, "confirmNativeExit": True,
+                            "loopbackGuardImage": guard_image, "image": workload_image,
+                            "cpuMillis": 250, "memoryMib": 128,
+                        },
+                    })
+
+                    def held():
+                        assert controller.poll() is None, "Operator with unregistered certificate exited"
+                        pod = get("pod")
+                        init, = pod.get("status", {}).get("initContainerStatuses", []) or ({},)
+                        return phase("releasing") and "running" in init.get("state", {})
+
+                    until(held, 70, "original Kata init was not held on the node")
+                    original = get("pod")
+                    uid = original["metadata"]["uid"]
+                    guard, = original["status"]["initContainerStatuses"]
+                    guard_id = guard["containerID"].removeprefix("containerd://")
+                    assert original["metadata"]["ownerReferences"][0]["uid"] == allocation["metadata"]["uid"]
+                    assert all(not row.get("containerID") for row in original["status"].get("containerStatuses", []))
+                    assert "kataBinding" not in get("podallocation")["status"]
+
+                with operator_process(operator, profile, operator_creds, registered, logs) as controller:
+                    until(lambda: controller.poll() is None and phase("released"), 50,
+                          "registered Operator could not confirm original Kata workload")
+                    released = get("podallocation")["status"]
+                    workload = get("pod")
+                    bound = released["kataBinding"]
+                    witness = bound["vm"]
+                    assert uid == workload["metadata"]["uid"] == released["podUid"] == witness["podUid"]
+                    assert witness["initContainerId"] == guard_id and bound["certificateSha256"] == worker_pin
+                    main, = workload["status"]["containerStatuses"]
+                    assert main["ready"] and main["containerID"] == f'containerd://{released["kataWorkloadId"]}'
+                    node("test", "-d", f'/run/kata/{witness["sandboxId"]}')
+                    node("test", "-e", f'/proc/{witness["qemuPid"]}/stat')
+
+                # Stop the Operator before deletion. Its replacement must use
+                # the durable VM witness and remove only the original Pod.
+                k("-n", NAMESPACE, "delete", "pod", name, "--wait=false")
+                with operator_process(operator, profile, operator_creds, registered, logs) as controller:
+                    until(lambda: controller.poll() is None and phase("collected"), 160,
+                          "restarted Operator could not confirm original Kata teardown")
+                    collected = get("podallocation")["status"]
+                    assert collected["podUid"] == uid and collected["kataBinding"] == bound
+                    assert collected["kataCollection"] == "native" and not get("pod")
+                    assert not json.loads(node("crictl", "pods", "--label",
+                                               f"io.kubernetes.pod.uid={uid}", "-o", "json")).get("items")
+                    node("test", "!", "-e", f'/run/kata/{witness["sandboxId"]}')
+                    k("-n", NAMESPACE, "delete", "podallocation", name, "--timeout=20s")
+                    return {
+                        "originalPodUid": uid, "unregisteredControllerHeld": True,
+                        "originalWorkloadConfirmed": True, "collectedAfterOperatorRestart": True,
+                        "runtimeId": witness["runtimeId"], "sandboxId": witness["sandboxId"],
+                    }
+            except Exception:
+                if logs.is_file():
+                    print(logs.read_text(encoding="utf-8")[-6000:], flush=True)
+                print(k("-n", NAMESPACE, "get", "pods,podallocations", "-o", "wide"), flush=True)
+                raise
+            finally:
+                try:
+                    if worker.poll() is None:
+                        pid = node("cat", pidfile)
+                        assert pid.isdecimal() and int(pid) > 1
+                        node("sh", "-ec", 'test "$(readlink "/proc/$1/exe")" = "$2"; kill -TERM "$1"',
+                             "worker", pid, node_binary)
+                finally:
+                    try:
+                        _, errors = worker.communicate(timeout=12)
+                    except subprocess.TimeoutExpired:
+                        worker.kill()
+                        _, errors = worker.communicate(timeout=5)
+                    if errors:
+                        print(errors[-3000:], flush=True)
