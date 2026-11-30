@@ -1,5 +1,12 @@
 # Progress
 
+The [M4 stage acceptance workflow](m4-stage-acceptance.md) now calls the
+software, retained backend and required Firecracker contracts from one
+commit. Its verifier expects 28 jobs and 91 reports, checks source
+fingerprints against Git blobs and requires runtime collection evidence.
+The workflow is prepared; a focused public KVM pass is required before the
+full stage run can supply acceptance evidence.
+
 The [native bound-restore KVM run](evidence/m4-volume-snapshot-hardware-receipts.json)
 passed 24 groups and completed collection. The first public run reached
 the point where its installed probe had imported the snapshot, then could

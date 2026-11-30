@@ -1,5 +1,6 @@
 name: Prepared image actual KVM handoff
 on:
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
