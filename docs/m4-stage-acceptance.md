@@ -4,7 +4,9 @@ Run **Stage acceptance** against the intended candidate commit once the
 focused Firecracker volume gate passes. If the candidate only changes
 unrelated CI configuration or documentation after that focused run,
 compare every source fingerprint in the focused receipt against the
-candidate's Git blobs first. The focused run establishes readiness to
+candidate's Git blobs first. For a Rust fixture correction, also prove
+any differing captured bytes are confined to the test module and rerun
+that fixture. The focused run establishes readiness to
 start the stage; all required stage reports still come from the actual
 candidate commit.
 
