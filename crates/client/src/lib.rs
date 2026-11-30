@@ -5,6 +5,7 @@ mod contexts;
 mod credentials;
 mod events;
 mod isolated;
+mod pools;
 mod security;
 pub use credentials::CredentialCa;
 pub use goldenhoop_credentials::{

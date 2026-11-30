@@ -7,6 +7,7 @@ mod executions;
 mod lifecycle;
 mod network_bootstrap;
 mod network_probe;
+mod pools;
 pub use credentials::{CredentialOptions, CredentialProbe, CredentialSetup};
 pub use driver::RuntimeSetup;
 use driver::WorkerDriver;
@@ -377,9 +378,16 @@ impl Worker {
         let volume_slots = Arc::new(Semaphore::new(1));
         let mut volume_cursor = None;
         let mut volume_scan = Instant::now();
+        let mut pool_scan = Instant::now();
         loop {
             if *shutdown.borrow() {
                 break;
+            }
+            if Instant::now() >= pool_scan {
+                pool_scan = Instant::now() + Duration::from_secs(1);
+                if let Err(error) = self.refill_warm_pools().await {
+                    report("sandbox_pool_refill_failed", &error);
+                }
             }
             if let Err(error) = self
                 .schedule_snapshot_work(&mut tasks, &mut snapshot_offset)

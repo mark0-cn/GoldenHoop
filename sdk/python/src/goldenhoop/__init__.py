@@ -10,11 +10,12 @@ from ._protocol import (
 from .client import Client, SandboxLease
 from .async_client import AsyncClient, AsyncSandboxLease
 from ._batches import CreateSandboxBatch
+from ._pools import CreateSandboxPool
 
 __all__ = [
     "Client", "AsyncClient", "SandboxLease", "AsyncSandboxLease", "Command",
     "CreateSandbox", "CreateArtifact", "ArtifactError", "RunOutput", "Error", "ApiError", "ProtocolError",
-    "CreateSandboxBatch",
+    "CreateSandboxBatch", "CreateSandboxPool",
     "TransportError", "ObservationError", "UncertainRequest", "WaitTimeout", "CleanupError",
     "SessionSpec", "SessionControl", "SessionControlError",
     "CodeContextSpec", "CodeRunSpec", "CodeRunOutput", "CodeObservationError",

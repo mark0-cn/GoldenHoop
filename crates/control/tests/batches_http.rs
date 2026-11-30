@@ -74,7 +74,7 @@ fn stop_ids(batch: &SandboxBatch) -> Vec<Uuid> {
 }
 
 #[tokio::test]
-async fn batch_schema_upgrades_a_v29_database_and_reopens_without_reapplying() {
+async fn schema_upgrades_a_v29_database_and_reopens_with_batches_and_pools() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("previous.sqlite");
     let options = SqliteConnectOptions::new()
@@ -138,6 +138,14 @@ async fn batch_schema_upgrades_a_v29_database_and_reopens_without_reapplying() {
         assert!(
             store
                 .sandbox_batches(None, 20)
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        assert!(
+            store
+                .sandbox_pools(None, 20)
                 .await
                 .unwrap()
                 .items

@@ -256,6 +256,18 @@ impl Worker {
                 .finish_operations(id, "create", OperationState::Succeeded, None)
                 .await?;
         }
+        if let Some(observed) =
+            observation.filter(|observation| observation.state == ObservedState::Running)
+            && self.registration.profiles.iter().any(|profile| {
+                profile.id == stored.sandbox.profile
+                    && profile.capabilities.contains(&Capability::WarmPool)
+            })
+            && driver.validate_warm_template(&stored.request).is_ok()
+        {
+            self.store
+                .mark_warm_sandbox_ready(id, self.registration.id, observed.observed_at)
+                .await?;
+        }
         let effective = self.store.effective_desired(id).await?;
         if effective == DesiredState::Terminated {
             return self

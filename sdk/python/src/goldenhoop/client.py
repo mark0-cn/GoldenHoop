@@ -24,8 +24,9 @@ from ._network import policy_state, policy_request, policy_change
 from . import _credentials, _snapshots
 from ._protocol import CreateSnapshot, RestoreSnapshot
 from ._template_clients import TemplateClientMixin
-from . import _batches
+from . import _batches, _pools
 from ._batches import CreateSandboxBatch
+from ._pools import CreateSandboxPool
 
 
 class Client(CodeClientMixin, TemplateClientMixin):
@@ -153,6 +154,27 @@ class Client(CodeClientMixin, TemplateClientMixin):
     def terminate_batch(self, batch_id: str, key: str) -> Json:
         bid = identity(batch_id)
         return _batches.record(self._request("DELETE", f"v1/sandbox-batches/{bid}", key=key), bid, stopping=True)
+
+    def create_pool(self, request: CreateSandboxPool | Json, key: str) -> Json:
+        submitted = _pools.request(request)
+        return _pools.record(self._request("POST", "v1/sandbox-pools", submitted, key=key), submitted=submitted)
+
+    def pool(self, pool_id: str) -> Json:
+        pid = identity(pool_id)
+        return _pools.record(self._request("GET", f"v1/sandbox-pools/{pid}"), pid)
+
+    def pools(self, after: str | None = None, limit: int = 20) -> Json:
+        after = identity(after) if after is not None else None
+        params = {"limit": limit, **({"after": after} if after is not None else {})}
+        return _pools.page(self._request("GET", "v1/sandbox-pools", params=params), after, limit)
+
+    def claim_pool(self, pool_id: str, key: str) -> Json:
+        pid = identity(pool_id)
+        return _pools.claim(self._request("POST", f"v1/sandbox-pools/{pid}/claims", key=key), pid)
+
+    def retire_pool(self, pool_id: str, key: str) -> Json:
+        pid = identity(pool_id)
+        return _pools.record(self._request("DELETE", f"v1/sandbox-pools/{pid}", key=key), pid, retiring=True)
 
     def create_isolated_session(self, parent_id: str, request: CreateIsolatedSession | Json, key: str) -> Json:
         parent_id, request = identity(parent_id), body(request)

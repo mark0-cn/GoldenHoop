@@ -13,8 +13,10 @@ mod lifecycle;
 mod network_dispatch;
 mod network_policy;
 mod network_policy_public;
+mod pools;
 pub use network_dispatch::{NetworkCreateDispatch, NetworkCreateKind};
 pub use network_policy_public::{NetworkOperatorPolicy, NetworkPolicyInputs, NetworkPolicySource};
+pub use pools::POOL_CREATE_SCOPE;
 mod networks;
 pub use network_policy::{NetworkPolicyControl, NetworkPolicyOwner, NetworkPolicyPhase};
 mod credentials;
@@ -309,7 +311,7 @@ impl Store {
                 .await
                 .map_err(db)?;
         let version: u32 = version.parse().map_err(|_| internal())?;
-        if !(1..=30).contains(&version) {
+        if !(1..=31).contains(&version) {
             return Err(ApiError::new(
                 ErrorCode::UnsupportedCapability,
                 "database schema version is unsupported",
@@ -345,6 +347,7 @@ impl Store {
             (28, include_str!("schema-v28.sql")),
             (29, include_str!("schema-v29.sql")),
             (30, include_str!("schema-v30.sql")),
+            (31, include_str!("schema-v31.sql")),
         ];
         for (target, migration) in migrations {
             if version < target {
@@ -401,23 +404,29 @@ impl Store {
             .fetch_optional(&self.pool)
             .await
             .map_err(db)?;
-        let worker: WorkerRegistration = decode(&value.ok_or_else(|| {
-            ApiError::new(ErrorCode::BackendUnavailable, "worker has not registered")
-        })?)?;
-        if Utc::now()
-            .signed_duration_since(worker.heartbeat)
-            .num_seconds()
-            > 10
-            || worker.heartbeat > Utc::now() + chrono::Duration::seconds(5)
-        {
-            return Err(ApiError::new(
-                ErrorCode::BackendUnavailable,
-                "worker heartbeat is stale",
-            ));
-        }
-        Ok(worker)
+        current_worker(value, Utc::now())
     }
+}
 
+fn current_worker(
+    value: Option<String>,
+    now: DateTime<Utc>,
+) -> Result<WorkerRegistration, ApiError> {
+    let worker: WorkerRegistration = decode(&value.ok_or_else(|| {
+        ApiError::new(ErrorCode::BackendUnavailable, "worker has not registered")
+    })?)?;
+    if now.signed_duration_since(worker.heartbeat).num_seconds() > 10
+        || worker.heartbeat > now + chrono::Duration::seconds(5)
+    {
+        return Err(ApiError::new(
+            ErrorCode::BackendUnavailable,
+            "worker heartbeat is stale",
+        ));
+    }
+    Ok(worker)
+}
+
+impl Store {
     pub async fn idempotent_resource(
         &self,
         scope: &str,

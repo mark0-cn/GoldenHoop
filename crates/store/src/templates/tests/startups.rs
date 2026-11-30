@@ -404,7 +404,7 @@ async fn schema24_upgrade_preserves_existing_targets_without_inventing_startup_e
         let version=allocations::ready(&store).await;
         let target=store.create_template_allocation(version.pin.template,version.pin.version,&profile(),"before").await.unwrap();
         assert!(target.startup.is_none());
-        sqlx::raw_sql("DROP TABLE sandbox_batch_members;DROP TABLE sandbox_batches;DROP TRIGGER volume_snapshot_restore_lease_fence;DROP TRIGGER volume_snapshot_restore_source_fence;DROP TABLE volume_snapshot_restore_slots;DROP TABLE volume_snapshot_restorations;DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;DROP TRIGGER sandbox_startup_execution_identity;DROP TRIGGER sandbox_startup_execution_started;DROP TABLE sandbox_startups;UPDATE meta SET value='24' WHERE key='schema_version'").execute(&store.pool).await.unwrap();
+        sqlx::raw_sql("DROP TABLE sandbox_pool_slots;DROP TABLE sandbox_pools;DROP TABLE sandbox_batch_members;DROP TABLE sandbox_batches;DROP TRIGGER volume_snapshot_restore_lease_fence;DROP TRIGGER volume_snapshot_restore_source_fence;DROP TABLE volume_snapshot_restore_slots;DROP TABLE volume_snapshot_restorations;DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;DROP TRIGGER sandbox_startup_execution_identity;DROP TRIGGER sandbox_startup_execution_started;DROP TABLE sandbox_startups;UPDATE meta SET value='24' WHERE key='schema_version'").execute(&store.pool).await.unwrap();
         store.close().await;
         let reopened=Store::open(&path).await.unwrap();
         let outcome=AssertUnwindSafe(async {
@@ -413,7 +413,7 @@ async fn schema24_upgrade_preserves_existing_targets_without_inventing_startup_e
             assert!(kept.startup.is_none());
             assert!(reopened.execution_work(kept.restoration.request.target.id).await.unwrap().is_empty());
             let schema: String=sqlx::query_scalar("SELECT value FROM meta WHERE key='schema_version'").fetch_one(&reopened.pool).await.unwrap();
-            assert_eq!(schema,"30");
+            assert_eq!(schema,"31");
         }).catch_unwind().await;
         reopened.close().await;
         if let Err(error)=outcome { std::panic::resume_unwind(error); }

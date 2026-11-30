@@ -285,7 +285,7 @@ async fn schema23_upgrade_preserves_original_ready_version_and_does_not_relabel_
         let value = ready(&store).await;
         let generic = store.create_rootfs_restoration(&profile(), value.pin.snapshot_id, &RestoreSnapshot { target: value.definition.definition.defaults.clone() }, "generic").await.unwrap();
         let original = store.rootfs_restoration(generic.sandbox.id).await.unwrap().unwrap();
-        sqlx::raw_sql("DROP TABLE sandbox_batch_members;DROP TABLE sandbox_batches;DROP TRIGGER volume_snapshot_restore_lease_fence;DROP TRIGGER volume_snapshot_restore_source_fence;DROP TABLE volume_snapshot_restore_slots;DROP TABLE volume_snapshot_restorations;DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;DROP TRIGGER sandbox_startup_execution_identity;DROP TRIGGER sandbox_startup_execution_started;DROP TABLE sandbox_startups;DROP TRIGGER template_allocation_retirement_fence;DROP TRIGGER template_target_immutable;DROP TRIGGER template_target_release_permanent;DROP TABLE template_allocations;UPDATE meta SET value='23' WHERE key='schema_version';")
+        sqlx::raw_sql("DROP TABLE sandbox_pool_slots;DROP TABLE sandbox_pools;DROP TABLE sandbox_batch_members;DROP TABLE sandbox_batches;DROP TRIGGER volume_snapshot_restore_lease_fence;DROP TRIGGER volume_snapshot_restore_source_fence;DROP TABLE volume_snapshot_restore_slots;DROP TABLE volume_snapshot_restorations;DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;DROP TRIGGER sandbox_startup_execution_identity;DROP TRIGGER sandbox_startup_execution_started;DROP TABLE sandbox_startups;DROP TRIGGER template_allocation_retirement_fence;DROP TRIGGER template_target_immutable;DROP TRIGGER template_target_release_permanent;DROP TABLE template_allocations;UPDATE meta SET value='23' WHERE key='schema_version';")
             .execute(&store.pool).await.unwrap();
         store.close().await;
         let reopened = Store::open(&path).await.unwrap();
@@ -298,7 +298,7 @@ async fn schema23_upgrade_preserves_original_ready_version_and_does_not_relabel_
             let allocated = reopened.create_template_allocation(value.pin.template, value.pin.version, &profile(), "new").await.unwrap();
             assert_ne!(allocated.restoration.request.target.id, generic.sandbox.id);
             let schema: String = sqlx::query_scalar("SELECT value FROM meta WHERE key='schema_version'").fetch_one(&reopened.pool).await.unwrap();
-            assert_eq!(schema, "30");
+            assert_eq!(schema, "31");
         }).catch_unwind().await;
         reopened.close().await;
         if let Err(error) = outcome { std::panic::resume_unwind(error); }

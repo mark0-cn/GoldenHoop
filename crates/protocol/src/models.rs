@@ -26,6 +26,7 @@ pub enum Capability {
     Artifacts,
     Diagnostics,
     TemplateStartup,
+    WarmPool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -276,6 +277,45 @@ pub struct SandboxBatch {
 pub struct SandboxBatchPage {
     pub items: Vec<SandboxBatch>,
     pub next_cursor: Option<Uuid>,
+}
+
+pub const MAX_SANDBOX_POOL_IDLE: u32 = 8;
+
+/// Run an immutable template before assignment, with a fixed native expiry.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateSandboxPool {
+    pub template: CreateSandbox,
+    #[schema(minimum = 1, maximum = 8)]
+    pub idle_replicas: u32,
+    /// Minimum usable lifetime left on the original instance at claim time.
+    pub min_remaining_seconds: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SandboxPool {
+    pub id: Uuid,
+    pub spec: CreateSandboxPool,
+    pub created_at: DateTime<Utc>,
+    pub retired_at: Option<DateTime<Utc>>,
+    pub ready: u32,
+    pub starting: u32,
+    pub collecting: u32,
+    pub claimed: u64,
+    pub refill_error: Option<crate::ApiError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SandboxPoolPage {
+    pub items: Vec<SandboxPool>,
+    pub next_cursor: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SandboxPoolClaim {
+    pub pool_id: Uuid,
+    pub claimed_at: DateTime<Utc>,
+    pub allocation: SandboxCreated,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

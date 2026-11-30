@@ -569,9 +569,10 @@ submitting a new create.
 Use the exact configured agent digest, integral MiB memory, at least 50m
 CPU, and the fixed kubelet task limit in a create request. The profile uses
 loopback-only networking. There is no automatic Docker fallback. The
-public API and Worker currently share the existing local control database;
-this profile does not provide the full PostgreSQL cluster control store or
-the remaining Kata, node VM, pool, batch, and volume support.
+public API and Worker currently share the existing local control database.
+It supports [batches](sandbox-batches.md) and [warm pools](sandbox-pools.md);
+the full PostgreSQL cluster control store, Kata, node VMs and volumes have
+separate acceptance requirements.
 
 The [public contract fixture](evidence/m5-kubernetes-public-gateway-kind.json)
 uses the same disposable kind fixture with `podPidsLimit: 256`.
@@ -594,3 +595,9 @@ install the Linux CLI as `/usr/local/bin/goldenhoop` and set
 `GH_KIND_BATCH_CLI` to that path. The tests send concurrent API and SDK
 requests to the same Gateway, restart the Worker after native submission,
 and verify original membership, isolated files and exact collection.
+
+Set `GH_KIND_WARM_POOL=1` to exercise the warm pool in this fixture.
+It observes the initial native Pod before claim, waits for the lease to
+go stale while the Worker is stopped, and then confirms it can claim the
+same Pod after restart. It verifies concurrent claims, workspaces, and
+retirement against the native objects.

@@ -1,0 +1,506 @@
+//! Idle sandboxes have their original lifecycle and key, but are private
+//! until a single transaction assigns them to a public claim.
+use goldenhoop_core::{require_capability, validate_create};
+use sqlx::{Sqlite, Transaction};
+
+use super::*;
+use lifecycle::{check_quota, insert_sandbox};
+
+pub const POOL_CREATE_SCOPE: &str = "sandbox-pools:create";
+const MAX_ACTIVE_POOLS: i64 = 16;
+const READY_WINDOW_MS: i64 = 5_000;
+const REFILL_INTERVAL_MS: i64 = 3_000;
+const MAX_PAGE: u32 = 50;
+type Tx<'a> = Transaction<'a, Sqlite>;
+
+struct PoolRecord {
+    spec: CreateSandboxPool,
+    created_at: DateTime<Utc>,
+    retired_at: Option<DateTime<Utc>>,
+    next_refill_ms: i64,
+    refill_error: Option<ApiError>,
+}
+
+impl Store {
+    pub async fn create_sandbox_pool(
+        &self,
+        profile: &RuntimeProfile,
+        spec: &CreateSandboxPool,
+        key: &str,
+    ) -> Result<SandboxPool, ApiError> {
+        let id = Uuid::new_v4();
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let now = Utc::now();
+        if let Some(original) =
+            reserve(&mut tx, POOL_CREATE_SCOPE, key, &fingerprint(spec)?, id).await?
+        {
+            let result = pool_status(&mut tx, original, now).await?;
+            tx.commit().await.map_err(db)?;
+            return Ok(result);
+        }
+        validate_pool(profile, spec)?;
+        let active: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM sandbox_pools WHERE retired_at IS NULL")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db)?;
+        if active >= MAX_ACTIVE_POOLS {
+            return Err(ApiError::new(
+                ErrorCode::QuotaExceeded,
+                "active sandbox pool quota exceeded",
+            ));
+        }
+        sqlx::query("INSERT INTO sandbox_pools(id,profile,spec,created_at) VALUES(?,?,?,?)")
+            .bind(id.to_string())
+            .bind(&spec.template.profile)
+            .bind(encode(spec)?)
+            .bind(encode(&now)?)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        let result = pool_status(&mut tx, id, now).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(result)
+    }
+
+    pub async fn sandbox_pool(&self, id: Uuid) -> Result<SandboxPool, ApiError> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let pool = pool_status(&mut tx, id, Utc::now()).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(pool)
+    }
+
+    pub async fn sandbox_pools(
+        &self,
+        after: Option<Uuid>,
+        limit: u32,
+    ) -> Result<SandboxPoolPage, ApiError> {
+        if !(1..=MAX_PAGE).contains(&limit) {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                format!("pool page limit must be 1..={MAX_PAGE}"),
+            ));
+        }
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let ids: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM sandbox_pools WHERE id>? ORDER BY id LIMIT ?")
+                .bind(after.map(|id| id.to_string()).unwrap_or_default())
+                .bind(i64::from(limit) + 1)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db)?;
+        let now = Utc::now();
+        let mut items = Vec::with_capacity(ids.len().min(limit as usize));
+        for id in ids.iter().take(limit as usize) {
+            items.push(pool_status(&mut tx, uuid(id)?, now).await?);
+        }
+        let next_cursor = if ids.len() > limit as usize {
+            items.last().map(|pool| pool.id)
+        } else {
+            None
+        };
+        tx.commit().await.map_err(db)?;
+        Ok(SandboxPoolPage { items, next_cursor })
+    }
+
+    pub async fn claim_sandbox_pool(
+        &self,
+        id: Uuid,
+        key: &str,
+    ) -> Result<SandboxPoolClaim, ApiError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let pool = read(&mut tx, id).await?;
+        let scope = format!("sandbox-pools:{id}:claim");
+        if let Some(original) =
+            reserve(&mut tx, &scope, key, &fingerprint(&id)?, Uuid::nil()).await?
+        {
+            let result = claim_record(&mut tx, id, original).await?;
+            tx.commit().await.map_err(db)?;
+            return Ok(result);
+        }
+        if pool.retired_at.is_some() {
+            return Err(ApiError::new(
+                ErrorCode::InvalidState,
+                "sandbox pool is retired",
+            ));
+        }
+        let now = Utc::now();
+        let worker = worker(&mut tx, now).await?;
+        let profile = worker
+            .profiles
+            .iter()
+            .find(|profile| profile.id == pool.spec.template.profile)
+            .ok_or_else(|| {
+                ApiError::new(ErrorCode::BackendUnavailable, "pool profile is absent")
+            })?;
+        validate_pool(profile, &pool.spec)?;
+        let slot: String = sqlx::query_scalar(
+            "SELECT p.sandbox_id FROM sandbox_pool_slots p
+             JOIN sandboxes s ON s.id=p.sandbox_id
+             JOIN operations o ON o.id=s.create_operation
+             WHERE p.pool_id=? AND p.claimed_at IS NULL AND p.worker_id=? AND p.ready_at_ms>=?
+               AND p.expires_at_ms>=? AND s.state='running' AND s.desired='running'
+               AND s.handle IS NOT NULL AND s.cleanup='pending' AND o.state='succeeded'
+             ORDER BY p.expires_at_ms,p.sandbox_id LIMIT 1",
+        )
+        .bind(id.to_string())
+        .bind(worker.id.to_string())
+        .bind(now.timestamp_millis() - READY_WINDOW_MS)
+        .bind(claim_deadline(now, &pool.spec))
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?
+        .ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::QuotaExceeded,
+                "sandbox pool has no ready capacity",
+            )
+        })?;
+        let updated = sqlx::query(
+            "UPDATE sandbox_pool_slots SET claimed_at=? WHERE sandbox_id=? AND claimed_at IS NULL",
+        )
+        .bind(encode(&now)?)
+        .bind(&slot)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        if updated.rows_affected() != 1 {
+            return Err(internal());
+        }
+        let updated =
+            sqlx::query("UPDATE idempotency SET resource_id=? WHERE scope=? AND client_key=?")
+                .bind(&slot)
+                .bind(scope)
+                .bind(key)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        if updated.rows_affected() != 1 {
+            return Err(internal());
+        }
+        let result = claim_record(&mut tx, id, uuid(&slot)?).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(result)
+    }
+
+    pub async fn retire_sandbox_pool(&self, id: Uuid) -> Result<SandboxPool, ApiError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let record = read(&mut tx, id).await?;
+        let now = Utc::now();
+        if record.retired_at.is_none() {
+            sqlx::query("UPDATE sandbox_pools SET retired_at=?,refill_error=NULL WHERE id=?")
+                .bind(encode(&now)?)
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            stop_idle(&mut tx, id, None).await?;
+        }
+        let result = pool_status(&mut tx, id, now).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(result)
+    }
+
+    pub async fn sandbox_pool_work(&self) -> Result<Vec<(Uuid, CreateSandbox)>, ApiError> {
+        let rows =
+            sqlx::query("SELECT id,spec FROM sandbox_pools WHERE retired_at IS NULL ORDER BY id")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db)?;
+        rows.iter()
+            .map(|row| {
+                let spec: CreateSandboxPool = decode(row.try_get("spec").map_err(db)?)?;
+                Ok((uuid(row.try_get("id").map_err(db)?)?, spec.template))
+            })
+            .collect()
+    }
+
+    /// A scan may authorize one standby, always subject to the same
+    /// installation quota and original lifecycle as a public sandbox.
+    /// Unconfirmed collection continues to occupy inventory and quota.
+    pub async fn refill_sandbox_pool(
+        &self,
+        id: Uuid,
+        worker_id: Uuid,
+        native_validation: Result<(), ApiError>,
+    ) -> Result<(), ApiError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let pool = read(&mut tx, id).await?;
+        let now = Utc::now();
+        if pool.retired_at.is_some()
+            || pool.next_refill_ms > now.timestamp_millis()
+            || worker(&mut tx, now).await?.id != worker_id
+        {
+            tx.commit().await.map_err(db)?;
+            return Ok(());
+        }
+        stop_idle(&mut tx, id, Some(claim_deadline(now, &pool.spec))).await?;
+        let live: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sandbox_pool_slots p JOIN sandboxes s ON s.id=p.sandbox_id
+             WHERE p.pool_id=? AND p.claimed_at IS NULL AND s.cleanup<>'complete'",
+        )
+        .bind(id.to_string())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        let mut error = native_validation.err();
+        if error.is_none() && live < i64::from(pool.spec.idle_replicas) {
+            let request = &pool.spec.template;
+            match check_quota(&mut tx, &request.resources).await {
+                Ok(()) => {
+                    let sandbox = Uuid::new_v4();
+                    let deadline = now + chrono::Duration::seconds(request.ttl_seconds as i64);
+                    insert_sandbox(&mut tx, sandbox, request, now, deadline, &request.resources)
+                        .await?;
+                    isolated::insert_scope(&mut tx, sandbox, None, request).await?;
+                    sqlx::query(
+                        "INSERT INTO sandbox_pool_slots(sandbox_id,pool_id,expires_at_ms)
+                         VALUES(?,?,?)",
+                    )
+                    .bind(sandbox.to_string())
+                    .bind(id.to_string())
+                    .bind(deadline.timestamp_millis())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db)?;
+                }
+                Err(reason) if reason.code == ErrorCode::QuotaExceeded => error = Some(reason),
+                Err(reason) => return Err(reason),
+            }
+        }
+        sqlx::query("UPDATE sandbox_pools SET next_refill_ms=?,refill_error=? WHERE id=?")
+            .bind(now.timestamp_millis() + REFILL_INTERVAL_MS)
+            .bind(error.as_ref().map(encode).transpose()?)
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(())
+    }
+
+    /// Only call this after the registered worker observed the original
+    /// native workload Running. Re-registration fences earlier observations.
+    pub async fn mark_warm_sandbox_ready(
+        &self,
+        id: Uuid,
+        worker: Uuid,
+        observed_at: DateTime<Utc>,
+    ) -> Result<(), ApiError> {
+        sqlx::query(
+            "UPDATE sandbox_pool_slots SET worker_id=?,ready_at_ms=?
+             WHERE sandbox_id=? AND claimed_at IS NULL",
+        )
+        .bind(worker.to_string())
+        .bind(observed_at.timestamp_millis())
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await
+        .map_err(db)?;
+        Ok(())
+    }
+
+    pub async fn require_public_sandbox(&self, id: Uuid) -> Result<(), ApiError> {
+        let hidden: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sandbox_pool_slots WHERE sandbox_id=? AND claimed_at IS NULL)",
+        )
+        .bind(id.to_string())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        if hidden {
+            return Err(not_found("sandbox"));
+        }
+        Ok(())
+    }
+
+    pub async fn require_public_pool_operation(&self, id: Uuid) -> Result<(), ApiError> {
+        let hidden: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM operations o JOIN sandbox_pool_slots p
+             ON p.sandbox_id=o.resource_id WHERE o.id=? AND p.claimed_at IS NULL)",
+        )
+        .bind(id.to_string())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)?;
+        if hidden {
+            return Err(not_found("operation"));
+        }
+        Ok(())
+    }
+}
+
+fn validate_pool(profile: &RuntimeProfile, spec: &CreateSandboxPool) -> Result<(), ApiError> {
+    require_capability(profile, Capability::WarmPool)?;
+    validate_create(profile, &spec.template)?;
+    if !(1..=MAX_SANDBOX_POOL_IDLE).contains(&spec.idle_replicas)
+        || spec.min_remaining_seconds < 15
+        || spec.template.ttl_seconds < u64::from(spec.min_remaining_seconds) + 15
+        || spec.template.ttl_seconds > 86_400
+        || spec.template.child_budget.is_some()
+        || spec.template.feature_limit.is_some()
+        || !spec.template.volumes.is_empty()
+        || spec.template.network != NetworkPolicy::default()
+    {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "pool needs 1..=8 idle replicas, sufficient remaining TTL, and a plain default-network template",
+        ));
+    }
+    Ok(())
+}
+
+fn claim_deadline(now: DateTime<Utc>, spec: &CreateSandboxPool) -> i64 {
+    now.timestamp_millis() + i64::from(spec.min_remaining_seconds) * 1_000
+}
+
+fn uuid(value: &str) -> Result<Uuid, ApiError> {
+    Uuid::parse_str(value).map_err(|_| internal())
+}
+
+async fn worker(tx: &mut Tx<'_>, now: DateTime<Utc>) -> Result<WorkerRegistration, ApiError> {
+    let value = sqlx::query_scalar("SELECT value FROM meta WHERE key='worker'")
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?;
+    current_worker(value, now)
+}
+
+async fn read(tx: &mut Tx<'_>, id: Uuid) -> Result<PoolRecord, ApiError> {
+    let row = sqlx::query(
+        "SELECT spec,created_at,retired_at,next_refill_ms,refill_error FROM sandbox_pools WHERE id=?",
+    )
+    .bind(id.to_string())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?
+    .ok_or_else(|| not_found("sandbox pool"))?;
+    Ok(PoolRecord {
+        spec: decode(row.try_get("spec").map_err(db)?)?,
+        created_at: decode(row.try_get("created_at").map_err(db)?)?,
+        retired_at: row
+            .try_get::<Option<&str>, _>("retired_at")
+            .map_err(db)?
+            .map(decode)
+            .transpose()?,
+        next_refill_ms: row.try_get("next_refill_ms").map_err(db)?,
+        refill_error: row
+            .try_get::<Option<&str>, _>("refill_error")
+            .map_err(db)?
+            .map(decode)
+            .transpose()?,
+    })
+}
+
+async fn stop_idle(tx: &mut Tx<'_>, pool: Uuid, before: Option<i64>) -> Result<(), ApiError> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT p.sandbox_id FROM sandbox_pool_slots p JOIN sandboxes s ON s.id=p.sandbox_id
+         WHERE p.pool_id=? AND p.claimed_at IS NULL AND s.desired!='terminated'
+           AND s.cleanup!='complete' AND (? IS NULL OR p.expires_at_ms<?)",
+    )
+    .bind(pool.to_string())
+    .bind(before)
+    .bind(before)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    for row in rows {
+        Store::set_desired_tx(
+            tx,
+            uuid(&row)?,
+            DesiredState::Terminated,
+            "warm-slot-retirement",
+            None,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn pool_status(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<SandboxPool, ApiError> {
+    let record = read(tx, id).await?;
+    let owner = match worker(tx, now).await {
+        Ok(worker)
+            if record.retired_at.is_none()
+                && worker.profiles.iter().any(|profile| {
+                    profile.id == record.spec.template.profile
+                        && profile.availability == Availability::Available
+                        && require_capability(profile, Capability::WarmPool).is_ok()
+                }) =>
+        {
+            Some(worker.id.to_string())
+        }
+        Ok(_) => None,
+        Err(error) if error.code == ErrorCode::BackendUnavailable => None,
+        Err(error) => return Err(error),
+    };
+    let row = sqlx::query(
+        "SELECT COUNT(*) FILTER (WHERE p.claimed_at IS NOT NULL) AS claimed,
+                COUNT(*) FILTER (WHERE p.claimed_at IS NULL AND s.cleanup!='complete') AS idle,
+                COUNT(*) FILTER (WHERE p.claimed_at IS NULL AND s.cleanup!='complete'
+                   AND (s.desired='terminated' OR s.state IN ('failed','stopping','terminated')
+                        OR p.expires_at_ms<?)) AS collecting,
+                COUNT(*) FILTER (WHERE p.claimed_at IS NULL AND p.worker_id=? AND p.ready_at_ms>=?
+                   AND p.expires_at_ms>=? AND s.state='running' AND s.desired='running'
+                   AND s.handle IS NOT NULL AND s.cleanup='pending' AND o.state='succeeded') AS ready
+         FROM sandbox_pool_slots p JOIN sandboxes s ON s.id=p.sandbox_id
+         JOIN operations o ON o.id=s.create_operation WHERE p.pool_id=?",
+    )
+    .bind(claim_deadline(now, &record.spec))
+    .bind(owner)
+    .bind(now.timestamp_millis() - READY_WINDOW_MS)
+    .bind(claim_deadline(now, &record.spec))
+    .bind(id.to_string())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    let idle: u32 = row.try_get("idle").map_err(db)?;
+    let ready: u32 = row.try_get("ready").map_err(db)?;
+    let collecting: u32 = row.try_get("collecting").map_err(db)?;
+    Ok(SandboxPool {
+        id,
+        spec: record.spec,
+        created_at: record.created_at,
+        retired_at: record.retired_at,
+        ready,
+        starting: idle.checked_sub(collecting + ready).ok_or_else(internal)?,
+        collecting,
+        claimed: row
+            .try_get::<i64, _>("claimed")
+            .map_err(db)?
+            .try_into()
+            .map_err(|_| internal())?,
+        refill_error: record.refill_error,
+    })
+}
+
+async fn claim_record(
+    tx: &mut Tx<'_>,
+    pool_id: Uuid,
+    sandbox: Uuid,
+) -> Result<SandboxPoolClaim, ApiError> {
+    let row = sqlx::query(
+        "SELECT p.claimed_at,s.payload AS sandbox,o.payload AS operation
+         FROM sandbox_pool_slots p JOIN sandboxes s ON s.id=p.sandbox_id
+         JOIN operations o ON o.id=s.create_operation
+         WHERE p.pool_id=? AND p.sandbox_id=? AND p.claimed_at IS NOT NULL",
+    )
+    .bind(pool_id.to_string())
+    .bind(sandbox.to_string())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?
+    .ok_or_else(internal)?;
+    Ok(SandboxPoolClaim {
+        pool_id,
+        claimed_at: decode(row.try_get("claimed_at").map_err(db)?)?,
+        allocation: SandboxCreated {
+            sandbox: decode(row.try_get("sandbox").map_err(db)?)?,
+            operation: decode(row.try_get("operation").map_err(db)?)?,
+        },
+    })
+}

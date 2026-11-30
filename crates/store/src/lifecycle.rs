@@ -210,7 +210,7 @@ impl Store {
                 "page limit must be 1..1000",
             ));
         }
-        let rows = sqlx::query("SELECT b.* FROM sandboxes b JOIN sandbox_scopes s ON s.sandbox_id=b.id WHERE b.id>? AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.resource_id=s.root_id AND o.kind='network_profile_probe') ORDER BY b.id LIMIT ?")
+        let rows = sqlx::query("SELECT b.* FROM sandboxes b JOIN sandbox_scopes s ON s.sandbox_id=b.id WHERE b.id>? AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.resource_id=s.root_id AND o.kind='network_profile_probe') AND NOT EXISTS(SELECT 1 FROM sandbox_pool_slots p WHERE p.sandbox_id=s.root_id AND p.claimed_at IS NULL) ORDER BY b.id LIMIT ?")
             .bind(after.map(|id| id.to_string()).unwrap_or_default())
             .bind(i64::from(limit) + 1)
             .fetch_all(&self.pool)

@@ -288,18 +288,5 @@ fn bindings(batch: &Value, operation: &str) -> Vec<(String, String)> {
 }
 
 async fn invoke(node: &FixtureNode<'_>, cli: &str, args: &[&str]) -> Value {
-    let mut command = vec![
-        "sh",
-        "-ec",
-        "f=$1; shift; export GOLDENHOOP_API_TOKEN=\"$(tr -d '\r\n' < \"$f\")\"; exec \"$@\"",
-        "fixture",
-        TOKEN,
-        cli,
-        "--endpoint",
-        HTTP,
-        "batch",
-    ];
-    command.extend_from_slice(args);
-    let output = node.run(&command, None).await;
-    serde_json::from_slice(&output.stdout).unwrap()
+    invoke_cli(node, cli, "batch", args).await
 }
