@@ -66,6 +66,14 @@ pub fn validate_create(profile: &RuntimeProfile, request: &CreateSandbox) -> Res
     for required in &request.required_capabilities {
         require_feature(profile, request.feature_limit.as_ref(), *required)?;
     }
+    validate_volume_mounts(&request.volumes)?;
+    if !request.volumes.is_empty() {
+        require_feature(
+            profile,
+            request.feature_limit.as_ref(),
+            Capability::ManagedVolumes,
+        )?;
+    }
     if request.child_budget.is_some() || request.feature_limit.is_some() {
         // No production profile advertises this until hierarchy accounting,
         // enforcement and the actual isolated-session gate are integrated.

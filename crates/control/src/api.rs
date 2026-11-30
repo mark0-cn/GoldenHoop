@@ -28,6 +28,7 @@ mod sessions;
 mod snapshots;
 mod template_allocations;
 mod templates;
+mod volumes;
 
 struct App {
     store: Store,
@@ -110,6 +111,11 @@ pub fn router_with_vault(
             get(templates::version).delete(templates::retire_version),
         )
         .route("/v1/sandboxes", get(list).post(create))
+        .route("/v1/volumes", get(volumes::list).post(volumes::create))
+        .route(
+            "/v1/volumes/{id}",
+            get(volumes::inspect).delete(volumes::delete),
+        )
         .route(
             "/v1/templates/{id}/allocations",
             post(template_allocations::create).layer(DefaultBodyLimit::max(8192)),

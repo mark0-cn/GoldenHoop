@@ -184,6 +184,7 @@ impl Worker {
             None | Some(ObservedState::Missing) if !stored.ever_running => {
                 // No workload command was accepted before the first durable Running
                 // observation. Confirmed absence permits an idempotent create retry.
+                let mounts = self.start_volume_bindings(&stored).await?;
                 stored.handle = None;
                 stored = self
                     .save(stored, SandboxState::Starting, CleanupState::Pending, None)
@@ -191,15 +192,9 @@ impl Worker {
                 self.store
                     .finish_operations(id, "create", OperationState::Running, None)
                     .await?;
-                let handle = driver
-                    .create_workload(
-                        &self.store,
-                        &self.artifacts,
-                        &stored.sandbox,
-                        &self.runtime_request(&stored)?,
-                    )
-                    .await?;
+                let handle = self.start_workload(&stored, driver, mounts).await?;
                 stored.handle = Some(handle);
+                self.verify_workload_mounts(&stored, driver).await?;
                 self.save(stored, SandboxState::Running, CleanupState::Pending, None)
                     .await?;
                 self.store
@@ -220,18 +215,13 @@ impl Worker {
                     .await;
             }
             Some(ObservedState::Starting) if !stored.ever_running => {
+                let mounts = self.start_volume_bindings(&stored).await?;
                 stored = self
                     .save(stored, SandboxState::Starting, CleanupState::Pending, None)
                     .await?;
-                let handle = driver
-                    .create_workload(
-                        &self.store,
-                        &self.artifacts,
-                        &stored.sandbox,
-                        &self.runtime_request(&stored)?,
-                    )
-                    .await?;
+                let handle = self.start_workload(&stored, driver, mounts).await?;
                 stored.handle = Some(handle);
+                self.verify_workload_mounts(&stored, driver).await?;
                 self.save(stored, SandboxState::Running, CleanupState::Pending, None)
                     .await?;
                 self.store
@@ -244,11 +234,13 @@ impl Worker {
                 return Ok(());
             }
             Some(ObservedState::Running) => {
+                self.verify_workload_mounts(&stored, driver).await?;
                 stored = self
                     .save(stored, SandboxState::Running, CleanupState::Pending, None)
                     .await?;
             }
             Some(ObservedState::Paused) => {
+                self.verify_workload_mounts(&stored, driver).await?;
                 stored = self
                     .save(stored, SandboxState::Paused, CleanupState::Pending, None)
                     .await?;
@@ -366,6 +358,7 @@ impl Worker {
         if let Some(handle) = &stored.handle {
             driver.remove(handle).await?;
         }
+        self.close_workload_mounts(&stored, driver).await?;
         stored.handle = None;
         for execution in self.store.execution_work(id).await? {
             self.store
@@ -494,6 +487,7 @@ impl Worker {
             if let Some(handle) = &stored.handle {
                 driver.remove(handle).await?;
             }
+            self.close_workload_mounts(&stored, driver).await?;
             stored.handle = None;
             self.save(
                 stored,

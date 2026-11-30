@@ -1,6 +1,7 @@
 //! Shared work transport with an explicit boundary for Docker-only protection.
 use super::*;
 use async_trait::async_trait;
+use goldenhoop_runtime::volumes::ManagedVolumeAttachment;
 use std::path::PathBuf;
 
 #[cfg(target_os = "linux")]
@@ -34,7 +35,18 @@ pub(super) trait WorkerDriver: SandboxRuntime {
         sandbox: &Sandbox,
         request: &CreateSandbox,
     ) -> Result<RuntimeHandle, ApiError> {
+        if !request.volumes.is_empty() {
+            return Err(goldenhoop_runtime::volumes::managed_volumes_unsupported());
+        }
         self.create(sandbox, request).await
+    }
+    async fn create_workload_with_volumes(
+        &self,
+        _sandbox: &Sandbox,
+        _request: &CreateSandbox,
+        _attachments: Vec<ManagedVolumeAttachment>,
+    ) -> Result<RuntimeHandle, ApiError> {
+        Err(goldenhoop_runtime::volumes::managed_volumes_unsupported())
     }
     async fn profile_snapshot(&self) -> RuntimeProfile;
     async fn reap_expired(&self) -> Result<Vec<Uuid>, ApiError>;
@@ -69,6 +81,12 @@ impl WorkerDriver for goldenhoop_firecracker::lifecycle::FirecrackerDriver {
         sandbox: &Sandbox,
         request: &CreateSandbox,
     ) -> Result<RuntimeHandle, ApiError> {
+        if !request.volumes.is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                "original volume boot bindings are required",
+            ));
+        }
         if !request.image.starts_with("prepared:") {
             return self.create(sandbox, request).await;
         }
@@ -132,6 +150,21 @@ impl WorkerDriver for goldenhoop_firecracker::lifecycle::FirecrackerDriver {
         }
         let (info, file) = copy.into_parts();
         self.create_prepared(sandbox, request, info, file).await
+    }
+    async fn create_workload_with_volumes(
+        &self,
+        sandbox: &Sandbox,
+        request: &CreateSandbox,
+        attachments: Vec<ManagedVolumeAttachment>,
+    ) -> Result<RuntimeHandle, ApiError> {
+        if request.image.starts_with("prepared:") {
+            return Err(ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "prepared image volume boot is not verified",
+            ));
+        }
+        self.create_with_volumes(sandbox, request, attachments)
+            .await
     }
     async fn profile_snapshot(&self) -> RuntimeProfile {
         goldenhoop_firecracker::lifecycle::FirecrackerDriver::profile_snapshot(self).await

@@ -198,6 +198,7 @@
           "isolated_sessions",
           "pause",
           "rootfs_snapshot",
+          "managed_volumes",
           "volume_snapshot",
           "memory_snapshot",
           "network_isolation",
@@ -692,6 +693,13 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "volumes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VolumeMount"
+            },
+            "description": "Original explicit volume set for a fresh sandbox."
           }
         },
         "additionalProperties": false
@@ -715,6 +723,24 @@
         ],
         "properties": {
           "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateVolume": {
+        "type": "object",
+        "required": [
+          "profile",
+          "capacity_bytes"
+        ],
+        "properties": {
+          "capacity_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "profile": {
             "type": "string"
           }
         },
@@ -2298,6 +2324,94 @@
           }
         },
         "additionalProperties": false
+      },
+      "Volume": {
+        "type": "object",
+        "required": [
+          "id",
+          "profile",
+          "capacity_bytes",
+          "state",
+          "cleanup",
+          "created_at"
+        ],
+        "properties": {
+          "capacity_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cleanup": {
+            "$ref": "#/components/schemas/CleanupState"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/VolumeState"
+          }
+        }
+      },
+      "VolumeMount": {
+        "type": "object",
+        "description": "Mount a provisioned resource at /workspace/volumes/<mount_name>.",
+        "required": [
+          "volume_id",
+          "mount_name"
+        ],
+        "properties": {
+          "mount_name": {
+            "type": "string"
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "volume_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "VolumePage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Volume"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "VolumeState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "provisioning",
+          "ready",
+          "unknown",
+          "deleting",
+          "collected"
+        ]
       },
       "WriteFile": {
         "type": "object",

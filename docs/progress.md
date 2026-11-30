@@ -1,5 +1,30 @@
 # Progress
 
+Managed volume intents now use the authenticated worker and Firecracker
+installation manager. The public schema accepts explicit volume IDs, validated
+mount names and read-only modes. Admission commits the source volume leases
+with the new sandbox in one transaction. The worker dispatches the original
+creation, observes the complete mounted set before reporting Running, and
+requires provider closure of each dispatched lease before reporting cleanup.
+Volume deletion stops new admissions and waits for existing leases to close.
+No public runtime has been advertised yet; it needs its own installation
+probe and real gateway-to-KVM validation. Public volume snapshot routes and
+prepared-image volume boot are not enabled by this increment.
+
+[Local API and store checks](evidence/m4-native-managed-volume-api-linux.json)
+pass 26 targeted tests plus format and strict workspace Clippy.
+The SQLite test verifies all-or-nothing admission, original dispatch identity,
+rejection of partial observation, and closure before freeing the reservation.
+Windows checked all control targets. The build leaves no owned container or
+image.
+
+The [earlier cold restore run](evidence/m4-native-volume-snapshot-restore-46357453420-archive.json)
+recorded all 23 functional cases, including a new VM reading recovered data
+after source resources were gone. The fixture used the wrong variable for its
+owned foreign mount during final cleanup, so the job failed and directory
+collection is unconfirmed. The fixture now retains its original mount guard
+and a new exact-source KVM gate must confirm complete cleanup.
+
 The private Firecracker restore can now import a complete snapshot into
 fresh native volume identities. A shared read pin and exact content hashes
 protect the immutable source during copying. Each independent target inode

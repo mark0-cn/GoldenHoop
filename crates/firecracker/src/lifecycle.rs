@@ -606,6 +606,18 @@ pub enum DriverCall {
         handle: goldenhoop_runtime::RuntimeHandle,
         capture: Uuid,
     },
+    ManagedVolumeLimits,
+    ManagedVolume {
+        request: goldenhoop_runtime::volumes::ManagedVolumeRequest,
+        action: goldenhoop_runtime::volumes::ManagedVolumeAction,
+    },
+    ObserveVolumeMounts {
+        handle: goldenhoop_runtime::RuntimeHandle,
+        attachments: Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachment>,
+    },
+    CollectVolumeMount {
+        attachment: goldenhoop_runtime::volumes::ManagedVolumeAttachment,
+    },
     VolumeSnapshotRestore {
         handle: goldenhoop_runtime::RuntimeHandle,
         request: crate::volumes::snapshot::VolumeRestoreRequest,
@@ -749,6 +761,10 @@ pub async fn run_driver_call(config: PathBuf, request: PathBuf) -> Result<serde_
                 serde_json::to_value(driver.volume_snapshot_read(&handle, capture, true).await?)
                     .unwrap()
             }
+            call @ (DriverCall::ManagedVolumeLimits
+            | DriverCall::ManagedVolume { .. }
+            | DriverCall::ObserveVolumeMounts { .. }
+            | DriverCall::CollectVolumeMount { .. }) => driver.volume_provider_rpc(call).await?,
             DriverCall::VolumeSnapshotRestore { handle, request } => serde_json::to_value(
                 driver
                     .volume_snapshot_restore(Some(handle), request)

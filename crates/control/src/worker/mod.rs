@@ -20,6 +20,7 @@ mod snapshots;
 mod template_allocations;
 mod template_startup;
 mod templates;
+mod volumes;
 
 use std::{
     collections::HashMap,
@@ -318,6 +319,10 @@ impl Worker {
                 post(snapshots::create).layer(DefaultBodyLimit::max(8192)),
             )
             .route(
+                "/internal/volumes",
+                post(volumes::create).layer(DefaultBodyLimit::max(8192)),
+            )
+            .route(
                 "/internal/restorations",
                 post(restorations::create).layer(DefaultBodyLimit::max(64 * 1024)),
             )
@@ -351,6 +356,9 @@ impl Worker {
         let mut artifact_offset = 0_usize;
         let mut snapshot_offset = 0_usize;
         let mut template_offset = 0_usize;
+        let volume_slots = Arc::new(Semaphore::new(1));
+        let mut volume_cursor = None;
+        let mut volume_scan = Instant::now();
         loop {
             if *shutdown.borrow() {
                 break;
@@ -366,6 +374,15 @@ impl Worker {
                 .await
             {
                 report("template_work_scan_failed", &error);
+            }
+            if Instant::now() >= volume_scan {
+                volume_scan = Instant::now() + Duration::from_secs(1);
+                if let Err(error) = self
+                    .schedule_volume_work(&mut tasks, &volume_slots, &mut volume_cursor)
+                    .await
+                {
+                    report("volume_work_scan_failed", &error);
+                }
             }
             match self.store.work().await {
                 Ok(mut work) => {

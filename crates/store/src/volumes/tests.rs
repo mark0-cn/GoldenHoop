@@ -38,8 +38,8 @@ where
         std::panic::resume_unwind(error);
     }
 }
-async fn target(store: &Store) -> Uuid {
-    let profile = RuntimeProfile {
+fn profile() -> RuntimeProfile {
+    RuntimeProfile {
         id: spec().profile,
         placement: Placement::Local,
         isolation: Isolation::Firecracker,
@@ -49,6 +49,7 @@ async fn target(store: &Store) -> Uuid {
             Capability::Files,
             Capability::Pause,
             Capability::NetworkIsolation,
+            Capability::ManagedVolumes,
         ]),
         code_languages: Default::default(),
         max_resources: ResourceLimits {
@@ -58,7 +59,10 @@ async fn target(store: &Store) -> Uuid {
         },
         max_ttl_seconds: 3600,
         reason: None,
-    };
+    }
+}
+async fn target(store: &Store) -> Uuid {
+    let profile = profile();
     store
         .create_sandbox(
             &profile,
@@ -110,6 +114,164 @@ async fn ready(store: &Store, key: &str) -> StoredManagedVolume {
         .await
         .unwrap();
     store.managed_volume(value.request.volume).await.unwrap()
+}
+
+#[tokio::test]
+async fn original_sandbox_volume_group_rolls_back_and_fences_running_and_cleanup() {
+    checked(|store, _| async move {
+        let first = ready(&store, "first-volume").await;
+        let second = ready(&store, "second-volume").await;
+        let profile = profile();
+        let mut request = CreateSandbox::new(&profile.id, "synthetic-volume-image");
+        request.volumes = vec![
+            VolumeMount {
+                volume_id: first.request.volume,
+                mount_name: "write".into(),
+                read_only: false,
+            },
+            VolumeMount {
+                volume_id: Uuid::new_v4(),
+                mount_name: "read".into(),
+                read_only: true,
+            },
+        ];
+        assert_eq!(
+            store
+                .create_sandbox(&profile, &request, "volume-root")
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+        assert!(
+            store
+                .list_sandboxes(None, 100)
+                .await
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        assert!(
+            store
+                .outstanding_volume_attachments()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        request.volumes[1].volume_id = second.request.volume;
+
+        let created = store
+            .create_sandbox(&profile, &request, "volume-root")
+            .await
+            .unwrap();
+        let id = created.sandbox.id;
+        assert_eq!(
+            store
+                .create_sandbox(&profile, &request, "volume-root")
+                .await
+                .unwrap()
+                .sandbox
+                .id,
+            id
+        );
+        assert_eq!(
+            store
+                .create_sandbox(&profile, &request, "conflicting-writer")
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        assert_eq!(
+            store.list_sandboxes(None, 100).await.unwrap().items.len(),
+            1
+        );
+        let plan = store.begin_sandbox_volume_boot(id).await.unwrap();
+        assert_eq!(store.begin_sandbox_volume_boot(id).await.unwrap(), plan);
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0].mount_name, "read");
+        let mut observed = store.sandbox(id).await.unwrap();
+        observed.sandbox.state = SandboxState::Starting;
+        store.observe(observed).await.unwrap();
+        let mut observed = store.sandbox(id).await.unwrap();
+        observed.handle = Some(RuntimeHandle {
+            sandbox_id: id,
+            profile: profile.id.clone(),
+            backend_ref: "synthetic".into(),
+        });
+        observed.sandbox.state = SandboxState::Running;
+        assert!(store.observe(observed.clone()).await.is_err());
+        let values = store.sandbox_volume_attachments(id).await.unwrap();
+        let proofs = values
+            .iter()
+            .map(|value| attachment_observation(value, false))
+            .collect::<Vec<_>>();
+        assert!(
+            store
+                .acknowledge_sandbox_volume_boot(id, &request, &proofs[..1])
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .sandbox_volume_attachments(id)
+                .await
+                .unwrap()
+                .iter()
+                .all(|v| !v.attached)
+        );
+        store
+            .acknowledge_sandbox_volume_boot(id, &request, &proofs)
+            .await
+            .unwrap();
+        store.observe(observed.clone()).await.unwrap();
+
+        store
+            .delete_managed_volume(first.request.volume)
+            .await
+            .unwrap();
+        assert_eq!(store.next_managed_volume_work(None).await.unwrap(), None);
+        observed.sandbox.state = SandboxState::Failed;
+        observed.sandbox.cleanup = CleanupState::Complete;
+        observed.handle = None;
+        assert!(store.observe(observed.clone()).await.is_err());
+        assert_eq!(store.close_sandbox_volume_mounts(id).await.unwrap(), plan);
+        for value in values {
+            store
+                .managed_volume_attachment_collected(
+                    value.request.attachment,
+                    &attachment_observation(&value, true),
+                )
+                .await
+                .unwrap();
+        }
+        store.observe(observed).await.unwrap();
+        assert_eq!(
+            store.next_managed_volume_work(None).await.unwrap(),
+            Some(first.request.volume)
+        );
+        assert_eq!(
+            store
+                .begin_managed_volume_collection(first.request.volume)
+                .await
+                .unwrap(),
+            Some(first.request.clone())
+        );
+        store
+            .managed_volume_collected(first.request.volume, &closure(&first))
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .managed_volume(first.request.volume)
+                .await
+                .unwrap()
+                .public()
+                .cleanup,
+            CleanupState::Complete
+        );
+    })
+    .await;
 }
 
 #[tokio::test]

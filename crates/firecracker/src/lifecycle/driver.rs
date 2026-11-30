@@ -13,6 +13,7 @@ use tokio::{
     sync::{Mutex, RwLock},
 };
 mod checkpoints;
+pub(super) mod managed_volumes;
 mod memory_probe;
 mod restore_closure;
 mod restores;
@@ -33,6 +34,7 @@ struct Inner {
     recovered: std::collections::BTreeSet<Uuid>,
     metadata_recovery: metadata::Recovery,
     image_validation: Arc<tokio::sync::Semaphore>,
+    volume_work: Arc<Mutex<()>>,
     capture_slot: Arc<tokio::sync::Semaphore>,
     capture_tasks: std::sync::Mutex<Vec<tokio::task::JoinHandle<Result<()>>>>,
 }
@@ -379,6 +381,7 @@ impl NativeEngine {
                 recovered,
                 metadata_recovery,
                 image_validation: Arc::new(tokio::sync::Semaphore::new(2)),
+                volume_work: Arc::new(Mutex::new(())),
                 capture_slot: Arc::new(tokio::sync::Semaphore::new(1)),
                 capture_tasks: std::sync::Mutex::new(Vec::new()),
             }),
@@ -897,6 +900,33 @@ impl NativeEngine {
             }
         }
         drop(observed);
+        if let Some(binding) = &volume_boot {
+            supported.insert(Capability::ManagedVolumes);
+            if !request.volumes.is_empty() {
+                goldenhoop_protocol::validate_volume_mounts(&request.volumes)?;
+                if binding.requests.len() != request.volumes.len()
+                    || !request.volumes.iter().all(|mount| {
+                        binding.requests.iter().any(|original| {
+                            mount.volume_id == original.volume.volume
+                                && mount.mount_name == original.mount_name
+                                && mount.read_only == original.read_only
+                        })
+                    })
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidRequest,
+                        "native volume mounts differ from the original request",
+                    )
+                    .into());
+                }
+            }
+        } else if !request.volumes.is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                "native boot has no original volume bindings",
+            )
+            .into());
+        }
         if request
             .required_capabilities
             .iter()
