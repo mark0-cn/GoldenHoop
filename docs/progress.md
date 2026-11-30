@@ -1,5 +1,26 @@
 # Progress
 
+Volume snapshot publication now binds to the original sandbox handle and
+complete observed attachment set. The native manager reads the same retained
+publication after source release; it verifies all original object identities
+and returns only the source-bound artifact IDs, sizes and digests. The store
+atomically publishes the safe manifest, lifts the source fence and settles
+the creation operation. Unknown dispatch and partial or substituted
+evidence cannot release that fence.
+
+[Local Linux verification](evidence/m4-native-volume-publication-linux.json)
+passes 79 focused cases, format and strict workspace Clippy. The
+SQLite restart case uses synthetic provider replies; it does not establish
+native readiness. Windows compiled control and Firecracker targets. The
+[KVM fixture preflight](evidence/m4-native-volume-publication-fixture-preflight.json)
+adds original eight-object publication, partial-set refusal, source-absent
+retention, and refusal after artifact collection. Its actual run is pending.
+
+This increment does not enable the public VolumeSnapshot capability. The
+worker still needs capture dispatch/reconciliation and unused-ID closure,
+the restore admission and target mount path, and actual installed capability
+evidence. M4-M6 remain open.
+
 The [first REST volume gate](evidence/m4-native-volume-probe-46361874370-archive.json)
 completed the 23 private KVM groups and verified cleanup. Its public fixture
 stopped before starting the manager: it expected a format field that exists

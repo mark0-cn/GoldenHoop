@@ -5,6 +5,9 @@ use crate::volumes::snapshot::{
     VolumeRestoreRequest, VolumeRestoreStatus, VolumeSnapshotCapture, VolumeSnapshotCopyPolicy,
     VolumeSnapshotPhase, VolumeSnapshotStatus, VolumeSnapshotStore,
 };
+use goldenhoop_runtime::volume_snapshots::{
+    VolumeCaptureArtifact, VolumeCaptureReady, VolumeCaptureRequest,
+};
 
 fn known_error(error: Box<dyn std::error::Error + Send + Sync>) -> ApiError {
     error
@@ -327,6 +330,92 @@ impl NativeEngine {
             }
             let status = store.inspect(capture)?;
             Ok(projected(status, &self.for_handle(handle)?, hold))
+        }
+        .await;
+        result.map_err(known_error)
+    }
+
+    /// Inspect the same authenticated source and the complete private object
+    /// set. Native thaw bookkeeping alone cannot publish a worker receipt.
+    pub(in crate::lifecycle) async fn volume_snapshot_publication(
+        &self,
+        request: &VolumeCaptureRequest,
+    ) -> std::result::Result<super::super::manager::VolumePublication, ApiError> {
+        let result: Result<_> = async {
+            let request_sha256 = request.fingerprint()?;
+            let cfg = &self.inner.cfg;
+            let record = self.for_handle(&request.source)?;
+            if request.installation != cfg.installation_id
+                || record
+                    .volume_boot
+                    .as_ref()
+                    .is_none_or(|binding| binding.requests != request.attachments)
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "volume publication source does not match the original mount set",
+                )
+                .into());
+            }
+            let observed = self
+                .volume_snapshot_read(&request.source, request.capture, false)
+                .await?;
+            let reference = match observed.reference {
+                Some(reference)
+                    if observed.phase == VolumeSnapshotPhase::Ready && observed.source_released =>
+                {
+                    reference
+                }
+                _ => {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidState,
+                        "original volume publication and source release are not both observed",
+                    )
+                    .into());
+                }
+            };
+            let store = cfg.volume_snapshot_store(false)?;
+            let lease = store.read(&reference)?;
+            let manifest = lease.manifest();
+            record.bind_volume_snapshot(&manifest.intent)?;
+            if manifest.intent.slots.len() != request.attachments.len()
+                || manifest.artifacts.len() != request.attachments.len()
+                || manifest
+                    .intent
+                    .slots
+                    .iter()
+                    .zip(&request.attachments)
+                    .any(|(slot, original)| slot.attachment != *original)
+            {
+                return Err(
+                    invalid("native volume publication differs from every original slot").into(),
+                );
+            }
+            let artifacts = manifest
+                .intent
+                .slots
+                .iter()
+                .zip(&manifest.artifacts)
+                .map(|(slot, artifact)| {
+                    if slot.artifact != artifact.id {
+                        return Err(invalid(
+                            "native volume publication object does not match its slot",
+                        ));
+                    }
+                    Ok(VolumeCaptureArtifact {
+                        attachment: slot.attachment.attachment,
+                        id: artifact.id,
+                        sha256: artifact.sha256.clone(),
+                        size_bytes: artifact.size_bytes,
+                    })
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            VolumeCaptureReady::from_provider(request, reference.clone(), artifacts.clone())?;
+            Ok(super::super::manager::VolumePublication {
+                request_sha256,
+                reference,
+                artifacts,
+            })
         }
         .await;
         result.map_err(known_error)

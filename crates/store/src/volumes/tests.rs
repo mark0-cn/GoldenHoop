@@ -275,6 +275,221 @@ async fn original_sandbox_volume_group_rolls_back_and_fences_running_and_cleanup
 }
 
 #[tokio::test]
+async fn volume_capture_reopens_original_group_and_only_complete_evidence_releases_source() {
+    use goldenhoop_runtime::volume_snapshots::{
+        VolumeCaptureArtifact, VolumeCaptureReady, VolumeSnapshotReference,
+    };
+
+    checked(|store, path| async move {
+        let write = ready(&store, "capture-writer").await;
+        let read = ready(&store, "capture-reader").await;
+        let mut profile = profile();
+        profile.capabilities.insert(Capability::VolumeSnapshot);
+        let mut sandbox = CreateSandbox::new(&profile.id, "volume-image");
+        sandbox.volumes = vec![
+            VolumeMount {
+                volume_id: write.request.volume,
+                mount_name: "z-write".into(),
+                read_only: false,
+            },
+            VolumeMount {
+                volume_id: read.request.volume,
+                mount_name: "a-read".into(),
+                read_only: true,
+            },
+        ];
+        let source = store
+            .create_sandbox(&profile, &sandbox, "volume-source")
+            .await
+            .unwrap()
+            .sandbox
+            .id;
+        let request = CreateSnapshot {
+            kind: SnapshotKind::Volumes,
+        };
+        assert!(
+            store
+                .create_snapshot(&profile, source, &request, "capture")
+                .await
+                .is_err()
+        );
+        assert!(store.snapshot_work().await.unwrap().is_empty());
+        let attachments = store.begin_sandbox_volume_boot(source).await.unwrap();
+        let mut observed = store.sandbox(source).await.unwrap();
+        observed.sandbox.state = SandboxState::Starting;
+        store.observe(observed.clone()).await.unwrap();
+        let handle = RuntimeHandle {
+            sandbox_id: source,
+            profile: profile.id.clone(),
+            backend_ref: "original-runtime".into(),
+        };
+        observed.handle = Some(handle.clone());
+        observed.sandbox.state = SandboxState::Running;
+        let leases = store.sandbox_volume_attachments(source).await.unwrap();
+        let evidence = leases
+            .iter()
+            .map(|value| attachment_observation(value, false))
+            .collect::<Vec<_>>();
+        store
+            .acknowledge_sandbox_volume_boot(source, &sandbox, &evidence)
+            .await
+            .unwrap();
+        store.observe(observed.clone()).await.unwrap();
+
+        let created = store
+            .create_snapshot(&profile, source, &request, "capture")
+            .await
+            .unwrap();
+        let id = created.snapshot.id;
+        let original = store.volume_capture_request(id).await.unwrap();
+        assert_eq!(&original.attachments, &attachments);
+        assert_eq!(original.source, handle);
+        let reference = VolumeSnapshotReference {
+            installation: store.installation_id(),
+            capture: id,
+            manifest_sha256: "f".repeat(64),
+        };
+        let artifacts = original
+            .attachments
+            .iter()
+            .enumerate()
+            .map(|(index, value)| VolumeCaptureArtifact {
+                attachment: value.attachment,
+                id: Uuid::new_v4(),
+                sha256: if index == 0 { "a" } else { "b" }.repeat(64),
+                size_bytes: value.volume.spec.capacity_bytes,
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            VolumeCaptureReady::from_provider(
+                &original,
+                reference.clone(),
+                artifacts[..1].to_vec()
+            )
+            .is_err()
+        );
+        let complete =
+            VolumeCaptureReady::from_provider(&original, reference.clone(), artifacts.clone())
+                .unwrap();
+        assert!(
+            store
+                .volume_capture_ready(&complete, "x86_64", "fixture")
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .begin_snapshot_capture(id, &handle)
+                .await
+                .unwrap()
+                .first_dispatch
+        );
+        store
+            .snapshot_capture_unknown(
+                id,
+                &ApiError::new(ErrorCode::BackendUnavailable, "lost reply"),
+            )
+            .await
+            .unwrap();
+
+        let reopened = Store::open(&path).await.unwrap();
+        assert_eq!(reopened.volume_capture_request(id).await.unwrap(), original);
+        assert!(
+            !reopened
+                .begin_snapshot_capture(id, &handle)
+                .await
+                .unwrap()
+                .first_dispatch
+        );
+        assert!(reopened.require_snapshot_dispatch(source).await.is_err());
+        let mut foreign = original.clone();
+        foreign.source.backend_ref = "different-runtime-generation".into();
+        let wrong =
+            VolumeCaptureReady::from_provider(&foreign, reference.clone(), artifacts.clone())
+                .unwrap();
+        assert!(
+            reopened
+                .volume_capture_ready(&wrong, "x86_64", "fixture")
+                .await
+                .is_err()
+        );
+        assert!(reopened.snapshot_source_fenced(source).await.unwrap());
+        assert_eq!(
+            reopened.snapshot(id).await.unwrap().snapshot.state,
+            SnapshotState::Unknown
+        );
+        reopened
+            .volume_capture_ready(&complete, "x86_64", "fixture")
+            .await
+            .unwrap();
+        let published = reopened.snapshot(id).await.unwrap();
+        assert_eq!(published.snapshot.state, SnapshotState::Ready);
+        assert_eq!(published.snapshot.cleanup, CleanupState::Pending);
+        assert!(!published.source_fenced && !published.source_collected);
+        assert_eq!(
+            published.snapshot.manifest.as_ref().unwrap().objects,
+            std::collections::BTreeMap::from([
+                (
+                    "volume:a-read".into(),
+                    format!("sha256:{}", artifacts[0].sha256)
+                ),
+                (
+                    "volume:z-write".into(),
+                    format!("sha256:{}", artifacts[1].sha256)
+                ),
+            ])
+        );
+        assert_eq!(
+            published.runtime_reference,
+            Some(serde_json::to_value(&reference).unwrap())
+        );
+        assert_eq!(
+            reopened
+                .operation(created.operation.id)
+                .await
+                .unwrap()
+                .state,
+            OperationState::Succeeded
+        );
+        reopened.require_snapshot_dispatch(source).await.unwrap();
+
+        assert_eq!(
+            reopened.close_sandbox_volume_mounts(source).await.unwrap(),
+            attachments
+        );
+        for lease in leases {
+            reopened
+                .managed_volume_attachment_collected(
+                    lease.request.attachment,
+                    &attachment_observation(&lease, true),
+                )
+                .await
+                .unwrap();
+        }
+        observed.sandbox.state = SandboxState::Failed;
+        observed.sandbox.cleanup = CleanupState::Complete;
+        observed.handle = None;
+        reopened.observe(observed).await.unwrap();
+        assert_eq!(reopened.volume_capture_request(id).await.unwrap(), original);
+        reopened
+            .volume_capture_ready(&complete, "x86_64", "fixture")
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened
+                .create_snapshot(&profile, source, &request, "capture")
+                .await
+                .unwrap()
+                .operation
+                .id,
+            created.operation.id
+        );
+        reopened.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn concurrent_quota_exact_retry_unknown_and_late_ack_keep_the_original_reservation() {
     checked(|store, _| async move {
         let specification = spec();
