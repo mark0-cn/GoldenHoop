@@ -61,6 +61,7 @@ The `goldenhoop-kube-operator` binary supports these commands:
 | --- | --- |
 | `crd` | Print the administrative CRD manifest. |
 | `rbac --scope scope.json` | Print the service account and permissions for one installation. |
+| `node-reader-rbac --scope scope.json` | Print the read-only Kubernetes identity for a trusted node executor. |
 | `admission --scope scope.json` | Print the required reservation admission policy and binding. |
 | `network-policy --scope scope.json` | Print the namespace-wide default-deny NetworkPolicy. |
 | `run --scope scope.json` | Run the controller with its in-cluster identity. |
@@ -181,3 +182,35 @@ account to release the Pod, witnesses traffic over loopback from its workload,
 and checks the original container identity before and after restarting the
 controller. It also checks the original CRI sandbox and container after TTL
 collection on the reachable test node.
+
+On the trusted Linux node, an administrator can execute one bounded argv with
+`goldenhoop-kube-node-exec`. The request supplies the original Pod UID issued
+by the allocation, and the executor reads the allocation and Pod twice around
+its local containerd checks. It requires a released allocation, the original
+guard completed, and the local running container and CRI sandbox to match that
+Pod UID, namespace, and the `runsc-loopback` handler. A Kubernetes object name
+alone is insufficient to authorize execution.
+
+```sh
+goldenhoop-kube-node-exec --scope scope.json --kubeconfig reader-kubeconfig \
+  --node node-name --allocation ghp-<sandbox-id-without-hyphens> \
+  --pod-uid <original-Pod-UID> --timeout-seconds 10 -- /usr/bin/id
+```
+
+Use the scoped read-only account from `node-reader-rbac` for those lookups.
+The executor alone can access the local containerd socket. Do not place the
+socket or this Kubernetes credential inside any workload. The execution uses
+[CRI `ExecSync`](https://github.com/kubernetes/kubernetes/blob/v1.36.4/staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto)
+with the full native container ID. A confirmed result includes `exitCode`,
+`stdoutBase64` and `stderrBase64`; the CLI can return that result even when
+the workload exit code is nonzero. Supported commands use 1–120 seconds
+and at most 1 MiB of output. A runtime failure or deadline without a response
+leaves the result unconfirmed, and the executor does not replay the command.
+This is a node interface; the public Gateway and streaming contract have
+their own acceptance work.
+
+To exercise it in the same disposable fixture, build the binary for Linux and
+install it into the kind control-plane **node**. Set `GH_KIND_NODE_EXEC_BINARY`
+to its path inside that node along with the activation fixture settings. The
+test creates a short-lived read-only credential inside the control node, then
+checks its denied API operations and executes against the released Pod.

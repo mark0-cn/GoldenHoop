@@ -10,6 +10,7 @@ use super::*;
 mod activation;
 mod admission;
 mod network;
+mod node_exec;
 mod operator;
 
 #[test]

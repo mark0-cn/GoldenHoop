@@ -15,7 +15,7 @@ pub(super) async fn verify(admin: Config, fixture: &Fixture, image: &str) {
     };
     let client = Client::try_from(admin.clone()).unwrap();
     admission::install(client.clone(), &scope).await;
-    let account = operator::service_account_config(admin, &scope).await;
+    let account = operator::service_account_config(admin.clone(), &scope).await;
     let reconciler = Reconciler::new(account.clone(), scope.clone()).unwrap();
     let account_pods = Api::<Pod>::namespaced(reconciler.client.clone(), &scope.namespace);
     timeout(Duration::from_secs(10), async {
@@ -135,7 +135,7 @@ pub(super) async fn verify(admin: Config, fixture: &Fixture, image: &str) {
             .iter()
             .any(|row| row["id"] == container_id)
     );
-    let (stop, task) = operator::start(account, scope);
+    let (stop, task) = operator::start(account, scope.clone());
     timeout(Duration::from_secs(10), async {
         while status(fixture, &name).await.phase != AllocationPhase::Released {
             sleep(Duration::from_millis(100)).await;
@@ -150,6 +150,16 @@ pub(super) async fn verify(admin: Config, fixture: &Fixture, image: &str) {
         status(fixture, &name).await.pod_uid.as_deref(),
         Some(uid.as_str())
     );
+    let node_execution = match env::var("GH_KIND_NODE_EXEC_BINARY") {
+        Ok(binary) => Some(
+            Box::pin(node_exec::verify(
+                &admin, &scope, &node, &name, &uid, &binary,
+            ))
+            .await,
+        ),
+        Err(env::VarError::NotPresent) => None,
+        Err(error) => panic!("invalid fixture binary path: {error}"),
+    };
     timeout(Duration::from_secs(58), async {
         loop {
             if status(fixture, &name).await.phase == AllocationPhase::Collected {
@@ -206,6 +216,7 @@ pub(super) async fn verify(admin: Config, fixture: &Fixture, image: &str) {
             "same_name_replacement_untouched": true,
         "cri_runtime_type": physical["info"]["runtimeType"], "cri_sandbox_after_TTL": ending,
         "original_running_cri_containers_remaining": 0,
+        "node_execution": node_execution,
         })
     );
 }

@@ -19,6 +19,14 @@ thiserror = "2"
 tokio.workspace = true
 uuid.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+base64.workspace = true
+hyper-util = { version = "0.1", features = ["tokio"] }
+prost = "=0.14.4"
+tonic = { version = "=0.14.6", default-features = false, features = ["channel", "codegen"] }
+tonic-prost = "=0.14.6"
+tower.workspace = true
+
 [[bin]]
 name = "goldenhoop-kube-operator"
 path = "src/bin/operator.rs"
@@ -26,3 +34,7 @@ path = "src/bin/operator.rs"
 [[bin]]
 name = "goldenhoop-kube-guard"
 path = "src/bin/runtime_guard.rs"
+
+[[bin]]
+name = "goldenhoop-kube-node-exec"
+path = "src/bin/node_exec.rs"

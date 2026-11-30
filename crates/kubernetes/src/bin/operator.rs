@@ -2,7 +2,8 @@ use std::{error::Error, fs, path::PathBuf};
 
 use clap::{Parser, Subcommand};
 use goldenhoop_kubernetes::{
-    Scope, allocation_crd, operator_admission, operator_network_policy, operator_rbac, run_operator,
+    Scope, allocation_crd, node_reader_rbac, operator_admission, operator_network_policy,
+    operator_rbac, run_operator,
 };
 use kube::{
     Config,
@@ -22,6 +23,11 @@ enum Command {
     Crd,
     /// Print the service account and permissions for one installation.
     Rbac {
+        #[arg(long)]
+        scope: PathBuf,
+    },
+    /// Print the read-only Kubernetes permissions for a trusted node executor.
+    NodeReaderRbac {
         #[arg(long)]
         scope: PathBuf,
     },
@@ -54,6 +60,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Command::Rbac { scope } => {
             let scope: Scope = serde_json::from_slice(&fs::read(scope)?)?;
             println!("{}", serde_json::to_string_pretty(&operator_rbac(&scope)?)?);
+        }
+        Command::NodeReaderRbac { scope } => {
+            let scope: Scope = serde_json::from_slice(&fs::read(scope)?)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&node_reader_rbac(&scope)?)?
+            );
         }
         Command::Admission { scope } => {
             let scope: Scope = serde_json::from_slice(&fs::read(scope)?)?;

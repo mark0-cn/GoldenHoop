@@ -1,0 +1,105 @@
+use super::*;
+use crate::{NodeExecError, guard::GUARD_NAME};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ExecutionTarget {
+    pub(crate) namespace: String,
+    pub(crate) name: String,
+    pub(crate) pod_uid: String,
+    pub(crate) container_id: String,
+    pub(crate) expires_at: DateTime<Utc>,
+}
+
+impl Reconciler {
+    /// A released status is only permission to inspect the original Pod.
+    /// Return a native ID only after observing the guarded workload running.
+    pub(crate) async fn execution_target(
+        &self,
+        name: &str,
+        uid: &str,
+        node: &str,
+    ) -> Result<ExecutionTarget, NodeExecError> {
+        if !name
+            .strip_prefix("ghp-")
+            .is_some_and(|id| id.len() == 32 && lower_hex(id))
+            || !dns_name(node)
+        {
+            return Err(NodeExecError::Intent);
+        }
+        let namespace = self.bound_namespace().await?;
+        if namespace.metadata.deletion_timestamp.is_some() {
+            return Err(NodeExecError::OriginalUnavailable);
+        }
+        let allocations =
+            Api::<PodAllocation>::namespaced(self.client.clone(), &self.scope.namespace);
+        let allocation = allocations
+            .get_opt(name)
+            .await
+            .map_err(ReconcileError::from)?
+            .ok_or(NodeExecError::OriginalUnavailable)?;
+        let intent = Intent::new(&allocation, &self.scope, name)?;
+        if !allocation.spec.activate
+            || allocation.metadata.deletion_timestamp.is_some()
+            || Utc::now() >= allocation.spec.expires_at
+            || !allocation.finalizers().iter().any(|f| f == FINALIZER)
+            || !allocation.status.as_ref().is_some_and(|status| {
+                status.phase == AllocationPhase::Released && status.pod_uid.as_deref() == Some(uid)
+            })
+        {
+            return Err(NodeExecError::OriginalUnavailable);
+        }
+        self.verify_class(&allocation.spec).await?;
+        let pods = Api::<Pod>::namespaced(self.client.clone(), &self.scope.namespace);
+        let pod = pods
+            .get_opt(name)
+            .await
+            .map_err(ReconcileError::from)?
+            .filter(|p| has_uid(&p.metadata, uid) && p.metadata.deletion_timestamp.is_none())
+            .ok_or(NodeExecError::OriginalUnavailable)?;
+        intent.owned_uid(&pod)?;
+        intent.require_released(&pod, &allocation.spec)?;
+        if pod.spec.as_ref().and_then(|spec| spec.node_name.as_deref()) != Some(node) {
+            return Err(NodeExecError::OriginalUnavailable);
+        }
+        let container_id = running_id(&pod).ok_or(NodeExecError::OriginalUnavailable)?;
+        Ok(ExecutionTarget {
+            namespace: self.scope.namespace.clone(),
+            name: name.into(),
+            pod_uid: uid.into(),
+            container_id: container_id.into(),
+            expires_at: allocation.spec.expires_at,
+        })
+    }
+}
+
+fn running_id(pod: &Pod) -> Option<&str> {
+    let status = pod.status.as_ref()?;
+    if status.phase.as_deref() != Some("Running") {
+        return None;
+    }
+    let [guard] = status.init_container_statuses.as_deref()? else {
+        return None;
+    };
+    if guard.name != GUARD_NAME
+        || guard.restart_count != 0
+        || guard.state.as_ref()?.terminated.as_ref()?.exit_code != 0
+    {
+        return None;
+    }
+    let [container] = status.container_statuses.as_deref()? else {
+        return None;
+    };
+    if container.name != CONTAINER || container.restart_count != 0 {
+        return None;
+    }
+    container.state.as_ref()?.running.as_ref()?;
+    container
+        .container_id
+        .as_deref()?
+        .strip_prefix("containerd://")
+        .filter(|id| native_id(id))
+}
+
+pub(crate) fn native_id(value: &str) -> bool {
+    value.len() == 64 && lower_hex(value)
+}

@@ -1,5 +1,15 @@
 # Progress
 
+Trusted Linux nodes can now execute a bounded command in the original released
+Kubernetes workload. The node checks the Pod UID, guarded state and native
+gVisor container before calling CRI. The [real kind fixture](evidence/m5-kubernetes-node-exec-kind.json)
+proved exit codes 0 and 7, exact stdout and stderr bytes, refusal of a foreign
+UID and oversized output, and an unconfirmed result after timeout. The test
+reader could neither use `pods/exec` nor write Pods or read Secrets. The
+original Pod completed collection at TTL, and the test node, volume, temporary
+images and credentials were removed. Public routing and streaming are still
+unverified.
+
 Managed Kubernetes activation now releases the original gVisor loopback Pod
 on explicit intent. In the [real kind fixture](evidence/m5-kubernetes-activation-kind.json),
 the operator's service account released the gate and a new controller
