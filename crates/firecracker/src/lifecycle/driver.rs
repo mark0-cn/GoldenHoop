@@ -20,6 +20,7 @@ mod rootfs;
 mod rootfs_boot;
 mod rootfs_pins;
 mod rootfs_probe;
+mod volume_snapshot;
 
 struct Inner {
     cfg: DriverConfig,
@@ -1158,6 +1159,7 @@ impl NativeEngine {
             volume_boot,
             capture_hold: None,
             rootfs_hold: None,
+            volume_snapshot_hold: None,
             restore,
             profile_probe_context_sha256: None,
             resources: request.resources.clone(),
@@ -1351,6 +1353,7 @@ impl NativeEngine {
                         &self.inner.cfg.record_path(record.owner.sandbox_id),
                         &updated,
                     )?;
+                    self.close_collected_volume_snapshot(&updated)?;
                     self.close_collected_rootfs_boot(&updated).await?;
                     self.inner
                         .children
@@ -1497,6 +1500,7 @@ impl NativeEngine {
             || !record.ever_ready
             || record.capture_hold.is_some()
             || record.rootfs_hold.is_some()
+            || record.volume_snapshot_hold.is_some()
         {
             return Err(ApiError::new(
                 ErrorCode::InvalidState,
@@ -1814,7 +1818,10 @@ impl RuntimeDriver for NativeEngine {
         let lock = self.vm_lock(handle.sandbox_id).await;
         let _guard = lock.lock().await;
         let record = self.for_handle(handle).map_err(unavailable)?;
-        if record.capture_hold.is_some() || record.rootfs_hold.is_some() {
+        if record.capture_hold.is_some()
+            || record.rootfs_hold.is_some()
+            || record.volume_snapshot_hold.is_some()
+        {
             return Err(ApiError::new(
                 ErrorCode::InvalidState,
                 "captured source cannot resume",
@@ -1903,6 +1910,7 @@ mod recovery_tests {
         };
         let cfg = DriverConfig {
             native_volumes: None,
+            volume_snapshots: None,
             installation_id: Uuid::new_v4(),
             data_root: directory.path().join("d"),
             artifacts: BootInput {
@@ -1965,6 +1973,7 @@ mod recovery_tests {
             rootfs_boot: None,
             capture_hold: None,
             rootfs_hold: None,
+            volume_snapshot_hold: None,
             restore: None,
             profile_probe_context_sha256: None,
             resources,

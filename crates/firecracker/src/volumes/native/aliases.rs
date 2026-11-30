@@ -403,11 +403,20 @@ impl NativeVolumeStore {
         target: &VolumeTarget,
         binding: &VolumeBootBinding,
     ) -> Result<()> {
+        let _quota = self.root.quota(false)?;
+        self.observed_aliases(target, binding)?;
+        Ok(())
+    }
+
+    fn observed_aliases(
+        &self,
+        target: &VolumeTarget,
+        binding: &VolumeBootBinding,
+    ) -> Result<MountState> {
         binding.validate(self.root.installation(), target.identity.owner.sandbox_id)?;
         if binding.store != self.root.store() {
             return Err(invalid("native observed VM volume store differs").into());
         }
-        let _quota = self.root.quota(false)?;
         let scope = self.root.scope(target.identity.owner.generation)?;
         let header: Header = scope
             .read(&mutex_name(target.identity.owner.generation))?
@@ -445,7 +454,35 @@ impl NativeVolumeStore {
                 return Err(invalid("native VM original volume lease differs").into());
             }
         }
-        observed_tree(target, &header, state)
+        observed_tree(target, &header, state)?;
+        Ok(state.clone())
+    }
+
+    /// An owning VM operation retains its exact lifecycle hold during use of
+    /// these read-only descriptors. No request path or reconstructed file is used.
+    pub(crate) fn snapshot_sources(
+        &self,
+        target: &VolumeTarget,
+        binding: &VolumeBootBinding,
+    ) -> Result<Vec<(NativeVolumeReference, File)>> {
+        let _quota = self.root.quota(false)?;
+        let state = self.observed_aliases(target, binding)?;
+        let anchor = child(&target.jail, "volumes", libc::O_RDONLY | libc::O_DIRECTORY)?;
+        if unique_mount(&anchor)? != state.anchor_id || Node::of(&anchor)? != state.anchor {
+            return Err(invalid("original data volume snapshot anchor changed").into());
+        }
+        let mut inputs = Vec::with_capacity(state.links.len());
+        for link in &state.links {
+            let file = child(&anchor, &link.slot, libc::O_RDONLY)?;
+            if unique_mount(&file)? != link.mount_unique_id
+                || BackingIdentity::of(&file)? != link.reference.backing
+            {
+                return Err(invalid("original data volume snapshot source changed").into());
+            }
+            require_flags(&file, link.request.read_only)?;
+            inputs.push((link.reference.clone(), file));
+        }
+        Ok(inputs)
     }
     pub(crate) fn aliases_collected(
         &self,

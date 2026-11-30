@@ -35,7 +35,7 @@ pub struct VolumeSnapshotStorePolicy {
     pub max_bytes: u64,
 }
 impl VolumeSnapshotStorePolicy {
-    fn validate(self) -> Result<()> {
+    pub(crate) fn validate(self) -> Result<()> {
         if !(1..=1024).contains(&self.max_captures)
             || !(MIN_MANAGED_VOLUME_BYTES..=1024 * 1024 * 1024 * 1024).contains(&self.max_bytes)
             || !self.max_bytes.is_multiple_of(4096)
@@ -108,6 +108,10 @@ fn load(root: &Root, scope: &Scope, header: &Header) -> Result<Option<Record>> {
 }
 
 impl VolumeSnapshotStore {
+    pub fn store_id(&self) -> Uuid {
+        self.root.store()
+    }
+
     pub fn initialize(
         path: &Path,
         installation: Uuid,
@@ -252,6 +256,15 @@ impl VolumeSnapshotStore {
         }
         // A committed mutex without its state is still an original reservation.
         Record::new(header, scope.identity(&header_name(capture))?).status()
+    }
+
+    pub fn intent(&self, capture: Uuid) -> Result<Option<VolumeSnapshotIntent>> {
+        let _quota = self.root.quota(false)?;
+        let scope = self.root.scope(capture)?;
+        if !scope.exists(&header_name(capture))? {
+            return Ok(None);
+        }
+        Ok(Some(self.header(&scope, capture)?.intent))
     }
 
     /// Adopt the original journal only after its mutex can be acquired and its
@@ -479,6 +492,10 @@ impl VolumeSnapshotCapture {
     /// Close publication before any source recovery. Partial links remain
     /// owned by the journal and continue to reserve quota until collection.
     pub fn abandon(&mut self) -> Result<()> {
+        self.abandon_after("original volume snapshot production stopped before completion".into())
+    }
+
+    pub(crate) fn abandon_after(&mut self, error: String) -> Result<()> {
         if !matches!(
             self.record.phase,
             VolumeSnapshotPhase::Reserved
@@ -493,6 +510,43 @@ impl VolumeSnapshotCapture {
         }
         let mut next = self.record.clone();
         next.phase = VolumeSnapshotPhase::Failed;
+        next.failure = Some(if error.is_empty() {
+            "original capture is unconfirmed".into()
+        } else {
+            error.chars().take(512).collect()
+        });
+        self.save(next)
+    }
+
+    /// The lifecycle manager calls this only after re-observing the original
+    /// collected VM, supervisor, cgroups, mount aliases and attachment leases.
+    /// Source absence closes an interrupted capture; it never fabricates thaw.
+    pub(crate) fn close_collected_source(
+        &mut self,
+        source: &crate::checkpoint::CaptureIdentity,
+    ) -> Result<()> {
+        if source != &self.record.header.intent.source {
+            return Err(invalid(
+                "collected volume snapshot source differs from the original operation",
+            )
+            .into());
+        }
+        if self.record.collected_source.as_ref() == Some(source) {
+            return Ok(());
+        }
+        let mut next = self.record.clone();
+        if !matches!(
+            next.phase,
+            VolumeSnapshotPhase::Ready
+                | VolumeSnapshotPhase::Collecting
+                | VolumeSnapshotPhase::Collected
+        ) {
+            next.phase = VolumeSnapshotPhase::Failed;
+            next.failure.get_or_insert_with(|| {
+                "original volume snapshot source was collected before thaw confirmation".into()
+            });
+        }
+        next.collected_source = Some(source.clone());
         self.save(next)
     }
 

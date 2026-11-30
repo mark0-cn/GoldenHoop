@@ -192,6 +192,36 @@ impl FirecrackerDriver {
         })
         .await
     }
+
+    pub async fn volume_snapshot_capture(
+        &self,
+        handle: &RuntimeHandle,
+        capture: Uuid,
+        allow_new: bool,
+    ) -> std::result::Result<crate::volumes::snapshot::VolumeSnapshotStatus, ApiError> {
+        let handle = handle.clone();
+        self.call(if allow_new {
+            DriverCall::VolumeSnapshotCapture { handle, capture }
+        } else {
+            DriverCall::VolumeSnapshotReconcile { handle, capture }
+        })
+        .await
+    }
+
+    pub async fn volume_snapshot_read(
+        &self,
+        handle: &RuntimeHandle,
+        capture: Uuid,
+        collect: bool,
+    ) -> std::result::Result<crate::volumes::snapshot::VolumeSnapshotStatus, ApiError> {
+        let handle = handle.clone();
+        self.call(if collect {
+            DriverCall::VolumeSnapshotCollect { handle, capture }
+        } else {
+            DriverCall::VolumeSnapshotInspect { handle, capture }
+        })
+        .await
+    }
     async fn rootfs_original_observation(
         &self,
         request: &RootfsCaptureRequest,
@@ -914,6 +944,22 @@ async fn dispatch(
             serde_json::to_value(engine.rpc_reply(&handle, &request).await?)
         }
         DriverCall::Reap => serde_json::to_value(engine.reap_expired().await?),
+        DriverCall::VolumeSnapshotCapture { handle, capture } => serde_json::to_value(
+            engine
+                .volume_snapshot_capture(&handle, capture, true)
+                .await?,
+        ),
+        DriverCall::VolumeSnapshotReconcile { handle, capture } => serde_json::to_value(
+            engine
+                .volume_snapshot_capture(&handle, capture, false)
+                .await?,
+        ),
+        DriverCall::VolumeSnapshotInspect { handle, capture } => {
+            serde_json::to_value(engine.volume_snapshot_read(&handle, capture, false).await?)
+        }
+        DriverCall::VolumeSnapshotCollect { handle, capture } => {
+            serde_json::to_value(engine.volume_snapshot_read(&handle, capture, true).await?)
+        }
         DriverCall::RootfsCapture { handle, capture } => {
             Ok(engine.rootfs_capture(&handle, capture).await?)
         }
@@ -1313,6 +1359,7 @@ mod tests {
         };
         let cfg = DriverConfig {
             native_volumes: None,
+            volume_snapshots: None,
             installation_id: Uuid::new_v4(),
             data_root: "/var/lib/gm".into(),
             artifacts: BootInput {

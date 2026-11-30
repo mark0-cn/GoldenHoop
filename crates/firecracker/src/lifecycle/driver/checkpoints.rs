@@ -329,6 +329,7 @@ mod tests {
         };
         let mut cfg = DriverConfig {
             native_volumes: None,
+            volume_snapshots: None,
             installation_id: Uuid::new_v4(),
             data_root: "/var/lib/gh-test".into(),
             artifacts: BootInput {
