@@ -85,11 +85,21 @@ pub struct DriverConfig {
     pub rootfs: Option<crate::machine::RootfsCapturePolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_volumes: Option<crate::volumes::NativeVolumeStoreConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_snapshots: Option<VolumeSnapshotConfig>,
     pub max_resources: ResourceLimits,
     #[serde(default)]
     pub capacity: HostCapacity,
     pub max_ttl_seconds: u64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeSnapshotConfig {
+    pub store: crate::volumes::snapshot::VolumeSnapshotStorePolicy,
+    pub copy_timeout_seconds: u64,
+}
+
 impl DriverConfig {
     pub fn read(path: &Path) -> Result<Self> {
         let cfg: Self = read_json(path)?;
@@ -147,7 +157,39 @@ impl DriverConfig {
                 .into());
             }
         }
+        if let Some(snapshots) = &self.volume_snapshots {
+            snapshots.store.validate()?;
+            let root = self.data_root.join("volume-snapshots");
+            if !(1..=900).contains(&snapshots.copy_timeout_seconds)
+                || self.native_volumes.as_ref().is_none_or(|volumes| {
+                    volumes.path.starts_with(&root) || root.starts_with(&volumes.path)
+                })
+            {
+                return Err(invalid("native volume snapshots require a separate configured volume store and bounded copy deadline").into());
+            }
+        }
         Ok(())
+    }
+
+    pub(crate) fn volume_snapshot_store(
+        &self,
+        initialize: bool,
+    ) -> Result<crate::volumes::snapshot::VolumeSnapshotStore> {
+        use crate::volumes::snapshot::VolumeSnapshotStore;
+        let config = self.volume_snapshots.as_ref().ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "native volume snapshots are not configured",
+            )
+        })?;
+        let path = self.data_root.join("volume-snapshots");
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound && initialize => {
+                VolumeSnapshotStore::initialize(&path, self.installation_id, config.store)
+            }
+            Err(error) => Err(error.into()),
+            Ok(_) => VolumeSnapshotStore::open(&path, self.installation_id, config.store),
+        }
     }
     pub(crate) fn paths(&self, generation: Uuid) -> Result<VmPaths> {
         let root = self
@@ -227,6 +269,8 @@ pub(crate) struct VmJournal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rootfs_hold: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_snapshot_hold: Option<VolumeSnapshotHold>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<RestoreBinding>,
     pub resources: ResourceLimits,
     pub supervisor: Option<ProcessIdentity>,
@@ -250,6 +294,13 @@ pub(crate) struct VmJournal {
     pub supervisor_stderr_tail: String,
     #[serde(default)]
     pub supervisor_cgroup_events: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct VolumeSnapshotHold {
+    pub capture: Uuid,
+    pub store: Uuid,
 }
 
 impl VmJournal {
@@ -285,6 +336,18 @@ impl VmJournal {
                 .is_some_and(|id| id.is_nil() || cfg.checkpoints.is_none())
             || self.rootfs_hold.is_some_and(|id| {
                 id.is_nil() || cfg.rootfs.is_none() || self.capture_hold.is_some()
+            })
+            || self.volume_snapshot_hold.is_some_and(|hold| {
+                hold.capture.is_nil()
+                    || hold.store.is_nil()
+                    || hold.store == hold.capture
+                    || self.capture_hold.is_some()
+                    || self.rootfs_hold.is_some()
+                    || !self.ever_ready
+                    || cfg.volume_snapshots.is_none()
+                    || self.volume_boot.as_ref().is_none_or(|binding| {
+                        binding.guest.is_none() || binding.store == hold.store
+                    })
             })
             || self
                 .profile_probe_context_sha256
@@ -479,6 +542,8 @@ pub(crate) enum SupervisorOperation {
     CaptureHold { capture: Uuid },
     RootfsHold { capture: Uuid },
     RootfsRelease { capture: Uuid },
+    VolumeSnapshotHold(VolumeSnapshotHold),
+    VolumeSnapshotRelease(VolumeSnapshotHold),
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -525,6 +590,22 @@ pub enum DriverCall {
         request: AgentRequest,
     },
     Reap,
+    VolumeSnapshotCapture {
+        handle: goldenhoop_runtime::RuntimeHandle,
+        capture: Uuid,
+    },
+    VolumeSnapshotInspect {
+        handle: goldenhoop_runtime::RuntimeHandle,
+        capture: Uuid,
+    },
+    VolumeSnapshotReconcile {
+        handle: goldenhoop_runtime::RuntimeHandle,
+        capture: Uuid,
+    },
+    VolumeSnapshotCollect {
+        handle: goldenhoop_runtime::RuntimeHandle,
+        capture: Uuid,
+    },
     RootfsCapture {
         handle: goldenhoop_runtime::RuntimeHandle,
         capture: Uuid,
@@ -641,6 +722,26 @@ pub async fn run_driver_call(config: PathBuf, request: PathBuf) -> Result<serde_
                 serde_json::to_value(driver.rpc_reply(&handle, &request).await?).unwrap()
             }
             DriverCall::Reap => serde_json::to_value(driver.reap_expired().await?).unwrap(),
+            DriverCall::VolumeSnapshotCapture { handle, capture } => serde_json::to_value(
+                driver
+                    .volume_snapshot_capture(&handle, capture, true)
+                    .await?,
+            )
+            .unwrap(),
+            DriverCall::VolumeSnapshotReconcile { handle, capture } => serde_json::to_value(
+                driver
+                    .volume_snapshot_capture(&handle, capture, false)
+                    .await?,
+            )
+            .unwrap(),
+            DriverCall::VolumeSnapshotInspect { handle, capture } => {
+                serde_json::to_value(driver.volume_snapshot_read(&handle, capture, false).await?)
+                    .unwrap()
+            }
+            DriverCall::VolumeSnapshotCollect { handle, capture } => {
+                serde_json::to_value(driver.volume_snapshot_read(&handle, capture, true).await?)
+                    .unwrap()
+            }
             DriverCall::RootfsCapture { handle, capture } => {
                 driver.rootfs_capture(&handle, capture).await?
             }

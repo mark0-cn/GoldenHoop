@@ -33,6 +33,10 @@ pub struct VolumeSnapshotStatus {
     pub source_released: bool,
     pub control: VolumeSnapshotVmControl,
     pub reference: Option<VolumeSnapshotReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+    #[serde(default)]
+    pub source_collected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +75,10 @@ pub(super) struct Record {
     pub(super) frozen: Option<GuestVolumeBarrierInfo>,
     pub(super) publication: Option<Publication>,
     pub(super) thawed: Option<GuestVolumeBarrierInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) failure: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) collected_source: Option<crate::checkpoint::CaptureIdentity>,
 }
 
 impl Record {
@@ -84,11 +92,14 @@ impl Record {
             frozen: None,
             publication: None,
             thawed: None,
+            failure: None,
+            collected_source: None,
         }
     }
 
     pub(super) fn source_released(&self) -> bool {
         self.thawed.is_some()
+            || self.collected_source.is_some()
             || !self.control.freeze_dispatched
                 && matches!(
                     self.phase,
@@ -147,6 +158,15 @@ impl Record {
                 && (!control.freeze_dispatched
                     || matches!(self.phase, Reserved | Capturing | Publishing))
             || self.thawed.is_some() && !control.resume_started
+            || self.failure.as_ref().is_some_and(|reason| {
+                reason.is_empty()
+                    || reason.len() > 2048
+                    || !matches!(self.phase, Failed | Collecting | Collected)
+            })
+            || self.collected_source.as_ref().is_some_and(|source| {
+                source != &self.header.intent.source
+                    || !matches!(self.phase, Failed | Ready | Collecting | Collected)
+            })
             || match self.phase {
                 Reserved => control.freeze_dispatched || self.publication.is_some(),
                 Capturing => !control.freeze_dispatched || self.publication.is_some(),
@@ -200,6 +220,8 @@ impl Record {
             source_released: self.source_released(),
             control: self.control,
             reference,
+            failure: self.failure.clone(),
+            source_collected: self.collected_source.is_some(),
         })
     }
 }

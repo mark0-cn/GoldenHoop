@@ -317,6 +317,7 @@ mod tests {
         };
         let cfg = DriverConfig {
             native_volumes: None,
+            volume_snapshots: None,
             installation_id: Uuid::new_v4(),
             data_root: directory.path().join("d"),
             artifacts: BootInput {
@@ -418,6 +419,7 @@ mod tests {
                 profile_probe_context_sha256: None,
                 capture_hold: None,
                 rootfs_hold: None,
+                volume_snapshot_hold: None,
                 restore: Some(binding),
                 resources: resources.clone(),
                 supervisor: None,

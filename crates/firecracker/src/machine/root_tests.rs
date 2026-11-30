@@ -29,6 +29,7 @@ fn fixture() -> (tempfile::TempDir, DriverConfig, VmJournal) {
     };
     let cfg = DriverConfig {
         native_volumes: None,
+        volume_snapshots: None,
         installation_id: Uuid::new_v4(),
         data_root: directory.path().to_owned(),
         artifacts: BootInput {
@@ -64,6 +65,7 @@ fn fixture() -> (tempfile::TempDir, DriverConfig, VmJournal) {
         rootfs_boot: None,
         capture_hold: None,
         rootfs_hold: None,
+        volume_snapshot_hold: None,
         restore: None,
         profile_probe_context_sha256: None,
         resources,

@@ -160,6 +160,7 @@ pub(in crate::lifecycle) fn source_journal(cfg: &DriverConfig) -> VmJournal {
         profile_probe_context_sha256: None,
         capture_hold: None,
         rootfs_hold: None,
+        volume_snapshot_hold: None,
         restore: None,
         resources: ResourceLimits {
             cpu_millis: 500,
@@ -289,6 +290,7 @@ pub(in crate::lifecycle) fn fixture() -> (DriverConfig, RootfsCaptureRequest, se
     };
     let cfg = DriverConfig {
         native_volumes: None,
+        volume_snapshots: None,
         installation_id: manifest.intent.source.installation,
         data_root: "/synthetic-rfs".into(),
         artifacts: BootInput {

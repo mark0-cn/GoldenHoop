@@ -1,5 +1,22 @@
 # Progress
 
+Private Firecracker volume snapshot capture now runs under a durable
+supervisor hold. The manager pins the original VM and volume plan, freezes the
+original guest filesystems, verifies VMM pause, copies through the verified
+original mount descriptors, and confirms original thaw and guest readiness
+before releasing the hold. Recovery never repeats a lost copy. If the source
+is gone, closure requires physical collection of the original process, cgroups,
+mounts and leases before recording source absence. Ready is not exposed while
+the supervisor hold remains in the journal.
+
+[Local Linux checks](evidence/m4-native-volume-snapshot-supervisor-linux.json)
+pass 163 Firecracker library tests, formatting and strict workspace Clippy.
+Windows checks all Firecracker targets. No owned image or container remains.
+The [21-case fixture preflight](evidence/m4-native-volume-snapshot-supervisor-fixture-preflight.json)
+includes a successful capture, manager death after pause and before publication,
+and snapshot retention after VM removal. KVM capture and recovery, restore
+boot, public volume snapshot capability and full M4 acceptance are unverified.
+
 Native data snapshot objects now have a separate protected store. Admission
 reserves the complete set and preserves a permanent operation claim. Exact
 inode and content receipts precede any no-replace link, and all links precede

@@ -1,8 +1,8 @@
 """Actual configured Rust native volumes in jailed Firecracker guests.
 
 Python prepares owned fixtures and observes effects. Formatting, VM creation,
-mount publication, guest PID1 checks and physical collection are production Rust.
-No public managed-volume capability or volume snapshot acceptance is implied.
+mounts, snapshot capture, recovery and collection all use production Rust.
+Public volumes and snapshot restore are outside this fixture.
 """
 import argparse
 import base64
@@ -254,7 +254,7 @@ def main():
         mount_scope=dict(original_namespace=args.original_mount_namespace, actual_namespace=current_namespace,
                          boundary='independently held private mount namespace; original host mounts are not changed'),
         public_volume_capability=False, volume_snapshot_acceptance='unverified',
-        scope='Configured private native data-volume boot, actual guest access, data mount freeze and thaw, and same-boot physical recovery; public volume operations, snapshot copy/restore and full M4-M6 remain unverified')
+        scope='Configured private native volume boots, guest data access, freeze and thaw, snapshot copy, and same-boot recovery. Public volume operations, snapshot restore and full M4-M6 remain unverified.')
     report['barrier_probe_sha256'] = digest(barrier_binary)
     manager = None
     handles = {}
@@ -266,6 +266,8 @@ def main():
     inventory_host = None
     policy_path = fixture / 'volume-policy.json'
     store = fixture / 'store'
+    snapshot_store = fixture / 'd/volume-snapshots'
+    snapshot_jobs = {}
     config = fixture / 'driver.json'
     request_path = fixture / 'request.json'
     binary = fixture / 'goldenhoop-firecracker'
@@ -309,6 +311,41 @@ def main():
 
     def record(handle):
         return json.loads((fixture / 'd/records' / (handle['sandbox_id'] + '.json')).read_bytes())
+
+    def snapshot_call(action, handle, capture_id, expect=True):
+        return call(dict(operation='volume_snapshot_' + action, handle=handle, capture=capture_id), expect=expect)
+
+    def snapshot_path(capture_id):
+        return snapshot_store / uuid.UUID(capture_id).hex[:2] / f'snapshot-{capture_id}.json'
+
+    def snapshot_files(capture_id):
+        return sorted(snapshot_path(capture_id).parent.glob(f'snapshot-{capture_id}-*.disk'))
+
+    def start_snapshot(handle):
+        capture_id = str(uuid.uuid4())
+        snapshot_jobs[capture_id] = handle
+        accepted = snapshot_call('capture', handle, capture_id)
+        assert accepted['capture'] == capture_id and accepted['phase'] == 'reserved', accepted
+        assert not accepted['source_released'] and accepted['reference'] is None, accepted
+        return capture_id
+
+    def wait_snapshot(handle, capture_id, phase):
+        deadline = time.monotonic() + 60
+        while True:
+            result = snapshot_call('inspect', handle, capture_id)
+            if result['phase'] == phase and result['source_released']:
+                return result
+            assert time.monotonic() < deadline and result['phase'] not in ('collected', 'ready') \
+                and (phase == 'failed' or result['phase'] != 'failed'), result
+            time.sleep(.05)
+
+    def collect_snapshot(handle, capture_id):
+        result = snapshot_call('collect', handle, capture_id)
+        assert result['phase'] == 'collected' and result['source_released'], result
+        assert not result['reserved_bytes'] and result['reference'] is None, result
+        assert not snapshot_files(capture_id), result
+        snapshot_jobs.pop(capture_id)
+        return result
 
     def rpc(handle, request, kind):
         answer = call({'operation': 'rpc', 'handle': handle, 'request': request})
@@ -530,7 +567,8 @@ def main():
             supervisor=artifact(binary), image='sha256:' + boot['rootfs']['sha256'],
             max_resources=dict(cpu_millis=2000, memory_bytes=512 * 1024**2, pids=256),
             capacity=dict(cpu_millis=2000, memory_bytes=2 * 1024**3, max_vms=2), max_ttl_seconds=300,
-            native_volumes=dict(path=str(store), policy=policy))
+            native_volumes=dict(path=str(store), policy=policy),
+            volume_snapshots=dict(store=dict(max_captures=2, max_bytes=256 * 1024**2), copy_timeout_seconds=45))
         # A synthetic empty shared destination inside this private namespace
         # must be refused before the first alias or attachment lease exists.
         shared = fixture / 's'
@@ -743,8 +781,142 @@ for tick in range(2000):
              dict(frozen=first_freeze, thawed=final_thaw, blocked=blocked, ready=ready,
                   foreign_refused=foreign_refused, spent_refused=spent_refused, writer=writer_state,
                   frozen_rw_sha256=original_digests, resumed_rw_sha256=final_digests))
+
+        def same_original_mounts():
+            native = record(maximum)
+            for field in ('owner', 'process', 'supervisor', 'volume_boot'):
+                assert native[field] == maximum_record[field], field
+            assert native['phase'] == 'running' and not native.get('volume_snapshot_hold'), native
+            alive = manager.observe(native)
+            assert all(alive['processes'][key].get('identity_start_matches') for key in ('process', 'supervisor'))
+            mounted = []
+            for i, attachment in enumerate(native['volume_boot']['requests']):
+                volume_id, lease_id = attachment['volume']['volume'], attachment['attachment']
+                backing = store / uuid.UUID(volume_id).hex[:2] / f'volume-{volume_id}.disk'
+                lease = store / uuid.UUID(lease_id).hex[:2] / f'lease-{lease_id}.json'
+                binding = json.loads(lease.read_bytes())
+                assert not binding['closed'] and binding['alias'] == str(vm_generation), binding
+                fd = os.open(jail / 'volumes' / f'disk-{i}.ext4', os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+                try:
+                    metadata, source = os.fstat(fd), backing.stat()
+                    assert (metadata.st_dev, metadata.st_ino) == (source.st_dev, source.st_ino)
+                    mounted.append(dict(id=mount_id(fd), inode=source.st_ino, device=source.st_dev, lease=digest(lease)))
+                finally:
+                    os.close(fd)
+            return mounted
+
+        original_mounts = same_original_mounts()
+        captured = start_snapshot(maximum)
+        published = wait_snapshot(maximum, captured, 'ready')
+        assert published['control'] == dict(freeze_dispatched=True, pause_dispatched=True,
+                                           pause_observed=True, resume_started=True), published
+        assert not published['source_collected'] and same_original_mounts() == original_mounts
+        durable = json.loads(snapshot_path(captured).read_bytes())
+        manifest = durable['publication']['manifest']
+        original = manifest['intent']['source']
+        assert original == dict(installation=installation, sandbox=maximum['sandbox_id'],
+                                source_generation=str(vm_generation), capture=captured,
+                                request_sha256=maximum_record['owner']['request_sha256']), original
+        assert durable['publication']['reference'] == published['reference']
+        assert manifest['frozen']['filesystems'] == expected_frozen
+        assert durable['thawed']['filesystems'] == final_thaw['filesystems']
+        disks = snapshot_files(captured)
+        assert disks == [snapshot_path(captured).parent / f'snapshot-{captured}-{i}.disk' for i in range(8)]
+        assert len(manifest['artifacts']) == len(manifest['intent']['slots']) == len(disks)
+        verified_disks = []
+        for i, (disk, artifact_entry, slot) in enumerate(zip(disks, manifest['artifacts'], manifest['intent']['slots'])):
+            assert slot['attachment'] == maximum_record['volume_boot']['requests'][i]
+            assert artifact_entry['id'] == slot['artifact']
+            metadata = disk.lstat()
+            disk_sha = digest(disk)
+            assert stat.S_ISREG(metadata.st_mode) and (metadata.st_uid, metadata.st_gid, metadata.st_nlink) == (0, 0, 1)
+            assert stat.S_IMODE(metadata.st_mode) == 0o400 and metadata.st_size == artifact_entry['size_bytes']
+            assert disk_sha == artifact_entry['sha256']
+            assert (metadata.st_dev, metadata.st_ino) not in [(m['device'], m['inode']) for m in original_mounts]
+            if slot['attachment']['read_only']:
+                volume_id = slot['attachment']['volume']['volume']
+                assert digest(store / uuid.UUID(volume_id).hex[:2] / f'volume-{volume_id}.disk') == disk_sha
+            verified_disks.append(dict(name=disk.name, inode=metadata.st_ino, device=metadata.st_dev,
+                                       size=metadata.st_size, sha256=disk_sha))
+        assert len({(v['device'], v['inode']) for v in verified_disks}) == 8
+        case('production_snapshot_copies_exact_original_volume_set_and_releases_same_vm',
+             dict(status=published, journal=durable, objects=verified_disks, original_mounts=original_mounts))
+
+        interrupted = start_snapshot(maximum)
+        path = snapshot_path(interrupted)
+        manager_pid = manager.owner['process']['pid']
+        descriptor = os.pidfd_open(manager_pid)
+        try:
+            proc = Path(f'/proc/{manager_pid}/stat')
+
+            def manager_stat():
+                fields = proc.read_text().rsplit(')', 1)[1].split()
+                assert int(fields[19]) == manager.owner['process']['start_ticks']
+                return fields[0]
+
+            deadline = time.monotonic() + 30
+            while True:
+                before_cut = json.loads(path.read_bytes())
+                if before_cut['phase'] == 'capturing' and before_cut['control']['pause_observed']:
+                    manager_stat()
+                    signal.pidfd_send_signal(descriptor, signal.SIGSTOP)
+                    stopped = time.monotonic() + 5
+                    while manager_stat() not in ('T', 't'):
+                        assert time.monotonic() < stopped, 'original manager did not stop'
+                        time.sleep(.001)
+                    break
+                assert time.monotonic() < deadline and before_cut['phase'] in ('reserved', 'capturing'), before_cut
+                time.sleep(.001)
+            cut = json.loads(path.read_bytes())
+            native = record(maximum)
+            assert cut['phase'] == 'capturing' and cut['control']['pause_observed'], cut
+            assert cut['publication'] is None and cut['thawed'] is None and not snapshot_files(interrupted)
+            assert native['volume_snapshot_hold'] == dict(capture=interrupted, store=cut['header']['store'])
+            death = manager.hard_kill()
+        finally:
+            try:
+                signal.pidfd_send_signal(descriptor, signal.SIGCONT)
+            except ProcessLookupError:
+                pass
+            finally:
+                os.close(descriptor)
+        assert json.loads(path.read_bytes()) == cut and record(maximum)['volume_snapshot_hold'] == native['volume_snapshot_hold']
+        manager.start()
+        blocked_resume = call(dict(operation='resume', handle=maximum), expect=False)
+        blocked_collection = snapshot_call('collect', maximum, interrupted, expect=False)
+        assert blocked_resume['code'] in ('backend_unavailable', 'invalid_state'), blocked_resume
+        assert blocked_collection['code'] == 'invalid_state', blocked_collection
+        pending = snapshot_call('inspect', maximum, interrupted)
+        assert pending['phase'] == 'capturing' and not pending['source_released'] and pending['reference'] is None
+        snapshot_call('reconcile', maximum, interrupted)
+        failed = wait_snapshot(maximum, interrupted, 'failed')
+        settled = json.loads(path.read_bytes())
+        assert not failed['source_collected'] and failed['reference'] is None and failed['control']['resume_started']
+        assert settled['publication'] is None and settled['thawed']['filesystems'] == final_thaw['filesystems']
+        assert same_original_mounts() == original_mounts
+        recovered = command(maximum, "from pathlib import Path\n"
+                            f"for p in {paths!r}:\n"
+                            "    check = Path(p).with_name('snapshot-recovered')\n"
+                            "    check.write_text('same guest')\n"
+                            "    assert check.read_text() == 'same guest'\n"
+                            "print('same guest')")
+        assert recovered == 'same guest'
+        assert snapshot_call('capture', maximum, interrupted) == failed
+        assert snapshot_call('inspect', maximum, captured) == published
+        case('manager_death_before_snapshot_publication_requires_original_thaw_without_recopy',
+             dict(original_manager=death, cut=cut, pending=pending, failed=failed, thawed=settled['thawed'],
+                  blocked_resume=blocked_resume, blocked_collection=blocked_collection, guest=recovered,
+                  collection=collect_snapshot(maximum, interrupted)))
         case('eight_long_named_volumes_boot_within_x86_vmm_budget_and_collect',
              dict(guest=observed, collection=remove(maximum), generation=maximum_record['owner']['generation']))
+        assert snapshot_call('inspect', maximum, captured) == published
+        assert [digest(disk) for disk in disks] == [v['sha256'] for v in verified_disks]
+        refused = snapshot_call('collect', first, captured, expect=False)
+        assert refused['code'] in ('backend_unavailable', 'conflict', 'invalid_state'), refused
+        assert all(disk.is_file() for disk in disks)
+        case('ready_snapshot_survives_original_vm_removal_until_exact_owner_collects_it',
+             dict(retained=published, refused=refused, collection=collect_snapshot(maximum, captured)))
+        report['volume_snapshot_acceptance'] = 'private_capture'
 
         second_intent = creation()
         report['creation_intents'].append(second_intent); save()
@@ -794,6 +966,12 @@ for tick in range(2000):
                         remove(handle)
                     except Exception as error:
                         cleanup_errors.append('original remove: ' + str(error))
+                for capture_id, handle in list(snapshot_jobs.items()):
+                    try:
+                        if snapshot_path(capture_id).exists() or snapshot_path(capture_id).with_suffix('.lock').exists():
+                            collect_snapshot(handle, capture_id)
+                    except Exception as error:
+                        cleanup_errors.append('original volume snapshot: ' + str(error))
             except Exception as error:
                 cleanup_errors.append('manager recovery: ' + str(error))
             try:

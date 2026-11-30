@@ -722,6 +722,7 @@ fn real_native_collection_closes_lost_writer_ack_only_with_original_collected_re
     std::fs::set_permissions(native.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let cfg = DriverConfig {
         native_volumes: None,
+        volume_snapshots: None,
         installation_id: f.cfg.installation,
         data_root: native.path().join("d"),
         artifacts: BootInput {
@@ -784,6 +785,7 @@ fn real_native_collection_closes_lost_writer_ack_only_with_original_collected_re
         profile_probe_context_sha256: None,
         capture_hold: None,
         rootfs_hold: None,
+        volume_snapshot_hold: None,
         restore: Some(lifecycle::RestoreBinding {
             intent: intent.clone(),
             expected_source: None,

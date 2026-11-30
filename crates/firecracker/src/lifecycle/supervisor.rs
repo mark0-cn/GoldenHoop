@@ -230,6 +230,65 @@ fn verify_rootfs_release(machine: &Machine, cfg: &DriverConfig, capture: Uuid) -
     }
     Ok(())
 }
+
+fn reject_volume_snapshot_policy(
+    record: &VmJournal,
+    enabled: bool,
+    operation: SupervisorOperation,
+) -> Option<ApiError> {
+    let active = record.volume_snapshot_hold;
+    let competing = record.capture_hold.is_some() || record.rootfs_hold.is_some();
+    let reason = match operation {
+        SupervisorOperation::Status | SupervisorOperation::Stop => None,
+        SupervisorOperation::VolumeSnapshotHold(hold)
+            if enabled && !competing && active.is_none_or(|existing| existing == hold) =>
+        {
+            None
+        }
+        SupervisorOperation::VolumeSnapshotRelease(hold)
+            if enabled && !competing && active == Some(hold) =>
+        {
+            None
+        }
+        SupervisorOperation::VolumeSnapshotHold(_)
+        | SupervisorOperation::VolumeSnapshotRelease(_) => {
+            Some("volume snapshot source hold or release differs from the original operation")
+        }
+        _ if active.is_some() => Some("source is fenced by its original volume snapshot operation"),
+        _ => None,
+    };
+    reason.map(|reason| ApiError::new(ErrorCode::InvalidState, reason))
+}
+
+fn verify_volume_snapshot_transition(
+    record: &VmJournal,
+    cfg: &DriverConfig,
+    hold: VolumeSnapshotHold,
+    release: bool,
+) -> Result<()> {
+    use crate::volumes::snapshot::VolumeSnapshotPhase;
+    let store = cfg.volume_snapshot_store(false)?;
+    if store.store_id() != hold.store {
+        return Err(invalid("volume snapshot store changed before supervisor transition").into());
+    }
+    let intent = store
+        .intent(hold.capture)?
+        .ok_or_else(|| invalid("volume snapshot supervisor lacks the original reservation"))?;
+    record.bind_volume_snapshot(&intent)?;
+    let status = store.inspect(hold.capture)?;
+    if release && !status.source_released
+        || !release
+            && record.volume_snapshot_hold.is_none()
+            && status.phase != VolumeSnapshotPhase::Reserved
+    {
+        return Err(invalid(
+            "volume snapshot supervisor transition lacks its durable operation observation",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 async fn call(machine: &mut Machine, stream: UnixStream, cfg: &DriverConfig) -> Result<bool> {
     let peer = stream.peer_cred()?;
     if peer.uid() != 0 {
@@ -274,6 +333,13 @@ async fn call(machine: &mut Machine, stream: UnixStream, cfg: &DriverConfig) -> 
             cfg.rootfs.is_some(),
             request.operation,
         )
+    })
+    .or_else(|| {
+        reject_volume_snapshot_policy(
+            machine.record(),
+            cfg.volume_snapshots.is_some(),
+            request.operation,
+        )
     });
     if rejected.is_none()
         && let SupervisorOperation::RootfsRelease { capture } = request.operation
@@ -283,6 +349,22 @@ async fn call(machine: &mut Machine, stream: UnixStream, cfg: &DriverConfig) -> 
             ErrorCode::BackendUnavailable,
             error.to_string(),
         ));
+    }
+    if rejected.is_none() {
+        let transition = match request.operation {
+            SupervisorOperation::VolumeSnapshotHold(hold) => Some((hold, false)),
+            SupervisorOperation::VolumeSnapshotRelease(hold) => Some((hold, true)),
+            _ => None,
+        };
+        if let Some((hold, release)) = transition
+            && let Err(error) =
+                verify_volume_snapshot_transition(machine.record(), cfg, hold, release)
+        {
+            rejected = Some(ApiError::new(
+                ErrorCode::BackendUnavailable,
+                error.to_string(),
+            ));
+        }
     }
     if let Some(error) = rejected {
         write_reply(
@@ -315,6 +397,26 @@ async fn call(machine: &mut Machine, stream: UnixStream, cfg: &DriverConfig) -> 
             }
             SupervisorOperation::RootfsHold { capture } => machine.hold_rootfs(capture)?,
             SupervisorOperation::RootfsRelease { capture } => machine.release_rootfs(capture)?,
+            SupervisorOperation::VolumeSnapshotHold(hold) => {
+                if machine.record().volume_snapshot_hold.is_none()
+                    && api.instance_info().await?.state != InstanceState::Running
+                {
+                    return Err(invalid(
+                        "volume snapshot initial hold requires the original running VMM",
+                    )
+                    .into());
+                }
+                machine.hold_volume_snapshot(hold)?;
+            }
+            SupervisorOperation::VolumeSnapshotRelease(hold) => {
+                if api.instance_info().await?.state != InstanceState::Running {
+                    return Err(invalid(
+                        "volume snapshot release requires confirmed original VMM running",
+                    )
+                    .into());
+                }
+                machine.release_volume_snapshot(hold)?;
+            }
             SupervisorOperation::Stop => unreachable!(),
         }
         let state = match api.instance_info().await?.state {
@@ -549,6 +651,7 @@ mod tests {
         };
         let cfg = DriverConfig {
             native_volumes: None,
+            volume_snapshots: None,
             installation_id: Uuid::new_v4(),
             data_root: directory.path().into(),
             artifacts: BootInput {
@@ -589,6 +692,7 @@ mod tests {
             profile_probe_context_sha256: None,
             capture_hold: Some(hold),
             rootfs_hold: None,
+            volume_snapshot_hold: None,
             restore: None,
             resources,
             supervisor: None,
