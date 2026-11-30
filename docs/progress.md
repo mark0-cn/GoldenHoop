@@ -1,5 +1,17 @@
 # Progress
 
+Configured private native volume boot is accepted for the tested Firecracker
+profile. [Complete CI 46340623487](evidence/m4-native-volume-mount-ci-46340623487.json) passes 1,154 Rust
+and 86 SDK tests on 508 exact inputs. [KVM run 46340719735](evidence/m4-native-volume-mount-46340719735-archive.json)
+passes all 14 cases on 490 exact inputs with Complete collection. The original
+VMs boot with writable and read-only filesystems, preserve data across a fresh
+VM, and recover across manager or supervisor loss. The collector preserves a
+replacement mount and verifies absence of its own process, cgroups, mounts,
+leases, backings and images. The tested installation has an independently
+held private mount namespace. [Scoped acceptance](evidence/m4-native-volume-mount-configured-kvm-acceptance.json)
+records the remaining legacy, fault, snapshot, public volume and milestone
+gates.
+
 The [original KVM run 46338360948](evidence/m4-native-volume-mount-46338360948-archive.json)
 passes real formatter backing creation and proves that a shared destination is
 refused before alias or lease publication. A private destination reaches the

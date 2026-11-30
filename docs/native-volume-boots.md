@@ -1,10 +1,10 @@
 # Configured native volume boots
 
-This candidate connects the private native backing store to the jailed VM
-lifecycle. It is not M4 acceptance or public managed-volume support. The separate
-`firecracker-native-volumes.yml` KVM gate must observe the actual guest, original
-process identities and physical collection. Complete unchanged Windows/Linux CI
-is required before main integration.
+The private native backing store is validated with jailed Firecracker VMs in
+an independently held private mount namespace. The [original 14-case KVM
+acceptance](evidence/m4-native-volume-mount-configured-kvm-acceptance.json) covers configured fresh format-2 volumes,
+guest I/O, same-host recovery and physical collection. The remaining M4 and
+public volume work is tracked in the milestone roadmap.
 
 An operator may configure `native_volumes` with an existing protected store path
 and its exact formatter policy. Opening a driver never initializes or upgrades
