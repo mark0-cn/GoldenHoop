@@ -58,7 +58,9 @@ def import_guard(cluster, copy_to_node, guard):
             }],
         }))
 
-    inside = "/run/goldenhoop-kata-startup.oci.tar"
+    # Docker's archive copy does not write into the running node's /run tmpfs.
+    inside = "/root/goldenhoop-kata-startup.oci.tar"
+    cluster.node("test", "!", "-e", inside)
     copy_to_node(path, inside)
     cluster.node("ctr", "-n", "k8s.io", "images", "import", "--digests", inside)
     image = f'{REPOSITORY}@{manifest["digest"]}'
