@@ -53,6 +53,15 @@ fn private_block(address: Ipv4Addr) -> Option<u8> {
     }
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn lease_path(ip: Ipv4Addr) -> Option<std::path::PathBuf> {
+    private_block(ip).map(|_| {
+        std::path::Path::new(IPAM_DATA_DIR)
+            .join(CNI_NAME)
+            .join(ip.to_string())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

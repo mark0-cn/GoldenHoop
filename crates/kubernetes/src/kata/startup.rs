@@ -4,7 +4,6 @@ use std::{fs, os::unix::fs::MetadataExt, path::Path};
 use k8s_openapi::api::core::v1::{ContainerStatus, Pod};
 use serde::Deserialize;
 use tokio::process::Command;
-use uuid::Uuid;
 
 use crate::{
     guard::{GUARD_COMMAND, KATA_GUARD_NAME},
@@ -13,6 +12,7 @@ use crate::{
 
 use super::{
     KataObservationError,
+    collection::namespace_id,
     host::{VerifiedVm, detached_qemu, executable},
 };
 
@@ -98,13 +98,7 @@ pub(super) async fn detached(
 ) -> Result<(), KataObservationError> {
     const NSENTER: &str = "/usr/bin/nsenter";
     const IP: &str = "/usr/sbin/ip";
-    let Some(name) = netns
-        .strip_prefix("/run/netns/cni-")
-        .or_else(|| netns.strip_prefix("/var/run/netns/cni-"))
-    else {
-        return Err(KataObservationError::NetworkNamespace);
-    };
-    if Uuid::parse_str(name).is_err() || name.len() != 36 {
+    if namespace_id(netns).is_none() {
         return Err(KataObservationError::NetworkNamespace);
     }
     if executable(Path::new(NSENTER)).is_none() || executable(Path::new(IP)).is_none() {
