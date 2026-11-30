@@ -1,12 +1,13 @@
 #[cfg(target_os = "linux")]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use std::{fs, net::SocketAddr, path::PathBuf};
+    use std::{fs, io::Read, net::SocketAddr, path::PathBuf};
 
     use clap::{Parser, Subcommand};
     use goldenhoop_kubernetes::{
         NodeCommand, NodeRoute, NodeRouter, NodeWorker, Reconciler, Scope,
     };
+    use goldenhoop_protocol::AGENT_RPC_FRAME_LIMIT;
     use kube::{
         Config,
         config::{KubeConfigOptions, Kubeconfig},
@@ -90,6 +91,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         /// Read CRI inventory for the original Pod, including a retained API receipt.
         Observe(WorkloadRoute),
+        /// Send one typed agent RPC supplied on stdin to its original Pod.
+        AgentRpc(WorkloadRoute),
     }
 
     let args = Args::parse();
@@ -156,6 +159,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .observe(&route.allocation, route.pod_uid)
                 .await?;
             println!("{}", serde_json::to_string(&inventory)?);
+        }
+        Action::AgentRpc(route) => {
+            let mut bytes = Vec::new();
+            std::io::stdin()
+                .lock()
+                .take(AGENT_RPC_FRAME_LIMIT as u64)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() >= AGENT_RPC_FRAME_LIMIT {
+                return Err("agent request exceeds supported size".into());
+            }
+            let request = serde_json::from_slice(&bytes)?;
+            let reply = route
+                .router(reader)?
+                .agent_rpc(&route.allocation, route.pod_uid, &request)
+                .await?;
+            println!("{}", serde_json::to_string(&reply)?);
         }
     }
     Ok(())

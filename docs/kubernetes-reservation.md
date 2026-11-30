@@ -274,6 +274,44 @@ dispatch leaves the result unconfirmed; the router never replays it.
 This internal unary contract does not establish the public Gateway,
 resumable events or disconnected execution recovery.
 
+### Supervised agent transport
+
+The private route also carries the existing `AgentRequest` and `AgentReply`
+protocol for a reservation created with `supervised_agent` and
+`confirm_native_exit`. Set `agentImage` in the installation scope to the
+administrator-approved image digest, using a GoldenHoop agent image
+that contains `/usr/local/bin/goldenhoop-agent`. The operator rejects any
+other image for this mode. Configure a dedicated namespace with the
+[Kubernetes Baseline Pod Security policy](https://kubernetes.io/docs/concepts/security/pod-security-standards/#baseline)
+and the GoldenHoop admission policy. The ordinary non-root reservations
+still use the original projection. The supervisor needs six guest
+capabilities to own the workspace and change the identity of its children;
+user commands run as UID and GID 1000. The root filesystem is read-only,
+and the three writable mounts are bounded memory-backed `emptyDir` volumes.
+The loopback proof, credential-free Pod, and native exit hold still apply.
+
+Keep containerd's CRI streaming listener on the trusted node's IPv4
+loopback interface. The worker checks the original Pod, container ID and
+recorded runtime identity before and after it reserves one CRI exec token.
+It uses the token only for the fixed agent `rpc` command and sends the
+request on stdin. It accepts a typed reply only after the
+[CRI v4 stream sends success](https://github.com/kubernetes/cri-streaming/blob/v0.36.4/pkg/streaming/remotecommand/exec.go#L43-L68).
+A missing terminal result leaves the outcome unknown. There is no
+automatic replay, Pod network endpoint, or raw supervisor exec.
+
+```sh
+goldenhoop-kube-node-route --scope scope.json --kubeconfig reader.conf agent-rpc \
+  --routes nodes.json --node-ca nodes-ca.pem --certificate controller.pem \
+  --key controller.key --allocation ghp-<sandbox-id-without-hyphens> \
+  --pod-uid <original-Pod-UID> < request.json
+```
+
+The architecture uses the same split as
+[OpenSandbox's in-sandbox execution daemon](https://github.com/opensandbox-group/OpenSandbox/blob/main/docs/architecture/data-plane/execd.md):
+lifecycle remains with the controller and execution state stays with the
+agent. This route uses CRI stdin instead of an HTTP port on the Pod. It is
+private; it does not register a Kubernetes driver in the public Gateway.
+
 The operator records the scheduled node of the original released Pod in
 allocation status and retains it in the API collection receipt. You can
 ask that node for read-only inventory while the receipt is available:
@@ -403,6 +441,10 @@ image to the ignored reservation test. It binds the actual running
 container, stops and restarts the operator while the worker is unreachable,
 observes kubelet reclaim the original CRI record, then brings back the
 authenticated worker and checks the retained exit receipt.
+Alternatively set `GH_KIND_SUPERVISED_AGENT_IMAGE` to a digest that contains
+the built Rust agent. The same focused test additionally checks a binary
+file across multiple CRI frames and retains a command's status and events
+across separate connections.
 
 ## PostgreSQL dispatch journal
 

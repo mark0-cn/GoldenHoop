@@ -27,7 +27,7 @@ mod tasks;
 mod terminal;
 use interactive::{InputSink, SessionInput};
 
-const MAX_FRAME: u64 = 24 * 1024 * 1024;
+const MAX_FRAME: u64 = AGENT_RPC_FRAME_LIMIT as u64;
 const MAX_BUFFERED_EVENTS: usize = 16 * 1024 * 1024;
 const WORKLOAD_UID: u32 = 1000;
 

@@ -416,6 +416,7 @@ fn matching_request(
         || spec.memory_mib != request.memory_mib
         || spec.expires_at != request.expires_at
         || spec.confirm_native_exit != request.confirm_native_exit
+        || spec.supervised_agent != request.supervised_agent
     {
         return Err(JournalError::Conflict);
     }

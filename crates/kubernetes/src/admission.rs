@@ -25,12 +25,14 @@ use crate::{
         ACTIVATE_ANNOTATION, EXIT_ANNOTATION, EXIT_FINALIZER, EXIT_MODE, GATE, GENERATION_LABEL,
         GROUP, INSTALLATION_LABEL, LOOPBACK_MODE, RELEASE_UID_ANNOTATION, SANDBOX_LABEL,
     },
+    supervisor::{AGENT_ANNOTATION, AGENT_BINARY, AGENT_CAPS, AGENT_ENV, AGENT_MODE},
 };
 
 const GATE_REQUIRED: &str = "GoldenHoop reservation must remain unbound with its scheduling gate";
 const IDENTITY_REQUIRED: &str = "GoldenHoop reservation identity does not match this installation";
 const OWNERSHIP_IMMUTABLE: &str = "GoldenHoop reservation ownership cannot change";
 const EXIT_HOLD_REQUIRED: &str = "GoldenHoop native exit requires its original Pod hold";
+const AGENT_SHAPE_REQUIRED: &str = "GoldenHoop agent requires its approved supervisor shape";
 
 fn policy_name(scope: &Scope) -> String {
     format!(
@@ -114,6 +116,39 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
                  has(object.spec.initContainers[0].command) &&
                  object.spec.initContainers[0].command == ['/goldenhoop-kube-guard']"
             )
+        },
+    );
+    let agent_marker = |object: &str| {
+        format!(
+            "({}) && {object}.metadata.annotations['{AGENT_ANNOTATION}'] == '{AGENT_MODE}'",
+            annotation(object, AGENT_ANNOTATION),
+        )
+    };
+    let agent = agent_marker("object");
+    let old_agent = agent_marker("oldObject");
+    let agent_template = scope.agent_image.as_ref().map_or_else(
+        || "false".into(),
+        |image| {
+            let image = json!(image);
+            let caps = json!(AGENT_CAPS);
+            format!("({marker}) && ({exit}) && ({held}) && ({required_guard}) &&
+                      has(object.spec.securityContext) && has(object.spec.securityContext.runAsUser) &&
+                      object.spec.securityContext.runAsUser == 0 &&
+                      (!has(object.spec.hostNetwork) || !object.spec.hostNetwork) &&
+                      (!has(object.spec.hostPID) || !object.spec.hostPID) &&
+                      (!has(object.spec.hostIPC) || !object.spec.hostIPC) &&
+                      size(object.spec.containers) == 1 && object.spec.containers.all(c,
+                        c.name == 'workload' && c.image == {image} &&
+                        has(c.command) && c.command == ['{AGENT_BINARY}'] &&
+                        has(c.args) && c.args == ['serve'] &&
+                        has(c.env) && size(c.env) == 1 &&
+                        c.env[0].name == '{AGENT_ENV}' && c.env[0].value == '1' &&
+                        has(c.securityContext) &&
+                        has(c.securityContext.allowPrivilegeEscalation) && !c.securityContext.allowPrivilegeEscalation &&
+                        has(c.securityContext.readOnlyRootFilesystem) && c.securityContext.readOnlyRootFilesystem &&
+                        has(c.securityContext.capabilities) &&
+                        c.securityContext.capabilities.add == {caps} &&
+                        c.securityContext.capabilities.drop == ['ALL'])")
         },
     );
     let mut gate_rule = format!("(({unbound}) && ({}) && !({received}))", gate("object"));
@@ -207,6 +242,16 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
                        (!has(oldObject.spec.nodeName) || oldObject.spec.nodeName == '' ||
                         (has(oldObject.status) && has(oldObject.status.phase) &&
                          oldObject.status.phase in ['Succeeded', 'Failed'])))))"), EXIT_HOLD_REQUIRED),
+                deny(format!("(!({}) || ({agent})) &&
+                       (oldObject == null || (({agent}) == ({old_agent}))) &&
+                       (!( {agent} ) ||
+                        ((oldObject == null || ({}) && ({})) && request.userInfo.username == {user} &&
+                         ({agent_template})) ||
+                        (oldObject != null && !(({}) && ({}))))",
+                    annotation("object", AGENT_ANNOTATION),
+                    gate("oldObject"), no_gate("object"),
+                    gate("oldObject"), no_gate("object"),
+                ), AGENT_SHAPE_REQUIRED),
             ]),
             ..ValidatingAdmissionPolicySpec::default()
         }),
@@ -263,6 +308,23 @@ pub(crate) async fn prove_admission(
         unheld.metadata.finalizers = None;
         match pods.create(&params, &unheld).await {
             Err(kube::Error::Api(response)) if denied_by(scope, &response, EXIT_HOLD_REQUIRED) => {}
+            Err(error) if !matches!(error, kube::Error::Api(_)) => return Err(error.into()),
+            _ => return Err(ReconcileError::AdmissionUnverified),
+        }
+    }
+    if gated.annotations().contains_key(AGENT_ANNOTATION) {
+        let mut crossed = gated.clone();
+        let Some([workload]) = crossed
+            .spec
+            .as_mut()
+            .map(|spec| spec.containers.as_mut_slice())
+        else {
+            return Err(ReconcileError::Intent);
+        };
+        workload.args = Some(vec!["not-the-supervisor".into()]);
+        match pods.create(&params, &crossed).await {
+            Err(kube::Error::Api(response))
+                if denied_by(scope, &response, AGENT_SHAPE_REQUIRED) => {}
             Err(error) if !matches!(error, kube::Error::Api(_)) => return Err(error.into()),
             _ => return Err(ReconcileError::AdmissionUnverified),
         }

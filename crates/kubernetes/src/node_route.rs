@@ -35,6 +35,7 @@ use crate::{
     reservation::{InventoryTarget, dns_name},
 };
 
+mod agent;
 mod server;
 
 pub use server::NodeWorker;
@@ -69,6 +70,8 @@ pub enum RouteError {
     OutputLimit,
     #[error("node inventory observation was not confirmed")]
     ObservationUnconfirmed,
+    #[error("agent RPC ended without a confirmed result")]
+    AgentUnconfirmed,
 }
 
 /// Counts from two bounded reads of the original Pod UID at the trusted CRI
@@ -409,6 +412,9 @@ impl NodeRouter {
             NodeExecError::Intent => RouteError::Intent,
             _ => RouteError::Placement,
         })?;
+        if placement.supervised_agent {
+            return Err(RouteError::Denied);
+        }
         let destination = self
             .nodes
             .get(&placement.node)

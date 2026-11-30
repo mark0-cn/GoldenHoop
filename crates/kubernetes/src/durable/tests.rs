@@ -47,6 +47,7 @@ pub(crate) async fn verify(
         cpu_millis: 250,
         memory_mib: 128,
         confirm_native_exit: false,
+        supervised_agent: false,
     };
     let (first, second) = tokio::join!(
         left.prepare(request.clone()),

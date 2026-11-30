@@ -5,6 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use chrono::{TimeDelta, Utc};
+use goldenhoop_protocol::AgentRequest;
 use tokio::{net::TcpListener, sync::Semaphore};
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::{
@@ -15,8 +17,13 @@ use tonic::{
     transport::{Certificate, Identity, Server, ServerTlsConfig},
 };
 
+use super::agent::{AGENT_ENVELOPE, AGENT_METHOD, AGENT_STREAM_BUDGET, AgentAnswer, AgentCall};
 use super::*;
-use crate::{cri::Cri, node_exec::execute_original, reservation::native_id};
+use crate::{
+    cri::{AGENT_FRAME_LIMIT, Cri, consume_agent_stream},
+    node_exec::execute_original,
+    reservation::native_id,
+};
 
 const CONCURRENCY: usize = 8;
 
@@ -31,6 +38,7 @@ struct WorkerConfig {
     socket: PathBuf,
     controller_pins: BTreeSet<[u8; 32]>,
     active: Semaphore,
+    active_agents: Semaphore,
 }
 
 impl NodeWorker {
@@ -57,6 +65,7 @@ impl NodeWorker {
             socket,
             controller_pins,
             active: Semaphore::new(CONCURRENCY),
+            active_agents: Semaphore::new(2),
         })))
     }
 
@@ -317,6 +326,97 @@ impl NodeWorker {
             stderr: output.stderr,
         }))
     }
+
+    async fn agent(&self, request: Request<AgentCall>) -> Result<Response<AgentAnswer>, Status> {
+        if !self.controller_allowed(&request) {
+            return Err(Status::permission_denied(
+                "unregistered controller identity",
+            ));
+        }
+        let input = request.into_inner();
+        if !self.matches_scope(
+            &input.node,
+            &input.installation_id,
+            &input.namespace,
+            &input.namespace_uid,
+        ) {
+            return Err(Status::permission_denied(
+                "unexpected request scope or node",
+            ));
+        }
+        if workload_uid(&input.pod_uid).is_none()
+            || !Uuid::parse_str(&input.request_id).is_ok_and(|id| !id.is_nil())
+            || !native_id(&input.container_id)
+            || input.payload.is_empty()
+            || input.payload.len() >= AGENT_FRAME_LIMIT
+            || input.payload.contains(&b'\n')
+            || serde_json::from_slice::<AgentRequest>(&input.payload).is_err()
+        {
+            return Err(Status::invalid_argument("invalid agent request"));
+        }
+        let config = &self.0;
+        let _slot = config
+            .active_agents
+            .try_acquire()
+            .map_err(|_| Status::resource_exhausted("agent request limit in use"))?;
+        let endpoint = timeout(PLACEMENT_BUDGET, async {
+            let target = config
+                .reader
+                .agent_target(&input.allocation, &input.pod_uid)
+                .await?;
+            let binding = target
+                .binding
+                .as_ref()
+                .ok_or(NodeExecError::OriginalUnavailable)?;
+            if target.node != config.node
+                || target.container_id != input.container_id
+                || runtime_identity(&config.socket).await? != binding.runtime_id
+            {
+                return Err(NodeExecError::RuntimeIdentity);
+            }
+            let mut cri = Cri::connect(&config.socket).await?;
+            cri.check_target(&target).await?;
+            let endpoint = cri.agent_endpoint(&target).await?;
+            // Obtaining the token did not dispatch. Recheck before using it.
+            let current = config
+                .reader
+                .agent_target(&input.allocation, &input.pod_uid)
+                .await?;
+            if current != target
+                || runtime_identity(&config.socket).await? != binding.runtime_id
+                || Utc::now() + TimeDelta::seconds(16) >= target.expires_at
+            {
+                return Err(NodeExecError::OriginalUnavailable);
+            }
+            Ok(endpoint)
+        })
+        .await
+        .map_err(|_| Status::failed_precondition("agent target observation expired"))?
+        .map_err(|_| Status::failed_precondition("original attached agent is unverified"))?;
+        let reply = timeout(
+            AGENT_STREAM_BUDGET,
+            consume_agent_stream(&endpoint, &input.payload),
+        )
+        .await
+        .map_err(|_| Status::unknown("agent reply unconfirmed"))?
+        .map_err(|error| match error {
+            NodeExecError::OutputLimit => {
+                Status::out_of_range("agent reply exceeds supported size")
+            }
+            _ => Status::unknown("agent reply unconfirmed"),
+        })?;
+        let payload =
+            serde_json::to_vec(&reply).map_err(|_| Status::unknown("agent reply unconfirmed"))?;
+        if payload.len() >= AGENT_FRAME_LIMIT {
+            return Err(Status::out_of_range("agent reply exceeds supported size"));
+        }
+        Ok(Response::new(AgentAnswer {
+            request_id: input.request_id,
+            pod_uid: input.pod_uid,
+            container_id: input.container_id,
+            payload,
+        }))
+    }
 }
 
 /// A worker process can restart without changing this identity. A different
@@ -388,6 +488,13 @@ impl Service<http::Request<Body>> for Rpc {
                         .unary(Observe(worker), request)
                         .await
                 }
+                AGENT_METHOD => {
+                    Grpc::new(ProstCodec::default())
+                        .max_decoding_message_size(AGENT_ENVELOPE)
+                        .max_encoding_message_size(AGENT_ENVELOPE)
+                        .unary(Agent(worker), request)
+                        .await
+                }
                 _ => Status::unimplemented("unknown node operation").into_http(),
             })
         })
@@ -415,5 +522,17 @@ impl UnaryService<ObserveRequest> for Observe {
     fn call(&mut self, request: Request<ObserveRequest>) -> Self::Future {
         let worker = self.0.clone();
         Box::pin(async move { worker.observe(request).await })
+    }
+}
+
+struct Agent(NodeWorker);
+
+impl UnaryService<AgentCall> for Agent {
+    type Response = AgentAnswer;
+    type Future = BoxFuture<Response<Self::Response>, Status>;
+
+    fn call(&mut self, request: Request<AgentCall>) -> Self::Future {
+        let worker = self.0.clone();
+        Box::pin(async move { worker.agent(request).await })
     }
 }

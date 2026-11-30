@@ -1,0 +1,80 @@
+use k8s_openapi::{
+    api::core::v1::{
+        Container, EmptyDirVolumeSource, EnvVar, PodSecurityContext, SeccompProfile, Volume,
+        VolumeMount,
+    },
+    apimachinery::pkg::api::resource::Quantity,
+};
+
+use crate::reservation::restricted_container;
+
+pub(crate) const AGENT_ANNOTATION: &str = "goldenhoop.io/agent";
+pub(crate) const AGENT_MODE: &str = "supervised-v1";
+pub(crate) const AGENT_BINARY: &str = "/usr/local/bin/goldenhoop-agent";
+pub(crate) const AGENT_ENV: &str = "GOLDENHOOP_ISOLATED_AGENT";
+pub(crate) const AGENT_CAPS: [&str; 6] = [
+    "SETUID",
+    "SETGID",
+    "KILL",
+    "CHOWN",
+    "FOWNER",
+    "DAC_OVERRIDE",
+];
+const MOUNTS: [(&str, &str, &str); 3] = [
+    ("agent-run", "/run/goldenhoop", "4Mi"),
+    ("agent-workspace", "/workspace", "64Mi"),
+    ("agent-tmp", "/tmp", "16Mi"),
+];
+
+/// Guest supervisor privileges match the existing Docker agent. User code is
+/// launched separately by the trusted agent, with its workload UID and GID.
+pub(crate) fn project(container: &mut Container) -> (PodSecurityContext, Vec<Volume>) {
+    container.command = Some(vec![AGENT_BINARY.into()]);
+    container.args = Some(vec!["serve".into()]);
+    container.env = Some(vec![EnvVar {
+        name: AGENT_ENV.into(),
+        value: Some("1".into()),
+        ..EnvVar::default()
+    }]);
+    let mut process = restricted_container();
+    process
+        .capabilities
+        .as_mut()
+        .expect("restricted capabilities")
+        .add = Some(AGENT_CAPS.into_iter().map(str::to_owned).collect());
+    container.security_context = Some(process);
+    container.volume_mounts = Some(
+        MOUNTS
+            .iter()
+            .map(|&(name, path, _)| VolumeMount {
+                name: name.into(),
+                mount_path: path.into(),
+                ..VolumeMount::default()
+            })
+            .collect(),
+    );
+    let volumes = MOUNTS
+        .iter()
+        .map(|&(name, _, capacity)| Volume {
+            name: name.into(),
+            empty_dir: Some(EmptyDirVolumeSource {
+                medium: Some("Memory".into()),
+                size_limit: Some(Quantity(capacity.into())),
+            }),
+            ..Volume::default()
+        })
+        .collect();
+    (
+        PodSecurityContext {
+            run_as_non_root: Some(false),
+            run_as_user: Some(0),
+            run_as_group: Some(0),
+            seccomp_profile: Some(SeccompProfile {
+                type_: "RuntimeDefault".into(),
+                ..SeccompProfile::default()
+            }),
+            ..PodSecurityContext::default()
+        },
+        volumes,
+    )
+}

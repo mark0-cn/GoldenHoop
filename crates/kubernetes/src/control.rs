@@ -64,6 +64,7 @@ pub struct ReservationRequest {
     pub cpu_millis: u32,
     pub memory_mib: u32,
     pub confirm_native_exit: bool,
+    pub supervised_agent: bool,
 }
 
 /// Persist this prepared intent before sending its single dispatch. Recover
@@ -93,6 +94,7 @@ impl AllocationIntent {
                 .as_deref()
                 .is_some_and(digest_pinned)
             || !digest_pinned(&self.spec.image)
+            || (self.spec.supervised_agent && !self.spec.confirm_native_exit)
             || !(1..=9_007_199_254_740_991).contains(&self.spec.generation)
             || !(1..=64_000).contains(&self.spec.cpu_millis)
             || !(32..=262_144).contains(&self.spec.memory_mib)
@@ -142,6 +144,9 @@ impl ControlReservations {
     pub fn prepare(&self, request: ReservationRequest) -> Result<AllocationIntent, ControlError> {
         let scope = &self.0.scope;
         let guard = scope.gvisor_loopback.as_ref().ok_or(ControlError::Intent)?;
+        if request.supervised_agent && scope.agent_image.as_deref() != Some(&request.image) {
+            return Err(ControlError::Intent);
+        }
         let intent = AllocationIntent {
             namespace_uid: scope.namespace_uid.clone(),
             spec: AllocationSpec {
@@ -156,6 +161,7 @@ impl ControlReservations {
                 loopback_guard_image: Some(guard.guard_image.clone()),
                 activate: true,
                 confirm_native_exit: request.confirm_native_exit,
+                supervised_agent: request.supervised_agent,
                 image: request.image,
                 cpu_millis: request.cpu_millis,
                 memory_mib: request.memory_mib,
