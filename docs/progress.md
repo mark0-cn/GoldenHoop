@@ -1,5 +1,13 @@
 # Progress
 
+The [second stage's full KVM volume job](evidence/m4-volume-v2-46409999520-archive.json)
+passed the native and public contracts with complete collection and 523
+matching source inputs. Two Linux software jobs instead failed on the
+same stale stop test fixture. It now uses the exact production lock-busy
+error and also verifies that an unrelated retryable backend error does
+not enter the lock wait. The [targeted Linux test](evidence/m4-volume-stop-fixture-repair.json)
+passed. The production code for this test-only correction is unchanged.
+
 The [full volume KVM retest](evidence/m4-volume-full-46405521080-archive.json)
 passed 24 native and seven public cases on `0efb813`. It observed a live
 worker read under the original quota lock with the public sandbox still
