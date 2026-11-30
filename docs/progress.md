@@ -38,6 +38,10 @@ Authorization does not report that the workload has started; that
 requires a separate observation of the original Pod. The pending
 hardware gate exercises refusal of ordinary CNI and a different guard
 image before the workload runs. The public Operator path remains gated.
+The [first startup run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46529192282)
+stopped while copying the OCI archive into kind's /run tmpfs. Copying
+through the disposable node's ordinary root filesystem was verified on
+local kind, including digest import and init refusal with an attached NIC.
 
 The [first hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46517102624)
 passed the same-handler runc refusal and collected its disposable cluster,
