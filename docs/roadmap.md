@@ -2,7 +2,7 @@
 
 The objective is the complete platform described in design.md. An early milestone does not redefine v1.0 completion.
 
-M0-M3 have accepted evidence for the tested Linux runc-development/gVisor profiles and retained S3-compatible regression. [M3 Stage acceptance](evidence/m3-native-45839996451-archive.json) passes all seven jobs and 63 source-verified reports with Complete collection. M4-M6 remain unaccepted; the Firecracker/KVM, Kubernetes and release objectives below are unchanged.
+M0-M3 have accepted evidence for the tested Linux runc-development/gVisor profiles and retained S3-compatible regression. [M3 Stage acceptance](evidence/m3-native-45839996451-archive.json) passed seven jobs and 63 source-verified reports. [M4 Stage acceptance](evidence/m4-stage-46451195398-report.json) passed 28 required jobs and 91 source-verified reports for Firecracker/KVM and the retained runtime, network and storage contracts. M5 and M6 remain open.
 
 | Milestone | Deliverable | Required evidence |
 | --- | --- | --- |
