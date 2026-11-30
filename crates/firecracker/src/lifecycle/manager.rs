@@ -61,6 +61,8 @@ struct PreparedCreate {
     sandbox: Sandbox,
     request: CreateSandbox,
     image: goldenhoop_images::ReadyImageInfo,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachment>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -487,6 +489,18 @@ impl FirecrackerDriver {
         image: goldenhoop_images::ReadyImageInfo,
         file: File,
     ) -> std::result::Result<RuntimeHandle, ApiError> {
+        self.create_prepared_with_volumes(sandbox, request, image, file, Vec::new())
+            .await
+    }
+
+    pub async fn create_prepared_with_volumes(
+        &self,
+        sandbox: &Sandbox,
+        request: &CreateSandbox,
+        image: goldenhoop_images::ReadyImageInfo,
+        file: File,
+        attachments: Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachment>,
+    ) -> std::result::Result<RuntimeHandle, ApiError> {
         let policy = self.cfg.prepared_images.as_ref().ok_or_else(|| {
             ApiError::new(
                 ErrorCode::UnsupportedCapability,
@@ -509,6 +523,7 @@ impl FirecrackerDriver {
                         sandbox: sandbox.clone(),
                         request: request.clone(),
                         image,
+                        attachments,
                     }),
                 },
                 Duration::from_secs(150),
@@ -1236,7 +1251,13 @@ async fn serve(
                 )
                 .await??;
                 engine
-                    .create_prepared(&create.sandbox, &create.request, create.image, file)
+                    .create_prepared(
+                        &create.sandbox,
+                        &create.request,
+                        create.image,
+                        file,
+                        create.attachments,
+                    )
                     .await
                     .and_then(|handle| {
                         serde_json::to_value(handle).map_err(|_| {

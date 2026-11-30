@@ -14,7 +14,7 @@ pub(in crate::lifecycle) enum VolumeReply {
     Collected { receipt: serde_json::Value },
 }
 
-fn provider_error(error: Box<dyn std::error::Error + Send + Sync>) -> ApiError {
+pub(super) fn provider_error(error: Box<dyn std::error::Error + Send + Sync>) -> ApiError {
     error
         .downcast_ref::<ApiError>()
         .cloned()

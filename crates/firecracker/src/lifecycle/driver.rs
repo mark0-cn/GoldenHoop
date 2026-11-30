@@ -121,55 +121,51 @@ impl NativeEngine {
         &self,
         sandbox: &Sandbox,
         request: &CreateSandbox,
-        mut attachments: Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachment>,
+        attachments: Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachment>,
     ) -> std::result::Result<RuntimeHandle, ApiError> {
-        let binding = (|| -> Result<crate::volumes::VolumeBootBinding> {
-            let config = self.inner.cfg.native_volumes.as_ref().ok_or_else(|| {
-                ApiError::new(
-                    ErrorCode::UnsupportedCapability,
-                    "native volumes are not configured",
-                )
-            })?;
-            let store = config.open(self.inner.cfg.installation_id)?;
-            attachments.sort_by(|a, b| a.mount_name.cmp(&b.mount_name));
-            let mut binding = crate::volumes::VolumeBootBinding {
-                store: store.store_id(),
-                requests: attachments,
-                guest: None,
-                restored_references: None,
-            };
-            binding.validate(self.inner.cfg.installation_id, sandbox.id)?;
-            let mut originals = Vec::with_capacity(binding.requests.len());
-            for attachment in &binding.requests {
-                let ready = store.observe_ready(&attachment.volume)?;
-                let reference: crate::volumes::NativeVolumeReference =
-                    serde_json::from_value(ready.reference().clone())?;
-                if reference.fingerprint()? != attachment.reference_sha256 {
-                    return Err(ApiError::new(
-                        ErrorCode::Conflict,
-                        "native original volume reference differs",
-                    )
-                    .into());
-                }
-                originals.push(reference);
-            }
-            if originals
-                .iter()
-                .any(crate::volumes::NativeVolumeReference::is_restored)
-            {
-                binding.restored_references = Some(originals);
-                binding.validate(self.inner.cfg.installation_id, sandbox.id)?;
-            }
-            Ok(binding)
-        })()
-        .map_err(|error| {
-            error
-                .downcast_ref::<ApiError>()
-                .cloned()
-                .unwrap_or_else(|| unavailable(error))
-        })?;
+        let binding = self
+            .volume_boot_binding(sandbox.id, attachments)
+            .map_err(managed_volumes::provider_error)?;
         self.create_with_input(sandbox, request, None, None, None, Some(binding))
             .await
+    }
+
+    fn volume_boot_binding(
+        &self,
+        sandbox: Uuid,
+        mut attachments: Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachment>,
+    ) -> Result<crate::volumes::VolumeBootBinding> {
+        let store = self.managed_store()?;
+        attachments.sort_by(|a, b| a.mount_name.cmp(&b.mount_name));
+        let mut binding = crate::volumes::VolumeBootBinding {
+            store: store.store_id(),
+            requests: attachments,
+            guest: None,
+            restored_references: None,
+        };
+        binding.validate(self.inner.cfg.installation_id, sandbox)?;
+        let mut originals = Vec::with_capacity(binding.requests.len());
+        for attachment in &binding.requests {
+            let ready = store.observe_ready(&attachment.volume)?;
+            let reference: crate::volumes::NativeVolumeReference =
+                serde_json::from_value(ready.reference().clone())?;
+            if reference.fingerprint()? != attachment.reference_sha256 {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "native original volume reference differs",
+                )
+                .into());
+            }
+            originals.push(reference);
+        }
+        if originals
+            .iter()
+            .any(crate::volumes::NativeVolumeReference::is_restored)
+        {
+            binding.restored_references = Some(originals);
+            binding.validate(self.inner.cfg.installation_id, sandbox)?;
+        }
+        Ok(binding)
     }
     async fn check_input(&self, input: &image::Input) -> Result<()> {
         let policy = self
@@ -219,6 +215,7 @@ impl NativeEngine {
         request: &CreateSandbox,
         info: goldenhoop_images::ReadyImageInfo,
         file: File,
+        volumes: Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachment>,
     ) -> std::result::Result<RuntimeHandle, ApiError> {
         self.validate_prepared_info(sandbox, request, &info)
             .map_err(|error| {
@@ -227,13 +224,21 @@ impl NativeEngine {
                     .cloned()
                     .unwrap_or_else(|| unavailable(error))
             })?;
+        let volumes = if volumes.is_empty() {
+            None
+        } else {
+            Some(
+                self.volume_boot_binding(sandbox.id, volumes)
+                    .map_err(managed_volumes::provider_error)?,
+            )
+        };
         self.create_with_input(
             sandbox,
             request,
             Some(image::Input { info, file }),
             None,
             None,
-            None,
+            volumes,
         )
         .await
     }
