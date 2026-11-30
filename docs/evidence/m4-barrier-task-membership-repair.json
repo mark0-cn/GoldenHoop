@@ -1,0 +1,24 @@
+{
+  "scope": "test fixture only; real continuation retest required",
+  "stage_run_id": 46409999520,
+  "stage_source_commit": "0411fbba897b8da631fcffd986d3cf04826d449a",
+  "continuation_failure": {
+    "job_id": 141818141675,
+    "artifact_id": 15374402998,
+    "artifact_sha256": "0527ba2e85b6e27704aa7d2311970f65722c7dfbaf3f2d0deabe4112085acee5",
+    "report_sha256": "6ea72238e06b2dad91fd3ed0f8dce6c3291dddb610daf453257fa09929151e65",
+    "old_assertion": "tests/firecracker_barrier_contract.py:96",
+    "cleanup": "complete"
+  },
+  "actual_agent_witness": {
+    "artifact_id": 15374521933,
+    "artifact_sha256": "c9faae8cbf579d86657c7d204186bab892b7d3834af399d744eae27bc16419e3",
+    "original_tasks_with_exact_execution_cgroup": 3,
+    "cleanup": "complete"
+  },
+  "corrected_test_blobs": {
+    "tests/firecracker_driver_contract.py": "443469ee5bcd8b4618b268d8043b9ffc7d78bf66",
+    "tests/firecracker_barrier_contract.py": "58c86e1b9879f73e437fbdc63b7ace420dfd1bb2"
+  },
+  "python_parse": "passed"
+}
