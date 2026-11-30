@@ -139,6 +139,75 @@ impl VolumeCaptureRefusalReceipt {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VolumeCaptureAction {
+    Start,
+    Reconcile,
+    Collect,
+}
+
+#[derive(Clone, Debug)]
+pub enum VolumeCaptureState {
+    Pending,
+    Ready(VolumeCaptureReady),
+    Refused(VolumeCaptureRefusalReceipt),
+    Failed { source_released: bool },
+    Collected,
+}
+
+/// A private observation from the authenticated manager, never from a public
+/// request body. The SQLite consumer verifies the same dispatch again.
+#[derive(Clone, Debug)]
+pub struct VolumeCaptureObservation {
+    capture: Uuid,
+    store: Uuid,
+    request_sha256: String,
+    state: VolumeCaptureState,
+}
+
+impl VolumeCaptureObservation {
+    pub fn from_provider(
+        binding: &VolumeCaptureBinding,
+        state: VolumeCaptureState,
+    ) -> Result<Self, ApiError> {
+        binding.validate()?;
+        if let VolumeCaptureState::Ready(evidence) = &state {
+            evidence.validate_for(binding)?;
+        }
+        if let VolumeCaptureState::Refused(receipt) = &state {
+            receipt.validate_for(binding)?;
+        }
+        Ok(Self {
+            capture: binding.request.capture,
+            store: binding.store,
+            request_sha256: binding.request.fingerprint()?,
+            state,
+        })
+    }
+
+    pub fn validate_for(&self, binding: &VolumeCaptureBinding) -> Result<(), ApiError> {
+        binding.validate()?;
+        if self.capture != binding.request.capture
+            || self.store != binding.store
+            || self.request_sha256 != binding.request.fingerprint()?
+        {
+            return Err(conflict(
+                "volume capture progress differs from its dispatch",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn capture(&self) -> Uuid {
+        self.capture
+    }
+
+    pub fn state(&self) -> &VolumeCaptureState {
+        &self.state
+    }
+}
+
 /// A private pointer to the same installation's immutable native publication.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -157,24 +226,55 @@ pub struct VolumeCaptureArtifact {
     pub size_bytes: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeCaptureRuntime {
+    pub architecture: String,
+    pub version: String,
+}
+
+impl VolumeCaptureRuntime {
+    fn validate(&self) -> Result<(), ApiError> {
+        if [&self.architecture, &self.version]
+            .into_iter()
+            .all(|value| {
+                !value.is_empty()
+                    && value.len() <= 64
+                    && value.bytes().all(|byte| byte.is_ascii_graphic())
+            })
+        {
+            Ok(())
+        } else {
+            Err(conflict("invalid volume capture runtime provenance"))
+        }
+    }
+}
+
 /// Construct only after an authenticated driver verifies all the original
 /// published objects and the original source hold is released. A deserialized
 /// reference alone cannot grant Ready or release a source fence.
 #[derive(Clone, Debug)]
 pub struct VolumeCaptureReady {
+    store: Uuid,
     request_sha256: String,
     reference: VolumeSnapshotReference,
     artifacts: Vec<VolumeCaptureArtifact>,
+    runtime: VolumeCaptureRuntime,
 }
 
 impl VolumeCaptureReady {
     pub fn from_provider(
-        request: &VolumeCaptureRequest,
+        binding: &VolumeCaptureBinding,
         reference: VolumeSnapshotReference,
         artifacts: Vec<VolumeCaptureArtifact>,
+        runtime: VolumeCaptureRuntime,
     ) -> Result<Self, ApiError> {
+        binding.validate()?;
+        runtime.validate()?;
+        let request = &binding.request;
         let request_sha256 = request.fingerprint()?;
         let mut ids = BTreeSet::from([
+            binding.store,
             request.installation,
             request.capture,
             request.source.sandbox_id,
@@ -207,9 +307,11 @@ impl VolumeCaptureReady {
             ));
         }
         Ok(Self {
+            store: binding.store,
             request_sha256,
             reference,
             artifacts,
+            runtime,
         })
     }
 
@@ -217,16 +319,17 @@ impl VolumeCaptureReady {
         &self.reference
     }
 
+    pub fn runtime(&self) -> &VolumeCaptureRuntime {
+        &self.runtime
+    }
+
     pub fn public_objects(
         &self,
-        request: &VolumeCaptureRequest,
+        binding: &VolumeCaptureBinding,
     ) -> Result<BTreeMap<String, String>, ApiError> {
-        if self.request_sha256 != request.fingerprint()? {
-            return Err(conflict(
-                "volume capture evidence belongs to a different request",
-            ));
-        }
-        Ok(request
+        self.validate_for(binding)?;
+        Ok(binding
+            .request
             .attachments
             .iter()
             .zip(&self.artifacts)
@@ -237,5 +340,15 @@ impl VolumeCaptureReady {
                 )
             })
             .collect())
+    }
+
+    fn validate_for(&self, binding: &VolumeCaptureBinding) -> Result<(), ApiError> {
+        binding.validate()?;
+        if self.store != binding.store || self.request_sha256 != binding.request.fingerprint()? {
+            return Err(conflict(
+                "volume capture evidence belongs to a different dispatch",
+            ));
+        }
+        Ok(())
     }
 }

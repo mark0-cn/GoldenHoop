@@ -600,12 +600,18 @@ pub enum DriverCall {
     },
     VolumeSnapshotPublication {
         request: goldenhoop_runtime::volume_snapshots::VolumeCaptureRequest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_store: Option<Uuid>,
     },
     VolumeSnapshotBind {
         request: goldenhoop_runtime::volume_snapshots::VolumeCaptureRequest,
     },
     VolumeSnapshotCloseUnstarted {
         binding: goldenhoop_runtime::volume_snapshots::VolumeCaptureBinding,
+    },
+    VolumeSnapshotDrive {
+        binding: goldenhoop_runtime::volume_snapshots::VolumeCaptureBinding,
+        action: goldenhoop_runtime::volume_snapshots::VolumeCaptureAction,
     },
     VolumeSnapshotReconcile {
         handle: goldenhoop_runtime::RuntimeHandle,
@@ -766,8 +772,13 @@ pub async fn run_driver_call(config: PathBuf, request: PathBuf) -> Result<serde_
                 serde_json::to_value(driver.volume_snapshot_read(&handle, capture, false).await?)
                     .unwrap()
             }
-            DriverCall::VolumeSnapshotPublication { request } => serde_json::to_value(
-                driver.volume_snapshot_publication(&request).await?,
+            DriverCall::VolumeSnapshotPublication {
+                request,
+                expected_store,
+            } => serde_json::to_value(
+                driver
+                    .volume_snapshot_publication(&request, expected_store)
+                    .await?,
             )
             .map_err(|_| ApiError::new(ErrorCode::Internal, "cannot encode volume publication"))?,
             DriverCall::VolumeSnapshotBind { request } => {
@@ -779,6 +790,12 @@ pub async fn run_driver_call(config: PathBuf, request: PathBuf) -> Result<serde_
                 serde_json::to_value(driver.close_unstarted_volume_capture(&binding).await?)
                     .map_err(|_| {
                         ApiError::new(ErrorCode::Internal, "cannot encode volume capture closure")
+                    })?
+            }
+            DriverCall::VolumeSnapshotDrive { binding, action } => {
+                serde_json::to_value(driver.volume_snapshot_drive(&binding, action).await?)
+                    .map_err(|_| {
+                        ApiError::new(ErrorCode::Internal, "cannot encode volume progress")
                     })?
             }
             DriverCall::VolumeSnapshotCollect { handle, capture } => {

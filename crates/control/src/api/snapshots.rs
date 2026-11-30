@@ -1,14 +1,11 @@
 //! Public resources retain source authorization; private backend data stays host-side.
 use super::*;
 
-fn capability(kind: SnapshotKind) -> Result<Capability, ApiError> {
+fn capability(kind: SnapshotKind) -> Capability {
     match kind {
-        SnapshotKind::Rootfs => Ok(Capability::RootfsSnapshot),
-        SnapshotKind::MemoryAndDisk => Ok(Capability::MemorySnapshot),
-        SnapshotKind::Volumes => Err(ApiError::new(
-            ErrorCode::UnsupportedCapability,
-            "volume snapshot capture and restoration are not implemented",
-        )),
+        SnapshotKind::Rootfs => Capability::RootfsSnapshot,
+        SnapshotKind::MemoryAndDisk => Capability::MemorySnapshot,
+        SnapshotKind::Volumes => Capability::VolumeSnapshot,
     }
 }
 
@@ -26,7 +23,14 @@ pub(super) async fn restore(
         ));
     }
     let kind = app.store.snapshot(id).await?.snapshot.kind;
-    let profile = profile(&app, &request.target.profile, Some(capability(kind)?)).await?;
+    if kind == SnapshotKind::Volumes {
+        return Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "volume snapshot restoration is not implemented",
+        )
+        .into());
+    }
+    let profile = profile(&app, &request.target.profile, Some(capability(kind))).await?;
     if profile.availability != Availability::Available {
         return Err(ApiError::new(
             ErrorCode::BackendUnavailable,
@@ -91,7 +95,7 @@ pub(super) async fn create(
     if let Some(previous) = app.store.prior_snapshot_request(id, &request, key).await? {
         return Ok((StatusCode::ACCEPTED, Json(previous)));
     }
-    let required = capability(request.kind)?;
+    let required = capability(request.kind);
     let source = app.store.sandbox(id).await?.sandbox;
     let observed = profile(&app, &source.profile, Some(required)).await?;
     if observed.availability != Availability::Available {

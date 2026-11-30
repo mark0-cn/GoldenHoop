@@ -277,7 +277,8 @@ async fn original_sandbox_volume_group_rolls_back_and_fences_running_and_cleanup
 #[tokio::test]
 async fn volume_capture_reopens_original_group_and_only_complete_evidence_releases_source() {
     use goldenhoop_runtime::volume_snapshots::{
-        VolumeCaptureArtifact, VolumeCaptureReady, VolumeSnapshotReference,
+        VolumeCaptureArtifact, VolumeCaptureBinding, VolumeCaptureReady,
+        VolumeCaptureRefusalReceipt, VolumeCaptureRuntime, VolumeSnapshotReference,
     };
 
     checked(|store, path| async move {
@@ -344,10 +345,18 @@ async fn volume_capture_reopens_original_group_and_only_complete_evidence_releas
         let original = store.volume_capture_request(id).await.unwrap();
         assert_eq!(&original.attachments, &attachments);
         assert_eq!(original.source, handle);
+        let binding = VolumeCaptureBinding {
+            request: original.clone(),
+            store: Uuid::new_v4(),
+        };
         let reference = VolumeSnapshotReference {
             installation: store.installation_id(),
             capture: id,
             manifest_sha256: "f".repeat(64),
+        };
+        let runtime = VolumeCaptureRuntime {
+            architecture: "x86_64".into(),
+            version: "fixture".into(),
         };
         let artifacts = original
             .attachments
@@ -362,27 +371,45 @@ async fn volume_capture_reopens_original_group_and_only_complete_evidence_releas
             .collect::<Vec<_>>();
         assert!(
             VolumeCaptureReady::from_provider(
-                &original,
+                &binding,
                 reference.clone(),
-                artifacts[..1].to_vec()
+                artifacts[..1].to_vec(),
+                runtime.clone(),
             )
             .is_err()
         );
-        let complete =
-            VolumeCaptureReady::from_provider(&original, reference.clone(), artifacts.clone())
-                .unwrap();
+        let complete = VolumeCaptureReady::from_provider(
+            &binding,
+            reference.clone(),
+            artifacts.clone(),
+            runtime.clone(),
+        )
+        .unwrap();
+        assert!(store.volume_capture_ready(&complete).await.is_err());
+        assert!(store.begin_snapshot_capture(id, &handle).await.is_err());
+        assert!(store.volume_capture_binding(id).await.is_err());
         assert!(
-            store
-                .volume_capture_ready(&complete, "x86_64", "fixture")
+            sqlx::query("UPDATE snapshots SET dispatched=1 WHERE id=?")
+                .bind(id.to_string())
+                .execute(&store.pool)
                 .await
                 .is_err()
         );
+        let (first, second) = tokio::join!(
+            store.begin_volume_capture(&binding),
+            store.begin_volume_capture(&binding)
+        );
+        assert_ne!(
+            first.unwrap().first_dispatch,
+            second.unwrap().first_dispatch
+        );
         assert!(
-            store
-                .begin_snapshot_capture(id, &handle)
+            sqlx::query("UPDATE volume_snapshot_dispatches SET store_id=? WHERE snapshot_id=?")
+                .bind(Uuid::new_v4().to_string())
+                .bind(id.to_string())
+                .execute(&store.pool)
                 .await
-                .unwrap()
-                .first_dispatch
+                .is_err()
         );
         store
             .snapshot_capture_unknown(
@@ -394,34 +421,36 @@ async fn volume_capture_reopens_original_group_and_only_complete_evidence_releas
 
         let reopened = Store::open(&path).await.unwrap();
         assert_eq!(reopened.volume_capture_request(id).await.unwrap(), original);
+        assert_eq!(reopened.volume_capture_binding(id).await.unwrap(), binding);
         assert!(
             !reopened
-                .begin_snapshot_capture(id, &handle)
+                .begin_volume_capture(&binding)
                 .await
                 .unwrap()
                 .first_dispatch
         );
         assert!(reopened.require_snapshot_dispatch(source).await.is_err());
-        let mut foreign = original.clone();
-        foreign.source.backend_ref = "different-runtime-generation".into();
-        let wrong =
-            VolumeCaptureReady::from_provider(&foreign, reference.clone(), artifacts.clone())
-                .unwrap();
-        assert!(
-            reopened
-                .volume_capture_ready(&wrong, "x86_64", "fixture")
-                .await
-                .is_err()
-        );
+        let mut foreign_source = binding.clone();
+        foreign_source.request.source.backend_ref = "different-runtime-generation".into();
+        let mut foreign_store = binding.clone();
+        foreign_store.store = Uuid::new_v4();
+        for foreign in [foreign_source, foreign_store] {
+            assert!(reopened.begin_volume_capture(&foreign).await.is_err());
+            let wrong = VolumeCaptureReady::from_provider(
+                &foreign,
+                reference.clone(),
+                artifacts.clone(),
+                runtime.clone(),
+            )
+            .unwrap();
+            assert!(reopened.volume_capture_ready(&wrong).await.is_err());
+        }
         assert!(reopened.snapshot_source_fenced(source).await.unwrap());
         assert_eq!(
             reopened.snapshot(id).await.unwrap().snapshot.state,
             SnapshotState::Unknown
         );
-        reopened
-            .volume_capture_ready(&complete, "x86_64", "fixture")
-            .await
-            .unwrap();
+        reopened.volume_capture_ready(&complete).await.unwrap();
         let published = reopened.snapshot(id).await.unwrap();
         assert_eq!(published.snapshot.state, SnapshotState::Ready);
         assert_eq!(published.snapshot.cleanup, CleanupState::Pending);
@@ -453,6 +482,69 @@ async fn volume_capture_reopens_original_group_and_only_complete_evidence_releas
         );
         reopened.require_snapshot_dispatch(source).await.unwrap();
 
+        let refused = reopened
+            .create_snapshot(&profile, source, &request, "unused-capture")
+            .await
+            .unwrap();
+        let refused_binding = VolumeCaptureBinding {
+            request: reopened
+                .volume_capture_request(refused.snapshot.id)
+                .await
+                .unwrap(),
+            store: binding.store,
+        };
+        let receipt = VolumeCaptureRefusalReceipt::for_binding(&refused_binding).unwrap();
+        assert!(reopened.volume_capture_refused(&receipt).await.is_err());
+        assert!(
+            reopened
+                .begin_volume_capture(&refused_binding)
+                .await
+                .unwrap()
+                .first_dispatch
+        );
+        let lost = ApiError::new(ErrorCode::NotFound, "no reservation observed");
+        reopened
+            .snapshot_capture_unknown(refused.snapshot.id, &lost)
+            .await
+            .unwrap();
+        let mut wrong_receipt = receipt.clone();
+        wrong_receipt.store = Uuid::new_v4();
+        assert!(
+            reopened
+                .volume_capture_refused(&wrong_receipt)
+                .await
+                .is_err()
+        );
+        assert!(
+            reopened
+                .snapshot_capture_refused(
+                    refused.snapshot.id,
+                    &handle,
+                    &lost,
+                    &serde_json::to_value(&receipt).unwrap(),
+                )
+                .await
+                .is_err()
+        );
+        assert!(reopened.snapshot_source_fenced(source).await.unwrap());
+        for _ in 0..2 {
+            reopened.volume_capture_refused(&receipt).await.unwrap();
+        }
+        let closed = reopened.snapshot(refused.snapshot.id).await.unwrap();
+        assert_eq!(closed.snapshot.state, SnapshotState::Failed);
+        assert_eq!(closed.snapshot.cleanup, CleanupState::Complete);
+        assert!(!closed.source_fenced && !closed.source_collected);
+        assert!(closed.runtime_reference.is_none());
+        assert_eq!(
+            reopened
+                .operation(refused.operation.id)
+                .await
+                .unwrap()
+                .state,
+            OperationState::Failed
+        );
+        reopened.require_snapshot_dispatch(source).await.unwrap();
+
         assert_eq!(
             reopened.close_sandbox_volume_mounts(source).await.unwrap(),
             attachments
@@ -471,10 +563,8 @@ async fn volume_capture_reopens_original_group_and_only_complete_evidence_releas
         observed.handle = None;
         reopened.observe(observed).await.unwrap();
         assert_eq!(reopened.volume_capture_request(id).await.unwrap(), original);
-        reopened
-            .volume_capture_ready(&complete, "x86_64", "fixture")
-            .await
-            .unwrap();
+        assert_eq!(reopened.volume_capture_binding(id).await.unwrap(), binding);
+        reopened.volume_capture_ready(&complete).await.unwrap();
         assert_eq!(
             reopened
                 .create_snapshot(&profile, source, &request, "capture")
@@ -1114,13 +1204,13 @@ async fn concurrent_writers_reserve_one_original_lease_and_reopen_preserves_disp
 async fn forward_migration_from_schema26_preserves_installation_sandbox_and_exact_retry() {
     checked(|store,path| async move {
         let id=target(&store).await; let original=store.sandbox(id).await.unwrap(); let installation=store.installation_id;
-        sqlx::raw_sql("DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;UPDATE meta SET value='26' WHERE key='schema_version';").execute(&store.pool).await.unwrap();
+        sqlx::raw_sql("DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;UPDATE meta SET value='26' WHERE key='schema_version';").execute(&store.pool).await.unwrap();
         store.close().await;
         let reopened=Store::open(&path).await.unwrap();
         let result=AssertUnwindSafe(async {
             assert_eq!(reopened.installation_id,installation);
             let after=reopened.sandbox(id).await.unwrap(); assert_eq!(encode(&after.sandbox).unwrap(),encode(&original.sandbox).unwrap()); assert_eq!(after.create_operation,original.create_operation);
-            let schema:String=sqlx::query_scalar("SELECT value FROM meta WHERE key='schema_version'").fetch_one(&reopened.pool).await.unwrap(); assert_eq!(schema,"27");
+            let schema:String=sqlx::query_scalar("SELECT value FROM meta WHERE key='schema_version'").fetch_one(&reopened.pool).await.unwrap(); assert_eq!(schema,"28");
             let volume=reopened.create_managed_volume(&spec(),quota(1),"migrated").await.unwrap();
             assert_eq!(reopened.create_managed_volume(&spec(),quota(0),"migrated").await.unwrap().request,volume.request);
         }).catch_unwind().await;

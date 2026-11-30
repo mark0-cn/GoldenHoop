@@ -232,61 +232,70 @@ impl Store {
     ) -> Result<(), ApiError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         let mut stored = load(&mut tx, id).await?;
-        if !same_handle(source, &stored.source_handle) {
+        if stored.snapshot.kind == SnapshotKind::Volumes
+            || !same_handle(source, &stored.source_handle)
+        {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
                 "snapshot collection source generation differs",
             ));
         }
-        super::super::restorations::require_unreferenced(&mut tx, id).await?;
-        if stored.snapshot.state == SnapshotState::Collected
-            && stored.snapshot.cleanup == CleanupState::Complete
-        {
-            if let Some((_, receipt)) = refusal
-                && stored.capture_refusal.as_ref() != Some(receipt)
-            {
-                return Err(ApiError::new(
-                    ErrorCode::Conflict,
-                    "snapshot collection refusal receipt differs",
-                ));
-            }
-            tx.commit().await.map_err(db)?;
-            return Ok(());
-        }
-        collecting(&stored, source)?;
-        if let Some((_, receipt)) = refusal {
-            if !receipt.as_object().is_some_and(|o| !o.is_empty())
-                || encode(receipt)?.len() > 65536
-                || stored.runtime_reference.is_some()
-                || stored.snapshot.manifest.is_some()
-                || stored
-                    .capture_refusal
-                    .as_ref()
-                    .is_some_and(|previous| previous != receipt)
-            {
-                return Err(ApiError::new(
-                    ErrorCode::Conflict,
-                    "capture refusal contradicts snapshot collection content",
-                ));
-            }
-            stored.capture_refusal = Some(receipt.clone());
-        }
-        let mut op = collect_operation(&mut tx, &stored).await?;
-        if op.state.is_terminal() {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                "snapshot collection operation is already terminal",
-            ));
-        }
-        stored.snapshot.state = SnapshotState::Collected;
-        stored.snapshot.cleanup = CleanupState::Complete;
-        stored.snapshot.observed_at = Some(Utc::now());
-        stored.runtime_reference = None;
-        op.state = OperationState::Succeeded;
-        op.finished_at = Some(Utc::now());
-        op.error = None;
-        save(&mut tx, &stored).await?;
-        save_operation(&mut tx, &op).await?;
+        complete_collection(&mut tx, &mut stored, refusal.map(|(_, receipt)| receipt)).await?;
         tx.commit().await.map_err(db)
     }
+}
+
+pub(super) async fn complete_collection(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    stored: &mut StoredSnapshot,
+    refusal: Option<&serde_json::Value>,
+) -> Result<(), ApiError> {
+    super::super::restorations::require_unreferenced(tx, stored.snapshot.id).await?;
+    if stored.snapshot.state == SnapshotState::Collected
+        && stored.snapshot.cleanup == CleanupState::Complete
+    {
+        if let Some(receipt) = refusal
+            && stored.capture_refusal.as_ref() != Some(receipt)
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "snapshot collection refusal receipt differs",
+            ));
+        }
+        return Ok(());
+    }
+    collecting(stored, &stored.source_handle)?;
+    if let Some(receipt) = refusal {
+        if !receipt.as_object().is_some_and(|o| !o.is_empty())
+            || encode(receipt)?.len() > 65536
+            || stored.runtime_reference.is_some()
+            || stored.snapshot.manifest.is_some()
+            || stored
+                .capture_refusal
+                .as_ref()
+                .is_some_and(|previous| previous != receipt)
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "capture refusal contradicts snapshot collection content",
+            ));
+        }
+        stored.capture_refusal = Some(receipt.clone());
+    }
+    let mut op = collect_operation(tx, stored).await?;
+    if op.state.is_terminal() {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "snapshot collection operation is already terminal",
+        ));
+    }
+    stored.snapshot.state = SnapshotState::Collected;
+    stored.snapshot.cleanup = CleanupState::Complete;
+    stored.snapshot.observed_at = Some(Utc::now());
+    stored.runtime_reference = None;
+    op.state = OperationState::Succeeded;
+    op.finished_at = Some(Utc::now());
+    op.error = None;
+    save(tx, stored).await?;
+    save_operation(tx, &op).await
 }

@@ -1,6 +1,9 @@
 //! Shared work transport with an explicit boundary for Docker-only protection.
 use super::*;
 use async_trait::async_trait;
+use goldenhoop_runtime::volume_snapshots::{
+    VolumeCaptureAction, VolumeCaptureBinding, VolumeCaptureObservation, VolumeCaptureRequest,
+};
 use goldenhoop_runtime::volumes::ManagedVolumeAttachment;
 use std::path::PathBuf;
 
@@ -50,6 +53,25 @@ pub(super) trait WorkerDriver: SandboxRuntime {
     ) -> Result<RuntimeHandle, ApiError> {
         Err(goldenhoop_runtime::volumes::managed_volumes_unsupported())
     }
+    async fn bind_volume_capture(
+        &self,
+        _request: &VolumeCaptureRequest,
+    ) -> Result<VolumeCaptureBinding, ApiError> {
+        Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "this backend has no verified volume snapshot store",
+        ))
+    }
+    async fn advance_volume_capture(
+        &self,
+        _binding: &VolumeCaptureBinding,
+        _action: VolumeCaptureAction,
+    ) -> Result<VolumeCaptureObservation, ApiError> {
+        Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "this backend has no verified volume snapshot store",
+        ))
+    }
     async fn profile_snapshot(&self) -> RuntimeProfile;
     async fn reap_expired(&self) -> Result<Vec<Uuid>, ApiError>;
     fn protected_docker(&self) -> Result<&DockerDriver, ApiError> {
@@ -76,6 +98,19 @@ impl WorkerDriver for DockerDriver {
 #[cfg(target_os = "linux")]
 #[async_trait]
 impl WorkerDriver for goldenhoop_firecracker::lifecycle::FirecrackerDriver {
+    async fn bind_volume_capture(
+        &self,
+        request: &VolumeCaptureRequest,
+    ) -> Result<VolumeCaptureBinding, ApiError> {
+        self.bind_volume_capture(request).await
+    }
+    async fn advance_volume_capture(
+        &self,
+        binding: &VolumeCaptureBinding,
+        action: VolumeCaptureAction,
+    ) -> Result<VolumeCaptureObservation, ApiError> {
+        self.advance_volume_capture(binding, action).await
+    }
     async fn create_workload(
         &self,
         store: &Store,
