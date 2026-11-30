@@ -19,8 +19,10 @@ use crate::{
     reservation::{CONTAINER, KATA_QEMU_HANDLER, digest_pinned, dns_name, native_id},
 };
 
+mod collection;
 mod host;
 mod startup;
+pub use collection::{KataCollectionReceipt, KataVmWitness, confirm_kata_collection_on_node};
 
 const OBSERVATION_BUDGET: Duration = Duration::from_secs(24);
 
@@ -51,6 +53,8 @@ pub struct KataQemuObservation {
     pub shim_start_ticks: u64,
     pub kvm_vm_open: bool,
     pub startup_guard_authorized: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub witness: Option<KataVmWitness>,
 }
 
 #[derive(Debug, Error)]
@@ -71,6 +75,12 @@ pub enum KataObservationError {
     NetworkOptions,
     #[error("the original Kata network namespace could not be inspected")]
     NetworkInspection,
+    #[error("the original Kata CNI IPAM lease is unconfirmed")]
+    NetworkLease,
+    #[error("the original Kata startup witness does not match")]
+    Witness,
+    #[error("the original Kata Pod and its native resources have not been collected")]
+    CollectionPending,
     #[error(
         "the original Kata init did not acknowledge authorization; observe Pod startup before any further action"
     )]
@@ -94,6 +104,35 @@ pub async fn observe_kata_on_node(
     observe_bounded(reader, socket, workload, None).await
 }
 
+#[derive(Clone, Copy)]
+struct Startup<'a> {
+    guard_image: &'a str,
+    guest_image: &'a Path,
+    authorize: Option<&'a KataVmWitness>,
+}
+
+/// Read the paused guard and persist its original VM and resource evidence
+/// before any request can authorize the guard.
+pub async fn prepare_kata_start_on_node(
+    reader: &Reconciler,
+    socket: &Path,
+    workload: KataQemuWorkload,
+    guard_image: &str,
+    guest_image: &Path,
+) -> Result<KataQemuObservation, KataObservationError> {
+    observe_bounded(
+        reader,
+        socket,
+        workload,
+        Some(Startup {
+            guard_image,
+            guest_image,
+            authorize: None,
+        }),
+    )
+    .await
+}
+
 /// Authorize only the original waiting init on a trusted Linux node. The
 /// image digest comes from trusted installation configuration, never from
 /// a workload. This acknowledges the init, not application startup.
@@ -103,18 +142,26 @@ pub async fn authorize_kata_start_on_node(
     workload: KataQemuWorkload,
     guard_image: &str,
     guest_image: &Path,
+    original: &KataVmWitness,
 ) -> Result<KataQemuObservation, KataObservationError> {
-    if !digest_pinned(guard_image) || !guest_image.is_absolute() {
-        return Err(KataObservationError::Intent);
-    }
-    observe_bounded(reader, socket, workload, Some((guard_image, guest_image))).await
+    observe_bounded(
+        reader,
+        socket,
+        workload,
+        Some(Startup {
+            guard_image,
+            guest_image,
+            authorize: Some(original),
+        }),
+    )
+    .await
 }
 
 async fn observe_bounded(
     reader: &Reconciler,
     socket: &Path,
     workload: KataQemuWorkload,
-    startup_images: Option<(&str, &Path)>,
+    startup: Option<Startup<'_>>,
 ) -> Result<KataQemuObservation, KataObservationError> {
     if workload.pod_uid.is_nil()
         || !dns_name(&workload.node)
@@ -125,12 +172,13 @@ async fn observe_bounded(
             != Some("containerd-shim-kata-v2")
         || !workload.qemu_binary.is_absolute()
         || !workload.shim_binary.is_absolute()
+        || startup.is_some_and(|s| !digest_pinned(s.guard_image) || !s.guest_image.is_absolute())
     {
         return Err(KataObservationError::Intent);
     }
     timeout(
         OBSERVATION_BUDGET,
-        observe(reader, socket, workload, startup_images),
+        observe(reader, socket, workload, startup),
     )
     .await
     .map_err(|_| KataObservationError::Deadline)?
@@ -140,9 +188,9 @@ async fn observe(
     reader: &Reconciler,
     socket: &Path,
     workload: KataQemuWorkload,
-    startup_images: Option<(&str, &Path)>,
+    startup_request: Option<Startup<'_>>,
 ) -> Result<KataQemuObservation, KataObservationError> {
-    let guard_image = startup_images.map(|(guard, _)| guard);
+    let guard_image = startup_request.map(|startup| startup.guard_image);
     let expected_class = reader
         .scope
         .runtime_classes
@@ -176,13 +224,20 @@ async fn observe(
         .flatten()
         .ok_or(KataObservationError::VirtualMachine)?;
 
-    if let Some((_, guest_image)) = startup_images {
+    let network = if let Some(check) = startup_request {
         let netns = sandbox
             .netns
             .as_deref()
             .ok_or(KataObservationError::NetworkNamespace)?;
-        startup::detached(original, &sandbox.id, netns, guest_image).await?;
-    }
+        startup::detached(original, &sandbox.id, netns, check.guest_image).await?;
+        Some(collection::CniLease::capture(
+            netns,
+            sandbox.ipv4,
+            &sandbox.id,
+        )?)
+    } else {
+        None
+    };
     if read_placement(reader, &workload, expected_class, guard_image).await? != container_id {
         return Err(KataObservationError::Placement);
     }
@@ -217,21 +272,50 @@ async fn observe(
     if final_sample != Some(original) {
         return Err(KataObservationError::VirtualMachine);
     }
-    if let Some((guard_image, guest_image)) = startup_images {
+    let witness = if let Some(check) = startup_request {
         let netns = sandbox
             .netns
             .as_deref()
             .ok_or(KataObservationError::NetworkNamespace)?;
-        startup::detached(original, &sandbox.id, netns, guest_image).await?;
-        if read_placement(reader, &workload, expected_class, Some(guard_image)).await?
+        startup::detached(original, &sandbox.id, netns, check.guest_image).await?;
+        let current_network = collection::CniLease::capture(netns, sandbox.ipv4, &sandbox.id)?;
+        if network.as_ref() != Some(&current_network) {
+            return Err(KataObservationError::NetworkLease);
+        }
+        let witness = KataVmWitness {
+            installation_id: reader.scope.installation_id,
+            namespace_uid: reader.scope.namespace_uid.clone(),
+            node: workload.node.clone(),
+            pod: workload.pod.clone(),
+            pod_uid: workload.pod_uid,
+            runtime_class: workload.runtime_class.clone(),
+            runtime_class_uid: expected_class.to_owned(),
+            runtime_id: runtime.clone(),
+            sandbox_id: sandbox.id.clone(),
+            init_container_id: container_id.clone(),
+            qemu_pid: original.qemu_pid,
+            qemu_start_ticks: original.qemu_start_ticks,
+            shim_pid: original.shim_pid,
+            shim_start_ticks: original.shim_start_ticks,
+            network: current_network,
+        };
+        if read_placement(reader, &workload, expected_class, Some(check.guard_image)).await?
             != container_id
         {
             return Err(KataObservationError::Placement);
         }
-        cri.authorize_kata_guard(container_id.clone())
-            .await
-            .map_err(|_| KataObservationError::Authorization)?;
-    }
+        if let Some(recorded) = check.authorize {
+            if &witness != recorded {
+                return Err(KataObservationError::Witness);
+            }
+            cri.authorize_kata_guard(container_id.clone())
+                .await
+                .map_err(|_| KataObservationError::Authorization)?;
+        }
+        Some(witness)
+    } else {
+        None
+    };
     Ok(KataQemuObservation {
         pod_uid: workload.pod_uid,
         node: workload.node,
@@ -245,7 +329,9 @@ async fn observe(
         shim_pid: original.shim_pid,
         shim_start_ticks: original.shim_start_ticks,
         kvm_vm_open: true,
-        startup_guard_authorized: guard_image.is_some(),
+        startup_guard_authorized: startup_request
+            .is_some_and(|startup| startup.authorize.is_some()),
+        witness,
     })
 }
 

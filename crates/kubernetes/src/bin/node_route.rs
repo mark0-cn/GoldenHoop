@@ -96,6 +96,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    #[cfg(target_arch = "x86_64")]
+    #[derive(clap::Args)]
+    struct KataStartupRoute {
+        #[command(flatten)]
+        route: KataRoute,
+        /// The approved init image digest from trusted installation configuration.
+        #[arg(long)]
+        guard_image: String,
+        /// Administrator-pinned path of the Kata guest's read-only root image on this node.
+        #[arg(long)]
+        guest_image: PathBuf,
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn kata_witness() -> Result<goldenhoop_kubernetes::KataVmWitness, Box<dyn std::error::Error>> {
+        const LIMIT: usize = 4096;
+        let mut bytes = Vec::new();
+        std::io::stdin()
+            .lock()
+            .take((LIMIT + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > LIMIT {
+            return Err("Kata startup witness exceeds the supported size".into());
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
     #[derive(Subcommand)]
     enum Action {
         /// Listen on a trusted node for authenticated control-plane requests.
@@ -131,17 +158,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         /// Read the original Kata QEMU VM evidence on this trusted node.
         ObserveKata(KataRoute),
         #[cfg(target_arch = "x86_64")]
-        /// Authorize the approved init of the original disconnected Kata VM.
-        AuthorizeKataStart {
-            #[command(flatten)]
-            route: KataRoute,
-            /// The approved init image digest from trusted installation configuration.
-            #[arg(long)]
-            guard_image: String,
-            /// Administrator-pinned path of the Kata guest's read-only root image on this node.
-            #[arg(long)]
-            guest_image: PathBuf,
-        },
+        /// Read the original paused VM and print its startup witness.
+        PrepareKataStart(KataStartupRoute),
+        #[cfg(target_arch = "x86_64")]
+        /// Authorize only the same paused VM, using its trusted witness from stdin.
+        AuthorizeKataStart(KataStartupRoute),
+        #[cfg(target_arch = "x86_64")]
+        /// Verify deletion on this node, using the original trusted witness from stdin.
+        ConfirmKataCollection(KataRoute),
         /// Send one typed agent RPC supplied on stdin to its original Pod.
         AgentRpc(WorkloadRoute),
     }
@@ -219,13 +243,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", serde_json::to_string(&observed)?);
         }
         #[cfg(target_arch = "x86_64")]
-        Action::AuthorizeKataStart {
+        Action::PrepareKataStart(KataStartupRoute {
             route,
             guard_image,
             guest_image,
-        } => {
+        }) => {
             let (cri_socket, target) = route.into_target();
-            let authorized = goldenhoop_kubernetes::authorize_kata_start_on_node(
+            let prepared = goldenhoop_kubernetes::prepare_kata_start_on_node(
                 &reader,
                 &cri_socket,
                 target,
@@ -233,7 +257,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &guest_image,
             )
             .await?;
+            println!("{}", serde_json::to_string(&prepared)?);
+        }
+        #[cfg(target_arch = "x86_64")]
+        Action::AuthorizeKataStart(KataStartupRoute {
+            route,
+            guard_image,
+            guest_image,
+        }) => {
+            let (cri_socket, target) = route.into_target();
+            let witness = kata_witness()?;
+            let authorized = goldenhoop_kubernetes::authorize_kata_start_on_node(
+                &reader,
+                &cri_socket,
+                target,
+                &guard_image,
+                &guest_image,
+                &witness,
+            )
+            .await?;
             println!("{}", serde_json::to_string(&authorized)?);
+        }
+        #[cfg(target_arch = "x86_64")]
+        Action::ConfirmKataCollection(route) => {
+            let (cri_socket, target) = route.into_target();
+            let witness = kata_witness()?;
+            let collected = goldenhoop_kubernetes::confirm_kata_collection_on_node(
+                &reader,
+                &cri_socket,
+                target,
+                &witness,
+            )
+            .await?;
+            println!("{}", serde_json::to_string(&collected)?);
         }
         Action::AgentRpc(route) => {
             let mut bytes = Vec::new();

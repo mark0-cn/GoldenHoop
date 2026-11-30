@@ -43,9 +43,12 @@ container and VM twice, including the disconnected QEMU and the dummy
 CNI link. It sends only the fixed authorization command to that init.
 The guard checks for guest loopback before waiting and before it exits.
 Authorization does not report that the workload has started; that
-requires a separate observation of the original Pod. The pending
-hardware gate exercises refusal of ordinary CNI and a different guard
-image before the workload runs. The public Operator path remains gated.
+requires a separate observation of the original Pod. The [hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46534159590)
+at `dacffd8` refused ordinary CNI and a different guard digest. It observed
+the same QEMU and shim processes before authorization and after the
+workload became ready. Its [receipt](evidence/m5-kubernetes-kata-startup-46534159590.json)
+also records cleanup of the original VM, CRI objects, CNI resources and
+the test cluster. The public Operator path remains gated.
 The [first startup run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46529192282)
 stopped while copying the OCI archive into kind's /run tmpfs. Copying
 through the disposable node's ordinary root filesystem was verified on
@@ -59,6 +62,18 @@ showed that checking the launch descriptor number was still wrong:
 Startup verification now checks the matching read-only block node and
 uses the trusted guest image inode to find a live read-only descriptor.
 The CNI topology and VM options must both pass before authorization.
+
+The private node tool can now record the paused VM before it authorizes
+the init. Authorization rechecks that witness, including the original
+CRI endpoint, VM process epochs, network namespace, and owned IPv4 lease.
+After deletion, the node issues a collection receipt only when the
+original Pod, VM and shim epochs, CRI records, state paths, network
+namespace, and original IPAM lease are all gone on the same runtime.
+The hardware fixture compares this receipt against independent inventory
+and checks that a live VM or a different Pod cannot be recorded as collected.
+Linux built the updated node binary and passed 11 Kubernetes crate tests.
+Three backend tests were skipped locally; the new receipt still requires
+the real Kata hardware run.
 
 The [first hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46517102624)
 passed the same-handler runc refusal and collected its disposable cluster,

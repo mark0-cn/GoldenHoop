@@ -40,8 +40,9 @@ pub use gateway::{KUBERNETES_GVISOR, KubernetesDriver};
 pub use guard::{GvisorLoopback, KataDetached};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use kata::{
-    KataObservationError, KataQemuObservation, KataQemuWorkload, authorize_kata_start_on_node,
-    observe_kata_on_node,
+    KataCollectionReceipt, KataObservationError, KataQemuObservation, KataQemuWorkload,
+    KataVmWitness, authorize_kata_start_on_node, confirm_kata_collection_on_node,
+    observe_kata_on_node, prepare_kata_start_on_node,
 };
 pub use kata_cni::{KATA_DETACHED_CNI_DIR, KataDetachedSubnet, kata_detached_cni};
 pub use network::operator_network_policy;

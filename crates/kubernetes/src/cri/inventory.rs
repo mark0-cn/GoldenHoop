@@ -1,5 +1,8 @@
 use std::collections::BTreeSet;
 
+#[cfg(target_arch = "x86_64")]
+use uuid::Uuid;
+
 use super::*;
 use crate::{NodeInventory, guard::GUARD_NAME, reservation::InventoryTarget};
 
@@ -10,6 +13,68 @@ const CONTAINER_NAME: &str = "io.kubernetes.container.name";
 pub(crate) const INVENTORY_LIMIT: usize = 128;
 
 impl Cri {
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) async fn kata_objects_absent(
+        &mut self,
+        uid: Uuid,
+        sandbox: &str,
+    ) -> Result<bool, NodeExecError> {
+        let labels = || HashMap::from([(POD_UID.to_owned(), uid.to_string())]);
+        let by_uid: ListSandboxesResponse = self
+            .call(
+                "/runtime.v1.RuntimeService/ListPodSandbox",
+                ListSandboxesRequest {
+                    filter: Some(SandboxFilter { labels: labels() }),
+                },
+                INSPECT_LIMIT,
+            )
+            .await
+            .map_err(|_| NodeExecError::RuntimeUnavailable)?;
+        if !by_uid.items.is_empty() {
+            return Ok(false);
+        }
+        let exact: Result<SandboxStatusResponse, _> = self
+            .call(
+                "/runtime.v1.RuntimeService/PodSandboxStatus",
+                SandboxStatusRequest {
+                    sandbox_id: sandbox.to_owned(),
+                    verbose: false,
+                },
+                INSPECT_LIMIT,
+            )
+            .await;
+        match exact {
+            Err(status) if status.code() == tonic::Code::NotFound => {}
+            Ok(_) => return Ok(false),
+            Err(_) => return Err(NodeExecError::RuntimeUnavailable),
+        }
+        for filter in [
+            ContainerFilter {
+                labels: labels(),
+                sandbox: String::new(),
+            },
+            ContainerFilter {
+                labels: HashMap::new(),
+                sandbox: sandbox.to_owned(),
+            },
+        ] {
+            let containers: ListContainersResponse = self
+                .call(
+                    "/runtime.v1.RuntimeService/ListContainers",
+                    ListContainersRequest {
+                        filter: Some(filter),
+                    },
+                    INSPECT_LIMIT,
+                )
+                .await
+                .map_err(|_| NodeExecError::RuntimeUnavailable)?;
+            if !containers.items.is_empty() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(crate) async fn inventory(
         &mut self,
         target: &InventoryTarget,
@@ -46,7 +111,10 @@ impl Cri {
             .call(
                 "/runtime.v1.RuntimeService/ListContainers",
                 ListContainersRequest {
-                    filter: Some(ContainerFilter { labels: selector() }),
+                    filter: Some(ContainerFilter {
+                        labels: selector(),
+                        sandbox: String::new(),
+                    }),
                 },
                 INSPECT_LIMIT,
             )
@@ -159,6 +227,8 @@ struct ListContainersRequest {
 
 #[derive(Message)]
 struct ContainerFilter {
+    #[prost(string, tag = "3")]
+    sandbox: String,
     #[prost(map = "string, string", tag = "4")]
     labels: HashMap<String, String>,
 }

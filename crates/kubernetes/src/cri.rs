@@ -75,6 +75,7 @@ impl RuntimeFlavor {
 pub(crate) struct KataSandbox {
     pub(crate) id: String,
     pub(crate) netns: Option<String>,
+    pub(crate) ipv4: Option<std::net::Ipv4Addr>,
 }
 
 pub(crate) struct Cri(Grpc<Channel>);
@@ -253,10 +254,10 @@ impl Cri {
         if status.state != CONTAINER_RUNNING || status.started_at <= 0 || status.finished_at != 0 {
             return Err(NodeExecError::RuntimeIdentity);
         }
-        let (state, extra) = self
+        let (current, extra) = self
             .sandbox_snapshot(namespace, name, uid, &info.sandbox_id, flavor, guard)
             .await?;
-        if state != SANDBOX_READY {
+        if current.state != SANDBOX_READY {
             return Err(NodeExecError::RuntimeIdentity);
         }
         let netns = if guard {
@@ -281,6 +282,10 @@ impl Cri {
         Ok(KataSandbox {
             id: info.sandbox_id,
             netns,
+            ipv4: current
+                .network
+                .filter(|network| network.additional_ips.is_empty())
+                .and_then(|network| network.ip.parse().ok()),
         })
     }
 
@@ -345,7 +350,7 @@ impl Cri {
     ) -> Result<i32, NodeExecError> {
         self.sandbox_snapshot(namespace, name, uid, sandbox_id, flavor, false)
             .await
-            .map(|(state, _)| state)
+            .map(|(status, _)| status.state)
     }
 
     async fn sandbox_snapshot(
@@ -356,7 +361,7 @@ impl Cri {
         sandbox_id: &str,
         flavor: RuntimeFlavor,
         verbose: bool,
-    ) -> Result<(i32, HashMap<String, String>), NodeExecError> {
+    ) -> Result<(SandboxStatus, HashMap<String, String>), NodeExecError> {
         let snapshot: SandboxStatusResponse = self
             .call(
                 "/runtime.v1.RuntimeService/PodSandboxStatus",
@@ -372,13 +377,13 @@ impl Cri {
         if sandbox.id != sandbox_id
             || sandbox.created_at <= 0
             || sandbox.runtime_handler != flavor.handler()
-            || !sandbox.metadata.is_some_and(|meta| {
+            || !sandbox.metadata.as_ref().is_some_and(|meta| {
                 meta.uid == uid && meta.name == name && meta.namespace == namespace
             })
         {
             return Err(NodeExecError::RuntimeIdentity);
         }
-        Ok((sandbox.state, snapshot.info))
+        Ok((sandbox, snapshot.info))
     }
 
     pub(crate) async fn execute(
@@ -582,8 +587,24 @@ struct SandboxStatus {
     state: i32,
     #[prost(int64, tag = "4")]
     created_at: i64,
+    #[prost(message, optional, tag = "5")]
+    network: Option<SandboxNetwork>,
     #[prost(string, tag = "9")]
     runtime_handler: String,
+}
+
+#[derive(Message)]
+struct SandboxNetwork {
+    #[prost(string, tag = "1")]
+    ip: String,
+    #[prost(message, repeated, tag = "2")]
+    additional_ips: Vec<SandboxIp>,
+}
+
+#[derive(Message)]
+struct SandboxIp {
+    #[prost(string, tag = "1")]
+    ip: String,
 }
 
 #[derive(Message)]

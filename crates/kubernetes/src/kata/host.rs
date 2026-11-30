@@ -3,7 +3,7 @@
 //! that sandbox's bundle). A real VM must hold an anonymous KVM VM fd.
 use std::{
     fs::{self, File, Metadata},
-    io::Read,
+    io::{self, Read},
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::Path,
 };
@@ -24,6 +24,40 @@ pub(super) struct VerifiedVm {
     pub qemu_start_ticks: u64,
     pub shim_pid: u32,
     pub shim_start_ticks: u64,
+}
+
+pub(super) fn original_gone(sandbox: &str, vm: VerifiedVm) -> bool {
+    native_id(sandbox)
+        && epoch_gone(vm.qemu_pid, vm.qemu_start_ticks)
+        && epoch_gone(vm.shim_pid, vm.shim_start_ticks)
+        && path_absent(&Path::new(STATE).join(sandbox))
+        && path_absent(&Path::new(BUNDLES).join(sandbox))
+}
+
+pub(super) fn path_absent(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
+}
+
+fn epoch_gone(pid: u32, start: u64) -> bool {
+    if pid <= 1 || start == 0 {
+        return false;
+    }
+    let path = Path::new("/proc").join(pid.to_string()).join("stat");
+    match File::open(path) {
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+        Ok(input) => read_bounded(input, 8192)
+            .and_then(|stat| {
+                std::str::from_utf8(&stat)
+                    .ok()?
+                    .rsplit_once(") ")?
+                    .1
+                    .split_ascii_whitespace()
+                    .nth(19)?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .is_some_and(|current| current != 0 && current != start),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

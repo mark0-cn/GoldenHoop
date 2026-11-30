@@ -480,15 +480,20 @@ def verify(cluster, binary, qemu, guest_image, operator, dummy, probe, start_gua
         assert current["status"]["containerStatuses"][0]["containerID"] == f'containerd://{workload["id"]}'
         return uid, sandbox["id"], workload["id"]
 
-    def observation(name, uid, guard_image=None):
-        action = ["observe-kata"] if guard_image is None else [
-            "authorize-kata-start", "--guard-image", guard_image, "--guest-image", guest_image,
-        ]
+    def observation(name, uid, guard_image=None, witness=None, collection=False):
+        if collection:
+            action = ["confirm-kata-collection"]
+        elif guard_image is not None:
+            action = ["prepare-kata-start" if witness is None else "authorize-kata-start",
+                      "--guard-image", guard_image, "--guest-image", guest_image]
+        else:
+            action = ["observe-kata"]
         return call(
-            "docker", "exec", cluster.node_name, OBSERVER, "--scope", SCOPE,
+            "docker", "exec", "-i", cluster.node_name, OBSERVER, "--scope", SCOPE,
             "--kubeconfig", "/etc/kubernetes/admin.conf", *action,
             "--node", cluster.node_name, "--pod", name, "--pod-uid", uid,
             "--runtime-class", RUNTIME_CLASS, "--qemu-binary", qemu, "--shim-binary", SHIM,
+            stdin=None if witness is None else json.dumps(witness),
         )
 
     def delete(name, uid):
@@ -576,9 +581,25 @@ def verify(cluster, binary, qemu, guest_image, operator, dummy, probe, start_gua
     assert refused.returncode != 0 and refused.stderr.strip() == "Error: Placement", refused.stderr
     assert held("kata", uid)
     report["wrongGuardImageRefusedBeforeWorkload"] = True
-    started = observation("kata", uid, guard_image)
+    prepared = observation("kata", uid, guard_image)
+    assert prepared.returncode == 0, prepared.stderr
+    original = json.loads(prepared.stdout)
+    assert not original["startupGuardAuthorized"] and original["containerId"] == guard_id
+    assert original["sandboxId"] == sid and held("kata", uid)
+    witness = original["witness"]
+    assert witness["podUid"] == uid and witness["sandboxId"] == sid and witness["initContainerId"] == guard_id
+    report["startupPreparation"] = original
+    premature = observation("kata", uid, witness=witness, collection=True)
+    assert premature.returncode != 0 and premature.stderr.strip() == "Error: CollectionPending", premature.stderr
+    report["liveVmCollectionRefused"] = True
+    wrong = observation("kata", uid, guard_image, witness={**witness, "qemuStartTicks": witness["qemuStartTicks"] + 1})
+    assert wrong.returncode != 0 and wrong.stderr.strip() == "Error: Witness", wrong.stderr
+    assert held("kata", uid)
+    report["changedWitnessRefusedBeforeWorkload"] = True
+    started = observation("kata", uid, guard_image, witness=witness)
     assert started.returncode == 0, started.stderr
     approval = json.loads(started.stdout)
+    assert approval["witness"] == witness
     assert approval["startupGuardAuthorized"] and approval["sandboxId"] == sid and approval["containerId"] == guard_id
     report["startupAuthorization"] = approval
     ready_uid, ready_sid, cid = ready("kata", True, uid)
@@ -606,6 +627,8 @@ def verify(cluster, binary, qemu, guest_image, operator, dummy, probe, start_gua
     report["networkBoundary"], netns, ipam = verify_boundary(
         cluster, NAMESPACE, "kata", sid, evidence, *controls, markers[2],
     )
+    assert witness["network"]["address"] == report["networkBoundary"]["cniDummyAddress"]
+    assert netns.endswith(f'cni-{witness["network"]["namespace"]}')
 
     def same_epoch(pid, started):
         raw = node("sh", "-ec", 'if test -e "/proc/$1/stat"; then cat "/proc/$1/stat"; fi', "stat", str(pid))
@@ -628,7 +651,21 @@ def verify(cluster, binary, qemu, guest_image, operator, dummy, probe, start_gua
             ) == "gone"
         )
 
-    until(gone, 160, "original Kata VM, CRI state and CNI allocation collection was not confirmed")
+    def collect():
+        result = observation("kata", uid, witness=witness, collection=True)
+        if result.returncode != 0:
+            assert result.stderr.strip() == "Error: CollectionPending", result.stderr
+            return False
+        receipt = json.loads(result.stdout)
+        assert receipt == {key: witness[key] for key in ("podUid", "node", "sandboxId", "runtimeId")}
+        report["nativeCollectionReceipt"] = receipt
+        return True
+
+    until(collect, 160, "the node did not issue a collection receipt for the original VM")
+    assert gone(), "independent inventory disagrees with the node receipt"
+    wrong_collection = observation("kata", str(uuid4()), witness=witness, collection=True)
+    assert wrong_collection.returncode != 0 and wrong_collection.stderr.strip() == "Error: Witness", wrong_collection.stderr
+    report["differentPodCollectionRefused"] = True
     report["originalPodVmCriAndStateCollected"] = True
     report["originalCniAndIpamCollected"] = True
     restore_shm()
