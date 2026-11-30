@@ -16,6 +16,7 @@ pub enum Capability {
     IsolatedSessions,
     Pause,
     RootfsSnapshot,
+    ManagedVolumes,
     VolumeSnapshot,
     MemorySnapshot,
     NetworkIsolation,
@@ -165,6 +166,9 @@ pub struct CreateSandbox {
     /// An immutable ceiling for callable features; runtime restrictions still apply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feature_limit: Option<BTreeSet<Capability>>,
+    /// Original explicit volume set for a fresh sandbox.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<crate::VolumeMount>,
 }
 
 impl CreateSandbox {
@@ -179,6 +183,7 @@ impl CreateSandbox {
             metadata: BTreeMap::new(),
             child_budget: None,
             feature_limit: None,
+            volumes: Vec::new(),
         }
     }
 }

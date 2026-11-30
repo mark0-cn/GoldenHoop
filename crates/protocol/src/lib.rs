@@ -9,6 +9,7 @@ mod security;
 mod sessions;
 mod snapshots;
 mod templates;
+mod volumes;
 
 pub use agent::*;
 pub use artifacts::*;
@@ -20,3 +21,4 @@ pub use security::*;
 pub use sessions::*;
 pub use snapshots::*;
 pub use templates::*;
+pub use volumes::*;

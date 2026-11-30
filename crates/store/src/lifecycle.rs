@@ -29,6 +29,23 @@ pub(super) async fn insert_sandbox(
     expires_at: DateTime<Utc>,
     charge: &ResourceLimits,
 ) -> Result<SandboxCreated, ApiError> {
+    if !request.volumes.is_empty() {
+        return Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "this sandbox allocation cannot accept ordinary volume mounts",
+        ));
+    }
+    insert_sandbox_record(tx, id, request, now, expires_at, charge).await
+}
+
+async fn insert_sandbox_record(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: Uuid,
+    request: &CreateSandbox,
+    now: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+    charge: &ResourceLimits,
+) -> Result<SandboxCreated, ApiError> {
     let sandbox = Sandbox {
         id,
         profile: request.profile.clone(),
@@ -148,7 +165,15 @@ impl Store {
         check_quota(&mut tx, &envelope).await?;
         let now = Utc::now();
         let expiry = now + chrono::Duration::seconds(request.ttl_seconds as i64);
-        let created = insert_sandbox(&mut tx, id, request, now, expiry, &envelope).await?;
+        let created = if probe {
+            insert_sandbox(&mut tx, id, request, now, expiry, &envelope).await?
+        } else {
+            let created =
+                insert_sandbox_record(&mut tx, id, request, now, expiry, &envelope).await?;
+            self.plan_sandbox_volume_mounts(&mut tx, id, &request.volumes)
+                .await?;
+            created
+        };
         if probe {
             sqlx::query("UPDATE operations SET kind='network_profile_probe' WHERE id=?")
                 .bind(created.operation.id.to_string())
@@ -244,6 +269,8 @@ impl Store {
             super::networks::require_collected(&mut tx, stored.sandbox.id).await?;
             super::isolated::confirm_children_absent(&mut tx, stored.sandbox.id).await?;
         }
+        self.require_sandbox_volume_state(&mut tx, &previous, &stored.sandbox)
+            .await?;
         super::snapshots::observe_source(&mut tx, &previous, &stored).await?;
         super::restorations::observe(&mut tx, &stored).await?;
         // The worker only supplies observations; request identity and absolute TTL

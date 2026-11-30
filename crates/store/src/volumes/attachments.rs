@@ -1,6 +1,283 @@
 use super::*;
 
+async fn insert_attachment(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    installation: Uuid,
+    id: Uuid,
+    target: Uuid,
+    mount: &VolumeMount,
+) -> Result<StoredVolumeAttachment, ApiError> {
+    let volume = load_volume(tx, mount.volume_id, installation).await?;
+    if volume.phase != ManagedVolumePhase::Ready || volume.delete_requested {
+        return Err(conflict("volume is not accepting new attachments"));
+    }
+    let request = ManagedVolumeAttachment {
+        attachment: id,
+        reference_sha256: ManagedVolumeAttachment::reference_fingerprint(
+            volume.reference.as_ref().ok_or_else(internal)?,
+        )?,
+        volume: volume.request,
+        target,
+        mount_name: mount.mount_name.clone(),
+        read_only: mount.read_only,
+    };
+    request.validate()?;
+    require_target(tx, &request).await?;
+    let row=sqlx::query("SELECT COUNT(*) AS total,COALESCE(SUM(CASE WHEN target_id=? AND closed=0 THEN 1 ELSE 0 END),0) AS target_count FROM managed_volume_attachments")
+        .bind(target.to_string()).fetch_one(&mut **tx).await.map_err(db)?;
+    if row.try_get::<i64, _>("total").map_err(db)? >= 65536
+        || row.try_get::<i64, _>("target_count").map_err(db)? >= 16
+    {
+        return Err(ApiError::new(
+            ErrorCode::QuotaExceeded,
+            "volume attachment quota exceeded",
+        ));
+    }
+    let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM managed_volume_attachments WHERE closed=0 AND ((volume_id=? AND (read_only=0 OR ?=0 OR target_id=?)) OR (target_id=? AND mount_name=?)))")
+        .bind(request.volume.volume.to_string()).bind(request.read_only).bind(target.to_string())
+        .bind(&request.mount_name).fetch_one(&mut **tx).await.map_err(db)?;
+    if busy {
+        return Err(conflict(
+            "volume writer, target backing or mount already has an original lease",
+        ));
+    }
+    sqlx::query("INSERT INTO managed_volume_attachments(id,volume_id,target_id,mount_name,read_only,request_sha256,request,created_at) VALUES(?,?,?,?,?,?,?,?)")
+        .bind(id.to_string()).bind(request.volume.volume.to_string()).bind(target.to_string()).bind(&request.mount_name).bind(request.read_only)
+        .bind(request.fingerprint()?).bind(encode(&request)?).bind(Utc::now().to_rfc3339()).execute(&mut **tx).await.map_err(db)?;
+    load_attachment(tx, id, installation).await
+}
+
+async fn target_attachments(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    installation: Uuid,
+    target: Uuid,
+) -> Result<Vec<StoredVolumeAttachment>, ApiError> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM managed_volume_attachments WHERE target_id=? ORDER BY mount_name,id LIMIT 17",
+    ).bind(target.to_string()).fetch_all(&mut **tx).await.map_err(db)?;
+    if ids.len() > 16 {
+        return Err(conflict("sandbox volume attachment history exceeds bounds"));
+    }
+    let mut values = Vec::with_capacity(ids.len());
+    for id in ids {
+        values.push(
+            load_attachment(
+                tx,
+                Uuid::parse_str(&id).map_err(|_| internal())?,
+                installation,
+            )
+            .await?,
+        );
+    }
+    Ok(values)
+}
+
+fn require_original_mounts(
+    request: &CreateSandbox,
+    values: &[StoredVolumeAttachment],
+) -> Result<(), ApiError> {
+    validate_volume_mounts(&request.volumes)?;
+    if values.len() != request.volumes.len()
+        || request.volumes.iter().any(|mount| {
+            values
+                .iter()
+                .filter(|value| {
+                    let attachment = &value.request;
+                    mount.volume_id == attachment.volume.volume
+                        && mount.mount_name == attachment.mount_name
+                        && mount.read_only == attachment.read_only
+                })
+                .count()
+                != 1
+        })
+    {
+        return Err(conflict(
+            "stored sandbox volume set differs from its original creation",
+        ));
+    }
+    Ok(())
+}
+
+async fn attach_observed(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    value: &StoredVolumeAttachment,
+    observed: &ManagedVolumeAttachmentObservation,
+) -> Result<(), ApiError> {
+    observed.validate_for(&value.request, false)?;
+    let receipt = provider_receipt(&value.request.fingerprint()?, observed.receipt());
+    if !value.dispatched
+        || value.closed
+        || value.receipt.as_ref().is_some_and(|old| old != &receipt)
+    {
+        return Err(conflict(
+            "attachment ACK cannot replace or revive the original lease",
+        ));
+    }
+    sqlx::query("UPDATE managed_volume_attachments SET attached=1,receipt=? WHERE id=?")
+        .bind(encode(&receipt)?)
+        .bind(value.request.attachment.to_string())
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
 impl Store {
+    pub(crate) async fn require_sandbox_volume_state(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        previous: &StoredSandbox,
+        observed: &Sandbox,
+    ) -> Result<(), ApiError> {
+        if previous.request.volumes.is_empty() {
+            return Ok(());
+        }
+        let absent = observed.cleanup == CleanupState::Complete;
+        let present = matches!(observed.state, SandboxState::Running | SandboxState::Paused);
+        if absent || present {
+            let values = target_attachments(tx, self.installation_id, previous.sandbox.id).await?;
+            require_original_mounts(&previous.request, &values)?;
+            if absent && values.iter().any(|v| !v.closed)
+                || present
+                    && values
+                        .iter()
+                        .any(|v| !v.dispatched || !v.attached || v.closed)
+            {
+                return Err(conflict(
+                    "sandbox state requires observed original volume leases",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs inside the root sandbox creation transaction, before a worker can
+    /// observe its pending row. One invalid mount rolls back the entire set.
+    pub(crate) async fn plan_sandbox_volume_mounts(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        target: Uuid,
+        mounts: &[VolumeMount],
+    ) -> Result<(), ApiError> {
+        for mount in mounts {
+            insert_attachment(tx, self.installation_id, Uuid::new_v4(), target, mount).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn sandbox_volume_attachments(
+        &self,
+        target: Uuid,
+    ) -> Result<Vec<StoredVolumeAttachment>, ApiError> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let values = target_attachments(&mut tx, self.installation_id, target).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(values)
+    }
+
+    /// Commit the complete first dispatch as one intent. A retry returns the
+    /// same original mount group. It cannot exchange individual lease IDs.
+    pub async fn begin_sandbox_volume_boot(
+        &self,
+        target: Uuid,
+    ) -> Result<Vec<ManagedVolumeAttachment>, ApiError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let row = sqlx::query("SELECT * FROM sandboxes WHERE id=?")
+            .bind(target.to_string())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?
+            .ok_or_else(|| not_found("sandbox"))?;
+        let stored = sandbox_row(&row)?;
+        let values = target_attachments(&mut tx, self.installation_id, target).await?;
+        require_original_mounts(&stored.request, &values)?;
+        if stored.sandbox.desired_state != DesiredState::Running
+            || !matches!(
+                stored.sandbox.state,
+                SandboxState::Pending | SandboxState::Starting | SandboxState::Unknown
+            )
+            || stored.ever_running
+            || stored.sandbox.expires_at <= Utc::now()
+            || values.iter().any(|value| value.closing || value.closed)
+        {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                "sandbox volume boot lease has closed or expired",
+            ));
+        }
+        if values.iter().any(|value| !value.dispatched) {
+            if values.iter().any(|value| value.dispatched) {
+                return Err(conflict("volume boot has a partial original dispatch"));
+            }
+            for value in &values {
+                require_target(&mut tx, &value.request).await?;
+                let volume =
+                    load_volume(&mut tx, value.request.volume.volume, self.installation_id).await?;
+                if volume.phase != ManagedVolumePhase::Ready
+                    || volume.delete_requested
+                    || volume.request != value.request.volume
+                    || value.request.reference_sha256
+                        != ManagedVolumeAttachment::reference_fingerprint(
+                            volume.reference.as_ref().ok_or_else(internal)?,
+                        )?
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidRequest,
+                        "original volume no longer admits a sandbox boot",
+                    ));
+                }
+            }
+            sqlx::query(
+                "UPDATE managed_volume_attachments SET dispatched=1 WHERE target_id=? AND closed=0",
+            )
+            .bind(target.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(values.into_iter().map(|value| value.request).collect())
+    }
+
+    pub async fn acknowledge_sandbox_volume_boot(
+        &self,
+        target: Uuid,
+        request: &CreateSandbox,
+        observations: &[ManagedVolumeAttachmentObservation],
+    ) -> Result<(), ApiError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let values = target_attachments(&mut tx, self.installation_id, target).await?;
+        require_original_mounts(request, &values)?;
+        if observations.len() != values.len() {
+            return Err(conflict(
+                "provider did not observe the complete original volume set",
+            ));
+        }
+        for (value, observed) in values.iter().zip(observations) {
+            attach_observed(&mut tx, value, observed).await?;
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(())
+    }
+
+    /// Used after runtime absence has been confirmed; dispatched leases still
+    /// need independent provider receipts before sandbox cleanup can settle.
+    pub async fn close_sandbox_volume_mounts(
+        &self,
+        target: Uuid,
+    ) -> Result<Vec<ManagedVolumeAttachment>, ApiError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut dispatched = Vec::new();
+        for value in target_attachments(&mut tx, self.installation_id, target).await? {
+            close_attachment(&mut tx, &value).await?;
+            if value.dispatched && !value.closed {
+                dispatched.push(value.request);
+            }
+        }
+        tx.commit().await.map_err(db)?;
+        Ok(dispatched)
+    }
+
     pub async fn create_managed_volume_attachment(
         &self,
         volume: Uuid,
@@ -25,44 +302,18 @@ impl Store {
             tx.commit().await.map_err(db)?;
             return Ok(value);
         }
-        let volume = load_volume(&mut tx, volume, self.installation_id).await?;
-        if volume.phase != ManagedVolumePhase::Ready || volume.delete_requested {
-            return Err(conflict("volume is not accepting new attachments"));
-        }
-        let request = ManagedVolumeAttachment {
-            attachment: id,
-            reference_sha256: ManagedVolumeAttachment::reference_fingerprint(
-                volume.reference.as_ref().ok_or_else(internal)?,
-            )?,
-            volume: volume.request,
+        let value = insert_attachment(
+            &mut tx,
+            self.installation_id,
+            id,
             target,
-            mount_name: mount_name.to_owned(),
-            read_only,
-        };
-        request.validate()?;
-        require_target(&mut tx, &request).await?;
-        let row=sqlx::query("SELECT COUNT(*) AS total,COALESCE(SUM(CASE WHEN target_id=? AND closed=0 THEN 1 ELSE 0 END),0) AS target_count FROM managed_volume_attachments")
-            .bind(target.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
-        if row.try_get::<i64, _>("total").map_err(db)? >= 65536
-            || row.try_get::<i64, _>("target_count").map_err(db)? >= 16
-        {
-            return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "volume attachment quota exceeded",
-            ));
-        }
-        let conflict:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM managed_volume_attachments WHERE closed=0 AND ((volume_id=? AND (read_only=0 OR ?=0 OR target_id=?)) OR (target_id=? AND mount_name=?)))")
-            .bind(request.volume.volume.to_string()).bind(read_only).bind(target.to_string())
-            .bind(target.to_string()).bind(mount_name).fetch_one(&mut *tx).await.map_err(db)?;
-        if conflict {
-            return Err(super::conflict(
-                "volume writer, target backing or mount already has an original lease",
-            ));
-        }
-        sqlx::query("INSERT INTO managed_volume_attachments(id,volume_id,target_id,mount_name,read_only,request_sha256,request,created_at) VALUES(?,?,?,?,?,?,?,?)")
-            .bind(id.to_string()).bind(request.volume.volume.to_string()).bind(target.to_string()).bind(mount_name).bind(read_only)
-            .bind(request.fingerprint()?).bind(encode(&request)?).bind(Utc::now().to_rfc3339()).execute(&mut *tx).await.map_err(db)?;
-        let value = load_attachment(&mut tx, id, self.installation_id).await?;
+            &VolumeMount {
+                volume_id: volume,
+                mount_name: mount_name.to_owned(),
+                read_only,
+            },
+        )
+        .await?;
         tx.commit().await.map_err(db)?;
         Ok(value)
     }
@@ -135,22 +386,7 @@ impl Store {
     ) -> Result<(), ApiError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         let value = load_attachment(&mut tx, id, self.installation_id).await?;
-        observed.validate_for(&value.request, false)?;
-        let receipt = provider_receipt(&value.request.fingerprint()?, observed.receipt());
-        if !value.dispatched
-            || value.closed
-            || value.receipt.as_ref().is_some_and(|old| old != &receipt)
-        {
-            return Err(conflict(
-                "attachment ACK cannot replace or revive the original lease",
-            ));
-        }
-        sqlx::query("UPDATE managed_volume_attachments SET attached=1,receipt=? WHERE id=?")
-            .bind(encode(&receipt)?)
-            .bind(id.to_string())
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
+        attach_observed(&mut tx, &value, observed).await?;
         tx.commit().await.map_err(db)?;
         Ok(())
     }

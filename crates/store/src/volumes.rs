@@ -1,5 +1,4 @@
-//! Private intent/lease accounting. Synthetic provider ACKs in tests prove only
-//! SQLite fencing; no public volume capability or native effect is implemented.
+//! Intent and lease accounting. Public projections omit provider evidence.
 use super::*;
 use goldenhoop_runtime::volumes::{
     ManagedVolumeAttachment, ManagedVolumeAttachmentObservation, ManagedVolumeCollected,
@@ -11,16 +10,7 @@ use records::*;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ManagedVolumePhase {
-    Pending,
-    Provisioning,
-    Ready,
-    Unknown,
-    Deleting,
-    Collected,
-}
+pub use goldenhoop_protocol::VolumeState as ManagedVolumePhase;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ManagedVolumeQuota {
@@ -40,6 +30,22 @@ pub struct StoredManagedVolume {
     pub collection: Option<serde_json::Value>,
     pub created_at: DateTime<Utc>,
 }
+impl StoredManagedVolume {
+    pub fn public(&self) -> Volume {
+        Volume {
+            id: self.request.volume,
+            profile: self.request.spec.profile.clone(),
+            capacity_bytes: self.request.spec.capacity_bytes,
+            state: self.phase,
+            cleanup: match self.phase {
+                ManagedVolumePhase::Deleting => CleanupState::Pending,
+                ManagedVolumePhase::Collected => CleanupState::Complete,
+                _ => CleanupState::NotRequired,
+            },
+            created_at: self.created_at,
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct StoredVolumeAttachment {
@@ -58,6 +64,73 @@ fn conflict(message: &str) -> ApiError {
 }
 
 impl Store {
+    pub async fn prior_managed_volume(
+        &self,
+        spec: &ManagedVolumeSpec,
+        key: &str,
+    ) -> Result<Option<StoredManagedVolume>, ApiError> {
+        if let Some(id) = self
+            .idempotent_resource("managed_volumes:create", key, &spec.fingerprint()?)
+            .await?
+        {
+            self.managed_volume(id).await.map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub async fn list_managed_volumes(
+        &self,
+        after: Option<Uuid>,
+        limit: u32,
+    ) -> Result<VolumePage, ApiError> {
+        if !(1..=1000).contains(&limit) {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                "volume page limit must be 1..1000",
+            ));
+        }
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let ids: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM managed_volumes WHERE id>? ORDER BY id LIMIT ?")
+                .bind(after.map(|id| id.to_string()).unwrap_or_default())
+                .bind(i64::from(limit) + 1)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db)?;
+        let more = ids.len() > limit as usize;
+        let mut items = Vec::new();
+        for id in ids.into_iter().take(limit as usize) {
+            items.push(
+                load_volume(
+                    &mut tx,
+                    Uuid::parse_str(&id).map_err(|_| internal())?,
+                    self.installation_id,
+                )
+                .await?
+                .public(),
+            );
+        }
+        tx.commit().await.map_err(db)?;
+        let next_cursor = if more {
+            items.last().map(|item| item.id)
+        } else {
+            None
+        };
+        Ok(VolumePage { items, next_cursor })
+    }
+
+    pub async fn next_managed_volume_work(
+        &self,
+        after: Option<Uuid>,
+    ) -> Result<Option<Uuid>, ApiError> {
+        let id: Option<String> = sqlx::query_scalar("SELECT id FROM managed_volumes AS v WHERE id>? AND reserved=1 AND ((delete_requested=0 AND phase<>'ready') OR (delete_requested=1 AND NOT EXISTS(SELECT 1 FROM managed_volume_attachments a WHERE a.volume_id=v.id AND a.closed=0))) ORDER BY id LIMIT 1")
+            .bind(after.map(|id| id.to_string()).unwrap_or_default())
+            .fetch_optional(&self.pool).await.map_err(db)?;
+        id.map(|id| Uuid::parse_str(&id).map_err(|_| internal()))
+            .transpose()
+    }
+
     pub async fn create_managed_volume(
         &self,
         spec: &ManagedVolumeSpec,

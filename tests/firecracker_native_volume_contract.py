@@ -935,8 +935,8 @@ for tick in range(2000):
                    for slot in manifest['intent']['slots']]
         restore_id = str(uuid.uuid4())
         restore_intent = dict(restore=restore_id, snapshot=published['reference'], volumes=targets)
-        foreign = restore_call(restore_intent, handle=first, expect=False)
-        assert foreign['code'] in ('backend_unavailable', 'conflict', 'invalid_state'), foreign
+        foreign_restore = restore_call(restore_intent, handle=first, expect=False)
+        assert foreign_restore['code'] in ('backend_unavailable', 'conflict', 'invalid_state'), foreign_restore
         changed = dict(restore_intent, snapshot=dict(published['reference'], manifest_sha256='0' * 64))
         assert restore_call(changed, handle=maximum, expect=False)['code'] == 'invalid_state'
         assert not any(native_disk(item['volume']).exists() for item in targets)
@@ -976,7 +976,7 @@ for tick in range(2000):
                                          sha256=verified_disks[i]['sha256']))
         assert len({(v['device'], v['inode']) for v in restored_objects}) == len(targets)
         case('original_snapshot_import_publishes_the_complete_independent_native_volume_set',
-             dict(status=restored, objects=restored_objects, foreign=foreign))
+             dict(status=restored, objects=restored_objects, foreign=foreign_restore))
         case('ready_snapshot_survives_original_vm_removal_until_exact_owner_collects_it',
              dict(retained=published, refused=refused, collection=collect_snapshot(maximum, captured)))
         report['volume_snapshot_acceptance'] = 'private_capture'

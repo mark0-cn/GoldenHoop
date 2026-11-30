@@ -47,6 +47,33 @@ pub struct RuntimeObservation {
 
 #[async_trait]
 pub trait RuntimeDriver: Send + Sync {
+    async fn managed_volume_limits(&self) -> Result<volumes::ManagedVolumeLimits, ApiError> {
+        Err(volumes::managed_volumes_unsupported())
+    }
+
+    async fn managed_volume(
+        &self,
+        _request: &volumes::ManagedVolumeRequest,
+        _action: volumes::ManagedVolumeAction,
+    ) -> Result<volumes::ManagedVolumeObservation, ApiError> {
+        Err(volumes::managed_volumes_unsupported())
+    }
+
+    async fn observe_volume_mounts(
+        &self,
+        _handle: &RuntimeHandle,
+        _attachments: &[volumes::ManagedVolumeAttachment],
+    ) -> Result<Vec<volumes::ManagedVolumeAttachmentObservation>, ApiError> {
+        Err(volumes::managed_volumes_unsupported())
+    }
+
+    async fn collect_volume_mount(
+        &self,
+        _attachment: &volumes::ManagedVolumeAttachment,
+    ) -> Result<volumes::ManagedVolumeAttachmentObservation, ApiError> {
+        Err(volumes::managed_volumes_unsupported())
+    }
+
     /// Private configured support, never a public template capability.
     fn supports_rootfs_pins(&self) -> bool {
         false

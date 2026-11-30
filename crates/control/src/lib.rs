@@ -28,6 +28,13 @@ pub struct InternalSnapshotCall {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct InternalVolumeCall {
+    pub request: goldenhoop_protocol::CreateVolume,
+    pub idempotency_key: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InternalRestoreCall {
     pub snapshot_id: uuid::Uuid,
     pub request: goldenhoop_protocol::RestoreSnapshot,

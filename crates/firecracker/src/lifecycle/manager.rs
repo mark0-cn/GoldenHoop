@@ -154,7 +154,9 @@ fn deadline(call: &DriverCall) -> Duration {
         | DriverCall::CheckpointRestoreCollect { .. }
         | DriverCall::RootfsBootCollect { .. }
         | DriverCall::RootfsPinClose { .. } => 45,
-        DriverCall::Reap => 240,
+        DriverCall::Reap | DriverCall::ManagedVolume { .. } => 240,
+        DriverCall::VolumeSnapshotRestore { .. }
+        | DriverCall::VolumeSnapshotRestoreReconcile { .. } => 930,
         _ => 20,
     })
 }
@@ -166,6 +168,12 @@ pub struct FirecrackerDriver {
     profile: Arc<RwLock<RuntimeProfile>>,
 }
 impl FirecrackerDriver {
+    pub(super) async fn volume_provider_rpc(
+        &self,
+        call: DriverCall,
+    ) -> std::result::Result<serde_json::Value, ApiError> {
+        self.call(call).await
+    }
     /// Root-only configured native-volume boot. Capability publication remains
     /// subject to the separate real backend gate.
     pub async fn create_with_volumes(
@@ -594,6 +602,112 @@ impl FirecrackerDriver {
 
 #[async_trait]
 impl RuntimeDriver for FirecrackerDriver {
+    async fn managed_volume_limits(
+        &self,
+    ) -> std::result::Result<goldenhoop_runtime::volumes::ManagedVolumeLimits, ApiError> {
+        self.call(DriverCall::ManagedVolumeLimits).await
+    }
+
+    async fn managed_volume(
+        &self,
+        request: &goldenhoop_runtime::volumes::ManagedVolumeRequest,
+        action: goldenhoop_runtime::volumes::ManagedVolumeAction,
+    ) -> std::result::Result<goldenhoop_runtime::volumes::ManagedVolumeObservation, ApiError> {
+        use super::driver::managed_volumes::VolumeReply as R;
+        use goldenhoop_runtime::volumes::{
+            ManagedVolumeAction as A, ManagedVolumeCollected, ManagedVolumeObservation as O,
+            ManagedVolumeProvisioned,
+        };
+        request.validate()?;
+        let reply: R = self
+            .call(DriverCall::ManagedVolume {
+                request: request.clone(),
+                action,
+            })
+            .await?;
+        match (action, reply) {
+            (A::Reconcile, R::Pending) => Ok(O::Pending),
+            (A::Provision | A::Reconcile, R::Ready { reference }) => {
+                let native: crate::volumes::NativeVolumeReference =
+                    serde_json::from_value(reference.clone())
+                        .map_err(|error| unconfirmed("managed_volume_reference", error))?;
+                native.validate_for(request)?;
+                Ok(O::Ready(ManagedVolumeProvisioned::from_provider(
+                    request, reference,
+                )?))
+            }
+            (A::Collect, R::Collected { receipt })
+                if receipt["volume"] == request.volume.to_string()
+                    && receipt["generation"] == request.generation.to_string()
+                    && receipt["backing_absent"] == true
+                    && receipt["all_native_leases_closed"] == true =>
+            {
+                Ok(O::Collected(ManagedVolumeCollected::from_provider(
+                    request, receipt,
+                )?))
+            }
+            _ => Err(unavailable()),
+        }
+    }
+
+    async fn observe_volume_mounts(
+        &self,
+        handle: &RuntimeHandle,
+        attachments: &[goldenhoop_runtime::volumes::ManagedVolumeAttachment],
+    ) -> std::result::Result<
+        Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachmentObservation>,
+        ApiError,
+    > {
+        use goldenhoop_runtime::volumes::ManagedVolumeAttachmentObservation;
+        let receipts: Vec<serde_json::Value> = self
+            .call(DriverCall::ObserveVolumeMounts {
+                handle: handle.clone(),
+                attachments: attachments.to_vec(),
+            })
+            .await?;
+        if receipts.len() != attachments.len() {
+            return Err(unavailable());
+        }
+        attachments
+            .iter()
+            .zip(receipts)
+            .map(|(attachment, receipt)| {
+                if receipt["attachment"] != attachment.attachment.to_string()
+                    || receipt["sandbox"] != handle.sandbox_id.to_string()
+                    || receipt["request_sha256"] != attachment.fingerprint()?
+                    || receipt["present"] != true
+                {
+                    return Err(unavailable());
+                }
+                ManagedVolumeAttachmentObservation::from_provider(attachment, false, receipt)
+            })
+            .collect()
+    }
+
+    async fn collect_volume_mount(
+        &self,
+        attachment: &goldenhoop_runtime::volumes::ManagedVolumeAttachment,
+    ) -> std::result::Result<
+        goldenhoop_runtime::volumes::ManagedVolumeAttachmentObservation,
+        ApiError,
+    > {
+        let receipt: serde_json::Value = self
+            .call(DriverCall::CollectVolumeMount {
+                attachment: attachment.clone(),
+            })
+            .await?;
+        if receipt["attachment"] != attachment.attachment.to_string()
+            || receipt["sandbox"] != attachment.target.to_string()
+            || receipt["request_sha256"] != attachment.fingerprint()?
+            || receipt["closed"] != true
+        {
+            return Err(unavailable());
+        }
+        goldenhoop_runtime::volumes::ManagedVolumeAttachmentObservation::from_provider(
+            attachment, true, receipt,
+        )
+    }
+
     fn supports_rootfs_pins(&self) -> bool {
         self.supports_rootfs_capture()
     }
@@ -970,6 +1084,17 @@ async fn dispatch(
         }
         DriverCall::VolumeSnapshotCollect { handle, capture } => {
             serde_json::to_value(engine.volume_snapshot_read(&handle, capture, true).await?)
+        }
+        DriverCall::ManagedVolumeLimits => serde_json::to_value(engine.managed_volume_limits()?),
+        DriverCall::ManagedVolume { request, action } => {
+            serde_json::to_value(engine.managed_volume(&request, action).await?)
+        }
+        DriverCall::ObserveVolumeMounts {
+            handle,
+            attachments,
+        } => serde_json::to_value(engine.observe_volume_mounts(&handle, &attachments).await?),
+        DriverCall::CollectVolumeMount { attachment } => {
+            serde_json::to_value(engine.collect_volume_mount(&attachment)?)
         }
         DriverCall::VolumeSnapshotRestore { handle, request } => serde_json::to_value(
             engine

@@ -1,12 +1,40 @@
 //! Private managed-volume intents. Stored receipts and user JSON do not grant
 //! fresh provisioning, attachment, detach, or collection authority.
-use goldenhoop_protocol::{ApiError, ErrorCode};
+use goldenhoop_protocol::{ApiError, ErrorCode, valid_volume_mount_name};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-pub const MIN_MANAGED_VOLUME_BYTES: u64 = 4 * 1024 * 1024;
-pub const MAX_MANAGED_VOLUME_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+pub use goldenhoop_protocol::{MAX_MANAGED_VOLUME_BYTES, MIN_MANAGED_VOLUME_BYTES};
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedVolumeLimits {
+    pub count: u32,
+    pub capacity_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedVolumeAction {
+    Provision,
+    Reconcile,
+    Collect,
+}
+
+#[derive(Clone, Debug)]
+pub enum ManagedVolumeObservation {
+    Pending,
+    Ready(ManagedVolumeProvisioned),
+    Collected(ManagedVolumeCollected),
+}
+
+pub fn managed_volumes_unsupported() -> ApiError {
+    ApiError::new(
+        ErrorCode::UnsupportedCapability,
+        "managed volumes are not configured for this driver",
+    )
+}
 
 fn conflict(message: &str) -> ApiError {
     ApiError::new(ErrorCode::Conflict, message)
@@ -45,25 +73,23 @@ pub struct ManagedVolumeSpec {
 }
 impl ManagedVolumeSpec {
     pub fn validate(&self) -> Result<(), ApiError> {
-        if self.profile.is_empty()
-            || self.profile.len() > 128
-            || !self
-                .profile
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-            || !(MIN_MANAGED_VOLUME_BYTES..=MAX_MANAGED_VOLUME_BYTES).contains(&self.capacity_bytes)
-            || !self.capacity_bytes.is_multiple_of(4096)
-        {
-            return Err(ApiError::new(
-                ErrorCode::InvalidRequest,
-                "managed volume bounds or profile are invalid",
-            ));
+        goldenhoop_protocol::CreateVolume {
+            profile: self.profile.clone(),
+            capacity_bytes: self.capacity_bytes,
         }
-        Ok(())
+        .validate()
     }
     pub fn fingerprint(&self) -> Result<String, ApiError> {
         self.validate()?;
         digest(b"goldenhoop.managed-volume.spec.v1\0", self)
+    }
+}
+impl From<goldenhoop_protocol::CreateVolume> for ManagedVolumeSpec {
+    fn from(value: goldenhoop_protocol::CreateVolume) -> Self {
+        Self {
+            profile: value.profile,
+            capacity_bytes: value.capacity_bytes,
+        }
     }
 }
 
@@ -131,13 +157,7 @@ impl ManagedVolumeAttachment {
             .contains(&self.target)
             || self.attachment == self.volume.installation
             || !valid_sha(&self.reference_sha256)
-            || self.mount_name.is_empty()
-            || self.mount_name.len() > 48
-            || !self
-                .mount_name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-            || !self.mount_name.as_bytes()[0].is_ascii_alphanumeric()
+            || !valid_volume_mount_name(&self.mount_name)
         {
             return Err(conflict(
                 "volume attachment differs from its original identity or mount",
