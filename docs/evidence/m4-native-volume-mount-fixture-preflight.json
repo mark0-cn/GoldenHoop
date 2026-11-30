@@ -1,12 +1,14 @@
 {
-  "timestamp": "2026-11-30T02:32:30.008132+00:00",
+  "timestamp": "2026-11-30T02:58:47.340977+00:00",
   "result": "passed_static_checks",
   "files_sha256": {
-    "tests/firecracker_native_volume_contract.py": "f701156e8aa7ed323137b22c76f21e740c25fa31307ceb24f61053f9a76e2cc7",
-    ".github/workflows/firecracker-native-volumes.yml": "5c2a8eef1eae7f917453d936f7d40e4097751bb9056af5e49740bd6892f482e4",
+    "tests/firecracker_native_volume_contract.py": "5215e81e547ff6d2c859b535a2d639058ad7127555530a89062a4d8d33ccf4e6",
+    ".github/workflows/firecracker-native-volumes.yml": "ceb86b4161b181045dce851605d83e358ce047d7a6ae155a0d5ca944e8b2eb6a",
     "tests/rootfs_host_fixture.py": "52e42c5970cfa4c63ab97c2a378afde9cc81c63fcfb972382676d264622b6b38"
   },
   "planned_actual_cases": [
+    "original_format1_open_and_upgrade_refusals_preserve_original_backings",
+    "settled_format1_upgrade_preserves_volume_identity_bytes_and_closed_history",
     "actual_runsc_formatted_backings_before_vm_boot",
     "shared_destination_refused_before_aliases_or_leases_and_physically_collected",
     "actual_jail_aliases_vmm_drives_and_pid1_inventory_before_ready",
@@ -29,9 +31,9 @@
   "volume_snapshot_acceptance": "unverified",
   "product_metadata_modified_by_fixture": false,
   "hardware_dispatch_count": 0,
-  "superseded_static_preflight_sha256": "dab983d78f874191ac211af8159763955154f1244c2a1eef5945a38735567b9c",
+  "superseded_static_preflight_sha256": "4672ce5fa964e019f79fb51ba9623f34b958b39f5fcc9c081cbe71d3b00a117d",
   "superseded_fixture_hashes": {
-    "tests/firecracker_native_volume_contract.py": "c143b276b0b7b811b471fa6f6e6f1d9970a0aa9b61dd8b6404d74e144e43b951",
+    "tests/firecracker_native_volume_contract.py": "f701156e8aa7ed323137b22c76f21e740c25fa31307ceb24f61053f9a76e2cc7",
     ".github/workflows/firecracker-native-volumes.yml": "5c2a8eef1eae7f917453d936f7d40e4097751bb9056af5e49740bd6892f482e4",
     "tests/rootfs_host_fixture.py": "52e42c5970cfa4c63ab97c2a378afde9cc81c63fcfb972382676d264622b6b38"
   }
