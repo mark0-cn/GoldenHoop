@@ -87,16 +87,19 @@ def exercise(handle, record, runtime, call, rpc, command, report):
         assert len(result.stdout) <= 4*1024**2
         return result.stdout
 
+    group_probe = uuid.uuid4()
     group = json.loads(command(handle,
         "import json;from pathlib import Path;print(json.dumps({"
         "'membership':Path('/proc/self/cgroup').read_text().strip(),"
         "'control':Path('/sys/fs/cgroup/goldenhoop/control/cgroup.procs').read_text().split(),"
         "'parent':Path('/sys/fs/cgroup/goldenhoop/cgroup.procs').read_text().strip(),"
-        "'limit':Path('/sys/fs/cgroup/goldenhoop/pids.max').read_text().strip()}))"))
-    assert group['membership'] == '0::/goldenhoop/workloads'
-    assert group['control'] == ['1'] and not group['parent']
-    assert group['limit'] == str(record['resources']['pids'])
+        "'limit':Path('/sys/fs/cgroup/goldenhoop/pids.max').read_text().strip()}))",
+        execution=str(group_probe)))
+    observations['group_probe_execution'] = str(group_probe)
     observations['actual_guest_groups'] = group
+    assert group['membership'] == f'0::/goldenhoop/workloads/task-{group_probe.hex}', group
+    assert group['control'] == ['1'] and not group['parent'], group
+    assert group['limit'] == str(record['resources']['pids']), group
     report['cases'].append('guest_control_and_workloads_are_distinct_children_under_the_actual_aggregate_task_ceiling')
 
     barrier = str(uuid.uuid4())

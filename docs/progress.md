@@ -1,5 +1,15 @@
 # Progress
 
+The [second stage's continuation job](https://github.com/mark0-cn/GoldenHoop/actions/runs/46409999520/job/141818141675)
+reached the real guest barrier and failed an old membership assertion.
+The [same-stage task fixture](https://github.com/mark0-cn/GoldenHoop/actions/runs/46409999520)
+observed three original tasks under distinct execution cgroups and
+confirmed collection. The barrier fixture now submits its own execution
+ID and requires that ID's exact child cgroup. It still verifies the
+independent control PID and the aggregate task limit. A new targeted
+continuation run must confirm the rest of the real barrier and restore
+contract.
+
 The [second stage's full KVM volume job](evidence/m4-volume-v2-46409999520-archive.json)
 passed the native and public contracts with complete collection and 523
 matching source inputs. Two Linux software jobs instead failed on the
