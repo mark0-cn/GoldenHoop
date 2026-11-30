@@ -14,7 +14,7 @@ pub fn operator_identity(scope: &Scope) -> String {
 }
 
 /// Generate administrative install objects. The running service account
-/// cannot install CRDs/RBAC, edit Pod specs, bind Pods, or reach other
+/// cannot install CRDs/RBAC, bind Pods, or reach other
 /// namespaces. Each installation uses a dedicated workload namespace.
 pub fn operator_rbac(scope: &Scope) -> Result<Value, ReconcileError> {
     scope.validate()?;
@@ -34,12 +34,16 @@ pub fn operator_rbac(scope: &Scope) -> Result<Value, ReconcileError> {
         namespace: Some(scope.namespace.clone()),
         ..Subject::default()
     };
+    let mut pod_verbs = vec!["get", "list", "watch", "create", "delete"];
+    if scope.gvisor_loopback.is_some() {
+        pod_verbs.push("patch"); // The reservation admission policy restricts release.
+    }
     let namespace_role = Role {
         metadata: local_meta.clone(),
         rules: Some(vec![
             rule(GROUP, "podallocations", &["get", "list", "watch", "patch"]),
             rule(GROUP, "podallocations/status", &["update"]),
-            rule("", "pods", &["get", "list", "watch", "create", "delete"]),
+            rule("", "pods", &pod_verbs),
             rule("networking.k8s.io", "networkpolicies", &["list"]),
         ]),
     };

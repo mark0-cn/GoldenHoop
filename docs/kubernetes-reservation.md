@@ -30,10 +30,22 @@ write them. Existing object collection does not depend on policy discovery.
 
 Pods have a scheduling gate, a pinned image digest, an explicitly approved
 gVisor or Kata RuntimeClass, CPU and memory limits, and restricted security
-settings. The controller cannot remove the gate. When an allocation expires
-or is deleted, it requests deletion with the original Pod UID and resource
-version. It completes object collection only after a fresh API read confirms
-the original UID is absent. A same-name replacement remains untouched.
+settings. Ordinary reservations keep the gate. An immutable `spec.activate`
+of `true` requests release for the selected gVisor loopback class.
+
+The controller records `Releasing` with the original Pod UID before requesting
+release. It rechecks the RuntimeClass and namespace network policy, confirms
+admission with dry runs, and removes the gate only by patching the observed Pod
+UID and resource version. Admission requires the installation's service account,
+the pinned guard, and a release receipt equal to that Pod's UID. The workload
+and guard container specifications cannot change after reservation.
+
+A new controller can observe the same Pod and its release receipt and finish
+recording `Released`. This phase records gate removal; the init container and
+workload still have their own Kubernetes states. When the allocation expires
+or is deleted, the controller requests deletion with the original Pod UID and
+resource version. It completes object collection after a fresh API read
+confirms the original UID is absent. A same-name replacement remains untouched.
 
 The operator lists and watches allocations in its configured namespace and
 watches Pods carrying its installation label. Like the
@@ -57,8 +69,8 @@ The scope file contains `namespace`, `namespaceUid`, `installationId`,
 and a `runtimeClasses` map from approved class names to API object UIDs.
 A cluster administrator installs the generated manifests for a dedicated
 namespace. The [admission policy](https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/)
-checks Pod creation and updates in that namespace. It preserves the
-scheduling gate, RuntimeClass and owner binding for this installation.
+checks Pod creation and updates in that namespace. It requires gated creation,
+protects the RuntimeClass and owner binding, and restricts release.
 The controller separately reads and checks the actual namespace UID.
 Keep policy administration and direct Pod binding restricted to trusted
 cluster components.
@@ -85,15 +97,16 @@ The operator's service account is named
 running account can watch allocations and their Pods, write allocation
 status and finalizers, and create and delete Pods in that namespace. Its
 cluster permissions allow reads only of the configured namespace and
-RuntimeClass names. It has no Secret access, Pod patch or binding
-permissions. An external operator can be given an explicit
+RuntimeClass names. Only a loopback scope grants Pod patch permissions, and the
+admission rule restricts the effect to the original guarded reservation. The
+account has no Secret access or Pod binding permissions. An external operator can be given an explicit
 `--kubeconfig`; it does not infer another identity if in-cluster
 credentials are absent.
 
-This controller still reserves and collects gated API objects. The separate
-loopback startup contract establishes the conditions for starting a tested
-gVisor workload. Managed gate release, network grants, Kata and node VM
-execution, and physical workload cleanup have separate gates.
+This controller can release an explicitly requested loopback workload and
+collect its API object. Expiration is evaluated against the absolute time by the
+controller, including after a restart. Public API registration, network grants,
+Kata and node VM execution, and node-loss cleanup have separate gates.
 
 The [fixture evidence](evidence/m5-kubernetes-reservation-kind.json) came
 from the Kubernetes scheduler and API server in a disposable
@@ -159,3 +172,12 @@ to `tests/kubernetes_loopback_startup_contract.py`. Also pass the explicit
 kubeconfig and context, the fixture's `--runtime-class gh-reservation-gvisor`
 and the preloaded `--image` used for the trusted TCP probes. Delete the
 fixture cluster and its access files after either outcome.
+
+The managed activation extension of the same Rust fixture uses the preloaded
+image built from `tests/fixtures/kubernetes-activation.Dockerfile`. Set
+`GH_KIND_ACTIVATION_WORKLOAD_IMAGE` to that image's digest alongside
+`GH_KIND_LOOPBACK_GUARD_IMAGE`. The fixture uses the generated operator service
+account to release the Pod, witnesses traffic over loopback from its workload,
+and checks the original container identity before and after restarting the
+controller. It also checks the original CRI sandbox and container after TTL
+collection on the reachable test node.

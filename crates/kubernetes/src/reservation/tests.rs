@@ -7,6 +7,7 @@ use tokio::time::{sleep, timeout};
 
 use super::*;
 
+mod activation;
 mod admission;
 mod network;
 mod operator;
@@ -61,6 +62,7 @@ async fn create_allocation(
                 .gvisor_loopback
                 .as_ref()
                 .map(|profile| profile.guard_image.clone()),
+            activate: false,
             // No image has to exist: a real scheduler must leave it unbound.
             image: format!("example.invalid/unused@sha256:{}", "01".repeat(32)),
             cpu_millis: 1000,
@@ -95,7 +97,7 @@ async fn real_api_preserves_original_reservation_and_collects_only_owned_uid() {
     .await
     .unwrap();
     assert_eq!(config.cluster_url.host(), Some("127.0.0.1"));
-    timeout(Duration::from_secs(60), verify_fixture(config))
+    timeout(Duration::from_secs(120), verify_fixture(config))
         .await
         .expect("fixture exhausted its time limit");
 }
@@ -447,5 +449,8 @@ async fn verify_fixture(config: Config) {
     println!(
         "namespace UID, immutable intent, scheduler gate, concurrent dispatch, exact cleanup, TTL, unknown dispatch, recovery and replacement passed"
     );
-    operator::verify(config, &fixture).await;
+    operator::verify(config.clone(), &fixture).await;
+    if let Ok(image) = env::var("GH_KIND_ACTIVATION_WORKLOAD_IMAGE") {
+        Box::pin(activation::verify(config, &fixture, &image)).await;
+    }
 }

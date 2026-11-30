@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "result": "passed",
+  "scope": "actual managed gVisor loopback Pod release, controller recovery and collection on a reachable node",
+  "observed_at_utc": "2026-11-30T13:22:59+00:00",
+  "base_commit": "1b47e279e5f4219d1d784276c0bfc88ff7e5eab9",
+  "git_source_blobs": {
+    "Cargo.lock": "4124ad9df0fc8dbc94e151b4169ffc7b2a0a6718",
+    "crates/kubernetes/Cargo.toml": "bbc0fad3b0fb598e874c0c04aead9d9d23c93550",
+    "crates/kubernetes/src/lib.rs": "2c39324ce1227ed2332d8652c1470ebddbe058b7",
+    "crates/kubernetes/src/admission.rs": "58bb259ba53326b39eb36faa51d35f36b5b33928",
+    "crates/kubernetes/src/guard.rs": "de0bba1199e964d7ee30364220e500bbf0eda941",
+    "crates/kubernetes/src/network.rs": "98f90ad3fce9bec93b2537d4de07539be7840f44",
+    "crates/kubernetes/src/operator.rs": "365286116c3df0046121ce1e73cfe286f14c81e3",
+    "crates/kubernetes/src/rbac.rs": "72057824165c8bb80e7d43bda5e95a14f8946942",
+    "crates/kubernetes/src/reservation.rs": "bc213547ba2f0c6915bb7abe2bf2f5c13a961e4c",
+    "crates/kubernetes/src/reservation/tests.rs": "9591faea4add3ee1bf0efa26a09d41d6c3c235d2",
+    "crates/kubernetes/src/reservation/tests/activation.rs": "9eb827213ab3a7f9b093b1ebad3d41ec7d0e2210",
+    "crates/kubernetes/src/reservation/tests/admission.rs": "d230852dbc62ad5cf596cba282b7c38a972731df",
+    "crates/kubernetes/src/reservation/tests/network.rs": "379241e9c132be819beec77d49f16bf51a638fae",
+    "crates/kubernetes/src/reservation/tests/operator.rs": "5aae2853f06825b9852606aa03960b90dc0907a3",
+    "crates/kubernetes/src/bin/runtime_guard.rs": "aac35fde49d3d7619b370d3e1a6b22095b179ba3",
+    "images/kubernetes-guard/Dockerfile": "8c365ad96900c282569084f68a1ed45f00d4c62f",
+    "tests/fixtures/kubernetes-activation.Dockerfile": "f33c324d92c920b68e19921e4420ec0faaffad1f"
+  },
+  "fixture": {
+    "kind": "v0.33.0",
+    "kubernetes": "v1.36.4",
+    "node_image": "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed",
+    "containerd": "v2.3.4",
+    "runtime_handler": "runsc-loopback",
+    "runtime_release": "release-20261123.2",
+    "network": "none",
+    "guard_image": "docker.io/library/goldenhoop-kube-guard@sha256:386f91e5a4f9f864d384423011ddf6e676f3b4a823210dbcbf4b48c6d73e83fc",
+    "workload_image": "docker.io/library/goldenhoop-kube-workload@sha256:035ff34ac33133de8b589942e6778f218f99c0e146c4c0ce5db2acd557ac2a2f"
+  },
+  "actual_observations": {
+    "container": "containerd://993b0d311b998c38c2436c3d1aab76595e0be80cff01c4ffca88ca1b10400b85",
+    "cri_runtime_type": "io.containerd.runsc.v1",
+    "cri_sandbox_after_TTL": "SANDBOX_NOTREADY",
+    "inactive_binding_kept_gate": true,
+    "namespace": "gh-reservations",
+    "node": "gh-m5-res-activation-mx3a0z92-b-control-plane",
+    "original_UID_collected_at_TTL": true,
+    "original_guard_completed": true,
+    "original_running_cri_containers_remaining": 0,
+    "restarted_controller_observed_same_workload": true,
+    "same_name_replacement_untouched": true,
+    "uid": "8e91dbc2-e714-44d3-8798-6b3c4db7f839",
+    "unauthorized_and_guard_change_denied": true,
+    "workload_socket_activity_observed": true
+  },
+  "raw_test_log_sha256": "6317816ba4c99bd97b7963422e404d89cac2afb99db385a4ee73a47fb75b18ec",
+  "checks": {
+    "format": "passed",
+    "crate_tests": "passed",
+    "crate_clippy_with_warnings_denied": "passed",
+    "fixture_admission_typechecking": "passed",
+    "real_reservation_operator_activation_and_CRI": "passed"
+  },
+  "first_attempt": {
+    "exit": "STATUS_STACK_OVERFLOW (0xc00000fd) in the Windows debug integration test",
+    "active_workload_created": false,
+    "correction": "the release flow and integration stages use separate bounded future allocations",
+    "passed_on_fresh_kind_cluster_with_same_pinned_images": true
+  },
+  "cleanup": {
+    "owned_nodes_remaining": 0,
+    "owned_node_volumes_remaining": 0,
+    "temporary_fixture_directories_remaining": 0,
+    "temporary_image_tags_remaining": 0
+  },
+  "unverified": [
+    "public runtime registration and shared execution contract",
+    "Kata or node VM activation and node outage collection",
+    "dynamic network policy, volume workloads, pools, and batches"
+  ]
+}
