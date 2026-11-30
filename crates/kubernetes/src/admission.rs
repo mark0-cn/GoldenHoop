@@ -23,8 +23,8 @@ use crate::{
     operator_identity,
     reservation::{
         ACTIVATE_ANNOTATION, EXIT_ANNOTATION, EXIT_FINALIZER, EXIT_MODE, GATE, GENERATION_LABEL,
-        GROUP, INSTALLATION_LABEL, KATA_DETACHED_MODE, LOOPBACK_MODE, RELEASE_UID_ANNOTATION,
-        SANDBOX_LABEL,
+        GROUP, INSTALLATION_LABEL, KATA_DETACHED_MODE, KATA_EXIT_MODE, LOOPBACK_MODE,
+        RELEASE_UID_ANNOTATION, SANDBOX_LABEL,
     },
     supervisor::{AGENT_ANNOTATION, AGENT_BINARY, AGENT_CAPS, AGENT_ENV, AGENT_MODE},
 };
@@ -92,9 +92,9 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
     let kata = activation("object", KATA_DETACHED_MODE);
     let previous_kata = activation("oldObject", KATA_DETACHED_MODE);
     let received = annotation("object", RELEASE_UID_ANNOTATION);
-    let exit_marker = |object: &str| {
+    let exit_marker = |object: &str, mode: &str| {
         format!(
-            "({}) && {object}.metadata.annotations['{EXIT_ANNOTATION}'] == '{EXIT_MODE}'",
+            "({}) && {object}.metadata.annotations['{EXIT_ANNOTATION}'] == '{mode}'",
             annotation(object, EXIT_ANNOTATION),
         )
     };
@@ -103,9 +103,11 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
             "has({object}.metadata.finalizers) && {object}.metadata.finalizers.exists(f, f == '{EXIT_FINALIZER}')"
         )
     };
-    let exit = exit_marker("object");
+    let exit = exit_marker("object", EXIT_MODE);
+    let kata_exit = exit_marker("object", KATA_EXIT_MODE);
     let held = hold("object");
-    let old_exit = exit_marker("oldObject");
+    let old_exit = exit_marker("oldObject", EXIT_MODE);
+    let old_kata_exit = exit_marker("oldObject", KATA_EXIT_MODE);
     let old_held = hold("oldObject");
     let required_guard = scope.gvisor_loopback.as_ref().map_or_else(
         || "false".to_owned(),
@@ -190,6 +192,16 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
             no_gate("object"), gate("oldObject"), no_gate("oldObject"),
         ));
     }
+    if scope.kata_detached.is_some() {
+        gate_rule.push_str(&format!(
+            " || (oldObject != null && ({kata}) && ({kata_exit}) && ({}) && ({received}) &&
+                   object.metadata.annotations['{RELEASE_UID_ANNOTATION}'] == object.metadata.uid &&
+                   (({} && ({unbound}) && ({held}) && ({kata_guard}) &&
+                     request.userInfo.username == {user} && !has(oldObject.metadata.deletionTimestamp))
+                    || ({})))",
+            no_gate("object"), gate("oldObject"), no_gate("oldObject"),
+        ));
+    }
     let exact_scope = ValidatingAdmissionPolicy {
         metadata: ObjectMeta { name: Some(policy_name(scope)), ..ObjectMeta::default() },
         spec: Some(ValidatingAdmissionPolicySpec {
@@ -269,8 +281,9 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
                      (object.spec.initContainers == oldObject.spec.initContainers &&
                       object.spec.containers == oldObject.spec.containers)))"),
                     "GoldenHoop activation intent and container specifications are immutable"),
-                deny(format!("(oldObject == null && (({exit}) == ({held})) && (!({exit}) || ({marker}))) ||
-                     (oldObject != null && (({exit}) == ({old_exit})) &&
+                deny(format!("(oldObject == null && ((({exit}) || ({kata_exit})) == ({held})) &&
+                      (!({exit}) || ({marker})) && (!({kata_exit}) || (({kata}) && request.userInfo.username == {user}))) ||
+                     (oldObject != null && (({exit}) == ({old_exit})) && (({kata_exit}) == ({old_kata_exit})) &&
                       ((({held}) == ({old_held})) ||
                       (({old_held}) && !({held}) && request.userInfo.username == {user} &&
                        has(oldObject.metadata.deletionTimestamp) &&

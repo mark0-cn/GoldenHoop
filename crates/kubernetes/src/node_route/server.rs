@@ -18,6 +18,10 @@ use tonic::{
 };
 
 use super::agent::{AGENT_ENVELOPE, AGENT_METHOD, AGENT_STREAM_BUDGET, AgentAnswer, AgentCall};
+#[cfg(target_arch = "x86_64")]
+use super::kata::{
+    KATA_FRAME, KATA_METHOD, KataAnswer, KataCall, KataNodeConfiguration, KataReceipt,
+};
 use super::*;
 use crate::{
     cri::{AGENT_FRAME_LIMIT, Cri, consume_agent_stream},
@@ -39,6 +43,8 @@ struct WorkerConfig {
     controller_pins: BTreeSet<[u8; 32]>,
     active: Semaphore,
     active_agents: Semaphore,
+    #[cfg(target_arch = "x86_64")]
+    kata: Option<KataNodeConfiguration>,
 }
 
 impl NodeWorker {
@@ -66,7 +72,35 @@ impl NodeWorker {
             controller_pins,
             active: Semaphore::new(CONCURRENCY),
             active_agents: Semaphore::new(2),
+            #[cfg(target_arch = "x86_64")]
+            kata: None,
         })))
+    }
+
+    /// Enable the private Kata operations with node-owned installation paths.
+    #[cfg(target_arch = "x86_64")]
+    pub fn with_kata(mut self, policy: KataNodeConfiguration) -> Result<Self, RouteError> {
+        let config = Arc::get_mut(&mut self.0).ok_or(RouteError::Configuration)?;
+        if config.reader.scope.kata_detached.is_none()
+            || !policy.qemu_binary.is_absolute()
+            || !policy.shim_binary.is_absolute()
+            || !policy.guest_image.is_absolute()
+            || policy
+                .qemu_binary
+                .file_name()
+                .and_then(|value| value.to_str())
+                != Some("qemu-system-x86_64")
+            || policy
+                .shim_binary
+                .file_name()
+                .and_then(|value| value.to_str())
+                != Some("containerd-shim-kata-v2")
+            || config.kata.is_some()
+        {
+            return Err(RouteError::Configuration);
+        }
+        config.kata = Some(policy);
+        Ok(self)
     }
 
     pub async fn serve(
@@ -115,6 +149,151 @@ impl NodeWorker {
             && installation == scope.installation_id.to_string()
             && namespace == scope.namespace
             && namespace_uid == scope.namespace_uid
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    async fn kata(&self, request: Request<KataCall>) -> Result<Response<KataAnswer>, Status> {
+        use crate::kata::{
+            KataQemuWorkload, authorize_kata_start_routed, confirm_kata_collection_on_node,
+            confirm_kata_started, prepare_kata_start_on_node,
+        };
+        use crate::reservation::KataNodeKey;
+
+        if !self.controller_allowed(&request) {
+            return Err(Status::permission_denied(
+                "unregistered controller identity",
+            ));
+        }
+        let input = request.into_inner();
+        if !self.matches_scope(
+            &input.node,
+            &input.installation_id,
+            &input.namespace,
+            &input.namespace_uid,
+        ) {
+            return Err(Status::permission_denied(
+                "unexpected request scope or node",
+            ));
+        }
+        let step = KataStep::try_from(input.step)
+            .map_err(|_| Status::invalid_argument("unknown Kata step"))?;
+        let pod_uid = workload_uid(&input.pod_uid)
+            .ok_or_else(|| Status::invalid_argument("invalid Kata Pod UID"))?;
+        if workload_uid(&input.request_id).is_none()
+            || workload_uid(&input.allocation_uid).is_none()
+            || input.version.is_empty()
+            || input.version.len() > 128
+            || input.allocation.len() != 36
+            || !(1..=9_007_199_254_740_991).contains(&input.generation)
+        {
+            return Err(Status::invalid_argument("invalid Kata allocation identity"));
+        }
+        let config = &self.0;
+        let policy = config
+            .kata
+            .as_ref()
+            .ok_or_else(|| Status::failed_precondition("Kata route not configured"))?;
+        let profile = config
+            .reader
+            .scope
+            .kata_detached
+            .as_ref()
+            .ok_or_else(|| Status::failed_precondition("Kata profile not configured"))?;
+        let _slot = config
+            .active
+            .try_acquire()
+            .map_err(|_| Status::resource_exhausted("node request limit in use"))?;
+        let key = KataNodeKey {
+            allocation: input.allocation,
+            allocation_uid: input.allocation_uid,
+            version: input.version,
+            generation: input.generation,
+            pod_uid,
+            node: input.node,
+        };
+        let denied =
+            || Status::failed_precondition("original Kata allocation or runtime unverified");
+        let allocation = config
+            .reader
+            .kata_node_target(&key, step)
+            .await
+            .map_err(|_| denied())?;
+        let binding = allocation
+            .status
+            .as_ref()
+            .and_then(|status| status.kata_binding.as_ref());
+        let target = KataQemuWorkload {
+            node: config.node.clone(),
+            pod: key.allocation.clone(),
+            pod_uid,
+            runtime_class: allocation.spec.runtime_class,
+            qemu_binary: policy.qemu_binary.clone(),
+            shim_binary: policy.shim_binary.clone(),
+        };
+        let receipt = match step {
+            KataStep::Prepare => {
+                let prepared = prepare_kata_start_on_node(
+                    &config.reader,
+                    &config.socket,
+                    target,
+                    &profile.guard_image,
+                    &policy.guest_image,
+                )
+                .await
+                .map_err(|_| denied())?;
+                KataReceipt::Prepared(Box::new(prepared.witness.ok_or_else(denied)?))
+            }
+            KataStep::Authorize => {
+                let proof = &binding.ok_or_else(denied)?.vm;
+                authorize_kata_start_routed(
+                    &config.reader,
+                    &config.socket,
+                    target,
+                    &profile.guard_image,
+                    &policy.guest_image,
+                    proof,
+                    &key,
+                )
+                .await
+                .map_err(|_| Status::unknown("Kata startup authorization unconfirmed"))?;
+                KataReceipt::Authorized
+            }
+            KataStep::Started => {
+                let proof = &binding.ok_or_else(denied)?.vm;
+                let started = confirm_kata_started(&config.reader, &config.socket, target, proof)
+                    .await
+                    .map_err(|_| denied())?;
+                config
+                    .reader
+                    .kata_node_target(&key, step)
+                    .await
+                    .map_err(|_| denied())?;
+                KataReceipt::Started(started)
+            }
+            KataStep::Collect => {
+                let proof = &binding.ok_or_else(denied)?.vm;
+                confirm_kata_collection_on_node(&config.reader, &config.socket, target, proof)
+                    .await
+                    .map_err(|_| denied())?;
+                config
+                    .reader
+                    .kata_node_target(&key, step)
+                    .await
+                    .map_err(|_| denied())?;
+                KataReceipt::Collected
+            }
+        };
+        let receipt = serde_json::to_vec(&receipt)
+            .map_err(|_| Status::unknown("invalid Kata node receipt"))?;
+        Ok(Response::new(KataAnswer {
+            request_id: input.request_id,
+            allocation_uid: key.allocation_uid,
+            pod_uid: input.pod_uid,
+            version: key.version,
+            generation: key.generation,
+            node: key.node,
+            receipt,
+        }))
     }
 
     async fn observe(
@@ -572,6 +751,14 @@ impl Service<http::Request<Body>> for Rpc {
                         .unary(Observe(worker), request)
                         .await
                 }
+                #[cfg(target_arch = "x86_64")]
+                KATA_METHOD => {
+                    Grpc::new(ProstCodec::default())
+                        .max_decoding_message_size(KATA_FRAME)
+                        .max_encoding_message_size(KATA_FRAME)
+                        .unary(Kata(worker), request)
+                        .await
+                }
                 AGENT_METHOD => {
                     Grpc::new(ProstCodec::default())
                         .max_decoding_message_size(AGENT_ENVELOPE)
@@ -610,6 +797,20 @@ impl UnaryService<ObserveRequest> for Observe {
 }
 
 struct Agent(NodeWorker);
+
+#[cfg(target_arch = "x86_64")]
+struct Kata(NodeWorker);
+
+#[cfg(target_arch = "x86_64")]
+impl UnaryService<KataCall> for Kata {
+    type Response = KataAnswer;
+    type Future = BoxFuture<Response<Self::Response>, Status>;
+
+    fn call(&mut self, request: Request<KataCall>) -> Self::Future {
+        let worker = self.0.clone();
+        Box::pin(async move { worker.kata(request).await })
+    }
+}
 
 impl UnaryService<AgentCall> for Agent {
     type Response = AgentAnswer;

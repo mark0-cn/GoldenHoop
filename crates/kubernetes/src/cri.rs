@@ -397,21 +397,38 @@ impl Cri {
     }
 
     #[cfg(target_arch = "x86_64")]
+    pub(crate) async fn check_kata_guard_ready(
+        &mut self,
+        container_id: String,
+    ) -> Result<(), NodeExecError> {
+        self.kata_guard_reply(container_id, "kata-ready", b"kata-start-ready\n")
+            .await
+    }
+
+    #[cfg(target_arch = "x86_64")]
     pub(crate) async fn authorize_kata_guard(
         &mut self,
         container_id: String,
     ) -> Result<(), NodeExecError> {
+        self.kata_guard_reply(container_id, "kata-authorize", b"kata-start-authorized\n")
+            .await
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    async fn kata_guard_reply(
+        &mut self,
+        container_id: String,
+        action: &str,
+        expected: &[u8],
+    ) -> Result<(), NodeExecError> {
         let reply = self
             .execute_container(
                 container_id,
-                vec![crate::guard::GUARD_COMMAND.into(), "kata-authorize".into()],
+                vec![crate::guard::GUARD_COMMAND.into(), action.into()],
                 5,
             )
             .await?;
-        if reply.exit_code != 0
-            || reply.stdout != b"kata-start-authorized\n"
-            || !reply.stderr.is_empty()
-        {
+        if reply.exit_code != 0 || reply.stdout != expected || !reply.stderr.is_empty() {
             return Err(NodeExecError::Unconfirmed);
         }
         Ok(())

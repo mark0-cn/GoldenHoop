@@ -15,6 +15,7 @@ import tomllib
 from uuid import uuid4
 
 from kubernetes_kata_network import CNI_DIR, SUBNET, install_dummy, net_pod, new_markers, verify_boundary
+from kubernetes_kata_route import verify_routed_lifecycle
 from kubernetes_kata_startup import GUARD, guard_pod, import_guard
 
 
@@ -668,6 +669,18 @@ def verify(cluster, binary, qemu, guest_image, operator, dummy, probe, start_gua
     report["differentPodCollectionRefused"] = True
     report["originalPodVmCriAndStateCollected"] = True
     report["originalCniAndIpamCollected"] = True
+    # Reuse the fixture's real, locally cached pause image under its manifest digest.
+    listing = node("ctr", "-n", "k8s.io", "images", "ls").splitlines()
+    manifest, = [line.split()[2] for line in listing if line.split() and line.split()[0] == image]
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}", manifest)
+    workload_image = f"{image.rsplit(':', 1)[0]}@{manifest}"
+    if workload_image not in node("ctr", "-n", "k8s.io", "images", "ls", "-q").splitlines():
+        node("ctr", "-n", "k8s.io", "images", "tag", image, workload_image)
+    assert json.loads(node("crictl", "inspecti", workload_image))["status"]["id"] == image_id
+    report["operatorRoutedKata"] = verify_routed_lifecycle(
+        cluster, operator, OBSERVER, copy_to_node, RUNTIME_CLASS, class_uid, qemu, SHIM,
+        guest_image, guard_image, workload_image, run, until,
+    )
     restore_shm()
     report["originalDevShmRestored"] = True
 

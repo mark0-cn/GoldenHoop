@@ -40,7 +40,7 @@ pub fn control_rbac(scope: &Scope) -> Result<Value, ReconcileError> {
 /// namespaces. Each installation uses a dedicated workload namespace.
 pub fn operator_rbac(scope: &Scope) -> Result<Value, ReconcileError> {
     let mut pod_verbs = vec!["get", "list", "watch", "create", "delete"];
-    if scope.gvisor_loopback.is_some() {
+    if scope.gvisor_loopback.is_some() || scope.kata_detached.is_some() {
         pod_verbs.push("patch"); // The reservation admission policy restricts release.
     }
     scoped_rbac(

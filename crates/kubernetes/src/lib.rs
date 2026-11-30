@@ -13,6 +13,7 @@ mod guard;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod kata;
 mod kata_cni;
+mod kata_receipt;
 mod network;
 #[cfg(target_os = "linux")]
 mod node_exec;
@@ -41,13 +42,16 @@ pub use guard::{GvisorLoopback, KataDetached};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use kata::{
     KataCollectionReceipt, KataObservationError, KataQemuObservation, KataQemuWorkload,
-    KataVmWitness, authorize_kata_start_on_node, confirm_kata_collection_on_node,
-    observe_kata_on_node, prepare_kata_start_on_node,
+    authorize_kata_start_on_node, confirm_kata_collection_on_node, observe_kata_on_node,
+    prepare_kata_start_on_node,
 };
 pub use kata_cni::{KATA_DETACHED_CNI_DIR, KataDetachedSubnet, kata_detached_cni};
+pub use kata_receipt::{KataCollection, KataVmBinding, KataVmWitness};
 pub use network::operator_network_policy;
 #[cfg(target_os = "linux")]
 pub use node_exec::{NodeCommand, NodeExecError, NodeExit, execute_on_node};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use node_route::KataNodeConfiguration;
 #[cfg(target_os = "linux")]
 pub use node_route::{NodeInventory, NodeRoute, NodeRouter, NodeWorker, RouteError};
 #[cfg(target_os = "linux")]
