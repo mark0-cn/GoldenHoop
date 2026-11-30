@@ -21,10 +21,38 @@ or is deleted, it requests deletion with the original Pod UID and resource
 version. It completes object collection only after a fresh API read confirms
 the original UID is absent. A same-name replacement remains untouched.
 
-This is an API object reservation and collection contract. Continuous
-operator reconciliation, runtime and network readiness, Pod execution,
-node VM provisioning and physical cleanup still require their own
-implementation and real cluster checks.
+The operator lists and watches allocations in its configured namespace and
+watches Pods carrying its installation label. Like the
+[OpenSandbox controller](https://github.com/opensandbox-group/OpenSandbox/blob/main/docs/architecture/control-plane/operator.md),
+it treats watch events as work to reconcile. Each mutation still depends
+on a fresh read. Timed work uses the absolute allocation deadline even if
+no resource changes. A restart can pick up deletion of a previously
+recorded Pod without creating another one.
+
+The `goldenhoop-kube-operator` binary supports three commands:
+
+| Command | Result |
+| --- | --- |
+| `crd` | Print the administrative CRD manifest. |
+| `rbac --scope scope.json` | Print the service account and permissions for one installation. |
+| `run --scope scope.json` | Run the controller with its in-cluster identity. |
+
+The scope file contains `namespace`, `namespaceUid`, `installationId`,
+and a `runtimeClasses` map from approved class names to API object UIDs.
+A cluster administrator installs the generated manifests in a dedicated
+namespace. The operator's service account is named
+`goldenhoop-reservations-<installation UUID without hyphens>`. The
+running account can watch allocations and their Pods, write allocation
+status and finalizers, and create and delete Pods in that namespace. Its
+cluster permissions allow reads only of the configured namespace and
+RuntimeClass names. It has no Secret access, Pod patch or binding
+permissions. An external operator can be given an explicit
+`--kubeconfig`; it does not infer another identity if in-cluster
+credentials are absent.
+
+This is an API object reservation and collection contract. Runtime and
+network readiness, Pod execution, node VM provisioning and physical
+cleanup still require their own implementation and real cluster checks.
 
 The [fixture evidence](evidence/m5-kubernetes-reservation-kind.json) came
 from the Kubernetes scheduler and API server in a disposable
@@ -42,3 +70,8 @@ cargo test -p goldenhoop-kubernetes real_api_preserves_original_reservation_and_
 Delete the fixture cluster and its dedicated kubeconfig afterward,
 including after a failed test. The fixture's RuntimeClass is a scheduling
 input; it does not require an installed gVisor runtime.
+
+The [watch and RBAC evidence](evidence/m5-kubernetes-operator-kind.json)
+uses the same fixture. It installs the generated permissions and runs the
+controller as its own service account, then checks startup recovery,
+watch dispatch, deadline cleanup, and denied access.

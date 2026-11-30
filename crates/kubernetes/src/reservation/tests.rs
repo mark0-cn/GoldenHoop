@@ -7,6 +7,8 @@ use tokio::time::{sleep, timeout};
 
 use super::*;
 
+mod operator;
+
 #[test]
 fn verifies_only_pinned_isolation_intent() {
     let digest = "ab".repeat(32);
@@ -32,29 +34,36 @@ struct Fixture {
 
 impl Fixture {
     async fn allocation(&self, expires_at: DateTime<Utc>) -> PodAllocation {
-        let sandbox = Uuid::new_v4();
-        let (class, uid) = self.scope.runtime_classes.iter().next().unwrap();
-        let allocation = PodAllocation::new(
-            &format!("ghp-{}", sandbox.simple()),
-            AllocationSpec {
-                installation_id: self.scope.installation_id,
-                sandbox_id: sandbox,
-                generation: 1,
-                expires_at,
-                isolation: Isolation::Gvisor,
-                runtime_class: class.clone(),
-                runtime_class_uid: uid.clone(),
-                // No image has to exist: a real scheduler must leave it unbound.
-                image: format!("example.invalid/unused@sha256:{}", "01".repeat(32)),
-                cpu_millis: 1000,
-                memory_mib: 1024,
-            },
-        );
-        self.allocations
-            .create(&PostParams::default(), &allocation)
-            .await
-            .unwrap()
+        create_allocation(&self.allocations, &self.scope, expires_at).await
     }
+}
+
+async fn create_allocation(
+    api: &Api<PodAllocation>,
+    scope: &Scope,
+    expires_at: DateTime<Utc>,
+) -> PodAllocation {
+    let sandbox = Uuid::new_v4();
+    let (class, uid) = scope.runtime_classes.iter().next().unwrap();
+    let allocation = PodAllocation::new(
+        &format!("ghp-{}", sandbox.simple()),
+        AllocationSpec {
+            installation_id: scope.installation_id,
+            sandbox_id: sandbox,
+            generation: 1,
+            expires_at,
+            isolation: Isolation::Gvisor,
+            runtime_class: class.clone(),
+            runtime_class_uid: uid.clone(),
+            // No image has to exist: a real scheduler must leave it unbound.
+            image: format!("example.invalid/unused@sha256:{}", "01".repeat(32)),
+            cpu_millis: 1000,
+            memory_mib: 1024,
+        },
+    );
+    api.create(&PostParams::default(), &allocation)
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -156,7 +165,7 @@ async fn verify_fixture(config: Config) {
     foreign_scope.namespace_uid = Uuid::new_v4().to_string();
     let foreign_reconciler = Reconciler::new(config.clone(), foreign_scope).unwrap();
     let fixture = Fixture {
-        reconciler: Reconciler::new(config, scope.clone()).unwrap(),
+        reconciler: Reconciler::new(config.clone(), scope.clone()).unwrap(),
         allocations: Api::namespaced(client.clone(), &scope.namespace),
         pods: Api::namespaced(client, &scope.namespace),
         scope,
@@ -354,4 +363,5 @@ async fn verify_fixture(config: Config) {
     println!(
         "namespace UID, immutable intent, scheduler gate, concurrent dispatch, exact cleanup, TTL, unknown dispatch, recovery and replacement passed"
     );
+    operator::verify(config, &fixture).await;
 }
