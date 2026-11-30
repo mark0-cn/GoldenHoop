@@ -24,9 +24,20 @@ connected normally, the guest reached its local listener, and connections
 between the guest and its routed peer failed in both directions. The
 [receipt](evidence/m5-kubernetes-kata-network-46525263017.json) records
 collection of the original VM, network namespace and IPAM allocation.
-The operator now generates this CNI chain from a canonical, node-local
-IPv4 subnet; the next runs install that exact output. Public workload
-release remains gated.
+The operator generates this chain from a canonical, node-local IPv4
+subnet. The [generated-config run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46526738897)
+at `c59c33f` installed its exact output and passed the hardware checks
+again; see its [receipt](evidence/m5-kubernetes-kata-generated-cni-46526738897.json).
+
+Kata's local startup path now waits in a trusted init container. The
+node checks the pinned init image and the original pending Pod, CRI
+container and VM twice, including the disconnected QEMU and the dummy
+CNI link. It sends only the fixed authorization command to that init.
+The guard checks for guest loopback before waiting and before it exits.
+Authorization does not report that the workload has started; that
+requires a separate observation of the original Pod. The pending
+hardware gate exercises refusal of ordinary CNI and a different guard
+image before the workload runs. The public Operator path remains gated.
 
 The [first hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46517102624)
 passed the same-handler runc refusal and collected its disposable cluster,

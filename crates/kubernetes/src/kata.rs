@@ -1,5 +1,5 @@
-//! Read-only proof of the original rootful Kata runtime-rs QEMU VM. This
-//! observer never grants command handling, dispatch, or collection.
+//! Local proof of the original rootful Kata runtime-rs QEMU VM and its
+//! separately authorized startup guard.
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -16,10 +16,11 @@ use crate::{
     ReconcileError, Reconciler,
     cri::Cri,
     node_route::runtime_identity,
-    reservation::{CONTAINER, KATA_QEMU_HANDLER, dns_name, native_id},
+    reservation::{CONTAINER, KATA_QEMU_HANDLER, digest_pinned, dns_name, native_id},
 };
 
 mod host;
+mod startup;
 
 const OBSERVATION_BUDGET: Duration = Duration::from_secs(24);
 
@@ -49,6 +50,7 @@ pub struct KataQemuObservation {
     pub shim_pid: u32,
     pub shim_start_ticks: u64,
     pub kvm_vm_open: bool,
+    pub startup_guard_authorized: bool,
 }
 
 #[derive(Debug, Error)]
@@ -61,6 +63,12 @@ pub enum KataObservationError {
     Runtime,
     #[error("the original Kata QEMU process or its KVM VM descriptor is unconfirmed")]
     VirtualMachine,
+    #[error("the original Kata guest's disconnected network is unconfirmed")]
+    Network,
+    #[error(
+        "the original Kata init did not acknowledge authorization; observe Pod startup before any further action"
+    )]
+    Authorization,
     #[error("Kata node observation exceeded its deadline")]
     Deadline,
     #[error(transparent)]
@@ -77,6 +85,30 @@ pub async fn observe_kata_on_node(
     socket: &Path,
     workload: KataQemuWorkload,
 ) -> Result<KataQemuObservation, KataObservationError> {
+    observe_bounded(reader, socket, workload, None).await
+}
+
+/// Authorize only the original waiting init on a trusted Linux node. The
+/// image digest comes from trusted installation configuration, never from
+/// a workload. This acknowledges the init, not application startup.
+pub async fn authorize_kata_start_on_node(
+    reader: &Reconciler,
+    socket: &Path,
+    workload: KataQemuWorkload,
+    guard_image: &str,
+) -> Result<KataQemuObservation, KataObservationError> {
+    if !digest_pinned(guard_image) {
+        return Err(KataObservationError::Intent);
+    }
+    observe_bounded(reader, socket, workload, Some(guard_image)).await
+}
+
+async fn observe_bounded(
+    reader: &Reconciler,
+    socket: &Path,
+    workload: KataQemuWorkload,
+    guard_image: Option<&str>,
+) -> Result<KataQemuObservation, KataObservationError> {
     if workload.pod_uid.is_nil()
         || !dns_name(&workload.node)
         || !dns_name(&workload.pod)
@@ -89,22 +121,26 @@ pub async fn observe_kata_on_node(
     {
         return Err(KataObservationError::Intent);
     }
-    timeout(OBSERVATION_BUDGET, observe(reader, socket, workload))
-        .await
-        .map_err(|_| KataObservationError::Deadline)?
+    timeout(
+        OBSERVATION_BUDGET,
+        observe(reader, socket, workload, guard_image),
+    )
+    .await
+    .map_err(|_| KataObservationError::Deadline)?
 }
 
 async fn observe(
     reader: &Reconciler,
     socket: &Path,
     workload: KataQemuWorkload,
+    guard_image: Option<&str>,
 ) -> Result<KataQemuObservation, KataObservationError> {
     let expected_class = reader
         .scope
         .runtime_classes
         .get(&workload.runtime_class)
         .ok_or(KataObservationError::Placement)?;
-    let container_id = read_placement(reader, &workload, expected_class).await?;
+    let container_id = read_placement(reader, &workload, expected_class, guard_image).await?;
     let uid = workload.pod_uid.to_string();
     let runtime = runtime_identity(socket)
         .await
@@ -114,10 +150,16 @@ async fn observe(
         .map_err(|_| KataObservationError::Runtime)?;
     let namespace = &reader.scope.namespace;
     let sandbox = cri
-        .running_kata_sandbox(namespace, &workload.pod, &uid, &container_id)
+        .running_kata_sandbox(
+            namespace,
+            &workload.pod,
+            &uid,
+            &container_id,
+            guard_image.is_some(),
+        )
         .await
         .map_err(|_| KataObservationError::Runtime)?;
-    let host_sandbox = sandbox.clone();
+    let host_sandbox = sandbox.id.clone();
     let qemu = workload.qemu_binary.clone();
     let shim = workload.shim_binary.clone();
     let original = tokio::task::spawn_blocking(move || host::attest(&host_sandbox, &qemu, &shim))
@@ -126,11 +168,22 @@ async fn observe(
         .flatten()
         .ok_or(KataObservationError::VirtualMachine)?;
 
-    if read_placement(reader, &workload, expected_class).await? != container_id {
+    if let Some(netns) = &sandbox.netns
+        && !startup::detached(original, netns).await
+    {
+        return Err(KataObservationError::Network);
+    }
+    if read_placement(reader, &workload, expected_class, guard_image).await? != container_id {
         return Err(KataObservationError::Placement);
     }
     if cri
-        .running_kata_sandbox(namespace, &workload.pod, &uid, &container_id)
+        .running_kata_sandbox(
+            namespace,
+            &workload.pod,
+            &uid,
+            &container_id,
+            guard_image.is_some(),
+        )
         .await
         .map_err(|_| KataObservationError::Runtime)?
         != sandbox
@@ -143,7 +196,7 @@ async fn observe(
     }
     // The process may exit while the API and CRI observations are in flight.
     let final_sample = tokio::task::spawn_blocking({
-        let sandbox = sandbox.clone();
+        let sandbox = sandbox.id.clone();
         move || host::attest(&sandbox, &workload.qemu_binary, &workload.shim_binary)
     })
     .await
@@ -152,19 +205,32 @@ async fn observe(
     if final_sample != Some(original) {
         return Err(KataObservationError::VirtualMachine);
     }
+    if guard_image.is_some() {
+        let netns = sandbox
+            .netns
+            .as_deref()
+            .ok_or(KataObservationError::Network)?;
+        if !startup::detached(original, netns).await {
+            return Err(KataObservationError::Network);
+        }
+        cri.authorize_kata_guard(container_id.clone())
+            .await
+            .map_err(|_| KataObservationError::Authorization)?;
+    }
     Ok(KataQemuObservation {
         pod_uid: workload.pod_uid,
         node: workload.node,
         runtime_class_uid: expected_class.to_owned(),
         runtime_handler: KATA_QEMU_HANDLER,
         container_id,
-        sandbox_id: sandbox,
+        sandbox_id: sandbox.id,
         runtime_id: runtime,
         qemu_pid: original.qemu_pid,
         qemu_start_ticks: original.qemu_start_ticks,
         shim_pid: original.shim_pid,
         shim_start_ticks: original.shim_start_ticks,
         kvm_vm_open: true,
+        startup_guard_authorized: guard_image.is_some(),
     })
 }
 
@@ -172,6 +238,7 @@ async fn read_placement(
     reader: &Reconciler,
     workload: &KataQemuWorkload,
     expected_class: &str,
+    guard_image: Option<&str>,
 ) -> Result<String, KataObservationError> {
     let namespace = reader.bound_namespace().await?;
     if namespace.metadata.deletion_timestamp.is_some() {
@@ -201,16 +268,23 @@ async fn read_placement(
     {
         return Err(KataObservationError::Placement);
     }
-    let status = pod
-        .status
-        .as_ref()
-        .filter(|s| s.phase.as_deref() == Some("Running"))
-        .ok_or(KataObservationError::Placement)?;
-    let [original] = status.container_statuses.as_deref().unwrap_or_default() else {
-        return Err(KataObservationError::Placement);
+    let original = if let Some(image) = guard_image {
+        startup::held_init(&pod, image).ok_or(KataObservationError::Placement)?
+    } else {
+        let status = pod
+            .status
+            .as_ref()
+            .filter(|s| s.phase.as_deref() == Some("Running"))
+            .ok_or(KataObservationError::Placement)?;
+        let [original] = status.container_statuses.as_deref().unwrap_or_default() else {
+            return Err(KataObservationError::Placement);
+        };
+        if original.name != CONTAINER {
+            return Err(KataObservationError::Placement);
+        }
+        original
     };
-    if original.name != CONTAINER
-        || original.restart_count != 0
+    if original.restart_count != 0
         || original
             .state
             .as_ref()

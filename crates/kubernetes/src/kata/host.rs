@@ -143,9 +143,75 @@ fn trusted_directory(path: &Path) -> Option<Metadata> {
     (meta.is_dir() && trusted(&meta)).then_some(meta)
 }
 
-fn executable(path: &Path) -> Option<Metadata> {
+pub(super) fn executable(path: &Path) -> Option<Metadata> {
     let meta = fs::metadata(path).ok()?;
     (meta.is_file() && meta.mode() & 0o111 != 0 && trusted(&meta)).then_some(meta)
+}
+
+pub(super) fn detached_qemu(vm: VerifiedVm) -> bool {
+    let proc = Path::new("/proc").join(vm.qemu_pid.to_string());
+    let owner = Process {
+        parent: vm.shim_pid,
+        start: vm.qemu_start_ticks,
+    };
+    if process(&proc) != Some(owner) {
+        return false;
+    }
+    let Some(bytes) = File::open(proc.join("cmdline"))
+        .ok()
+        .and_then(|f| read_bounded(f, 64 * 1024))
+    else {
+        return false;
+    };
+    no_network_args(&bytes) && process(&proc) == Some(owner)
+}
+
+fn no_network_args(bytes: &[u8]) -> bool {
+    let Some(args) = bytes.strip_suffix(&[0]) else {
+        return false;
+    };
+    let mut args = args.split(|byte| *byte == 0).skip(1);
+    let mut defaults_off = false;
+    let mut user_config_off = false;
+    while let Some(arg) = args.next() {
+        let flag = arg.strip_prefix(b"--").or_else(|| arg.strip_prefix(b"-"));
+        let option = flag.and_then(|flag| flag.split(|byte| *byte == b'=').next());
+        match option {
+            Some(b"nodefaults") if arg == b"-nodefaults" => defaults_off = true,
+            Some(b"no-user-config") if arg == b"-no-user-config" => user_config_off = true,
+            Some(b"net" | b"netdev" | b"nic" | b"readconfig" | b"set" | b"add-fd") => return false,
+            Some(b"device") => {
+                let Some(driver) = args
+                    .next()
+                    .filter(|_| arg == b"-device")
+                    .and_then(|value| value.split(|byte| *byte == b',').next())
+                else {
+                    return false;
+                };
+                if !matches!(
+                    driver,
+                    b"pci-bridge"
+                        | b"pcie-root-port"
+                        | b"vhost-user-fs-pci"
+                        | b"vhost-vsock-pci"
+                        | b"virtio-rng-pci"
+                        | b"virtio-serial-pci"
+                        | b"virtconsole"
+                        | b"virtio-blk-pci"
+                        | b"virtio-scsi-pci"
+                        | b"scsi-hd"
+                        | b"nvdimm"
+                        | b"virtio-mem-pci"
+                        | b"virtio-balloon-pci"
+                        | b"virtio-pmem-pci"
+                ) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    defaults_off && user_config_off
 }
 
 fn trusted(meta: &Metadata) -> bool {

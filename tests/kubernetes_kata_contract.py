@@ -14,6 +14,7 @@ import tomllib
 from uuid import uuid4
 
 from kubernetes_kata_network import CNI_DIR, SUBNET, install_dummy, net_pod, new_markers, verify_boundary
+from kubernetes_kata_startup import GUARD, guard_pod, import_guard
 
 
 NODE_IMAGE = "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"
@@ -204,15 +205,16 @@ def prepare_archive(archive, scratch):
     return installation, qemu
 
 
-def configure_runtime(cluster, base, kata):
+def configure_runtime(cluster, base, kata, detached=True):
     version = tomllib.loads(base)["version"]
     plugin = {2: "io.containerd.grpc.v1.cri", 3: "io.containerd.cri.v1.runtime"}[version]
     table = f'[plugins."{plugin}".containerd.runtimes."{HANDLER}"'
     if kata:
+        cni = f'cni_conf_dir = "{CNI_DIR}"\ncni_max_conf_num = 1\n' if detached else ""
         settings = (
             f'{table}]\nruntime_type = "io.containerd.{HANDLER}.v2"\n'
             f'runtime_path = "{SHIM}"\nprivileged_without_host_devices = true\n'
-            f'cni_conf_dir = "{CNI_DIR}"\ncni_max_conf_num = 1\n'
+            f'{cni}'
             f'{table}.options]\nConfigPath = "{KATA_CONFIG}"\n'
         )
     else:
@@ -308,7 +310,7 @@ def probe_pod(name, image):
     }
 
 
-def verify(cluster, binary, qemu, operator, dummy, probe, report):
+def verify(cluster, binary, qemu, operator, dummy, probe, start_guard, report):
     node = cluster.node
     k = cluster.kubectl
 
@@ -345,15 +347,15 @@ def verify(cluster, binary, qemu, operator, dummy, probe, report):
         containers = json.loads(node("crictl", "ps", "-a", "--label", label, "-o", "json"))
         return sandboxes.get("items") or [], containers.get("containers") or []
 
-    def ready(name, real, marker=None):
-        pod = probe_pod(name, image)
-        created = cluster.create(net_pod(pod, marker, isolated=True) if marker else pod)
-        uid = created["metadata"]["uid"]
+    def ready(name, real, uid=None):
+        if uid is None:
+            uid = cluster.create(probe_pod(name, image))["metadata"]["uid"]
         k("-n", NAMESPACE, "wait", "--for=condition=Ready", "--timeout=55s", f"pod/{name}")
         current = json.loads(k("-n", NAMESPACE, "get", "pod", name, "-o", "json"))
         assert current["metadata"]["uid"] == uid
         assert current["spec"]["runtimeClassName"] == RUNTIME_CLASS and current["spec"]["nodeName"] == cluster.node_name
-        ((sandbox,), (workload,)) = inventory(uid)
+        ((sandbox,), containers) = inventory(uid)
+        (workload,) = [value for value in containers if value["metadata"]["name"] == "workload"]
         assert sandbox["metadata"]["uid"] == uid
         status = json.loads(node("crictl", "inspectp", sandbox["id"]))
         assert status["status"]["state"] == "SANDBOX_READY"
@@ -362,10 +364,11 @@ def verify(cluster, binary, qemu, operator, dummy, probe, report):
         assert current["status"]["containerStatuses"][0]["containerID"] == f'containerd://{workload["id"]}'
         return uid, sandbox["id"], workload["id"]
 
-    def observation(name, uid):
+    def observation(name, uid, guard_image=None):
+        action = ["observe-kata"] if guard_image is None else ["authorize-kata-start", "--guard-image", guard_image]
         return call(
             "docker", "exec", cluster.node_name, OBSERVER, "--scope", SCOPE,
-            "--kubeconfig", "/etc/kubernetes/admin.conf", "observe-kata",
+            "--kubeconfig", "/etc/kubernetes/admin.conf", *action,
             "--node", cluster.node_name, "--pod", name, "--pod-uid", uid,
             "--runtime-class", RUNTIME_CLASS, "--qemu-binary", qemu, "--shim-binary", SHIM,
         )
@@ -373,6 +376,34 @@ def verify(cluster, binary, qemu, operator, dummy, probe, report):
     def delete(name, uid):
         assert k("-n", NAMESPACE, "get", "pod", name, "-o", "jsonpath={.metadata.uid}") == uid
         k("-n", NAMESPACE, "delete", "pod", name, "--wait=true", "--timeout=55s")
+
+    def held(name, uid):
+        current = json.loads(k("-n", NAMESPACE, "get", "pod", name, "-o", "json"))
+        assert current["metadata"]["uid"] == uid
+        assert current.get("status", {}).get("phase") == "Pending", current["status"]
+        init = current["status"].get("initContainerStatuses") or []
+        for value in current["status"].get("containerStatuses") or []:
+            assert value.get("containerID", "") == "" and "waiting" in value["state"], value
+        if not init:
+            return False
+        (status,) = init
+        assert "terminated" not in status["state"], status
+        if "running" not in status["state"]:
+            return False
+        assert status["name"] == GUARD and status["restartCount"] == 0, status
+        try:
+            logs = k("-n", NAMESPACE, "logs", name, "-c", GUARD)
+        except RuntimeError:
+            return False
+        return logs.splitlines() == ["kata-start-held"]
+
+    def wait_guard(name, doc):
+        uid = cluster.create(doc)["metadata"]["uid"]
+        until(lambda: held(name, uid), 65, "the original Kata init never entered its held phase")
+        sandboxes, containers = inventory(uid)
+        (sandbox,), (guard,) = sandboxes, containers
+        assert guard["metadata"]["name"] == GUARD
+        return uid, sandbox["id"], guard["id"]
 
     base = node("cat", "/etc/containerd/config.toml")
     configure_runtime(cluster, base, False)
@@ -394,6 +425,23 @@ def verify(cluster, binary, qemu, operator, dummy, probe, report):
         "originalDevShmBytes": original_shm, "fixtureDevShmBytes": fixture_shm,
         "originalDevShmPropagation": original_propagation,
     })
+    guard_image = import_guard(cluster, copy_to_node, start_guard)
+    report["startupGuardImage"] = guard_image
+
+    # Same real handler, VM and trusted init; the node still refuses to
+    # authorize if containerd attaches the ordinary CNI instead of the dummy.
+    configure_runtime(cluster, base, True, detached=False)
+    wrong_uid, wrong_sid, _ = wait_guard("wrong-cni", guard_pod(probe_pod("wrong-cni", image), guard_image))
+    refused = observation("wrong-cni", wrong_uid, guard_image)
+    assert refused.returncode != 0 and refused.stderr.strip() == "Error: Network", refused.stderr
+    assert held("wrong-cni", wrong_uid)
+    delete("wrong-cni", wrong_uid)
+    until(lambda: inventory(wrong_uid) == ([], []) and node(
+        "sh", "-ec", 'if ! test -e "/run/kata/$1" && ! test -e "/run/containerd/io.containerd.runtime.v2.task/k8s.io/$1"; then printf gone; fi',
+        "state", wrong_sid,
+    ) == "gone", 160, "refused Kata init or sandbox was not collected")
+    report["wrongCniRefusedBeforeWorkload"] = True
+
     cni = json.loads(run(str(operator), "kata-detached-cni", "--subnet", str(SUBNET)))
     install_dummy(cluster, copy_to_node, dummy, probe, NAMESPACE, cni)
     markers = new_markers()
@@ -403,7 +451,22 @@ def verify(cluster, binary, qemu, operator, dummy, probe, report):
     for name, _ in controls:
         k("-n", NAMESPACE, "wait", "--for=condition=Ready", "--timeout=55s", f"pod/{name}")
     configure_runtime(cluster, base, True)
-    uid, sid, cid = ready("kata", True, markers[2])
+    positive = net_pod(probe_pod("kata", image), markers[2], isolated=True)
+    uid, sid, guard_id = wait_guard("kata", guard_pod(positive, guard_image))
+    refused = observation("kata", uid, guard_image.rsplit(":", 1)[0] + ":" + "0" * 64)
+    assert refused.returncode != 0 and refused.stderr.strip() == "Error: Placement", refused.stderr
+    assert held("kata", uid)
+    report["wrongGuardImageRefusedBeforeWorkload"] = True
+    started = observation("kata", uid, guard_image)
+    assert started.returncode == 0, started.stderr
+    approval = json.loads(started.stdout)
+    assert approval["startupGuardAuthorized"] and approval["sandboxId"] == sid and approval["containerId"] == guard_id
+    report["startupAuthorization"] = approval
+    ready_uid, ready_sid, cid = ready("kata", True, uid)
+    assert (ready_uid, ready_sid) == (uid, sid)
+    pod_after = json.loads(k("-n", NAMESPACE, "get", "pod", "kata", "-o", "json"))
+    (finished,) = pod_after["status"]["initContainerStatuses"]
+    assert finished["containerID"] == f"containerd://{guard_id}" and finished["state"]["terminated"]["exitCode"] == 0
     observed = observation("kata", uid)
     assert observed.returncode == 0, observed.stderr
     evidence = json.loads(observed.stdout)
@@ -411,6 +474,10 @@ def verify(cluster, binary, qemu, operator, dummy, probe, report):
     assert evidence["sandboxId"] == sid and evidence["containerId"] == cid
     assert evidence["node"] == cluster.node_name and evidence["runtimeHandler"] == HANDLER
     assert evidence["kvmVmOpen"] is True and evidence["qemuPid"] != evidence["shimPid"]
+    assert not evidence["startupGuardAuthorized"]
+    for key in ("qemuPid", "qemuStartTicks", "shimPid", "shimStartTicks", "runtimeId"):
+        assert approval[key] == evidence[key]
+    report["originalVmStartedWorkloadAfterAuthorization"] = True
     node("grep", "-Fq", f"{SHM}/", f'/proc/{evidence["qemuPid"]}/maps')
     report["originalVmUsesFixtureDevShm"] = True
     report["originalNativeVm"] = evidence
@@ -460,6 +527,7 @@ def main():
     parser.add_argument("--operator", required=True, type=Path)
     parser.add_argument("--cni-dummy", required=True, type=Path)
     parser.add_argument("--net-probe", required=True, type=Path)
+    parser.add_argument("--start-guard", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     assert args.source_commit == run("git", "rev-parse", "HEAD")
@@ -467,6 +535,7 @@ def main():
         "sourceCommit": args.source_commit, "binarySha256": sha256(args.binary),
         "operatorBinarySha256": sha256(args.operator),
         "cniDummySha256": sha256(args.cni_dummy), "networkProbeSha256": sha256(args.net_probe),
+        "startGuardSha256": sha256(args.start_guard),
         "result": "failed",
     }
     try:
@@ -478,7 +547,8 @@ def main():
                 cluster.start(install)
                 verify(
                     cluster, args.binary.resolve(strict=True), qemu, args.operator.resolve(strict=True),
-                    args.cni_dummy.resolve(strict=True), args.net_probe.resolve(strict=True), report,
+                    args.cni_dummy.resolve(strict=True), args.net_probe.resolve(strict=True),
+                    args.start_guard.resolve(strict=True), report,
                 )
             except Exception:
                 try:

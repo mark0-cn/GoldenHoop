@@ -40,6 +40,8 @@ enum RuntimeFlavor {
     Gvisor,
     #[cfg(target_arch = "x86_64")]
     KataQemu,
+    #[cfg(target_arch = "x86_64")]
+    KataGuard,
 }
 
 impl RuntimeFlavor {
@@ -47,7 +49,7 @@ impl RuntimeFlavor {
         match self {
             Self::Gvisor => RUNSC,
             #[cfg(target_arch = "x86_64")]
-            Self::KataQemu => "io.containerd.kata-qemu-runtime-rs.v2",
+            Self::KataQemu | Self::KataGuard => "io.containerd.kata-qemu-runtime-rs.v2",
         }
     }
 
@@ -55,9 +57,24 @@ impl RuntimeFlavor {
         match self {
             Self::Gvisor => LOOPBACK_HANDLER,
             #[cfg(target_arch = "x86_64")]
-            Self::KataQemu => crate::reservation::KATA_QEMU_HANDLER,
+            Self::KataQemu | Self::KataGuard => crate::reservation::KATA_QEMU_HANDLER,
         }
     }
+
+    fn container(self) -> &'static str {
+        match self {
+            #[cfg(target_arch = "x86_64")]
+            Self::KataGuard => crate::guard::KATA_GUARD_NAME,
+            _ => CONTAINER,
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct KataSandbox {
+    pub(crate) id: String,
+    pub(crate) netns: Option<String>,
 }
 
 pub(crate) struct Cri(Grpc<Channel>);
@@ -223,22 +240,48 @@ impl Cri {
         name: &str,
         uid: &str,
         container_id: &str,
-    ) -> Result<String, NodeExecError> {
-        let flavor = RuntimeFlavor::KataQemu;
+        guard: bool,
+    ) -> Result<KataSandbox, NodeExecError> {
+        let flavor = if guard {
+            RuntimeFlavor::KataGuard
+        } else {
+            RuntimeFlavor::KataQemu
+        };
         let (status, info) = self
             .exact_container(namespace, name, uid, container_id, flavor)
             .await?;
-        if status.state != CONTAINER_RUNNING
-            || status.started_at <= 0
-            || status.finished_at != 0
-            || self
-                .sandbox_state(namespace, name, uid, &info.sandbox_id, flavor)
-                .await?
-                != SANDBOX_READY
-        {
+        if status.state != CONTAINER_RUNNING || status.started_at <= 0 || status.finished_at != 0 {
             return Err(NodeExecError::RuntimeIdentity);
         }
-        Ok(info.sandbox_id)
+        let (state, extra) = self
+            .sandbox_snapshot(namespace, name, uid, &info.sandbox_id, flavor, guard)
+            .await?;
+        if state != SANDBOX_READY {
+            return Err(NodeExecError::RuntimeIdentity);
+        }
+        let netns = if guard {
+            let details: serde_json::Value = extra
+                .get("info")
+                .and_then(|data| serde_json::from_str(data).ok())
+                .ok_or(NodeExecError::RuntimeIdentity)?;
+            let entries = details
+                .pointer("/runtimeSpec/linux/namespaces")
+                .and_then(serde_json::Value::as_array)
+                .ok_or(NodeExecError::RuntimeIdentity)?;
+            let mut networks = entries.iter().filter(|entry| entry["type"] == "network");
+            let path = networks
+                .next()
+                .and_then(|entry| entry["path"].as_str())
+                .filter(|_| networks.next().is_none())
+                .ok_or(NodeExecError::RuntimeIdentity)?;
+            Some(path.into())
+        } else {
+            None
+        };
+        Ok(KataSandbox {
+            id: info.sandbox_id,
+            netns,
+        })
     }
 
     async fn exact_container(
@@ -261,16 +304,17 @@ impl Cri {
             .await
             .map_err(|_| NodeExecError::RuntimeUnavailable)?;
         let status = reported.status.ok_or(NodeExecError::RuntimeIdentity)?;
+        let container = flavor.container();
         if status.id != container_id
             || !status
                 .metadata
                 .as_ref()
-                .is_some_and(|meta| meta.name == CONTAINER && meta.attempt == 0)
+                .is_some_and(|meta| meta.name == container && meta.attempt == 0)
             || ![
                 ("io.kubernetes.pod.uid", uid),
                 ("io.kubernetes.pod.namespace", namespace),
                 ("io.kubernetes.pod.name", name),
-                ("io.kubernetes.container.name", CONTAINER),
+                ("io.kubernetes.container.name", container),
             ]
             .into_iter()
             .all(|(key, expected)| status.labels.get(key).map(String::as_str) == Some(expected))
@@ -299,17 +343,32 @@ impl Cri {
         sandbox_id: &str,
         flavor: RuntimeFlavor,
     ) -> Result<i32, NodeExecError> {
-        let sandbox: SandboxStatusResponse = self
+        self.sandbox_snapshot(namespace, name, uid, sandbox_id, flavor, false)
+            .await
+            .map(|(state, _)| state)
+    }
+
+    async fn sandbox_snapshot(
+        &mut self,
+        namespace: &str,
+        name: &str,
+        uid: &str,
+        sandbox_id: &str,
+        flavor: RuntimeFlavor,
+        verbose: bool,
+    ) -> Result<(i32, HashMap<String, String>), NodeExecError> {
+        let snapshot: SandboxStatusResponse = self
             .call(
                 "/runtime.v1.RuntimeService/PodSandboxStatus",
                 SandboxStatusRequest {
                     sandbox_id: sandbox_id.to_owned(),
+                    verbose,
                 },
                 INSPECT_LIMIT,
             )
             .await
             .map_err(|_| NodeExecError::RuntimeUnavailable)?;
-        let sandbox = sandbox.status.ok_or(NodeExecError::RuntimeIdentity)?;
+        let sandbox = snapshot.status.ok_or(NodeExecError::RuntimeIdentity)?;
         if sandbox.id != sandbox_id
             || sandbox.created_at <= 0
             || sandbox.runtime_handler != flavor.handler()
@@ -319,7 +378,7 @@ impl Cri {
         {
             return Err(NodeExecError::RuntimeIdentity);
         }
-        Ok(sandbox.state)
+        Ok((sandbox.state, snapshot.info))
     }
 
     pub(crate) async fn execute(
@@ -328,10 +387,41 @@ impl Cri {
         argv: Vec<String>,
         seconds: u32,
     ) -> Result<ExecSyncResponse, NodeExecError> {
+        self.execute_container(target.container_id, argv, seconds)
+            .await
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) async fn authorize_kata_guard(
+        &mut self,
+        container_id: String,
+    ) -> Result<(), NodeExecError> {
+        let reply = self
+            .execute_container(
+                container_id,
+                vec![crate::guard::GUARD_COMMAND.into(), "kata-authorize".into()],
+                5,
+            )
+            .await?;
+        if reply.exit_code != 0
+            || reply.stdout != b"kata-start-authorized\n"
+            || !reply.stderr.is_empty()
+        {
+            return Err(NodeExecError::Unconfirmed);
+        }
+        Ok(())
+    }
+
+    async fn execute_container(
+        &mut self,
+        container_id: String,
+        argv: Vec<String>,
+        seconds: u32,
+    ) -> Result<ExecSyncResponse, NodeExecError> {
         self.call(
             "/runtime.v1.RuntimeService/ExecSync",
             ExecSyncRequest {
-                container_id: target.container_id,
+                container_id,
                 cmd: argv,
                 timeout: i64::from(seconds),
             },
@@ -470,12 +560,16 @@ struct ContainerMetadata {
 struct SandboxStatusRequest {
     #[prost(string, tag = "1")]
     sandbox_id: String,
+    #[prost(bool, tag = "2")]
+    verbose: bool,
 }
 
 #[derive(Message)]
 struct SandboxStatusResponse {
     #[prost(message, optional, tag = "1")]
     status: Option<SandboxStatus>,
+    #[prost(map = "string, string", tag = "2")]
+    info: HashMap<String, String>,
 }
 
 #[derive(Message)]

@@ -49,6 +49,18 @@ containerd's Pod address without an external peer; the pinned Kata
 runtime leaves the guest's NIC detached. The configuration generator
 does not remove the Kata reservation's scheduling gate.
 
+The trusted node can separately authorize a pending Kata Pod created
+with the approved `goldenhoop-kata-start-guard` init image. The init runs
+`/goldenhoop-kube-guard kata-hold` with no mounts or credentials, and
+does not exit until the node verifies the original Pod, Kata VM and
+disconnected network. The local `goldenhoop-kube-node-route
+authorize-kata-start` command targets only that original init. Its
+acknowledgment records authorization; a fresh report of the original
+init completion and workload status is needed to confirm startup.
+If an acknowledgment is unavailable, first inspect that Pod's
+state. The public Operator does not yet schedule or authorize Kata
+workloads using this path.
+
 The controller records `Releasing` with the original Pod UID before requesting
 release. It rechecks the RuntimeClass and namespace network policy, confirms
 admission with dry runs, and removes the gate only by patching the observed Pod

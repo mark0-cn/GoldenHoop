@@ -60,6 +60,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    #[cfg(target_arch = "x86_64")]
+    #[derive(clap::Args)]
+    struct KataRoute {
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        pod: String,
+        #[arg(long)]
+        pod_uid: Uuid,
+        #[arg(long)]
+        runtime_class: String,
+        #[arg(long)]
+        qemu_binary: PathBuf,
+        #[arg(long)]
+        shim_binary: PathBuf,
+        #[arg(long, default_value = "/run/containerd/containerd.sock")]
+        cri_socket: PathBuf,
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    impl KataRoute {
+        fn into_target(self) -> (PathBuf, goldenhoop_kubernetes::KataQemuWorkload) {
+            (
+                self.cri_socket,
+                goldenhoop_kubernetes::KataQemuWorkload {
+                    node: self.node,
+                    pod: self.pod,
+                    pod_uid: self.pod_uid,
+                    runtime_class: self.runtime_class,
+                    qemu_binary: self.qemu_binary,
+                    shim_binary: self.shim_binary,
+                },
+            )
+        }
+    }
+
     #[derive(Subcommand)]
     enum Action {
         /// Listen on a trusted node for authenticated control-plane requests.
@@ -93,21 +129,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Observe(WorkloadRoute),
         #[cfg(target_arch = "x86_64")]
         /// Read the original Kata QEMU VM evidence on this trusted node.
-        ObserveKata {
+        ObserveKata(KataRoute),
+        #[cfg(target_arch = "x86_64")]
+        /// Authorize the approved init of the original disconnected Kata VM.
+        AuthorizeKataStart {
+            #[command(flatten)]
+            route: KataRoute,
+            /// The approved init image digest from trusted installation configuration.
             #[arg(long)]
-            node: String,
-            #[arg(long)]
-            pod: String,
-            #[arg(long)]
-            pod_uid: Uuid,
-            #[arg(long)]
-            runtime_class: String,
-            #[arg(long)]
-            qemu_binary: PathBuf,
-            #[arg(long)]
-            shim_binary: PathBuf,
-            #[arg(long, default_value = "/run/containerd/containerd.sock")]
-            cri_socket: PathBuf,
+            guard_image: String,
         },
         /// Send one typed agent RPC supplied on stdin to its original Pod.
         AgentRpc(WorkloadRoute),
@@ -179,29 +209,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", serde_json::to_string(&inventory)?);
         }
         #[cfg(target_arch = "x86_64")]
-        Action::ObserveKata {
-            node,
-            pod,
-            pod_uid,
-            runtime_class,
-            qemu_binary,
-            shim_binary,
-            cri_socket,
-        } => {
-            let observed = goldenhoop_kubernetes::observe_kata_on_node(
+        Action::ObserveKata(route) => {
+            let (cri_socket, target) = route.into_target();
+            let observed =
+                goldenhoop_kubernetes::observe_kata_on_node(&reader, &cri_socket, target).await?;
+            println!("{}", serde_json::to_string(&observed)?);
+        }
+        #[cfg(target_arch = "x86_64")]
+        Action::AuthorizeKataStart { route, guard_image } => {
+            let (cri_socket, target) = route.into_target();
+            let authorized = goldenhoop_kubernetes::authorize_kata_start_on_node(
                 &reader,
                 &cri_socket,
-                goldenhoop_kubernetes::KataQemuWorkload {
-                    node,
-                    pod,
-                    pod_uid,
-                    runtime_class,
-                    qemu_binary,
-                    shim_binary,
-                },
+                target,
+                &guard_image,
             )
             .await?;
-            println!("{}", serde_json::to_string(&observed)?);
+            println!("{}", serde_json::to_string(&authorized)?);
         }
         Action::AgentRpc(route) => {
             let mut bytes = Vec::new();
