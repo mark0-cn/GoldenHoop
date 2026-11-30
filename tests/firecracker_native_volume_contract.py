@@ -869,7 +869,7 @@ for tick in range(2000):
         worker_capture = dict(installation=installation, capture=captured, source=maximum,
                               attachments=maximum_record['volume_boot']['requests'])
         publication = call(dict(operation='volume_snapshot_publication', request=worker_capture))
-        assert set(publication) == {'request_sha256', 'reference', 'artifacts'}
+        assert set(publication) == {'store', 'request_sha256', 'reference', 'artifacts', 'runtime'}
         assert re.fullmatch(r'[a-f0-9]{64}', publication['request_sha256'])
         assert publication['reference'] == published['reference']
         assert publication['artifacts'] == [
@@ -880,12 +880,30 @@ for tick in range(2000):
         assert call(dict(operation='volume_snapshot_publication', request=partial), expect=False)['code'] == 'conflict'
         published_binding = call(dict(operation='volume_snapshot_bind', request=worker_capture))
         assert published_binding['request'] == worker_capture
+        assert published_binding['store'] == publication['store']
+        bound_publication = dict(operation='volume_snapshot_publication', request=worker_capture,
+                                 expected_store=published_binding['store'])
+        assert call(bound_publication) == publication
+        assert call(dict(bound_publication, expected_store=str(uuid.uuid4())),
+                    expect=False)['code'] == 'conflict'
+
+        def drive_snapshot(binding, action, expect=True):
+            progress = call(dict(operation='volume_snapshot_drive', binding=binding, action=action),
+                            expect=expect)
+            if expect:
+                assert progress['store'] == binding['store']
+                assert re.fullmatch(r'[a-f0-9]{64}', progress['request_sha256'])
+                return progress['outcome']
+            return progress
+
         assert call(dict(operation='volume_snapshot_close_unstarted', binding=published_binding)) is None
         unused_request = dict(worker_capture, capture=str(uuid.uuid4()))
         unused_binding = call(dict(operation='volume_snapshot_bind', request=unused_request))
-        closed_unused = call(dict(operation='volume_snapshot_close_unstarted', binding=unused_binding))
+        closed_unused = drive_snapshot(unused_binding, 'reconcile')['refused']
         assert closed_unused['capture'] == unused_request['capture']
         assert closed_unused['store'] == published_binding['store']
+        assert call(dict(operation='volume_snapshot_close_unstarted', binding=unused_binding)) == closed_unused
+        assert drive_snapshot(unused_binding, 'reconcile') == {'refused': closed_unused}
         crossed_store = dict(unused_binding, store=str(uuid.uuid4()))
         assert call(dict(operation='volume_snapshot_close_unstarted', binding=crossed_store), expect=False)['code'] == 'conflict'
         assert snapshot_call('capture', maximum, unused_request['capture'], expect=False)['code'] == 'invalid_state'
@@ -894,7 +912,16 @@ for tick in range(2000):
              dict(status=published, journal=durable, objects=verified_disks, original_mounts=original_mounts,
                   worker_publication=publication, unused_closed_claim=closed_unused))
 
-        interrupted = start_snapshot(maximum)
+        interrupted = str(uuid.uuid4())
+        interrupted_binding = call(dict(operation='volume_snapshot_bind',
+                                        request=dict(worker_capture, capture=interrupted)))
+        wrong_owner = dict(interrupted_binding, store=str(uuid.uuid4()))
+        assert drive_snapshot(wrong_owner, 'start', expect=False)['code'] == 'conflict'
+        assert not snapshot_path(interrupted).exists()
+        snapshot_jobs[interrupted] = maximum
+        accepted = drive_snapshot(interrupted_binding, 'start')['status']
+        assert accepted['capture'] == interrupted and accepted['phase'] == 'reserved', accepted
+        assert not accepted['source_released'] and accepted['reference'] is None, accepted
         path = snapshot_path(interrupted)
         manager_pid = manager.owner['process']['pid']
         descriptor = os.pidfd_open(manager_pid)
@@ -940,7 +967,7 @@ for tick in range(2000):
         assert blocked_collection['code'] == 'invalid_state', blocked_collection
         pending = snapshot_call('inspect', maximum, interrupted)
         assert pending['phase'] == 'capturing' and not pending['source_released'] and pending['reference'] is None
-        snapshot_call('reconcile', maximum, interrupted)
+        drive_snapshot(interrupted_binding, 'reconcile')
         failed = wait_snapshot(maximum, interrupted, 'failed')
         settled = json.loads(path.read_bytes())
         assert not failed['source_collected'] and failed['reference'] is None and failed['control']['resume_started']
@@ -1014,10 +1041,12 @@ for tick in range(2000):
         assert len({(v['device'], v['inode']) for v in restored_objects}) == len(targets)
         case('original_snapshot_import_publishes_the_complete_independent_native_volume_set',
              dict(status=restored, objects=restored_objects, foreign=foreign_restore))
-        retained_publication = call(dict(operation='volume_snapshot_publication', request=worker_capture))
+        retained_publication = call(bound_publication)
         assert retained_publication == publication
         assert call(dict(operation='volume_snapshot_close_unstarted', binding=unused_binding)) == closed_unused
+        observed_collection = drive_snapshot(published_binding, 'collect')['status']
         collection = collect_snapshot(maximum, captured)
+        assert observed_collection == collection
         assert call(dict(operation='volume_snapshot_publication', request=worker_capture),
                     expect=False)['code'] == 'invalid_state'
         case('ready_snapshot_survives_original_vm_removal_until_exact_owner_collects_it',

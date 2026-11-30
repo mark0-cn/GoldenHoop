@@ -1,0 +1,12 @@
+{
+  "files_sha256": {
+    "tests/firecracker_native_volume_contract.py": "e05ba00659a4863b370b450e7a9e7d841674cc106e942333994b611c93782893",
+    "tests/firecracker_public_volume_contract.py": "d262b313604b6fce402a2d06169937d0165a5dffc8dd9f586830820c2dcc7629",
+    ".github/workflows/firecracker-native-volumes.yml": "b32331eb2f113022a022c76ba4f26295e83670c13028a80bce68b222faf50532"
+  },
+  "actual_bound_volume_snapshot_capture_and_restore": "unverified",
+  "checked": [
+    "python source compiles",
+    "fixture uses the authenticated bound actions"
+  ]
+}

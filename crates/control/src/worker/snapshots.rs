@@ -3,6 +3,7 @@ use super::*;
 use crate::InternalSnapshotCall;
 use goldenhoop_store::StoredSnapshot;
 mod rootfs;
+mod volumes;
 
 fn inconsistent() -> ApiError {
     ApiError::new(
@@ -83,12 +84,7 @@ impl Worker {
         let capability = match intent.kind {
             SnapshotKind::Rootfs => Capability::RootfsSnapshot,
             SnapshotKind::MemoryAndDisk => Capability::MemorySnapshot,
-            SnapshotKind::Volumes => {
-                return Err(ApiError::new(
-                    ErrorCode::UnsupportedCapability,
-                    "volume snapshot capture is not implemented",
-                ));
-            }
+            SnapshotKind::Volumes => Capability::VolumeSnapshot,
         };
         require_capability(profile, capability)?;
         let driver = self.drivers.get(&original.sandbox.profile).ok_or_else(|| {
@@ -104,20 +100,22 @@ impl Worker {
             )
         })?;
         // Pure local validation, before either a source fence or dispatch marker.
-        if intent.kind == SnapshotKind::Rootfs {
-            driver.validate_rootfs_capture(&RootfsCaptureRequest {
+        match intent.kind {
+            SnapshotKind::Rootfs => driver.validate_rootfs_capture(&RootfsCaptureRequest {
                 id: Uuid::new_v4(),
                 source: original.sandbox,
                 handle,
                 created_at: Utc::now(),
-            })?;
-        } else {
-            driver.validate_memory_capture(&MemoryCaptureRequest {
-                id: Uuid::new_v4(),
-                source: original.sandbox,
-                handle,
-                created_at: Utc::now(),
-            })?;
+            })?,
+            SnapshotKind::MemoryAndDisk => {
+                driver.validate_memory_capture(&MemoryCaptureRequest {
+                    id: Uuid::new_v4(),
+                    source: original.sandbox,
+                    handle,
+                    created_at: Utc::now(),
+                })?
+            }
+            SnapshotKind::Volumes => {}
         }
         self.store
             .create_snapshot(profile, source, intent, key)
@@ -226,6 +224,9 @@ impl Worker {
             })?;
         if stored.snapshot.kind == SnapshotKind::Rootfs {
             return self.reconcile_rootfs_snapshot(stored, source, driver).await;
+        }
+        if stored.snapshot.kind == SnapshotKind::Volumes {
+            return self.reconcile_volume_snapshot(stored, driver).await;
         }
         if stored.snapshot.state == SnapshotState::Collecting {
             self.store

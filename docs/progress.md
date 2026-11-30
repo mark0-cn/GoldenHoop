@@ -1,5 +1,28 @@
 # Progress
 
+The [public volume KVM gate](evidence/m4-public-volume-focused-46371782863-archive.json)
+passed all four groups on `665416b`. The original ext4 backing was dirty
+while writable and clean after explicit stop; the read-only remount read the
+original contents and rejected writes. Manager and worker restart, prepared
+image artifact collection, and exact fixture/resource cleanup passed. This
+gate did not exercise the new bound snapshot producer or restore.
+
+Volume snapshot capture now commits the original native store UUID and the
+complete mounted-group request hash in the same SQLite transaction that
+grants first dispatch. A restarted Worker reconciles only that binding.
+Missing or uncertain status keeps the source fenced unless an exclusive
+unused-ID closure is observed. Ready requires the original publication,
+all slot digests and release of the original source hold. Failed capture,
+source release, and physical collection are tracked independently. A volume
+snapshot can be deleted without destroying the original workload.
+
+[Linux verification](evidence/m4-volume-capture-worker-linux.json) passed
+60 relevant tests, formatting and strict workspace
+Clippy. The updated [KVM fixture preflight](evidence/m4-volume-capture-worker-fixture-preflight.json)
+does not prove the new authenticated capture and collection paths on real
+hardware. Public restore allocation and the installation's capture/restore
+capability probe are still required before advertising volume snapshots.
+
 The [focused REST/KVM run](evidence/m4-public-volume-focused-46368463937-archive.json)
 passed the installed volume probe, REST provisioning, and prepared-image
 read/write boot. The read-only remount timed out after the native generation

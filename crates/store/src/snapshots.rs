@@ -1,6 +1,7 @@
 //! Durable snapshot intent and source admission fence. Runtime effects and
 //! physical collection are independently observed by a backend worker.
 use super::*;
+use goldenhoop_runtime::volume_snapshots::VolumeCaptureBinding;
 mod collection;
 mod rootfs;
 mod volumes;
@@ -125,6 +126,70 @@ async fn capture_ready(
     stored.runtime_reference = Some(reference.clone());
     save(tx, stored).await?;
     operation(tx, stored.create_operation, OperationState::Succeeded, None).await
+}
+
+async fn record_capture_refusal(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    stored: &mut StoredSnapshot,
+    reason: &ApiError,
+    receipt: &serde_json::Value,
+) -> Result<(), ApiError> {
+    if !stored.dispatched
+        || !receipt.as_object().is_some_and(|o| !o.is_empty())
+        || encode(receipt)?.len() > 65536
+        || stored.runtime_reference.is_some()
+        || stored.snapshot.manifest.is_some()
+    {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "capture refusal differs from its dispatched source binding",
+        ));
+    }
+    if let Some(previous) = &stored.capture_refusal {
+        if previous != receipt
+            || stored.snapshot.state != SnapshotState::Failed
+            || stored.snapshot.cleanup != CleanupState::Complete
+            || stored
+                .snapshot
+                .error
+                .as_ref()
+                .map(encode)
+                .transpose()?
+                .as_deref()
+                != Some(encode(reason)?.as_str())
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "durable capture refusal is immutable",
+            ));
+        }
+        return Ok(());
+    }
+    if !matches!(
+        stored.snapshot.state,
+        SnapshotState::Capturing | SnapshotState::Unknown
+    ) && !(stored.snapshot.kind == SnapshotKind::Rootfs
+        && stored.snapshot.state == SnapshotState::Failed)
+    {
+        return Err(ApiError::new(
+            ErrorCode::InvalidState,
+            "snapshot has no uncertain capture to close",
+        ));
+    }
+    stored.snapshot.state = SnapshotState::Failed;
+    stored.snapshot.cleanup = CleanupState::Complete;
+    stored.snapshot.observed_at = Some(Utc::now());
+    stored.snapshot.error = Some(reason.clone());
+    stored.capture_refusal = Some(receipt.clone());
+    stored.source_fenced = false;
+    save(tx, stored).await?;
+    operation(
+        tx,
+        stored.create_operation,
+        OperationState::Failed,
+        Some(reason.clone()),
+    )
+    .await
 }
 
 async fn operation(
@@ -418,10 +483,31 @@ impl Store {
         id: Uuid,
         source: &RuntimeHandle,
     ) -> Result<SnapshotCaptureDispatch, ApiError> {
+        self.begin_capture(id, source, None).await
+    }
+    pub async fn begin_volume_capture(
+        &self,
+        binding: &VolumeCaptureBinding,
+    ) -> Result<SnapshotCaptureDispatch, ApiError> {
+        binding.validate()?;
+        self.begin_capture(
+            binding.request.capture,
+            &binding.request.source,
+            Some(binding),
+        )
+        .await
+    }
+    async fn begin_capture(
+        &self,
+        id: Uuid,
+        source: &RuntimeHandle,
+        binding: Option<&VolumeCaptureBinding>,
+    ) -> Result<SnapshotCaptureDispatch, ApiError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         let mut stored = load(&mut tx, id).await?;
         if !same_handle(source, &stored.source_handle)
             || !stored.source_fenced && !stored.dispatched
+            || (stored.snapshot.kind == SnapshotKind::Volumes) != binding.is_some()
         {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
@@ -454,11 +540,22 @@ impl Store {
             ));
         }
         let first = !stored.dispatched;
-        if first {
-            if stored.snapshot.kind == SnapshotKind::Volumes {
-                self.original_volume_capture(&mut tx, id, source, &current, true)
+        if let Some(binding) = binding {
+            if first {
+                self.record_volume_capture_dispatch(&mut tx, &stored, &current, binding)
                     .await?;
+            } else if self
+                .original_volume_capture_binding(&mut tx, &stored, &current)
+                .await?
+                != *binding
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "volume capture retry differs from its original dispatch",
+                ));
             }
+        }
+        if first {
             stored.dispatched = true;
             stored.snapshot.state = SnapshotState::Capturing;
             stored.snapshot.observed_at = Some(Utc::now());
@@ -601,64 +698,15 @@ impl Store {
     ) -> Result<(), ApiError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         let mut stored = load(&mut tx, id).await?;
-        if !stored.dispatched
+        if stored.snapshot.kind == SnapshotKind::Volumes
             || !same_handle(source, &stored.source_handle)
-            || !receipt.as_object().is_some_and(|o| !o.is_empty())
-            || encode(receipt)?.len() > 65536
-            || stored.runtime_reference.is_some()
-            || stored.snapshot.manifest.is_some()
         {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
                 "capture refusal differs from its dispatched source binding",
             ));
         }
-        if let Some(previous) = &stored.capture_refusal {
-            if previous != receipt
-                || stored.snapshot.state != SnapshotState::Failed
-                || stored.snapshot.cleanup != CleanupState::Complete
-                || stored
-                    .snapshot
-                    .error
-                    .as_ref()
-                    .map(encode)
-                    .transpose()?
-                    .as_deref()
-                    != Some(encode(reason)?.as_str())
-            {
-                return Err(ApiError::new(
-                    ErrorCode::Conflict,
-                    "durable capture refusal is immutable",
-                ));
-            }
-            tx.commit().await.map_err(db)?;
-            return Ok(());
-        }
-        if !matches!(
-            stored.snapshot.state,
-            SnapshotState::Capturing | SnapshotState::Unknown
-        ) && !(stored.snapshot.kind == SnapshotKind::Rootfs
-            && stored.snapshot.state == SnapshotState::Failed)
-        {
-            return Err(ApiError::new(
-                ErrorCode::InvalidState,
-                "snapshot has no uncertain capture to close",
-            ));
-        }
-        stored.snapshot.state = SnapshotState::Failed;
-        stored.snapshot.cleanup = CleanupState::Complete;
-        stored.snapshot.observed_at = Some(Utc::now());
-        stored.snapshot.error = Some(reason.clone());
-        stored.capture_refusal = Some(receipt.clone());
-        stored.source_fenced = false;
-        save(&mut tx, &stored).await?;
-        operation(
-            &mut tx,
-            stored.create_operation,
-            OperationState::Failed,
-            Some(reason.clone()),
-        )
-        .await?;
+        record_capture_refusal(&mut tx, &mut stored, reason, receipt).await?;
         tx.commit().await.map_err(db)
     }
     /// A positively observed backend failure settles business state while
@@ -671,7 +719,8 @@ impl Store {
     ) -> Result<(), ApiError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         let mut stored = load(&mut tx, id).await?;
-        if !stored.dispatched
+        if stored.snapshot.kind == SnapshotKind::Volumes
+            || !stored.dispatched
             || !same_handle(source, &stored.source_handle)
             || !matches!(
                 stored.snapshot.state,
@@ -727,7 +776,8 @@ impl Store {
     ) -> Result<(), ApiError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         let mut stored = load(&mut tx, id).await?;
-        if !stored.dispatched
+        if stored.snapshot.kind == SnapshotKind::Volumes
+            || !stored.dispatched
             || stored.snapshot.kind == SnapshotKind::MemoryAndDisk && !stored.source_collected
             || stored.source_fenced
             || !same_handle(source, &stored.source_handle)

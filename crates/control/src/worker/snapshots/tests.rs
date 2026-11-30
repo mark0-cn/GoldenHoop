@@ -21,6 +21,7 @@ const READY: usize = 1;
 const FAILED: usize = 2;
 const REFUSED: usize = 3;
 mod collection;
+mod volumes;
 
 fn profile() -> RuntimeProfile {
     RuntimeProfile {
@@ -34,6 +35,8 @@ fn profile() -> RuntimeProfile {
             Capability::Pause,
             Capability::NetworkIsolation,
             Capability::MemorySnapshot,
+            Capability::ManagedVolumes,
+            Capability::VolumeSnapshot,
         ]),
         code_languages: Default::default(),
         max_resources: ResourceLimits {
@@ -56,6 +59,7 @@ fn failure() -> ApiError {
 
 #[derive(Default)]
 struct Backend {
+    volumes: volumes::Fixture,
     captures: AtomicUsize,
     inspections: AtomicUsize,
     collections: AtomicUsize,
@@ -233,6 +237,19 @@ impl AgentTransport for Backend {
 }
 #[async_trait]
 impl WorkerDriver for Backend {
+    async fn bind_volume_capture(
+        &self,
+        request: &volumes::VolumeCaptureRequest,
+    ) -> Result<volumes::VolumeCaptureBinding, ApiError> {
+        Ok(self.volumes.bind(request))
+    }
+    async fn advance_volume_capture(
+        &self,
+        binding: &volumes::VolumeCaptureBinding,
+        action: volumes::VolumeCaptureAction,
+    ) -> Result<volumes::VolumeCaptureObservation, ApiError> {
+        self.volumes.reply(binding, action)
+    }
     async fn profile_snapshot(&self) -> RuntimeProfile {
         profile()
     }

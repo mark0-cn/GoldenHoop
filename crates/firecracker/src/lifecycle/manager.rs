@@ -4,12 +4,14 @@ use super::recovery::{ManagerRecovery, PathIdentity};
 use super::*;
 use crate::{
     api::{PeerIdentity, authenticated_socket},
+    volumes::snapshot::{VolumeSnapshotPhase, VolumeSnapshotStatus},
     vsock::read_frame,
 };
 use async_trait::async_trait;
 use goldenhoop_runtime::volume_snapshots::{
-    VolumeCaptureArtifact, VolumeCaptureBinding, VolumeCaptureReady, VolumeCaptureRefusalReceipt,
-    VolumeCaptureRequest, VolumeSnapshotReference,
+    VolumeCaptureAction, VolumeCaptureArtifact, VolumeCaptureBinding, VolumeCaptureObservation,
+    VolumeCaptureReady, VolumeCaptureRefusalReceipt, VolumeCaptureRequest, VolumeCaptureRuntime,
+    VolumeCaptureState, VolumeSnapshotReference,
 };
 use goldenhoop_runtime::*;
 use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
@@ -74,9 +76,26 @@ struct PreparedCreate {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct VolumePublication {
+    pub(super) store: Uuid,
     pub(super) request_sha256: String,
     pub(super) reference: VolumeSnapshotReference,
     pub(super) artifacts: Vec<VolumeCaptureArtifact>,
+    pub(super) runtime: VolumeCaptureRuntime,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum VolumeDriveOutcome {
+    Status(VolumeSnapshotStatus),
+    Refused(VolumeCaptureRefusalReceipt),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct VolumeDrive {
+    pub(super) store: Uuid,
+    pub(super) request_sha256: String,
+    pub(super) outcome: VolumeDriveOutcome,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -510,6 +529,7 @@ impl FirecrackerDriver {
     pub(super) async fn volume_snapshot_publication(
         &self,
         request: &VolumeCaptureRequest,
+        expected_store: Option<Uuid>,
     ) -> std::result::Result<VolumePublication, ApiError> {
         let request_sha256 = request.fingerprint()?;
         if request.installation != self.cfg.installation_id {
@@ -521,9 +541,13 @@ impl FirecrackerDriver {
         let value: VolumePublication = self
             .call(DriverCall::VolumeSnapshotPublication {
                 request: request.clone(),
+                expected_store,
             })
             .await?;
-        if value.request_sha256 != request_sha256 {
+        if value.request_sha256 != request_sha256
+            || value.store.is_nil()
+            || expected_store.is_some_and(|store| store != value.store)
+        {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
                 "native volume publication request differs",
@@ -534,10 +558,13 @@ impl FirecrackerDriver {
 
     pub async fn inspect_volume_capture_ready(
         &self,
-        request: &VolumeCaptureRequest,
+        binding: &VolumeCaptureBinding,
     ) -> std::result::Result<VolumeCaptureReady, ApiError> {
-        let value = self.volume_snapshot_publication(request).await?;
-        VolumeCaptureReady::from_provider(request, value.reference, value.artifacts)
+        binding.validate()?;
+        let value = self
+            .volume_snapshot_publication(&binding.request, Some(binding.store))
+            .await?;
+        VolumeCaptureReady::from_provider(binding, value.reference, value.artifacts, value.runtime)
     }
 
     pub async fn bind_volume_capture(
@@ -574,6 +601,83 @@ impl FirecrackerDriver {
             receipt.validate_for(binding)?;
         }
         Ok(receipt)
+    }
+
+    pub(super) async fn volume_snapshot_drive(
+        &self,
+        binding: &VolumeCaptureBinding,
+        action: VolumeCaptureAction,
+    ) -> std::result::Result<VolumeDrive, ApiError> {
+        binding.validate()?;
+        let progress: VolumeDrive = self
+            .call(DriverCall::VolumeSnapshotDrive {
+                binding: binding.clone(),
+                action,
+            })
+            .await?;
+        if progress.store != binding.store
+            || progress.request_sha256 != binding.request.fingerprint()?
+            || binding.request.installation != self.cfg.installation_id
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "native volume progress differs from its original dispatch",
+            ));
+        }
+        match &progress.outcome {
+            VolumeDriveOutcome::Status(status) if status.capture == binding.request.capture => {}
+            VolumeDriveOutcome::Refused(receipt) if action == VolumeCaptureAction::Reconcile => {
+                receipt.validate_for(binding)?;
+            }
+            _ => {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "native volume progress differs from its original operation",
+                ));
+            }
+        }
+        Ok(progress)
+    }
+
+    pub async fn advance_volume_capture(
+        &self,
+        binding: &VolumeCaptureBinding,
+        action: VolumeCaptureAction,
+    ) -> std::result::Result<VolumeCaptureObservation, ApiError> {
+        use VolumeCaptureState as State;
+        use VolumeSnapshotPhase as Phase;
+        let progress = self.volume_snapshot_drive(binding, action).await?;
+        let state = match progress.outcome {
+            VolumeDriveOutcome::Refused(receipt) => State::Refused(receipt),
+            VolumeDriveOutcome::Status(status) => match status.phase {
+                Phase::Ready if status.source_released && status.reference.is_some() => {
+                    let ready = self.inspect_volume_capture_ready(binding).await?;
+                    if status.reference.as_ref() != Some(ready.reference()) {
+                        return Err(ApiError::new(
+                            ErrorCode::Conflict,
+                            "original volume publication changed during inspection",
+                        ));
+                    }
+                    State::Ready(ready)
+                }
+                Phase::Collected if status.source_released && status.reference.is_none() => {
+                    State::Collected
+                }
+                Phase::Ready | Phase::Collected => {
+                    return Err(ApiError::new(
+                        ErrorCode::Conflict,
+                        "native volume progress lacks its release or publication proof",
+                    ));
+                }
+                Phase::Failed | Phase::Collecting => State::Failed {
+                    source_released: status.source_released,
+                },
+                Phase::Reserved | Phase::Capturing | Phase::Publishing | Phase::Captured => {
+                    State::Pending
+                }
+            },
+        };
+        VolumeCaptureObservation::from_provider(binding, state)
     }
 
     pub async fn create_prepared_with_volumes(
@@ -1180,14 +1284,22 @@ async fn dispatch(
         DriverCall::VolumeSnapshotInspect { handle, capture } => {
             serde_json::to_value(engine.volume_snapshot_read(&handle, capture, false).await?)
         }
-        DriverCall::VolumeSnapshotPublication { request } => {
-            serde_json::to_value(engine.volume_snapshot_publication(&request).await?)
-        }
+        DriverCall::VolumeSnapshotPublication {
+            request,
+            expected_store,
+        } => serde_json::to_value(
+            engine
+                .volume_snapshot_publication(&request, expected_store)
+                .await?,
+        ),
         DriverCall::VolumeSnapshotBind { request } => {
             serde_json::to_value(engine.bind_volume_capture(&request)?)
         }
         DriverCall::VolumeSnapshotCloseUnstarted { binding } => {
             serde_json::to_value(engine.close_unstarted_volume_capture(binding).await?)
+        }
+        DriverCall::VolumeSnapshotDrive { binding, action } => {
+            serde_json::to_value(engine.volume_snapshot_drive(&binding, action).await?)
         }
         DriverCall::VolumeSnapshotCollect { handle, capture } => {
             serde_json::to_value(engine.volume_snapshot_read(&handle, capture, true).await?)

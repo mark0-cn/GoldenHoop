@@ -6,8 +6,8 @@ use crate::volumes::snapshot::{
     VolumeSnapshotPhase, VolumeSnapshotStatus, VolumeSnapshotStore,
 };
 use goldenhoop_runtime::volume_snapshots::{
-    VolumeCaptureArtifact, VolumeCaptureBinding, VolumeCaptureReady, VolumeCaptureRefusalReceipt,
-    VolumeCaptureRequest,
+    VolumeCaptureAction, VolumeCaptureArtifact, VolumeCaptureBinding, VolumeCaptureReady,
+    VolumeCaptureRefusalReceipt, VolumeCaptureRequest, VolumeCaptureRuntime,
 };
 
 fn known_error(error: Box<dyn std::error::Error + Send + Sync>) -> ApiError {
@@ -64,6 +64,25 @@ fn bound_hold(
 }
 
 impl NativeEngine {
+    fn capture_store(
+        &self,
+        expected_store: Option<Uuid>,
+        allow_new: bool,
+    ) -> Result<VolumeSnapshotStore> {
+        let store = self
+            .inner
+            .cfg
+            .volume_snapshot_store(expected_store.is_none() && allow_new)?;
+        if expected_store.is_some_and(|expected| expected != store.store_id()) {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "original volume snapshot store was replaced",
+            )
+            .into());
+        }
+        Ok(store)
+    }
+
     fn original_worker_volume_source(&self, request: &VolumeCaptureRequest) -> Result<VmJournal> {
         request.validate()?;
         let record = self.for_handle(&request.source)?;
@@ -89,7 +108,7 @@ impl NativeEngine {
             self.original_worker_volume_source(request)?;
             // Install/probe provisions this store. Binding and reconciliation
             // cannot manufacture a new store after a missing or lost intent.
-            let store = self.inner.cfg.volume_snapshot_store(false)?;
+            let store = self.capture_store(None, false)?;
             let binding = VolumeCaptureBinding {
                 request: request.clone(),
                 store: store.store_id(),
@@ -118,14 +137,7 @@ impl NativeEngine {
                     )
                 })?;
             let record = self.original_worker_volume_source(request)?;
-            let store = self.inner.cfg.volume_snapshot_store(false)?;
-            if store.store_id() != binding.store {
-                return Err(ApiError::new(
-                    ErrorCode::Conflict,
-                    "original volume snapshot store was replaced",
-                )
-                .into());
-            }
+            let store = self.capture_store(Some(binding.store), false)?;
             if record
                 .volume_snapshot_hold
                 .is_some_and(|hold| hold.capture == request.capture)
@@ -197,6 +209,17 @@ impl NativeEngine {
         capture: Uuid,
         allow_new: bool,
     ) -> std::result::Result<VolumeSnapshotStatus, ApiError> {
+        self.capture_bound_volume_snapshot(handle, capture, allow_new, None)
+            .await
+    }
+
+    async fn capture_bound_volume_snapshot(
+        &self,
+        handle: &RuntimeHandle,
+        capture: Uuid,
+        allow_new: bool,
+        expected_store: Option<Uuid>,
+    ) -> std::result::Result<VolumeSnapshotStatus, ApiError> {
         let result: Result<VolumeSnapshotStatus> = async {
             capture_id(capture)?;
             let before = self.for_handle(handle)?;
@@ -207,10 +230,10 @@ impl NativeEngine {
                 )
                 .into());
             }
-            let store = self
-                .inner
-                .cfg
-                .volume_snapshot_store(allow_new && before.volume_snapshot_hold.is_none())?;
+            let store = self.capture_store(
+                expected_store,
+                allow_new && before.volume_snapshot_hold.is_none(),
+            )?;
             let hold = bound_hold(&before, &store, capture)?;
             let original = store.intent(capture)?;
             if let Some(intent) = &original {
@@ -311,6 +334,57 @@ impl NativeEngine {
         result.map_err(known_error)
     }
 
+    pub(in crate::lifecycle) async fn volume_snapshot_drive(
+        &self,
+        binding: &VolumeCaptureBinding,
+        action: VolumeCaptureAction,
+    ) -> std::result::Result<super::super::manager::VolumeDrive, ApiError> {
+        use super::super::manager::{VolumeDrive, VolumeDriveOutcome};
+        binding.validate()?;
+        let request = &binding.request;
+        self.original_worker_volume_source(request)
+            .map_err(known_error)?;
+        let source = &request.source;
+        let id = request.capture;
+        let expected_store = Some(binding.store);
+        let status = match action {
+            VolumeCaptureAction::Start | VolumeCaptureAction::Reconcile => {
+                self.capture_bound_volume_snapshot(
+                    source,
+                    id,
+                    action == VolumeCaptureAction::Start,
+                    expected_store,
+                )
+                .await
+            }
+            VolumeCaptureAction::Collect => {
+                self.read_bound_volume_snapshot(source, id, true, expected_store)
+                    .await
+            }
+        };
+        let outcome = match status {
+            Ok(status) => VolumeDriveOutcome::Status(status),
+            // A lookup cannot establish that an unacknowledged Start has no
+            // current or future effects. Only the exclusive closed claim can.
+            Err(error)
+                if action == VolumeCaptureAction::Reconcile
+                    && matches!(error.code, ErrorCode::NotFound | ErrorCode::InvalidState) =>
+            {
+                let Some(receipt) = self.close_unstarted_volume_capture(binding.clone()).await?
+                else {
+                    return Err(error);
+                };
+                VolumeDriveOutcome::Refused(receipt)
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(VolumeDrive {
+            store: binding.store,
+            request_sha256: request.fingerprint()?,
+            outcome,
+        })
+    }
+
     async fn run_volume_snapshot(
         &self,
         handle: &RuntimeHandle,
@@ -389,9 +463,20 @@ impl NativeEngine {
         capture: Uuid,
         collect: bool,
     ) -> std::result::Result<VolumeSnapshotStatus, ApiError> {
+        self.read_bound_volume_snapshot(handle, capture, collect, None)
+            .await
+    }
+
+    async fn read_bound_volume_snapshot(
+        &self,
+        handle: &RuntimeHandle,
+        capture: Uuid,
+        collect: bool,
+        expected_store: Option<Uuid>,
+    ) -> std::result::Result<VolumeSnapshotStatus, ApiError> {
         let result: Result<VolumeSnapshotStatus> = async {
             capture_id(capture)?;
-            let store = self.inner.cfg.volume_snapshot_store(false)?;
+            let store = self.capture_store(expected_store, false)?;
             let _source = if collect {
                 Some(
                     self.vm_lock(handle.sandbox_id)
@@ -435,13 +520,19 @@ impl NativeEngine {
     pub(in crate::lifecycle) async fn volume_snapshot_publication(
         &self,
         request: &VolumeCaptureRequest,
+        expected_store: Option<Uuid>,
     ) -> std::result::Result<super::super::manager::VolumePublication, ApiError> {
         let result: Result<_> = async {
             let request_sha256 = request.fingerprint()?;
-            let cfg = &self.inner.cfg;
             let record = self.original_worker_volume_source(request)?;
+            let store = self.capture_store(expected_store, false)?;
             let observed = self
-                .volume_snapshot_read(&request.source, request.capture, false)
+                .read_bound_volume_snapshot(
+                    &request.source,
+                    request.capture,
+                    false,
+                    Some(store.store_id()),
+                )
                 .await?;
             let reference = match observed.reference {
                 Some(reference)
@@ -457,7 +548,6 @@ impl NativeEngine {
                     .into());
                 }
             };
-            let store = cfg.volume_snapshot_store(false)?;
             let lease = store.read(&reference)?;
             let manifest = lease.manifest();
             record.bind_volume_snapshot(&manifest.intent)?;
@@ -493,11 +583,29 @@ impl NativeEngine {
                     })
                 })
                 .collect::<std::result::Result<Vec<_>, _>>()?;
-            VolumeCaptureReady::from_provider(request, reference.clone(), artifacts.clone())?;
+            let binding = VolumeCaptureBinding {
+                request: request.clone(),
+                store: store.store_id(),
+            };
+            let runtime = VolumeCaptureRuntime {
+                architecture: std::env::consts::ARCH.into(),
+                version: format!(
+                    "firecracker-{}-volumes-v1",
+                    crate::api::SUPPORTED_VMM_VERSION
+                ),
+            };
+            VolumeCaptureReady::from_provider(
+                &binding,
+                reference.clone(),
+                artifacts.clone(),
+                runtime.clone(),
+            )?;
             Ok(super::super::manager::VolumePublication {
+                store: binding.store,
                 request_sha256,
                 reference,
                 artifacts,
+                runtime,
             })
         }
         .await;
