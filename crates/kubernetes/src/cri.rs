@@ -35,6 +35,31 @@ const CONTAINER_EXITED: i32 = 2;
 const SANDBOX_READY: i32 = 0;
 const SANDBOX_NOTREADY: i32 = 1;
 
+#[derive(Clone, Copy)]
+enum RuntimeFlavor {
+    Gvisor,
+    #[cfg(target_arch = "x86_64")]
+    KataQemu,
+}
+
+impl RuntimeFlavor {
+    fn containerd_runtime(self) -> &'static str {
+        match self {
+            Self::Gvisor => RUNSC,
+            #[cfg(target_arch = "x86_64")]
+            Self::KataQemu => "io.containerd.kata-qemu-runtime-rs.v2",
+        }
+    }
+
+    fn handler(self) -> &'static str {
+        match self {
+            Self::Gvisor => LOOPBACK_HANDLER,
+            #[cfg(target_arch = "x86_64")]
+            Self::KataQemu => crate::kata::KATA_QEMU_HANDLER,
+        }
+    }
+}
+
 pub(crate) struct Cri(Grpc<Channel>);
 
 impl Cri {
@@ -131,6 +156,7 @@ impl Cri {
                 &target.name,
                 &target.pod_uid,
                 &target.container_id,
+                RuntimeFlavor::Gvisor,
             )
             .await?;
         if status.state != CONTAINER_RUNNING
@@ -143,6 +169,7 @@ impl Cri {
                     &target.name,
                     &target.pod_uid,
                     &info.sandbox_id,
+                    RuntimeFlavor::Gvisor,
                 )
                 .await?
                 != SANDBOX_READY
@@ -164,6 +191,7 @@ impl Cri {
                 &target.allocation,
                 &uid,
                 &exit.container_id,
+                RuntimeFlavor::Gvisor,
             )
             .await?;
         if status.state != CONTAINER_EXITED
@@ -177,6 +205,7 @@ impl Cri {
                     &target.allocation,
                     &uid,
                     &info.sandbox_id,
+                    RuntimeFlavor::Gvisor,
                 )
                 .await?
                 != SANDBOX_NOTREADY
@@ -187,12 +216,38 @@ impl Cri {
         Ok(())
     }
 
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) async fn running_kata_sandbox(
+        &mut self,
+        namespace: &str,
+        name: &str,
+        uid: &str,
+        container_id: &str,
+    ) -> Result<String, NodeExecError> {
+        let flavor = RuntimeFlavor::KataQemu;
+        let (status, info) = self
+            .exact_container(namespace, name, uid, container_id, flavor)
+            .await?;
+        if status.state != CONTAINER_RUNNING
+            || status.started_at <= 0
+            || status.finished_at != 0
+            || self
+                .sandbox_state(namespace, name, uid, &info.sandbox_id, flavor)
+                .await?
+                != SANDBOX_READY
+        {
+            return Err(NodeExecError::RuntimeIdentity);
+        }
+        Ok(info.sandbox_id)
+    }
+
     async fn exact_container(
         &mut self,
         namespace: &str,
         name: &str,
         uid: &str,
         container_id: &str,
+        flavor: RuntimeFlavor,
     ) -> Result<(ContainerStatus, ContainerInfo), NodeExecError> {
         let reported: ContainerStatusResponse = self
             .call(
@@ -227,7 +282,10 @@ impl Cri {
             .get("info")
             .and_then(|json| serde_json::from_str(json).ok())
             .ok_or(NodeExecError::RuntimeIdentity)?;
-        if !native_id(&info.sandbox_id) || info.removing || info.runtime_type != RUNSC {
+        if !native_id(&info.sandbox_id)
+            || info.removing
+            || info.runtime_type != flavor.containerd_runtime()
+        {
             return Err(NodeExecError::RuntimeIdentity);
         }
         Ok((status, info))
@@ -239,6 +297,7 @@ impl Cri {
         name: &str,
         uid: &str,
         sandbox_id: &str,
+        flavor: RuntimeFlavor,
     ) -> Result<i32, NodeExecError> {
         let sandbox: SandboxStatusResponse = self
             .call(
@@ -253,7 +312,7 @@ impl Cri {
         let sandbox = sandbox.status.ok_or(NodeExecError::RuntimeIdentity)?;
         if sandbox.id != sandbox_id
             || sandbox.created_at <= 0
-            || sandbox.runtime_handler != LOOPBACK_HANDLER
+            || sandbox.runtime_handler != flavor.handler()
             || !sandbox.metadata.is_some_and(|meta| {
                 meta.uid == uid && meta.name == name && meta.namespace == namespace
             })

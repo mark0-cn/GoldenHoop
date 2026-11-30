@@ -39,6 +39,8 @@ mod agent;
 mod server;
 
 pub use server::NodeWorker;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use server::runtime_identity;
 
 const SERVICE: &str = "goldenhoop.node.v1.NodeExecution";
 const METHOD: &str = "/goldenhoop.node.v1.NodeExecution/Execute";
