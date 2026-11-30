@@ -12,7 +12,8 @@ use crate::{
     control::{
         GUEST_CONTROL_VERSION, GuestAuthorityInfo, GuestAuthorityTransfer, GuestBarrierInfo,
         GuestBarrierPhase, GuestControlInfo, GuestControlRequest, GuestRootfsBarrierInfo,
-        GuestRpcRequest,
+        GuestRpcRequest, GuestVolumeBarrierInfo, GuestVolumeBarrierOperation,
+        volume_boot::GuestVolumeMountReport,
     },
     models::InstanceState,
     vsock::{MAX_AGENT_FRAME, parse_connect_ack, read_frame},
@@ -245,6 +246,61 @@ impl AgentClient {
                 DispatchState::Uncertain,
                 ErrorCode::BackendUnavailable,
                 "rootfs barrier has no confirmed requested phase",
+            ));
+        }
+        Ok(info)
+    }
+
+    /// Observe a barrier on the exact data mounts previously acknowledged by
+    /// this guest. The caller owns snapshot intent, host copies and recovery.
+    pub async fn volume_barrier(
+        &self,
+        original: &GuestVolumeMountReport,
+        barrier: uuid::Uuid,
+        operation: GuestVolumeBarrierOperation,
+    ) -> Result<GuestVolumeBarrierInfo, CallError> {
+        let generation = self.api.peer_identity().instance;
+        if barrier.is_nil()
+            || original.plan.generation != generation
+            || original.validate(&original.plan).is_err()
+        {
+            return Err(CallError::new(
+                DispatchState::NotSent,
+                ErrorCode::InvalidRequest,
+                "volume barrier differs from the authenticated VM or original mounts",
+            ));
+        }
+        if self.control_info().await?.volumes.as_ref() != Some(original) {
+            return Err(CallError::new(
+                DispatchState::NotSent,
+                ErrorCode::Conflict,
+                "original data mounts are absent or changed before volume barrier dispatch",
+            ));
+        }
+        let info: GuestVolumeBarrierInfo = self
+            .exchange(&GuestControlRequest::VolumeBarrier {
+                generation,
+                barrier,
+                operation,
+            })
+            .await?;
+        info.validate(original, barrier).map_err(|message| {
+            CallError::new(
+                DispatchState::Uncertain,
+                ErrorCode::BackendUnavailable,
+                message,
+            )
+        })?;
+        let expected = match operation {
+            GuestVolumeBarrierOperation::Quiesce => Some(GuestBarrierPhase::Quiesced),
+            GuestVolumeBarrierOperation::Status => None,
+            GuestVolumeBarrierOperation::Thaw => Some(GuestBarrierPhase::Resumed),
+        };
+        if expected.is_some_and(|phase| info.phase != phase) {
+            return Err(CallError::new(
+                DispatchState::Uncertain,
+                ErrorCode::BackendUnavailable,
+                "volume barrier has no confirmed requested phase",
             ));
         }
         Ok(info)

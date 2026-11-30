@@ -1,5 +1,22 @@
 # Progress
 
+The private Firecracker guest control can now fence the original data mount
+set for a volume-only capture. PID1 drains agent admission, freezes the
+workload cgroup and freezes the verified writable ext4 mounts in boot slot
+order. Read-only mounts are verified and receive no freeze ioctl. Receipts
+bind the original generation and every mounted device. Recovery thaws the same
+writable mounts in reverse order, preserves uncertain ownership, and prevents
+the same operation from being captured again after release. A memory or rootfs
+barrier cannot overlap this operation. The [pinned ext4 implementation](https://github.com/gregkh/linux/blob/v6.18.62/fs/ext4/super.c#L6025-L6078)
+informs the barrier; it does not prove that a new mount mode will work.
+
+[Local Linux evidence](evidence/m4-native-volume-snapshot-barrier-linux.json)
+passes 198 Firecracker and guest-init tests, workspace format and strict
+all-target Clippy checks, with no generated image or container. The two new
+control receipt tests also pass on Windows. This increment does not yet have
+physical guest freeze acceptance, and it has no snapshot object, restore,
+public volume capability or combined M4 acceptance.
+
 Configured Firecracker volumes pass all 17 original hardware cases
 in [KVM run 46344941241](evidence/m4-native-volume-mount-46344941241-archive.json), with Complete collection and
 [full CI 46342352696](evidence/m4-native-volume-mount-ci-46342352696.json). Eight 48-byte names boot with

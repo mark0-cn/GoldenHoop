@@ -415,6 +415,16 @@ async fn proxy(
         .is_some()
     {
         let control: GuestControlRequest = serde_json::from_slice(&request)?;
+        if matches!(control, GuestControlRequest::VolumeBarrier { .. }) {
+            let mounted = volumes
+                .as_deref()
+                .ok_or_else(|| invalid("data volume barrier requires original mounted volumes"))?;
+            let info = barrier.volume_request(control, mounted).await?;
+            let mut reply = serde_json::to_vec(&info)?;
+            reply.push(b'\n');
+            host.get_mut().write_all(&reply).await?;
+            return host.get_mut().shutdown().await;
+        }
         if matches!(
             control,
             GuestControlRequest::RootfsQuiesce { .. }
