@@ -1,0 +1,636 @@
+{
+  "expected_reports": 91,
+  "failures": [
+    "same-run artifact download did not complete",
+    "artifacts: failure",
+    "kvm_agent: failure",
+    "kvm_core: failure",
+    "memory_cut: failure",
+    "memory_restore: failure",
+    "network: cancelled",
+    "rootfs_coldboot: failure",
+    "runtime: failure",
+    "software: failure",
+    "volume_kvm: failure",
+    "agent-runc/agent-runc.json: required artifact file missing or not regular",
+    "agent-runc/api-runc.json: required artifact file missing or not regular",
+    "agent-runc/context-probe-runc.json: required artifact file missing or not regular",
+    "agent-runc/contexts-missing-runc.json: required artifact file missing or not regular",
+    "agent-runc/contexts-runc.json: required artifact file missing or not regular",
+    "agent-runc/driver-runc.json: required artifact file missing or not regular",
+    "agent-runc/isolated-probe-runc.json: required artifact file missing or not regular",
+    "agent-runc/kernel-runc.json: required artifact file missing or not regular",
+    "agent-runc/language-probe-runc.json: required artifact file missing or not regular",
+    "agent-runc/languages-runc.json: required artifact file missing or not regular",
+    "agent-runsc/api-runsc.json: required artifact file missing or not regular",
+    "network-prerequisites/policy-readback.json: required artifact file missing or not regular",
+    "network-prerequisites/worker-network-recovery.json: required artifact file missing or not regular",
+    "api-s3/api-s3.json: required artifact file missing or not regular",
+    "firecracker-continuation/firecracker-continuation.json: contract outcome differs",
+    "firecracker-agent-tasks/firecracker-agent-tasks.json: contract outcome differs",
+    "firecracker-managed-restore/firecracker-managed-restore.json: contract outcome differs",
+    "firecracker-restore-cut/firecracker-restore-cut.json: contract outcome differs",
+    "firecracker-rootfs-coldboot/firecracker-rootfs-coldboot.json: contract outcome differs",
+    "firecracker-native-volumes/firecracker-native-volumes.json: contract outcome differs"
+  ],
+  "jobs": {
+    "artifacts": "failure",
+    "image_boot": "success",
+    "image_placement": "success",
+    "image_prepare": "success",
+    "image_recovery": "success",
+    "kvm_agent": "failure",
+    "kvm_core": "failure",
+    "kvm_prerequisites": "success",
+    "memory_cut": "failure",
+    "memory_prepared": "success",
+    "memory_public": "success",
+    "memory_restore": "failure",
+    "network": "cancelled",
+    "rootfs_barrier": "success",
+    "rootfs_coldboot": "failure",
+    "rootfs_inspection": "success",
+    "rootfs_prepared": "success",
+    "rootfs_public": "success",
+    "runtime": "failure",
+    "software": "failure",
+    "template_allocation": "success",
+    "template_catalog": "success",
+    "template_pins": "success",
+    "template_startup": "success",
+    "volume_aliases": "success",
+    "volume_backing": "success",
+    "volume_formatter": "success",
+    "volume_kvm": "failure"
+  },
+  "reports": {
+    "agent-runsc/agent-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "runtime",
+      "result": "passed",
+      "sha256": "76489614a1a94a6cc4b493f7155a3df1ce18cb43cab192cbd07e9d65155552d3",
+      "verified_source_inputs": 474
+    },
+    "agent-runsc/context-probe-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "runtime",
+      "result": "passed",
+      "sha256": "1339d74b923afdcec74f9e36c079d9822ce779a45843d450c2e07c02136b407b",
+      "verified_source_inputs": 509
+    },
+    "agent-runsc/contexts-missing-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "runtime",
+      "result": "passed",
+      "sha256": "588521613ecf245e6f5eeadf6391f97eaaa622c3d02a74caa664e2fb94d904f8",
+      "verified_source_inputs": 476
+    },
+    "agent-runsc/contexts-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "runtime",
+      "result": "passed",
+      "sha256": "299083945cd635cbe13c690b4cf0a518b14ab760d1f4548e8154be8abca74de3",
+      "verified_source_inputs": 476
+    },
+    "agent-runsc/driver-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "runtime",
+      "result": "passed",
+      "sha256": "a841867d85e95ed157f71a292226b722434de3da4e9ae7dec30ad278472537d1",
+      "verified_source_inputs": 473
+    },
+    "agent-runsc/isolated-probe-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "runtime",
+      "result": "passed",
+      "sha256": "195183a67c727848d8d3f4872b5fc04061ca59b79abb9dce6db12f43bbcd04b6",
+      "verified_source_inputs": 503
+    },
+    "agent-runsc/kernel-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "runtime",
+      "result": "passed",
+      "sha256": "9f5ecd6566b8af73da2bd00bc586f43b2cc525f6dfa23651ad4e95d3c08bd608",
+      "verified_source_inputs": 11
+    },
+    "agent-runsc/language-probe-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "runtime",
+      "result": "passed",
+      "sha256": "9046df43cb3c5d01c66787f9bb8caa2c214615882fa881875001ff666d47519a",
+      "verified_source_inputs": 509
+    },
+    "agent-runsc/languages-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "runtime",
+      "result": "passed",
+      "sha256": "7739802684b3c23a667eb647e715cd1fc4096226223a6d0add0318ff969784d0",
+      "verified_source_inputs": 486
+    },
+    "artifact-s3/artifact-s3.json": {
+      "expected_outcome": "passed",
+      "job": "artifacts",
+      "result": "passed",
+      "sha256": "180b12978b3ccfc40df7ba5f8b8dff7bff0abb91fb28e6c80751f6ff50b87632",
+      "verified_source_inputs": 10
+    },
+    "firecracker-agent-tasks/firecracker-agent-tasks.json": {
+      "expected_outcome": "passed",
+      "job": "kvm_agent",
+      "result": "failed",
+      "sha256": "4e18225056d336de4679ddb04937cd67bcc9c1efe753509060866b22a6398dac"
+    },
+    "firecracker-continuation/firecracker-cgroup-build.json": {
+      "expected_outcome": "passed",
+      "job": "kvm_core",
+      "result": "passed",
+      "sha256": "9b17a1a9db832d5625e18282b64873cfa9c758e91f4b3e300a2a99ac248466f8",
+      "verified_source_inputs": 516
+    },
+    "firecracker-continuation/firecracker-continuation.json": {
+      "expected_outcome": "passed",
+      "job": "kvm_core",
+      "result": "failed",
+      "sha256": "f40f9492cb1cfcd625386ae45fb795992bbadf595c92a1bfa58b8dc66ed71d9a"
+    },
+    "firecracker-image-placement/firecracker-cgroup-build.json": {
+      "expected_outcome": "passed",
+      "job": "image_placement",
+      "result": "passed",
+      "sha256": "8a12fe38766633f8e6406245fd7373b89b6f57c4ddd4d59c0bfa453739e1a0c0",
+      "verified_source_inputs": 516
+    },
+    "firecracker-image-placement/firecracker-image-placement.json": {
+      "expected_outcome": "passed",
+      "job": "image_placement",
+      "result": "passed",
+      "sha256": "a3b8d89038124766f480a25262e3abdeea1511e5476474526a247229118edadd",
+      "verified_source_inputs": 558
+    },
+    "firecracker-managed-restore/firecracker-managed-restore.json": {
+      "expected_outcome": "passed",
+      "job": "memory_restore",
+      "result": "failed",
+      "sha256": "35510c0182e4f45c9b5b330ace7f78d42ef288c06c0e6310d0060ecc5c91fd90"
+    },
+    "firecracker-memory-prepared/firecracker-memory-prepared.json": {
+      "expected_outcome": "passed",
+      "job": "memory_prepared",
+      "result": "passed",
+      "sha256": "62e068a9c1c01e11fa7757e33435204a9ae2d2eaaa7e39187937a35951f3c673",
+      "verified_source_inputs": 564
+    },
+    "firecracker-memory-public/firecracker-memory-public.json": {
+      "expected_outcome": "passed",
+      "job": "memory_public",
+      "result": "passed",
+      "sha256": "ba80e3e73f856b6403d0f84519513e9048e3e4c845ce670afc2ebb8ef541e64e",
+      "verified_source_inputs": 547
+    },
+    "firecracker-native-volumes/firecracker-native-volumes.json": {
+      "expected_outcome": "passed",
+      "job": "volume_kvm",
+      "result": "failed",
+      "sha256": "ce3805a7343a6dd79f923b015cce4b01f74e71cbaa52a465276d0e01bc0185c9"
+    },
+    "firecracker-prerequisites/firecracker-prerequisites.json": {
+      "expected_outcome": "passed",
+      "job": "kvm_prerequisites",
+      "result": "passed",
+      "sha256": "c94f7f4ab13d3c53972aa9cf62caf168fdf0eaf1b0ac00271193291ac2b3cf18",
+      "verified_source_inputs": 125
+    },
+    "firecracker-restore-cut/firecracker-restore-cut.json": {
+      "expected_outcome": "passed",
+      "job": "memory_cut",
+      "result": "failed",
+      "sha256": "d38942bd3d6476538cad66132c4d22b02134ce8bd992b41187f13ec581ec0964"
+    },
+    "firecracker-rootfs-barrier/firecracker-rootfs-barrier.json": {
+      "expected_outcome": "passed",
+      "job": "rootfs_barrier",
+      "result": "passed",
+      "sha256": "69c3279036ff0476a2f534995311875dd5bd90de302b4e64ad4f59fd682fd98c",
+      "verified_source_inputs": 529
+    },
+    "firecracker-rootfs-coldboot/firecracker-rootfs-coldboot.json": {
+      "expected_outcome": "passed",
+      "job": "rootfs_coldboot",
+      "result": "failed",
+      "sha256": "57e0221245b1db3d2da4307211673aaf6a698c139e38f5e72e167424688a0ed5"
+    },
+    "firecracker-rootfs-prepared/firecracker-rootfs-prepared.json": {
+      "expected_outcome": "passed",
+      "job": "rootfs_prepared",
+      "result": "passed",
+      "sha256": "7dea90f56c358e77579533f810531fecff27e4806484d6cab0f9f1bcfdf28294",
+      "verified_source_inputs": 561
+    },
+    "firecracker-rootfs-public/firecracker-rootfs-public.json": {
+      "expected_outcome": "passed",
+      "job": "rootfs_public",
+      "result": "passed",
+      "sha256": "e201f7707a0f857d31fb36542463f5f0ddffdc0f04bdadc429fd5d3716c4be4a",
+      "verified_source_inputs": 557
+    },
+    "firecracker-template-allocation/firecracker-template-allocation.json": {
+      "expected_outcome": "passed",
+      "job": "template_allocation",
+      "result": "passed",
+      "sha256": "f953149d4d39a7991d2a363fa94b03fe040462170aae891c26f97e09e85be6d3",
+      "verified_source_inputs": 564
+    },
+    "firecracker-template-catalog/firecracker-template-catalog.json": {
+      "expected_outcome": "passed",
+      "job": "template_catalog",
+      "result": "passed",
+      "sha256": "1c20702271d1d8d7dca3376ac08242a6e11c0d51a00baf56882f5a3d9a4cabba",
+      "verified_source_inputs": 563
+    },
+    "firecracker-template-pins/firecracker-template-pins.json": {
+      "expected_outcome": "passed",
+      "job": "template_pins",
+      "result": "passed",
+      "sha256": "1d54c71f6ccc32a4641e1423700602c3a6b66742ca17fb5e0b0d503fe672b837",
+      "verified_source_inputs": 563
+    },
+    "firecracker-template-startup/firecracker-template-startup.json": {
+      "expected_outcome": "passed",
+      "job": "template_startup",
+      "result": "passed",
+      "sha256": "b88624027dbcf146874aa21ce8b12a090a1e9c1388e1064664a21276818994a3",
+      "verified_source_inputs": 568
+    },
+    "image-prepare-runsc/image-prepare-runsc-trace.json": {
+      "expected_outcome": "diagnostic",
+      "job": "image_prepare",
+      "result": "passed",
+      "sha256": "76dd456b9087177bd6a2524b4c3f19dc832a8b8a9814fbb8e9a77885768e65ed",
+      "verified_source_inputs": 2
+    },
+    "image-prepare-runsc/image-prepare-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "image_prepare",
+      "result": "passed",
+      "sha256": "659d60f0d9b5c7c94baa3293c7447b63068b294b44b7472b7e81b94a876badd7",
+      "verified_source_inputs": 517
+    },
+    "image-prepared-guest/image-prepared-guest.json": {
+      "expected_outcome": "passed",
+      "job": "image_boot",
+      "result": "passed",
+      "sha256": "02a61c00819ecb5655f4785e3e5b076512cde00a455dae54de9965ee5a4d57b0",
+      "verified_source_inputs": 521
+    },
+    "image-recovery-runsc/image-recovery-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "image_recovery",
+      "result": "passed",
+      "sha256": "ac4404f2879a2fe43ce0ec829a6fa76248e5a84838c23dec3ce5429b330c7324",
+      "verified_source_inputs": 518
+    },
+    "native-volume-prepared-mounts/native-volume-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "volume_aliases",
+      "result": "passed",
+      "sha256": "249c557edcde4463d40bac45c3494f54da36b3725ae72146af0b69325b4b4031",
+      "verified_source_inputs": 519
+    },
+    "native-volume-runsc/native-volume-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "volume_backing",
+      "result": "passed",
+      "sha256": "5d38359a9108d8797d59ff50b0127754e0f51e582d399a17a5beb30c13620bdf",
+      "verified_source_inputs": 519
+    },
+    "network-ipv4-runc/credential-broker-runc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "ff038d9b46f3982f3872369714f00ad5ef7119a4e19187959e0be758be9adec8",
+      "verified_source_inputs": 508
+    },
+    "network-ipv4-runc/destination-runc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "425f585a8c6c30846346bd74ee4c59815a03949b03b6751c83521e3d557fed15",
+      "verified_source_inputs": 87
+    },
+    "network-ipv4-runc/dns-recovery-runc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "22fc652900ceca429e0cb166617fda127d9862d608857403fc11741b711b2edf",
+      "verified_source_inputs": 289
+    },
+    "network-ipv4-runc/effective-policy-runc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "7b3524d61816c310c262e66d94460a10ce669b63abf85d3672a28a975573cfff",
+      "verified_source_inputs": 290
+    },
+    "network-ipv4-runc/egress-embedded-runc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "a0851094b5290eba4339797c84377748bf677d84dba20f7f4bef8b062e2b7b55",
+      "verified_source_inputs": 79
+    },
+    "network-ipv4-runc/egress-runc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "21022c7ce7e2ad14be879c8bfad50486dca91890521fa2e733f70fecea0cc041",
+      "verified_source_inputs": 79
+    },
+    "network-ipv4-runc/ethernet-runc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "12798a20ad2aac0192060178441255d1519272f60e452718fa9ebf538f6609c4",
+      "verified_source_inputs": 81
+    },
+    "network-ipv4-runc/guarded-bootstrap-runc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "cf2fd0a8c65b0a212095c87fd56a3a250ccc2aca22727c6c5a23785a0cd13da2",
+      "verified_source_inputs": 287
+    },
+    "network-ipv4-runc/guarded-prepared-exit-runc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "a0dd355a1efed7aedd741d9195bfded7d4a9b9dc9487dab57c6c67f2f219e88d",
+      "verified_source_inputs": 287
+    },
+    "network-ipv4-runc/ipv6-runc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "e889809707755987900470d0c7258eb3fbd6713412229c64ffc1d42de49db19f",
+      "verified_source_inputs": 83
+    },
+    "network-ipv4-runc/network-ipv4-runc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "8a760d10a0e4fe3f79b3b94bc3aad5a36bbfaab29f513b2ce5f527024d1e3a30",
+      "verified_source_inputs": 3
+    },
+    "network-ipv4-runc/public-network-create-runc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "d10825200f7663ef844880a7490e83775a01436fd947c785023e702c28c596b8",
+      "verified_source_inputs": 505
+    },
+    "network-ipv4-runc/public-network-policy-runc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "d5eb365a973a50ccff306954cf28f469f48353152907c6ae8566097aa772b63f",
+      "verified_source_inputs": 317
+    },
+    "network-ipv4-runc/source-runc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "8144b82c7de2fa02c630c5fe95e81629d417f820bd7cfe0ccd4fdc1a09461084",
+      "verified_source_inputs": 85
+    },
+    "network-ipv4-runc/worker-network-policy-runc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "75a7715d43d310064f3471ae22b4c46ded8a651fe36e08d10335bde710b679e3",
+      "verified_source_inputs": 288
+    },
+    "network-ipv4-runsc/credential-broker-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "6244ce29f07be527a54edbf656aa7b0c58a8df9b48fcebabf950618e51b4c19d",
+      "verified_source_inputs": 508
+    },
+    "network-ipv4-runsc/destination-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "57791a2a57901162ac547f113a93664a8b6add7c4aa0f0064da58f1ed7a961c1",
+      "verified_source_inputs": 87
+    },
+    "network-ipv4-runsc/dns-recovery-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "83916850a9eb28d3454ccc7d7734875f75dbcda3b9bbe114322a2ef0366a7217",
+      "verified_source_inputs": 289
+    },
+    "network-ipv4-runsc/effective-policy-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "2c4f6152b7c678b59856890cf460ba68efcdb8167614d523ebcc40c0c094c3ba",
+      "verified_source_inputs": 290
+    },
+    "network-ipv4-runsc/egress-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "5780033b45621f651894ca469f0d81c21027d2c643035e216035be1274c89b65",
+      "verified_source_inputs": 79
+    },
+    "network-ipv4-runsc/ethernet-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "69446d47c89a46bab61091b586267cd7959088b7379f7002b598f94785378205",
+      "verified_source_inputs": 81
+    },
+    "network-ipv4-runsc/guarded-bootstrap-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "d1a8c366aa55a8c641e0d030ca8b16fc824535b93e8000467a4ebb5fba7ba185",
+      "verified_source_inputs": 287
+    },
+    "network-ipv4-runsc/guarded-prepared-exit-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "331741e95e559d52c8d5ac5437c1bfc063301ea4274781697260536aa2660ca1",
+      "verified_source_inputs": 287
+    },
+    "network-ipv4-runsc/ipv6-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "6f26c9b52b2a9a38e1fc8ffc9d67676ebf650a80e9f2dc0d7c72ff89a065b587",
+      "verified_source_inputs": 83
+    },
+    "network-ipv4-runsc/network-ipv4-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "33c04d88396c98a10130c68e242c883681f4f16cf697f55ab6b52bc9b55cf763",
+      "verified_source_inputs": 3
+    },
+    "network-ipv4-runsc/public-network-create-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "001786cb0af3b2a56b42d0fbc6db4b75e1ec5e776b9b37cc0bfb1dc15a77e118",
+      "verified_source_inputs": 505
+    },
+    "network-ipv4-runsc/public-network-policy-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "37379343ae35c883809d9f49e66f9bb4c55ac16b344cfc87fe6e6c7b4595149e",
+      "verified_source_inputs": 317
+    },
+    "network-ipv4-runsc/source-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "5ce2bd81ec5e123cb87833e09d07ef523e7770ca334e719123b2438466421c65",
+      "verified_source_inputs": 85
+    },
+    "network-ipv4-runsc/worker-network-policy-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "ecf0e656d3923bd04c57336493f9f5323a11556ff435f1269cbf8e5a1a57ccc4",
+      "verified_source_inputs": 288
+    },
+    "network-prerequisites/credential-packet-path.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "87e49f73c5f50ab18255f30fcb52bc20ccfd4a99c2e8fe6acc0529b67230b06f",
+      "verified_source_inputs": 69
+    },
+    "network-prerequisites/credential-redirect-readback.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "f882e9c9d022b5b494a81d7a245c3e371d96048f03100bfebe5900af055ed6d9",
+      "verified_source_inputs": 48
+    },
+    "network-prerequisites/dns-set-staging.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "0f9a6646b604e0359a3b3c54fac70d217460aedb170cee7fde29ea579959aed4",
+      "verified_source_inputs": 70
+    },
+    "network-prerequisites/native-probe-create-loss.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "87eca77c11feaf930e5aca24963fe5c9ec07404f92e6d657f9746976900a1e60",
+      "verified_source_inputs": 288
+    },
+    "network-prerequisites/native-probe-reserve.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "e96ca9502abc3b200803e4991ecaa21ece6338fbd1cf5ecfa23a14e5845855ac",
+      "verified_source_inputs": 288
+    },
+    "network-prerequisites/native-probe-start-loss.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "84dd102a3501197a70d0e42b4b44deab9d8e3dd926a86a5199eb7d666a4c3658",
+      "verified_source_inputs": 288
+    },
+    "network-prerequisites/native-probe-table-blocked.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "636d06ede0a9b33fcd312aaa8e21f474e8f1593b074ea1fea021ece6304275d0",
+      "verified_source_inputs": 288
+    },
+    "network-prerequisites/network-prerequisites.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "885d5428b8d02afa3a873937f44efc32c7d065f73d84fb1721950ffbd234b52c",
+      "verified_source_inputs": 2
+    },
+    "network-prerequisites/network-provider.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "29a4caeb3a590de08c1be4e56b8ef4c6438baa2394aa170afa543d3f0c8f4684",
+      "verified_source_inputs": 286
+    },
+    "network-prerequisites/quarantine-readback.json": {
+      "expected_outcome": "passed",
+      "job": "network",
+      "result": "passed",
+      "sha256": "f4180c2ecdbe3bd75cd05d546b1ab9fbcc86570d67312ec8bf92d9c030607daf",
+      "verified_source_inputs": 285
+    },
+    "rootfs-inspection-runsc/rootfs-inspection-preflight.json": {
+      "expected_outcome": "passed",
+      "job": "rootfs_inspection",
+      "result": "passed",
+      "sha256": "bc4ca6de8927cae751540e9ac27eeec490c4d7d6595ab8d425b6a2c2797be056",
+      "verified_source_inputs": 517
+    },
+    "rootfs-inspection-runsc/rootfs-inspection-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "rootfs_inspection",
+      "result": "passed",
+      "sha256": "6c30ae8332148f77aed1fa984578bb0e35cb213063fdc77dec59c39abd51311f",
+      "verified_source_inputs": 517
+    },
+    "volume-format-parent-runsc/volume-format-parent-runsc.json": {
+      "expected_outcome": "passed",
+      "job": "volume_formatter",
+      "result": "passed",
+      "sha256": "03b3139c5a37cb2725c2ac045fe72bcc6e18b5ad523f266bdc4267d7ba401206",
+      "verified_source_inputs": 519
+    }
+  },
+  "required_jobs": [
+    "artifacts",
+    "image_boot",
+    "image_placement",
+    "image_prepare",
+    "image_recovery",
+    "kvm_agent",
+    "kvm_core",
+    "kvm_prerequisites",
+    "memory_cut",
+    "memory_prepared",
+    "memory_public",
+    "memory_restore",
+    "network",
+    "rootfs_barrier",
+    "rootfs_coldboot",
+    "rootfs_inspection",
+    "rootfs_prepared",
+    "rootfs_public",
+    "runtime",
+    "software",
+    "template_allocation",
+    "template_catalog",
+    "template_pins",
+    "template_startup",
+    "volume_aliases",
+    "volume_backing",
+    "volume_formatter",
+    "volume_kvm"
+  ],
+  "result": "failed",
+  "run_attempt": "1",
+  "run_id": "46399553688",
+  "source_commit": "ce5568ccec5e9dbb1b7c14233c1d278df1e96fdd",
+  "verified_reports": 71
+}

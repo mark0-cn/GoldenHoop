@@ -378,8 +378,10 @@ mod tests {
         await_stop_volume_observation(|| {
             tries += 1;
             if tries < 3 {
-                let mut busy = ApiError::new(ErrorCode::BackendUnavailable, "fixture lock busy");
-                busy.retryable = true;
+                let busy = ApiError::new(
+                    ErrorCode::BackendUnavailable,
+                    crate::volumes::VOLUME_METADATA_BUSY,
+                );
                 Err(busy.into())
             } else {
                 Ok(())
@@ -388,6 +390,18 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(tries, 3);
+        let mut tries = 0;
+        let error = await_stop_volume_observation(|| {
+            tries += 1;
+            Err(ApiError::new(ErrorCode::BackendUnavailable, "unrelated backend failure").into())
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(tries, 1);
+        assert_eq!(
+            error.downcast_ref::<ApiError>().unwrap().message,
+            "unrelated backend failure"
+        );
         let mut tries = 0;
         let error = await_stop_volume_observation(|| {
             tries += 1;

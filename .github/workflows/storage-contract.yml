@@ -2,8 +2,14 @@ name: Artifact backend contract
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      workspace_validated_in_stage:
+        type: boolean
+        default: false
 permissions:
   contents: read
+env:
+  VALIDATE_WORKSPACE: ${{ inputs.workspace_validated_in_stage && '0' || '1' }}
 jobs:
   s3:
     runs-on: ubuntu-latest
@@ -42,7 +48,7 @@ jobs:
       - run: python -m pip install httpx==0.28.1
       - name: Build the actual agent, API and clients
         run: |
-          docker build -f images/agent/Dockerfile -t goldenhoop-agent:test .
+          docker build --build-arg VALIDATE_WORKSPACE -f images/agent/Dockerfile -t goldenhoop-agent:test .
           cargo build --locked -p goldenhoop-control -p goldenhoop-cli
           cargo build --locked -p goldenhoop-client --example sdk_contract
       - name: Restore public Maven fixture dependencies
@@ -54,11 +60,18 @@ jobs:
           restore-keys: ${{ runner.os }}-goldenhoop-fixture-maven-v1-
       - name: Build the disposable six-language fixture
         shell: bash
+        env:
+          MAVEN_CACHE_HIT: ${{ steps.maven-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
           mkdir -p .test-work/maven-cache
-          docker build --build-context maven_seed=.test-work/maven-cache -f images/languages/Dockerfile -t goldenhoop-languages-fixture:test .
-          docker build --build-context maven_seed=.test-work/maven-cache -f images/languages/Dockerfile --target maven-cache-export --output type=local,dest=.test-work/maven-cache-export .
+          options=(--build-context maven_seed=.test-work/maven-cache)
+          if [[ "$MAVEN_CACHE_HIT" == true ]]; then
+            test -s .test-work/maven-cache/cache.tar
+            options+=(--build-arg MAVEN_OFFLINE=1)
+          fi
+          docker build "${options[@]}" -f images/languages/Dockerfile -t goldenhoop-languages-fixture:test .
+          docker build "${options[@]}" -f images/languages/Dockerfile --target maven-cache-export --output type=local,dest=.test-work/maven-cache-export .
           mv .test-work/maven-cache-export/cache.tar .test-work/maven-cache/cache.tar
           rmdir .test-work/maven-cache-export
       - name: Save public Maven dependencies before runtime tests

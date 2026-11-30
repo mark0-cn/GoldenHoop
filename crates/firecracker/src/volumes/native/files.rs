@@ -204,7 +204,7 @@ fn lock(file: &File, exclusive: bool) -> Result<()> {
         if e.kind() == io::ErrorKind::WouldBlock {
             let mut error = goldenhoop_protocol::ApiError::new(
                 goldenhoop_protocol::ErrorCode::BackendUnavailable,
-                "native volume metadata is busy; inspect the original operation",
+                crate::volumes::VOLUME_METADATA_BUSY,
             );
             error.retryable = true;
             error.into()

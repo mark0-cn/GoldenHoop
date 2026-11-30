@@ -7,7 +7,9 @@ permissions:
 jobs:
   agent:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # A cold runc build includes the root workspace checks. Keep sufficient
+    # time for the separate public API suite and the always-run cleanup.
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -30,8 +32,10 @@ jobs:
           sudo /usr/local/bin/runsc install
           sudo systemctl reload docker
           runsc --version
-      - name: Build and validate Linux Rust code
-        run: docker build --label dev.goldenhoop.build=ci-agent -f images/agent/Dockerfile -t goldenhoop-agent:test .
+      - name: Build the agent and validate the workspace in one Linux container
+        env:
+          VALIDATE_WORKSPACE: ${{ matrix.runtime == 'runc' && '1' || '0' }}
+        run: docker build --build-arg VALIDATE_WORKSPACE --label dev.goldenhoop.build=ci-agent -f images/agent/Dockerfile -t goldenhoop-agent:test .
       - name: Exercise the actual runtime
         run: python3 -B tests/agent_contract.py --runtime ${{ matrix.runtime }} --output evidence/agent-${{ matrix.runtime }}.json
       - uses: dtolnay/rust-toolchain@stable
@@ -62,7 +66,7 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install httpx==0.28.1
       - name: Build the disposable actual-kernel fixture
-        run: docker build -f images/kernel/Dockerfile -t goldenhoop-kernel-fixture:test .
+        run: docker build --build-arg VALIDATE_WORKSPACE=0 -f images/kernel/Dockerfile -t goldenhoop-kernel-fixture:test .
       - name: Verify the driver's explicit optional kernel capability probe
         env:
           GOLDENHOOP_TEST_RUNTIME: ${{ matrix.runtime }}
@@ -84,11 +88,18 @@ jobs:
           restore-keys: ${{ runner.os }}-goldenhoop-fixture-maven-v1-
       - name: Build the disposable six-language fixture
         shell: bash
+        env:
+          MAVEN_CACHE_HIT: ${{ steps.maven-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
           mkdir -p .test-work/maven-cache
-          docker build --build-context maven_seed=.test-work/maven-cache -f images/languages/Dockerfile -t goldenhoop-languages-fixture:test .
-          docker build --build-context maven_seed=.test-work/maven-cache -f images/languages/Dockerfile --target maven-cache-export --output type=local,dest=.test-work/maven-cache-export .
+          options=(--build-context maven_seed=.test-work/maven-cache)
+          if [[ "$MAVEN_CACHE_HIT" == true ]]; then
+            test -s .test-work/maven-cache/cache.tar
+            options+=(--build-arg MAVEN_OFFLINE=1)
+          fi
+          docker build "${options[@]}" -f images/languages/Dockerfile -t goldenhoop-languages-fixture:test .
+          docker build "${options[@]}" -f images/languages/Dockerfile --target maven-cache-export --output type=local,dest=.test-work/maven-cache-export .
           mv .test-work/maven-cache-export/cache.tar .test-work/maven-cache/cache.tar
           rmdir .test-work/maven-cache-export
       - name: Save public Maven dependencies before runtime tests
@@ -108,6 +119,7 @@ jobs:
           GOLDENHOOP_TEST_BACKEND_DIAGNOSTICS: '1'
         run: cargo run --locked --quiet -p goldenhoop-docker --example context_probe
       - name: Exercise API recovery, all language bindings and cleanup
+        timeout-minutes: 25
         env:
           GOLDENHOOP_TEST_BACKEND_DIAGNOSTICS: '1'
         run: python -B tests/api_contract.py --binary target/debug/goldenhoopd --rust-client target/debug/examples/sdk_contract --cli target/debug/goldenhoop --runtime ${{ matrix.runtime }} --kernel-image goldenhoop-languages-fixture:test --code-languages python java go typescript bash javascript --context-startup-observations --work-dir .test-work --output evidence/api-${{ matrix.runtime }}.json

@@ -10,6 +10,8 @@ import socket
 import time
 import uuid
 
+from firecracker_manager_fixture import inspect_checkpoint
+
 
 def exercise(root, cfg, manager, request, call, rpc, command, record, remove, handles, report):
     observed = report['observations']['managed_restore'] = {}
@@ -39,7 +41,7 @@ def exercise(root, cfg, manager, request, call, rpc, command, record, remove, ha
     while ready['phase']!='ready':
         assert ready['capture_outcome']=='pending' and time.monotonic()<until, ready
         time.sleep(.1)
-        ready=call({'operation':'checkpoint_inspect','capture':capture})
+        ready=inspect_checkpoint(call,capture,until)
     assert ready['capture_outcome']=='ready' and ready['content_verified']
     reference = ready['reference']
     assert ready['manifest']['source']['source_generation']==source_record['owner']['generation']
@@ -81,7 +83,7 @@ def exercise(root, cfg, manager, request, call, rpc, command, record, remove, ha
     manager.assert_parent(current)
     assert current['restore']['intent']['reference']==reference
     assert current['restore']['intent']['generation']==generation
-    status = call({'operation':'checkpoint_inspect','capture':capture})
+    status = inspect_checkpoint(call,capture,time.monotonic()+10)
     restored = status['restoration']; observed['activated'] = restored
     assert restored['phase']=='activated' and restored['outcome']=='activated'
     assert restored['producer']['process']==current['supervisor']
@@ -136,7 +138,7 @@ def exercise(root, cfg, manager, request, call, rpc, command, record, remove, ha
     observed['target_supervisor_SIGKILL'] = supervisor
     collected = remove(handle)
     observed['target_collected'] = collected
-    retained = call({'operation':'checkpoint_inspect','capture':capture})
+    retained = inspect_checkpoint(call,capture,time.monotonic()+10)
     assert retained['content_verified'] and retained['reference']==reference
     assert retained['restoration']['phase']=='closed' and retained['restoration']['outcome']=='activated'
     assert retained['reserved_bytes']==ready['reserved_bytes']

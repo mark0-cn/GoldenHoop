@@ -94,8 +94,8 @@ def suite(binary, boot, fixture, guest_barrier=False, guest_authority=False, man
             return answer['data'].get('value')
         return answer
 
-    def command(handle, script):
-        id = str(uuid.uuid4())
+    def command(handle, script, execution=None):
+        id = execution or str(uuid.uuid4())
         spec = {'argv': ['python3', '-c', script], 'timeout_seconds': 15, 'max_output_bytes': 4096}
         assert rpc(handle, {'method': 'start', 'id': id, 'command': spec}, 'execution')['id'] == id
         until = time.monotonic() + 25
@@ -136,8 +136,19 @@ def suite(binary, boot, fixture, guest_barrier=False, guest_authority=False, man
             report['result']='passed'
             return report
         observed = call({'operation': 'probe'}, timeout=220)
+        report['observations']['installed_profile'] = observed
         assert observed['availability'] == 'available', observed
-        assert set(observed['capabilities']) == {'commands', 'files', 'pause', 'network_isolation'}
+        required = {'commands', 'files', 'pause', 'network_isolation'}
+        allowed = required.copy()
+        if managed_checkpoint:
+            allowed.add('memory_snapshot')
+        if rootfs_inspector_parent:
+            allowed.update(('rootfs_snapshot', 'template_startup'))
+        if rootfs_coldboot:
+            required.add('rootfs_snapshot')
+        capabilities = set(observed['capabilities'])
+        assert required <= capabilities <= allowed, observed
+        assert 'template_startup' not in capabilities or 'rootfs_snapshot' in capabilities, observed
         report['cases'].append('actual_trait_probe_requires_command_file_pause_resume_and_collection')
 
         a_request = request(ttl=300 if rootfs_barrier or rootfs_producer else 240)

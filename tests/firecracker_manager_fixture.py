@@ -8,6 +8,32 @@ import time
 import uuid
 
 
+def inspect_checkpoint(call, capture, until, *, source=None, await_publication=False, retries=None):
+    """Observe the original capture under a bounded read-only retry budget."""
+    request = {'operation': 'checkpoint_inspect', 'capture': capture}
+    if source is not None:
+        request.update(operation='checkpoint_inspect_bound', handle=source)
+    assert not await_publication or source is not None, 'unpublished capture requires source binding'
+    while True:
+        remaining = until - time.monotonic()
+        assert remaining > 0, f'checkpoint {capture} observation deadline'
+        answer = call(request, expect=None, timeout=remaining)
+        if answer['ok']:
+            return answer['data']
+        error = answer['error']
+        if (error['code'] == 'backend_unavailable' and error['retryable'] is True
+                and error['message'] == 'native checkpoint metadata is busy; inspect the original capture again'):
+            reason = 'metadata_busy'
+        elif (await_publication and error['code'] == 'not_found' and error['retryable'] is False
+              and error['message'] == 'original checkpoint intent is absent; no capture was dispatched by this inspection'):
+            reason = 'not_yet_published'
+        else:
+            raise AssertionError(answer)
+        if retries is not None:
+            retries[reason] = retries.get(reason, 0) + 1
+        time.sleep(min(.1, max(0, until - time.monotonic())))
+
+
 class Manager:
     def __init__(self, binary, config, cfg):
         self.binary, self.config, self.cfg = binary, config, cfg

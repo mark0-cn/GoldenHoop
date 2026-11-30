@@ -164,6 +164,19 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
                     time.sleep(.02)
             refused = native_call(request, expect_ok=False)
             assert refused['code'] == 'backend_unavailable' and refused['retryable'] is True, refused
+            # Observe an actual worker tick under the same lock. A check
+            # after unlock can miss a transient Unknown in the API store.
+            until = time.monotonic() + 10
+            while True:
+                public_state = http('GET', '/v1/sandboxes/' + sid)
+                assert public_state['state'] == 'running' and public_state['cleanup'] == 'pending', public_state
+                with (public/'worker.log').open(encoding='utf-8') as worker_log:
+                    events = [json.loads(line) for line in worker_log if line.endswith('\n')]
+                if any(e.get('event') == 'native_volume_observation_deferred' and e.get('sandbox_id') == sid
+                       for e in events):
+                    break
+                assert time.monotonic() < until, 'worker did not observe the original volume lock'
+                time.sleep(.05)
             during = journal(sid)
             assert during['phase'] == 'running' and during['error'] is None
             assert during['owner'] == before['owner'] and during['process'] == before['process']
@@ -172,7 +185,8 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
         observed = native_call(request)
         assert observed['state'] == 'running'
         return dict(error_code=refused['code'], retryable=refused['retryable'],
-                    generation=before['owner']['generation'], state_after=observed['state'])
+                    generation=before['owner']['generation'], state_after=observed['state'],
+                    public_state_during=public_state['state'], original_worker_observed_lock=True)
 
     def disk(volume):
         return store / uuid.UUID(volume).hex[:2] / f'volume-{volume}.disk'
