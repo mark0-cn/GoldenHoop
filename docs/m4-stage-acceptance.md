@@ -13,10 +13,11 @@ candidate commit.
 The software matrix and the retained runtime, network and S3 jobs
 remain required. The runc runtime job also runs the complete Rust checks
 inside the Linux image build, including tests that need root in that
-environment. The other runtime variant and the stage's network and S3
-image builds do not repeat that workspace check. They still build the
-actual images and run all their backend contracts. Standalone network
-and storage runs keep their original workspace validation.
+environment. The other runtime variant, kernel fixture, and the stage's
+network and S3 image builds do not repeat that workspace check. They
+still build the actual images and run all their backend contracts.
+Standalone kernel image builds, network and storage runs keep their
+workspace validation.
 
 | Area | Required coverage in the stage run |
 | --- | --- |
