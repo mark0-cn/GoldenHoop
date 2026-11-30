@@ -56,6 +56,10 @@ anchor to replace protected aliases.
 Data drives use fixed bounded IDs and paths. The boot plan maps mount names to
 actual Firecracker block serials derived from backing `st_dev/st_rdev/st_ino`,
 including its 20-byte truncation; root/data serial collisions are refused.
+The driver encodes the plan in a compact versioned kernel argument and reserves
+room for Firecracker's root and virtio MMIO arguments within its 2,048-byte x86
+limit. PID1 also reads the previous base64 JSON format. The durable plan and
+guest control report retain the same schema.
 Guest PID1 checks generation, original root serial, distinct data serials,
 capacity, block read-only state and ext4 UUID before mounting. It refuses dirty
 read-only filesystems instead of replaying a journal through a read-only contract.

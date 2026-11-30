@@ -54,7 +54,8 @@ fn jailed_paths_refuse_ambiguous_or_non_file_targets_before_any_dispatch() {
         );
     }
     assert!(BootSource::new("/kernel".into(), "console=ttyS0\ninit=/bad".into()).is_err());
-    assert!(BootSource::new("/kernel".into(), "x".repeat(4097)).is_err());
+    assert!(BootSource::new("/kernel".into(), "x".repeat(2047)).is_ok());
+    assert!(BootSource::new("/kernel".into(), "x".repeat(2048)).is_err());
     assert!(SnapshotCreate::full("/same".into(), "/same".into()).is_err());
     assert!(SnapshotLoad::paused("/same".into(), "/same".into()).is_err());
 }

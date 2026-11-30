@@ -291,7 +291,7 @@ def main():
         assert execution['state'] == 'succeeded' and execution['exit_code'] == 0 and execution['cleanup'] == 'complete', (execution, events)
         return b''.join(base64.b64decode(v['data']['data'], validate=True) for v in events if v['kind'] == 'stdout').decode().strip()
 
-    def creation():
+    def creation(slots=None):
         now = datetime.datetime.now(datetime.timezone.utc)
         limits = dict(cpu_millis=500, memory_bytes=256 * 1024**2, pids=32)
         create = dict(profile='local-firecracker', image=cfg['image'], resources=limits,
@@ -301,7 +301,9 @@ def main():
             expires_at=(now + datetime.timedelta(seconds=300)).isoformat(), observed_at=None,
             resources=limits, metadata={}, reason=None)
         attachments = []
-        for name, item, readonly in [('data', report['volumes'][0], False), ('readonly', report['volumes'][1], True)]:
+        if slots is None:
+            slots = [('data', report['volumes'][0], False), ('readonly', report['volumes'][1], True)]
+        for name, item, readonly in slots:
             reference = json.dumps(item['reference'], sort_keys=True, separators=(',', ':')).encode()
             attachments.append(dict(attachment=str(uuid.uuid4()), volume=item['request'],
                 reference_sha256=hashlib.sha256(b'goldenhoop.managed-volume.reference.v1\0' + reference).hexdigest(),
@@ -431,11 +433,11 @@ def main():
         until = time.monotonic() + 15
         while not host_absent(host):
             assert time.monotonic() < until; time.sleep(.05)
-        policy = dict(profile='local-firecracker', max_volumes=4, max_bytes=64 * 1024**2,
+        policy = dict(profile='local-firecracker', max_volumes=8, max_bytes=128 * 1024**2,
             builder_image=builder['Id'], inventory=inventory, runtime='runsc', allow_runc_development=False)
         write(policy_path, policy)
         volume_call('initialize')
-        for name in ['rw', 'ro']:
+        for name in ['rw', 'ro', *(f'extra-{slot}' for slot in range(2, 8))]:
             request = dict(installation=installation, volume=str(uuid.uuid4()), generation=str(uuid.uuid4()),
                            creation=str(uuid.uuid4()), spec=dict(profile='local-firecracker', capacity_bytes=16 * 1024**2))
             report['volumes'].append(dict(name=name, request=request)); save()
@@ -544,6 +546,40 @@ def main():
         close_foreign()
         case('fixture_collects_only_its_original_foreign_mount_before_product_retry', {'foreign_mount_absent': True})
         case('first_vm_positive_process_cgroup_mount_and_lease_collection', remove(first))
+
+        maximum_slots = [(f'vol{index}' + 'x' * 44, item, index % 2 == 1)
+                         for index, item in enumerate(report['volumes'])]
+        maximum_intent = creation(maximum_slots)
+        report['creation_intents'].append(maximum_intent)
+        save()
+        maximum = call(maximum_intent)
+        handles[maximum['sandbox_id']] = maximum
+        expected_modes = {name: 'ro' if read_only else 'rw' for name, _, read_only in maximum_slots}
+        observed = json.loads(command(maximum, """
+import json
+from pathlib import Path
+prefix = '/workspace/volumes/'
+mounts = {}
+for line in Path('/proc/self/mountinfo').read_text().splitlines():
+    fields = line.split()
+    if fields[4].startswith(prefix):
+        assert fields[4][len(prefix):] not in mounts
+        mounts[fields[4][len(prefix):]] = fields[5].split(',')[0]
+cmdline = Path('/proc/cmdline').read_text()
+argument = next(word.split('=', 1)[1] for word in cmdline.split()
+                if word.startswith('goldenhoop.volumes='))
+print(json.dumps(dict(modes=mounts, cmdline_bytes=len(cmdline.removesuffix(chr(10)).encode()),
+                      volume_argument_bytes=len(argument.encode()), wire=argument.split(',', 1)[0])))
+"""))
+        assert observed['modes'] == expected_modes, observed
+        assert observed['cmdline_bytes'] < 2048 and observed['volume_argument_bytes'] <= 1152, observed
+        assert observed['wire'] == '2', observed
+        maximum_record = record(maximum)
+        assert maximum_record['ever_ready']
+        assert len(maximum_record['volume_boot']['guest']['devices']) == 8
+        case('eight_long_named_volumes_boot_within_x86_vmm_budget_and_collect',
+             dict(guest=observed, collection=remove(maximum), generation=maximum_record['owner']['generation']))
+
         second_intent = creation()
         report['creation_intents'].append(second_intent); save()
         second = call(second_intent); handles[second['sandbox_id']] = second
@@ -553,7 +589,7 @@ def main():
         # A collection request permanently closes future volume admission even
         # while its existing live lease prevents unlink. Exercise this only
         # after the independent subsequent boot has actually read the data.
-        for item in report['volumes']:
+        for item in report['volumes'][:2]:
             volume_call('collect', item['request'], expect=False)
         case('native_collection_refuses_original_live_vm_leases', {'live_generation': record(second)['owner']['generation']})
         original_second = record(second)

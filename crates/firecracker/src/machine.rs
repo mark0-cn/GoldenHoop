@@ -1160,6 +1160,13 @@ impl Machine {
             mounted.verify(&target)?;
             args.push_str(" goldenhoop.volumes=");
             args.push_str(&mounted.guest().encode(self.generation).map_err(invalid)?);
+            // The pinned VMM appends root arguments and up to ten virtio MMIO
+            // device arguments (root drive, eight data drives, and vsock).
+            if args.len() + 512 >= X86_KERNEL_CMDLINE_SIZE {
+                return Err(
+                    invalid("native volume command line leaves no room for VMM arguments").into(),
+                );
+            }
         }
         api.configure_boot(&BootSource::new("/kernel".into(), args)?)
             .await?;
