@@ -704,6 +704,26 @@
         },
         "additionalProperties": false
       },
+      "CreateSandboxBatch": {
+        "type": "object",
+        "description": "A single immutable request repeated for each independent member.",
+        "required": [
+          "template",
+          "replicas"
+        ],
+        "properties": {
+          "replicas": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 16,
+            "minimum": 1
+          },
+          "template": {
+            "$ref": "#/components/schemas/CreateSandbox"
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateSnapshot": {
         "type": "object",
         "required": [
@@ -1401,6 +1421,89 @@
           },
           "state": {
             "$ref": "#/components/schemas/SandboxState"
+          }
+        }
+      },
+      "SandboxBatch": {
+        "type": "object",
+        "required": [
+          "id",
+          "created_at",
+          "expires_at",
+          "members"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SandboxBatchMember"
+            },
+            "description": "Members keep their original ordinal across all retries and observations."
+          },
+          "termination_requested_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "SandboxBatchMember": {
+        "type": "object",
+        "required": [
+          "sandbox",
+          "create_operation"
+        ],
+        "properties": {
+          "create_operation": {
+            "$ref": "#/components/schemas/Operation"
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/Sandbox"
+          },
+          "termination_operation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Operation"
+              }
+            ]
+          }
+        }
+      },
+      "SandboxBatchPage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SandboxBatch"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         }
       },

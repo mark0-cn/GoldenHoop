@@ -588,3 +588,9 @@ variables above. The Rust fixture starts the scoped Worker, Operator and
 node listener, calls the public HTTP endpoints, and checks the original
 Kubernetes objects. Remove the disposable cluster, PostgreSQL fixture,
 and access files after either result.
+
+To exercise [the batch API](sandbox-batches.md) in the same fixture, also
+install the Linux CLI as `/usr/local/bin/goldenhoop` and set
+`GH_KIND_BATCH_CLI` to that path. The tests send concurrent API and SDK
+requests to the same Gateway, restart the Worker after native submission,
+and verify original membership, isolated files and exact collection.

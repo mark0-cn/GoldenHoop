@@ -1,5 +1,6 @@
 //! Cross-platform client. Waiting and observing never imply cancellation.
 mod artifacts;
+mod batches;
 mod contexts;
 mod credentials;
 mod events;

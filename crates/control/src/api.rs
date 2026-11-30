@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::{InternalArtifactCall, InternalFileCall, InternalSandboxCall, http::*};
 use base64::{Engine, engine::general_purpose::STANDARD};
 
+mod batches;
 mod contexts;
 mod credentials;
 mod isolated;
@@ -111,6 +112,16 @@ pub fn router_with_vault(
             get(templates::version).delete(templates::retire_version),
         )
         .route("/v1/sandboxes", get(list).post(create))
+        .route(
+            "/v1/sandbox-batches",
+            get(batches::list)
+                .post(batches::create)
+                .layer(DefaultBodyLimit::max(128 * 1024)),
+        )
+        .route(
+            "/v1/sandbox-batches/{id}",
+            get(batches::inspect).delete(batches::terminate),
+        )
         .route("/v1/volumes", get(volumes::list).post(volumes::create))
         .route(
             "/v1/volumes/{id}",

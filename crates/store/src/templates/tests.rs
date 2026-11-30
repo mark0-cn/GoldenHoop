@@ -1109,7 +1109,7 @@ async fn schema22_upgrade_preserves_original_rootfs_source_and_adds_transactiona
         let before = store.snapshot(snapshot).await.unwrap();
         store.close().await;
         let mut connection = sqlx::SqliteConnection::connect_with(&sqlx::sqlite::SqliteConnectOptions::new().filename(&path)).await.unwrap();
-        sqlx::raw_sql("DROP TRIGGER volume_snapshot_restore_lease_fence;DROP TRIGGER volume_snapshot_restore_source_fence;DROP TABLE volume_snapshot_restore_slots;DROP TABLE volume_snapshot_restorations;DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;DROP TRIGGER sandbox_startup_execution_identity;DROP TRIGGER sandbox_startup_execution_started;DROP TABLE sandbox_startups;DROP TRIGGER template_allocation_retirement_fence;DROP TRIGGER template_target_immutable;DROP TRIGGER template_target_release_permanent;DROP TABLE template_allocations;DROP TRIGGER template_source_collection_fence;DROP TABLE template_versions;DROP TABLE templates;UPDATE meta SET value='22' WHERE key='schema_version';")
+        sqlx::raw_sql("DROP TABLE sandbox_batch_members;DROP TABLE sandbox_batches;DROP TRIGGER volume_snapshot_restore_lease_fence;DROP TRIGGER volume_snapshot_restore_source_fence;DROP TABLE volume_snapshot_restore_slots;DROP TABLE volume_snapshot_restorations;DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;DROP TRIGGER sandbox_startup_execution_identity;DROP TRIGGER sandbox_startup_execution_started;DROP TABLE sandbox_startups;DROP TRIGGER template_allocation_retirement_fence;DROP TRIGGER template_target_immutable;DROP TRIGGER template_target_release_permanent;DROP TABLE template_allocations;DROP TRIGGER template_source_collection_fence;DROP TABLE template_versions;DROP TABLE templates;UPDATE meta SET value='22' WHERE key='schema_version';")
             .execute(&mut connection).await.unwrap();
         connection.close().await.unwrap();
         let reopened = Store::open(&path).await.unwrap();
@@ -1118,7 +1118,7 @@ async fn schema22_upgrade_preserves_original_rootfs_source_and_adds_transactiona
         assert_eq!(after.runtime_reference, before.runtime_reference);
         assert_eq!(encode(&after.snapshot.manifest).unwrap(), encode(&before.snapshot.manifest).unwrap());
         let version: String = sqlx::query_scalar("SELECT value FROM meta WHERE key='schema_version'").fetch_one(&reopened.pool).await.unwrap();
-        assert_eq!(version, "29");
+        assert_eq!(version, "30");
         let catalog = reopened.create_template("upgraded", "catalog").await.unwrap();
         reopened.create_template_version(catalog.id, snapshot, &definition, None, &profile(), "version").await.unwrap();
         assert_eq!(reopened.delete_snapshot(snapshot, "protected").await.unwrap_err().code, ErrorCode::InvalidState);

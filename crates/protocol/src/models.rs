@@ -244,6 +244,40 @@ pub struct SandboxCreated {
     pub operation: Operation,
 }
 
+pub const MAX_SANDBOX_BATCH_REPLICAS: u32 = 16;
+
+/// A single immutable request repeated for each independent member.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateSandboxBatch {
+    pub template: CreateSandbox,
+    #[schema(minimum = 1, maximum = 16)]
+    pub replicas: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SandboxBatchMember {
+    pub sandbox: Sandbox,
+    pub create_operation: Operation,
+    pub termination_operation: Option<Operation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SandboxBatch {
+    pub id: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub termination_requested_at: Option<DateTime<Utc>>,
+    /// Members keep their original ordinal across all retries and observations.
+    pub members: Vec<SandboxBatchMember>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SandboxBatchPage {
+    pub items: Vec<SandboxBatch>,
+    pub next_cursor: Option<Uuid>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SandboxPage {
     pub items: Vec<Sandbox>,

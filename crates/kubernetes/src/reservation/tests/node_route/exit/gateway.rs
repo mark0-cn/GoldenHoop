@@ -4,6 +4,8 @@ use kube::api::ListParams;
 
 use super::*;
 
+mod batch;
+
 const HTTP: &str = "http://127.0.0.1:38182";
 const STORE: &str = "/run/goldenhoop-gateway-contract/public.sqlite";
 const TOKEN: &str = "/run/goldenhoop-gateway-contract/token";
@@ -237,6 +239,10 @@ pub(super) async fn verify(
             .unwrap()
             .is_none()
     );
+    if let Ok(cli) = env::var("GH_KIND_BATCH_CLI") {
+        assert_eq!(cli, "/usr/local/bin/goldenhoop");
+        Box::pin(batch::verify(node, fixture, &api, executable, &cli, image)).await;
+    }
     stop_worker(node, executable, "-INT").await;
     println!(
         "goldenhoop-kubernetes-public-gateway={}",

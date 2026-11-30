@@ -1,5 +1,7 @@
 //! Durable control state. Runtime access belongs exclusively to the worker.
 mod artifacts;
+mod batches;
+pub use batches::BATCH_CREATE_SCOPE;
 mod contexts;
 mod controllers;
 pub use controllers::{ControllerAbsence, ControllerPhase, NetworkController};
@@ -307,7 +309,7 @@ impl Store {
                 .await
                 .map_err(db)?;
         let version: u32 = version.parse().map_err(|_| internal())?;
-        if !(1..=29).contains(&version) {
+        if !(1..=30).contains(&version) {
             return Err(ApiError::new(
                 ErrorCode::UnsupportedCapability,
                 "database schema version is unsupported",
@@ -342,6 +344,7 @@ impl Store {
             (27, include_str!("schema-v27.sql")),
             (28, include_str!("schema-v28.sql")),
             (29, include_str!("schema-v29.sql")),
+            (30, include_str!("schema-v30.sql")),
         ];
         for (target, migration) in migrations {
             if version < target {

@@ -1205,13 +1205,13 @@ async fn concurrent_writers_reserve_one_original_lease_and_reopen_preserves_disp
 async fn forward_migration_from_schema26_preserves_installation_sandbox_and_exact_retry() {
     checked(|store,path| async move {
         let id=target(&store).await; let original=store.sandbox(id).await.unwrap(); let installation=store.installation_id;
-        sqlx::raw_sql("DROP TRIGGER volume_snapshot_restore_lease_fence;DROP TRIGGER volume_snapshot_restore_source_fence;DROP TABLE volume_snapshot_restore_slots;DROP TABLE volume_snapshot_restorations;DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;UPDATE meta SET value='26' WHERE key='schema_version';").execute(&store.pool).await.unwrap();
+        sqlx::raw_sql("DROP TABLE sandbox_batch_members;DROP TABLE sandbox_batches;DROP TRIGGER volume_snapshot_restore_lease_fence;DROP TRIGGER volume_snapshot_restore_source_fence;DROP TABLE volume_snapshot_restore_slots;DROP TABLE volume_snapshot_restorations;DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;UPDATE meta SET value='26' WHERE key='schema_version';").execute(&store.pool).await.unwrap();
         store.close().await;
         let reopened=Store::open(&path).await.unwrap();
         let result=AssertUnwindSafe(async {
             assert_eq!(reopened.installation_id,installation);
             let after=reopened.sandbox(id).await.unwrap(); assert_eq!(encode(&after.sandbox).unwrap(),encode(&original.sandbox).unwrap()); assert_eq!(after.create_operation,original.create_operation);
-            let schema:String=sqlx::query_scalar("SELECT value FROM meta WHERE key='schema_version'").fetch_one(&reopened.pool).await.unwrap(); assert_eq!(schema,"29");
+            let schema:String=sqlx::query_scalar("SELECT value FROM meta WHERE key='schema_version'").fetch_one(&reopened.pool).await.unwrap(); assert_eq!(schema,"30");
             let volume=reopened.create_managed_volume(&spec(),quota(1),"migrated").await.unwrap();
             assert_eq!(reopened.create_managed_volume(&spec(),quota(0),"migrated").await.unwrap().request,volume.request);
         }).catch_unwind().await;

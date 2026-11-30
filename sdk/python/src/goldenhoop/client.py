@@ -24,6 +24,8 @@ from ._network import policy_state, policy_request, policy_change
 from . import _credentials, _snapshots
 from ._protocol import CreateSnapshot, RestoreSnapshot
 from ._template_clients import TemplateClientMixin
+from . import _batches
+from ._batches import CreateSandboxBatch
 
 
 class Client(CodeClientMixin, TemplateClientMixin):
@@ -134,6 +136,23 @@ class Client(CodeClientMixin, TemplateClientMixin):
     def sandbox(self, sandbox_id: str) -> Json:
         sid = identity(sandbox_id)
         return check_record(self._request("GET", f"v1/sandboxes/{sid}"), sid)
+
+    def create_batch(self, request: CreateSandboxBatch | Json, key: str) -> Json:
+        submitted = _batches.request(request)
+        return _batches.record(self._request("POST", "v1/sandbox-batches", submitted, key=key), submitted=submitted)
+
+    def batch(self, batch_id: str) -> Json:
+        bid = identity(batch_id)
+        return _batches.record(self._request("GET", f"v1/sandbox-batches/{bid}"), bid)
+
+    def batches(self, after: str | None = None, limit: int = 20) -> Json:
+        after = identity(after) if after is not None else None
+        params = {"limit": limit, **({"after": after} if after is not None else {})}
+        return _batches.page(self._request("GET", "v1/sandbox-batches", params=params), after, limit)
+
+    def terminate_batch(self, batch_id: str, key: str) -> Json:
+        bid = identity(batch_id)
+        return _batches.record(self._request("DELETE", f"v1/sandbox-batches/{bid}", key=key), bid, stopping=True)
 
     def create_isolated_session(self, parent_id: str, request: CreateIsolatedSession | Json, key: str) -> Json:
         parent_id, request = identity(parent_id), body(request)

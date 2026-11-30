@@ -1,5 +1,20 @@
 # Progress
 
+The public sandbox batch API admits up to 16 independent members in one
+control transaction. It reserves aggregate quota and keeps the same member
+and operation IDs on retries. Users can stop the whole batch or any member
+through HTTP, the Rust CLI and SDK, or the Python SDK.
+
+The [kind and PostgreSQL batch evidence](evidence/m5-kubernetes-public-batch-kind.json)
+records a Worker outage after three allocation objects were confirmed and
+before any Pod started. All three original allocations were used after
+restart. A quota rejection added no reservations, each workspace stayed
+independent, and stopping one sandbox preserved its siblings. Whole-batch
+stop collected the original Pods and allocation objects, and PostgreSQL
+recorded the original native exit receipts. The fixture and its access
+files were removed. Warm pools, Kata, node VMs, volumes, the cluster control
+store and full M5 acceptance are open.
+
 The public Gateway now registers the opt-in `kubernetes-gvisor` worker only
 after observing a real Agent and collecting the original startup probe.
 The [actual public contract](evidence/m5-kubernetes-public-gateway-kind.json)
@@ -13,9 +28,8 @@ HTTP event stream reproduced the remaining persisted events.
 Explicit deletion and a separate TTL expiration both collected their
 original Pods and allocation objects. PostgreSQL retained native exit
 receipts for both public workloads and both readiness probes. This
-verifies the first public gVisor Pod profile. Kata, node VMs, pools,
-batches, volumes and the cluster control store still have their own
-work and acceptance. Temporary fixture services and access data are gone.
+verifies the first public gVisor Pod profile. Temporary fixture services and
+access data are gone.
 
 The supervised Kubernetes node route can enforce the immutable host budget
 before an Agent request. It locates the original gVisor Sentry's Pod cgroup

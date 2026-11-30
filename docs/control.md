@@ -41,6 +41,9 @@ Set `GOLDENHOOP_API_TOKEN` in the API's environment before starting it. Generate
 
 All requests require `Authorization: Bearer <token>`. JSON DTO schemas are in spec/domain.openapi.json. Mutating lifecycle and command creation requests require `Idempotency-Key`, scoped to that resource/action. Replaying the same key returns the existing resource; different content returns Conflict. File replacement uses ordinary PUT semantics.
 
+[Sandbox batches](sandbox-batches.md) submit and stop multiple sandbox
+intents in one control transaction and expose each member's operations.
+
 | Method | Path | Result |
 | --- | --- | --- |
 | GET | /healthz | Version, installation UUID and worker readiness |
