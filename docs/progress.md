@@ -1,5 +1,21 @@
 # Progress
 
+The supervised Kubernetes node route can enforce the immutable host budget
+before an Agent request. It locates the original gVisor Sentry's Pod cgroup
+through CRI and checks the kernel's PID, CPU and memory limits. In the
+[kind and PostgreSQL fixture](evidence/m5-kubernetes-host-budget-fence.json),
+the original Pod had 256 host tasks, 250 millicores and 384 MiB. Widening
+its PID limit to 257 refused an Agent call; restoring it restored access.
+The same Pod passed file and command checks and was collected with its
+original native exit receipt after a worker outage and operator restart.
+
+The PostgreSQL journal can close a generation before its first preparation.
+Separate connections raced prepare against closure and could not authorize
+a create after closure; a new pool also refused late preparation. The
+fixture cluster, database, image tags, volume and access files are absent.
+This establishes the host budget and durable stop boundary for a future
+public runtime driver. The Gateway and the full M5 acceptance are open.
+
 An approved Kubernetes gVisor image now runs the existing Rust agent behind
 the private node route. The worker sends one request on CRI v4 stdin for the
 original Pod and accepts the reply only with an explicit successful native

@@ -21,3 +21,14 @@ CREATE TABLE IF NOT EXISTS goldenhoop_kube_allocations_v1 (
 CREATE UNIQUE INDEX IF NOT EXISTS goldenhoop_kube_allocations_v1_name_fence
     ON goldenhoop_kube_allocations_v1 (namespace_uid, sandbox_id)
     WHERE phase <> 'withdrawn';
+
+-- Preparation and closure both lock this key before inserting or cancelling
+-- the intent. Closure survives a stop before the first prepare commit.
+CREATE TABLE IF NOT EXISTS goldenhoop_kube_allocation_gates_v1 (
+    installation_id uuid NOT NULL,
+    namespace_uid text NOT NULL CHECK (namespace_uid <> ''),
+    sandbox_id uuid NOT NULL,
+    generation bigint NOT NULL CHECK (generation BETWEEN 1 AND 9007199254740991),
+    closed boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (installation_id, namespace_uid, sandbox_id, generation)
+);

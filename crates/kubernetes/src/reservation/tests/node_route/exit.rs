@@ -112,6 +112,9 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
             memory_mib: if supervised_agent { 384 } else { 128 },
             confirm_native_exit: true,
             supervised_agent,
+            host_task_limit: std::env::var("GH_KIND_SUPERVISED_TASK_LIMIT")
+                .ok()
+                .map(|limit| limit.parse().unwrap()),
         })
         .unwrap();
     let name = intent.name();
@@ -209,7 +212,14 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
         );
         put(&worker, "foreign.pem", foreign.pem.as_bytes()).await;
         put(&worker, "foreign.key", foreign.key.as_bytes()).await;
-        Box::pin(agent::verify(&worker, &name, &uid)).await;
+        Box::pin(agent::verify(
+            &worker,
+            &name,
+            &uid,
+            &original_native,
+            intent.spec.host_task_limit,
+        ))
+        .await;
     }
     worker.stop().await;
     control

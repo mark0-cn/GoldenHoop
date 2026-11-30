@@ -299,6 +299,23 @@ request on stdin. It accepts a typed reply only after the
 A missing terminal result leaves the outcome unknown. There is no
 automatic replay, Pod network endpoint, or raw supervisor exec.
 
+For a supervised reservation with `hostTaskLimit`, the trusted node worker
+also checks the original Sentry's cgroup before obtaining an exec token and
+again before opening it. It derives placement from the CRI process and
+requires the systemd Pod slice and containerd scope to match the original
+Pod UID and sandbox ID. It checks `pids.max`, CPU quota and memory against the
+immutable request. A missing controller, unlimited or mismatched limit, or
+changed cgroup refuses the request before agent dispatch. The PID budget
+counts host tasks, including runtime and supervisor overhead.
+
+Use Linux cgroup v2 and systemd-managed Pod cgroups. Set
+`podPidsLimit` on each trusted kubelet to the configured per-Pod value;
+[Kubernetes sets that limit at the node](https://kubernetes.io/docs/concepts/policy/pid-limiting/).
+The worker must see the host PID and cgroup namespaces. The exact checks
+apply to reservations declaring the host task limit. Native identity and
+exit collection remain independent of the task limit so they still work
+when execution is refused.
+
 ```sh
 goldenhoop-kube-node-route --scope scope.json --kubeconfig reader.conf agent-rpc \
   --routes nodes.json --node-ca nodes-ca.pem --certificate controller.pem \
@@ -453,7 +470,9 @@ the versioned `ALLOCATION_JOURNAL_SCHEMA` in the control database before
 starting the control process. Use a writable PostgreSQL server with
 `fsync` enabled and an administrator configured SQLx pool with verified
 TLS for remote connections. Give the runtime database role SELECT, INSERT,
-and UPDATE on the journal; schema installation is an administrative step.
+and UPDATE on both journal tables; schema installation is an administrative
+step. Before updating an existing installation, stop the old journal
+writers and apply the current SQL so all writers use the same gate.
 
 `prepare` stores the exact intent and absolute expiry. For the same sandbox
 and generation, changed parameters are rejected. The database records
@@ -463,6 +482,13 @@ submission by observation. If no original is visible, keep the decision
 unresolved and keep its name fenced. Explicit stop before a decision
 withdraws it without creating anything. A stop after an unresolved
 decision remains pending and does not permit another submission.
+
+`fence_collection` can close a generation before its intent even exists.
+Preparation and closure lock the same PostgreSQL key before writing the
+intent or recording cancellation. A successfully committed empty closure
+prevents a late preparation and is safe to recover after reconnect. If
+preparation won instead, closure withdraws its undispatched intent or
+retains the original dispatch decision for reconciliation.
 
 `request_collection` stores the stop decision before the controller can
 send an API delete. `reconcile` stores the exact collection observation
@@ -485,3 +511,12 @@ The fixture compares two independent pools and reconnects after
 discarding a real API response and after storing collection. This is
 an internal allocation journal; the public Gateway and other control
 state still require integration.
+
+The standalone `real_postgres_fences_unopened_generation` test uses the same
+loopback PostgreSQL fixture and covers cancellation before preparation,
+concurrent writes through separate pools, and rejection after reconnect.
+To exercise the cgroup check, set `GH_KIND_SUPERVISED_TASK_LIMIT=256` on a
+disposable kind fixture with kubelet `podPidsLimit: 256`. The supervised
+Agent test compares the three native limits, temporarily widens its own
+Pod's PID limit, verifies refusal, restores the limit, and confirms that
+the original workload is reachable again.

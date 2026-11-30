@@ -268,6 +268,7 @@ async fn allocation(fixture: &Fixture, scope: &Scope, image: &str, ttl: i64) -> 
             activate: true,
             confirm_native_exit: false,
             supervised_agent: false,
+            host_task_limit: None,
             image: image.into(),
             cpu_millis: 200,
             memory_mib: 128,
