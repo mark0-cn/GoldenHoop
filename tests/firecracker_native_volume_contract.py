@@ -1165,7 +1165,8 @@ for tick in range(2000):
 
     def exercise_public(builder, inventory):
         public_volume = public_volume_suite(control_binary, binary, volume_binary, cfg, fixture,
-                                            public_data, images_binary, args.image, builder, inventory)
+                                            public_data, images_binary, args.image, builder, inventory,
+                                            snapshot_support=True)
         report['public_volume_validation'] = public_volume; save()
         assert public_volume['result'] == 'passed' and public_volume['cleanup'] == 'complete', (
             public_volume.get('error'), public_volume.get('cleanup_errors'), public_volume['cases'])

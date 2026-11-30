@@ -23,6 +23,7 @@ mod rootfs_pins;
 mod rootfs_probe;
 mod volume_probe;
 mod volume_snapshot;
+mod volume_snapshot_probe;
 
 struct Inner {
     cfg: DriverConfig,
@@ -1782,6 +1783,17 @@ impl RuntimeDriver for NativeEngine {
             if self.inner.cfg.native_volumes.is_some() {
                 if self.probe_managed_volumes().await.is_ok() {
                     result.capabilities.insert(Capability::ManagedVolumes);
+                    if self.inner.cfg.volume_snapshots.is_some() {
+                        if self.probe_volume_snapshots().await.is_ok() {
+                            result.capabilities.insert(Capability::VolumeSnapshot);
+                        } else {
+                            let reason = "actual volume capture, independent restore, or original collection is unconfirmed";
+                            result.reason = Some(match result.reason.take() {
+                                Some(previous) => format!("{previous}; {reason}"),
+                                None => format!("basic native lifecycle verified; {reason}"),
+                            });
+                        }
+                    }
                 } else {
                     let reason =
                         "actual managed volume read, write, mount or collection is unconfirmed";

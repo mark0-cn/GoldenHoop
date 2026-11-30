@@ -25,7 +25,8 @@ def volume_root_binding(store, installation):
     return value
 
 
-def suite(control, native, volume_binary, source_config, fixture, data, images, base, builder, inventory):
+def suite(control, native, volume_binary, source_config, fixture, data, images, base, builder, inventory,
+          snapshot_support=False):
     public = fixture / 'p'
     assert data.parent == fixture and not os.path.lexists(data)
     public.mkdir(mode=0o700)
@@ -35,7 +36,7 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
                      GOLDENHOOP_API_TOKEN=token, DOCKER_HOST='unix:///var/empty/no-docker.sock')
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     processes = {}
-    volumes, sandboxes = set(), set()
+    volumes, sandboxes, snapshots = set(), set(), set()
     report = dict(result='failed', cleanup='unknown', cases=[], observations={},
                   control_sha256=digest(control))
     installation, endpoint, manager = None, None, None
@@ -74,7 +75,7 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
             child = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=output,
                                       stderr=subprocess.STDOUT, env=env)
         processes[name] = child
-        deadline = time.monotonic() + 300
+        deadline = time.monotonic() + (480 if name == 'worker' and snapshot_support else 300)
         while len(events(name)) == before:
             assert child.poll() is None and time.monotonic() < deadline, f'{name} did not start'
             time.sleep(.05)
@@ -144,6 +145,64 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
 
     def disk(volume):
         return store / uuid.UUID(volume).hex[:2] / f'volume-{volume}.disk'
+
+    def snapshot_disk(sid):
+        return data / 'volume-snapshots' / uuid.UUID(sid).hex[:2] / f'snapshot-{sid}-0.disk'
+
+    def collect_snapshot(sid):
+        route = '/v1/snapshots/' + sid
+        if http('GET', route)['state'] != 'collected':
+            deleted = http('DELETE', route, key='collect-' + sid, expected=202)
+            wait('/v1/operations/' + deleted['id'], 'succeeded')
+        result = http('GET', route)
+        assert result['state'] == 'collected' and result['cleanup'] == 'complete'
+        assert not snapshot_disk(sid).exists()
+        return result
+
+    def snapshot_restore(source, volume, readonly, test_key):
+        route = f'/v1/sandboxes/{source}/snapshots'
+        request = dict(kind='volumes')
+        captured = http('POST', route, request, test_key + '-capture', 202)
+        sid = captured['snapshot']['id']; snapshots.add(sid)
+        assert http('POST', route, request, test_key + '-capture', 202)['snapshot']['id'] == sid
+        wait('/v1/operations/' + captured['operation']['id'], 'succeeded')
+        publication = wait('/v1/snapshots/' + sid, 'ready')
+        assert set(publication['manifest']['objects']) == {'volume:data'}
+        assert publication['manifest']['source_sandbox_id'] == source
+        assert snapshot_disk(sid).is_file()
+        target = boot_request(volume, readonly)
+        target.pop('volumes')
+        request = dict(target=target)
+        restore_path = f'/v1/snapshots/{sid}/restore'
+        rejected = dict(target=boot_request(volume, readonly))
+        http('POST', restore_path, rejected, test_key + '-forbidden-substitution', 400)
+        accepted = http('POST', restore_path, request, test_key + '-restore', 202)
+        restored = accepted['sandbox']['id']; sandboxes.add(restored)
+        assert restored != source and accepted['operation']['resource_id'] == restored
+        replay = http('POST', restore_path, request, test_key + '-restore', 202)
+        assert replay['sandbox']['id'] == restored and replay['operation']['id'] == accepted['operation']['id']
+        wait('/v1/operations/' + accepted['operation']['id'], 'succeeded', starting=restored)
+        ready = http('GET', f'/v1/sandboxes/{restored}/restoration')
+        slot, = ready['volumes']
+        new_volume = slot['volume_id']; volumes.add(new_volume)
+        assert ready['snapshot_id'] == sid and ready['operation']['state'] == 'succeeded'
+        assert ready['sandbox']['state'] == 'running' and not ready['executions']
+        assert new_volume != volume and slot['mount_name'] == 'data' and slot['read_only'] is readonly
+        assert (disk(new_volume).stat().st_dev, disk(new_volume).stat().st_ino) != (
+            disk(volume).stat().st_dev, disk(volume).stat().st_ino)
+        assert disk(new_volume).stat().st_size == disk(volume).stat().st_size
+        record = journal(restored)
+        selected(record, new_volume)
+        assert record['volume_boot']['guest']['devices'][0]['read_only'] is readonly
+        serialized = json.dumps(ready)
+        assert 'backend_ref' not in serialized and 'manifest_sha256' not in serialized and str(data) not in serialized
+        return sid, restored, new_volume, ready
+
+    def collect_volume(volume):
+        http('DELETE', '/v1/volumes/' + volume, expected=202)
+        observed = wait('/v1/volumes/' + volume, 'collected')
+        assert observed['cleanup'] == 'complete' and not disk(volume).exists()
+        return observed
 
     def ext4_state(volume, backing):
         fd = os.open(disk(volume), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -215,7 +274,8 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
         report['observations']['native_root_binding'] = binding
         selected_image = prepared.prepare()
         cfg = dict(source_config, installation_id=installation, data_root=str(data),
-                   native_volumes=dict(path=str(store), policy=policy), volume_snapshots=None,
+                   native_volumes=dict(path=str(store), policy=policy),
+                   volume_snapshots=source_config['volume_snapshots'] if snapshot_support else None,
                    prepared_images=prepared.policy(source_config['artifacts']['rootfs']['size']))
         write(config, cfg)
         manager = Manager(native, config, cfg); manager.start()
@@ -223,7 +283,25 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
         profiles = http('GET', '/v1/profiles')
         assert len(profiles) == 1 and profiles[0]['id'] == 'local-firecracker', profiles
         assert profiles[0]['availability'] == 'available' and 'managed_volumes' in profiles[0]['capabilities'], profiles
-        assert 'volume_snapshot' not in profiles[0]['capabilities'], profiles
+        snapshot_probes = sorted((data / 'volume-snapshot-probes').glob('*.json'))
+        report['observations']['snapshot_probe_records'] = [json.loads(path.read_bytes()) for path in snapshot_probes]
+        assert ('volume_snapshot' in profiles[0]['capabilities']) is snapshot_support, (
+            profiles, report['observations']['snapshot_probe_records'])
+        if snapshot_support:
+            proof, = report['observations']['snapshot_probe_records']
+            assert proof['checked'] and proof['failure'] is None
+            assert proof['data_store'] == binding['store'] and proof['snapshot_store'] != proof['data_store']
+            closure = proof['closure']
+            assert closure['capture'] == dict(kind='collected', capture=proof['capture'])
+            assert closure['restore']['kind'] == 'imported'
+            assert not snapshot_disk(proof['capture']).exists()
+            assert closure['source_backing']['backing_absent'] and closure['restore']['backing']['backing_absent']
+            for probe_endpoint, lease in [(proof['source'], closure['source_lease']),
+                                          (proof['target'], closure['target_lease'])]:
+                assert lease['closed'] and lease['attachment'] == probe_endpoint['lease']
+                assert not disk(probe_endpoint['volume']['volume']).exists()
+                absent(journal(probe_endpoint['sandbox']['id']))
+            report['cases'].append('installed_volume_snapshot_probe_proves_independent_read_write_and_exact_collection')
         probes = list((data / 'volume-probes').glob('*.json'))
         assert len(probes) == 1
         probe = json.loads(probes[0].read_bytes())
@@ -254,6 +332,18 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
         path = '/workspace/volumes/data/nonce'
         image_marker = f"assert Path('/prepared-volume-marker').read_text()=={prepared.owner!r}"
         command(original, f"from pathlib import Path\n{image_marker}\np=Path({path!r}); p.write_text({nonce!r}); assert p.read_text()=={nonce!r}")
+        if snapshot_support:
+            sid, restored, fresh, status = snapshot_restore(original, volume, False, 'rw')
+            mutation = 'restored:' + nonce
+            command(restored, f"from pathlib import Path\n{image_marker}\np=Path({path!r})\nassert p.read_text()=={nonce!r}\np.write_text({mutation!r})\nassert p.read_text()=={mutation!r}")
+            command(original, f"from pathlib import Path\nassert Path({path!r}).read_text()=={nonce!r}")
+            snapshot_collected = collect_snapshot(sid)
+            command(restored, f"from pathlib import Path\nassert Path({path!r}).read_text()=={mutation!r}")
+            absence = terminate(restored)
+            backing_collected = collect_volume(fresh)
+            report['observations']['rw_snapshot_restore'] = dict(
+                restored=status, snapshot=snapshot_collected, volume=backing_collected, vm_absence=absence)
+            report['cases'].append('rest_volume_snapshot_restore_generates_independent_writable_copy_and_collects_it')
         old = journal(original)
         selected(old, volume)
         assert not old['volume_boot']['guest']['devices'][0]['read_only']
@@ -285,6 +375,10 @@ else:
     raise AssertionError('read-only volume changed')
 """
         command(reader, read_only)
+        restored_ro = None
+        if snapshot_support:
+            ro_snapshot, restored_ro, ro_volume, ro_status = snapshot_restore(reader, volume, True, 'ro')
+            command(restored_ro, read_only)
         prepared.collect_image()
         deleting = http('DELETE', '/v1/volumes/' + volume, expected=202)
         assert deleting['state'] == 'deleting' and deleting['cleanup'] == 'pending'
@@ -292,6 +386,10 @@ else:
         stop('worker', kill=True); manager.hard_kill(); manager.start(); start('worker')
         assert list((data / 'volume-probes').glob('*.json')) == probes, 'worker restart must reuse a settled probe'
         assert 'managed_volumes' in http('GET', '/v1/profiles')[0]['capabilities']
+        if snapshot_support:
+            assert 'volume_snapshot' in http('GET', '/v1/profiles')[0]['capabilities']
+            assert sorted((data/'volume-snapshot-probes').glob('*.json')) == snapshot_probes
+            assert json.loads(snapshot_probes[0].read_bytes()) == proof, 'closed installed snapshot proof was not reused'
         recovered = journal(reader)
         for name in ('owner', 'process', 'supervisor', 'selected_image', 'volume_boot'):
             assert recovered[name] == reader_record[name], name
@@ -301,6 +399,17 @@ else:
         second_absence = terminate(reader)
         settled = wait('/v1/volumes/' + volume, 'collected')
         assert settled['cleanup'] == 'complete' and not disk(volume).exists()
+        if restored_ro is not None:
+            resumed = http('GET', f'/v1/sandboxes/{restored_ro}/restoration')
+            assert resumed['operation']['id'] == ro_status['operation']['id'] and resumed['volumes'] == ro_status['volumes']
+            snapshot_collected = collect_snapshot(ro_snapshot)
+            command(restored_ro, read_only)
+            absence = terminate(restored_ro)
+            backing_collected = collect_volume(ro_volume)
+            report['observations']['ro_snapshot_restore'] = dict(
+                restored=resumed, snapshot=snapshot_collected, volume=backing_collected,
+                vm_absence=absence, cached_probe_reused=True)
+            report['cases'].append('rest_volume_snapshot_restore_remains_read_only_after_restart_and_original_collection')
         report['cases'].append('rest_mount_conflict_read_only_restart_deferred_delete_and_physical_collection')
         assert image_job()['phase'] == 'collected'
         prepared.assert_artifact_absent()
@@ -325,7 +434,15 @@ else:
                     volumes.add(item['id'])
                 for sid in sorted(sandboxes):
                     if http('GET', '/v1/sandboxes/' + sid)['cleanup'] != 'complete':
-                        terminate(sid)
+                        if (data/'records'/f'{sid}.json').exists():
+                            terminate(sid)
+                        else:
+                            removal = http('DELETE', '/v1/sandboxes/' + sid, key='stop-' + sid, expected=202)
+                            wait('/v1/operations/' + removal['id'], 'succeeded')
+                if snapshot_support:
+                    snapshots.update(s['id'] for s in http('GET', '/v1/snapshots')['items'])
+                    for sid in sorted(snapshots):
+                        collect_snapshot(sid)
                 for volume in sorted(volumes):
                     if http('GET', '/v1/volumes/' + volume)['state'] != 'collected':
                         http('DELETE', '/v1/volumes/' + volume, expected=202)
@@ -349,8 +466,23 @@ else:
                 requests = []
                 if database.exists():
                     with sqlite3.connect('file:' + str(database) + '?mode=ro', uri=True) as connection:
-                        requests += [json.loads(row[0]) for row in connection.execute('SELECT request FROM managed_volumes')]
+                        for raw, phase in connection.execute('SELECT request,phase FROM managed_volumes'):
+                            value = json.loads(raw)
+                            if phase == 'collected':
+                                assert not disk(value['volume']).exists()
+                            else:
+                                requests.append(value)
                 requests += [json.loads(path.read_bytes())['volume'] for path in (data/'volume-probes').glob('*.json')]
+                for path in (data/'volume-snapshot-probes').glob('*.json'):
+                    value = json.loads(path.read_bytes())
+                    if value.get('closure'):
+                        for probe_endpoint in (value['source'], value['target']):
+                            assert not disk(probe_endpoint['volume']['volume']).exists()
+                        assert not snapshot_disk(value['capture']).exists()
+                    else:
+                        requests.append(value['source']['volume'])
+                        if value.get('imported'):
+                            requests.append(value['target']['volume'])
                 for value in requests:
                     assert value['installation'] == installation
                     outcome = native_call(dict(operation='managed_volume', request=value, action='collect'))
@@ -374,6 +506,9 @@ else:
             report['observations']['prepared_artifact_source_and_staging_absent'] = True
         try:
             assert not list(store.glob('??/volume-*.disk'))
+            assert not list((data/'volume-snapshots').glob('??/snapshot-*.disk'))
+            if snapshot_support:
+                report['observations']['original_snapshot_backings_absent'] = True
             if installation:
                 assert not run(['docker','ps','-aq','--filter','label=dev.goldenhoop.installation='+installation]).strip()
                 assert not run(['docker','volume','ls','-q','--filter','label=dev.goldenhoop.installation='+installation]).strip()
