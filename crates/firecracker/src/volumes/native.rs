@@ -28,7 +28,7 @@ mod prepared;
 mod restore;
 mod snapshot_store;
 mod upgrade;
-pub(crate) use aliases::{NativeNamedVolumeBoot, VolumeBootBinding};
+pub(crate) use aliases::{NativeNamedVolumeBoot, VolumeBootBinding, volume_probe_mount_identity};
 pub use boot::{NativePreparedVolumeBoot, NativeVolumeBootPreparationObservation};
 pub use prepared::{NativeMountPreparationObservation, NativePreparedAttachment};
 pub use snapshot_store::{

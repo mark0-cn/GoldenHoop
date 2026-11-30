@@ -339,6 +339,22 @@ fn private_destination(target: &VolumeTarget) -> Result<()> {
     }
     Ok(())
 }
+
+/// Bind a verified volume probe to the actual installation destination mount
+/// and to its current propagation, not just to textual configuration paths.
+pub(crate) fn volume_probe_mount_identity(data_root: &Path) -> Result<String> {
+    let root = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC)
+        .open(data_root)?;
+    let id = unique_mount(&root)?;
+    private_status(id)?;
+    let binding = (MountContext::current()?, id, BackingIdentity::of(&root)?);
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&binding)?)
+    ))
+}
 fn placeholder(
     target: &VolumeTarget,
     identity: &BackingIdentity,

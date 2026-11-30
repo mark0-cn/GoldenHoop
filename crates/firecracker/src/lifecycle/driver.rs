@@ -21,6 +21,7 @@ mod rootfs;
 mod rootfs_boot;
 mod rootfs_pins;
 mod rootfs_probe;
+mod volume_probe;
 mod volume_snapshot;
 
 struct Inner {
@@ -1767,6 +1768,18 @@ impl RuntimeDriver for NativeEngine {
                     } else {
                         "an interrupted rootfs probe still requires collection"
                     };
+                    result.reason = Some(match result.reason.take() {
+                        Some(previous) => format!("{previous}; {reason}"),
+                        None => format!("basic native lifecycle verified; {reason}"),
+                    });
+                }
+            }
+            if self.inner.cfg.native_volumes.is_some() {
+                if self.probe_managed_volumes().await.is_ok() {
+                    result.capabilities.insert(Capability::ManagedVolumes);
+                } else {
+                    let reason =
+                        "actual managed volume read, write, mount or collection is unconfirmed";
                     result.reason = Some(match result.reason.take() {
                         Some(previous) => format!("{previous}; {reason}"),
                         None => format!("basic native lifecycle verified; {reason}"),
