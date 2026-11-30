@@ -30,8 +30,10 @@ write them. Existing object collection does not depend on policy discovery.
 
 Pods have a scheduling gate, a pinned image digest, an explicitly approved
 gVisor or Kata RuntimeClass, CPU and memory limits, and restricted security
-settings. Ordinary reservations keep the gate. An immutable `spec.activate`
-of `true` requests release for the selected gVisor loopback class.
+settings. The Kata reservation uses the exact `kata-qemu-runtime-rs`
+handler pinned to the RuntimeClass identity. That reservation keeps its gate.
+An immutable `spec.activate` of `true` requests release for the selected
+gVisor loopback class.
 
 The controller records `Releasing` with the original Pod UID before requesting
 release. It rechecks the RuntimeClass and namespace network policy, confirms

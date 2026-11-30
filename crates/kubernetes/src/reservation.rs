@@ -49,6 +49,7 @@ pub(crate) const ACTIVATE_ANNOTATION: &str = "goldenhoop.io/activation";
 pub(crate) const RELEASE_UID_ANNOTATION: &str = "goldenhoop.io/released-pod-uid";
 pub(crate) const LOOPBACK_MODE: &str = "gvisor-loopback";
 pub(crate) const CONTAINER: &str = "workload";
+pub(crate) const KATA_QEMU_HANDLER: &str = "kata-qemu-runtime-rs";
 const USER: i64 = 65532;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -62,7 +63,7 @@ impl Isolation {
     fn allows(self, handler: &str) -> bool {
         match self {
             Self::Gvisor => handler == "runsc",
-            Self::Kata => matches!(handler, "kata" | "kata-qemu"),
+            Self::Kata => handler == KATA_QEMU_HANDLER,
         }
     }
 }

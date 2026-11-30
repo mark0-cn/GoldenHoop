@@ -27,8 +27,10 @@ fn verifies_only_pinned_isolation_intent() {
     )));
     assert!(!Isolation::Gvisor.allows("runc"));
     assert!(!Isolation::Kata.allows("runsc"));
+    assert!(!Isolation::Kata.allows("kata"));
+    assert!(!Isolation::Kata.allows("kata-qemu"));
     assert!(Isolation::Gvisor.allows("runsc"));
-    assert!(Isolation::Kata.allows("kata-qemu"));
+    assert!(Isolation::Kata.allows("kata-qemu-runtime-rs"));
 }
 
 struct Fixture {

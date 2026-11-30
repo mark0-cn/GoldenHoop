@@ -55,7 +55,7 @@ impl RuntimeFlavor {
         match self {
             Self::Gvisor => LOOPBACK_HANDLER,
             #[cfg(target_arch = "x86_64")]
-            Self::KataQemu => crate::kata::KATA_QEMU_HANDLER,
+            Self::KataQemu => crate::reservation::KATA_QEMU_HANDLER,
         }
     }
 }

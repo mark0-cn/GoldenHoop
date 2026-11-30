@@ -3,10 +3,18 @@
 The Kubernetes node reader has a private Kata runtime-rs QEMU observer.
 It checks the original Pod, pinned RuntimeClass, containerd sandbox, Kata
 state and QEMU's original shim. A live VM must hold a KVM VM descriptor;
-opening the KVM device alone is insufficient. Linux compilation and the
-targeted software tests pass. The separate Kubernetes Kata native workflow
-must still confirm the real Pod, wrong-runtime refusal and original VM
-collection. This does not enable a public Kata profile.
+opening the KVM device alone is insufficient. The [native Kubernetes run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46522254300)
+at `9057a50` confirmed a real Kata Pod, refused runc registered behind the
+same handler and a request for the wrong Pod UID, and verified that the
+original QEMU and shim processes, CRI objects and state directories were
+gone after deletion. Its [receipt](evidence/m5-kubernetes-kata-native-46522254300.json)
+also records the original 64 MiB shared memory mount, the VM's use of the
+fixture's 3 GiB mount and restoration and collection of the fixture.
+
+The reservation controller now accepts the same exact Kata handler.
+Legacy handler aliases are rejected, and the Kata reservation stays
+gated. Kata's network boundary, workload dispatch and public capability
+registration still require separate verification.
 
 The [first hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46517102624)
 passed the same-handler runc refusal and collected its disposable cluster,
