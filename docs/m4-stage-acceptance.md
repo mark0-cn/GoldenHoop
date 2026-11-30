@@ -1,9 +1,20 @@
 # M4 stage acceptance
 
 Run **Stage acceptance** against the intended candidate commit once the
-focused public Firecracker volume gate passes. The workflow calls the
-contracts from that same commit. The software matrix and the retained
-runtime, network and S3 jobs remain required.
+focused Firecracker volume gate passes. If the candidate only changes
+unrelated CI configuration or documentation after that focused run,
+compare every source fingerprint in the focused receipt against the
+candidate's Git blobs first. The focused run establishes readiness to
+start the stage; all required stage reports still come from the actual
+candidate commit.
+
+The software matrix and the retained runtime, network and S3 jobs
+remain required. The runc runtime job also runs the complete Rust checks
+inside the Linux image build, including tests that need root in that
+environment. The other runtime variant and the stage's network and S3
+image builds do not repeat that workspace check. They still build the
+actual images and run all their backend contracts. Standalone network
+and storage runs keep their original workspace validation.
 
 | Area | Required coverage in the stage run |
 | --- | --- |

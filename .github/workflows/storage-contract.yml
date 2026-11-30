@@ -2,8 +2,14 @@ name: Artifact backend contract
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      workspace_validated_in_stage:
+        type: boolean
+        default: false
 permissions:
   contents: read
+env:
+  VALIDATE_WORKSPACE: ${{ inputs.workspace_validated_in_stage && '0' || '1' }}
 jobs:
   s3:
     runs-on: ubuntu-latest
@@ -42,7 +48,7 @@ jobs:
       - run: python -m pip install httpx==0.28.1
       - name: Build the actual agent, API and clients
         run: |
-          docker build -f images/agent/Dockerfile -t goldenhoop-agent:test .
+          docker build --build-arg VALIDATE_WORKSPACE -f images/agent/Dockerfile -t goldenhoop-agent:test .
           cargo build --locked -p goldenhoop-control -p goldenhoop-cli
           cargo build --locked -p goldenhoop-client --example sdk_contract
       - name: Restore public Maven fixture dependencies
