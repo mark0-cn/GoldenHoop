@@ -21,10 +21,11 @@ ATTRIBUTE = 'user.goldenhoop.metadata.v1'
 
 def wait_original_absent(tracee):
     proc = Path('/proc')/str(tracee['pid']); until = time.monotonic()+15
-    while proc.exists():
+    while True:
         try:
             parts = (proc/'stat').read_text().rsplit(')',1)[1].split()
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
+            # procfs can open stat before the task exits and return ESRCH on read.
             break
         if int(parts[19])!=tracee['start_ticks']:
             break

@@ -1,5 +1,15 @@
 # Progress
 
+All three network jobs in the [second combined stage](https://github.com/mark0-cn/GoldenHoop/actions/runs/46409999520)
+passed. The [continuation retest](https://github.com/mark0-cn/GoldenHoop/actions/runs/46414566234)
+stopped in VM root collection before reaching the guest barrier: Linux
+returned `ESRCH` when an original process disappeared between opening and
+reading its `/proc` stat file. The test now treats that result as process
+absence while retaining PID start-time comparison, the timeout, and the
+separate cgroup and root collection checks. A [local Linux reproduction](evidence/m4-proc-observation-repair.json)
+confirmed the real kernel error and the corrected behavior. The hardware
+continuation gate still requires a passing run.
+
 The second stage's gVisor job reached a redundant workspace run in the
 kernel fixture image and hit the same stale stop test. The fixture
 build now follows the existing workspace validation switch. The
