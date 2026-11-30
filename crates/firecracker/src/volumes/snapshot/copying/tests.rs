@@ -17,16 +17,16 @@ const POLICY: VolumeSnapshotCopyPolicy = VolumeSnapshotCopyPolicy {
     timeout: Duration::from_secs(30),
 };
 
-struct Fixture {
-    root: tempfile::TempDir,
-    output: File,
-    intent: VolumeSnapshotIntent,
-    frozen: GuestVolumeBarrierInfo,
-    sources: Vec<File>,
+pub(crate) struct Fixture {
+    pub(crate) root: tempfile::TempDir,
+    pub(crate) output: File,
+    pub(crate) intent: VolumeSnapshotIntent,
+    pub(crate) frozen: GuestVolumeBarrierInfo,
+    pub(crate) sources: Vec<File>,
 }
 
 impl Fixture {
-    fn new() -> Option<Self> {
+    pub(crate) fn new() -> Option<Self> {
         if unsafe { libc::geteuid() } != 0 {
             return None;
         }
@@ -172,7 +172,7 @@ impl Fixture {
         })
     }
 
-    fn collect(self) {
+    pub(crate) fn collect(self) {
         let root = self.root.path().to_owned();
         assert_eq!(fs::read_dir(root.join("copies")).unwrap().count(), 0);
         self.root.close().unwrap();

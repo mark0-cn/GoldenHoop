@@ -25,10 +25,15 @@ mod boot;
 mod files;
 mod leases;
 mod prepared;
+mod snapshot_store;
 mod upgrade;
 pub(crate) use aliases::{NativeNamedVolumeBoot, VolumeBootBinding};
 pub use boot::{NativePreparedVolumeBoot, NativeVolumeBootPreparationObservation};
 pub use prepared::{NativeMountPreparationObservation, NativePreparedAttachment};
+pub use snapshot_store::{
+    VolumeSnapshotCapture, VolumeSnapshotPhase, VolumeSnapshotReadLease, VolumeSnapshotStatus,
+    VolumeSnapshotStore, VolumeSnapshotStorePolicy, VolumeSnapshotVmControl,
+};
 #[cfg(test)]
 mod tests;
 use files::{Root, Scope, lease_mutex, lease_record, volume_disk, volume_mutex, volume_record};
