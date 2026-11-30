@@ -36,6 +36,8 @@ installed snapshot probe and both restored access modes observed.
 
 The **m4-stage-report** artifact summarizes the results and links each
 receipt to its job and artifact name. Keep the original artifacts for audit.
+A stage downloads its contract reports without the separate Docker build
+records, following the [Buildx artifact guidance](https://github.com/docker/build-push-action#summaries).
 A missing or skipped required run, different source, failed contract, or
 unconfirmed cleanup makes the stage fail. Older component results can
 help interpret a failure but do not count toward this same-commit stage.
