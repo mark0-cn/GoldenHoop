@@ -22,3 +22,7 @@ uuid.workspace = true
 [[bin]]
 name = "goldenhoop-kube-operator"
 path = "src/bin/operator.rs"
+
+[[bin]]
+name = "goldenhoop-kube-guard"
+path = "src/bin/runtime_guard.rs"

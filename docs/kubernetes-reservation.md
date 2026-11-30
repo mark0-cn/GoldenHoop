@@ -63,6 +63,15 @@ The controller separately reads and checks the actual namespace UID.
 Keep policy administration and direct Pod binding restricted to trusted
 cluster components.
 
+The optional `gvisorLoopback` field in the scope selects a single class
+from `runtimeClasses`. Its `runtimeClass` must use the exact
+`runsc-loopback` handler. Its `guardImage` is the digest of the trusted
+image built with `images/kubernetes-guard/Dockerfile`. A matching
+`PodAllocation` pins that image in `spec.loopbackGuardImage`. The controller
+refuses a new reservation if the digest or handler differs. Each reserved
+Pod carries the exact restricted init container; existing allocations keep
+their original digest for identity and collection.
+
 Install the deny policy only in the dedicated workload namespace, separate
 from the operator and any other services that require connectivity. The
 [Kubernetes NetworkPolicy contract](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
@@ -81,10 +90,10 @@ permissions. An external operator can be given an explicit
 `--kubeconfig`; it does not infer another identity if in-cluster
 credentials are absent.
 
-This is an API object reservation and collection contract. Converting a
-reservation into a runnable sandbox still requires Pod-specific runtime and
-network readiness before any untrusted process starts. Node VM provisioning
-and physical workload cleanup have separate gates.
+This controller still reserves and collects gated API objects. The separate
+loopback startup contract establishes the conditions for starting a tested
+gVisor workload. Managed gate release, network grants, Kata and node VM
+execution, and physical workload cleanup have separate gates.
 
 The [fixture evidence](evidence/m5-kubernetes-reservation-kind.json) came
 from the Kubernetes scheduler and API server in a disposable
@@ -126,3 +135,27 @@ cluster's explicit `--kubeconfig` and `--context`, the built `--operator`,
 and the preloaded `--image`. Delete that fixture cluster on success or
 failure. The result covers the observed Pod TCP paths after convergence;
 it does not prove startup enforcement or general workload activation.
+
+For the loopback fixture, configure a dedicated runsc shim using
+[containerd's `ConfigPath` option](https://gvisor.dev/docs/user_guide/containerd/configuration/).
+Use `network = "none"` and `gvisor-marker-file = "true"` in its
+`[runsc_config]`, and register the handler as `runsc-loopback`. Keep the
+node runtime configuration under administrator control and do not forward
+user overrides for these flags. The trusted init process requires the
+gVisor marker and a network device list containing only `lo`.
+[Kubernetes runs the init container to completion](https://kubernetes.io/docs/concepts/workloads/pods/init-containers/)
+before it starts the workload. A namespace-level default-deny policy is
+still required for managed reservations.
+
+Reproduce the [startup evidence](evidence/m5-kubernetes-loopback-kind.json)
+in a disposable `gh-m5-res-loop-*` kind cluster. Load the trusted guard
+image so the node can resolve its exact OCI digest. Configure a separate
+ordinary `runsc` handler with the gVisor marker enabled for the negative
+control and use the fixture's standard runc default. Set
+`GH_KIND_LOOPBACK_GUARD_IMAGE` to the guard digest reference and run the
+real reservation fixture above. Save the JSON after
+`goldenhoop-loopback-init=` from its output and pass it via `--guard-json`
+to `tests/kubernetes_loopback_startup_contract.py`. Also pass the explicit
+kubeconfig and context, the fixture's `--runtime-class gh-reservation-gvisor`
+and the preloaded `--image` used for the trusted TCP probes. Delete the
+fixture cluster and its access files after either outcome.
