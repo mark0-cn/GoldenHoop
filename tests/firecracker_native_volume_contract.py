@@ -3,7 +3,7 @@
 Python prepares owned fixtures and observes effects. Formatting, VM creation,
 mounts, snapshot capture, recovery and collection all use production Rust.
 The private volume snapshot is restored into independent native volumes.
-Public volume operations are outside this fixture.
+An independently configured gateway and worker exercise the public volume API.
 """
 import argparse
 import base64
@@ -28,6 +28,7 @@ import uuid
 
 from firecracker_guest_contract import artifact, digest, download, run
 from firecracker_manager_fixture import Manager
+from firecracker_public_volume_contract import suite as public_volume_suite
 from rootfs_host_fixture import absent as host_absent, identity as host_identity, observe as host_observe
 
 
@@ -202,7 +203,7 @@ def diagnostics(fixture, installation, manager):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ['binary', 'volumes-binary', 'legacy-volumes-binary', 'volume-barrier-binary', 'output']:
+    for name in ['binary', 'volumes-binary', 'legacy-volumes-binary', 'volume-barrier-binary', 'control-binary', 'output']:
         parser.add_argument('--' + name, type=Path, required=True)
     for name in ['image', 'builder-image', 'owner', 'source-commit']:
         parser.add_argument('--' + name, required=True)
@@ -215,6 +216,7 @@ def main():
     volume_binary = args.volumes_binary.resolve(strict=True)
     legacy_binary = args.legacy_volumes_binary.resolve(strict=True)
     barrier_binary = args.volume_barrier_binary.resolve(strict=True)
+    control_binary = args.control_binary.resolve(strict=True)
     legacy_sha256 = digest(legacy_binary)
     assert legacy_sha256 != digest(volume_binary)
     assert re.fullmatch(r'mnt:\[[0-9]+\]', args.original_mount_namespace)
@@ -226,6 +228,7 @@ def main():
         'images/host/Dockerfile', 'spec/domain.openapi.json', 'images/microvm/upstream.json',
         'tests/firecracker_native_volume_contract.py', 'tests/firecracker_guest_contract.py',
         'tests/firecracker_manager_fixture.py', 'tests/rootfs_host_fixture.py',
+        'tests/firecracker_public_volume_contract.py',
         '.github/workflows/firecracker-native-volumes.yml']]
     sources += sorted(p for p in (repo / 'crates').rglob('*') if p.is_file() and '__pycache__' not in p.parts)
     inputs = {p.relative_to(repo).as_posix(): digest(p) for p in sources}
@@ -255,7 +258,7 @@ def main():
         mount_scope=dict(original_namespace=args.original_mount_namespace, actual_namespace=current_namespace,
                          boundary='independently held private mount namespace; original host mounts are not changed'),
         public_volume_capability=False, volume_snapshot_acceptance='unverified',
-        scope='Private native volume boots, guest data access, freeze and thaw, snapshot copy, recovery, and cold volume restore. Public volume operations and full M4-M6 remain unverified.')
+        scope='Private native volume capture and cold restore, plus authenticated REST volume creation, boot, restart and collection. Public volume snapshots and full M4-M6 remain unverified.')
     report['barrier_probe_sha256'] = digest(barrier_binary)
     manager = None
     handles = {}
@@ -1052,12 +1055,21 @@ for tick in range(2000):
              dict(guest_nonce=proof, journal=restored_native, collection=target_collection,
                   restored_backings_absent=True, original_mounts_and_backings_absent=True))
         report['volume_snapshot_acceptance'] = 'private_capture_and_cold_restore'
+        public_volume = public_volume_suite(control_binary, binary, volume_binary, cfg, fixture)
+        report['public_volume_validation'] = public_volume; save()
+        assert public_volume['result'] == 'passed' and public_volume['cleanup'] == 'complete', (
+            public_volume.get('error'), public_volume.get('cleanup_errors'), public_volume['cases'])
+        report['public_volume_capability'] = True
+        case('authenticated_gateway_worker_and_native_probe_observe_real_managed_volume_lifecycle',
+             {'observed_public_cases': public_volume['cases'], 'cleanup': public_volume['cleanup']})
         report['result'] = 'passed'
     except Exception as error:
         report.update(result='failed', error=f'{type(error).__name__}: {error}', traceback=traceback.format_exc())
         capture('operation_failure_before_cleanup')
     finally:
         cleanup_errors = []
+        if report.get('public_volume_validation', {}).get('cleanup') == 'unknown':
+            cleanup_errors.append('public volume fixture ownership or collection remains unconfirmed')
         try:
             close_foreign()
         except Exception as error:

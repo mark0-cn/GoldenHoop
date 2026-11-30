@@ -1,5 +1,22 @@
 # Progress
 
+The native manager can advertise managed volumes only after an actual
+local probe formats and mounts a uniquely owned volume, verifies a guest
+write and read, and confirms the original VM, alias, lease and backing are
+gone. Recovery closes the previous probe before starting another. Cached
+evidence is tied to the installation, actual data mount and namespace,
+store, boot and configuration, and collection is re-observed on reuse.
+
+The [local probe increment](evidence/m4-native-managed-volume-probe-linux.json)
+passes 53 targeted Linux tests, format and strict workspace
+Clippy. Windows checked all control targets. The
+[24-case KVM fixture](evidence/m4-native-volume-snapshot-volume-probe-fixture-preflight.json)
+adds an actual REST gateway and worker, protected native provider, original
+probe cleanup, idempotent volume creation, writer conflict, fresh read-only
+boot, worker restart and deferred backing deletion. Real public capability
+acceptance still requires this gate. Prepared-image volume boot and the
+public volume snapshot and restore routes remain outstanding.
+
 Managed volume intents now use the authenticated worker and Firecracker
 installation manager. The public schema accepts explicit volume IDs, validated
 mount names and read-only modes. Admission commits the source volume leases

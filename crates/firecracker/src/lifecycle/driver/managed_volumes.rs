@@ -22,7 +22,7 @@ fn provider_error(error: Box<dyn std::error::Error + Send + Sync>) -> ApiError {
 }
 
 impl NativeEngine {
-    fn managed_store(&self) -> Result<NativeVolumeStore> {
+    pub(super) fn managed_store(&self) -> Result<NativeVolumeStore> {
         self.inner
             .cfg
             .native_volumes

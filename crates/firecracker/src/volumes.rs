@@ -11,7 +11,7 @@ pub mod snapshot;
 #[cfg(target_os = "linux")]
 mod native;
 #[cfg(target_os = "linux")]
-pub(crate) use native::{NativeNamedVolumeBoot, VolumeBootBinding};
+pub(crate) use native::{NativeNamedVolumeBoot, VolumeBootBinding, volume_probe_mount_identity};
 #[cfg(target_os = "linux")]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

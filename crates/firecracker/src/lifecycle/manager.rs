@@ -144,7 +144,7 @@ fn unconfirmed(stage: &'static str, error: impl std::fmt::Display) -> ApiError {
 }
 fn deadline(call: &DriverCall) -> Duration {
     Duration::from_secs(match call {
-        DriverCall::Probe => 660,
+        DriverCall::Probe => 960,
         DriverCall::Create { .. }
         | DriverCall::CreateWithVolumes { .. }
         | DriverCall::CheckpointRestore { .. }
