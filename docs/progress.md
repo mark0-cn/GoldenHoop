@@ -1,5 +1,23 @@
 # Progress
 
+Native data snapshot objects now have a separate protected store. Admission
+reserves the complete set and preserves a permanent operation claim. Exact
+inode and content receipts precede any no-replace link, and all links precede
+the captured phase. Reopening an interrupted publisher can verify the complete
+original set, or permanently close a lost partial set with quota retained
+through collection. Ready requires the original source thaw receipt. Shared
+restore readers pin the set, verify copied bytes against the manifest and
+produce independent inodes. Collection checks all original named identities
+before unlink and keeps a tombstone for the spent ID.
+
+[Local Linux evidence](evidence/m4-native-volume-snapshot-store-linux.json)
+passes 163 Firecracker library tests and strict workspace Clippy,
+including SIGKILL after the first and last link, exact source release, reader
+pins, and preservation of a substituted file. Windows checks all Firecracker
+targets. The local checks leave no owned image or container. The source
+supervisor orchestration, guest restore boot, public capability and full M4
+acceptance are still outstanding.
+
 The original [18-case KVM run 46348409013](evidence/m4-native-volume-mount-46348409013-archive.json)
 accepted the private guest freeze on source `e2f38a7`. Four writable
 mounts froze and kept their backing digests stable while all four read-only

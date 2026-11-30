@@ -11,6 +11,38 @@ const ROOT: &CStr = c"user.goldenhoop.volume.store.v1";
 const SHARD: &CStr = c"user.goldenhoop.volume.shard.v1";
 const DISK: &CStr = c"user.goldenhoop.volume.backing.v1";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RootRole {
+    Volume,
+    Snapshot,
+}
+impl RootRole {
+    fn root(self) -> &'static CStr {
+        match self {
+            Self::Volume => ROOT,
+            Self::Snapshot => c"user.goldenhoop.volume-snapshot.store.v1",
+        }
+    }
+    fn shard(self) -> &'static CStr {
+        match self {
+            Self::Volume => SHARD,
+            Self::Snapshot => c"user.goldenhoop.volume-snapshot.shard.v1",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Volume => "native-volumes",
+            Self::Snapshot => "native-volume-snapshots",
+        }
+    }
+    fn allows(self, format: u16) -> bool {
+        match self {
+            Self::Volume => matches!(format, 1 | 2),
+            Self::Snapshot => format == 1,
+        }
+    }
+}
+
 impl BackingIdentity {
     pub(super) fn of(file: &File) -> Result<Self> {
         let metadata = file.metadata()?;
@@ -69,7 +101,7 @@ fn trusted_metadata(file: &File) -> Result<()> {
     }
     Ok(())
 }
-fn attribute<T: serde::de::DeserializeOwned>(file: &File, name: &CStr) -> Result<T> {
+pub(super) fn attribute<T: serde::de::DeserializeOwned>(file: &File, name: &CStr) -> Result<T> {
     let mut bytes = vec![0u8; 16384];
     let count = unsafe {
         libc::fgetxattr(
@@ -87,7 +119,7 @@ fn attribute<T: serde::de::DeserializeOwned>(file: &File, name: &CStr) -> Result
     }
     Ok(serde_json::from_slice(&bytes[..count as usize])?)
 }
-fn attach(file: &File, name: &CStr, value: &impl Serialize) -> Result<()> {
+pub(super) fn attach(file: &File, name: &CStr, value: &impl Serialize) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;
     if bytes.len() > 16384 {
         return Err(invalid("native volume object receipt exceeds bound").into());
@@ -205,6 +237,7 @@ pub(super) struct Root {
     path: PathBuf,
     file: File,
     binding: Binding,
+    role: RootRole,
 }
 pub(super) struct QuotaGuard {
     file: File,
@@ -215,6 +248,7 @@ pub(super) struct Scope {
     path: PathBuf,
     file: File,
     store: Uuid,
+    role: RootRole,
 }
 
 pub(super) fn volume_record(id: Uuid) -> String {
@@ -234,17 +268,25 @@ pub(super) fn lease_mutex(id: Uuid) -> String {
 }
 impl Root {
     pub(super) fn initialize(path: &Path, installation: Uuid) -> Result<Self> {
-        Self::initialize_version(path, installation, 2)
+        Self::initialize_version(path, installation, 2, RootRole::Volume)
     }
     #[cfg(test)]
     pub(super) fn initialize_legacy(path: &Path, installation: Uuid) -> Result<Self> {
-        Self::initialize_version(path, installation, 1)
+        Self::initialize_version(path, installation, 1, RootRole::Volume)
     }
-    fn initialize_version(path: &Path, installation: Uuid, format: u16) -> Result<Self> {
+    pub(super) fn initialize_snapshots(path: &Path, installation: Uuid) -> Result<Self> {
+        Self::initialize_version(path, installation, 1, RootRole::Snapshot)
+    }
+    fn initialize_version(
+        path: &Path,
+        installation: Uuid,
+        format: u16,
+        role: RootRole,
+    ) -> Result<Self> {
         if installation.is_nil() {
             return Err(invalid("nil native volume installation").into());
         }
-        if !matches!(format, 1 | 2) {
+        if !role.allows(format) {
             return Err(invalid("unsupported native volume root version").into());
         }
         let parent = parent(path)?;
@@ -264,7 +306,7 @@ impl Root {
         let store = Uuid::new_v4();
         metadata::initial_json(
             &path.join("quota.lock"),
-            &serde_json::json!({"format":1,"store":store,"role":"native-volumes"}),
+            &serde_json::json!({"format":1,"store":store,"role":role.label()}),
         )?;
         let quota = open_child(&file, "quota.lock", libc::O_RDONLY)?
             .ok_or_else(|| invalid("native volume quota absent"))?;
@@ -291,28 +333,36 @@ impl Root {
                 parent: binding.directory.clone(),
                 directory: BackingIdentity::of(&shard)?,
             };
-            attach(&shard, SHARD, &receipt)?;
+            attach(&shard, role.shard(), &receipt)?;
         }
         file.sync_all()?;
-        attach(&file, ROOT, &binding)?;
+        attach(&file, role.root(), &binding)?;
         parent.sync_all()?;
-        Self::open_version(path, installation, format == 1)
+        Self::open_version(path, installation, role, format == 1)
     }
     pub(super) fn open(path: &Path, installation: Uuid) -> Result<Self> {
-        Self::open_version(path, installation, false)
+        Self::open_version(path, installation, RootRole::Volume, false)
     }
     pub(super) fn open_for_upgrade(path: &Path, installation: Uuid) -> Result<Self> {
-        Self::open_version(path, installation, true)
+        Self::open_version(path, installation, RootRole::Volume, true)
     }
-    fn open_version(path: &Path, installation: Uuid, allow_legacy: bool) -> Result<Self> {
+    pub(super) fn open_snapshots(path: &Path, installation: Uuid) -> Result<Self> {
+        Self::open_version(path, installation, RootRole::Snapshot, false)
+    }
+    fn open_version(
+        path: &Path,
+        installation: Uuid,
+        role: RootRole,
+        allow_legacy: bool,
+    ) -> Result<Self> {
         let parent = parent(path)?;
         let name = path
             .file_name()
             .and_then(|v| v.to_str())
             .ok_or_else(|| invalid("native volume root name absent"))?;
         let file = directory(&parent, name)?;
-        let binding: Binding = attribute(&file, ROOT)?;
-        if !matches!(binding.format, 1 | 2)
+        let binding: Binding = attribute(&file, role.root())?;
+        if !role.allows(binding.format)
             || binding.installation != installation
             || installation.is_nil()
             || binding.store.is_nil()
@@ -322,7 +372,7 @@ impl Root {
         {
             return Err(invalid("native volume store persistent identity differs").into());
         }
-        if binding.format == 1 && !allow_legacy {
+        if role == RootRole::Volume && binding.format == 1 && !allow_legacy {
             return Err(
                 invalid("native volume format1 requires explicit settled-store upgrade").into(),
             );
@@ -331,6 +381,7 @@ impl Root {
             path: path.to_owned(),
             file,
             binding,
+            role,
         };
         root.quota(false)?;
         Ok(root)
@@ -343,7 +394,7 @@ impl Root {
             .and_then(|v| v.to_str())
             .expect("validated root");
         let file = directory(&parent, name)?;
-        if attribute::<Binding>(&file, ROOT)? != self.binding
+        if attribute::<Binding>(&file, self.role.root())? != self.binding
             || BackingIdentity::of(&file)? != self.binding.directory
             || BackingIdentity::of(&parent)? != self.binding.parent
         {
@@ -381,7 +432,7 @@ impl Root {
             .take(65537)
             .read_to_end(&mut bytes)?;
         if serde_json::from_slice::<serde_json::Value>(&bytes)?
-            != serde_json::json!({"format":1,"store":self.store(),"role":"native-volumes"})
+            != serde_json::json!({"format":1,"store":self.store(),"role":self.role.label()})
         {
             return Err(invalid("native volume quota binding differs").into());
         }
@@ -403,7 +454,8 @@ impl Root {
     }
     pub(super) fn publish_upgrade(&self, guard: &QuotaGuard) -> Result<Self> {
         self.current()?;
-        if self.binding.format != 1
+        if self.role != RootRole::Volume
+            || self.binding.format != 1
             || !guard.exclusive
             || guard.binding != self.binding
             || BackingIdentity::of(&guard.file)? != self.binding.quota
@@ -435,6 +487,7 @@ impl Root {
             path: self.path.clone(),
             file: self.file.try_clone()?,
             binding,
+            role: self.role,
         };
         root.current()?;
         Ok(root)
@@ -452,7 +505,7 @@ impl Root {
             return Err(invalid("invalid volume metadata shard").into());
         }
         let file = directory(&self.file, name)?;
-        let binding: ShardBinding = attribute(&file, SHARD)?;
+        let binding: ShardBinding = attribute(&file, self.role.shard())?;
         if binding.format != 1
             || binding.store != self.store()
             || binding.name != name
@@ -465,6 +518,7 @@ impl Root {
             path: self.path.join(name),
             file,
             store: self.store(),
+            role: self.role,
         })
     }
     pub(super) fn scopes(&self) -> Result<Vec<Scope>> {
@@ -485,8 +539,13 @@ impl Scope {
         let result = metadata::recover_matching_entries(
             &self.path,
             |name| {
-                (name.starts_with("volume-") || name.starts_with("lease-"))
-                    && name.ends_with(".lock")
+                name.ends_with(".lock")
+                    && match self.role {
+                        RootRole::Volume => {
+                            name.starts_with("volume-") || name.starts_with("lease-")
+                        }
+                        RootRole::Snapshot => name.starts_with("snapshot-"),
+                    }
             },
             true,
             validate,
@@ -582,8 +641,34 @@ impl Scope {
             }
             self.write(name, expected, false)?;
         }
-        let file = open_child(&self.file, name, libc::O_RDWR)?
-            .ok_or_else(|| invalid("native volume mutex absent"))?;
+        self.lock_named(name, expected, recorded, true)
+    }
+    pub(super) fn shared_mutex(
+        &self,
+        name: &str,
+        expected: &impl Serialize,
+        recorded: &BackingIdentity,
+    ) -> Result<File> {
+        self.lock_named(name, expected, Some(recorded), false)
+            .map(|(file, _)| file)
+    }
+    fn lock_named(
+        &self,
+        name: &str,
+        expected: &impl Serialize,
+        recorded: Option<&BackingIdentity>,
+        exclusive: bool,
+    ) -> Result<(File, BackingIdentity)> {
+        let file = open_child(
+            &self.file,
+            name,
+            if exclusive {
+                libc::O_RDWR
+            } else {
+                libc::O_RDONLY
+            },
+        )?
+        .ok_or_else(|| invalid("native volume mutex absent"))?;
         trusted_metadata(&file)?;
         let identity = BackingIdentity::of(&file)?;
         if recorded.is_some_and(|v| v != &identity)
@@ -592,8 +677,55 @@ impl Scope {
         {
             return Err(invalid("native volume mutex binding differs").into());
         }
-        lock(&file, true)?;
+        lock(&file, exclusive)?;
+        if self.identity(name)? != identity {
+            return Err(invalid("native volume mutex changed after locking").into());
+        }
         Ok((file, identity))
+    }
+    pub(super) fn descriptor(&self) -> &File {
+        &self.file
+    }
+    pub(super) fn object(&self, name: &str) -> Result<Option<File>> {
+        open_child(&self.file, name, libc::O_RDONLY)
+    }
+    pub(super) fn link_original(&self, file: &File, name: &str) -> Result<()> {
+        let source = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+        let name = component(name)?;
+        // SAFETY: both names and the owned directory descriptor are live.
+        if unsafe {
+            libc::linkat(
+                libc::AT_FDCWD,
+                source.as_ptr(),
+                self.file.as_raw_fd(),
+                name.as_ptr(),
+                libc::AT_SYMLINK_FOLLOW,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error().into());
+        }
+        self.file.sync_all()?;
+        Ok(())
+    }
+    pub(super) fn unlink_original(&self, name: &str, file: &File) -> Result<()> {
+        let named = self
+            .object(name)?
+            .ok_or_else(|| invalid("original named object absent before unlink"))?;
+        if BackingIdentity::of(&named)? != BackingIdentity::of(file)?
+            || file.metadata()?.nlink() != 1
+        {
+            return Err(invalid("original named object changed before unlink").into());
+        }
+        // SAFETY: the live directory and canonical name match the original inode.
+        if unsafe { libc::unlinkat(self.file.as_raw_fd(), component(name)?.as_ptr(), 0) } != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        self.file.sync_all()?;
+        if file.metadata()?.nlink() != 0 || self.exists(name)? {
+            return Err(invalid("original named object removal unconfirmed").into());
+        }
+        Ok(())
     }
     pub(super) fn anonymous(&self) -> Result<File> {
         let fd = unsafe {

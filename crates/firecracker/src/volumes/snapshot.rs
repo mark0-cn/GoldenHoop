@@ -18,6 +18,13 @@ use uuid::Uuid;
 #[cfg(target_os = "linux")]
 mod copying;
 #[cfg(target_os = "linux")]
+pub use super::native::{
+    VolumeSnapshotCapture, VolumeSnapshotPhase, VolumeSnapshotReadLease, VolumeSnapshotStatus,
+    VolumeSnapshotStore, VolumeSnapshotStorePolicy, VolumeSnapshotVmControl,
+};
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use copying::tests::Fixture as CopyFixture;
+#[cfg(target_os = "linux")]
 pub use copying::{VolumeSnapshotCopyPolicy, VolumeSnapshotDraft, VolumeSnapshotRestoreDraft};
 
 pub const MAX_VOLUME_SNAPSHOT_BYTES: u64 = MAX_MANAGED_VOLUME_BYTES * MAX_BOOT_VOLUMES as u64;
