@@ -1,5 +1,13 @@
 # Progress
 
+M4 is accepted and its exact implementation revision `1dd6ccc` is on
+`main`. The [combined stage run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46451195398)
+passed all 28 required jobs. Its [archived report](evidence/m4-stage-46451195398-report.json)
+matches the merged revision and verifies the source fingerprints and
+required collection evidence of all 91 reports. This covers the tested
+Firecracker/KVM contracts and the retained Linux, gVisor, network and
+S3 regressions. M5 cluster and M6 release acceptance remain open.
+
 The [next combined M4 stage](https://github.com/mark0-cn/GoldenHoop/actions/runs/46440079094)
 reached the sixth manager metadata cut. The test accepted the first pending
 `manager.json` with that target, even while the preceding unready write
