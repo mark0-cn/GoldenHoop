@@ -15,6 +15,25 @@ inodes, mutable data, lineage and original quota mutex. Version 1 remains
 ineligible for named publication; a cached old root is fenced by the changed
 root binding before further effects.
 
+Named publication requires a private destination mount. The producer checks the
+actual destination's propagation before creating an alias journal or claiming
+an attachment, and immediately before publication. Linux can turn a sealed
+private tree shared when it is moved under a shared destination; the original
+[failed KVM run](evidence/m4-native-volume-mount-46292839726-archive.json)
+observed exactly that transition. The runtime refuses this environment instead
+of changing the operator's host mounts or weakening its private-mount checks.
+
+An installation may run inside an independently held private mount namespace.
+Its holder must span manager restarts and remain alive until the original VMMs,
+mounts, producers and leases have been collected. The hardware fixture uses
+`unshare --mount --propagation private` for this explicit environment, verifies
+the namespace differs from the original runner, and tests manager recovery and
+supervisor death inside it. A synthetic shared destination is tested separately
+and must leave no alias or lease and prove physical VM/fixture collection.
+This fixture is not a production installation service. Durable namespace
+ownership/recovery across installation service failure remains an M6 deployment
+requirement; a namespace change never authorizes collection of an old context.
+
 The root-only `FirecrackerDriver::create_with_volumes` / driver-call operation
 accepts existing managed attachment identities. The private manager binds their
 canonical order, store, target, backing references, mount names and read/write
@@ -69,7 +88,10 @@ Implementation references: pinned Firecracker
 Linux [fsopen](https://man7.org/linux/man-pages/man2/fsopen.2.html),
 [fsmount](https://man7.org/linux/man-pages/man2/fsmount.2.html),
 [move_mount](https://man7.org/linux/man-pages/man2/move_mount.2.html), and
-[statmount](https://man7.org/linux/man-pages/man2/statmount.2.html).
+[statmount](https://man7.org/linux/man-pages/man2/statmount.2.html). The
+[util-linux namespace documentation](https://github.com/util-linux/util-linux/blob/v2.40.2/sys-utils/unshare.1.adoc)
+describes private propagation and the difference between a process-held
+namespace and a persistently pinned namespace.
 
 [Complete unchanged CI 46287568327](evidence/m4-native-volume-mount-ci-46287568327.json) passes 1,153 Rust / 86 SDK tests
 on 508 Git-exact inputs, including the original TLS test and musl guest checks.

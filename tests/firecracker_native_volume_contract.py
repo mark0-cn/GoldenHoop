@@ -108,7 +108,9 @@ def diagnostics(fixture, installation, manager):
                     observed['identity_rechecked'] = int((path / 'stat').read_text().rsplit(')', 1)[1].split()[19]) == identity['start_ticks']
                 return observed
             result['manager_process'] = attempt('manager_process', process)
-    paths = sorted((fixture / 'd/records').glob('*.json'))
+    records = (manager.root if manager else fixture / 'd') / 'records'
+    assert records.is_relative_to(fixture), 'manager diagnostic root escapes owned fixture'
+    paths = sorted(records.glob('*.json'))
     result['records_truncated'] = len(paths) > 8
     for path in paths[:8]:
         value = attempt(str(path.relative_to(fixture)), lambda path=path: diagnostic_file(fixture, path))
@@ -132,9 +134,13 @@ def main():
         parser.add_argument('--' + name, type=Path, required=True)
     for name in ['image', 'builder-image', 'owner', 'source-commit']:
         parser.add_argument('--' + name, required=True)
+    parser.add_argument('--original-mount-namespace', required=True)
     args = parser.parse_args()
     assert os.geteuid() == 0 and re.fullmatch(r'[0-9]+-[0-9]+', args.owner)
     assert re.fullmatch(r'[0-9a-f]{40}', args.source_commit)
+    assert re.fullmatch(r'mnt:\[[0-9]+\]', args.original_mount_namespace)
+    current_namespace = os.readlink('/proc/self/ns/mnt')
+    assert current_namespace != args.original_mount_namespace, 'fixture requires an independently held mount namespace'
     repo = Path(__file__).resolve().parents[1]
     assert run(['git', 'rev-parse', 'HEAD'], cwd=repo).decode().strip() == args.source_commit
     sources = [repo / p for p in ['Cargo.toml', 'Cargo.lock', 'images/agent/Dockerfile',
@@ -166,7 +172,9 @@ def main():
     assert not output.exists()
     report = dict(result='running', cleanup='pending', owner=installation,
         timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(), source_commit=args.source_commit,
-        source_files_sha256=inputs, cases=[], observations={}, volumes=[],
+        source_files_sha256=inputs, cases=[], observations={}, volumes=[], creation_intents=[],
+        mount_scope=dict(original_namespace=args.original_mount_namespace, actual_namespace=current_namespace,
+                         boundary='independently held private mount namespace; original host mounts are not changed'),
         public_volume_capability=False, volume_snapshot_acceptance='unverified',
         scope='Configured private native data-volume boot, actual guest access and same-boot physical recovery only; public volume operations, coordinated snapshots and full M4-M6 remain unverified')
     manager = None
@@ -174,6 +182,7 @@ def main():
     containers = []
     container_ids = {}
     foreign = None
+    shared_fixture = None
     inventory_client = None
     inventory_host = None
     policy_path = fixture / 'volume-policy.json'
@@ -296,6 +305,32 @@ def main():
         assert not [line for line in Path('/proc/thread-self/mountinfo').read_text().splitlines() if int(line.split()[0]) == expected]
         foreign = None
 
+    def close_shared_fixture():
+        nonlocal shared_fixture
+        if shared_fixture is None:
+            return
+        path, expected, identity, guard = shared_fixture
+        assert manager and manager.diagnostics()['process_collected'], 'shared rejection manager must be physically collected first'
+        for journal in sorted((path / 'driver/records').glob('*.json')):
+            value = json.loads(journal.read_bytes())
+            assert value['phase'] == 'collected', value
+            observed = manager.observe(value)
+            assert not any(observed['paths'].values()), observed
+            assert all(not p['present'] or p.get('identity_start_matches') is False for p in observed['processes'].values()), observed
+        check = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            metadata = os.fstat(check)
+            assert mount_id(check) == expected and (metadata.st_dev, metadata.st_ino) == identity
+        finally:
+            os.close(check)
+        if guard is not None:
+            os.close(guard)
+            shared_fixture = (path, expected, identity, None)
+        libc = ctypes.CDLL(None, use_errno=True)
+        assert libc.umount2(os.fsencode(path), 8) == 0, os.strerror(ctypes.get_errno())
+        assert not [line for line in Path('/proc/thread-self/mountinfo').read_text().splitlines() if int(line.split()[0]) == expected]
+        shared_fixture = None
+
     save()
     try:
         upstream = json.loads((repo / 'images/microvm/upstream.json').read_bytes())
@@ -372,11 +407,42 @@ def main():
             max_resources=dict(cpu_millis=2000, memory_bytes=512 * 1024**2, pids=256),
             capacity=dict(cpu_millis=2000, memory_bytes=2 * 1024**3, max_vms=2), max_ttl_seconds=300,
             native_volumes=dict(path=str(store), policy=policy))
+        # A synthetic empty shared destination inside this private namespace
+        # must be refused before the first alias or attachment lease exists.
+        shared = fixture / 'shared-destination'; shared.mkdir(mode=0o700)
+        libc = ctypes.CDLL(None, use_errno=True)
+        assert libc.mount(os.fsencode(shared), os.fsencode(shared), None, 1 << 12, None) == 0, os.strerror(ctypes.get_errno())
+        guard = os.open(shared, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+        metadata = os.fstat(guard)
+        shared_fixture = (shared, mount_id(guard), (metadata.st_dev, metadata.st_ino), guard)
+        assert libc.mount(None, os.fsencode(shared), None, 1 << 20, None) == 0, os.strerror(ctypes.get_errno())
+        shared_cfg = copy.deepcopy(cfg); shared_cfg['data_root'] = str(shared / 'driver')
+        write(config, shared_cfg)
+        manager = Manager(binary, config, shared_cfg); manager.start()
+        rejected_intent = creation(); report['creation_intents'].append(rejected_intent); save()
+        rejected = call(rejected_intent, expect=False)
+        assert rejected['code'] == 'backend_unavailable', rejected
+        assert not list(store.glob('??/alias-*.lock')) and not list(store.glob('??/lease-*.lock'))
+        journals = sorted((shared / 'driver/records').glob('*.json'))
+        assert len(journals) == 1
+        rejected_record = json.loads(journals[0].read_bytes())
+        assert not rejected_record['ever_ready'] and rejected_record['process'] is None
+        assert 'native volume publication requires a private destination mount' in rejected_record['supervisor_stderr_tail'], rejected_record
+        report['shared_destination_rejection'] = dict(reply=rejected, journal=rejected_record)
+        capture('shared_destination_rejected_before_lease_publication')
+        assert not manager.close(), manager.stop_error
+        rejected_observation = manager.observe(json.loads(journals[0].read_bytes()))
+        assert not any(rejected_observation['paths'].values()), rejected_observation
+        assert all(not p['present'] or p.get('identity_start_matches') is False for p in rejected_observation['processes'].values()), rejected_observation
+        close_shared_fixture()
+        case('shared_destination_refused_before_aliases_or_leases_and_physically_collected',
+             dict(reply=rejected, observation=rejected_observation, original_shared_fixture_mount_absent=True))
+        manager = None
         write(config, cfg)
         report['driver_config'] = cfg
         manager = Manager(binary, config, cfg); manager.start()
         intent = creation()
-        report['creation_intents'] = [intent]
+        report['creation_intents'].append(intent)
         capture('before_first_vm_create')
         first = call(intent); handles[first['sandbox_id']] = first
         original = record(first); manager.assert_parent(original)
@@ -497,6 +563,11 @@ def main():
             finally:
                 capture('after_vm_drain_attempt')
                 report['observations']['manager_final'] = report['diagnostics']['after_vm_drain_attempt'].get('manager')
+        if shared_fixture is not None:
+            try:
+                close_shared_fixture()
+            except Exception as error:
+                cleanup_errors.append('owned shared destination fixture: ' + str(error))
         for item in report['volumes']:
             try:
                 item['final_collection'] = volume_call('collect', item['request'])

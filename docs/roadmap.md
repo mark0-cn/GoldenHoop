@@ -14,6 +14,12 @@ M0-M3 have accepted evidence for the tested Linux runc-development/gVisor profil
 | M5 | Rust Kubernetes operator, Pod and node-VM workloads, pools, batches, volumes | Real cluster suite, allocation hygiene and recovery tests |
 | M6 | Installation/upgrades, documentation, benchmarks, complete support matrix, release | Requirement-by-requirement audit of all supported capabilities |
 
+Volume-bearing Firecracker installations also require durable ownership and
+recovery of their private mount namespace across installation-service failure,
+with positive original VM/mount/lease collection before namespace teardown.
+A hardware fixture that holds a private namespace is only runtime evidence;
+it does not satisfy this M6 installation requirement.
+
 ## v1.0 gates
 
 Every implemented reference feature must work on at least one profile. Each of the three runtime families must pass the shared execution contract. A capability that lacks runtime evidence stays unverified, even if its implementation compiles. Unimplemented placeholder APIs in the reference are not existing functionality.

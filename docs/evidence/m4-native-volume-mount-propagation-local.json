@@ -1,0 +1,61 @@
+{
+  "timestamp": "2026-11-29T18:02:06.309395+00:00",
+  "owner": "ab2da386-8646-450b-b5a9-e0c55d93fcaf",
+  "result": "passed",
+  "cleanup": "complete",
+  "scope": "Synthetic empty tmpfs move_mount propagation in a disposable container mount namespace. No user-host mount changes, guest filesystems, KVM or GoldenHoop production acceptance.",
+  "production_runtime_fallback": false,
+  "existing_image": "sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea",
+  "check": {
+    "result": "passed",
+    "kernel": "6.18.54.1-microsoft-standard-WSL2",
+    "namespace": "mnt:[4026532880]",
+    "observations": [
+      {
+        "destination_shared": false,
+        "detached_private_seal_succeeded": true,
+        "parent": {
+          "mount_id": 652,
+          "parent_id": 1576,
+          "mountpoint": "/tmp/ghnv-propagation-c239_3wm/private",
+          "options": "rw,nosuid,nodev,noexec,relatime",
+          "propagation_fields": []
+        },
+        "published": {
+          "mount_id": 730,
+          "parent_id": 652,
+          "mountpoint": "/tmp/ghnv-propagation-c239_3wm/private/target",
+          "options": "ro,nosuid,nodev,noexec,relatime",
+          "propagation_fields": []
+        }
+      },
+      {
+        "destination_shared": true,
+        "detached_private_seal_succeeded": true,
+        "parent": {
+          "mount_id": 652,
+          "parent_id": 1576,
+          "mountpoint": "/tmp/ghnv-propagation-c239_3wm/shared",
+          "options": "rw,nosuid,nodev,noexec,relatime",
+          "propagation_fields": [
+            "shared:102"
+          ]
+        },
+        "published": {
+          "mount_id": 730,
+          "parent_id": 652,
+          "mountpoint": "/tmp/ghnv-propagation-c239_3wm/shared/target",
+          "options": "ro,nosuid,nodev,noexec,relatime",
+          "propagation_fields": [
+            "shared:103"
+          ]
+        }
+      }
+    ],
+    "owned_mounts_absent": true,
+    "temporary_directory_absent": true
+  },
+  "original_container_absent": true,
+  "owner_container_inventory_empty": true,
+  "cleanup_errors": []
+}

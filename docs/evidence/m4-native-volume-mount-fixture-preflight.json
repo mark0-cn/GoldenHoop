@@ -1,13 +1,14 @@
 {
-  "timestamp": "2026-11-29T17:58:44.937437+00:00",
+  "timestamp": "2026-11-30T01:32:08.060179+00:00",
   "result": "passed_static_checks",
   "files_sha256": {
-    "tests/firecracker_native_volume_contract.py": "40e39c8118fb1ac79a8d5e95bc1c28ee36e73be2c71daadec0ebb356fd7d82ae",
-    ".github/workflows/firecracker-native-volumes.yml": "b54adce4b55c1367341457a064ec1e0aaa16db86c59f9ed38fc27cbe5cf81354",
+    "tests/firecracker_native_volume_contract.py": "6fe612be7ff13619bf6a14c90979b7f1b555a6e8519a992a52c816a06e249eb1",
+    ".github/workflows/firecracker-native-volumes.yml": "5c2a8eef1eae7f917453d936f7d40e4097751bb9056af5e49740bd6892f482e4",
     "tests/rootfs_host_fixture.py": "52e42c5970cfa4c63ab97c2a378afde9cc81c63fcfb972382676d264622b6b38"
   },
   "planned_actual_cases": [
     "actual_runsc_formatted_backings_before_vm_boot",
+    "shared_destination_refused_before_aliases_or_leases_and_physically_collected",
     "actual_jail_aliases_vmm_drives_and_pid1_inventory_before_ready",
     "changed_attachment_intent_preserves_original_live_vm",
     "guest_rw_roundtrip_ro_kernel_write_denial_and_anchor_rename_refusal",
@@ -21,16 +22,16 @@
     "original_supervisor_sigkill_then_original_vm_and_mount_collection",
     "original_backings_collected_only_after_all_vm_aliases_and_leases_close"
   ],
-  "cli_help_sha256": "7964ede1e024588cab09f67e5bb7512eba299989b607e813e1ff4cf1d8966912",
+  "cli_help_sha256": "28a894264b3792a941b49e5c640981cd857733643d4126923211cb6c5a4be519",
   "actual_kvm_volume_boot": "unverified",
   "public_volume_capability": false,
   "volume_snapshot_acceptance": "unverified",
   "product_metadata_modified_by_fixture": false,
   "hardware_dispatch_count": 0,
-  "superseded_static_preflight_sha256": "f7784fd49ba7fab6f4593b5aec1325da80c2c808c3868a118e0f500793f00dd8",
+  "superseded_static_preflight_sha256": "ab48201908fd01c93974cd336776fc5cc6b4195d721098b2098e12b07ab37d11",
   "superseded_fixture_hashes": {
-    "tests/firecracker_native_volume_contract.py": "e24ff79e37b59cb2402451729b9fce4a341649fb1e35b12920068682a282d153",
-    ".github/workflows/firecracker-native-volumes.yml": "a76999e44141d5be103197b729b17cee6b24a5e9b2256f9e9566211810f0297c",
+    "tests/firecracker_native_volume_contract.py": "60e331d7491b39935ad565369d9d4c0e7be21871aa7e476672c8821396336042",
+    ".github/workflows/firecracker-native-volumes.yml": "5c2a8eef1eae7f917453d936f7d40e4097751bb9056af5e49740bd6892f482e4",
     "tests/rootfs_host_fixture.py": "52e42c5970cfa4c63ab97c2a378afde9cc81c63fcfb972382676d264622b6b38"
   }
 }

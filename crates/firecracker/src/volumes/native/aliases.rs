@@ -282,6 +282,16 @@ fn private_status(id: u64) -> Result<()> {
     }
     Ok(())
 }
+fn private_destination(target: &VolumeTarget) -> Result<()> {
+    let value = status(unique_mount(&target.jail)?)?
+        .ok_or_else(|| invalid("native alias destination mount is absent"))?;
+    if value.propagation != libc::MS_PRIVATE {
+        return Err(prepared::unsupported(
+            "native volume publication requires a private destination mount; run the installation in an independently held private mount namespace",
+        ));
+    }
+    Ok(())
+}
 fn placeholder(
     target: &VolumeTarget,
     identity: &BackingIdentity,
@@ -542,6 +552,10 @@ impl NativeVolumeStore {
         before_publication: impl FnOnce(&GuestVolumeBoot) -> Result<()>,
     ) -> Result<NativeNamedVolumeBoot> {
         target.require_publisher()?;
+        // Linux turns an attached tree shared when its destination is shared,
+        // even if the detached tree was sealed private. Refuse before claims,
+        // alias journals or mounts; never change the operator's host mounts.
+        private_destination(target)?;
         binding.validate(self.root.installation(), target.identity.owner.sandbox_id)?;
         if binding.store != self.root.store() {
             return Err(invalid("native VM refers to another volume store").into());
@@ -664,6 +678,7 @@ impl NativeVolumeStore {
             self.alias_save(&scope, &record, true)?;
             target.require_publisher()?;
             placeholder(target, &state.placeholder, state.parent_mount_id)?;
+            private_destination(target)?;
             move_into(&boot.anchor, &target.jail, "volumes")?;
             observed_tree(target, &header, &state)?;
             record.phase = Phase::Published;
