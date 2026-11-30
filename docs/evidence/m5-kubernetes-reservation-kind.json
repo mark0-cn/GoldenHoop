@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "result": "passed",
+  "observed_at_utc": "2026-11-30T10:31:01Z",
+  "scope": "Kubernetes gated Pod reservation and API object collection",
+  "base_commit": "ce5568ccec5e9dbb1b7c14233c1d278df1e96fdd",
+  "git_source_blobs": {
+    "Cargo.toml": "bd0bf0595d5ff5f28b459e4c52a48757cc39cd55",
+    "Cargo.lock": "cd2a411023ef36cbe37456a8f15636548ffc1b41",
+    "crates/kubernetes/Cargo.toml": "dd0c0ee3482d2b94ad722c4c5b1d9896c9e7e857",
+    "crates/kubernetes/src/lib.rs": "9eca6a7e0e21df8ebfa9ebee04452c6c3ab2ccf9",
+    "crates/kubernetes/src/reservation.rs": "fb03771d909f71bbb5146d6b64c366dba5df885d",
+    "crates/kubernetes/src/reservation/tests.rs": "0b1711d89a9e026593d06a818a8dcdf201fa3241"
+  },
+  "fixture": {
+    "kind": "v0.33.0",
+    "kind_windows_amd64_sha256": "4b22adaa135368c5a465d56bbd8e520cbea87272a06ca00b6078e7b81515c9fc",
+    "node_image": "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed",
+    "observed_kubernetes_server": "v1.36.4",
+    "docker_server": "29.9.2",
+    "rustc": "1.99.1",
+    "namespace_admission": "restricted",
+    "runtime_installed": false
+  },
+  "verified": [
+    "wrong namespace UID refused",
+    "API server rejected a change to the allocation intent",
+    "concurrent reconciliation recorded the original gated Pod UID",
+    "scheduler reported SchedulingGated and no node was assigned",
+    "owned Pod collected and allocation finalizer released after absence",
+    "expired undispatched allocation created no Pod",
+    "ambiguous dispatch did not create a replacement or release the finalizer",
+    "recovery recorded the original Pod UID",
+    "same-name replacement UID was preserved after original collection"
+  ],
+  "focused_checks": {
+    "format": "passed",
+    "crate_tests": "passed",
+    "crate_clippy_with_warnings_denied": "passed",
+    "real_api_preserves_original_reservation_and_collects_only_owned_uid": "passed"
+  },
+  "cleanup": {
+    "fixture_nodes_remaining": 0,
+    "fixture_temporary_files_remaining": 0,
+    "preexisting_network_and_image_retained": true
+  },
+  "unverified": [
+    "continuous operator and public profile",
+    "gVisor and Kata workload execution",
+    "network readiness and node backing cleanup"
+  ]
+}

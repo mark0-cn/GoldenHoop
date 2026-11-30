@@ -1,0 +1,357 @@
+use std::{env, time::Duration};
+
+use chrono::TimeDelta;
+use k8s_openapi::api::core::v1::ServiceAccount;
+use kube::config::{KubeConfigOptions, Kubeconfig};
+use tokio::time::{sleep, timeout};
+
+use super::*;
+
+#[test]
+fn verifies_only_pinned_isolation_intent() {
+    let digest = "ab".repeat(32);
+    assert!(digest_pinned(&format!(
+        "registry.example:5000/repo@sha256:{digest}"
+    )));
+    assert!(!digest_pinned("registry.example/repo:latest"));
+    assert!(!digest_pinned(&format!(
+        "registry.example/repo@sha256:{digest}\n"
+    )));
+    assert!(!Isolation::Gvisor.allows("runc"));
+    assert!(!Isolation::Kata.allows("runsc"));
+    assert!(Isolation::Gvisor.allows("runsc"));
+    assert!(Isolation::Kata.allows("kata-qemu"));
+}
+
+struct Fixture {
+    scope: Scope,
+    reconciler: Reconciler,
+    allocations: Api<PodAllocation>,
+    pods: Api<Pod>,
+}
+
+impl Fixture {
+    async fn allocation(&self, expires_at: DateTime<Utc>) -> PodAllocation {
+        let sandbox = Uuid::new_v4();
+        let (class, uid) = self.scope.runtime_classes.iter().next().unwrap();
+        let allocation = PodAllocation::new(
+            &format!("ghp-{}", sandbox.simple()),
+            AllocationSpec {
+                installation_id: self.scope.installation_id,
+                sandbox_id: sandbox,
+                generation: 1,
+                expires_at,
+                isolation: Isolation::Gvisor,
+                runtime_class: class.clone(),
+                runtime_class_uid: uid.clone(),
+                // No image has to exist: a real scheduler must leave it unbound.
+                image: format!("example.invalid/unused@sha256:{}", "01".repeat(32)),
+                cpu_millis: 1000,
+                memory_mib: 1024,
+            },
+        );
+        self.allocations
+            .create(&PostParams::default(), &allocation)
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable kind cluster and GH_KIND_FIXTURE_KUBECONFIG"]
+async fn real_api_preserves_original_reservation_and_collects_only_owned_uid() {
+    let config_path =
+        env::var("GH_KIND_FIXTURE_KUBECONFIG").expect("provide a disposable fixture's kubeconfig");
+    let kubeconfig = Kubeconfig::read_from(config_path).unwrap();
+    let expected_context = env::var("GH_KIND_FIXTURE_CONTEXT").unwrap();
+    assert!(expected_context.starts_with("kind-gh-m5-res-"));
+    assert_eq!(kubeconfig.contexts.len(), 1);
+    assert_eq!(
+        kubeconfig.current_context.as_deref(),
+        Some(expected_context.as_str())
+    );
+    let config = Config::from_custom_kubeconfig(
+        kubeconfig,
+        &KubeConfigOptions {
+            context: Some(expected_context),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(config.cluster_url.host(), Some("127.0.0.1"));
+    timeout(Duration::from_secs(60), verify_fixture(config))
+        .await
+        .expect("fixture exhausted its time limit");
+}
+
+async fn verify_fixture(config: Config) {
+    let client = Client::try_from(config.clone()).unwrap();
+    let crds: Api<CustomResourceDefinition> = Api::all(client.clone());
+    let created = crds
+        .create(&PostParams::default(), &allocation_crd())
+        .await
+        .unwrap();
+    let crd_name = created.name_any();
+    loop {
+        if crds
+            .get(&crd_name)
+            .await
+            .unwrap()
+            .status
+            .is_some_and(|status| {
+                status.conditions.is_some_and(|conditions| {
+                    conditions
+                        .iter()
+                        .any(|c| c.type_ == "Established" && c.status == "True")
+                })
+            })
+        {
+            break;
+        }
+        sleep(Duration::from_millis(150)).await;
+    }
+    let ns = Api::<Namespace>::all(client.clone())
+        .create(
+            &PostParams::default(),
+            &Namespace {
+                metadata: ObjectMeta {
+                    name: Some("gh-reservations".into()),
+                    labels: Some(BTreeMap::from([(
+                        "pod-security.kubernetes.io/enforce".into(),
+                        "restricted".into(),
+                    )])),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let class = Api::<RuntimeClass>::all(client.clone())
+        .create(
+            &PostParams::default(),
+            &RuntimeClass {
+                metadata: ObjectMeta {
+                    name: Some("gh-reservation-gvisor".into()),
+                    ..Default::default()
+                },
+                handler: "runsc".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let scope = Scope {
+        namespace: ns.name_any(),
+        namespace_uid: ns.uid().unwrap(),
+        installation_id: Uuid::new_v4(),
+        runtime_classes: BTreeMap::from([(class.name_any(), class.uid().unwrap())]),
+    };
+    let accounts: Api<ServiceAccount> = Api::namespaced(client.clone(), &scope.namespace);
+    while accounts.get_opt("default").await.unwrap().is_none() {
+        sleep(Duration::from_millis(150)).await;
+    }
+    let mut foreign_scope = scope.clone();
+    foreign_scope.namespace_uid = Uuid::new_v4().to_string();
+    let foreign_reconciler = Reconciler::new(config.clone(), foreign_scope).unwrap();
+    let fixture = Fixture {
+        reconciler: Reconciler::new(config, scope.clone()).unwrap(),
+        allocations: Api::namespaced(client.clone(), &scope.namespace),
+        pods: Api::namespaced(client, &scope.namespace),
+        scope,
+    };
+    let deadline = Utc::now() + TimeDelta::minutes(2);
+    let first = fixture.allocation(deadline).await;
+    let first_name = first.name_any();
+    assert!(matches!(
+        foreign_reconciler.reconcile(&first_name).await,
+        Err(ReconcileError::Ownership)
+    ));
+    let mutation = fixture
+        .allocations
+        .patch(
+            &first_name,
+            &PatchParams::default(),
+            &Patch::Merge(json!({"spec": {"cpuMillis": 201}})),
+        )
+        .await;
+    assert!(matches!(mutation, Err(kube::Error::Api(response)) if response.code == 422));
+
+    let (left, right) = tokio::join!(
+        fixture.reconciler.reconcile(&first_name),
+        fixture.reconciler.reconcile(&first_name)
+    );
+    assert!(
+        matches!(left, Ok(Outcome::Gated)) || matches!(right, Ok(Outcome::Gated)),
+        "{left:?}; {right:?}"
+    );
+    let first_uid = loop {
+        let observed = fixture.pods.get(&first_name).await.unwrap();
+        assert!(observed.spec.as_ref().unwrap().node_name.is_none());
+        if observed.status.as_ref().is_some_and(|status| {
+            status.conditions.as_ref().is_some_and(|conditions| {
+                conditions.iter().any(|c| {
+                    c.type_ == "PodScheduled"
+                        && c.status == "False"
+                        && c.reason.as_deref() == Some("SchedulingGated")
+                })
+            })
+        }) {
+            break observed.uid().unwrap();
+        }
+        sleep(Duration::from_millis(150)).await;
+    };
+    let status = fixture
+        .allocations
+        .get(&first_name)
+        .await
+        .unwrap()
+        .status
+        .unwrap();
+    assert_eq!(status.phase, AllocationPhase::Recorded);
+    assert_eq!(status.pod_uid.as_deref(), Some(first_uid.as_str()));
+    fixture
+        .allocations
+        .delete(&first_name, &DeleteParams::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.reconciler.reconcile(&first_name).await.unwrap(),
+        Outcome::CollectionPending
+    );
+    while fixture.pods.get_opt(&first_name).await.unwrap().is_some() {
+        sleep(Duration::from_millis(150)).await;
+    }
+    assert_eq!(
+        fixture.reconciler.reconcile(&first_name).await.unwrap(),
+        Outcome::ObjectCollected
+    );
+    assert!(
+        fixture
+            .allocations
+            .get_opt(&first_name)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let expired = fixture.allocation(Utc::now() - TimeDelta::seconds(1)).await;
+    assert_eq!(
+        fixture
+            .reconciler
+            .reconcile(&expired.name_any())
+            .await
+            .unwrap(),
+        Outcome::ObjectCollected
+    );
+    assert!(
+        fixture
+            .pods
+            .get_opt(&expired.name_any())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let mut unresolved = fixture.allocation(deadline).await;
+    let name = unresolved.name_any();
+    unresolved = set_finalizers(&fixture.allocations, &unresolved, vec![FINALIZER.into()])
+        .await
+        .unwrap();
+    write_status(
+        &fixture.allocations,
+        &mut unresolved,
+        AllocationPhase::Dispatching,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fixture.reconciler.reconcile(&name).await.unwrap(),
+        Outcome::DispatchUncertain
+    );
+    fixture
+        .allocations
+        .delete(&name, &DeleteParams::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.reconciler.reconcile(&name).await.unwrap(),
+        Outcome::DispatchUncertain
+    );
+    assert_eq!(
+        fixture.allocations.get(&name).await.unwrap().finalizers(),
+        [FINALIZER]
+    );
+    assert!(fixture.pods.get_opt(&name).await.unwrap().is_none());
+
+    let mut recovered = fixture.allocation(deadline).await;
+    let name = recovered.name_any();
+    recovered = set_finalizers(&fixture.allocations, &recovered, vec![FINALIZER.into()])
+        .await
+        .unwrap();
+    write_status(
+        &fixture.allocations,
+        &mut recovered,
+        AllocationPhase::Dispatching,
+        None,
+    )
+    .await
+    .unwrap();
+    let intent = Intent::new(&recovered, &fixture.scope, &name).unwrap();
+    let projection = intent.pod(&recovered.spec);
+    let original = fixture
+        .pods
+        .create(&PostParams::default(), &projection)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.reconciler.reconcile(&name).await.unwrap(),
+        Outcome::Gated
+    );
+    assert_eq!(
+        fixture
+            .allocations
+            .get(&name)
+            .await
+            .unwrap()
+            .status
+            .unwrap()
+            .pod_uid,
+        original.uid()
+    );
+    fixture
+        .pods
+        .delete(&name, &DeleteParams::default())
+        .await
+        .unwrap();
+    while fixture.pods.get_opt(&name).await.unwrap().is_some() {
+        sleep(Duration::from_millis(150)).await;
+    }
+    let mut foreign = projection;
+    foreign.metadata.owner_references = None;
+    let foreign = fixture
+        .pods
+        .create(&PostParams::default(), &foreign)
+        .await
+        .unwrap();
+    assert_ne!(foreign.uid(), original.uid());
+    assert_eq!(
+        fixture.reconciler.reconcile(&name).await.unwrap(),
+        Outcome::OriginalAbsent
+    );
+    fixture
+        .allocations
+        .delete(&name, &DeleteParams::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.reconciler.reconcile(&name).await.unwrap(),
+        Outcome::ObjectCollected
+    );
+    assert_eq!(fixture.pods.get(&name).await.unwrap().uid(), foreign.uid());
+    println!(
+        "namespace UID, immutable intent, scheduler gate, concurrent dispatch, exact cleanup, TTL, unknown dispatch, recovery and replacement passed"
+    );
+}
