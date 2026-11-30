@@ -102,18 +102,19 @@ pub async fn authorize_kata_start_on_node(
     socket: &Path,
     workload: KataQemuWorkload,
     guard_image: &str,
+    guest_image: &Path,
 ) -> Result<KataQemuObservation, KataObservationError> {
-    if !digest_pinned(guard_image) {
+    if !digest_pinned(guard_image) || !guest_image.is_absolute() {
         return Err(KataObservationError::Intent);
     }
-    observe_bounded(reader, socket, workload, Some(guard_image)).await
+    observe_bounded(reader, socket, workload, Some((guard_image, guest_image))).await
 }
 
 async fn observe_bounded(
     reader: &Reconciler,
     socket: &Path,
     workload: KataQemuWorkload,
-    guard_image: Option<&str>,
+    startup_images: Option<(&str, &Path)>,
 ) -> Result<KataQemuObservation, KataObservationError> {
     if workload.pod_uid.is_nil()
         || !dns_name(&workload.node)
@@ -129,7 +130,7 @@ async fn observe_bounded(
     }
     timeout(
         OBSERVATION_BUDGET,
-        observe(reader, socket, workload, guard_image),
+        observe(reader, socket, workload, startup_images),
     )
     .await
     .map_err(|_| KataObservationError::Deadline)?
@@ -139,8 +140,9 @@ async fn observe(
     reader: &Reconciler,
     socket: &Path,
     workload: KataQemuWorkload,
-    guard_image: Option<&str>,
+    startup_images: Option<(&str, &Path)>,
 ) -> Result<KataQemuObservation, KataObservationError> {
+    let guard_image = startup_images.map(|(guard, _)| guard);
     let expected_class = reader
         .scope
         .runtime_classes
@@ -174,8 +176,12 @@ async fn observe(
         .flatten()
         .ok_or(KataObservationError::VirtualMachine)?;
 
-    if let Some(netns) = &sandbox.netns {
-        startup::detached(original, netns).await?;
+    if let Some((_, guest_image)) = startup_images {
+        let netns = sandbox
+            .netns
+            .as_deref()
+            .ok_or(KataObservationError::NetworkNamespace)?;
+        startup::detached(original, &sandbox.id, netns, guest_image).await?;
     }
     if read_placement(reader, &workload, expected_class, guard_image).await? != container_id {
         return Err(KataObservationError::Placement);
@@ -201,7 +207,9 @@ async fn observe(
     // The process may exit while the API and CRI observations are in flight.
     let final_sample = tokio::task::spawn_blocking({
         let sandbox = sandbox.id.clone();
-        move || host::attest(&sandbox, &workload.qemu_binary, &workload.shim_binary)
+        let qemu = workload.qemu_binary.clone();
+        let shim = workload.shim_binary.clone();
+        move || host::attest(&sandbox, &qemu, &shim)
     })
     .await
     .ok()
@@ -209,12 +217,17 @@ async fn observe(
     if final_sample != Some(original) {
         return Err(KataObservationError::VirtualMachine);
     }
-    if guard_image.is_some() {
+    if let Some((guard_image, guest_image)) = startup_images {
         let netns = sandbox
             .netns
             .as_deref()
             .ok_or(KataObservationError::NetworkNamespace)?;
-        startup::detached(original, netns).await?;
+        startup::detached(original, &sandbox.id, netns, guest_image).await?;
+        if read_placement(reader, &workload, expected_class, Some(guard_image)).await?
+            != container_id
+        {
+            return Err(KataObservationError::Placement);
+        }
         cri.authorize_kata_guard(container_id.clone())
             .await
             .map_err(|_| KataObservationError::Authorization)?;

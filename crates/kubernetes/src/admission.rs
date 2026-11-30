@@ -19,11 +19,12 @@ use serde_json::{Value, json};
 
 use crate::{
     ReconcileError, Scope,
-    guard::GUARD_NAME,
+    guard::{GUARD_COMMAND, GUARD_NAME, KATA_GUARD_NAME},
     operator_identity,
     reservation::{
         ACTIVATE_ANNOTATION, EXIT_ANNOTATION, EXIT_FINALIZER, EXIT_MODE, GATE, GENERATION_LABEL,
-        GROUP, INSTALLATION_LABEL, LOOPBACK_MODE, RELEASE_UID_ANNOTATION, SANDBOX_LABEL,
+        GROUP, INSTALLATION_LABEL, KATA_DETACHED_MODE, LOOPBACK_MODE, RELEASE_UID_ANNOTATION,
+        SANDBOX_LABEL,
     },
     supervisor::{AGENT_ANNOTATION, AGENT_BINARY, AGENT_CAPS, AGENT_ENV, AGENT_MODE},
 };
@@ -33,6 +34,7 @@ const IDENTITY_REQUIRED: &str = "GoldenHoop reservation identity does not match 
 const OWNERSHIP_IMMUTABLE: &str = "GoldenHoop reservation ownership cannot change";
 const EXIT_HOLD_REQUIRED: &str = "GoldenHoop native exit requires its original Pod hold";
 const AGENT_SHAPE_REQUIRED: &str = "GoldenHoop agent requires its approved supervisor shape";
+const KATA_GUARD_REQUIRED: &str = "GoldenHoop Kata reservation requires its pinned startup guard";
 
 fn policy_name(scope: &Scope) -> String {
     format!(
@@ -68,9 +70,9 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
             "has({variable}.metadata.annotations) && '{key}' in {variable}.metadata.annotations"
         )
     };
-    let activation = |variable: &str| {
+    let activation = |variable: &str, mode: &str| {
         format!(
-            "({}) && {variable}.metadata.annotations['{ACTIVATE_ANNOTATION}'] == '{LOOPBACK_MODE}'",
+            "({}) && {variable}.metadata.annotations['{ACTIVATE_ANNOTATION}'] == '{mode}'",
             annotation(variable, ACTIVATE_ANNOTATION)
         )
     };
@@ -85,8 +87,10 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
         )
     };
     let unbound = "!has(object.spec.nodeName) || object.spec.nodeName == ''";
-    let marker = activation("object");
-    let previous_marker = activation("oldObject");
+    let marker = activation("object", LOOPBACK_MODE);
+    let previous_marker = activation("oldObject", LOOPBACK_MODE);
+    let kata = activation("object", KATA_DETACHED_MODE);
+    let previous_kata = activation("oldObject", KATA_DETACHED_MODE);
     let received = annotation("object", RELEASE_UID_ANNOTATION);
     let exit_marker = |object: &str| {
         format!(
@@ -115,6 +119,31 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
                  object.spec.initContainers[0].image == {image} &&
                  has(object.spec.initContainers[0].command) &&
                  object.spec.initContainers[0].command == ['/goldenhoop-kube-guard']"
+            )
+        },
+    );
+    let kata_guard = scope.kata_detached.as_ref().map_or_else(
+        || "false".to_owned(),
+        |profile| {
+            let class = json!(profile.runtime_class);
+            let image = json!(profile.guard_image);
+            format!(
+                "has(object.spec.runtimeClassName) && object.spec.runtimeClassName == {class} &&
+                 has(object.spec.initContainers) && size(object.spec.initContainers) == 1 &&
+                 object.spec.initContainers.all(c,
+                   c.name == '{KATA_GUARD_NAME}' && c.image == {image} &&
+                   has(c.command) && c.command == ['{GUARD_COMMAND}'] &&
+                   has(c.args) && c.args == ['kata-hold'] &&
+                   has(c.securityContext) &&
+                   (!has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+                   has(c.securityContext.allowPrivilegeEscalation) && !c.securityContext.allowPrivilegeEscalation &&
+                   has(c.securityContext.readOnlyRootFilesystem) && c.securityContext.readOnlyRootFilesystem &&
+                   has(c.securityContext.capabilities) && c.securityContext.capabilities.drop == ['ALL'] &&
+                   (!has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0) &&
+                   (!has(c.env) || size(c.env) == 0) && (!has(c.envFrom) || size(c.envFrom) == 0) &&
+                   (!has(c.volumeMounts) || size(c.volumeMounts) == 0) &&
+                   (!has(c.volumeDevices) || size(c.volumeDevices) == 0) &&
+                   !has(c.restartPolicy) && !has(c.lifecycle))"
             )
         },
     );
@@ -225,12 +254,18 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
                 ), OWNERSHIP_IMMUTABLE),
                 deny(format!("oldObject != null || !({marker}) || ({required_guard})"),
                     "GoldenHoop activation requires its pinned init guard"),
+                deny(format!("oldObject != null || !({kata}) || ({kata_guard})"), KATA_GUARD_REQUIRED),
                 deny(format!("!({marker}) ||
                     (!object.metadata.annotations.exists(key, key.startsWith('dev.gvisor.')) &&
                      (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0))"),
                     "GoldenHoop activation cannot override its runtime or add debug containers"),
+                deny(format!("!({kata}) ||
+                    (!object.metadata.annotations.exists(key, key.startsWith('io.katacontainers.')) &&
+                     (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0))"),
+                    "GoldenHoop Kata reservation cannot override its runtime or add debug containers"),
                 deny(format!("oldObject == null ||
-                    (({previous_marker}) == ({marker}) && (!({marker}) ||
+                    (({previous_marker}) == ({marker}) && ({previous_kata}) == ({kata}) &&
+                     (!(({marker}) || ({kata})) ||
                      (object.spec.initContainers == oldObject.spec.initContainers &&
                       object.spec.containers == oldObject.spec.containers)))"),
                     "GoldenHoop activation intent and container specifications are immutable"),
@@ -308,6 +343,28 @@ pub(crate) async fn prove_admission(
         unheld.metadata.finalizers = None;
         match pods.create(&params, &unheld).await {
             Err(kube::Error::Api(response)) if denied_by(scope, &response, EXIT_HOLD_REQUIRED) => {}
+            Err(error) if !matches!(error, kube::Error::Api(_)) => return Err(error.into()),
+            _ => return Err(ReconcileError::AdmissionUnverified),
+        }
+    }
+    if gated
+        .annotations()
+        .get(ACTIVATE_ANNOTATION)
+        .map(String::as_str)
+        == Some(KATA_DETACHED_MODE)
+    {
+        let mut wrong_guard = gated.clone();
+        let Some([guard]) = wrong_guard
+            .spec
+            .as_mut()
+            .and_then(|spec| spec.init_containers.as_deref_mut())
+        else {
+            return Err(ReconcileError::Intent);
+        };
+        guard.args = Some(vec!["not-the-kata-startup-guard".into()]);
+        match pods.create(&params, &wrong_guard).await {
+            Err(kube::Error::Api(response)) if denied_by(scope, &response, KATA_GUARD_REQUIRED) => {
+            }
             Err(error) if !matches!(error, kube::Error::Api(_)) => return Err(error.into()),
             _ => return Err(ReconcileError::AdmissionUnverified),
         }

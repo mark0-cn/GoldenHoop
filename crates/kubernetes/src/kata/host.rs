@@ -148,7 +148,7 @@ pub(super) fn executable(path: &Path) -> Option<Metadata> {
     (meta.is_file() && meta.mode() & 0o111 != 0 && trusted(&meta)).then_some(meta)
 }
 
-pub(super) fn detached_qemu(vm: VerifiedVm) -> bool {
+pub(super) fn detached_qemu(vm: VerifiedVm, sandbox: &str, guest_image: &Path) -> bool {
     let proc = Path::new("/proc").join(vm.qemu_pid.to_string());
     let owner = Process {
         parent: vm.shim_pid,
@@ -163,35 +163,74 @@ pub(super) fn detached_qemu(vm: VerifiedVm) -> bool {
     else {
         return false;
     };
-    no_network_args(&bytes, |fd| readonly_storage_fd(&proc, fd)) && process(&proc) == Some(owner)
+    no_network_args(&bytes, sandbox)
+        && fs::metadata(guest_image).is_ok_and(|image| {
+            image.is_file() && trusted(&image) && holds_readonly_image(&proc, &image)
+        })
+        && process(&proc) == Some(owner)
 }
 
-fn no_network_args(bytes: &[u8], is_storage: impl Fn(u32) -> bool) -> bool {
+fn no_network_args(bytes: &[u8], sandbox: &str) -> bool {
     let Some(args) = bytes.strip_suffix(&[0]) else {
         return false;
     };
-    let mut args = args.split(|byte| *byte == 0).skip(1);
+    let mut args = args.split(|byte| *byte == 0);
+    if args.next().is_none_or(<[u8]>::is_empty) {
+        return false;
+    }
     let mut defaults_off = false;
     let mut user_config_off = false;
+    let mut disk = None;
+    let mut block = None;
     while let Some(arg) = args.next() {
-        let flag = arg.strip_prefix(b"--").or_else(|| arg.strip_prefix(b"-"));
-        let option = flag.and_then(|flag| flag.split(|byte| *byte == b'=').next());
-        match option {
-            Some(b"nodefaults") if arg == b"-nodefaults" => defaults_off = true,
-            Some(b"no-user-config") if arg == b"-no-user-config" => user_config_off = true,
-            Some(b"net" | b"netdev" | b"nic" | b"readconfig" | b"set") => return false,
-            Some(b"add-fd") => {
-                if arg != b"-add-fd" || !args.next().and_then(storage_arg).is_some_and(&is_storage)
+        match arg {
+            b"-nodefaults" => defaults_off = true,
+            b"-no-user-config" => user_config_off = true,
+            b"-nographic" | b"-no-reboot" => {}
+            b"-name" | b"-kernel" | b"-append" | b"-smp" | b"-machine" | b"-cpu" | b"-m"
+            | b"-rtc" | b"-vga" => {
+                if args.next().is_none_or(|value| value.is_empty() || value[0] == b'-') {
+                    return false;
+                }
+            }
+            b"-chardev" => {
+                if !args.next().is_some_and(|value| {
+                    value == format!("socket,id=virtiofsd-chardev,path=/run/kata/{sandbox}/root/virtiofsd.sock").as_bytes()
+                        || value == format!("socket,id=charconsole0,server=on,wait=off,path=/run/kata/{sandbox}/root/console.sock").as_bytes()
+                }) {
+                    return false;
+                }
+            }
+            b"-qmp" => {
+                if args.next()
+                    .and_then(|value| std::str::from_utf8(value).ok())
+                    .and_then(|value| value.strip_prefix("unix:fd="))
+                    .and_then(|value| value.strip_suffix(",server=on,wait=off"))
+                    .and_then(numeric_pid)
+                    .is_none_or(|fd| fd <= 2)
                 {
                     return false;
                 }
             }
-            Some(b"device") => {
-                let Some(driver) = args
-                    .next()
-                    .filter(|_| arg == b"-device")
-                    .and_then(|value| value.split(|byte| *byte == b',').next())
-                else {
+            b"-object" => {
+                if !args.next().is_some_and(|value| {
+                    value == b"rng-random,id=rng0,filename=/dev/urandom"
+                        || value.strip_prefix(b"memory-backend-file,id=entire-guest-memory-share,mem-path=/dev/shm,size=")
+                            .and_then(|value| value.strip_suffix(b",share=on,prealloc=off,readonly=off"))
+                            .is_some_and(|size| !size.is_empty() && size.len() <= 16 && size.iter().all(|b| b.is_ascii_digit() || b"KMG".contains(b)))
+                }) {
+                    return false;
+                }
+            }
+            b"-add-fd" if disk.is_none() => {
+                let Some(source) = args.next().and_then(storage_arg) else {
+                    return false;
+                };
+                disk = Some(source);
+            }
+            b"-blockdev" if block.is_none() => block = args.next(),
+            b"-device" => {
+                let Some(driver) = args.next().and_then(|value| value.split(|byte| *byte == b',').next()) else {
                     return false;
                 };
                 if !matches!(
@@ -214,16 +253,20 @@ fn no_network_args(bytes: &[u8], is_storage: impl Fn(u32) -> bool) -> bool {
                     return false;
                 }
             }
-            _ => {}
+            _ => return false,
         }
     }
-    defaults_off && user_config_off
+    // Kata 4.4 creates one raw guest image node. A free-form opaque label
+    // alone is not enough: the same fdset must back the read-only file node.
+    defaults_off && user_config_off && disk.zip(block).is_some_and(|((set, id), block)| {
+        format!("driver=file,node-name=image-dev_{id},filename=/dev/fdset/{set},aio=threads,cache.direct=off,cache.no-flush=off,read-only=on").as_bytes() == block
+    })
 }
 
-fn storage_arg(value: &[u8]) -> Option<u32> {
+fn storage_arg(value: &[u8]) -> Option<(u32, &str)> {
     let mut parts = std::str::from_utf8(value).ok()?.split(',');
     let fd = numeric_pid(parts.next()?.strip_prefix("fd=")?)?;
-    numeric_pid(parts.next()?.strip_prefix("set=")?)?;
+    let set = numeric_pid(parts.next()?.strip_prefix("set=")?)?;
     let name = parts
         .next()?
         .strip_prefix("opaque=kata-block:dev_")?
@@ -234,18 +277,31 @@ fn storage_arg(value: &[u8]) -> Option<u32> {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         && parts.next().is_none())
-    .then_some(fd)
+    .then_some((set, name))
 }
 
-fn readonly_storage_fd(proc: &Path, fd: u32) -> bool {
-    let descriptor = fd.to_string();
-    let file = proc.join("fd").join(&descriptor);
-    if !fs::read_link(&file).is_ok_and(|target| target.is_absolute())
-        || !fs::metadata(file).is_ok_and(|m| m.is_file() || m.file_type().is_block_device())
-    {
+fn holds_readonly_image(proc: &Path, image: &Metadata) -> bool {
+    let Ok(fds) = fs::read_dir(proc.join("fd")) else {
+        return false;
+    };
+    // QEMU duplicates the inherited fd into its fdset and closes the
+    // launch-time number. Match the configured image inode in the live VM.
+    fds.take(FD_LIMIT).filter_map(Result::ok).any(|fd| {
+        let name = fd.file_name();
+        if name.to_str().and_then(numeric_pid).is_none_or(|n| n <= 2) {
+            return false;
+        }
+        let path = fd.path();
+        readonly_storage_fd(proc, &name, &path, image)
+    })
+}
+
+fn readonly_storage_fd(proc: &Path, name: &std::ffi::OsStr, path: &Path, image: &Metadata) -> bool {
+    let matches_image = || fs::metadata(path).is_ok_and(|m| m.is_file() && same_inode(&m, image));
+    if !matches_image() {
         return false;
     }
-    let Some(flags) = File::open(proc.join("fdinfo").join(descriptor))
+    let Some(flags) = File::open(proc.join("fdinfo").join(name))
         .ok()
         .and_then(|file| read_bounded(file, 4 * 1024))
     else {
@@ -259,7 +315,8 @@ fn readonly_storage_fd(proc: &Path, fd: u32) -> bool {
                 .map(str::trim)
         })
         .and_then(|mode| u64::from_str_radix(mode, 8).ok())
-        .is_some_and(|mode| mode & 3 == 0)
+        .is_some_and(|mode| mode & (libc::O_ACCMODE | libc::O_PATH) as u64 == 0)
+        && matches_image()
 }
 
 fn trusted(meta: &Metadata) -> bool {
@@ -332,27 +389,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detached_vm_allows_readonly_storage_but_not_a_socket_or_network_device() {
+    fn detached_vm_checks_the_live_root_disk_instead_of_the_closed_launch_fd() {
         use std::os::{fd::AsRawFd, unix::net::UnixStream};
 
-        let file = File::open("/proc/self/status").unwrap();
+        let disk = tempfile::NamedTempFile::new().unwrap();
+        let meta = disk.as_file().metadata().unwrap();
+        let proc = Path::new("/proc/self");
+        assert!(!holds_readonly_image(proc, &meta)); // only writable so far
         let (socket, _peer) = UnixStream::pair().unwrap();
-        let args = |fd| {
-            format!(
-                "qemu\0-nodefaults\0-no-user-config\0-add-fd\0fd={fd},set=1,opaque=kata-block:dev_a07:block-source\0"
-            )
-        };
-        let check = |fd| readonly_storage_fd(Path::new("/proc/self"), fd);
-        assert!(no_network_args(args(file.as_raw_fd()).as_bytes(), check));
-        assert!(!no_network_args(args(socket.as_raw_fd()).as_bytes(), check));
-        assert!(!no_network_args(
-            b"qemu\0-nodefaults\0-no-user-config\0--netdev=user\0",
-            check
+        let args = format!(
+            "qemu\0-nodefaults\0-no-user-config\0-add-fd\0fd={},set=1,opaque=kata-block:dev_a07:block-source\0\
+             -blockdev\0driver=file,node-name=image-dev_a07,filename=/dev/fdset/1,aio=threads,cache.direct=off,cache.no-flush=off,read-only=on\0",
+            socket.as_raw_fd()
+        );
+        // QEMU can reuse the launch-time fd for a socket. It is not evidence.
+        let parse = |args: &str| no_network_args(args.as_bytes(), "test-sandbox");
+        assert!(parse(&args));
+        assert!(!holds_readonly_image(proc, &meta));
+        let file = File::open(disk.path()).unwrap();
+        assert!(holds_readonly_image(proc, &meta));
+        let unrelated = tempfile::NamedTempFile::new().unwrap();
+        assert!(!holds_readonly_image(
+            proc,
+            &unrelated.as_file().metadata().unwrap()
         ));
-        assert!(!no_network_args(
-            b"qemu\0-nodefaults\0-no-user-config\0-device\0virtio-net-pci\0",
-            check
-        ));
+        drop(file);
+        assert!(!holds_readonly_image(proc, &meta));
+
+        assert!(!parse(&args.replace("/fdset/1", "/fdset/2")));
+        assert!(!parse(&args.replace("read-only=on", "read-only=off")));
+        for suffix in [
+            "--netdev=user\0",
+            "-device\0virtio-net-pci\0",
+            "-readconfig\0bogus\0",
+            "-chardev\0socket,id=charconsole0,host=127.0.0.1,port=999\0",
+        ] {
+            assert!(!parse(&format!("{args}{suffix}")));
+        }
     }
 
     #[test]

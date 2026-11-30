@@ -228,6 +228,7 @@ async fn verify_fixture(config: Config) {
             runtime_class: class.name_any(),
             guard_image,
         }),
+        kata_detached: None,
         agent_image: agent_image.clone(),
         managed_volumes: None,
     };

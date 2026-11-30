@@ -90,7 +90,12 @@ struct LinkInfo {
     info_kind: String,
 }
 
-pub(super) async fn detached(vm: VerifiedVm, netns: &str) -> Result<(), KataObservationError> {
+pub(super) async fn detached(
+    vm: VerifiedVm,
+    sandbox: &str,
+    netns: &str,
+    guest_image: &Path,
+) -> Result<(), KataObservationError> {
     const NSENTER: &str = "/usr/bin/nsenter";
     const IP: &str = "/usr/sbin/ip";
     let Some(name) = netns
@@ -104,9 +109,6 @@ pub(super) async fn detached(vm: VerifiedVm, netns: &str) -> Result<(), KataObse
     }
     if executable(Path::new(NSENTER)).is_none() || executable(Path::new(IP)).is_none() {
         return Err(KataObservationError::NetworkInspection);
-    }
-    if !detached_qemu(vm) {
-        return Err(KataObservationError::NetworkOptions);
     }
     let original = namespace_identity(netns).ok_or(KataObservationError::NetworkNamespace)?;
     let output = Command::new(NSENTER)
@@ -137,11 +139,11 @@ pub(super) async fn detached(vm: VerifiedVm, netns: &str) -> Result<(), KataObse
     if namespace_identity(netns) != Some(original) {
         return Err(KataObservationError::NetworkNamespace);
     }
-    if !detached_qemu(vm) {
-        return Err(KataObservationError::NetworkOptions);
-    }
     if links.len() != 2 || !lo || !dummy {
         return Err(KataObservationError::Network);
+    }
+    if !detached_qemu(vm, sandbox, guest_image) {
+        return Err(KataObservationError::NetworkOptions);
     }
     Ok(())
 }

@@ -368,6 +368,7 @@ async fn real_postgres_fences_unopened_generation() {
             runtime_class: class.into(),
             guard_image: image.clone(),
         }),
+        kata_detached: None,
         agent_image: None,
         managed_volumes: None,
     };
