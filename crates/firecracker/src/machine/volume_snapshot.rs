@@ -14,6 +14,21 @@ use crate::{
 };
 use chrono::Utc;
 
+async fn await_stop_volume_observation(mut read: impl FnMut() -> Result<()>) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        match read() {
+            Err(error)
+                if crate::volumes::retryable_metadata_error(error.as_ref()).is_some()
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            observed => return observed,
+        }
+    }
+}
+
 impl VmJournal {
     pub(crate) fn bind_volume_snapshot(&self, intent: &VolumeSnapshotIntent) -> Result<()> {
         let original = self
@@ -124,7 +139,6 @@ impl Machine {
         if record.phase != "collecting" {
             return Err(invalid("volume shutdown requires durable collection intent").into());
         }
-        self.verify_volume_mounts()?;
         let api = self.api()?;
         if api.instance_info().await?.state != InstanceState::Running {
             return Err(
@@ -133,7 +147,9 @@ impl Machine {
         }
         let agent = self.volume_snapshot_agent(api)?;
         let info = agent.control_info().await?;
-        self.validate_volume_guest(&info)?;
+        // Retry only the mount read. Once PID1 receives Quiesce, an uncertain
+        // reply must not cause a second guest operation.
+        await_stop_volume_observation(|| self.validate_volume_guest(&info)).await?;
         if info.pids != record.resources.pids {
             return Err(invalid("volume shutdown guest task budget changed").into());
         }
@@ -348,5 +364,38 @@ impl Machine {
             return Err(invalid("volume snapshot recovered source stopped running").into());
         }
         session.confirm_source_thawed(thawed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goldenhoop_protocol::{ApiError, ErrorCode};
+
+    #[tokio::test]
+    async fn requested_stop_retries_busy_mount_read_but_refuses_changed_identity() {
+        let mut tries = 0;
+        await_stop_volume_observation(|| {
+            tries += 1;
+            if tries < 3 {
+                let mut busy = ApiError::new(ErrorCode::BackendUnavailable, "fixture lock busy");
+                busy.retryable = true;
+                Err(busy.into())
+            } else {
+                Ok(())
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(tries, 3);
+        let mut tries = 0;
+        let error = await_stop_volume_observation(|| {
+            tries += 1;
+            Err(invalid("original mount identity differs").into())
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(tries, 1);
+        assert_eq!(error.to_string(), "original mount identity differs");
     }
 }

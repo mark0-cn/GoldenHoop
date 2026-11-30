@@ -1,4 +1,5 @@
 """Real REST gateway, worker, configured formatter and jailed KVM volumes."""
+import fcntl
 import json
 import os
 import re
@@ -122,13 +123,13 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
             assert value['state'] not in ('failed', 'cancelled', 'timed_out') and time.monotonic() < deadline, value
             time.sleep(.08)
 
-    def native_call(value):
+    def native_call(value, expect_ok=True):
         result = subprocess.run([str(native), 'driver-call', '--config', str(config), '--request',
                                  str(write(public / 'call.json', value))], capture_output=True, timeout=90)
         assert result.stdout, result.stderr.decode(errors='replace')[-2000:]
         answer = json.loads(result.stdout)
-        assert result.returncode == 0 and answer['ok'], answer
-        return answer['data']
+        assert result.returncode == (0 if expect_ok else 2) and answer['ok'] is expect_ok, answer
+        return answer['data' if expect_ok else 'error']
 
     def journal(sid):
         value = json.loads((data / 'records' / f'{sid}.json').read_bytes())
@@ -142,6 +143,36 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
         assert all(not p['present'] or p.get('identity_start_matches') is False
                    for p in found['processes'].values()), found
         return found
+
+    def observe_original_under_lock(sid, binding):
+        before = journal(sid)
+        assert before['phase'] == 'running' and before['error'] is None
+        handle = dict(sandbox_id=sid, profile='local-firecracker',
+                      backend_ref=f"fc1:{installation}:{before['owner']['generation']}")
+        request = dict(operation='inspect', handle=handle)
+        fd = os.open(store / 'quota.lock', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            inode = os.fstat(fd)
+            assert (inode.st_dev, inode.st_ino) == (binding['quota']['device'], binding['quota']['inode'])
+            until = time.monotonic() + 3
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    assert time.monotonic() < until
+                    time.sleep(.02)
+            refused = native_call(request, expect_ok=False)
+            assert refused['code'] == 'backend_unavailable' and refused['retryable'] is True, refused
+            during = journal(sid)
+            assert during['phase'] == 'running' and during['error'] is None
+            assert during['owner'] == before['owner'] and during['process'] == before['process']
+        finally:
+            os.close(fd)
+        observed = native_call(request)
+        assert observed['state'] == 'running'
+        return dict(error_code=refused['code'], retryable=refused['retryable'],
+                    generation=before['owner']['generation'], state_after=observed['state'])
 
     def disk(volume):
         return store / uuid.UUID(volume).hex[:2] / f'volume-{volume}.disk'
@@ -344,6 +375,7 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
         image_marker = f"assert Path('/prepared-volume-marker').read_text()=={prepared.owner!r}"
         command(original, f"from pathlib import Path\n{image_marker}\np=Path({path!r}); p.write_text({nonce!r}); assert p.read_text()=={nonce!r}")
         if snapshot_support:
+            report['observations']['volume_metadata_contention'] = observe_original_under_lock(original, binding)
             sid, restored, fresh, status = snapshot_restore(original, volume, False, 'rw')
             mutation = 'restored:' + nonce
             command(restored, f"from pathlib import Path\n{image_marker}\np=Path({path!r})\nassert p.read_text()=={nonce!r}\np.write_text({mutation!r})\nassert p.read_text()=={mutation!r}")

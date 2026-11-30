@@ -1,5 +1,22 @@
 # Progress
 
+The [second public KVM run](evidence/m4-volume-snapshot-hardware-receipts.json)
+passed the installed probe and independent read-write restore. The original
+live writer encountered a busy store lock during a supervisor status read.
+The old handler changed the VM phase to Unknown and collected it without
+normal shutdown, leaving ext4 unable to boot read-only. The fixture and its
+backings were collected; the remaining public restore coverage is unverified.
+
+A busy native metadata read before a lifecycle effect now yields a retryable
+response while preserving the original VM. An explicit stop gives its
+original mount read one bounded retry interval before requesting guest
+quiescence. Changed identity and uncertain post-effect replies keep the
+existing fencing behavior. The next [KVM fixture](evidence/m4-volume-metadata-contention-fixture-preflight.json)
+holds the exact owned quota lock and confirms that the same writer survives,
+then checks clean stop and both public restore modes. The
+[focused Linux evidence](evidence/m4-volume-metadata-contention-linux.json)
+also checks bounded retry and refusal of a changed mount identity.
+
 The [M4 stage acceptance workflow](m4-stage-acceptance.md) now calls the
 software, retained backend and required Firecracker contracts from one
 commit. Its verifier expects 28 jobs and 91 reports, checks source

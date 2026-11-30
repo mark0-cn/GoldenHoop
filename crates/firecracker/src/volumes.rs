@@ -6,6 +6,18 @@ use serde::{Deserialize, Serialize};
 use snapshot::VolumeRestoreLineage;
 use uuid::Uuid;
 
+/// For guard reads performed before a native effect. A busy store lock
+/// refuses that effect while the original VM remains owned and unchanged.
+#[cfg(target_os = "linux")]
+pub(crate) fn retryable_metadata_error(
+    error: &(dyn std::error::Error + Send + Sync + 'static),
+) -> Option<ApiError> {
+    error
+        .downcast_ref::<ApiError>()
+        .filter(|error| error.code == ErrorCode::BackendUnavailable && error.retryable)
+        .cloned()
+}
+
 pub mod snapshot;
 
 #[cfg(target_os = "linux")]
