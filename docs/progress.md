@@ -1,5 +1,12 @@
 # Progress
 
+The first combined run timed out in the host packet-filter and gVisor
+jobs after they built images with full Rust workspace checks. The
+[stage workflow](m4-stage-acceptance.md) retains the host software matrix
+and the runc container workspace checks, and removes duplicate workspace
+checks from the stage's other runtime, network and S3 image builds.
+It keeps their separate real-backend requirements and evidence collection.
+
 The [focused public KVM run 46396800912](https://github.com/mark0-cn/GoldenHoop/actions/runs/46396800912)
 passed seven public groups and completed collection on `ce5568c`. The
 [same-source stage run 46399553688](https://github.com/mark0-cn/GoldenHoop/actions/runs/46399553688)
