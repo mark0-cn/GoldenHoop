@@ -1,5 +1,24 @@
 # Progress
 
+A private volume snapshot now copies the complete frozen mount set from
+the original native inode descriptors. The manifest binds the guest generation,
+mount order, read-only modes, backing lineage, exact lengths and SHA-256. Copy
+and restore use the same bounded sparse transfer as rootfs. Restore verifies
+the independently pinned manifest and reads back every new object before
+returning private, independent writable inodes for target publication. Dropping
+an incomplete group leaves no named artifact. Ready publication and source
+recovery remain the durable supervisor's next step.
+
+[Local Linux verification](evidence/m4-native-volume-snapshot-copy-linux.json)
+passes 160 Firecracker library tests, format and strict workspace Clippy,
+including source substitution, corrupted restore, deadline and independent
+copy cases. Windows checks all Firecracker targets. The
+[Linux descriptor probe](evidence/m4-native-volume-snapshot-reopened-link.json)
+verifies that a sealed read-only descriptor can be named once without overwrite
+and cannot be republished after exact unlink. The local check leaves no owned
+container or image. These checks do not establish a durable snapshot catalog,
+actual guest volume restore, public capability or full M4 acceptance.
+
 The private Firecracker guest control can now fence the original data mount
 set for a volume-only capture. PID1 drains agent admission, freezes the
 workload cgroup and freezes the verified writable ext4 mounts in boot slot

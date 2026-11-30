@@ -5,6 +5,8 @@ use goldenhoop_runtime::volumes::{ManagedVolumeAttachment, ManagedVolumeRequest}
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod snapshot;
+
 #[cfg(target_os = "linux")]
 mod native;
 #[cfg(target_os = "linux")]
