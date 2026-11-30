@@ -1,5 +1,24 @@
 # Progress
 
+The [focused REST/KVM run](evidence/m4-public-volume-focused-46368463937-archive.json)
+passed the installed volume probe, REST provisioning, and prepared-image
+read/write boot. The read-only remount timed out after the native generation
+was collected. The report retained retries rather than the original start
+error. Fixture and image collection both passed.
+
+An explicit stop now commits native collection intent, then gives PID1 a
+bounded chance to quiesce the original volume set before killing the VM.
+The supervisor does not resume a paused VM or interfere with original
+capture holds. Force collection still proceeds if quiescence is uncertain.
+The next public KVM run checks the original disk's ext4 state before and after
+stop, keeps first failures, and attempts the exact read-only remount.
+
+[Local verification](evidence/m4-native-volume-clean-stop-linux.json) passes
+29 relevant tests, format and strict workspace Clippy. The
+[fixture preflight](evidence/m4-native-volume-clean-stop-fixture-preflight.json)
+does not prove the actual Firecracker stop or read-only boot. Public snapshot
+dispatch and restore remain outstanding.
+
 A volume capture now has one durable native claim, regardless of whether
 reservation or pre-reservation closure wins. The manager verifies the
 original VM, attached volume set and protected store, and excludes an

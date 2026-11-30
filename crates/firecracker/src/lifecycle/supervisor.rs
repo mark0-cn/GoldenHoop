@@ -71,6 +71,7 @@ pub(crate) fn collect_supervisor_cgroup(cfg: &DriverConfig, record: &VmJournal) 
 }
 
 async fn stop_vm(machine: &mut Machine, reason: Option<String>) -> Result<()> {
+    let requested = reason.is_none();
     let mut metadata_error = None;
     if let Some(reason) = reason
         && let Err(error) = machine.record_error(reason)
@@ -79,6 +80,22 @@ async fn stop_vm(machine: &mut Machine, reason: Option<String>) -> Result<()> {
     }
     if let Err(error) = machine.set_phase("collecting") {
         metadata_error = Some(error);
+    }
+    // An expired, failed, or interrupted VM still needs physical collection.
+    // A normal stop first gives PID1 a bounded chance to leave clean data.
+    if requested && metadata_error.is_none() {
+        let stopped =
+            tokio::time::timeout(Duration::from_secs(8), machine.quiesce_volumes_for_stop()).await;
+        let failure = match stopped {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(format!("volume shutdown quiescence unconfirmed: {error}")),
+            Err(_) => Some("volume shutdown quiescence deadline exceeded".into()),
+        };
+        if let Some(failure) = failure
+            && let Err(error) = machine.record_error(failure)
+        {
+            metadata_error = Some(error);
+        }
     }
     let mut report = GuestReport::empty(machine.generation);
     machine.collect(&mut report).await?;
