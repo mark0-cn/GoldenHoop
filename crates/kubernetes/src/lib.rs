@@ -16,6 +16,7 @@ mod node_route;
 mod operator;
 mod rbac;
 mod reservation;
+mod supervisor;
 
 pub use admission::operator_admission;
 pub use control::{

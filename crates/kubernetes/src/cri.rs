@@ -15,7 +15,9 @@ use tonic::{
 use tonic_prost::ProstCodec;
 
 mod inventory;
+mod stream;
 pub(crate) use inventory::INVENTORY_LIMIT;
+pub(crate) use stream::{AGENT_FRAME_LIMIT, consume_agent_stream};
 
 use crate::{
     NativePodExit, NodeExecError,
@@ -220,6 +222,30 @@ impl Cri {
         .map_err(|_| NodeExecError::Unconfirmed)
     }
 
+    /// Reserve a one-use stream; this does not launch the process. The only
+    /// command available on this channel is the trusted agent's stdio bridge.
+    pub(crate) async fn agent_endpoint(
+        &mut self,
+        target: &ExecutionTarget,
+    ) -> Result<String, NodeExecError> {
+        let reply: ExecResponse = self
+            .call(
+                "/runtime.v1.RuntimeService/Exec",
+                ExecRequest {
+                    container_id: target.container_id.clone(),
+                    cmd: vec![crate::supervisor::AGENT_BINARY.into(), "rpc".into()],
+                    tty: false,
+                    stdin: true,
+                    stdout: true,
+                    stderr: true,
+                },
+                INSPECT_LIMIT,
+            )
+            .await
+            .map_err(|_| NodeExecError::RuntimeUnavailable)?;
+        Ok(reply.url)
+    }
+
     async fn call<M, N>(
         &mut self,
         path: &'static str,
@@ -357,4 +383,26 @@ pub(crate) struct ExecSyncResponse {
     pub(crate) stderr: Vec<u8>,
     #[prost(int32, tag = "3")]
     pub(crate) exit_code: i32,
+}
+
+#[derive(Message)]
+struct ExecRequest {
+    #[prost(string, tag = "1")]
+    container_id: String,
+    #[prost(string, repeated, tag = "2")]
+    cmd: Vec<String>,
+    #[prost(bool, tag = "3")]
+    tty: bool,
+    #[prost(bool, tag = "4")]
+    stdin: bool,
+    #[prost(bool, tag = "5")]
+    stdout: bool,
+    #[prost(bool, tag = "6")]
+    stderr: bool,
+}
+
+#[derive(Message)]
+struct ExecResponse {
+    #[prost(string, tag = "1")]
+    url: String,
 }

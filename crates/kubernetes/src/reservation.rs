@@ -25,6 +25,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::guard::{GvisorLoopback, LOOPBACK_HANDLER, init_container};
+use crate::supervisor::{self, AGENT_ANNOTATION, AGENT_MODE};
 
 #[cfg(target_os = "linux")]
 mod execution;
@@ -96,6 +97,8 @@ pub struct AllocationSpec {
     /// Retain the Pod until the original workload's exit is confirmed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirm_native_exit: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supervised_agent: bool,
     pub image: String,
     #[schemars(range(min = 1, max = 64000))]
     pub cpu_millis: u32,
@@ -217,6 +220,9 @@ pub struct Scope {
     pub runtime_classes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gvisor_loopback: Option<GvisorLoopback>,
+    /// Only this administrator-pinned image can run the guest supervisor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_image: Option<String>,
 }
 
 impl Scope {
@@ -236,6 +242,10 @@ impl Scope {
                 !self.runtime_classes.contains_key(&profile.runtime_class)
                     || !digest_pinned(&profile.guard_image)
             })
+            || self
+                .agent_image
+                .as_ref()
+                .is_some_and(|image| self.gvisor_loopback.is_none() || !digest_pinned(image))
         {
             Err(ReconcileError::Ownership)
         } else {
@@ -651,6 +661,7 @@ impl Reconciler {
         if allowed != Some(&spec.runtime_class_uid)
             || loopback.map(|profile| profile.guard_image.as_str())
                 != spec.loopback_guard_image.as_deref()
+            || (spec.supervised_agent && self.scope.agent_image.as_deref() != Some(&spec.image))
         {
             return Err(ReconcileError::Isolation);
         }
@@ -696,6 +707,7 @@ struct Intent {
     labels: BTreeMap<String, String>,
     activate: bool,
     confirm_native_exit: bool,
+    supervised_agent: bool,
 }
 
 impl Intent {
@@ -728,6 +740,7 @@ impl Intent {
             || spec.runtime_class_uid.is_empty()
             || (spec.activate && spec.loopback_guard_image.is_none())
             || (spec.confirm_native_exit && (!spec.activate || spec.isolation != Isolation::Gvisor))
+            || (spec.supervised_agent && !spec.confirm_native_exit)
             || spec
                 .loopback_guard_image
                 .as_ref()
@@ -741,6 +754,7 @@ impl Intent {
             allocation_uid: uid,
             activate: spec.activate,
             confirm_native_exit: spec.confirm_native_exit,
+            supervised_agent: spec.supervised_agent,
             labels: BTreeMap::from([
                 (INSTALLATION_LABEL.into(), spec.installation_id.to_string()),
                 (SANDBOX_LABEL.into(), spec.sandbox_id.to_string()),
@@ -782,6 +796,50 @@ impl Intent {
         if self.confirm_native_exit {
             annotations.insert(EXIT_ANNOTATION.into(), EXIT_MODE.into());
         }
+        let mut workload = Container {
+            name: CONTAINER.into(),
+            image: Some(spec.image.clone()),
+            image_pull_policy: Some("IfNotPresent".into()),
+            termination_message_path: Some("/dev/termination-log".into()),
+            termination_message_policy: Some("File".into()),
+            resources: Some(ResourceRequirements {
+                limits: Some(resources.clone()),
+                requests: Some(resources),
+                ..Default::default()
+            }),
+            security_context: Some(restricted_container()),
+            ..Container::default()
+        };
+        let mut pod_security = PodSecurityContext {
+            run_as_non_root: Some(true),
+            run_as_user: Some(USER),
+            run_as_group: Some(USER),
+            seccomp_profile: Some(SeccompProfile {
+                type_: "RuntimeDefault".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut volumes = None;
+        if self.supervised_agent {
+            annotations.insert(AGENT_ANNOTATION.into(), AGENT_MODE.into());
+            let (guest, mounts) = supervisor::project(&mut workload);
+            pod_security = guest;
+            volumes = Some(mounts);
+        }
+        let init_containers = spec.loopback_guard_image.as_deref().map(|image| {
+            let mut guard = init_container(image);
+            if self.supervised_agent {
+                let context = guard
+                    .security_context
+                    .as_mut()
+                    .expect("projected init security");
+                context.run_as_non_root = Some(true);
+                context.run_as_user = Some(USER);
+                context.run_as_group = Some(USER);
+            }
+            vec![guard]
+        });
         Pod {
             metadata: ObjectMeta {
                 name: Some(self.name.clone()),
@@ -800,34 +858,11 @@ impl Intent {
                 automount_service_account_token: Some(false),
                 enable_service_links: Some(false),
                 restart_policy: Some("Never".into()),
-                init_containers: spec
-                    .loopback_guard_image
-                    .as_deref()
-                    .map(|image| vec![init_container(image)]),
-                security_context: Some(PodSecurityContext {
-                    run_as_non_root: Some(true),
-                    run_as_user: Some(USER),
-                    run_as_group: Some(USER),
-                    seccomp_profile: Some(SeccompProfile {
-                        type_: "RuntimeDefault".into(),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }),
-                containers: vec![Container {
-                    name: CONTAINER.into(),
-                    image: Some(spec.image.clone()),
-                    image_pull_policy: Some("IfNotPresent".into()),
-                    termination_message_path: Some("/dev/termination-log".into()),
-                    termination_message_policy: Some("File".into()),
-                    resources: Some(ResourceRequirements {
-                        limits: Some(resources.clone()),
-                        requests: Some(resources),
-                        ..Default::default()
-                    }),
-                    security_context: Some(restricted_container()),
-                    ..Default::default()
-                }],
+                termination_grace_period_seconds: self.supervised_agent.then_some(5),
+                init_containers,
+                security_context: Some(pod_security),
+                containers: vec![workload],
+                volumes,
                 ..Default::default()
             }),
             ..Default::default()
@@ -849,6 +884,8 @@ impl Intent {
                 == self.activate.then_some(LOOPBACK_MODE)
             && pod.annotations().get(EXIT_ANNOTATION).map(String::as_str)
                 == self.confirm_native_exit.then_some(EXIT_MODE)
+            && pod.annotations().get(AGENT_ANNOTATION).map(String::as_str)
+                == self.supervised_agent.then_some(AGENT_MODE)
     }
 
     fn owned_uid(&self, pod: &Pod) -> Result<String, ReconcileError> {
@@ -921,6 +958,9 @@ impl Intent {
                     && actual.automount_service_account_token == Some(false)
                     && actual.enable_service_links == Some(false)
                     && actual.restart_policy == requires.restart_policy
+                    && (!self.supervised_agent
+                        || actual.termination_grace_period_seconds
+                            == requires.termination_grace_period_seconds)
                     && actual.security_context == requires.security_context
                     && actual.host_network != Some(true)
                     && actual.host_pid != Some(true)
@@ -928,7 +968,8 @@ impl Intent {
                     && actual.share_process_namespace != Some(true)
                     && actual.resource_claims.as_ref().is_none_or(Vec::is_empty)
                     && actual.resources.is_none()
-                    && actual.volumes.as_ref().is_none_or(Vec::is_empty)
+                    && actual.volumes.as_deref().unwrap_or_default()
+                        == requires.volumes.as_deref().unwrap_or_default()
                     && actual.init_containers.as_deref().unwrap_or_default()
                         == requires.init_containers.as_deref().unwrap_or_default()
                     && actual

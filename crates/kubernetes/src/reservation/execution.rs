@@ -9,6 +9,8 @@ pub(crate) struct ExecutionTarget {
     pub(crate) container_id: String,
     pub(crate) node: String,
     pub(crate) expires_at: DateTime<Utc>,
+    pub(crate) supervised_agent: bool,
+    pub(crate) binding: Option<NativePodBinding>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -100,6 +102,8 @@ impl Reconciler {
                                 container_id: container_id.to_owned(),
                                 node: node.to_owned(),
                                 expires_at: allocation.spec.expires_at,
+                                supervised_agent: allocation.spec.supervised_agent,
+                                binding: status.native_binding.clone(),
                             }),
                         );
                     }
@@ -181,7 +185,29 @@ impl Reconciler {
             container_id: container_id.into(),
             node: node.into(),
             expires_at: allocation.spec.expires_at,
+            supervised_agent: allocation.spec.supervised_agent,
+            binding: allocation
+                .status
+                .as_ref()
+                .and_then(|status| status.native_binding.clone()),
         })
+    }
+
+    pub(crate) async fn agent_target(
+        &self,
+        name: &str,
+        uid: &str,
+    ) -> Result<ExecutionTarget, NodeExecError> {
+        let target = self.execution_target(name, uid).await?;
+        if !target.supervised_agent
+            || !target
+                .binding
+                .as_ref()
+                .is_some_and(|binding| binding.matches(uid, &target.node, &target.container_id))
+        {
+            return Err(NodeExecError::OriginalUnavailable);
+        }
+        Ok(target)
     }
 }
 

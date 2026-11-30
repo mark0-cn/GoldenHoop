@@ -117,7 +117,10 @@ pub(crate) async fn execute_original(
         let first = reconciler
             .execution_target(&command.allocation, &uid)
             .await?;
-        if first.node != node || expected_container.is_some_and(|id| id != first.container_id) {
+        if first.supervised_agent
+            || first.node != node
+            || expected_container.is_some_and(|id| id != first.container_id)
+        {
             return Err(NodeExecError::OriginalUnavailable);
         }
         let mut cri = Cri::connect(socket).await?;

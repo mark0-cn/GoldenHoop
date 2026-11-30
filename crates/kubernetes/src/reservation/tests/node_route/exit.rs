@@ -11,9 +11,11 @@ use crate::{
 };
 
 const ROOT: &str = "/run/goldenhoop-fixture-exit";
+mod agent;
 
 pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixture, image: &str) {
     let scope = &fixture.scope;
+    let supervised_agent = scope.agent_image.is_some();
     let context = env::var("GH_KIND_FIXTURE_CONTEXT").unwrap();
     let cluster = context.strip_prefix("kind-gh-m5-res-").unwrap();
     let node = format!("gh-m5-res-{cluster}-control-plane");
@@ -107,8 +109,9 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
             expires_at: Utc::now() + TimeDelta::minutes(3),
             image: image.to_owned(),
             cpu_millis: 250,
-            memory_mib: 128,
+            memory_mib: if supervised_agent { 384 } else { 128 },
             confirm_native_exit: true,
+            supervised_agent,
         })
         .unwrap();
     let name = intent.name();
@@ -134,15 +137,19 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
         "native-exit.goldenhoop.test",
         ExtendedKeyUsagePurpose::ClientAuth,
     );
+    let entries = json!([{"node":node,"address":format!("127.0.0.1:{PORT}"),"tlsName":TLS_NAME,"certificateSha256":node_leaf.pin}]);
+    let client_routes = serde_json::to_vec(&entries).unwrap();
     let routes = serde_json::to_vec(&json!({
-        "routes":[{"node":node,"address":format!("127.0.0.1:{PORT}"),"tlsName":TLS_NAME,"certificateSha256":node_leaf.pin}],
+        "routes":entries,
         "nodeCa":format!("{ROOT}/node-ca.pem"),
         "certificate":format!("{ROOT}/controller.pem"),
         "key":format!("{ROOT}/controller.key"),
-    })).unwrap();
+    }))
+    .unwrap();
     for (file, data) in [
         ("scope.json", scoped.as_slice()),
         ("routes.json", routes.as_slice()),
+        ("client-routes.json", client_routes.as_slice()),
         ("node-ca.pem", nodes_ca.as_bytes()),
         ("controller.pem", controller.pem.as_bytes()),
         ("controller.key", controller.key.as_bytes()),
@@ -194,6 +201,16 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
     assert_eq!(bound.pod_uid, uid);
     assert_eq!(bound.container_id, container_id);
     assert_eq!(bound.certificate_sha256, node_leaf.pin);
+    if supervised_agent {
+        let foreign = leaf(
+            &controller_issuer,
+            "unregistered.goldenhoop.test",
+            ExtendedKeyUsagePurpose::ClientAuth,
+        );
+        put(&worker, "foreign.pem", foreign.pem.as_bytes()).await;
+        put(&worker, "foreign.key", foreign.key.as_bytes()).await;
+        Box::pin(agent::verify(&worker, &name, &uid)).await;
+    }
     worker.stop().await;
     control
         .request_collection(&intent, &initial.receipt)
@@ -288,7 +305,13 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
     assert_eq!(status.native_binding.as_ref(), Some(&bound));
     assert_eq!(status.termination, Some(expected.clone()));
     assert_eq!(expected.exit.as_ref().unwrap().container_id, container_id);
-    assert_eq!(expected.exit.as_ref().unwrap().exit_code, 0);
+    let code = expected.exit.as_ref().unwrap().exit_code;
+    if supervised_agent {
+        // The agent is PID 1; kubelet may force termination after its bounded grace.
+        assert!(matches!(code, 0 | 137 | 143));
+    } else {
+        assert_eq!(code, 0);
+    }
     assert!(fixture.pods.get_opt(&name).await.unwrap().is_none());
     assert_eq!(
         fixture.allocations.get(&name).await.unwrap().finalizers(),

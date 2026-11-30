@@ -7,6 +7,9 @@ use crate::{
     Execution, ExecutionEvent, SessionControl, SessionControlReceipt, SessionSpec,
 };
 
+/// Byte limit of one private newline-framed agent RPC, including its newline.
+pub const AGENT_RPC_FRAME_LIMIT: usize = 24 * 1024 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentRequest {

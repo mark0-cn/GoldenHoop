@@ -1,5 +1,22 @@
 # Progress
 
+An approved Kubernetes gVisor image now runs the existing Rust agent behind
+the private node route. The worker sends one request on CRI v4 stdin for the
+original Pod and accepts the reply only with an explicit successful native
+stream result. The [actual kind test](evidence/m5-kubernetes-agent-cri-kind.json)
+round-tripped a 192 KiB binary file across multiple frames and recovered a
+command's distinct stdout, stderr and exit code 7 across separate connections.
+It also rejected an unregistered caller, a foreign Pod UID, and raw
+supervisor exec. The command ran as UID 1000, could not connect to the
+agent socket, and saw loopback only and no Kubernetes credentials.
+
+The same fixture confirmed original Pod exit after the worker outage,
+operator restart and CRI record collection. Its node, volume, images,
+listeners, credentials and temporary access files were removed. Linux
+transport tests additionally rejected a complete agent frame without a
+native success status. The transport is ready for worker integration;
+the public Gateway and complete M5 acceptance are still open.
+
 The M5 branch now includes the accepted M4 commit. A guarded gVisor
 reservation can opt into native exit confirmation. In the
 [actual kind test](evidence/m5-kubernetes-native-exit-kind.json), the

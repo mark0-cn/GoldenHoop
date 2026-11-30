@@ -68,6 +68,7 @@ async fn create_allocation(
                 .map(|profile| profile.guard_image.clone()),
             activate: false,
             confirm_native_exit: false,
+            supervised_agent: false,
             // No image has to exist: a real scheduler must leave it unbound.
             image: format!("example.invalid/unused@sha256:{}", "01".repeat(32)),
             cpu_millis: 1000,
@@ -130,6 +131,7 @@ async fn run_fixture() {
 
 async fn verify_fixture(config: Config) {
     let guard_image = env::var("GH_KIND_LOOPBACK_GUARD_IMAGE").ok();
+    let agent_image = env::var("GH_KIND_SUPERVISED_AGENT_IMAGE").ok();
     let client = Client::try_from(config.clone()).unwrap();
     let crds: Api<CustomResourceDefinition> = Api::all(client.clone());
     let created = crds
@@ -163,7 +165,12 @@ async fn verify_fixture(config: Config) {
                     name: Some("gh-reservations".into()),
                     labels: Some(BTreeMap::from([(
                         "pod-security.kubernetes.io/enforce".into(),
-                        "restricted".into(),
+                        if agent_image.is_some() {
+                            "baseline"
+                        } else {
+                            "restricted"
+                        }
+                        .into(),
                     )])),
                     ..Default::default()
                 },
@@ -199,6 +206,7 @@ async fn verify_fixture(config: Config) {
             runtime_class: class.name_any(),
             guard_image,
         }),
+        agent_image: agent_image.clone(),
     };
     let accounts: Api<ServiceAccount> = Api::namespaced(client.clone(), &scope.namespace);
     while accounts.get_opt("default").await.unwrap().is_none() {
@@ -213,7 +221,7 @@ async fn verify_fixture(config: Config) {
         pods: Api::namespaced(client.clone(), &scope.namespace),
         scope,
     };
-    if let Ok(image) = env::var("GH_KIND_NATIVE_EXIT_IMAGE") {
+    if let Some(image) = agent_image.or_else(|| env::var("GH_KIND_NATIVE_EXIT_IMAGE").ok()) {
         Box::pin(node_route::verify_exit(config, &fixture, &image)).await;
         return;
     }
