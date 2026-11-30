@@ -1,5 +1,15 @@
 # Progress
 
+The Kubernetes controller now checks the dedicated namespace's default-deny
+NetworkPolicy before creating a reservation. The API fixture refused dispatch
+with a missing, widened, or additional policy. The operator service account
+could list policies only in its own namespace and could not write them. A
+[separate gVisor probe](evidence/m5-kubernetes-network-kind.json) ran under
+the node's `runsc` handler and observed denial of both TCP directions after
+the generated policy took effect, while the two listeners stayed healthy.
+This verifies the baseline and the tested packet paths. The reservations
+remain gated pending a startup-time enforcement contract.
+
 The Kubernetes operator now requires active admission before dispatching
 a Pod reservation. In a [real Kubernetes fixture](evidence/m5-kubernetes-admission-kind.json),
 the API server denied removal of the scheduling gate and a change to the

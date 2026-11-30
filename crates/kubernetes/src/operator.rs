@@ -105,7 +105,8 @@ fn retry(_: Arc<PodAllocation>, error: &ReconcileError, _: Arc<Reconciler>) -> A
         ReconcileError::Ownership
         | ReconcileError::Isolation
         | ReconcileError::NotGated
-        | ReconcileError::AdmissionUnverified => Duration::from_secs(30),
+        | ReconcileError::AdmissionUnverified
+        | ReconcileError::NetworkUnverified => Duration::from_secs(30),
         _ => Duration::from_secs(5),
     };
     Action::requeue(delay)

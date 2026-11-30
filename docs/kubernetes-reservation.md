@@ -21,6 +21,13 @@ It must then admit the gated preview with the original owner and
 restricted Pod specification intact. A missing or inactive policy leaves
 the allocation undispatched.
 
+The controller also requires the dedicated namespace to contain exactly one
+NetworkPolicy: the generated `goldenhoop-default-deny`, with an empty Pod
+selector and no ingress or egress grants. Kubernetes policies are additive,
+so an extra policy or any widening of the baseline leaves an allocation
+undispatched. The operator can list policies in its own namespace and cannot
+write them. Existing object collection does not depend on policy discovery.
+
 Pods have a scheduling gate, a pinned image digest, an explicitly approved
 gVisor or Kata RuntimeClass, CPU and memory limits, and restricted security
 settings. The controller cannot remove the gate. When an allocation expires
@@ -43,6 +50,7 @@ The `goldenhoop-kube-operator` binary supports these commands:
 | `crd` | Print the administrative CRD manifest. |
 | `rbac --scope scope.json` | Print the service account and permissions for one installation. |
 | `admission --scope scope.json` | Print the required reservation admission policy and binding. |
+| `network-policy --scope scope.json` | Print the namespace-wide default-deny NetworkPolicy. |
 | `run --scope scope.json` | Run the controller with its in-cluster identity. |
 
 The scope file contains `namespace`, `namespaceUid`, `installationId`,
@@ -55,6 +63,14 @@ The controller separately reads and checks the actual namespace UID.
 Keep policy administration and direct Pod binding restricted to trusted
 cluster components.
 
+Install the deny policy only in the dedicated workload namespace, separate
+from the operator and any other services that require connectivity. The
+[Kubernetes NetworkPolicy contract](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
+does not attest when a new Pod is protected or cover every form of node
+traffic. API readback by itself cannot authorize gate release. For gVisor,
+the [OpenSandbox secure runtime guide](https://github.com/opensandbox-group/OpenSandbox/blob/main/docs/guides/secure-container.md)
+also points to CNI enforcement rather than relying on NAT inside the Pod.
+
 The operator's service account is named
 `goldenhoop-reservations-<installation UUID without hyphens>`. The
 running account can watch allocations and their Pods, write allocation
@@ -65,9 +81,10 @@ permissions. An external operator can be given an explicit
 `--kubeconfig`; it does not infer another identity if in-cluster
 credentials are absent.
 
-This is an API object reservation and collection contract. Runtime and
-network readiness, Pod execution, node VM provisioning and physical
-cleanup still require their own implementation and real cluster checks.
+This is an API object reservation and collection contract. Converting a
+reservation into a runnable sandbox still requires Pod-specific runtime and
+network readiness before any untrusted process starts. Node VM provisioning
+and physical workload cleanup have separate gates.
 
 The [fixture evidence](evidence/m5-kubernetes-reservation-kind.json) came
 from the Kubernetes scheduler and API server in a disposable
@@ -95,3 +112,17 @@ The [admission evidence](evidence/m5-kubernetes-admission-kind.json)
 records real API denial of gate and identity changes, refusal to dispatch
 without the policy, and the existing lifecycle tests under active
 admission.
+
+The separate `tests/kubernetes_runtime_policy_contract.py` fixture runs a
+trusted TCP probe under gVisor and a trusted peer in another namespace. It
+requires actual containerd runtime evidence by Pod UID and checks both TCP
+directions before and after policy convergence. Reproduce it in a disposable
+single-node `gh-m5-res-*` cluster with a policy-capable CNI. Install the
+verified [gVisor release archive](https://gvisor.dev/docs/user_guide/install/)
+and configure its `runsc` CRI handler inside the test node, then load a
+trusted local Python 3 image, for example `goldenhoop-network-fixture:test`
+built from `tests/fixtures/network.Dockerfile`. Run the script with the
+cluster's explicit `--kubeconfig` and `--context`, the built `--operator`,
+and the preloaded `--image`. Delete that fixture cluster on success or
+failure. The result covers the observed Pod TCP paths after convergence;
+it does not prove startup enforcement or general workload activation.

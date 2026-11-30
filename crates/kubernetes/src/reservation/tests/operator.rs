@@ -1,6 +1,7 @@
 use k8s_openapi::api::{
     authentication::v1::{TokenRequest, TokenRequestSpec},
     core::v1::Secret,
+    networking::v1::NetworkPolicy,
     rbac::v1::{ClusterRole, ClusterRoleBinding, Role, RoleBinding},
 };
 use kube::{Resource, config::AuthInfo};
@@ -8,7 +9,9 @@ use serde::de::DeserializeOwned;
 use tokio::{sync::oneshot, task::JoinHandle};
 
 use super::*;
-use crate::{OperatorError, operator_identity, operator_rbac, run_operator};
+use crate::{
+    OperatorError, operator_identity, operator_network_policy, operator_rbac, run_operator,
+};
 
 pub(super) async fn verify(admin_config: Config, fixture: &Fixture) {
     // A distinct installation within the disposable namespace lets the watch
@@ -48,6 +51,22 @@ pub(super) async fn verify(admin_config: Config, fixture: &Fixture) {
     assert_forbidden(
         Api::<Secret>::namespaced(unprivileged.clone(), &scope.namespace)
             .list(&Default::default())
+            .await,
+    );
+    assert_forbidden(
+        Api::<NetworkPolicy>::namespaced(unprivileged.clone(), "kube-system")
+            .list(&Default::default())
+            .await,
+    );
+    assert_forbidden(
+        Api::<NetworkPolicy>::namespaced(unprivileged.clone(), &scope.namespace)
+            .create(
+                &PostParams {
+                    dry_run: true,
+                    ..Default::default()
+                },
+                &operator_network_policy(&scope).unwrap(),
+            )
             .await,
     );
     assert_forbidden(
