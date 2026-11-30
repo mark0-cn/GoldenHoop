@@ -1,0 +1,27 @@
+{
+  "result": "passed_local_preflight",
+  "scope": "public",
+  "files_sha256": {
+    "tests/firecracker_native_volume_contract.py": "0b03024e53450082f55a602e456cdcddfd6374b83988f7938f0becd4b153e589",
+    ".github/workflows/firecracker-native-volumes.yml": "b32331eb2f113022a022c76ba4f26295e83670c13028a80bce68b222faf50532",
+    "tests/firecracker_manager_fixture.py": "5f153eb9c89dbc6d6ae6640b11e4e0c0e461abab56aa5693c0d6c219334d1252",
+    "tests/firecracker_guest_contract.py": "ed49ca746280a34e91b06b39e715bef2fc6bd5f8f4a5a26d7fa209166381b1b8",
+    "tests/rootfs_host_fixture.py": "52e42c5970cfa4c63ab97c2a378afde9cc81c63fcfb972382676d264622b6b38",
+    "tests/firecracker_public_volume_contract.py": "ec3171d02b009438636f144b3198d62449fb47a73b0e9a0fdb77a2431cc00787",
+    "tests/firecracker_prepared_volume_fixture.py": "4a3f5f2b0cac1b33e75b354377963d8a919f35e20d943a5f82bac4f086cb0160"
+  },
+  "planned_focused_cases": [
+    "authenticated_gateway_worker_and_native_probe_observe_real_managed_volume_lifecycle"
+  ],
+  "planned_public_cases": [
+    "installed_volume_snapshot_probe_proves_independent_read_write_and_exact_collection",
+    "real_installed_runtime_capability_requires_original_probe_volume_and_vm_collection",
+    "authenticated_rest_volume_creation_is_idempotent_and_observes_owned_backing",
+    "rest_volume_snapshot_restore_generates_independent_writable_copy_and_collects_it",
+    "rest_volume_snapshot_restore_remains_read_only_after_restart_and_original_collection",
+    "rest_mount_conflict_read_only_restart_deferred_delete_and_physical_collection",
+    "selected_prepared_image_and_exact_volume_readback_survive_manager_and_worker_restart_after_image_gc"
+  ],
+  "actual_installed_probe": "unverified",
+  "actual_public_volume_snapshot": "unverified"
+}

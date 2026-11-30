@@ -795,6 +795,42 @@ impl NativeVolumeStore {
         let (_lease, record) = self.locked_record(&scope, request, record)?;
         self.ready(&scope, &record)
     }
+
+    /// Read the original small, detached probe disk under store admission and
+    /// backing locks. Refuse to hash a live filesystem or a replacement inode.
+    pub(crate) fn detached_probe_digest(
+        &self,
+        original: &ManagedVolumeAttachment,
+    ) -> Result<String> {
+        original.validate()?;
+        let request = &original.volume;
+        self.request(request)?;
+        let bytes = goldenhoop_runtime::volumes::MIN_MANAGED_VOLUME_BYTES;
+        if request.spec.capacity_bytes != bytes {
+            return Err(invalid("snapshot probe backing exceeds its fixed size").into());
+        }
+        let _quota = self.root.quota(false)?;
+        let scope = self.root.scope(request.volume)?;
+        let record = self
+            .load(&scope, request)?
+            .ok_or_else(|| invalid("snapshot probe backing intent absent"))?;
+        let (_lease, record) = self.locked_record(&scope, request, record)?;
+        let ready = self.ready(&scope, &record)?;
+        if ManagedVolumeAttachment::reference_fingerprint(ready.reference())?
+            != original.reference_sha256
+            || !self.open_leases(request.volume)?.is_empty()
+        {
+            return Err(invalid("original snapshot probe backing is not detached").into());
+        }
+        let receipt = record
+            .disk
+            .as_ref()
+            .ok_or_else(|| invalid("probe backing receipt absent"))?;
+        let file = scope
+            .owned(receipt, false)?
+            .ok_or_else(|| invalid("original snapshot probe backing absent"))?;
+        Ok(crate::fileio::digest_exact(file, bytes)?.0)
+    }
     pub async fn provision(
         &self,
         request: &ManagedVolumeRequest,

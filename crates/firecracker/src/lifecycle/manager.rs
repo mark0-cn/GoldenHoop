@@ -236,6 +236,20 @@ impl FirecrackerDriver {
         })
         .await
     }
+    /// Observe physical collection of the original, exact ordinary boot intent.
+    pub async fn observe_initial_boot_closure(
+        &self,
+        sandbox: &Sandbox,
+        request: &CreateSandbox,
+        attachments: Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachment>,
+    ) -> std::result::Result<Option<InitialBootClosure>, ApiError> {
+        self.call(DriverCall::ObserveInitialBootClosure {
+            sandbox: sandbox.clone(),
+            request: request.clone(),
+            attachments,
+        })
+        .await
+    }
     pub async fn rootfs_reconcile(
         &self,
         handle: &RuntimeHandle,
@@ -1379,6 +1393,15 @@ async fn dispatch(
         } => serde_json::to_value(
             engine
                 .create_with_volumes(&sandbox, &request, attachments)
+                .await?,
+        ),
+        DriverCall::ObserveInitialBootClosure {
+            sandbox,
+            request,
+            attachments,
+        } => serde_json::to_value(
+            engine
+                .observe_initial_boot_closure(&sandbox, &request, attachments)
                 .await?,
         ),
         DriverCall::Inspect { handle } => serde_json::to_value(engine.inspect(&handle).await?),

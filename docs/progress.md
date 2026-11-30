@@ -1,5 +1,29 @@
 # Progress
 
+The [native bound-restore KVM run](evidence/m4-volume-snapshot-hardware-receipts.json)
+passed 24 groups and completed collection. The first public run reached
+the point where its installed probe had imported the snapshot, then could
+not start a second VM under the fixture's memory and rootfs budgets. It
+collected both original backings, the snapshot, and the fixture.
+
+The installed probe now releases the source VM before starting the restored
+VM. It measures the original detached disk before and after the restored
+guest writes to its copy. The public fixture budgets two live rootfs
+instances because it deliberately tests both workloads running together.
+A named-volume boot can require the installed snapshot capability when its
+probe has passed.
+
+An unsettled create can now ask the authenticated manager about physical
+collection of its original generation. Request, expiry, selected image and
+mount identities must agree. An absent lookup or an unclassified error
+leaves collection unconfirmed. An observed startup failure retains its
+result through cleanup retries until its original VM and leases are closed.
+
+[Focused Linux validation](evidence/m4-volume-snapshot-boot-closure-linux.json)
+and [public KVM fixture preflight](evidence/m4-volume-snapshot-boot-closure-fixture-preflight.json)
+cover this increment. The new public hardware gate and combined M4 stage
+acceptance remain pending.
+
 The Firecracker installation now checks volume snapshot readiness before
 advertising it. The probe writes a nonce to an owned guest disk, captures and
 restores it, changes the restored copy, and rereads the unchanged source.

@@ -555,6 +555,37 @@ async fn ready_reference_tracks_original_inode_and_lineage_after_mutable_data_ch
     close(directory);
 }
 #[tokio::test]
+async fn detached_snapshot_probe_hashes_only_the_original_unleased_backing() {
+    let Some((directory, store)) = fixture() else {
+        return;
+    };
+    let req = request(&store);
+    let reference = ready_fixture(&store, &req);
+    let writer = attachment(&req, &reference, false);
+    let hash = store.detached_probe_digest(&writer).unwrap();
+    let mut foreign = writer.clone();
+    foreign.reference_sha256 = "a".repeat(64);
+    assert!(store.detached_probe_digest(&foreign).is_err());
+    store.reserve_attachment(&writer).unwrap();
+    assert!(store.detached_probe_digest(&writer).is_err());
+    assert!(store.close_attachment(&writer).unwrap().closed);
+    assert_eq!(store.detached_probe_digest(&writer).unwrap(), hash);
+
+    let scope = store.root.scope(req.volume).unwrap();
+    let record = store.load(&scope, &req).unwrap().unwrap();
+    let mut file = scope
+        .owned(record.disk.as_ref().unwrap(), true)
+        .unwrap()
+        .unwrap();
+    file.write_all(b"changed fixture backing").unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    assert_ne!(store.detached_probe_digest(&writer).unwrap(), hash);
+    store.collect(&req).await.unwrap();
+    close(directory);
+}
+
+#[tokio::test]
 async fn writer_reader_and_target_alias_leases_survive_reopen_and_block_collection() {
     let Some((directory, store)) = fixture() else {
         return;

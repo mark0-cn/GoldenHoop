@@ -151,6 +151,25 @@ impl RuntimeDriver for Backend {
             })
             .collect()
     }
+    async fn collect_volume_mount(
+        &self,
+        attachment: &goldenhoop_runtime::volumes::ManagedVolumeAttachment,
+    ) -> Result<goldenhoop_runtime::volumes::ManagedVolumeAttachmentObservation, ApiError> {
+        let startup = self.volumes.initial_boot.lock().unwrap();
+        let fixture = startup
+            .as_ref()
+            .expect("unexpected startup lease collection");
+        assert!(fixture.attachments.contains(attachment));
+        assert!(self.removed.load(Ordering::SeqCst));
+        if self.collect_fails.load(Ordering::SeqCst) {
+            return Err(failure());
+        }
+        goldenhoop_runtime::volumes::ManagedVolumeAttachmentObservation::from_provider(
+            attachment,
+            true,
+            serde_json::json!({"synthetic_closed_mount": attachment.attachment}),
+        )
+    }
     fn supports_memory_capture(&self) -> bool {
         !self.unsupported.load(Ordering::SeqCst)
     }
@@ -263,6 +282,21 @@ impl AgentTransport for Backend {
 }
 #[async_trait]
 impl WorkerDriver for Backend {
+    async fn observe_initial_boot_closure(
+        &self,
+        sandbox: &Sandbox,
+        request: &CreateSandbox,
+        attachments: Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachment>,
+    ) -> Result<Option<InitialBootClosure>, ApiError> {
+        let startup = self.volumes.initial_boot.lock().unwrap();
+        let Some(fixture) = startup.as_ref() else {
+            return Ok(None);
+        };
+        assert_eq!(sandbox.id, fixture.attachments[0].target);
+        assert_eq!(serde_json::to_value(request).unwrap(), fixture.request);
+        assert_eq!(attachments, fixture.attachments);
+        Ok(fixture.closed.clone())
+    }
     async fn bind_volume_restore(
         &self,
         capture: &volumes::VolumeCaptureBinding,
@@ -285,6 +319,14 @@ impl WorkerDriver for Backend {
         _: &CreateSandbox,
         attachments: Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachment>,
     ) -> Result<RuntimeHandle, ApiError> {
+        if let Some(fixture) = self.volumes.initial_boot.lock().unwrap().as_ref() {
+            assert_eq!(attachments, fixture.attachments);
+            self.volumes.boots.fetch_add(1, Ordering::SeqCst);
+            return Err(ApiError::new(
+                ErrorCode::InvalidState,
+                "synthetic native start did not return a handle",
+            ));
+        }
         let restore = store.volume_restoration(sandbox.id).await.unwrap().unwrap();
         assert_eq!(
             restore.phase,

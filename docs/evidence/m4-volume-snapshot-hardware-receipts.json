@@ -1,0 +1,37 @@
+[
+  {
+    "run_id": 46383601229,
+    "run_url": "https://github.com/mark0-cn/GoldenHoop/actions/runs/46383601229",
+    "source_commit": "93992724d047bcec7a0c7ff2f725cff8edd50bb1",
+    "run_conclusion": "success",
+    "artifact": {
+      "id": 15360962489,
+      "zip_sha256": "8909410d2f9449a753e8cc530533f39bdb63e4ea0e6b0a02d4bf905c9f14b22a",
+      "bytes": 174986
+    },
+    "raw_sha256": "a28494548455d4bb82c54083f729a0bcea06fb403338f47eb821b88080710e3a",
+    "verified_source_inputs": 521,
+    "passed_groups": 24,
+    "cleanup": "complete",
+    "native_bound_restore": "passed",
+    "public_volume_snapshot": "unverified"
+  },
+  {
+    "run_id": 46387120479,
+    "run_url": "https://github.com/mark0-cn/GoldenHoop/actions/runs/46387120479",
+    "source_commit": "2778f83f3c6afdb2c2369fb51fb1b9953c3cd313",
+    "run_conclusion": "failure",
+    "artifact": {
+      "id": 15363080014,
+      "zip_sha256": "9a553d97697000be12b3aa05c83a444b0dc3fb4d73257fb452c984f413ae299e",
+      "bytes": 30107
+    },
+    "raw_sha256": "711078720511dbacc73e85b6b0933accac5c8325b53dc65a076d6a788a726244",
+    "verified_source_inputs": 522,
+    "passed_groups": 0,
+    "cleanup": "complete",
+    "installed_probe": "failed to boot restored target due to installation capacity",
+    "public_volume_snapshot": "unverified",
+    "imported_probe_backing_collected": true
+  }
+]

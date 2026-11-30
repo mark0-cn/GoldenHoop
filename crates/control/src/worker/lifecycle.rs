@@ -157,8 +157,11 @@ impl Worker {
                     "worker has no matching runtime driver",
                 )
             })?;
-        if self.store.effective_desired(id).await? == DesiredState::Terminated
+        // An observed failure already closes admission. Let its original
+        // operation fail after cleanup instead of synthesizing cancellation.
+        if stored.sandbox.state != SandboxState::Failed
             && stored.sandbox.desired_state != DesiredState::Terminated
+            && self.store.effective_desired(id).await? == DesiredState::Terminated
         {
             self.store
                 .set_desired(id, DesiredState::Terminated, &format!("tree-close-{id}"))
@@ -192,26 +195,12 @@ impl Worker {
             None
         };
         match observation.as_ref().map(|observation| observation.state) {
-            None | Some(ObservedState::Missing) if !stored.ever_running => {
-                // No workload command was accepted before the first durable Running
-                // observation. Confirmed absence permits an idempotent create retry.
-                let mounts = self.start_volume_bindings(&stored).await?;
-                stored.handle = None;
-                stored = self
-                    .save(stored, SandboxState::Starting, CleanupState::Pending, None)
-                    .await?;
-                self.store
-                    .finish_operations(id, "create", OperationState::Running, None)
-                    .await?;
-                let handle = self.start_workload(&stored, driver, mounts).await?;
-                stored.handle = Some(handle);
-                self.verify_workload_mounts(&stored, driver).await?;
-                self.save(stored, SandboxState::Running, CleanupState::Pending, None)
-                    .await?;
-                self.store
-                    .finish_operations(id, "create", OperationState::Succeeded, None)
-                    .await?;
-                return Ok(());
+            state @ (None | Some(ObservedState::Missing | ObservedState::Starting))
+                if !stored.ever_running =>
+            {
+                return self
+                    .reconcile_initial_start(stored, driver, state == Some(ObservedState::Starting))
+                    .await;
             }
             None | Some(ObservedState::Missing | ObservedState::Exited) => {
                 let reason = match &observation {
@@ -224,21 +213,6 @@ impl Worker {
                 return self
                     .stop(stored, driver, &reason, ExecutionState::Failed)
                     .await;
-            }
-            Some(ObservedState::Starting) if !stored.ever_running => {
-                let mounts = self.start_volume_bindings(&stored).await?;
-                stored = self
-                    .save(stored, SandboxState::Starting, CleanupState::Pending, None)
-                    .await?;
-                let handle = self.start_workload(&stored, driver, mounts).await?;
-                stored.handle = Some(handle);
-                self.verify_workload_mounts(&stored, driver).await?;
-                self.save(stored, SandboxState::Running, CleanupState::Pending, None)
-                    .await?;
-                self.store
-                    .finish_operations(id, "create", OperationState::Succeeded, None)
-                    .await?;
-                return Ok(());
             }
             Some(ObservedState::Starting | ObservedState::Unknown) => {
                 self.save(stored,SandboxState::Unknown,CleanupState::Unknown,Some("runtime observation is uncertain; an existing workload will not be recreated".into())).await?;
@@ -322,6 +296,102 @@ impl Worker {
         Ok(())
     }
 
+    async fn reconcile_initial_start(
+        &self,
+        mut stored: StoredSandbox,
+        driver: &dyn WorkerDriver,
+        starting: bool,
+    ) -> Result<(), ApiError> {
+        let id = stored.sandbox.id;
+        if (stored.sandbox.state != SandboxState::Pending || stored.handle.is_some())
+            && self.finish_closed_initial_boot(&stored, driver).await?
+        {
+            return Ok(());
+        }
+        let mounts = self.start_volume_bindings(&stored).await?;
+        if !starting {
+            stored.handle = None;
+        }
+        stored = self
+            .save(stored, SandboxState::Starting, CleanupState::Pending, None)
+            .await?;
+        self.store
+            .finish_operations(id, "create", OperationState::Running, None)
+            .await?;
+        match self.start_workload(&stored, driver, mounts).await {
+            Ok(handle) => stored.handle = Some(handle),
+            Err(error) => {
+                return if self.finish_closed_initial_boot(&stored, driver).await? {
+                    Ok(())
+                } else {
+                    Err(error)
+                };
+            }
+        }
+        self.verify_workload_mounts(&stored, driver).await?;
+        self.save(stored, SandboxState::Running, CleanupState::Pending, None)
+            .await?;
+        self.store
+            .finish_operations(id, "create", OperationState::Succeeded, None)
+            .await
+    }
+
+    async fn finish_closed_initial_boot(
+        &self,
+        stored: &StoredSandbox,
+        driver: &dyn WorkerDriver,
+    ) -> Result<bool, ApiError> {
+        let id = stored.sandbox.id;
+        let attachments = if stored.request.volumes.is_empty() {
+            Vec::new()
+        } else {
+            let rows = self.store.sandbox_volume_attachments(id).await?;
+            if rows.len() != stored.request.volumes.len() || rows.iter().any(|v| !v.dispatched) {
+                return Ok(false);
+            }
+            rows.into_iter().map(|v| v.request).collect()
+        };
+        // This checks a persisted intent, even if the current profile no
+        // longer permits creating one. Dispatch still validates that profile.
+        let request = workload_projection(&stored.request);
+        let Some(closed) = driver
+            .observe_initial_boot_closure(&stored.sandbox, &request, attachments)
+            .await?
+        else {
+            return Ok(false);
+        };
+        if closed.handle.sandbox_id != id
+            || closed.handle.profile != stored.sandbox.profile
+            || stored
+                .handle
+                .as_ref()
+                .is_some_and(|original| original != &closed.handle)
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "closed startup evidence refers to a different runtime generation",
+            ));
+        }
+        let mut stored = stored.clone();
+        stored.handle = Some(closed.handle);
+        let (reason, outcome) =
+            if self.store.effective_desired(id).await? == DesiredState::Terminated {
+                ("sandbox termination requested", ExecutionState::Cancelled)
+            } else if closed.ever_ready {
+                (
+                    "original runtime exited before sandbox creation completed",
+                    ExecutionState::Failed,
+                )
+            } else {
+                (
+                    "original runtime stopped before acknowledging guest readiness",
+                    ExecutionState::Failed,
+                )
+            };
+        self.stop(stored, driver, reason, outcome).await?;
+        Ok(true)
+    }
+
     pub(super) async fn stop(
         &self,
         mut stored: StoredSandbox,
@@ -333,7 +403,8 @@ impl Worker {
         // Expiry or ancestor closure can become effective after reconcile's
         // first intent check. Persist it before collection: observations retain
         // desired state, and a completely collected node can leave the work scan.
-        if stored.sandbox.desired_state != DesiredState::Terminated
+        if stored.sandbox.state != SandboxState::Failed
+            && stored.sandbox.desired_state != DesiredState::Terminated
             && self.store.effective_desired(id).await? == DesiredState::Terminated
         {
             self.store
@@ -344,6 +415,12 @@ impl Worker {
         let expired = expired(&stored.sandbox, Utc::now());
         let failed = stored.sandbox.state == SandboxState::Failed
             || execution_state == ExecutionState::Failed;
+        let previous_failure = if stored.sandbox.state == SandboxState::Failed {
+            stored.sandbox.reason.clone()
+        } else {
+            None
+        };
+        let reason = previous_failure.as_deref().unwrap_or(reason);
         self.collect_restoration(id, driver).await?;
         self.stop_network_task(id).await?;
         stored.handle = self.recovered_handle(&stored, driver).await?;
@@ -409,7 +486,11 @@ impl Worker {
                     SandboxState::Stopping
                 },
                 CleanupState::Pending,
-                Some(format!("{reason}; awaiting child collection")),
+                Some(if failed {
+                    reason.into()
+                } else {
+                    format!("{reason}; awaiting child collection")
+                }),
             )
             .await?;
             return Ok(());
@@ -465,6 +546,21 @@ impl Worker {
     pub(super) async fn record_error(&self, id: Uuid, error: &ApiError) -> Result<(), ApiError> {
         let mut stored = self.store.sandbox(id).await?;
         if stored.sandbox.cleanup == CleanupState::Complete {
+            return Ok(());
+        }
+        if stored.sandbox.state == SandboxState::Failed {
+            let reason = stored
+                .sandbox
+                .reason
+                .clone()
+                .unwrap_or_else(|| error.message.clone());
+            self.save(
+                stored,
+                SandboxState::Failed,
+                CleanupState::Unknown,
+                Some(reason),
+            )
+            .await?;
             return Ok(());
         }
         if let Some(restore) = self.store.volume_restoration(id).await?
@@ -566,14 +662,9 @@ impl Worker {
                 .finish_operations(id, "terminate", OperationState::Succeeded, None)
                 .await?;
         } else {
-            let state = if stored.sandbox.state == SandboxState::Failed {
-                SandboxState::Failed
-            } else {
-                SandboxState::Unknown
-            };
             self.save(
                 stored,
-                state,
+                SandboxState::Unknown,
                 CleanupState::Unknown,
                 Some(error.message.clone()),
             )
@@ -588,6 +679,10 @@ fn project_runtime_request(
     request: &CreateSandbox,
 ) -> Result<CreateSandbox, ApiError> {
     goldenhoop_core::validate_create(profile, request)?;
+    Ok(workload_projection(request))
+}
+
+fn workload_projection(request: &CreateSandbox) -> CreateSandbox {
     let mut native = request.clone();
     // Artifact retention is implemented by the probed host storage worker.
     // Its availability is checked above; the native driver owns file capture.
@@ -604,7 +699,7 @@ fn project_runtime_request(
         .remove(&Capability::IsolatedSessions);
     native.child_budget = None;
     native.feature_limit = None;
-    Ok(native)
+    native
 }
 
 #[cfg(test)]

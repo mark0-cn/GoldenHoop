@@ -13,6 +13,7 @@ use tokio::{
     sync::{Mutex, RwLock},
 };
 mod checkpoints;
+mod initial_boot;
 pub(super) mod managed_volumes;
 mod memory_probe;
 mod restore_closure;
@@ -905,6 +906,12 @@ impl NativeEngine {
             if volume_boot.is_none() && observed.capabilities.contains(&capability) {
                 supported.insert(capability);
             }
+        }
+        if volume_boot.is_some()
+            && !request.volumes.is_empty()
+            && observed.capabilities.contains(&Capability::VolumeSnapshot)
+        {
+            supported.insert(Capability::VolumeSnapshot);
         }
         drop(observed);
         if let Some(binding) = &volume_boot {
@@ -1954,11 +1961,16 @@ impl AgentTransport for NativeEngine {
 mod recovery_tests {
     use super::*;
 
-    #[tokio::test]
-    async fn recovered_unacknowledged_intent_never_replays_or_signals_on_create_error() {
-        if unsafe { libc::geteuid() } != 0 {
-            return;
-        }
+    struct Fixture {
+        directory: tempfile::TempDir,
+        cfg: DriverConfig,
+        request: CreateSandbox,
+        sandbox: Sandbox,
+        record: VmJournal,
+        engine: NativeEngine,
+    }
+
+    fn fixture() -> Fixture {
         let directory = tempfile::Builder::new()
             .prefix("gm-")
             .tempdir_in("/var/lib")
@@ -2063,7 +2075,31 @@ mod recovery_tests {
         };
         atomic_json(&cfg.record_path(id), &record).unwrap();
         let engine = NativeEngine::connect(cfg.clone(), lease).unwrap();
-        let paths = cfg.paths(generation).unwrap();
+        Fixture {
+            directory,
+            cfg,
+            request,
+            sandbox,
+            record,
+            engine,
+        }
+    }
+
+    #[tokio::test]
+    async fn recovered_unacknowledged_intent_never_replays_or_signals_on_create_error() {
+        if unsafe { libc::geteuid() } != 0 {
+            return;
+        }
+        let Fixture {
+            directory,
+            cfg,
+            request,
+            sandbox,
+            record,
+            engine,
+        } = fixture();
+        let id = sandbox.id;
+        let paths = cfg.paths(record.owner.generation).unwrap();
         assert!(
             !paths.root.exists() && !paths.vm_cgroup.exists() && !paths.supervisor_cgroup.exists()
         );
@@ -2142,6 +2178,81 @@ mod recovery_tests {
             preserved,
             "a rejected create retry signalled or rewrote an unacknowledged adopted supervisor"
         );
+        drop(engine);
+        let path = directory.path().to_owned();
+        directory.close().unwrap();
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn closed_initial_boot_requires_exact_intent_and_physical_absence() {
+        if unsafe { libc::geteuid() } != 0 {
+            return;
+        }
+        let Fixture {
+            directory,
+            cfg,
+            request,
+            sandbox,
+            mut record,
+            engine,
+        } = fixture();
+        let mut unknown = sandbox.clone();
+        unknown.id = Uuid::new_v4();
+        for original in [&unknown, &sandbox] {
+            assert!(
+                engine
+                    .observe_initial_boot_closure(original, &request, vec![])
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
+        let path = cfg.record_path(sandbox.id);
+        record.phase = "collected".into();
+        atomic_json(&path, &record).unwrap();
+        assert!(engine.discover().await.unwrap().is_empty());
+        let mut foreign = request.clone();
+        foreign.metadata.insert("request".into(), "changed".into());
+        let mut changed_deadline = sandbox.clone();
+        changed_deadline.expires_at += chrono::Duration::seconds(1);
+        for (target, input) in [(&sandbox, &foreign), (&changed_deadline, &request)] {
+            assert_eq!(
+                engine
+                    .observe_initial_boot_closure(target, input, vec![])
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Conflict
+            );
+        }
+        let vm_root = cfg.paths(record.owner.generation).unwrap().root;
+        std::fs::create_dir(&vm_root).unwrap();
+        let still_present = engine
+            .observe_initial_boot_closure(&sandbox, &request, vec![])
+            .await;
+        assert!(vm_root.is_dir());
+        std::fs::remove_dir(vm_root).unwrap();
+        assert_eq!(
+            still_present.unwrap_err().code,
+            ErrorCode::BackendUnavailable
+        );
+
+        record.phase = "vm_collected".into();
+        atomic_json(&path, &record).unwrap();
+        assert_eq!(
+            engine
+                .observe_initial_boot_closure(&sandbox, &request, vec![])
+                .await
+                .unwrap(),
+            Some(InitialBootClosure {
+                handle: engine.handle(&record),
+                ever_ready: false
+            })
+        );
+        assert_eq!(engine.load(sandbox.id).unwrap().phase, "collected");
+
         drop(engine);
         let path = directory.path().to_owned();
         directory.close().unwrap();
