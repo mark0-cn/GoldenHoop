@@ -215,8 +215,24 @@ fn assert_forbidden<T>(response: Result<T, kube::Error>) {
 }
 
 pub(super) async fn service_account_config(mut config: Config, scope: &Scope) -> Config {
-    let client = Client::try_from(config.clone()).unwrap();
+    let identity = operator_identity(scope);
     let manifest = operator_rbac(scope).unwrap();
+    let token = install_token(&config, scope, &identity, &manifest).await;
+    // Drop the administrator credential; this client uses only its scoped token.
+    config.auth_info = AuthInfo {
+        token: Some(token.into()),
+        ..Default::default()
+    };
+    config
+}
+
+pub(super) async fn install_token(
+    config: &Config,
+    scope: &Scope,
+    identity: &str,
+    manifest: &serde_json::Value,
+) -> String {
+    let client = Client::try_from(config.clone()).unwrap();
     let accounts: Api<ServiceAccount> = Api::namespaced(client.clone(), &scope.namespace);
     for item in manifest["items"].as_array().unwrap() {
         match item["kind"].as_str().unwrap() {
@@ -245,7 +261,7 @@ pub(super) async fn service_account_config(mut config: Config, scope: &Scope) ->
     let credential: TokenRequest = accounts
         .create_subresource(
             "token",
-            &operator_identity(scope),
+            identity,
             &PostParams::default(),
             &TokenRequest {
                 spec: Some(TokenRequestSpec {
@@ -257,19 +273,7 @@ pub(super) async fn service_account_config(mut config: Config, scope: &Scope) ->
         )
         .await
         .unwrap();
-    // Discard the fixture's administrator client identity. The rest of the
-    // test authenticates as the service account using only its bound token.
-    config.auth_info = AuthInfo {
-        token: Some(
-            credential
-                .status
-                .and_then(|status| status.token)
-                .unwrap()
-                .into(),
-        ),
-        ..Default::default()
-    };
-    config
+    credential.status.and_then(|status| status.token).unwrap()
 }
 
 async fn install<T>(api: &Api<T>, item: &serde_json::Value)

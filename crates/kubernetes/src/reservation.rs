@@ -26,8 +26,12 @@ use uuid::Uuid;
 
 use crate::guard::{GvisorLoopback, LOOPBACK_HANDLER, init_container};
 
+#[cfg(target_os = "linux")]
+mod execution;
 #[cfg(test)]
 mod tests;
+#[cfg(target_os = "linux")]
+pub(crate) use execution::{ExecutionTarget, native_id};
 
 pub(crate) const GROUP: &str = "goldenhoop.io";
 pub(crate) const INSTALLATION_LABEL: &str = "goldenhoop.io/installation";
@@ -38,7 +42,7 @@ pub(crate) const GATE: &str = "goldenhoop.io/runtime-verified";
 pub(crate) const ACTIVATE_ANNOTATION: &str = "goldenhoop.io/activation";
 pub(crate) const RELEASE_UID_ANNOTATION: &str = "goldenhoop.io/released-pod-uid";
 pub(crate) const LOOPBACK_MODE: &str = "gvisor-loopback";
-const CONTAINER: &str = "workload";
+pub(crate) const CONTAINER: &str = "workload";
 const USER: i64 = 65532;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]

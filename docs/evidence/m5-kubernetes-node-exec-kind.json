@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "result": "passed",
+  "scope": "trusted Linux node execution against the original released gVisor loopback Pod in an actual Kubernetes fixture",
+  "observed_at_utc": "2026-11-30T13:53:51.5887605Z",
+  "base_commit": "cc31ab212c55eb5cee1034b2da5bf7eeaa08e3af",
+  "git_source_blobs": {
+    "Cargo.lock": "bacf28e95ac64e23f11daf31efbb249472b0d1b1",
+    "crates/kubernetes/Cargo.toml": "fb9dd8599716e36062bc6aae5edcc3cb60a0724e",
+    "crates/kubernetes/src/lib.rs": "16020a8ae635131c2a5b0bbdbfb39351ef115c97",
+    "crates/kubernetes/src/admission.rs": "58bb259ba53326b39eb36faa51d35f36b5b33928",
+    "crates/kubernetes/src/guard.rs": "de0bba1199e964d7ee30364220e500bbf0eda941",
+    "crates/kubernetes/src/network.rs": "98f90ad3fce9bec93b2537d4de07539be7840f44",
+    "crates/kubernetes/src/operator.rs": "365286116c3df0046121ce1e73cfe286f14c81e3",
+    "crates/kubernetes/src/rbac.rs": "8a47a80332352d8653ceb9309c4543b7b09c8c50",
+    "crates/kubernetes/src/cri.rs": "e802899ff6d4c2d06ad271c581757b316df5363d",
+    "crates/kubernetes/src/node_exec.rs": "6d39f7f48f3f9f84a90dc1424416eb2b1b129de3",
+    "crates/kubernetes/src/reservation.rs": "68a549d98f2f09e56621d4442169ae4d0aebae9d",
+    "crates/kubernetes/src/reservation/execution.rs": "c365c06ccbc67ab8a0e3c1bff1c724d978e6de81",
+    "crates/kubernetes/src/reservation/tests.rs": "126e39336566def7d0a1f6ad58f6a7878c3068cf",
+    "crates/kubernetes/src/reservation/tests/activation.rs": "784a553155bfbb84676b933b72c7fa1c74989147",
+    "crates/kubernetes/src/reservation/tests/admission.rs": "d230852dbc62ad5cf596cba282b7c38a972731df",
+    "crates/kubernetes/src/reservation/tests/network.rs": "379241e9c132be819beec77d49f16bf51a638fae",
+    "crates/kubernetes/src/reservation/tests/node_exec.rs": "0e163e898e75f69377743ef24bbf0c8657a79281",
+    "crates/kubernetes/src/reservation/tests/operator.rs": "001f836aaffe504d40da4057e81ea46aab12434e",
+    "crates/kubernetes/src/bin/operator.rs": "350cab6c42617d399ba759b0257f0dddcdb00ed2",
+    "crates/kubernetes/src/bin/node_exec.rs": "b480dc74c5e63ec7dc222bedf91cd4618ca2fd4c",
+    "crates/kubernetes/src/bin/runtime_guard.rs": "aac35fde49d3d7619b370d3e1a6b22095b179ba3",
+    "images/kubernetes-guard/Dockerfile": "8c365ad96900c282569084f68a1ed45f00d4c62f",
+    "tests/fixtures/kubernetes-activation.Dockerfile": "f33c324d92c920b68e19921e4420ec0faaffad1f"
+  },
+  "fixture": {
+    "kind": "v0.33.0",
+    "kubernetes": "v1.36.4",
+    "node_image": "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed",
+    "containerd": "v2.3.4",
+    "runtime_handler": "runsc-loopback",
+    "runtime_release": "release-20261123.2",
+    "network": "none",
+    "guard_image": "docker.io/library/goldenhoop-kube-guard@sha256:dcf505a9458d564721ceccf2ea1750ed246512306a151ee1aa7623983c8603c1",
+    "workload_image": "docker.io/library/goldenhoop-kube-workload@sha256:e0eb499c1ec3a4e9af88353230bdad8e12f3943145b9561842942ea3050bc11e",
+    "linux_node_binary_sha256": "2ad5cdc4931a6ddd4e58a4dd925a3df701ac703b21bdba822ed4acca1bf7942d"
+  },
+  "actual_observations": {
+    "container": "containerd://7a3071ffe0f7979d539a552dece61b97dfcaab605d68d8f557709f97235fdb0e",
+    "cri_runtime_type": "io.containerd.runsc.v1",
+    "cri_sandbox_after_TTL": "SANDBOX_NOTREADY",
+    "inactive_binding_kept_gate": true,
+    "namespace": "gh-reservations",
+    "node": "gh-m5-res-exec-mx3b9lqs-control-plane",
+    "node_execution": {
+      "foreign_uid_refused": true,
+      "nonzero": {
+        "exitCode": 7,
+        "podUid": "0216df1b-5bf9-478e-ae9e-d8f73b546a84",
+        "stderrBase64": "c3RkZXJy",
+        "stdoutBase64": "AP8="
+      },
+      "oversized_result_refused": true,
+      "reader_cannot_patch_pods_read_secrets_or_use_pod_exec": true,
+      "success": {
+        "exitCode": 0,
+        "podUid": "0216df1b-5bf9-478e-ae9e-d8f73b546a84",
+        "stderrBase64": "",
+        "stdoutBase64": "Zmlyc3Q="
+      },
+      "temporary_reader_kubeconfig_removed": true,
+      "timeout_unconfirmed": true,
+      "uid": "0216df1b-5bf9-478e-ae9e-d8f73b546a84"
+    },
+    "original_UID_collected_at_TTL": true,
+    "original_guard_completed": true,
+    "original_running_cri_containers_remaining": 0,
+    "restarted_controller_observed_same_workload": true,
+    "same_name_replacement_untouched": true,
+    "uid": "0216df1b-5bf9-478e-ae9e-d8f73b546a84",
+    "unauthorized_and_guard_change_denied": true,
+    "workload_socket_activity_observed": true
+  },
+  "raw_test_log_sha256": "5472f346006e069166a9f8838bbbd7e35d577e81277a5bf8733d292f9c9483e4",
+  "checks": {
+    "format": "passed",
+    "crate_tests": "passed",
+    "crate_clippy_with_warnings_denied": "passed",
+    "locked_offline_linux_node_binary": "passed",
+    "real_reservation_operator_activation_node_execution_and_CRI": "passed"
+  },
+  "cleanup": {
+    "owned_nodes_remaining": 0,
+    "owned_node_volumes_remaining": 0,
+    "temporary_fixture_directories_remaining": 0,
+    "temporary_image_tags_remaining": 0,
+    "temporary_builder_containers_remaining": 0
+  },
+  "unverified": [
+    "public runtime profile, authenticated node routing, and streaming or asynchronous command results",
+    "Kata or node VM workloads and node outage collection",
+    "dynamic network policy, volume workloads, pools, and batches"
+  ]
+}

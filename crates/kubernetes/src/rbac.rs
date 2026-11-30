@@ -13,12 +13,49 @@ pub fn operator_identity(scope: &Scope) -> String {
     format!("goldenhoop-reservations-{}", scope.installation_id.simple())
 }
 
+pub fn node_reader_identity(scope: &Scope) -> String {
+    format!("goldenhoop-node-reader-{}", scope.installation_id.simple())
+}
+
 /// Generate administrative install objects. The running service account
 /// cannot install CRDs/RBAC, bind Pods, or reach other
 /// namespaces. Each installation uses a dedicated workload namespace.
 pub fn operator_rbac(scope: &Scope) -> Result<Value, ReconcileError> {
+    let mut pod_verbs = vec!["get", "list", "watch", "create", "delete"];
+    if scope.gvisor_loopback.is_some() {
+        pod_verbs.push("patch"); // The reservation admission policy restricts release.
+    }
+    scoped_rbac(
+        scope,
+        operator_identity(scope),
+        vec![
+            rule(GROUP, "podallocations", &["get", "list", "watch", "patch"]),
+            rule(GROUP, "podallocations/status", &["update"]),
+            rule("", "pods", &pod_verbs),
+            rule("networking.k8s.io", "networkpolicies", &["list"]),
+        ],
+    )
+}
+
+/// Give a trusted node process only the observations it needs to authorize
+/// local CRI execution. This identity cannot mutate or exec into Kubernetes Pods.
+pub fn node_reader_rbac(scope: &Scope) -> Result<Value, ReconcileError> {
+    scoped_rbac(
+        scope,
+        node_reader_identity(scope),
+        vec![
+            rule(GROUP, "podallocations", &["get"]),
+            rule("", "pods", &["get"]),
+        ],
+    )
+}
+
+fn scoped_rbac(
+    scope: &Scope,
+    name: String,
+    local_rules: Vec<PolicyRule>,
+) -> Result<Value, ReconcileError> {
     scope.validate()?;
-    let name = operator_identity(scope);
     let local_meta = ObjectMeta {
         name: Some(name.clone()),
         namespace: Some(scope.namespace.clone()),
@@ -34,18 +71,9 @@ pub fn operator_rbac(scope: &Scope) -> Result<Value, ReconcileError> {
         namespace: Some(scope.namespace.clone()),
         ..Subject::default()
     };
-    let mut pod_verbs = vec!["get", "list", "watch", "create", "delete"];
-    if scope.gvisor_loopback.is_some() {
-        pod_verbs.push("patch"); // The reservation admission policy restricts release.
-    }
     let namespace_role = Role {
         metadata: local_meta.clone(),
-        rules: Some(vec![
-            rule(GROUP, "podallocations", &["get", "list", "watch", "patch"]),
-            rule(GROUP, "podallocations/status", &["update"]),
-            rule("", "pods", &pod_verbs),
-            rule("networking.k8s.io", "networkpolicies", &["list"]),
-        ]),
+        rules: Some(local_rules),
     };
     let mut read_namespace = rule("", "namespaces", &["get"]);
     read_namespace.resource_names = Some(vec![scope.namespace.clone()]);
