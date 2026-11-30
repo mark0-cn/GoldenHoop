@@ -10,6 +10,8 @@ use records::*;
 #[cfg(test)]
 mod tests;
 
+pub(super) use records::load_volume as read_volume;
+
 pub use goldenhoop_protocol::VolumeState as ManagedVolumePhase;
 
 #[derive(Clone, Copy, Debug)]
@@ -61,6 +63,60 @@ pub struct StoredVolumeAttachment {
 
 fn conflict(message: &str) -> ApiError {
     ApiError::new(ErrorCode::Conflict, message)
+}
+
+pub(super) async fn require_new_volume_capacity(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    quota: ManagedVolumeQuota,
+    count: usize,
+    capacity: u64,
+) -> Result<(), ApiError> {
+    let row = sqlx::query("SELECT COUNT(*) AS total,COALESCE(SUM(reserved),0) AS active,COALESCE(SUM(CASE WHEN reserved=1 THEN capacity_bytes ELSE 0 END),0) AS capacity FROM managed_volumes")
+        .fetch_one(&mut **tx).await.map_err(db)?;
+    let count = i64::try_from(count).map_err(|_| internal())?;
+    let total: i64 = row.try_get("total").map_err(db)?;
+    let active: i64 = row.try_get("active").map_err(db)?;
+    let used: i64 = row.try_get("capacity").map_err(db)?;
+    if total + count > 65536
+        || active + count > i64::from(quota.count)
+        || u64::try_from(used)
+            .ok()
+            .and_then(|value| value.checked_add(capacity))
+            .is_none_or(|value| value > quota.capacity_bytes.min(i64::MAX as u64))
+    {
+        return Err(ApiError::new(
+            ErrorCode::QuotaExceeded,
+            "managed volume reservation quota exceeded",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) async fn insert_volume_reservation(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    request: &ManagedVolumeRequest,
+) -> Result<(), ApiError> {
+    sqlx::query("INSERT INTO managed_volumes(id,installation_id,generation,creation_id,profile,capacity_bytes,request_sha256,request,phase,created_at) VALUES(?,?,?,?,?,?,?,?,'pending',?)")
+        .bind(request.volume.to_string()).bind(request.installation.to_string()).bind(request.generation.to_string())
+        .bind(request.creation.to_string()).bind(&request.spec.profile).bind(request.spec.capacity_bytes as i64)
+        .bind(request.fingerprint()?).bind(encode(request)?).bind(Utc::now().to_rfc3339())
+        .execute(&mut **tx).await.map_err(db)?;
+    Ok(())
+}
+
+pub(super) async fn close_undispatched_volume(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    request: &ManagedVolumeRequest,
+) -> Result<(), ApiError> {
+    let receipt = never_dispatched(&request.fingerprint()?);
+    let affected = sqlx::query("UPDATE managed_volumes SET delete_requested=1,phase='collected',reserved=0,collection=? WHERE id=? AND dispatched=0 AND reserved=1")
+        .bind(encode(&receipt)?).bind(request.volume.to_string()).execute(&mut **tx).await.map_err(db)?;
+    if affected.rows_affected() != 1 {
+        return Err(conflict(
+            "volume closure requires the original undispatched reservation",
+        ));
+    }
+    Ok(())
 }
 
 impl Store {
@@ -124,7 +180,7 @@ impl Store {
         &self,
         after: Option<Uuid>,
     ) -> Result<Option<Uuid>, ApiError> {
-        let id: Option<String> = sqlx::query_scalar("SELECT id FROM managed_volumes AS v WHERE id>? AND reserved=1 AND ((delete_requested=0 AND phase<>'ready') OR (delete_requested=1 AND NOT EXISTS(SELECT 1 FROM managed_volume_attachments a WHERE a.volume_id=v.id AND a.closed=0))) ORDER BY id LIMIT 1")
+        let id: Option<String> = sqlx::query_scalar("SELECT id FROM managed_volumes AS v WHERE id>? AND reserved=1 AND ((delete_requested=0 AND phase<>'ready') OR (delete_requested=1 AND NOT EXISTS(SELECT 1 FROM managed_volume_attachments a WHERE a.volume_id=v.id AND a.closed=0))) AND NOT EXISTS(SELECT 1 FROM volume_snapshot_restore_slots s JOIN volume_snapshot_restorations r USING(target_id) WHERE s.volume_id=v.id AND r.phase NOT IN('active','discarding')) ORDER BY id LIMIT 1")
             .bind(after.map(|id| id.to_string()).unwrap_or_default())
             .fetch_optional(&self.pool).await.map_err(db)?;
         id.map(|id| Uuid::parse_str(&id).map_err(|_| internal()))
@@ -147,22 +203,7 @@ impl Store {
             tx.commit().await.map_err(db)?;
             return Ok(value);
         }
-        let row = sqlx::query("SELECT COUNT(*) AS total,COALESCE(SUM(reserved),0) AS active,COALESCE(SUM(CASE WHEN reserved=1 THEN capacity_bytes ELSE 0 END),0) AS capacity FROM managed_volumes")
-            .fetch_one(&mut *tx).await.map_err(db)?;
-        let active: i64 = row.try_get("active").map_err(db)?;
-        let capacity: i64 = row.try_get("capacity").map_err(db)?;
-        if row.try_get::<i64, _>("total").map_err(db)? >= 65536
-            || active >= i64::from(quota.count)
-            || u64::try_from(capacity)
-                .ok()
-                .and_then(|value| value.checked_add(spec.capacity_bytes))
-                .is_none_or(|value| value > quota.capacity_bytes.min(i64::MAX as u64))
-        {
-            return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "managed volume reservation quota exceeded",
-            ));
-        }
+        require_new_volume_capacity(&mut tx, quota, 1, spec.capacity_bytes).await?;
         let request = ManagedVolumeRequest {
             installation: self.installation_id,
             volume: id,
@@ -170,11 +211,7 @@ impl Store {
             creation: Uuid::new_v4(),
             spec: spec.clone(),
         };
-        sqlx::query("INSERT INTO managed_volumes(id,installation_id,generation,creation_id,profile,capacity_bytes,request_sha256,request,phase,created_at) VALUES(?,?,?,?,?,?,?,?,'pending',?)")
-            .bind(id.to_string()).bind(request.installation.to_string()).bind(request.generation.to_string())
-            .bind(request.creation.to_string()).bind(&spec.profile).bind(spec.capacity_bytes as i64)
-            .bind(request.fingerprint()?).bind(encode(&request)?).bind(Utc::now().to_rfc3339())
-            .execute(&mut *tx).await.map_err(db)?;
+        insert_volume_reservation(&mut tx, &request).await?;
         let value = load_volume(&mut tx, id, self.installation_id).await?;
         tx.commit().await.map_err(db)?;
         Ok(value)
@@ -219,6 +256,7 @@ impl Store {
         id: Uuid,
     ) -> Result<Option<ManagedVolumeRequest>, ApiError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        super::volume_restorations::require_ordinary_volume_owner(&mut tx, id, false).await?;
         let value = load_volume(&mut tx, id, self.installation_id).await?;
         let request = if !value.dispatched && !value.delete_requested {
             sqlx::query("UPDATE managed_volumes SET dispatched=1,phase='provisioning' WHERE id=?")
@@ -236,6 +274,7 @@ impl Store {
 
     pub async fn managed_volume_unknown(&self, id: Uuid) -> Result<(), ApiError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        super::volume_restorations::require_ordinary_volume_owner(&mut tx, id, false).await?;
         let value = load_volume(&mut tx, id, self.installation_id).await?;
         if value.dispatched && !value.delete_requested {
             sqlx::query("UPDATE managed_volumes SET phase='unknown' WHERE id=?")
@@ -256,6 +295,7 @@ impl Store {
         observed: &ManagedVolumeProvisioned,
     ) -> Result<(), ApiError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        super::volume_restorations::require_ordinary_volume_owner(&mut tx, id, false).await?;
         let value = load_volume(&mut tx, id, self.installation_id).await?;
         observed.validate_for(&value.request)?;
         if !value.dispatched
@@ -277,6 +317,7 @@ impl Store {
 
     pub async fn delete_managed_volume(&self, id: Uuid) -> Result<(), ApiError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        super::volume_restorations::require_ordinary_volume_owner(&mut tx, id, true).await?;
         let value = load_volume(&mut tx, id, self.installation_id).await?;
         if !value.delete_requested {
             sqlx::query(
@@ -288,9 +329,7 @@ impl Store {
             .map_err(db)?;
             close_volume_attachments(&mut tx, id, self.installation_id).await?;
             if !value.dispatched {
-                let receipt = never_dispatched(&value.request.fingerprint()?);
-                sqlx::query("UPDATE managed_volumes SET phase='collected',reserved=0,collection=? WHERE id=?")
-                    .bind(encode(&receipt)?).bind(id.to_string()).execute(&mut *tx).await.map_err(db)?;
+                close_undispatched_volume(&mut tx, &value.request).await?;
             }
         }
         tx.commit().await.map_err(db)?;
@@ -302,6 +341,7 @@ impl Store {
         id: Uuid,
     ) -> Result<Option<ManagedVolumeRequest>, ApiError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        super::volume_restorations::require_ordinary_volume_owner(&mut tx, id, true).await?;
         let value = load_volume(&mut tx, id, self.installation_id).await?;
         let request = if value.delete_requested
             && value.dispatched
@@ -328,6 +368,7 @@ impl Store {
         observed: &ManagedVolumeCollected,
     ) -> Result<(), ApiError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        super::volume_restorations::require_ordinary_volume_owner(&mut tx, id, true).await?;
         let value = load_volume(&mut tx, id, self.installation_id).await?;
         observed.validate_for(&value.request)?;
         if !value.delete_requested || !value.delete_dispatched {

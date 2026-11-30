@@ -38,7 +38,7 @@ pub(super) async fn insert_sandbox(
     insert_sandbox_record(tx, id, request, now, expires_at, charge).await
 }
 
-async fn insert_sandbox_record(
+pub(super) async fn insert_sandbox_record(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     id: Uuid,
     request: &CreateSandbox,
@@ -273,6 +273,8 @@ impl Store {
             .await?;
         super::snapshots::observe_source(&mut tx, &previous, &stored).await?;
         super::restorations::observe(&mut tx, &stored).await?;
+        self.observe_volume_restoration(&mut tx, &previous, &stored)
+            .await?;
         // The worker only supplies observations; request identity and absolute TTL
         // remain the values committed by the API, even when its snapshot is stale.
         let reported = stored.sandbox;

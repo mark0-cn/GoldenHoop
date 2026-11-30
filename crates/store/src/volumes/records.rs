@@ -42,7 +42,7 @@ fn validate_receipt(
     Ok(())
 }
 
-pub(super) async fn load_volume(
+pub(crate) async fn load_volume(
     tx: &mut Transaction<'_>,
     id: Uuid,
     installation: Uuid,

@@ -113,8 +113,10 @@ pub(super) async fn require_unreferenced(
     super::rootfs_restorations::require_unreferenced(tx, snapshot).await?;
     super::templates::require_unreferenced(tx, snapshot).await?;
     let retained: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM snapshot_restorations WHERE snapshot_id=? AND collected=0)",
+        "SELECT EXISTS(SELECT 1 FROM snapshot_restorations WHERE snapshot_id=? AND collected=0)
+          OR EXISTS(SELECT 1 FROM volume_snapshot_restorations WHERE snapshot_id=? AND phase NOT IN('active','discarded'))",
     )
+    .bind(snapshot.to_string())
     .bind(snapshot.to_string())
     .fetch_one(&mut **tx)
     .await
@@ -208,6 +210,14 @@ impl Store {
     pub async fn restored(&self, target: Uuid) -> Result<SnapshotRestored, ApiError> {
         if self.rootfs_restoration(target).await?.is_some() {
             return self.rootfs_restored(target).await;
+        }
+        if let Some(restore) = self.volume_restoration(target).await? {
+            return Ok(SnapshotRestored {
+                snapshot_id: restore.binding.source.reference.capture,
+                sandbox: self.sandbox(target).await?.sandbox,
+                operation: self.operation(restore.binding.restore).await?,
+                executions: Vec::new(),
+            });
         }
         let r = self
             .restoration(target)

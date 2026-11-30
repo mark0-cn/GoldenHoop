@@ -60,7 +60,7 @@ impl Store {
         Ok(())
     }
 
-    pub(super) async fn original_volume_capture_binding(
+    pub(crate) async fn original_volume_capture_binding(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         stored: &StoredSnapshot,

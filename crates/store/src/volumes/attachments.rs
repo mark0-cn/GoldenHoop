@@ -23,10 +23,16 @@ async fn insert_attachment(
     };
     request.validate()?;
     require_target(tx, &request).await?;
-    let row=sqlx::query("SELECT COUNT(*) AS total,COALESCE(SUM(CASE WHEN target_id=? AND closed=0 THEN 1 ELSE 0 END),0) AS target_count FROM managed_volume_attachments")
-        .bind(target.to_string()).fetch_one(&mut **tx).await.map_err(db)?;
-    if row.try_get::<i64, _>("total").map_err(db)? >= 65536
-        || row.try_get::<i64, _>("target_count").map_err(db)? >= 16
+    super::super::volume_restorations::require_attachment_owner(tx, &request).await?;
+    let target_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM managed_volume_attachments WHERE target_id=? AND closed=0",
+    )
+    .bind(target.to_string())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if super::super::volume_restorations::allocated_mount_slots(tx, Some(id)).await? >= 65536
+        || target_count >= 16
     {
         return Err(ApiError::new(
             ErrorCode::QuotaExceeded,
@@ -162,6 +168,16 @@ impl Store {
         let present = matches!(observed.state, SandboxState::Running | SandboxState::Paused);
         if absent || present {
             let values = target_attachments(tx, self.installation_id, previous.sandbox.id).await?;
+            if absent
+                && values.is_empty()
+                && super::super::volume_restorations::discarded_before_mounts(
+                    tx,
+                    previous.sandbox.id,
+                )
+                .await?
+            {
+                return Ok(());
+            }
             require_original_mounts(&previous.request, &values)?;
             if absent && values.iter().any(|v| !v.closed)
                 || present
@@ -188,6 +204,17 @@ impl Store {
         for mount in mounts {
             insert_attachment(tx, self.installation_id, Uuid::new_v4(), target, mount).await?;
         }
+        Ok(())
+    }
+
+    pub(crate) async fn materialize_restore_volume_mount(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        id: Uuid,
+        target: Uuid,
+        mount: &VolumeMount,
+    ) -> Result<(), ApiError> {
+        insert_attachment(tx, self.installation_id, id, target, mount).await?;
         Ok(())
     }
 

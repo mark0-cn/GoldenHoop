@@ -1,6 +1,9 @@
 //! Private volume snapshot bindings. The public manifest never carries a host
 //! backing path, lease receipt, or native restore authority.
-use crate::{RuntimeHandle, volumes::ManagedVolumeAttachment};
+use crate::{
+    RuntimeHandle,
+    volumes::{ManagedVolumeAttachment, ManagedVolumeProvisioned, ManagedVolumeRequest},
+};
 use goldenhoop_protocol::{ApiError, ErrorCode, MAX_SANDBOX_VOLUMES};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -350,5 +353,170 @@ impl VolumeCaptureReady {
             ));
         }
         Ok(())
+    }
+}
+
+/// Authenticated admission for a restore. The artifact store and destination
+/// volume store are separate authorities; neither can be rediscovered on retry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeRestoreSource {
+    pub capture: VolumeCaptureBinding,
+    pub reference: VolumeSnapshotReference,
+    pub destination: Uuid,
+}
+
+impl VolumeRestoreSource {
+    pub fn validate(&self) -> Result<(), ApiError> {
+        self.capture.validate()?;
+        let capture = &self.capture.request;
+        if self.reference.installation != capture.installation
+            || self.reference.capture != capture.capture
+            || !valid_sha(&self.reference.manifest_sha256)
+            || [
+                Uuid::nil(),
+                capture.installation,
+                capture.capture,
+                capture.source.sandbox_id,
+                self.capture.store,
+            ]
+            .contains(&self.destination)
+        {
+            return Err(conflict(
+                "volume restore source or destination store differs",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeRestoreSlot {
+    pub volume: ManagedVolumeRequest,
+    pub attachment: Uuid,
+}
+
+/// Authorizes one cold import into a fresh sandbox. Slots follow the exact
+/// ordered source mount group; caller-supplied backings cannot enter this set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeRestoreBinding {
+    pub source: VolumeRestoreSource,
+    pub restore: Uuid,
+    pub target: Uuid,
+    pub slots: Vec<VolumeRestoreSlot>,
+}
+
+impl VolumeRestoreBinding {
+    pub fn validate(&self) -> Result<(), ApiError> {
+        self.source.validate()?;
+        let capture = &self.source.capture.request;
+        let mut identities = BTreeSet::from([
+            Uuid::nil(),
+            capture.installation,
+            capture.capture,
+            capture.source.sandbox_id,
+            self.source.capture.store,
+            self.source.destination,
+        ]);
+        for source in &capture.attachments {
+            identities.extend([
+                source.attachment,
+                source.volume.volume,
+                source.volume.generation,
+                source.volume.creation,
+            ]);
+        }
+        if !identities.insert(self.restore)
+            || !identities.insert(self.target)
+            || self.slots.len() != capture.attachments.len()
+        {
+            return Err(conflict(
+                "volume restore does not have its fresh target and slots",
+            ));
+        }
+        for (slot, original) in self.slots.iter().zip(&capture.attachments) {
+            slot.volume.validate()?;
+            if slot.volume.installation != capture.installation
+                || slot.volume.spec != original.volume.spec
+                || ![
+                    slot.attachment,
+                    slot.volume.volume,
+                    slot.volume.generation,
+                    slot.volume.creation,
+                ]
+                .into_iter()
+                .all(|id| identities.insert(id))
+            {
+                return Err(conflict(
+                    "volume restore slot differs from the original group",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn fingerprint(&self) -> Result<String, ApiError> {
+        self.validate()?;
+        let bytes = serde_json::to_vec(self)
+            .map_err(|_| conflict("volume restore binding cannot encode"))?;
+        let mut hash = Sha256::new();
+        hash.update(b"goldenhoop.volume-restore.binding.v1\0");
+        hash.update(bytes);
+        Ok(format!("{:x}", hash.finalize()))
+    }
+}
+
+/// Only a provider that observes the entire independent import may construct
+/// this receipt. A partial set or a stored reference is not import completion.
+#[derive(Clone, Debug)]
+pub struct VolumeRestoreImported {
+    target: Uuid,
+    binding_sha256: String,
+    volumes: Vec<ManagedVolumeProvisioned>,
+}
+
+impl VolumeRestoreImported {
+    pub fn from_provider(
+        binding: &VolumeRestoreBinding,
+        volumes: Vec<ManagedVolumeProvisioned>,
+    ) -> Result<Self, ApiError> {
+        let value = Self {
+            target: binding.target,
+            binding_sha256: binding.fingerprint()?,
+            volumes,
+        };
+        value.validate_for(binding)?;
+        Ok(value)
+    }
+
+    pub fn validate_for(&self, binding: &VolumeRestoreBinding) -> Result<(), ApiError> {
+        if self.target != binding.target
+            || self.binding_sha256 != binding.fingerprint()?
+            || self.volumes.len() != binding.slots.len()
+        {
+            return Err(conflict(
+                "import receipt differs from its complete restore binding",
+            ));
+        }
+        let mut references = BTreeSet::new();
+        for (evidence, slot) in self.volumes.iter().zip(&binding.slots) {
+            evidence.validate_for(&slot.volume)?;
+            if !references.insert(ManagedVolumeAttachment::reference_fingerprint(
+                evidence.reference(),
+            )?) {
+                return Err(conflict("restored volumes share a backing receipt"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn target(&self) -> Uuid {
+        self.target
+    }
+
+    pub fn volumes(&self) -> &[ManagedVolumeProvisioned] {
+        &self.volumes
     }
 }
