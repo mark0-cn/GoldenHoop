@@ -6,6 +6,7 @@ use super::*;
 
 mod batch;
 mod pool;
+mod volumes;
 
 const HTTP: &str = "http://127.0.0.1:38182";
 const STORE: &str = "/run/goldenhoop-gateway-contract/public.sqlite";
@@ -31,7 +32,7 @@ pub(super) async fn verify(
     image: &str,
 ) {
     assert_eq!(executable, "/usr/local/bin/goldenhoopd");
-    let config = json!({
+    let mut config = json!({
         "scope":format!("{ROOT}/scope.json"),
         "writerKubeconfig":format!("{ROOT}/writer.json"),
         "readerKubeconfig":format!("{DIR}/reader.json"),
@@ -42,6 +43,12 @@ pub(super) async fn verify(
         "journalUrlFile":DATABASE_URL,
         "podPidLimit":256,
     });
+    if fixture.scope.managed_volumes.is_some() {
+        config["managedVolumes"] = json!({
+            "writerKubeconfig":format!("{ROOT}/volume-writer.json"),
+            "limits":{"count":1,"capacity_bytes":4 * 1024 * 1024},
+        });
+    }
     put(node, "gateway.json", &serde_json::to_vec(&config).unwrap()).await;
     let api = Gateway(node);
     assert_eq!(
@@ -58,6 +65,20 @@ pub(super) async fn verify(
             .items
             .is_empty()
     );
+
+    if fixture.scope.managed_volumes.is_some() {
+        Box::pin(volumes::verify(
+            node,
+            fixture,
+            &api,
+            executable,
+            image,
+            &first_worker,
+        ))
+        .await;
+        stop_worker(node, executable, "-INT").await;
+        return;
+    }
     assert!(
         fixture
             .pods

@@ -33,6 +33,15 @@ struct GatewayConfig {
     certificate: PathBuf,
     key: PathBuf,
     pod_pid_limit: u32,
+    #[serde(default)]
+    managed_volumes: Option<ManagedVolumesConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ManagedVolumesConfig {
+    writer_kubeconfig: PathBuf,
+    limits: ManagedVolumeLimits,
 }
 
 impl KubernetesDriver {
@@ -98,11 +107,41 @@ impl KubernetesDriver {
         .await
         .map_err(|_| journal_unavailable())?
         .map_err(|_| journal_unavailable())?;
+        let volumes = if let Some(storage) = config.managed_volumes {
+            let storage_scope = scope.managed_volumes.clone().ok_or_else(|| {
+                invalid("Kubernetes volume writer requires a pinned volume scope")
+            })?;
+            if storage.writer_kubeconfig == config.writer_kubeconfig
+                || storage.writer_kubeconfig == config.reader_kubeconfig
+            {
+                return Err(invalid(
+                    "Kubernetes volume writer requires a dedicated kubeconfig",
+                ));
+            }
+            let volume_writer = kubeconfig(&storage.writer_kubeconfig).await?;
+            if volume_writer.cluster_url != writer.cluster_url {
+                return Err(invalid(
+                    "Kubernetes volume writer must use the original API server",
+                ));
+            }
+            let provider =
+                crate::DurableKubeVolumes::new(pool.clone(), volume_writer, storage_scope)
+                    .await
+                    .map_err(|_| {
+                        ApiError::new(
+                            ErrorCode::BackendUnavailable,
+                            "Kubernetes managed volume journal or scope could not be verified",
+                        )
+                    })?;
+            Some(volumes::VolumeAccess::new(provider, storage.limits)?)
+        } else {
+            None
+        };
         let control = ControlReservations::new(writer, scope).map_err(|_| config_error())?;
         let journal = DurableReservations::new(pool, control)
             .await
             .map_err(|_| journal_unavailable())?;
-        Self::new(journal, router, config.pod_pid_limit)
+        Self::new(journal, router, config.pod_pid_limit, volumes)
     }
 }
 

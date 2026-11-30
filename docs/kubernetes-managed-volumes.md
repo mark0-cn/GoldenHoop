@@ -2,8 +2,9 @@
 
 The Rust provider provisions and collects filesystem PVCs in a dedicated
 namespace. It uses a separate storage identity and PostgreSQL journal.
-An optional guarded gVisor reservation can mount a provider-owned claim.
-The public Kubernetes volume capability is not yet enabled.
+Guarded gVisor workloads can use these claims through the public
+`/v1/volumes` and sandbox creation API when the Worker has verified the
+provider and its original mounts.
 
 Configure the exact namespace and StorageClass identities. The class must
 use a CSI provisioner, `Immediate` binding, the `Delete` reclaim policy,
@@ -74,6 +75,35 @@ read-only mounts, and refuses provider deletion while that holder is live.
 Mounted submissions use `DurableReservations`; the direct reservation
 submit method refuses them.
 
+To enable the public volume capability, also add this optional block to
+the Kubernetes Worker profile file:
+
+```json
+{
+  "managedVolumes": {
+    "writerKubeconfig": "/etc/goldenhoop/kubernetes/volume-writer.kubeconfig",
+    "limits": { "count": 32, "capacity_bytes": 17179869184 }
+  }
+}
+```
+
+The volume writer uses a distinct Kubernetes identity and the same trusted
+API server. Quota limits apply to public volume admissions, including
+pending resources and resources awaiting collection. The Worker first
+tests a private writable mount, then starts a different sandbox that reads
+the same bytes and is refused writes. Both original Pods and the CSI
+backing must be collected before `managed_volumes` is advertised. A failed
+volume probe leaves that capability absent. Recover outstanding probes
+and drain public volumes before removing their scope or credentials.
+
+Create a volume with `POST /v1/volumes` using the Kubernetes profile and
+the requested capacity. After it becomes `ready`, use its UUID as
+`volumes[].volume_id` in the sandbox request, along with a `mount_name`
+and optional `read_only`. The volume remains ready after the sandbox is
+collected. `DELETE /v1/volumes/<id>` waits for original holders before
+reclaiming the backing. This profile permits one holder even for a
+read-only mount and does not advertise volume snapshots.
+
 The operator reads the claim and its backing again, then mounts it only
 in the guarded workload under `/workspace/volumes/<name>`. The node route
 matches the original CSI publish in kubelet's mount namespace and checks
@@ -119,3 +149,9 @@ GH_KIND_CSI_MOUNT=1 cargo test --locked -p goldenhoop-kubernetes \
 
 Delete the fixture cluster, its PostgreSQL service and access files after
 either result.
+
+For the [public HTTP contract](evidence/m5-kubernetes-public-csi-kind.json),
+also set the `GH_KIND_GATEWAY_BINARY` and installation identity used by
+the guarded Gateway fixture. It checks capability publication after
+probe cleanup, public API idempotency and quotas, restart recovery, both
+mount modes, conflicting holders and final reclamation.

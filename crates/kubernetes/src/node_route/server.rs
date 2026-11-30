@@ -218,13 +218,19 @@ impl NodeWorker {
                         *version == query.pod_version && live.container_id == query.container_id
                     })
                     .ok_or_else(|| Status::failed_precondition("original live state changed"))?;
-                if target.binding.is_some() {
+                if target.binding.is_some() && target.volume_mounts.is_empty() {
                     return Err(Status::failed_precondition(
                         "the original live state is already bound",
                     ));
                 }
                 let bound_runtime = async {
                     let before = runtime_identity(&config.socket).await?;
+                    if target.binding.as_ref().is_some_and(|original| {
+                        original.runtime_id != before
+                            || !original.matches(&live.pod_uid, &target.node, &live.container_id)
+                    }) {
+                        return Err(NodeExecError::RuntimeIdentity);
+                    }
                     let mut cri = Cri::connect(&config.socket).await?;
                     if target.volume_mounts.is_empty() {
                         cri.check_target(live).await?;

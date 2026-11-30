@@ -308,9 +308,46 @@ impl NodeRouter {
         {
             return Err(RouteError::Placement);
         }
+        self.request_live_binding(&target, pod_version, container_id)
+            .await
+    }
+
+    #[cfg(feature = "runtime")]
+    pub(crate) async fn confirm_running_volume_mounts(
+        &self,
+        receipt: &crate::AllocationReceipt,
+        binding: &NativePodBinding,
+    ) -> Result<(), RouteError> {
+        let uid = Uuid::parse_str(&binding.pod_uid).map_err(|_| RouteError::Intent)?;
+        let target = self
+            .observed_target(&receipt.allocation, uid, false)
+            .await?;
+        let (version, running) = target.running.as_ref().ok_or(RouteError::Placement)?;
+        if target.allocation_uid != receipt.allocation_uid
+            || target.volume_mounts.is_empty()
+            || target.binding.as_ref() != Some(binding)
+            || !binding.matches(&binding.pod_uid, &target.node, &running.container_id)
+        {
+            return Err(RouteError::Placement);
+        }
+        let observed = self
+            .request_live_binding(&target, version, &running.container_id)
+            .await?;
+        if &observed != binding {
+            return Err(RouteError::ObservationUnconfirmed);
+        }
+        Ok(())
+    }
+
+    async fn request_live_binding(
+        &self,
+        target: &InventoryTarget,
+        pod_version: &str,
+        container_id: &str,
+    ) -> Result<NativePodBinding, RouteError> {
         let response = self
             .request_observation(
-                &target,
+                target,
                 Some(ExitQuery {
                     pod_version: pod_version.to_owned(),
                     container_id: container_id.to_owned(),
@@ -338,8 +375,8 @@ impl NodeRouter {
             .ok_or(RouteError::Placement)?
             .pin;
         Ok(NativePodBinding {
-            pod_uid: pod_uid.to_owned(),
-            node_name: target.node,
+            pod_uid: target.pod_uid.to_string(),
+            node_name: target.node.clone(),
             container_id: bound.container_id,
             runtime_id: bound.runtime_id,
             certificate_sha256: hex::encode(pin),

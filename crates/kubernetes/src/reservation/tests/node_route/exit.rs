@@ -168,7 +168,7 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
         .start(&node_leaf, &controllers_ca, &controller.pin)
         .await;
     start_operator(&worker, &operator_binary).await;
-    if scope.managed_volumes.is_some() {
+    if scope.managed_volumes.is_some() && env::var_os("GH_KIND_GATEWAY_BINARY").is_none() {
         #[cfg(feature = "postgres")]
         {
             Box::pin(mount::verify(&worker, fixture, admin, control, image)).await;
@@ -184,6 +184,10 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
     if let Ok(executable) = env::var("GH_KIND_GATEWAY_BINARY") {
         assert!(supervised_agent && intent.spec.host_task_limit == Some(256));
         put(&worker, "writer.json", &kubeconfig(control_token)).await;
+        if scope.managed_volumes.is_some() {
+            let volume_token = install_volume_writer(&admin, scope).await;
+            put(&worker, "volume-writer.json", &kubeconfig(volume_token)).await;
+        }
         Box::pin(gateway::verify(&worker, fixture, &executable, image)).await;
         worker.stop().await;
         stop_operator(&worker, &operator_binary).await;
@@ -379,6 +383,44 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
             "owned_listeners_and_credentials_removed": true,
         })
     );
+}
+
+async fn install_volume_writer(admin: &Config, scope: &Scope) -> String {
+    let storage = scope.managed_volumes.as_ref().unwrap();
+    let client = Client::try_from(admin.clone()).unwrap();
+    for item in crate::volume_admission(storage).unwrap()["items"]
+        .as_array()
+        .unwrap()
+    {
+        match item["kind"].as_str().unwrap() {
+            "ValidatingAdmissionPolicy" => {
+                Api::<ValidatingAdmissionPolicy>::all(client.clone())
+                    .create(
+                        &PostParams::default(),
+                        &serde_json::from_value(item.clone()).unwrap(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            "ValidatingAdmissionPolicyBinding" => {
+                Api::<ValidatingAdmissionPolicyBinding>::all(client.clone())
+                    .create(
+                        &PostParams::default(),
+                        &serde_json::from_value(item.clone()).unwrap(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            other => panic!("unexpected fixture volume policy {other}"),
+        }
+    }
+    operator::install_token(
+        admin,
+        scope,
+        &crate::volume_writer_identity(storage),
+        &crate::volume_writer_rbac(storage).unwrap(),
+    )
+    .await
 }
 
 async fn put(node: &FixtureNode<'_>, name: &str, data: &[u8]) {

@@ -684,6 +684,8 @@ impl Worker {
             stored.handle = self.recovered_handle(&stored, driver).await?;
             if let Some(handle) = &stored.handle {
                 driver.remove(handle).await?;
+            } else {
+                driver.fence_unopened_runtime(id).await?;
             }
             self.close_workload_mounts(&stored, driver).await?;
             stored.handle = None;
