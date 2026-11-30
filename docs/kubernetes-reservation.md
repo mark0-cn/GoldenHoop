@@ -35,6 +35,20 @@ handler pinned to the RuntimeClass identity. That reservation keeps its gate.
 An immutable `spec.activate` of `true` requests release for the selected
 gVisor loopback class.
 
+To prepare a node for the disconnected Kata configuration, choose a
+separate, non-overlapping IPv4 subnet for that node. Generate its CNI
+configuration with `goldenhoop-kube-operator kata-detached-cni --subnet <cidr>`.
+The command accepts canonical IPv4 prefixes from /16 through /29 in private
+or benchmarking ranges. Install the generated conflist under
+`/etc/cni/goldenhoop-kata-detached`, with the CNI `dummy` and `host-local`
+plugins installed on the trusted node. Point only the
+`kata-qemu-runtime-rs` containerd handler's `cni_conf_dir` to that
+directory, select one configuration, and set `internetworking_model = "none"`
+in Kata runtime-rs's `[runtime]` configuration. The dummy link provides
+containerd's Pod address without an external peer; the pinned Kata
+runtime leaves the guest's NIC detached. The configuration generator
+does not remove the Kata reservation's scheduling gate.
+
 The controller records `Releasing` with the original Pod UID before requesting
 release. It rechecks the RuntimeClass and namespace network policy, confirms
 admission with dry runs, and removes the gate only by patching the observed Pod

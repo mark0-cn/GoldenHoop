@@ -3,8 +3,8 @@ use std::{error::Error, fs, path::PathBuf};
 use clap::{Parser, Subcommand};
 use goldenhoop_kubernetes::{
     KubernetesVolumeScope, Scope, allocation_crd, control_admission, control_rbac,
-    node_reader_rbac, operator_admission, operator_network_policy, operator_rbac, run_operator,
-    volume_admission, volume_writer_rbac,
+    kata_detached_cni, node_reader_rbac, operator_admission, operator_network_policy,
+    operator_rbac, run_operator, volume_admission, volume_writer_rbac,
 };
 use kube::{
     Config,
@@ -61,6 +61,11 @@ enum Command {
     NetworkPolicy {
         #[arg(long)]
         scope: PathBuf,
+    },
+    /// Print the disconnected Kata CNI conflist for an administrator to install.
+    KataDetachedCni {
+        #[arg(long)]
+        subnet: String,
     },
     /// Watch reservations and reconcile the original gated Pod.
     Run {
@@ -139,6 +144,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&operator_network_policy(&scope)?)?
+            );
+        }
+        Command::KataDetachedCni { subnet } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&kata_detached_cni(&subnet)?)?
             );
         }
         Command::Run {

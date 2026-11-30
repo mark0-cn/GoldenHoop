@@ -7,16 +7,20 @@ import re
 from uuid import uuid4
 
 
-CNI_DIR = "/etc/cni/goldenhoop-kata-fixture"
-CNI_NAME = "goldenhoop-kata-fixture"
-CNI_IPAM = "/var/lib/cni/goldenhoop-kata-fixture"
+CNI_DIR = "/etc/cni/goldenhoop-kata-detached"
+CNI_NAME = "goldenhoop-kata-detached"
+CNI_IPAM = "/var/lib/cni/goldenhoop-kata-detached"
 CNI_PLUGIN = "/opt/cni/bin/dummy"
 SUBNET = IPv4Network("198.18.13.0/24")
 FIXTURE_MAP = "goldenhoop-kata-net-probe"
 PROBE = "/probe/net-probe"
 
 
-def install_dummy(cluster, copy_to_node, dummy, probe, namespace):
+def install_dummy(cluster, copy_to_node, dummy, probe, namespace, config):
+    assert config["cniVersion"] == "1.0.0" and config["name"] == CNI_NAME
+    (plugin,) = config["plugins"]
+    assert plugin["type"] == "dummy"
+    assert plugin["ipam"] == {"type": "host-local", "subnet": str(SUBNET), "dataDir": CNI_IPAM}
     assert cluster.node("sh", "-ec", 'if test -e "$1"; then printf present; fi', "check", CNI_PLUGIN) == ""
     copy_to_node(dummy, CNI_PLUGIN)
     cluster.node("chmod", "0755", CNI_PLUGIN)
@@ -28,12 +32,6 @@ def install_dummy(cluster, copy_to_node, dummy, probe, namespace):
         "binaryData": {"net-probe": b64encode(data).decode("ascii")},
     })
     cluster.node("install", "-d", "-m", "0755", CNI_DIR)
-    config = {
-        "cniVersion": "1.0.0", "name": CNI_NAME, "plugins": [{
-            "type": "dummy",
-            "ipam": {"type": "host-local", "subnet": str(SUBNET), "dataDir": CNI_IPAM},
-        }],
-    }
     cluster.node(
         "sh", "-ec", 'umask 022; cat > "$1"', "cni", f"{CNI_DIR}/10-detached.conflist",
         stdin=json.dumps(config),
