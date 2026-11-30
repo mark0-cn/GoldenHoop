@@ -1,7 +1,9 @@
 use std::{error::Error, fs, path::PathBuf};
 
 use clap::{Parser, Subcommand};
-use goldenhoop_kubernetes::{Scope, allocation_crd, operator_rbac, run_operator};
+use goldenhoop_kubernetes::{
+    Scope, allocation_crd, operator_admission, operator_rbac, run_operator,
+};
 use kube::{
     Config,
     config::{KubeConfigOptions, Kubeconfig},
@@ -20,6 +22,11 @@ enum Command {
     Crd,
     /// Print the service account and permissions for one installation.
     Rbac {
+        #[arg(long)]
+        scope: PathBuf,
+    },
+    /// Print the admission policy protecting the reservation scheduling gate.
+    Admission {
         #[arg(long)]
         scope: PathBuf,
     },
@@ -42,6 +49,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Command::Rbac { scope } => {
             let scope: Scope = serde_json::from_slice(&fs::read(scope)?)?;
             println!("{}", serde_json::to_string_pretty(&operator_rbac(&scope)?)?);
+        }
+        Command::Admission { scope } => {
+            let scope: Scope = serde_json::from_slice(&fs::read(scope)?)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&operator_admission(&scope)?)?
+            );
         }
         Command::Run { scope, kubeconfig } => {
             let scope: Scope = serde_json::from_slice(&fs::read(scope)?)?;

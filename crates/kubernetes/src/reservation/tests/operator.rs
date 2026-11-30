@@ -17,6 +17,7 @@ pub(super) async fn verify(admin_config: Config, fixture: &Fixture) {
         installation_id: Uuid::new_v4(),
         ..fixture.scope.clone()
     };
+    admission::install(Client::try_from(admin_config.clone()).unwrap(), &scope).await;
     let config = service_account_config(admin_config, &scope).await;
     let unprivileged = Client::try_from(config.clone()).unwrap();
     let namespaces: Api<Namespace> = Api::all(unprivileged.clone());
@@ -67,6 +68,7 @@ pub(super) async fn verify(admin_config: Config, fixture: &Fixture) {
         Utc::now() + TimeDelta::minutes(2),
     )
     .await;
+    admission::await_active(fixture, &scope, &original).await;
     let name = original.name_any();
     let (stop, task) = start(config.clone(), scope.clone());
     let original_pod = recorded(fixture, &name).await;

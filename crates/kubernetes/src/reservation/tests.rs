@@ -7,6 +7,7 @@ use tokio::time::{sleep, timeout};
 
 use super::*;
 
+mod admission;
 mod operator;
 
 #[test]
@@ -167,7 +168,7 @@ async fn verify_fixture(config: Config) {
     let fixture = Fixture {
         reconciler: Reconciler::new(config.clone(), scope.clone()).unwrap(),
         allocations: Api::namespaced(client.clone(), &scope.namespace),
-        pods: Api::namespaced(client, &scope.namespace),
+        pods: Api::namespaced(client.clone(), &scope.namespace),
         scope,
     };
     let deadline = Utc::now() + TimeDelta::minutes(2);
@@ -186,6 +187,23 @@ async fn verify_fixture(config: Config) {
         )
         .await;
     assert!(matches!(mutation, Err(kube::Error::Api(response)) if response.code == 422));
+
+    assert!(matches!(
+        fixture.reconciler.reconcile(&first_name).await,
+        Err(ReconcileError::AdmissionUnverified)
+    ));
+    assert!(fixture.pods.get_opt(&first_name).await.unwrap().is_none());
+    assert!(
+        fixture
+            .allocations
+            .get(&first_name)
+            .await
+            .unwrap()
+            .status
+            .is_none()
+    );
+    admission::install(client, &fixture.scope).await;
+    admission::await_active(&fixture, &fixture.scope, &first).await;
 
     let (left, right) = tokio::join!(
         fixture.reconciler.reconcile(&first_name),
@@ -220,6 +238,7 @@ async fn verify_fixture(config: Config) {
         .unwrap();
     assert_eq!(status.phase, AllocationPhase::Recorded);
     assert_eq!(status.pod_uid.as_deref(), Some(first_uid.as_str()));
+    admission::verify_updates(&fixture, &first_name, &first_uid).await;
     fixture
         .allocations
         .delete(&first_name, &DeleteParams::default())
@@ -340,6 +359,7 @@ async fn verify_fixture(config: Config) {
     }
     let mut foreign = projection;
     foreign.metadata.owner_references = None;
+    foreign.metadata.labels = None;
     let foreign = fixture
         .pods
         .create(&PostParams::default(), &foreign)

@@ -1,5 +1,12 @@
 # Progress
 
+The Kubernetes operator now requires active admission before dispatching
+a Pod reservation. In a [real Kubernetes fixture](evidence/m5-kubernetes-admission-kind.json),
+the API server denied removal of the scheduling gate and a change to the
+installation identity, and admitted a valid dry-run preview. The
+controller refused to create a Pod when the rule was absent. Both
+fixture clusters and their temporary access files were collected.
+
 The Kubernetes reservation reconciler now runs continuously through
 `goldenhoop-kube-operator`. It lists owned intent on startup, watches
 allocations and owned Pods in one namespace, and schedules TTL collection
