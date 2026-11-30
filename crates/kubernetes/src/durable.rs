@@ -93,6 +93,10 @@ impl DurableReservation {
     pub(crate) fn expires_at(&self) -> chrono::DateTime<Utc> {
         self.intent.spec.expires_at
     }
+
+    pub(crate) fn volume_mounts(&self) -> &[crate::KubernetesVolumeMount] {
+        &self.intent.spec.volume_mounts
+    }
 }
 
 #[derive(Debug, Error)]
@@ -133,6 +137,49 @@ impl DurableReservations {
     #[cfg(all(target_os = "linux", feature = "runtime"))]
     pub(crate) fn scope(&self) -> &crate::Scope {
         self.control.scope()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    pub(crate) async fn unopened_was_fenced(
+        &self,
+        key: ReservationKey,
+    ) -> Result<bool, JournalError> {
+        database(self.query(
+            "SELECT EXISTS (SELECT FROM goldenhoop_kube_allocation_gates_v1
+                    WHERE installation_id=$1 AND namespace_uid=$2 AND sandbox_id=$3 AND generation=$4 AND closed)
+               AND NOT EXISTS (SELECT FROM goldenhoop_kube_allocations_v1
+                    WHERE installation_id=$1 AND namespace_uid=$2 AND sandbox_id=$3 AND generation=$4)",
+            key,
+        )?.fetch_one(&self.pool)).await?.try_get(0).map_err(JournalError::from)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    pub(crate) async fn native_volume_released(
+        &self,
+        key: ReservationKey,
+        mount: &crate::KubernetesVolumeMount,
+    ) -> Result<bool, JournalError> {
+        let namespace = self
+            .scope()
+            .namespace_uid
+            .parse::<Uuid>()
+            .map_err(|_| JournalError::Corrupt)?;
+        database(
+            sqlx::query_scalar(
+                "SELECT released FROM goldenhoop_kube_volume_leases_v1
+             WHERE installation_id=$1 AND namespace_uid=$2 AND sandbox_id=$3 AND generation=$4
+               AND volume_id=$5 AND attachment_id=$6",
+            )
+            .bind(self.scope().installation_id)
+            .bind(namespace)
+            .bind(key.sandbox_id)
+            .bind(key.verify()?)
+            .bind(mount.volume.volume_id)
+            .bind(mount.attachment_id)
+            .fetch_optional(&self.pool),
+        )
+        .await
+        .map(|present| present == Some(true))
     }
 
     #[cfg(all(target_os = "linux", feature = "runtime"))]

@@ -132,6 +132,50 @@ impl DurableKubeVolumes {
         self.read(&self.plan(intent)?).await
     }
 
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    pub(crate) fn scope(&self) -> &KubernetesVolumeScope {
+        self.native.scope()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    pub(crate) async fn original(
+        &self,
+        intent: &KubernetesVolumeIntent,
+    ) -> Result<Option<KubernetesVolumeRecord>, VolumeError> {
+        self.lookup(&self.plan(intent)?).await
+    }
+
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    pub(crate) async fn pending_probes(
+        &self,
+        creation: Uuid,
+    ) -> Result<Vec<KubernetesVolumeIntent>, VolumeError> {
+        let scope = self.native.scope();
+        let plans: Vec<Json<Plan>> = db(sqlx::query_scalar(
+            "SELECT plan FROM goldenhoop_kube_volumes_v1
+             WHERE namespace_uid=$1 AND plan#>>'{scope,installationId}'=$2
+               AND plan#>>'{original,creation}'=$3 AND phase NOT IN ('withdrawn','collected')
+             ORDER BY volume_id LIMIT 65",
+        )
+        .bind(scope.namespace_uid)
+        .bind(scope.installation_id.to_string())
+        .bind(creation.to_string())
+        .fetch_all(&self.pool))
+        .await?;
+        if plans.len() > 64 {
+            return Err(VolumeError::Conflict);
+        }
+        plans
+            .into_iter()
+            .map(|Json(plan)| {
+                if plan.original.creation != creation || self.plan(&plan.original)? != plan {
+                    return Err(VolumeError::Conflict);
+                }
+                Ok(plan.original)
+            })
+            .collect()
+    }
+
     pub async fn prepare_mount(
         &self,
         intent: &KubernetesVolumeIntent,
@@ -262,7 +306,11 @@ impl DurableKubeVolumes {
     }
 
     async fn read(&self, plan: &Plan) -> Result<KubernetesVolumeRecord, VolumeError> {
-        let row = db(sqlx::query(
+        self.lookup(plan).await?.ok_or(VolumeError::Conflict)
+    }
+
+    async fn lookup(&self, plan: &Plan) -> Result<Option<KubernetesVolumeRecord>, VolumeError> {
+        let Some(row) = db(sqlx::query(
             "SELECT plan,phase,stop_requested,claim_uid,backing FROM goldenhoop_kube_volumes_v1
               WHERE namespace_uid=$1 AND volume_id=$2",
         )
@@ -270,7 +318,9 @@ impl DurableKubeVolumes {
         .bind(plan.original.volume_id)
         .fetch_optional(&self.pool))
         .await?
-        .ok_or(VolumeError::Conflict)?;
+        else {
+            return Ok(None);
+        };
         if row.try_get::<Json<Plan>, _>("plan")?.0 != *plan {
             return Err(VolumeError::Conflict);
         }
@@ -291,7 +341,7 @@ impl DurableKubeVolumes {
         {
             return Err(VolumeError::Conflict);
         }
-        Ok(outcome)
+        Ok(Some(outcome))
     }
 
     async fn commit(&self, query: Query<'_, Postgres, PgArguments>) -> Result<u64, VolumeError> {

@@ -15,6 +15,11 @@ use goldenhoop_protocol::{
 };
 use goldenhoop_runtime::{
     AgentTransport, ObservedState, RuntimeDriver, RuntimeHandle, RuntimeObservation,
+    volumes::{
+        ManagedVolumeAction, ManagedVolumeAttachment, ManagedVolumeAttachmentObservation,
+        ManagedVolumeLimits, ManagedVolumeObservation, ManagedVolumeRequest,
+        managed_volumes_unsupported,
+    },
 };
 use tokio::{
     sync::{Mutex, OnceCell},
@@ -29,6 +34,7 @@ use crate::{
 };
 
 mod config;
+mod volumes;
 
 pub const KUBERNETES_GVISOR: &str = "kubernetes-gvisor";
 const PUBLIC_GENERATION: u64 = 1;
@@ -45,6 +51,7 @@ pub struct KubernetesDriver {
     router: NodeRouter,
     image: String,
     pid_limit: u32,
+    volumes: Option<volumes::VolumeAccess>,
     advertised: OnceCell<RuntimeProfile>,
     ready: Mutex<HashMap<Uuid, (NativePodBinding, Instant)>>,
     expiry_cursor: AtomicUsize,
@@ -55,6 +62,7 @@ impl KubernetesDriver {
         journal: DurableReservations,
         router: NodeRouter,
         pid_limit: u32,
+        volumes: Option<volumes::VolumeAccess>,
     ) -> Result<Self, ApiError> {
         let scope = journal.scope();
         if !router.belongs_to(scope)
@@ -71,6 +79,7 @@ impl KubernetesDriver {
             router,
             image,
             pid_limit,
+            volumes,
             advertised: OnceCell::new(),
             ready: Mutex::new(HashMap::new()),
             expiry_cursor: AtomicUsize::new(0),
@@ -81,7 +90,7 @@ impl KubernetesDriver {
         self.advertised
             .get()
             .cloned()
-            .unwrap_or_else(|| self.profile(false))
+            .unwrap_or_else(|| self.profile(false, false))
     }
 
     pub async fn recover(&self, id: Uuid) -> Result<Option<RuntimeHandle>, ApiError> {
@@ -125,8 +134,8 @@ impl KubernetesDriver {
         Ok(removed)
     }
 
-    fn profile(&self, available: bool) -> RuntimeProfile {
-        RuntimeProfile {
+    fn profile(&self, available: bool, volumes_ready: bool) -> RuntimeProfile {
+        let mut profile = RuntimeProfile {
             id: KUBERNETES_GVISOR.into(),
             placement: Placement::Kubernetes,
             isolation: Isolation::Gvisor,
@@ -155,7 +164,11 @@ impl KubernetesDriver {
             max_ttl_seconds: 86_400,
             reason: (!available)
                 .then(|| "original Kubernetes agent readiness and cleanup are unconfirmed".into()),
+        };
+        if available && volumes_ready {
+            profile.capabilities.insert(Capability::ManagedVolumes);
         }
+        profile
     }
 
     pub fn validate_launch_request(&self, request: &CreateSandbox) -> Result<(), ApiError> {
@@ -419,21 +432,12 @@ impl KubernetesDriver {
         start??;
         closed
     }
-}
 
-#[async_trait]
-impl RuntimeDriver for KubernetesDriver {
-    async fn probe(&self) -> RuntimeProfile {
-        self.advertised
-            .get_or_init(|| async { self.profile(Box::pin(self.run_probe()).await.is_ok()) })
-            .await
-            .clone()
-    }
-
-    async fn create(
+    async fn launch(
         &self,
         sandbox: &Sandbox,
         request: &CreateSandbox,
+        volume_mounts: Vec<crate::KubernetesVolumeMount>,
     ) -> Result<RuntimeHandle, ApiError> {
         self.validate_launch_request(request)?;
         if sandbox.profile != KUBERNETES_GVISOR
@@ -456,10 +460,71 @@ impl RuntimeDriver for KubernetesDriver {
             confirm_native_exit: true,
             supervised_agent: true,
             host_task_limit: Some(self.pid_limit),
-            volume_mounts: Vec::new(),
+            volume_mounts,
         }))
         .await?;
         self.handle(&row)
+    }
+}
+
+#[async_trait]
+impl RuntimeDriver for KubernetesDriver {
+    async fn probe(&self) -> RuntimeProfile {
+        self.advertised
+            .get_or_init(|| async {
+                let available = Box::pin(self.run_probe()).await.is_ok();
+                let volumes_ready = available
+                    && self.volumes.is_some()
+                    && Box::pin(self.run_volume_probe()).await.is_ok();
+                self.profile(available, volumes_ready)
+            })
+            .await
+            .clone()
+    }
+
+    async fn create(
+        &self,
+        sandbox: &Sandbox,
+        request: &CreateSandbox,
+    ) -> Result<RuntimeHandle, ApiError> {
+        if !request.volumes.is_empty() {
+            return Err(invalid("original managed volume bindings are required"));
+        }
+        Box::pin(self.launch(sandbox, request, Vec::new())).await
+    }
+
+    async fn managed_volume_limits(&self) -> Result<ManagedVolumeLimits, ApiError> {
+        if !self
+            .snapshot()
+            .capabilities
+            .contains(&Capability::ManagedVolumes)
+        {
+            return Err(managed_volumes_unsupported());
+        }
+        Ok(self.volume_access()?.limits)
+    }
+
+    async fn managed_volume(
+        &self,
+        request: &ManagedVolumeRequest,
+        action: ManagedVolumeAction,
+    ) -> Result<ManagedVolumeObservation, ApiError> {
+        self.volume_access()?.advance(request, action).await
+    }
+
+    async fn observe_volume_mounts(
+        &self,
+        handle: &RuntimeHandle,
+        attachments: &[ManagedVolumeAttachment],
+    ) -> Result<Vec<ManagedVolumeAttachmentObservation>, ApiError> {
+        Box::pin(self.observe_managed_mounts(handle, attachments)).await
+    }
+
+    async fn collect_volume_mount(
+        &self,
+        attachment: &ManagedVolumeAttachment,
+    ) -> Result<ManagedVolumeAttachmentObservation, ApiError> {
+        Box::pin(self.confirm_managed_mount_closed(attachment)).await
     }
 
     async fn inspect(&self, handle: &RuntimeHandle) -> Result<RuntimeObservation, ApiError> {
@@ -577,10 +642,10 @@ fn journal_error(error: JournalError) -> ApiError {
             ErrorCode::Conflict,
             "Kubernetes allocation identity does not match",
         ),
-        JournalError::VolumeUnavailable => ApiError::new(
-            ErrorCode::Conflict,
-            "original Kubernetes volume is unavailable",
-        ),
+        // The lease insert aborted the entire allocation before dispatch.
+        JournalError::VolumeUnavailable => {
+            invalid("original Kubernetes volume already has a holder or is unavailable")
+        }
         JournalError::Intent | JournalError::Control(ControlError::Intent) => {
             invalid("invalid Kubernetes allocation intent")
         }

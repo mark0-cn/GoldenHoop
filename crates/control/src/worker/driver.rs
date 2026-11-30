@@ -169,6 +169,17 @@ impl WorkerDriver for goldenhoop_kubernetes::KubernetesDriver {
         self.collect_unopened(sandbox_id).await
     }
 
+    async fn create_workload_with_volumes(
+        &self,
+        _store: &Store,
+        _blobs: &goldenhoop_artifacts::BlobStore,
+        sandbox: &Sandbox,
+        request: &CreateSandbox,
+        attachments: Vec<ManagedVolumeAttachment>,
+    ) -> Result<RuntimeHandle, ApiError> {
+        Box::pin(self.create_with_volumes(sandbox, request, &attachments)).await
+    }
+
     async fn profile_snapshot(&self) -> RuntimeProfile {
         self.snapshot()
     }

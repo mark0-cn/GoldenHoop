@@ -70,7 +70,7 @@ impl Worker {
         let handle = stored.handle.as_ref().ok_or_else(|| {
             ApiError::new(
                 ErrorCode::BackendUnavailable,
-                "original volume VM handle is absent",
+                "original volume workload handle is absent",
             )
         })?;
         let attachments = self
@@ -82,7 +82,7 @@ impl Worker {
         {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
-                "original volume VM boot is not completely bound",
+                "original volume workload is not completely bound",
             ));
         }
         let original = attachments

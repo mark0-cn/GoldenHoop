@@ -1,5 +1,20 @@
 # Progress
 
+The public Kubernetes gVisor profile now admits managed CSI volumes
+after a writable and read-only startup probe and collection of its
+original backing. The [real public contract](evidence/m5-kubernetes-public-csi-kind.json)
+used the HTTP API to create a volume, write a file in one Pod, force a
+Worker restart, and attach the same claim to a different read-only Pod.
+The replacement Worker recovered the original live Pod and PVC. The
+read-only sandbox kept the original bytes and refused writes both in
+the file API and at the kernel boundary.
+
+The fixture also verified idempotent creation, quota while a volume is
+reserved, refusal and cleanup of a competing reader, and collection
+after the last holder closes. The original PVC, PV and host CSI directory
+were gone before capacity was reused. Kata, Kubernetes node VMs, the
+shared cluster control store and full M5 acceptance remain open.
+
 The private guarded gVisor reservation path mounts a managed CSI volume
 under `/workspace/volumes`. In the
 [kind attachment fixture](evidence/m5-kubernetes-csi-attachment-kind.json),
@@ -12,7 +27,7 @@ holder while the original was running or collecting, and reuse after
 unmount while the collection record still awaited acknowledgment. The
 original node's CSI teardown and PostgreSQL receipts freed each lease.
 Explicit deletion reclaimed the PVC, PV and CSI backing directory.
-Public Kubernetes volume admission and full M5 acceptance remain open.
+This test covers the private reservation path under the public integration.
 
 The [Kubernetes managed volume provider](kubernetes-managed-volumes.md)
 commits one CSI claim creation decision to PostgreSQL and binds the

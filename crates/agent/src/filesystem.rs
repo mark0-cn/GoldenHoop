@@ -21,7 +21,9 @@ pub struct Workspace {
 fn io_error(error: std::io::Error) -> ApiError {
     let code = match error.kind() {
         std::io::ErrorKind::NotFound => ErrorCode::NotFound,
-        std::io::ErrorKind::PermissionDenied => ErrorCode::Forbidden,
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => {
+            ErrorCode::Forbidden
+        }
         std::io::ErrorKind::AlreadyExists => ErrorCode::Conflict,
         std::io::ErrorKind::InvalidInput => ErrorCode::InvalidRequest,
         _ => ErrorCode::Internal,

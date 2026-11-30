@@ -7,7 +7,10 @@ The `volume_snapshot` capability requires a separate local check of capture,
 independent restore and cleanup using one VM slot at a time. An installation
 with disabled snapshot storage or an incomplete probe retains only its previously established
 capabilities. The public KVM test of the new probe and restore is pending.
-Kubernetes/PVC placement is separate M5 work.
+[Guarded Kubernetes CSI volumes](kubernetes-managed-volumes.md) use the
+same public resources when the Worker verifies its CSI provider. That
+profile keeps one live holder per volume and has no volume snapshot
+capability.
 
 A volume restore reserves an independent target and new volume identities from
 the retained snapshot. It preserves the mount names, read-only modes and
