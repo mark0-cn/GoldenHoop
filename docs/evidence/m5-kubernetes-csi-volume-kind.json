@@ -1,0 +1,196 @@
+{
+  "schema": 1,
+  "result": "passed",
+  "scope": "Internal managed CSI volume create, recovery and reclamation on kind. Public Pod attachment and M5 stage acceptance are open.",
+  "base_commit": "ee367a3e885c2c8b7398d3c7ff12c4a181b962c3",
+  "recorded_at_utc": "2026-11-30T19:49:39.516384+00:00",
+  "git_source_blobs": {
+    "Cargo.lock": "b57ed695340b0afa7dc0c4bfa99ffcf3eddc254e",
+    "Cargo.toml": "51be9df8c00e6bdb3d9bf337c581f57aee20c862",
+    "crates/kubernetes/Cargo.toml": "f24b5a5cfeea1a441b9af72ddddd8a897b983dd3",
+    "crates/kubernetes/src/admission.rs": "d724bc64b8f2631feb914a79435c2b171ac838c5",
+    "crates/kubernetes/src/allocation-journal-v1.sql": "f4f4f8fe88f1db0550b9734db6b01c93086e3f78",
+    "crates/kubernetes/src/bin/node_exec.rs": "b480dc74c5e63ec7dc222bedf91cd4618ca2fd4c",
+    "crates/kubernetes/src/bin/node_route.rs": "0459a4c67e3bb59e6808ad88f63dbdd75ff2976e",
+    "crates/kubernetes/src/bin/operator.rs": "9a5e59cf88923a8be30921f8ba7e97eba98fc4d3",
+    "crates/kubernetes/src/bin/runtime_guard.rs": "aac35fde49d3d7619b370d3e1a6b22095b179ba3",
+    "crates/kubernetes/src/control.rs": "15f2b843d93cec78781040d34dbb24ceb601116b",
+    "crates/kubernetes/src/control_admission.rs": "e044aef2fde79b50e06af2068e229e0dedc6f97b",
+    "crates/kubernetes/src/cri.rs": "6956edb4d1293464abf2c863d194b786a260becd",
+    "crates/kubernetes/src/cri/budget.rs": "bd7df5953b0eef7b992e1f0f005c48614f960f38",
+    "crates/kubernetes/src/cri/inventory.rs": "d2343bec088115b5fc895c6e509c9476b6280bdc",
+    "crates/kubernetes/src/cri/stream.rs": "dfbc7ce02d2dcfa590a1f185ceef2defb75e210a",
+    "crates/kubernetes/src/durable.rs": "f94e2476a147daf76738171ccc8868ac596f1bfc",
+    "crates/kubernetes/src/durable/tests.rs": "f824a4e2ece497ca705c5dd92b7679ecf436d0a3",
+    "crates/kubernetes/src/gateway.rs": "44eeb072f6d7a1766d292dfed303700f8f144ac0",
+    "crates/kubernetes/src/gateway/config.rs": "6f60f91b61e91d13f8844ba58048c8517c815d3c",
+    "crates/kubernetes/src/guard.rs": "de0bba1199e964d7ee30364220e500bbf0eda941",
+    "crates/kubernetes/src/lib.rs": "7f1fcb5b68dfec4e22c8f9f40402e475d518b361",
+    "crates/kubernetes/src/network.rs": "98f90ad3fce9bec93b2537d4de07539be7840f44",
+    "crates/kubernetes/src/node_exec.rs": "b0b07d7ee9c480f2c8d6d8e92a12ddc8c1f4645d",
+    "crates/kubernetes/src/node_route.rs": "b36694a8d211fb943eda5b3ad6e072fa68efe8fe",
+    "crates/kubernetes/src/node_route/agent.rs": "4880b03e89048a3f844d28d5f8a34d3d479d601a",
+    "crates/kubernetes/src/node_route/server.rs": "66629cd45bdc36c6776d3f37cb181d4130a3db9f",
+    "crates/kubernetes/src/operator.rs": "8c0a07cf64dc45c653461cccceca28d3d2ee5528",
+    "crates/kubernetes/src/rbac.rs": "fc2e855b47d4990465e033f58033037f281980f3",
+    "crates/kubernetes/src/reservation.rs": "fd555dd968b27447e880fecfae77a3fc6089bb8d",
+    "crates/kubernetes/src/reservation/execution.rs": "fb5223f23248d66917a3688a9a0b5fe456154d30",
+    "crates/kubernetes/src/reservation/termination.rs": "64d17dd5f7df6d4a8d02e88d2cab648ab41fe68c",
+    "crates/kubernetes/src/reservation/tests.rs": "70115b3b6f736ff6090f6436134d95510f0233dc",
+    "crates/kubernetes/src/reservation/tests/activation.rs": "8dc00f1eaef9e98e819e64cef7099532494e9c55",
+    "crates/kubernetes/src/reservation/tests/admission.rs": "d230852dbc62ad5cf596cba282b7c38a972731df",
+    "crates/kubernetes/src/reservation/tests/control.rs": "fe5d0280a78a480121e4f91fec0a0ea2e243cf2a",
+    "crates/kubernetes/src/reservation/tests/network.rs": "379241e9c132be819beec77d49f16bf51a638fae",
+    "crates/kubernetes/src/reservation/tests/node_exec.rs": "dddeed2efc2053506c7958e5828261e9bc24b9f4",
+    "crates/kubernetes/src/reservation/tests/node_route.rs": "6232386133ae2918c07ef00768f8b63c2bc6e60b",
+    "crates/kubernetes/src/reservation/tests/node_route/exit.rs": "a70a3155a64c737aed550465c620dab6d02adb31",
+    "crates/kubernetes/src/reservation/tests/node_route/exit/agent.rs": "a4f70a742ab4a3f317ec14e02f03e0e6b27fb364",
+    "crates/kubernetes/src/reservation/tests/node_route/exit/gateway.rs": "4d6eccd7997f5ef836517030415cd00b43ded268",
+    "crates/kubernetes/src/reservation/tests/node_route/exit/gateway/batch.rs": "c824460ad547f019995174bcb3aadf7404271688",
+    "crates/kubernetes/src/reservation/tests/node_route/exit/gateway/pool.rs": "d14b8e948bc3ab65ba384fc038aa7701235409b2",
+    "crates/kubernetes/src/reservation/tests/operator.rs": "91cae92e53101799d87623298e7dccf601c5ce4d",
+    "crates/kubernetes/src/supervisor.rs": "00d885d229d18dab1d4d4029a73cc93938dfaa41",
+    "crates/kubernetes/src/volume.rs": "68f6ec7bee41f32bb8374c0284618a0135f42f14",
+    "crates/kubernetes/src/volume/admission.rs": "f9b0a79b27a900c257e5ede8a221182296e55bbe",
+    "crates/kubernetes/src/volume/journal-v1.sql": "d73e6bf40df05a9055df1f62829b0906293f84b6",
+    "crates/kubernetes/src/volume/journal.rs": "46fbbaf5ebed1ae8ace0cffcf1f745f9af6dc25b",
+    "crates/kubernetes/src/volume/native.rs": "2a8be8b5decb4446ee77a69f1fa9101457d4d47d",
+    "crates/kubernetes/src/volume/tests.rs": "69e1294ed9e125d6a72b35b6170a29e08cb7d3aa",
+    "crates/protocol/Cargo.toml": "c6cac796480c9fcf476314be3590b0230087e791",
+    "crates/protocol/examples/export_schema.rs": "f0e808a2ec4dff884db3cdd73d4e61f9f54aac85",
+    "crates/protocol/src/agent.rs": "310b2f5e217072743b098fd992e693b7a728b742",
+    "crates/protocol/src/artifacts.rs": "ffed0f996d4f13f4a7e86647bf467792c41419ad",
+    "crates/protocol/src/contexts.rs": "99e0427aadde82770dd6bc30adcbb958e4c635d1",
+    "crates/protocol/src/error.rs": "622ca696b38ad444a0aef8738007aba67bf3a878",
+    "crates/protocol/src/isolated.rs": "3a9de3aa2042802e05239ee3ba1fd6ea82730bef",
+    "crates/protocol/src/lib.rs": "e104103ec16e1cff1118c3c3c6ffe1c6a625c80e",
+    "crates/protocol/src/models.rs": "cc669f7c29914f5c7d82ee12e2446b3d2d7ecfd9",
+    "crates/protocol/src/security.rs": "a684e9a8f4dd9203518423cb37656ec8718b3940",
+    "crates/protocol/src/sessions.rs": "d71339b2e6e504fe77949fd3cedd8182d314cee8",
+    "crates/protocol/src/snapshots.rs": "5a1c1151e765200bb7fc51e0ce5b662711793ff0",
+    "crates/protocol/src/templates.rs": "c15aa61af7afbcbc34edace3cd7d711237346350",
+    "crates/protocol/src/volumes.rs": "ef46e7b3dd38ecd13630e978d65128933c78cc56",
+    "crates/protocol/tests/contracts.rs": "bef9ca8b46806f3e144c372d6e4e0829896cde23"
+  },
+  "fixture": {
+    "cluster": "gh-m5-res-vol-mx3gpv01",
+    "kind": "v0.33.0",
+    "node_image": "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed",
+    "postgresql": "17.12 (Debian 17.12-1.pgdg12+1)",
+    "driver": "hostpath.csi.k8s.io",
+    "images": {
+      "csi-provisioner": {
+        "configured": "registry.k8s.io/sig-storage/csi-provisioner:v5.2.0",
+        "image_id": "sha256:43add31069b315ec0164381b3970ddf190093224d0246adc7e64e9fff994679c"
+      },
+      "hostpath": {
+        "configured": "registry.k8s.io/sig-storage/hostpathplugin:v1.16.1",
+        "image_id": "docker.io/library/import-2026-11-30@sha256:225445a6721a08fd158cfb74471cdc5c41de7c008aedb8ba2c82123bb370d99b"
+      },
+      "node-driver-registrar": {
+        "configured": "registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.13.0",
+        "image_id": "sha256:201e8eb31e226f43456ef89c9084955202f3a10b572bc5ba84daf658a3ed6f73"
+      }
+    },
+    "upstream_manifest_sha256": {
+      "plugin-source.yaml": "3a5458f8d81856de6e33f92f4998273c5e4dfbdf24a2b30a266090795e594740",
+      "driver-source.yaml": "464307265464b77189bd4b339774cd2de69589458a62a740028b248f248c7e9a",
+      "provisioner-source.yaml": "703cf589dbc799e8495b7a5ed3855d4804876055fae7933a84656d41e47f7507"
+    },
+    "installed_manifest_sha256": "69f905da50e7a12974ebd0f3aeaacb668c8cca4f3b479fa4b95103caa5a0c415",
+    "registry_digests": {
+      "hostpath": "sha256:65192845eeac8e24a708f865911776a0d8490ab886e78dad17e80ae1870e7410",
+      "csi-provisioner": "sha256:d5e46da8aff7d73d6f00c761dae94472bcda6e78f4f17b3802dc89d44de0111b",
+      "node-driver-registrar": "sha256:d7138bcc3aa5f267403d45ad4292c95397e421ea17a0035888850f424c7de25d"
+    },
+    "postgres_image": "postgres@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7"
+  },
+  "real_storage_contract": {
+    "ambiguous_missing_stayed_dispatched": true,
+    "backing_handle": "adf6a910-ecf6-11f1-9391-4ae9466fc5c3",
+    "claim_absence_alone_not_collection": true,
+    "claim_name": "ghv-c2fc78d3d9534c73acf365c96b153732",
+    "lost_create_reply_recovered_original": true,
+    "original": {
+      "claimUid": "94f75ec7-bb30-4ec0-9f06-11c841ec3912",
+      "persistentVolume": "pvc-94f75ec7-bb30-4ec0-9f06-11c841ec3912",
+      "persistentVolumeUid": "f911a177-b9e5-4ca5-8bf8-21e4f32c3602"
+    },
+    "original_backing_directory_collected": true,
+    "pod_mount_and_replacement_denied": true,
+    "receipt_reopened_after_collection": true,
+    "single_post_decision": true,
+    "stop_before_grant_fenced": true,
+    "unrelated_claim_preserved": true,
+    "volume_id": "c2fc78d3-d953-4c73-acf3-65c96b153732"
+  },
+  "native_postgres_records": [
+    {
+      "phase": "collected",
+      "backing": {
+        "claimUid": "94f75ec7-bb30-4ec0-9f06-11c841ec3912",
+        "persistentVolume": "pvc-94f75ec7-bb30-4ec0-9f06-11c841ec3912",
+        "persistentVolumeUid": "f911a177-b9e5-4ca5-8bf8-21e4f32c3602"
+      },
+      "claim_uid": "94f75ec7-bb30-4ec0-9f06-11c841ec3912",
+      "volume_id": "c2fc78d3-d953-4c73-acf3-65c96b153732",
+      "namespace_uid": "748853ed-dda2-4e8c-9eed-e282889c8ac3",
+      "stop_requested": true,
+      "installation_id": "da28d216-a7a7-417d-868c-860b7e088b01",
+      "storage_class_uid": "6d3665e4-484e-45cf-b40a-89e8f2300bbd"
+    },
+    {
+      "phase": "dispatching",
+      "backing": null,
+      "claim_uid": null,
+      "volume_id": "6c24956d-8d93-406a-8d6f-9e1ccb4599b5",
+      "namespace_uid": "748853ed-dda2-4e8c-9eed-e282889c8ac3",
+      "stop_requested": true,
+      "installation_id": "da28d216-a7a7-417d-868c-860b7e088b01",
+      "storage_class_uid": "6d3665e4-484e-45cf-b40a-89e8f2300bbd"
+    },
+    {
+      "phase": "withdrawn",
+      "backing": null,
+      "claim_uid": null,
+      "volume_id": "d37676d6-175f-4cac-a782-e509c2679eb8",
+      "namespace_uid": "748853ed-dda2-4e8c-9eed-e282889c8ac3",
+      "stop_requested": true,
+      "installation_id": "da28d216-a7a7-417d-868c-860b7e088b01",
+      "storage_class_uid": "6d3665e4-484e-45cf-b40a-89e8f2300bbd"
+    }
+  ],
+  "first_attempt_fixture_cleanup": {
+    "pv_uid": "830f01a1-a5f8-4525-a1d4-0e2dee96937d",
+    "backing_directory_absent": true,
+    "fixture_hold_only_removed": true,
+    "namespace_uid": "10319889-049d-4436-9bd4-6b4208117f30"
+  },
+  "checks": {
+    "real_kind_csi_and_postgresql": {
+      "status": "passed",
+      "tests": 1,
+      "seconds": 2.33
+    },
+    "windows_kubernetes_postgres_feature_package": {
+      "status": "passed",
+      "unit_tests": 2,
+      "separate_real_csi_test": true
+    },
+    "targeted_strict_clippy_and_format": "passed",
+    "linux_offline_kubernetes_operator_and_control_build": "passed"
+  },
+  "cleanup": {
+    "fixture": "gh-m5-res-vol-mx3gpv01",
+    "kind_node_absent": true,
+    "original_node_volume": "7cdf950743ea12bfea549d95b0853fb6096565bdb650a2e34cdf9d86914b8f06",
+    "node_volume_absent": true,
+    "postgres_and_build_containers_absent": true,
+    "fixture_pulled_image_tags_absent": true,
+    "fixture_access_files_absent": true,
+    "managed_namespace_empty_before_teardown": true,
+    "fixture_pv_objects_absent_before_teardown": true,
+    "original_backing_directory_absent_before_teardown": true
+  },
+  "raw_test_log_sha256": "e497a920f577f5b92533cf98b6604ae649f518a21cf0fc9d43139c5bade003c9"
+}

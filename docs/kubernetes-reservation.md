@@ -574,6 +574,9 @@ It supports [batches](sandbox-batches.md) and [warm pools](sandbox-pools.md);
 the full PostgreSQL cluster control store, Kata, node VMs and volumes have
 separate acceptance requirements.
 
+The [Kubernetes volume provider](kubernetes-managed-volumes.md) manages
+the original CSI claim and backing separately from Pod allocation.
+
 The [public contract fixture](evidence/m5-kubernetes-public-gateway-kind.json)
 uses the same disposable kind fixture with `podPidsLimit: 256`.
 Install the Linux `goldenhoopd`, operator, and node-route binaries in
