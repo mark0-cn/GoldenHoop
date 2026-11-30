@@ -70,7 +70,7 @@ pub(super) async fn verify(admin_config: Config, fixture: &Fixture) {
             .await,
     );
     assert_forbidden(
-        Api::<Pod>::namespaced(unprivileged, &scope.namespace)
+        Api::<Pod>::namespaced(unprivileged.clone(), "kube-system")
             .patch(
                 "no-such-pod",
                 &PatchParams::default(),
@@ -78,6 +78,17 @@ pub(super) async fn verify(admin_config: Config, fixture: &Fixture) {
             )
             .await,
     );
+    if scope.gvisor_loopback.is_none() {
+        assert_forbidden(
+            Api::<Pod>::namespaced(unprivileged, &scope.namespace)
+                .patch(
+                    "no-such-pod",
+                    &PatchParams::default(),
+                    &Patch::Merge(json!({})),
+                )
+                .await,
+        );
+    }
 
     // It was present before the process started. Reconciliation must use the
     // list on startup as well as subsequent watch events.
@@ -174,7 +185,7 @@ async fn recorded(fixture: &Fixture, name: &str) -> Pod {
     }
 }
 
-fn start(
+pub(super) fn start(
     config: Config,
     scope: Scope,
 ) -> (oneshot::Sender<()>, JoinHandle<Result<(), OperatorError>>) {
@@ -187,7 +198,10 @@ fn start(
     )
 }
 
-async fn shutdown(stop: oneshot::Sender<()>, task: JoinHandle<Result<(), OperatorError>>) {
+pub(super) async fn shutdown(
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<Result<(), OperatorError>>,
+) {
     stop.send(()).expect("operator exited before shutdown");
     timeout(Duration::from_secs(10), task)
         .await
@@ -200,7 +214,7 @@ fn assert_forbidden<T>(response: Result<T, kube::Error>) {
     assert!(matches!(response, Err(kube::Error::Api(err)) if err.code == 403));
 }
 
-async fn service_account_config(mut config: Config, scope: &Scope) -> Config {
+pub(super) async fn service_account_config(mut config: Config, scope: &Scope) -> Config {
     let client = Client::try_from(config.clone()).unwrap();
     let manifest = operator_rbac(scope).unwrap();
     let accounts: Api<ServiceAccount> = Api::namespaced(client.clone(), &scope.namespace);

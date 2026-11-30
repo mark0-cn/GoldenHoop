@@ -12,14 +12,19 @@ use k8s_openapi::{
     apimachinery::pkg::apis::meta::v1::LabelSelector,
 };
 use kube::{
-    Api,
-    api::{ObjectMeta, PostParams},
+    Api, ResourceExt,
+    api::{ObjectMeta, Patch, PatchParams, PostParams},
 };
 use serde_json::{Value, json};
 
 use crate::{
-    ReconcileError, Scope, operator_identity,
-    reservation::{GATE, GENERATION_LABEL, GROUP, INSTALLATION_LABEL, SANDBOX_LABEL},
+    ReconcileError, Scope,
+    guard::GUARD_NAME,
+    operator_identity,
+    reservation::{
+        ACTIVATE_ANNOTATION, GATE, GENERATION_LABEL, GROUP, INSTALLATION_LABEL, LOOPBACK_MODE,
+        RELEASE_UID_ANNOTATION, SANDBOX_LABEL,
+    },
 };
 
 const GATE_REQUIRED: &str = "GoldenHoop reservation must remain unbound with its scheduling gate";
@@ -37,8 +42,7 @@ fn binding_name(scope: &Scope) -> String {
     format!("{}-deny", policy_name(scope))
 }
 
-/// Administrative admission policy for installations that reserve gated Pods.
-/// This manifest deliberately grants no permission to remove the gate.
+/// Guard reservations and permit release only for the selected loopback shape.
 pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
     scope.validate()?;
     // The API's CEL namespace view does not expose metadata.uid. The
@@ -56,6 +60,56 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
             "has({variable}.metadata.labels) && '{INSTALLATION_LABEL}' in {variable}.metadata.labels && {variable}.metadata.labels['{INSTALLATION_LABEL}'] == {install}"
         )
     };
+    let annotation = |variable: &str, key: &str| {
+        format!(
+            "has({variable}.metadata.annotations) && '{key}' in {variable}.metadata.annotations"
+        )
+    };
+    let activation = |variable: &str| {
+        format!(
+            "({}) && {variable}.metadata.annotations['{ACTIVATE_ANNOTATION}'] == '{LOOPBACK_MODE}'",
+            annotation(variable, ACTIVATE_ANNOTATION)
+        )
+    };
+    let gate = |variable: &str| {
+        format!(
+            "has({variable}.spec.schedulingGates) && size({variable}.spec.schedulingGates) == 1 && {variable}.spec.schedulingGates[0].name == '{GATE}'"
+        )
+    };
+    let no_gate = |variable: &str| {
+        format!(
+            "!has({variable}.spec.schedulingGates) || size({variable}.spec.schedulingGates) == 0"
+        )
+    };
+    let unbound = "!has(object.spec.nodeName) || object.spec.nodeName == ''";
+    let marker = activation("object");
+    let previous_marker = activation("oldObject");
+    let received = annotation("object", RELEASE_UID_ANNOTATION);
+    let required_guard = scope.gvisor_loopback.as_ref().map_or_else(
+        || "false".to_owned(),
+        |profile| {
+            let class = json!(profile.runtime_class);
+            let image = json!(profile.guard_image);
+            format!(
+                "has(object.spec.runtimeClassName) && object.spec.runtimeClassName == {class} &&
+                 has(object.spec.initContainers) && size(object.spec.initContainers) == 1 &&
+                 object.spec.initContainers[0].name == '{GUARD_NAME}' &&
+                 object.spec.initContainers[0].image == {image} &&
+                 has(object.spec.initContainers[0].command) &&
+                 object.spec.initContainers[0].command == ['/goldenhoop-kube-guard']"
+            )
+        },
+    );
+    let mut gate_rule = format!("(({unbound}) && ({}) && !({received}))", gate("object"));
+    if scope.gvisor_loopback.is_some() {
+        gate_rule.push_str(&format!(
+            " || (oldObject != null && ({marker}) && ({}) && ({received}) &&
+                   object.metadata.annotations['{RELEASE_UID_ANNOTATION}'] == object.metadata.uid &&
+                   (({} && ({unbound}) && request.userInfo.username == {user} && ({required_guard}) &&
+                     !has(oldObject.metadata.deletionTimestamp)) || ({})))",
+            no_gate("object"), gate("oldObject"), no_gate("oldObject"),
+        ));
+    }
     let exact_scope = ValidatingAdmissionPolicy {
         metadata: ObjectMeta { name: Some(policy_name(scope)), ..ObjectMeta::default() },
         spec: Some(ValidatingAdmissionPolicySpec {
@@ -73,7 +127,7 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
                     api_groups: Some(vec![String::new()]),
                     api_versions: Some(vec!["v1".into()]),
                     operations: Some(vec!["CREATE".into(), "UPDATE".into()]),
-                    resources: Some(vec!["pods".into()]),
+                    resources: Some(vec!["pods".into(), "pods/ephemeralcontainers".into()]),
                     scope: Some("Namespaced".into()),
                     ..NamedRuleWithOperations::default()
                 }]),
@@ -88,11 +142,7 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
                 ),
             }]),
             validations: Some(vec![
-                deny(format!(
-                    "(!has(object.spec.nodeName) || object.spec.nodeName == '') &&
-                     has(object.spec.schedulingGates) && size(object.spec.schedulingGates) == 1 &&
-                     object.spec.schedulingGates[0].name == '{GATE}'"
-                ), GATE_REQUIRED),
+                deny(gate_rule, GATE_REQUIRED),
                 deny(format!(
                         "request.namespace == {namespace} &&
                      ({}) &&
@@ -122,6 +172,17 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
                       object.spec.runtimeClassName == oldObject.spec.runtimeClassName)",
                     installation("oldObject"),
                 ), OWNERSHIP_IMMUTABLE),
+                deny(format!("oldObject != null || !({marker}) || ({required_guard})"),
+                    "GoldenHoop activation requires its pinned init guard"),
+                deny(format!("!({marker}) ||
+                    (!object.metadata.annotations.exists(key, key.startsWith('dev.gvisor.')) &&
+                     (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0))"),
+                    "GoldenHoop activation cannot override its runtime or add debug containers"),
+                deny(format!("oldObject == null ||
+                    (({previous_marker}) == ({marker}) && (!({marker}) ||
+                     (object.spec.initContainers == oldObject.spec.initContainers &&
+                      object.spec.containers == oldObject.spec.containers)))"),
+                    "GoldenHoop activation intent and container specifications are immutable"),
             ]),
             ..ValidatingAdmissionPolicySpec::default()
         }),
@@ -181,4 +242,42 @@ pub(crate) fn gate_denied(scope: &Scope, response: &kube::core::Status) -> bool 
         && response.message.contains(&policy_name(scope))
         && response.message.contains(&binding_name(scope))
         && response.message.contains(GATE_REQUIRED)
+}
+
+pub(crate) fn release_patch(pod: &Pod, receipt: &str) -> Result<Value, ReconcileError> {
+    let uid = pod
+        .uid()
+        .filter(|uid| !uid.is_empty())
+        .ok_or(ReconcileError::Ownership)?;
+    let version = pod
+        .resource_version()
+        .filter(|version| !version.is_empty())
+        .ok_or(ReconcileError::Ownership)?;
+    Ok(json!({
+        "metadata": {"uid": uid, "resourceVersion": version, "annotations": {(RELEASE_UID_ANNOTATION): receipt}},
+        "spec": {"schedulingGates": []}
+    }))
+}
+
+pub(crate) async fn prove_release(
+    scope: &Scope,
+    pods: &Api<Pod>,
+    pod: &Pod,
+    patch: &Value,
+) -> Result<Pod, ReconcileError> {
+    let dry = PatchParams {
+        dry_run: true,
+        ..PatchParams::default()
+    };
+    let name = pod.name_any();
+    let denied = release_patch(pod, "invalid-release-receipt")?;
+    match pods.patch(&name, &dry, &Patch::Merge(denied)).await {
+        Err(kube::Error::Api(response)) if gate_denied(scope, &response) => {}
+        Err(kube::Error::Api(response)) if response.code == 409 => {
+            return Err(kube::Error::Api(response).into());
+        }
+        Err(error) if !matches!(error, kube::Error::Api(_)) => return Err(error.into()),
+        _ => return Err(ReconcileError::AdmissionUnverified),
+    }
+    Ok(pods.patch(&name, &dry, &Patch::Merge(patch)).await?)
 }

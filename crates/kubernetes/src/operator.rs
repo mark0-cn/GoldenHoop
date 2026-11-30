@@ -85,9 +85,11 @@ async fn reconcile(
         .map_err(|_| ReconcileError::Deadline)??;
     Ok(match outcome {
         Outcome::AllocationAbsent | Outcome::ObjectCollected => Action::await_change(),
-        Outcome::CollectionPending => Action::requeue(Duration::from_secs(1)),
+        Outcome::CollectionPending | Outcome::ActivationPending => {
+            Action::requeue(Duration::from_secs(1))
+        }
         Outcome::DispatchUncertain => Action::requeue(Duration::from_secs(5)),
-        Outcome::Gated | Outcome::OriginalAbsent => {
+        Outcome::Gated | Outcome::Released | Outcome::OriginalAbsent => {
             let remaining = (allocation.spec.expires_at - Utc::now())
                 .to_std()
                 .unwrap_or_default();
@@ -105,6 +107,7 @@ fn retry(_: Arc<PodAllocation>, error: &ReconcileError, _: Arc<Reconciler>) -> A
         ReconcileError::Ownership
         | ReconcileError::Isolation
         | ReconcileError::NotGated
+        | ReconcileError::ActivationUnverified
         | ReconcileError::AdmissionUnverified
         | ReconcileError::NetworkUnverified => Duration::from_secs(30),
         _ => Duration::from_secs(5),

@@ -1,5 +1,15 @@
 # Progress
 
+Managed Kubernetes activation now releases the original gVisor loopback Pod
+on explicit intent. In the [real kind fixture](evidence/m5-kubernetes-activation-kind.json),
+the operator's service account released the gate and a new controller
+observed the same running Pod and container before recording `Released`.
+The workload proved loopback socket traffic. Wrong identities, guard edits,
+and an inactive admission binding did not release a Pod. A same-name
+replacement was left untouched. At TTL the original Pod UID was absent
+and the node reported no active container in its CRI sandbox. The public
+runtime profile and the other M5 backends are still unaccepted.
+
 The Kubernetes reservation reconciler now pins a trusted init image for a
 dedicated gVisor loopback RuntimeClass and refuses dispatch without the
 expected guard. A [real cluster startup fixture](evidence/m5-kubernetes-loopback-kind.json)

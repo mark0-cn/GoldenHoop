@@ -35,6 +35,9 @@ pub(crate) const SANDBOX_LABEL: &str = "goldenhoop.io/sandbox";
 pub(crate) const GENERATION_LABEL: &str = "goldenhoop.io/generation";
 const FINALIZER: &str = "goldenhoop.io/pod-reservation";
 pub(crate) const GATE: &str = "goldenhoop.io/runtime-verified";
+pub(crate) const ACTIVATE_ANNOTATION: &str = "goldenhoop.io/activation";
+pub(crate) const RELEASE_UID_ANNOTATION: &str = "goldenhoop.io/released-pod-uid";
+pub(crate) const LOOPBACK_MODE: &str = "gvisor-loopback";
 const CONTAINER: &str = "workload";
 const USER: i64 = 65532;
 
@@ -76,6 +79,8 @@ pub struct AllocationSpec {
     /// Original trusted guard image for a gVisor loopback reservation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loopback_guard_image: Option<String>,
+    #[serde(default)]
+    pub activate: bool,
     pub image: String,
     #[schemars(range(min = 1, max = 64000))]
     pub cpu_millis: u32,
@@ -88,6 +93,8 @@ pub struct AllocationSpec {
 pub enum AllocationPhase {
     Dispatching,
     Recorded,
+    Releasing,
+    Released,
     Collected,
 }
 
@@ -159,6 +166,9 @@ impl Scope {
 pub enum Outcome {
     AllocationAbsent,
     Gated,
+    ActivationPending,
+    /// Only the original Pod's gate release was observed.
+    Released,
     DispatchUncertain,
     OriginalAbsent,
     CollectionPending,
@@ -178,6 +188,8 @@ pub enum ReconcileError {
     Isolation,
     #[error("the original Pod is no longer a gated reservation")]
     NotGated,
+    #[error("the original Pod does not match the admitted release")]
+    ActivationUnverified,
     #[error("Kubernetes admission does not confirm the reservation gate")]
     AdmissionUnverified,
     #[error("the dedicated namespace does not have the expected default-deny network policy")]
@@ -305,9 +317,14 @@ impl Reconciler {
                 Ok(Outcome::Gated)
             }
             Some(AllocationStatus {
-                phase: AllocationPhase::Recorded,
+                phase:
+                    phase @ (AllocationPhase::Recorded
+                    | AllocationPhase::Releasing
+                    | AllocationPhase::Released),
                 pod_uid: Some(uid),
             }) if guarded && !uid.is_empty() => {
+                let phase = *phase;
+                let uid = uid.clone();
                 let observed = pods.get_opt(name).await?;
                 if observed
                     .as_ref()
@@ -316,9 +333,9 @@ impl Reconciler {
                     return Err(ReconcileError::Ownership);
                 }
                 if expired {
-                    if let Some(pod) = observed.filter(|pod| has_uid(&pod.metadata, uid)) {
+                    if let Some(pod) = observed.filter(|pod| has_uid(&pod.metadata, &uid)) {
                         intent.owned_uid(&pod)?;
-                        intent.require_gate(&pod, &allocation.spec)?;
+                        intent.require_recorded_shape(&pod, &allocation.spec, phase)?;
                         if pod.metadata.deletion_timestamp.is_some() {
                             return Ok(Outcome::CollectionPending);
                         }
@@ -335,7 +352,6 @@ impl Reconciler {
                         .await?;
                         return Ok(Outcome::CollectionPending);
                     }
-                    let uid = uid.clone();
                     write_status(
                         &allocations,
                         &mut allocation,
@@ -346,15 +362,53 @@ impl Reconciler {
                     self.release(&allocations, &allocation).await?;
                     return Ok(Outcome::ObjectCollected);
                 }
-                let Some(pod) = observed.filter(|pod| has_uid(&pod.metadata, uid)) else {
+                let Some(pod) = observed.filter(|pod| has_uid(&pod.metadata, &uid)) else {
                     return Ok(Outcome::OriginalAbsent);
                 };
                 intent.owned_uid(&pod)?;
-                intent.require_gate(&pod, &allocation.spec)?;
+                let released = intent.require_recorded_shape(&pod, &allocation.spec, phase)?;
                 if pod.metadata.deletion_timestamp.is_some() {
                     return Ok(Outcome::CollectionPending);
                 }
-                Ok(Outcome::Gated)
+                match phase {
+                    AllocationPhase::Recorded if allocation.spec.activate => {
+                        write_status(
+                            &allocations,
+                            &mut allocation,
+                            AllocationPhase::Releasing,
+                            Some(uid),
+                        )
+                        .await?;
+                        Ok(Outcome::ActivationPending)
+                    }
+                    AllocationPhase::Releasing if released => {
+                        write_status(
+                            &allocations,
+                            &mut allocation,
+                            AllocationPhase::Released,
+                            Some(uid),
+                        )
+                        .await?;
+                        Ok(Outcome::Released)
+                    }
+                    AllocationPhase::Releasing => {
+                        if namespace.metadata.deletion_timestamp.is_some() {
+                            return Err(ReconcileError::Ownership);
+                        }
+                        Box::pin(self.apply_release(
+                            &allocations,
+                            &allocation,
+                            &pods,
+                            &pod,
+                            &intent,
+                            &uid,
+                        ))
+                        .await
+                    }
+                    AllocationPhase::Released => Ok(Outcome::Released),
+                    AllocationPhase::Recorded => Ok(Outcome::Gated),
+                    _ => Err(ReconcileError::Intent),
+                }
             }
             Some(AllocationStatus {
                 phase: AllocationPhase::Collected,
@@ -365,6 +419,50 @@ impl Reconciler {
             }
             Some(_) => Err(ReconcileError::Intent),
         }
+    }
+
+    async fn apply_release(
+        &self,
+        allocations: &Api<PodAllocation>,
+        allocation: &PodAllocation,
+        pods: &Api<Pod>,
+        pod: &Pod,
+        intent: &Intent,
+        uid: &str,
+    ) -> Result<Outcome, ReconcileError> {
+        self.verify_class(&allocation.spec).await?;
+        crate::network::prove_default_deny(&self.scope, &self.client).await?;
+        let patch = crate::admission::release_patch(pod, uid)?;
+        {
+            let preview = crate::admission::prove_release(&self.scope, pods, pod, &patch).await?;
+            if !has_uid(&preview.metadata, uid) || !intent.owns_metadata(&preview) {
+                return Err(ReconcileError::Ownership);
+            }
+            intent.require_released(&preview, &allocation.spec)?;
+            if preview
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.node_name.as_deref())
+                .is_some()
+            {
+                return Err(ReconcileError::ActivationUnverified);
+            }
+        }
+        let name = &intent.name;
+        let current = allocations.get(name).await?;
+        if current.uid() != allocation.uid()
+            || current.status != allocation.status
+            || current.resource_version() != allocation.resource_version()
+        {
+            return Ok(Outcome::ActivationPending);
+        }
+        if current.metadata.deletion_timestamp.is_some() || Utc::now() >= current.spec.expires_at {
+            return Ok(Outcome::CollectionPending);
+        }
+        // A fresh observation, not a patch response, records release.
+        pods.patch(name, &PatchParams::default(), &Patch::Merge(&patch))
+            .await?;
+        Ok(Outcome::ActivationPending)
     }
 
     pub(crate) async fn bound_namespace(&self) -> Result<Namespace, ReconcileError> {
@@ -428,6 +526,7 @@ struct Intent {
     name: String,
     allocation_uid: String,
     labels: BTreeMap<String, String>,
+    activate: bool,
 }
 
 impl Intent {
@@ -452,6 +551,7 @@ impl Intent {
             || !digest_pinned(&spec.image)
             || !dns_name(&spec.runtime_class)
             || spec.runtime_class_uid.is_empty()
+            || (spec.activate && spec.loopback_guard_image.is_none())
             || spec
                 .loopback_guard_image
                 .as_ref()
@@ -463,6 +563,7 @@ impl Intent {
             namespace: scope.namespace.clone(),
             name: name.into(),
             allocation_uid: uid,
+            activate: spec.activate,
             labels: BTreeMap::from([
                 (INSTALLATION_LABEL.into(), spec.installation_id.to_string()),
                 (SANDBOX_LABEL.into(), spec.sandbox_id.to_string()),
@@ -502,6 +603,9 @@ impl Intent {
                 name: Some(self.name.clone()),
                 namespace: Some(self.namespace.clone()),
                 labels: Some(self.labels.clone()),
+                annotations: self
+                    .activate
+                    .then(|| BTreeMap::from([(ACTIVATE_ANNOTATION.into(), LOOPBACK_MODE.into())])),
                 owner_references: Some(vec![self.owner()]),
                 ..ObjectMeta::default()
             },
@@ -528,6 +632,9 @@ impl Intent {
                 containers: vec![Container {
                     name: CONTAINER.into(),
                     image: Some(spec.image.clone()),
+                    image_pull_policy: Some("IfNotPresent".into()),
+                    termination_message_path: Some("/dev/termination-log".into()),
+                    termination_message_policy: Some("File".into()),
                     resources: Some(ResourceRequirements {
                         limits: Some(resources.clone()),
                         requests: Some(resources),
@@ -550,6 +657,11 @@ impl Intent {
                 .labels
                 .iter()
                 .all(|(key, value)| pod.labels().get(key) == Some(value))
+            && pod
+                .annotations()
+                .get(ACTIVATE_ANNOTATION)
+                .map(String::as_str)
+                == self.activate.then_some(LOOPBACK_MODE)
     }
 
     fn owned_uid(&self, pod: &Pod) -> Result<String, ReconcileError> {
@@ -559,40 +671,79 @@ impl Intent {
     }
 
     fn require_gate(&self, pod: &Pod, spec: &AllocationSpec) -> Result<(), ReconcileError> {
-        let requires = self.pod(spec).spec.expect("the projected pod has a spec");
-        let valid = pod.spec.as_ref().is_some_and(|actual| {
-            actual.node_name.is_none()
-                && actual.scheduling_gates == requires.scheduling_gates
-                && actual.runtime_class_name == requires.runtime_class_name
-                && actual.automount_service_account_token == Some(false)
-                && actual.enable_service_links == Some(false)
-                && actual.restart_policy == requires.restart_policy
-                && actual.security_context == requires.security_context
-                && actual.host_network != Some(true)
-                && actual.host_pid != Some(true)
-                && actual.host_ipc != Some(true)
-                && actual.volumes.as_ref().is_none_or(Vec::is_empty)
-                && actual.init_containers.as_deref().unwrap_or_default()
-                    == requires.init_containers.as_deref().unwrap_or_default()
-                && actual
-                    .ephemeral_containers
-                    .as_ref()
-                    .is_none_or(Vec::is_empty)
-                && matches!(actual.containers.as_slice(), [container] if {
-                    let expected = &requires.containers[0];
-                    container.name == expected.name
-                        && container.image == expected.image
-                        && container.security_context == expected.security_context
-                        && container.command.is_none()
-                        && container.args.is_none()
-                        && container.env.as_ref().is_none_or(Vec::is_empty)
-                        && container.env_from.as_ref().is_none_or(Vec::is_empty)
-                        && container.ports.as_ref().is_none_or(Vec::is_empty)
-                        && container.volume_mounts.as_ref().is_none_or(Vec::is_empty)
-                        && container.resources == expected.resources
-                })
-        });
+        let valid = !pod.annotations().contains_key(RELEASE_UID_ANNOTATION)
+            && pod.spec.as_ref().is_some_and(|actual| {
+                actual.node_name.is_none()
+                    && matches!(actual.scheduling_gates.as_deref(), Some([gate]) if gate.name == GATE)
+            })
+            && self.matches_workload(pod, spec);
         valid.then_some(()).ok_or(ReconcileError::NotGated)
+    }
+
+    fn require_released(&self, pod: &Pod, spec: &AllocationSpec) -> Result<(), ReconcileError> {
+        let valid = self.activate
+            && pod.metadata.uid.as_ref().is_some_and(|uid| {
+                !uid.is_empty() && pod.annotations().get(RELEASE_UID_ANNOTATION) == Some(uid)
+            })
+            && pod
+                .spec
+                .as_ref()
+                .is_some_and(|actual| actual.scheduling_gates.as_ref().is_none_or(Vec::is_empty))
+            && self.matches_workload(pod, spec);
+        valid
+            .then_some(())
+            .ok_or(ReconcileError::ActivationUnverified)
+    }
+
+    fn require_recorded_shape(
+        &self,
+        pod: &Pod,
+        spec: &AllocationSpec,
+        phase: AllocationPhase,
+    ) -> Result<bool, ReconcileError> {
+        if phase == AllocationPhase::Released
+            || (phase == AllocationPhase::Releasing
+                && pod.annotations().contains_key(RELEASE_UID_ANNOTATION))
+        {
+            self.require_released(pod, spec)?;
+            Ok(true)
+        } else {
+            if phase == AllocationPhase::Releasing && !self.activate {
+                return Err(ReconcileError::Intent);
+            }
+            self.require_gate(pod, spec)?;
+            Ok(false)
+        }
+    }
+
+    fn matches_workload(&self, pod: &Pod, spec: &AllocationSpec) -> bool {
+        let requires = self.pod(spec).spec.expect("the projected pod has a spec");
+        (!self.activate
+            || !pod
+                .annotations()
+                .keys()
+                .any(|key| key.starts_with("dev.gvisor.")))
+            && pod.spec.as_ref().is_some_and(|actual| {
+                actual.runtime_class_name == requires.runtime_class_name
+                    && actual.automount_service_account_token == Some(false)
+                    && actual.enable_service_links == Some(false)
+                    && actual.restart_policy == requires.restart_policy
+                    && actual.security_context == requires.security_context
+                    && actual.host_network != Some(true)
+                    && actual.host_pid != Some(true)
+                    && actual.host_ipc != Some(true)
+                    && actual.share_process_namespace != Some(true)
+                    && actual.resource_claims.as_ref().is_none_or(Vec::is_empty)
+                    && actual.resources.is_none()
+                    && actual.volumes.as_ref().is_none_or(Vec::is_empty)
+                    && actual.init_containers.as_deref().unwrap_or_default()
+                        == requires.init_containers.as_deref().unwrap_or_default()
+                    && actual
+                        .ephemeral_containers
+                        .as_ref()
+                        .is_none_or(Vec::is_empty)
+                    && actual.containers == requires.containers
+            })
     }
 }
 
