@@ -17,7 +17,7 @@ from uuid import uuid4
 NODE_IMAGE = "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"
 HANDLER = "kata-qemu-runtime-rs"
 SHIM = "/opt/kata/runtime-rs/bin/containerd-shim-kata-v2"
-KATA_CONFIG = "/opt/kata/share/defaults/kata-containers/configuration-qemu-runtime-rs.toml"
+KATA_CONFIG = "/opt/kata/share/defaults/kata-containers/runtime-rs/configuration-qemu-runtime-rs.toml"
 NAMESPACE = "goldenhoop-kata-contract"
 RUNTIME_CLASS = "goldenhoop-kata-contract"
 SCOPE = "/run/goldenhoop-kata-contract-scope.json"
