@@ -14,6 +14,7 @@ use tonic::{
 };
 use tonic_prost::ProstCodec;
 
+mod budget;
 mod inventory;
 mod stream;
 pub(crate) use inventory::INVENTORY_LIMIT;
@@ -65,6 +66,24 @@ impl Cri {
         &mut self,
         target: &ExecutionTarget,
     ) -> Result<(), NodeExecError> {
+        self.running_container(target).await.map(|_| ())
+    }
+
+    pub(crate) async fn check_agent_target(
+        &mut self,
+        target: &ExecutionTarget,
+    ) -> Result<(), NodeExecError> {
+        let info = self.running_container(target).await?;
+        if let Some(expected) = target.host_budget {
+            budget::confirm(info.pid, &target.pod_uid, &info.sandbox_id, expected).await?;
+        }
+        Ok(())
+    }
+
+    async fn running_container(
+        &mut self,
+        target: &ExecutionTarget,
+    ) -> Result<ContainerInfo, NodeExecError> {
         let (status, info) = self
             .exact_container(
                 &target.namespace,
@@ -89,7 +108,7 @@ impl Cri {
         {
             return Err(NodeExecError::RuntimeIdentity);
         }
-        Ok(())
+        Ok(info)
     }
 
     pub(crate) async fn confirm_exit(

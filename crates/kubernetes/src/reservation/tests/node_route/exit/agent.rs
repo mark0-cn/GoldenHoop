@@ -24,13 +24,76 @@ os.write(2, b'routed-agent-stderr')
 raise SystemExit(7)
 "#;
 
-pub(super) async fn verify(worker: &FixtureNode<'_>, name: &str, uid: &str) {
+pub(super) async fn verify(
+    worker: &FixtureNode<'_>,
+    name: &str,
+    uid: &str,
+    native: &Value,
+    task_limit: Option<u32>,
+) {
     let client = Client { worker, name, uid };
     let version = match client.rpc(&AgentRequest::Ping).await.into_result().unwrap() {
         AgentResponse::Pong { version } => version,
         other => panic!("expected the actual agent protocol: {other:?}"),
     };
     assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    if let Some(tasks) = task_limit {
+        let pid = native["info"]["pid"].as_u64().unwrap().to_string();
+        let sandbox = native["info"]["sandboxID"].as_str().unwrap();
+        let suffix = format!(
+            "kubepods-pod{}.slice/cri-containerd-{sandbox}.scope",
+            uid.replace('-', "_")
+        );
+        let script = r#"
+path=$(sed -n 's/^0:://p' "/proc/$1/cgroup")
+case "$path" in /*"$2") ;; *) exit 1 ;; esac
+dir="/sys/fs/cgroup${path%/*}"
+test "$(cat "$dir/pids.max")" = "$3"
+test "$(cat "$dir/cpu.max")" = "25000 100000"
+test "$(cat "$dir/memory.max")" = "402653184"
+printf '%s\n' "$4" > "$dir/pids.max"
+test "$(cat "$dir/pids.max")" = "$4"
+"#;
+        let original = tasks.to_string();
+        let wider = (tasks + 1).to_string();
+        worker
+            .run(
+                &[
+                    "sh", "-ec", script, "fixture", &pid, &suffix, &original, &wider,
+                ],
+                None,
+            )
+            .await;
+        let denied = client
+            .request(
+                "agent-rpc",
+                uid,
+                "controller",
+                &[],
+                Some(&AgentRequest::Ping),
+            )
+            .await;
+        worker
+            .run(
+                &[
+                    "sh", "-ec", script, "fixture", &pid, &suffix, &wider, &original,
+                ],
+                None,
+            )
+            .await;
+        refused(denied, &["Denied"]);
+        assert!(matches!(
+            client.rpc(&AgentRequest::Ping).await,
+            AgentReply::Success(AgentResponse::Pong { .. })
+        ));
+        println!(
+            "goldenhoop-agent-host-budget={}",
+            json!({
+                "pod_uid":uid, "host_tasks":tasks, "cpu_millis":250, "memory_mib":384,
+                "widened_tasks":tasks+1, "widened_binding_denied":true, "restored_binding_available":true,
+            })
+        );
+    }
     refused(
         client
             .request(

@@ -100,6 +100,7 @@ pub(super) async fn verify(admin: Config, fixture: &Fixture, image: &str) -> Con
             memory_mib: 128,
             confirm_native_exit: false,
             supervised_agent: false,
+            host_task_limit: None,
         })
         .unwrap();
     let name = intent.name();

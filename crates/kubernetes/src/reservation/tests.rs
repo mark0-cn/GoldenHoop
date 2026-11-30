@@ -69,6 +69,7 @@ async fn create_allocation(
             activate: false,
             confirm_native_exit: false,
             supervised_agent: false,
+            host_task_limit: None,
             // No image has to exist: a real scheduler must leave it unbound.
             image: format!("example.invalid/unused@sha256:{}", "01".repeat(32)),
             cpu_millis: 1000,

@@ -10,7 +10,25 @@ pub(crate) struct ExecutionTarget {
     pub(crate) node: String,
     pub(crate) expires_at: DateTime<Utc>,
     pub(crate) supervised_agent: bool,
+    pub(crate) host_budget: Option<HostBudget>,
     pub(crate) binding: Option<NativePodBinding>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HostBudget {
+    pub(crate) tasks: u32,
+    pub(crate) cpu_millis: u32,
+    pub(crate) memory_mib: u32,
+}
+
+impl HostBudget {
+    fn of(spec: &AllocationSpec) -> Option<Self> {
+        Some(Self {
+            tasks: spec.host_task_limit?,
+            cpu_millis: spec.cpu_millis,
+            memory_mib: spec.memory_mib,
+        })
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -103,6 +121,7 @@ impl Reconciler {
                                 node: node.to_owned(),
                                 expires_at: allocation.spec.expires_at,
                                 supervised_agent: allocation.spec.supervised_agent,
+                                host_budget: HostBudget::of(&allocation.spec),
                                 binding: status.native_binding.clone(),
                             }),
                         );
@@ -186,6 +205,7 @@ impl Reconciler {
             node: node.into(),
             expires_at: allocation.spec.expires_at,
             supervised_agent: allocation.spec.supervised_agent,
+            host_budget: HostBudget::of(&allocation.spec),
             binding: allocation
                 .status
                 .as_ref()

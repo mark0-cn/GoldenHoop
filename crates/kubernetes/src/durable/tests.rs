@@ -48,7 +48,11 @@ pub(crate) async fn verify(
         memory_mib: 128,
         confirm_native_exit: false,
         supervised_agent: false,
+        host_task_limit: None,
     };
+    let fenced = verify_preparation_fence(&left, &right, &request).await;
+    let fenced_name = format!("ghp-{}", fenced.sandbox_id.simple());
+    assert!(allocations.get_opt(&fenced_name).await.unwrap().is_none());
     let (first, second) = tokio::join!(
         left.prepare(request.clone()),
         right.prepare(request.clone())
@@ -290,6 +294,118 @@ pub(crate) async fn verify(
             "test_managed_kubernetes_receipts_remaining":0,
             "postgres_fixture_uses_session_async_commit_and_journal_forces_sync":true
         })
+    );
+}
+
+async fn verify_preparation_fence(
+    left: &DurableReservations,
+    right: &DurableReservations,
+    sample: &ReservationRequest,
+) -> ReservationKey {
+    let request = ReservationRequest {
+        sandbox_id: Uuid::new_v4(),
+        ..sample.clone()
+    };
+    let key = ReservationKey {
+        sandbox_id: request.sandbox_id,
+        generation: request.generation,
+    };
+    assert!(right.fence_collection(key).await.unwrap().is_none());
+    assert!(matches!(
+        left.prepare(request).await,
+        Err(JournalError::Closed)
+    ));
+    assert!(left.get(key).await.unwrap().is_none());
+    assert!(!left.claim_dispatch(key).await.unwrap());
+
+    let racing = ReservationRequest {
+        sandbox_id: Uuid::new_v4(),
+        ..sample.clone()
+    };
+    let key = ReservationKey {
+        sandbox_id: racing.sandbox_id,
+        ..key
+    };
+    let (prepare, close) = tokio::join!(left.prepare(racing.clone()), right.fence_collection(key));
+    match (prepare, close.unwrap()) {
+        (Ok(_), Some(row)) => assert_eq!(row.phase, DurablePhase::Withdrawn),
+        (Err(JournalError::Closed), None) => {}
+        other => panic!("inconsistent prepare and close outcome: {other:?}"),
+    }
+    assert!(!left.claim_dispatch(key).await.unwrap());
+    println!(
+        "goldenhoop-kube-preparation-fence={}",
+        json!({
+            "closed_before_prepare":true, "concurrent_prepare_and_close_fenced":true,
+            "no_kubernetes_create_authorized":true,
+        })
+    );
+    key
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL fixture at GH_KIND_POSTGRES_FIXTURE_URL"]
+async fn real_postgres_fences_unopened_generation() {
+    let url = std::env::var("GH_KIND_POSTGRES_FIXTURE_URL").unwrap();
+    let options = PgConnectOptions::from_str(&url).unwrap();
+    assert_eq!(options.get_host(), "127.0.0.1");
+    assert_eq!(options.get_database(), Some("goldenhoop_fixture"));
+    let left_pool = pool(&options).await;
+    sqlx::raw_sql(ALLOCATION_JOURNAL_SCHEMA)
+        .execute(&left_pool)
+        .await
+        .unwrap();
+    let right_pool = pool(&options).await;
+    let class = "gh-fence-fixture";
+    let image = format!("example.invalid/workload@sha256:{}", "42".repeat(32));
+    let scope = Scope {
+        namespace: "gh-disposable-fence".into(),
+        namespace_uid: Uuid::new_v4().to_string(),
+        installation_id: Uuid::new_v4(),
+        runtime_classes: [(class.into(), Uuid::new_v4().to_string())].into(),
+        gvisor_loopback: Some(crate::GvisorLoopback {
+            runtime_class: class.into(),
+            guard_image: image.clone(),
+        }),
+        agent_image: None,
+    };
+    let writer = Config::new("https://127.0.0.1:1".parse().unwrap());
+    let left = controller(&left_pool, &writer, &scope).await;
+    let right = controller(&right_pool, &writer, &scope).await;
+    let request = ReservationRequest {
+        sandbox_id: Uuid::new_v4(),
+        generation: 1,
+        expires_at: Utc::now() + TimeDelta::minutes(3),
+        image,
+        cpu_millis: 250,
+        memory_mib: 384,
+        confirm_native_exit: false,
+        supervised_agent: false,
+        host_task_limit: None,
+    };
+    let key = verify_preparation_fence(&left, &right, &request).await;
+    drop((left, right));
+    left_pool.close().await;
+    right_pool.close().await;
+    let reopened = pool(&options).await;
+    let controller = controller(&reopened, &writer, &scope).await;
+    let replay = controller
+        .prepare(ReservationRequest {
+            sandbox_id: key.sandbox_id,
+            ..request
+        })
+        .await;
+    assert!(matches!(
+        replay,
+        Err(JournalError::Closed)
+            | Ok(DurableReservation {
+                phase: DurablePhase::Withdrawn,
+                ..
+            })
+    ));
+    assert!(!controller.claim_dispatch(key).await.unwrap());
+    println!(
+        "goldenhoop-kube-preparation-reconnect={{\"late_prepare_denied_after_reconnect\":true}}"
     );
 }
 

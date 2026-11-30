@@ -375,17 +375,20 @@ impl NodeWorker {
                 return Err(NodeExecError::RuntimeIdentity);
             }
             let mut cri = Cri::connect(&config.socket).await?;
-            cri.check_target(&target).await?;
+            cri.check_agent_target(&target).await?;
             let endpoint = cri.agent_endpoint(&target).await?;
             // Obtaining the token did not dispatch. Recheck before using it.
             let current = config
                 .reader
                 .agent_target(&input.allocation, &input.pod_uid)
                 .await?;
-            if current != target
-                || runtime_identity(&config.socket).await? != binding.runtime_id
-                || Utc::now() + TimeDelta::seconds(16) >= target.expires_at
-            {
+            if current != target || runtime_identity(&config.socket).await? != binding.runtime_id {
+                return Err(NodeExecError::OriginalUnavailable);
+            }
+            if current.host_budget.is_some() {
+                cri.check_agent_target(&current).await?;
+            }
+            if Utc::now() + TimeDelta::seconds(16) >= target.expires_at {
                 return Err(NodeExecError::OriginalUnavailable);
             }
             Ok(endpoint)

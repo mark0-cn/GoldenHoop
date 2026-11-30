@@ -4,7 +4,7 @@
 use std::{future::Future, time::Duration};
 
 use chrono::Utc;
-use sqlx::{PgPool, Postgres, Row, postgres::PgArguments, query::Query, types::Json};
+use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgArguments, query::Query, types::Json};
 use thiserror::Error;
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -88,6 +88,8 @@ pub enum JournalError {
     ActiveGeneration,
     #[error("no allocation was prepared for this key")]
     Missing,
+    #[error("the original allocation key was closed before preparation")]
+    Closed,
     #[error("the allocation journal has inconsistent identity or state")]
     Corrupt,
     #[error("the allocation journal requires a writable PostgreSQL server with fsync enabled")]
@@ -120,6 +122,11 @@ impl DurableReservations {
         if !safe {
             return Err(JournalError::DatabaseConfiguration);
         }
+        database(
+            sqlx::query("SELECT closed FROM goldenhoop_kube_allocation_gates_v1 LIMIT 0")
+                .execute(&pool),
+        )
+        .await?;
         Ok(Self { pool, control })
     }
 
@@ -137,17 +144,33 @@ impl DurableReservations {
             return matching_request(row, &request);
         }
         let intent = self.control.prepare(request.clone())?;
-        self.commit(
-            self.query(
+        let insert = self
+            .query(
                 "INSERT INTO goldenhoop_kube_allocations_v1
                     (installation_id,namespace_uid,sandbox_id,generation,intent)
                     VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
                 key,
             )?
-            .bind(Json(intent)),
-        )
+            .bind(Json(intent));
+        let generation = key.verify()?;
+        let closed = database(async {
+            let mut transaction = self.pool.begin().await?;
+            synchronous(&mut transaction).await?;
+            let closed = self
+                .lock_gate(&mut transaction, key, generation, false)
+                .await?;
+            if !closed {
+                insert.execute(&mut *transaction).await?;
+            }
+            transaction.commit().await?;
+            Ok(closed)
+        })
         .await?;
-        let row = self.get(key).await?.ok_or(JournalError::ActiveGeneration)?;
+        let row = self.get(key).await?.ok_or(if closed {
+            JournalError::Closed
+        } else {
+            JournalError::ActiveGeneration
+        })?;
         matching_request(row, &request)
     }
 
@@ -218,16 +241,36 @@ impl DurableReservations {
         &self,
         key: ReservationKey,
     ) -> Result<DurableReservation, JournalError> {
-        self.commit(self.query(
+        self.fence_collection(key)
+            .await?
+            .ok_or(JournalError::Missing)
+    }
+
+    /// Durably prevent any future preparation for this generation. None
+    /// confirms that closure won before the journal authorized a create.
+    pub async fn fence_collection(
+        &self,
+        key: ReservationKey,
+    ) -> Result<Option<DurableReservation>, JournalError> {
+        let update = self.query(
             "UPDATE goldenhoop_kube_allocations_v1 SET stop_requested=true,
                  phase=CASE phase WHEN 'prepared' THEN 'withdrawn'
                                   WHEN 'bound' THEN 'collecting' ELSE phase END
              WHERE installation_id=$1 AND namespace_uid=$2 AND sandbox_id=$3
                AND generation=$4 AND NOT stop_requested",
             key,
-        )?)
+        )?;
+        let generation = key.verify()?;
+        database(async {
+            let mut transaction = self.pool.begin().await?;
+            synchronous(&mut transaction).await?;
+            self.lock_gate(&mut transaction, key, generation, true)
+                .await?;
+            update.execute(&mut *transaction).await?;
+            transaction.commit().await
+        })
         .await?;
-        self.read(key).await
+        self.get(key).await
     }
 
     /// Read live Kubernetes status through the persisted original allocation.
@@ -389,21 +432,51 @@ impl DurableReservations {
             .bind(version))
     }
 
+    async fn lock_gate(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        key: ReservationKey,
+        generation: i64,
+        close: bool,
+    ) -> Result<bool, sqlx::Error> {
+        let scope = self.control.scope();
+        sqlx::query_scalar(
+            "INSERT INTO goldenhoop_kube_allocation_gates_v1 AS gate
+                (installation_id,namespace_uid,sandbox_id,generation,closed)
+             VALUES ($1,$2,$3,$4,$5)
+             ON CONFLICT (installation_id,namespace_uid,sandbox_id,generation)
+             DO UPDATE SET closed = gate.closed OR excluded.closed
+             RETURNING closed",
+        )
+        .bind(scope.installation_id)
+        .bind(&scope.namespace_uid)
+        .bind(key.sandbox_id)
+        .bind(generation)
+        .bind(close)
+        .fetch_one(&mut **transaction)
+        .await
+    }
+
     async fn commit(
         &self,
         statement: Query<'_, Postgres, PgArguments>,
     ) -> Result<u64, JournalError> {
         database(async {
             let mut transaction = self.pool.begin().await?;
-            sqlx::query("SET LOCAL synchronous_commit = 'on'")
-                .execute(&mut *transaction)
-                .await?;
+            synchronous(&mut transaction).await?;
             let changed = statement.execute(&mut *transaction).await?.rows_affected();
             transaction.commit().await?;
             Ok(changed)
         })
         .await
     }
+}
+
+async fn synchronous(transaction: &mut Transaction<'_, Postgres>) -> Result<(), sqlx::Error> {
+    sqlx::query("SET LOCAL synchronous_commit = 'on'")
+        .execute(&mut **transaction)
+        .await?;
+    Ok(())
 }
 
 fn matching_request(
@@ -417,6 +490,7 @@ fn matching_request(
         || spec.expires_at != request.expires_at
         || spec.confirm_native_exit != request.confirm_native_exit
         || spec.supervised_agent != request.supervised_agent
+        || spec.host_task_limit != request.host_task_limit
     {
         return Err(JournalError::Conflict);
     }

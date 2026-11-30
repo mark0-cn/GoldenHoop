@@ -65,6 +65,7 @@ pub struct ReservationRequest {
     pub memory_mib: u32,
     pub confirm_native_exit: bool,
     pub supervised_agent: bool,
+    pub host_task_limit: Option<u32>,
 }
 
 /// Persist this prepared intent before sending its single dispatch. Recover
@@ -95,6 +96,7 @@ impl AllocationIntent {
                 .is_some_and(digest_pinned)
             || !digest_pinned(&self.spec.image)
             || (self.spec.supervised_agent && !self.spec.confirm_native_exit)
+            || !self.spec.valid_host_task_limit()
             || !(1..=9_007_199_254_740_991).contains(&self.spec.generation)
             || !(1..=64_000).contains(&self.spec.cpu_millis)
             || !(32..=262_144).contains(&self.spec.memory_mib)
@@ -162,6 +164,7 @@ impl ControlReservations {
                 activate: true,
                 confirm_native_exit: request.confirm_native_exit,
                 supervised_agent: request.supervised_agent,
+                host_task_limit: request.host_task_limit,
                 image: request.image,
                 cpu_millis: request.cpu_millis,
                 memory_mib: request.memory_mib,

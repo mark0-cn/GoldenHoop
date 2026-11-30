@@ -33,7 +33,7 @@ mod termination;
 #[cfg(test)]
 mod tests;
 #[cfg(target_os = "linux")]
-pub(crate) use execution::{ExecutionTarget, InventoryTarget, native_id};
+pub(crate) use execution::{ExecutionTarget, HostBudget, InventoryTarget, native_id};
 #[cfg(target_os = "linux")]
 pub(crate) use termination::terminal_receipt;
 pub(crate) use termination::{EXIT_ANNOTATION, EXIT_FINALIZER, EXIT_MODE};
@@ -99,11 +99,24 @@ pub struct AllocationSpec {
     pub confirm_native_exit: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supervised_agent: bool,
+    /// Fixed host-task ceiling provided by the kubelet for the original Pod.
+    /// The node worker checks the real cgroup before agent dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 64, max = 32768))]
+    pub host_task_limit: Option<u32>,
     pub image: String,
     #[schemars(range(min = 1, max = 64000))]
     pub cpu_millis: u32,
     #[schemars(range(min = 32, max = 262144))]
     pub memory_mib: u32,
+}
+
+impl AllocationSpec {
+    pub(crate) fn valid_host_task_limit(&self) -> bool {
+        self.host_task_limit.is_none_or(|limit| {
+            self.supervised_agent && self.cpu_millis >= 50 && (64..=32_768).contains(&limit)
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -741,6 +754,7 @@ impl Intent {
             || (spec.activate && spec.loopback_guard_image.is_none())
             || (spec.confirm_native_exit && (!spec.activate || spec.isolation != Isolation::Gvisor))
             || (spec.supervised_agent && !spec.confirm_native_exit)
+            || !spec.valid_host_task_limit()
             || spec
                 .loopback_guard_image
                 .as_ref()
