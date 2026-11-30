@@ -17,6 +17,15 @@ control receipt tests also pass on Windows. This increment does not yet have
 physical guest freeze acceptance, and it has no snapshot object, restore,
 public volume capability or combined M4 acceptance.
 
+The [18-case hardware fixture preflight](evidence/m4-native-volume-barrier-fixture-local.json)
+compiles the Linux probe and preserves the original 17 cases. Its added case
+starts one writer on the four writable backing disks, observes successful
+freezes on the original PID1 mount set, checks that the four digests stay
+stable, and refuses a thaw from a different ID. It then thaws the original
+mounts, confirms resumed writes by the same guest job, and collects that job
+and VM. This fixture is only prepared locally until its original KVM run
+reports the effects and positive cleanup.
+
 Configured Firecracker volumes pass all 17 original hardware cases
 in [KVM run 46344941241](evidence/m4-native-volume-mount-46344941241-archive.json), with Complete collection and
 [full CI 46342352696](evidence/m4-native-volume-mount-ci-46342352696.json). Eight 48-byte names boot with

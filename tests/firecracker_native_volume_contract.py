@@ -201,7 +201,7 @@ def diagnostics(fixture, installation, manager):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ['binary', 'volumes-binary', 'legacy-volumes-binary', 'output']:
+    for name in ['binary', 'volumes-binary', 'legacy-volumes-binary', 'volume-barrier-binary', 'output']:
         parser.add_argument('--' + name, type=Path, required=True)
     for name in ['image', 'builder-image', 'owner', 'source-commit']:
         parser.add_argument('--' + name, required=True)
@@ -213,6 +213,7 @@ def main():
     assert args.legacy_volumes_source == LEGACY_VOLUME_SOURCE
     volume_binary = args.volumes_binary.resolve(strict=True)
     legacy_binary = args.legacy_volumes_binary.resolve(strict=True)
+    barrier_binary = args.volume_barrier_binary.resolve(strict=True)
     legacy_sha256 = digest(legacy_binary)
     assert legacy_sha256 != digest(volume_binary)
     assert re.fullmatch(r'mnt:\[[0-9]+\]', args.original_mount_namespace)
@@ -253,7 +254,8 @@ def main():
         mount_scope=dict(original_namespace=args.original_mount_namespace, actual_namespace=current_namespace,
                          boundary='independently held private mount namespace; original host mounts are not changed'),
         public_volume_capability=False, volume_snapshot_acceptance='unverified',
-        scope='Configured private native data-volume boot, actual guest access and same-boot physical recovery only; public volume operations, coordinated snapshots and full M4-M6 remain unverified')
+        scope='Configured private native data-volume boot, actual guest access, data mount freeze and thaw, and same-boot physical recovery; public volume operations, snapshot copy/restore and full M4-M6 remain unverified')
+    report['barrier_probe_sha256'] = digest(barrier_binary)
     manager = None
     handles = {}
     containers = []
@@ -659,6 +661,88 @@ print(json.dumps(dict(modes=mounts, cmdline_bytes=len(cmdline.removesuffix(chr(1
         maximum_record = record(maximum)
         assert maximum_record['ever_ready']
         assert len(maximum_record['volume_boot']['guest']['devices']) == 8
+        barrier_id = str(uuid.uuid4())
+        vm_generation = uuid.UUID(maximum_record['owner']['generation'])
+        jail = Path(cfg['data_root']) / 'vm' / vm_generation.hex[:12] / 'j/firecracker' / str(vm_generation) / 'root'
+        assert jail.is_relative_to(fixture) and maximum_record['owner']['installation_id'] == installation
+        manager.assert_parent(maximum_record)
+
+        def barrier_call(action, identifier=barrier_id, expect=True):
+            value = dict(jail=str(jail), process=maximum_record['process'],
+                         guest=maximum_record['volume_boot']['guest'], barrier=identifier, action=action)
+            process = subprocess.run([str(barrier_binary), str(write(fixture / 'barrier-request.json', value))],
+                                     capture_output=True, timeout=30)
+            if not expect:
+                assert process.returncode == 1 and not process.stdout, (action, process.stderr)
+                return process.stderr.decode(errors='replace')[-2000:]
+            assert process.returncode == 0, (action, process.stderr.decode(errors='replace')[-2000:])
+            return json.loads(process.stdout)
+
+        rw = [(name, item) for name, item, read_only in maximum_slots if not read_only]
+        backings = [store / uuid.UUID(item['request']['volume']).hex[:2]
+                    / ('volume-' + item['request']['volume'] + '.disk') for _, item in rw]
+
+        def backing_digests():
+            return [digest(path) for path in backings]
+
+        writer = str(uuid.uuid4())
+        paths = ['/workspace/volumes/' + name + '/barrier-writer' for name, _ in rw]
+        program = 'files = ' + repr(paths) + '\n' + """
+import os, time
+for tick in range(2000):
+    for path in files:
+        with open(path, 'wb') as file:
+            file.write(f'{tick:016d}'.encode()); file.flush(); os.fsync(file.fileno())
+    if tick == 0:
+        print('barrier-writer-ready', flush=True)
+    time.sleep(.025)
+"""
+        rpc(maximum, {'method': 'start', 'id': writer, 'command': {'argv': ['python3', '-c', program],
+             'timeout_seconds': 90, 'max_output_bytes': 16384}}, 'execution')
+        deadline = time.monotonic() + 15
+        while True:
+            events = rpc(maximum, {'method': 'events', 'id': writer, 'after': 0}, 'events')
+            contents = b''.join(base64.b64decode(v['data']['data'], validate=True)
+                                for v in events if v['kind'] == 'stdout')
+            if b'barrier-writer-ready' in contents:
+                break
+            assert time.monotonic() < deadline, 'original mounted writer did not start'
+            time.sleep(.05)
+        first_freeze = barrier_call('quiesce')
+        expected_frozen = ['not_dispatched' if slot[2] else 'frozen' for slot in maximum_slots]
+        assert first_freeze['phase'] == 'quiesced' and first_freeze['workload_frozen']
+        assert first_freeze['filesystems'] == expected_frozen and first_freeze['barrier'] == barrier_id
+        original_digests = backing_digests()
+        foreign_refused = barrier_call('thaw', str(uuid.uuid4()), expect=False)
+        blocked = barrier_call('require_blocked')
+        assert barrier_call('status') == first_freeze and barrier_call('quiesce') == first_freeze
+        assert backing_digests() == original_digests, 'writable backing changed inside the original freeze'
+        final_thaw = barrier_call('thaw')
+        assert final_thaw['phase'] == 'resumed' and final_thaw['thaw_started'] and not final_thaw['workload_frozen']
+        assert final_thaw['filesystems'] == ['not_dispatched' if slot[2] else 'thawed' for slot in maximum_slots]
+        assert final_thaw['volumes'] == first_freeze['volumes'] and barrier_call('thaw') == final_thaw
+        spent_refused = barrier_call('quiesce', expect=False)
+        ready = barrier_call('require_ready')
+        deadline = time.monotonic() + 10
+        while True:
+            final_digests = backing_digests()
+            if all(after != before for before, after in zip(original_digests, final_digests)):
+                break
+            assert time.monotonic() < deadline, 'original task did not resume writes on all RW volumes'
+            time.sleep(.05)
+        assert rpc(maximum, {'method': 'inspect', 'id': writer}, 'execution')['state'] == 'running'
+        rpc(maximum, {'method': 'cancel', 'id': writer}, 'execution')
+        deadline = time.monotonic() + 10
+        while True:
+            writer_state = rpc(maximum, {'method': 'inspect', 'id': writer}, 'execution')
+            if writer_state['state'] == 'cancelled' and writer_state['cleanup'] == 'complete':
+                break
+            assert time.monotonic() < deadline, writer_state
+            time.sleep(.05)
+        case('original_guest_volume_set_freezes_stable_backings_and_thaws_original_writer',
+             dict(frozen=first_freeze, thawed=final_thaw, blocked=blocked, ready=ready,
+                  foreign_refused=foreign_refused, spent_refused=spent_refused, writer=writer_state,
+                  frozen_rw_sha256=original_digests, resumed_rw_sha256=final_digests))
         case('eight_long_named_volumes_boot_within_x86_vmm_budget_and_collect',
              dict(guest=observed, collection=remove(maximum), generation=maximum_record['owner']['generation']))
 
