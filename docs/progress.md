@@ -1,5 +1,22 @@
 # Progress
 
+The M5 branch now includes the accepted M4 commit. A guarded gVisor
+reservation can opt into native exit confirmation. In the
+[actual kind test](evidence/m5-kubernetes-native-exit-kind.json), the
+operator first recorded the running container through its pinned worker.
+The worker then went offline, the original Pod reached a terminal phase,
+and kubelet reclaimed the original CRI record. The Pod and its allocation
+remained pending across an operator restart and refused an early control
+acknowledgement. After the original worker returned, it confirmed the
+stored runtime identity and that no original CRI entries were active.
+The operator saved the matching exit receipt before releasing the Pod;
+the control writer then acknowledged the original API collection.
+Both runs' nodes, volumes, images and access files were collected.
+
+This verifies the tested same-runtime restart path. The receipt does not
+authorize reusing the allocation name. The public Gateway and the full
+M5 and M6 acceptance gates remain open.
+
 The Kubernetes operator now retains the original released Pod's node in its
 allocation receipt. The [two-node gVisor test](evidence/m5-kubernetes-node-inventory-kind.json)
 queried the trusted node over mTLS and observed one ready sandbox and one

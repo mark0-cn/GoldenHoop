@@ -346,12 +346,63 @@ process must also obtain the required runtime evidence before reporting
 node cleanup. An unreachable node, a lost acknowledgement or disappearance
 of an object alone does not prove that workload processes stopped.
 
+### Native exit confirmation
+
+For a new guarded gVisor reservation, set `ReservationRequest.confirm_native_exit`
+to retain the original Pod until termination can be confirmed. Install the
+updated CRD and admission policy first. Use the Linux operator with
+`run --exit-routes exit-routes.json`. The JSON contains `routes` (the same
+entries as the node registry above) and paths `nodeCa`, `certificate` and
+`key`. Keep these files on the trusted operator. Provide a pinned worker for
+every eligible node; a missing or unreachable worker leaves the operation
+pending. An operator without this configuration cannot provision a
+reservation that requires native exit confirmation.
+
+The Pod holds its own finalizer while kubelet handles deletion. Kubernetes
+[does not bind an already deleting Pod](https://github.com/kubernetes/kubernetes/blob/v1.36.4/pkg/registry/core/pod/storage/storage.go#L210-L218),
+so a fresh observation of the original unbound deleting Pod can yield a
+receipt with no native exit record. For a scheduled Pod, the operator
+first tries to record the original running container through the worker.
+This binds the Pod UID and native container ID to the worker certificate
+and a runtime instance identified by the node boot ID and its containerd
+socket. On deletion the worker verifies the terminal Pod UID, revision and
+container ID, and confirms that the same runtime has no nonterminal CRI
+entries. That observation can still succeed after kubelet collects the
+stopped CRI entry. When a live binding was never recorded, the worker
+instead needs the retained native record with the exact exit code and
+finish time, the stopped gVisor sandbox, and no nonterminal CRI entries.
+The operator persists the receipt before it removes the Pod hold.
+After a restart it can finish the conditional removal using the saved
+receipt. The control writer still acknowledges the separate API collection
+receipt only after the original Pod has left the API.
+
+This follows the distinction between accepting deletion and finishing
+cleanup used by [OpenSandbox's BatchSandbox controller](https://github.com/opensandbox-group/OpenSandbox/pull/2154).
+If both the live binding and the stopped record are missing, the operation
+waits. A changed node boot, containerd socket or worker leaf certificate
+also prevents closing a previously bound workload from a new runtime's
+inventory. An exit receipt confirms the original workload exited. The
+name fence remains in the durable journal because node files, mounts
+and provider records require their own cleanup evidence.
+
 To exercise the control path, set `GH_KIND_CONTROL_WORKLOAD_IMAGE` to the
 pinned activation workload image in the disposable reservation fixture.
 The fixture starts the actual guarded workload, stops the operator while
 requesting deletion, restarts it, then verifies both the API receipt and the
 original native sandbox and container state on the reachable node. It checks
 receipt removal and stale UID rejection against a same-name replacement.
+
+For the focused native exit fixture, use a disposable single-node
+`gh-m5-res-*` kind cluster with the gVisor loopback handler. Set
+`GH_KIND_NATIVE_EXIT_IMAGE` to the pinned activation workload image,
+set `GH_KIND_NODE_ROUTE_BINARY` and `GH_KIND_EXIT_OPERATOR_BINARY` to
+`/usr/local/bin/goldenhoop-kube-node-route` and
+`/usr/local/bin/goldenhoop-kube-operator`, and install those binaries on
+the test node. Pass the explicit fixture kubeconfig, context, and guard
+image to the ignored reservation test. It binds the actual running
+container, stops and restarts the operator while the worker is unreachable,
+observes kubelet reclaim the original CRI record, then brings back the
+authenticated worker and checks the retained exit receipt.
 
 ## PostgreSQL dispatch journal
 

@@ -20,6 +20,7 @@ use crate::{
 };
 
 const OBSERVATION_LIMIT: Duration = Duration::from_secs(20);
+const EXIT_OBSERVATION_LIMIT: Duration = Duration::from_secs(62);
 const MAX_IDLE: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Error)]
@@ -39,7 +40,28 @@ pub async fn run_operator(
     scope: Scope,
     shutdown: impl Future<Output = ()> + Send + Sync + 'static,
 ) -> Result<(), OperatorError> {
-    let context = Arc::new(Reconciler::new(config, scope)?);
+    run(Reconciler::new(config, scope)?, shutdown).await
+}
+
+#[cfg(target_os = "linux")]
+pub async fn run_operator_with_node_router(
+    config: Config,
+    scope: Scope,
+    router: crate::NodeRouter,
+    shutdown: impl Future<Output = ()> + Send + Sync + 'static,
+) -> Result<(), OperatorError> {
+    run(
+        Reconciler::new(config, scope)?.with_node_router(router)?,
+        shutdown,
+    )
+    .await
+}
+
+async fn run(
+    context: Reconciler,
+    shutdown: impl Future<Output = ()> + Send + Sync + 'static,
+) -> Result<(), OperatorError> {
+    let context = Arc::new(context);
     let selector = format!("{INSTALLATION_LABEL}={}", context.scope.installation_id);
     let allocations: Api<PodAllocation> =
         Api::namespaced(context.client.clone(), &context.scope.namespace);
@@ -80,12 +102,17 @@ async fn reconcile(
         return Ok(Action::await_change());
     }
     let name = allocation.name_any();
-    let outcome = timeout(OBSERVATION_LIMIT, context.reconcile(&name))
+    let budget = if allocation.spec.confirm_native_exit && context.has_exit_route() {
+        EXIT_OBSERVATION_LIMIT
+    } else {
+        OBSERVATION_LIMIT
+    };
+    let outcome = timeout(budget, Box::pin(context.reconcile(&name)))
         .await
         .map_err(|_| ReconcileError::Deadline)??;
     Ok(match outcome {
         Outcome::AllocationAbsent | Outcome::ObjectCollected => Action::await_change(),
-        Outcome::CollectionPending | Outcome::ActivationPending => {
+        Outcome::CollectionPending | Outcome::ActivationPending | Outcome::BindingPending => {
             Action::requeue(Duration::from_secs(1))
         }
         Outcome::DispatchUncertain => Action::requeue(Duration::from_secs(5)),

@@ -98,6 +98,7 @@ pub(super) async fn verify(admin: Config, fixture: &Fixture, image: &str) -> Con
             image: image.into(),
             cpu_millis: 250,
             memory_mib: 128,
+            confirm_native_exit: false,
         })
         .unwrap();
     let name = intent.name();

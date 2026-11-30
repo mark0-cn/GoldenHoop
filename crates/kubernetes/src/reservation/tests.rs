@@ -67,6 +67,7 @@ async fn create_allocation(
                 .as_ref()
                 .map(|profile| profile.guard_image.clone()),
             activate: false,
+            confirm_native_exit: false,
             // No image has to exist: a real scheduler must leave it unbound.
             image: format!("example.invalid/unused@sha256:{}", "01".repeat(32)),
             cpu_millis: 1000,
@@ -212,6 +213,10 @@ async fn verify_fixture(config: Config) {
         pods: Api::namespaced(client.clone(), &scope.namespace),
         scope,
     };
+    if let Ok(image) = env::var("GH_KIND_NATIVE_EXIT_IMAGE") {
+        Box::pin(node_route::verify_exit(config, &fixture, &image)).await;
+        return;
+    }
     let deadline = Utc::now() + TimeDelta::minutes(2);
     let first = fixture.allocation(deadline).await;
     let first_name = first.name_any();

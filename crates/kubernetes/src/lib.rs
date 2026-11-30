@@ -34,12 +34,15 @@ pub use network::operator_network_policy;
 pub use node_exec::{NodeCommand, NodeExecError, NodeExit, execute_on_node};
 #[cfg(target_os = "linux")]
 pub use node_route::{NodeInventory, NodeRoute, NodeRouter, NodeWorker, RouteError};
+#[cfg(target_os = "linux")]
+pub use operator::run_operator_with_node_router;
 pub use operator::{OperatorError, run_operator};
 pub use rbac::{
     control_identity, control_rbac, node_reader_identity, node_reader_rbac, operator_identity,
     operator_rbac,
 };
 pub use reservation::{
-    AllocationPhase, AllocationSpec, AllocationStatus, Isolation, Outcome, PodAllocation,
-    ReconcileError, Reconciler, Scope, allocation_crd,
+    AllocationPhase, AllocationSpec, AllocationStatus, Isolation, NativePodBinding, NativePodExit,
+    Outcome, PodAllocation, PodTerminationReceipt, ReconcileError, Reconciler, Scope,
+    allocation_crd,
 };

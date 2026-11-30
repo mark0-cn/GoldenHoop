@@ -1,0 +1,391 @@
+use k8s_openapi::api::admissionregistration::v1::{
+    ValidatingAdmissionPolicy, ValidatingAdmissionPolicyBinding,
+};
+use kube::config::AuthInfo;
+
+use super::*;
+use crate::{
+    ControlReservations, ReservationRequest, control::RECEIPT_HOLD, control_admission,
+    control_identity, control_rbac, node_reader_identity, node_reader_rbac, operator_identity,
+    operator_rbac, reservation::termination::terminal_receipt,
+};
+
+const ROOT: &str = "/run/goldenhoop-fixture-exit";
+
+pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixture, image: &str) {
+    let scope = &fixture.scope;
+    let context = env::var("GH_KIND_FIXTURE_CONTEXT").unwrap();
+    let cluster = context.strip_prefix("kind-gh-m5-res-").unwrap();
+    let node = format!("gh-m5-res-{cluster}-control-plane");
+    let worker_binary = env::var("GH_KIND_NODE_ROUTE_BINARY").unwrap();
+    let operator_binary = env::var("GH_KIND_EXIT_OPERATOR_BINARY").unwrap();
+    assert_eq!(worker_binary, "/usr/local/bin/goldenhoop-kube-node-route");
+    assert_eq!(operator_binary, "/usr/local/bin/goldenhoop-kube-operator");
+    let worker = FixtureNode {
+        node: &node,
+        binary: &worker_binary,
+    };
+    let client = Client::try_from(admin.clone()).unwrap();
+    admission::install(client.clone(), scope).await;
+    let policy = control_admission(scope).unwrap();
+    Api::<ValidatingAdmissionPolicy>::all(client.clone())
+        .create(
+            &PostParams::default(),
+            &serde_json::from_value(policy["items"][0].clone()).unwrap(),
+        )
+        .await
+        .unwrap();
+    Api::<ValidatingAdmissionPolicyBinding>::all(client.clone())
+        .create(
+            &PostParams::default(),
+            &serde_json::from_value(policy["items"][1].clone()).unwrap(),
+        )
+        .await
+        .unwrap();
+    let net = crate::operator_network_policy(scope).unwrap();
+    Api::<k8s_openapi::api::networking::v1::NetworkPolicy>::namespaced(client, &scope.namespace)
+        .create(&PostParams::default(), &net)
+        .await
+        .unwrap();
+
+    let api_endpoint = worker
+        .run(
+            &[
+                "kubectl",
+                "--kubeconfig",
+                "/etc/kubernetes/admin.conf",
+                "config",
+                "view",
+                "--minify",
+                "-o",
+                "jsonpath={.clusters[0].cluster.server}",
+            ],
+            None,
+        )
+        .await;
+    let api_endpoint = str::from_utf8(&api_endpoint.stdout).unwrap().trim();
+    assert!(api_endpoint.starts_with("https://"));
+    let kubeconfig = |token: String| {
+        serde_json::to_vec(&json!({
+        "apiVersion": "v1", "kind": "Config", "current-context": "fixture",
+        "clusters": [{"name":"local", "cluster":{"server":api_endpoint, "certificate-authority":"/etc/kubernetes/pki/ca.crt"}}],
+        "users":[{"name":"account", "user":{"token":token}}],
+        "contexts":[{"name":"fixture", "context":{"cluster":"local", "user":"account"}}],
+    })).unwrap()
+    };
+    let operator_token = operator::install_token(
+        &admin,
+        scope,
+        &operator_identity(scope),
+        &operator_rbac(scope).unwrap(),
+    )
+    .await;
+    let node_token = operator::install_token(
+        &admin,
+        scope,
+        &node_reader_identity(scope),
+        &node_reader_rbac(scope).unwrap(),
+    )
+    .await;
+    let control_token = operator::install_token(
+        &admin,
+        scope,
+        &control_identity(scope),
+        &control_rbac(scope).unwrap(),
+    )
+    .await;
+    let mut writer_config = admin.clone();
+    writer_config.auth_info = AuthInfo {
+        token: Some(control_token.into()),
+        ..Default::default()
+    };
+    let control = ControlReservations::new(writer_config, scope.clone()).unwrap();
+    let intent = control
+        .prepare(ReservationRequest {
+            sandbox_id: Uuid::new_v4(),
+            generation: 1,
+            expires_at: Utc::now() + TimeDelta::minutes(3),
+            image: image.to_owned(),
+            cpu_millis: 250,
+            memory_mib: 128,
+            confirm_native_exit: true,
+        })
+        .unwrap();
+    let name = intent.name();
+    timeout(Duration::from_secs(12), async {
+        while control.verify_submission(&intent).await.is_err() {
+            sleep(Duration::from_millis(150)).await;
+        }
+    })
+    .await
+    .expect("control submission admission never became active");
+
+    worker.run(&["mkdir", "-m", "700", DIR], None).await;
+    worker.run(&["mkdir", "-m", "700", ROOT], None).await;
+    let scoped = serde_json::to_vec(scope).unwrap();
+    let node_reader = kubeconfig(node_token);
+    worker.put("scope.json", &scoped).await;
+    worker.put("reader.json", &node_reader).await;
+    let (nodes_ca, node_issuer) = issuer("native exit node CA");
+    let (controllers_ca, controller_issuer) = issuer("native exit controller CA");
+    let node_leaf = leaf(&node_issuer, TLS_NAME, ExtendedKeyUsagePurpose::ServerAuth);
+    let controller = leaf(
+        &controller_issuer,
+        "native-exit.goldenhoop.test",
+        ExtendedKeyUsagePurpose::ClientAuth,
+    );
+    let routes = serde_json::to_vec(&json!({
+        "routes":[{"node":node,"address":format!("127.0.0.1:{PORT}"),"tlsName":TLS_NAME,"certificateSha256":node_leaf.pin}],
+        "nodeCa":format!("{ROOT}/node-ca.pem"),
+        "certificate":format!("{ROOT}/controller.pem"),
+        "key":format!("{ROOT}/controller.key"),
+    })).unwrap();
+    for (file, data) in [
+        ("scope.json", scoped.as_slice()),
+        ("routes.json", routes.as_slice()),
+        ("node-ca.pem", nodes_ca.as_bytes()),
+        ("controller.pem", controller.pem.as_bytes()),
+        ("controller.key", controller.key.as_bytes()),
+        ("operator.json", kubeconfig(operator_token).as_slice()),
+    ] {
+        put(&worker, file, data).await;
+    }
+    worker
+        .start(&node_leaf, &controllers_ca, &controller.pin)
+        .await;
+    start_operator(&worker, &operator_binary).await;
+    let initial = control.submit_once(&intent).await.unwrap();
+    let running = timeout(Duration::from_secs(25), async {
+        loop {
+            if let Some(pod) = fixture.pods.get_opt(&name).await.unwrap() {
+                let observed = control.observe(&intent, &initial.receipt).await.unwrap();
+                if pod.status.as_ref().and_then(|s| s.phase.as_deref()) == Some("Running")
+                    && observed.status.is_some_and(|status| {
+                        status.phase == AllocationPhase::Released
+                            && status.node_name.as_deref() == Some(&node)
+                            && status.native_binding.is_some()
+                    })
+                {
+                    break pod;
+                }
+            }
+            sleep(Duration::from_millis(150)).await;
+        }
+    })
+    .await
+    .expect("held gVisor Pod did not run");
+    let uid = running.uid().unwrap();
+    assert!(running.finalizers().iter().any(|f| f == EXIT_FINALIZER));
+    let container = running.status.unwrap().container_statuses.unwrap()[0]
+        .container_id
+        .clone()
+        .unwrap();
+    let container_id = container.strip_prefix("containerd://").unwrap();
+    let original_native = activation::cri(&node, &["inspect", container_id]).await;
+    assert_eq!(original_native["status"]["state"], "CONTAINER_RUNNING");
+    let bound = control
+        .observe(&intent, &initial.receipt)
+        .await
+        .unwrap()
+        .status
+        .unwrap()
+        .native_binding
+        .unwrap();
+    assert_eq!(bound.pod_uid, uid);
+    assert_eq!(bound.container_id, container_id);
+    assert_eq!(bound.certificate_sha256, node_leaf.pin);
+    worker.stop().await;
+    control
+        .request_collection(&intent, &initial.receipt)
+        .await
+        .unwrap();
+    let held = timeout(Duration::from_secs(25), async {
+        loop {
+            let pod = fixture.pods.get(&name).await.unwrap();
+            if terminal_receipt(&pod, Some(&node)).is_some() {
+                break pod;
+            }
+            sleep(Duration::from_millis(150)).await;
+        }
+    })
+    .await
+    .expect("kubelet did not report a terminating workload exit");
+    assert_eq!(held.uid().as_deref(), Some(uid.as_str()));
+    assert!(held.finalizers().iter().any(|f| f == EXIT_FINALIZER));
+    let expected = terminal_receipt(&held, Some(&node)).unwrap();
+    assert!(matches!(
+        fixture.pods.patch(&name, &PatchParams { dry_run: true, ..PatchParams::default() },
+            &Patch::Merge(json!({"metadata":{"finalizers":[]}}))).await,
+        Err(kube::Error::Api(status)) if status.code == 403 && status.message.contains("native exit requires")
+    ));
+    stop_operator(&worker, &operator_binary).await;
+    start_operator(&worker, &operator_binary).await;
+    sleep(Duration::from_millis(1200)).await;
+    let pending = control.observe(&intent, &initial.receipt).await.unwrap();
+    assert!(pending.deletion_requested && !pending.pod_object_collected);
+    let pending_status = pending.status.unwrap();
+    assert_eq!(pending_status.native_binding.as_ref(), Some(&bound));
+    assert!(pending_status.termination.is_none());
+    assert!(
+        control
+            .acknowledge_api_collection(&intent, &initial.receipt)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        fixture.pods.get(&name).await.unwrap().uid().as_deref(),
+        Some(uid.as_str())
+    );
+
+    // Kubelet can GC the exited CRI record before the held Pod leaves the API.
+    // Observe that particular cut before reconnecting the worker.
+    let label = format!("io.kubernetes.pod.uid={uid}");
+    timeout(Duration::from_secs(20), async {
+        loop {
+            let remaining =
+                activation::cri(&node, &["ps", "-a", "--label", &label, "-o", "json"]).await;
+            if !remaining["containers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == container_id)
+            {
+                break;
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("kubelet did not collect the original CRI record");
+    assert!(
+        fixture
+            .pods
+            .get(&name)
+            .await
+            .unwrap()
+            .finalizers()
+            .iter()
+            .any(|f| f == EXIT_FINALIZER)
+    );
+    worker.run(&["mkdir", "-m", "700", DIR], None).await;
+    worker.put("scope.json", &scoped).await;
+    worker.put("reader.json", &node_reader).await;
+    worker
+        .start(&node_leaf, &controllers_ca, &controller.pin)
+        .await;
+    let collected = timeout(Duration::from_secs(15), async {
+        loop {
+            let observed = control.observe(&intent, &initial.receipt).await.unwrap();
+            if observed.pod_object_collected {
+                break observed;
+            }
+            sleep(Duration::from_millis(150)).await;
+        }
+    })
+    .await
+    .expect("authenticated exit did not release the original Pod");
+    let status = collected.status.unwrap();
+    assert_eq!(status.native_binding.as_ref(), Some(&bound));
+    assert_eq!(status.termination, Some(expected.clone()));
+    assert_eq!(expected.exit.as_ref().unwrap().container_id, container_id);
+    assert_eq!(expected.exit.as_ref().unwrap().exit_code, 0);
+    assert!(fixture.pods.get_opt(&name).await.unwrap().is_none());
+    assert_eq!(
+        fixture.allocations.get(&name).await.unwrap().finalizers(),
+        [RECEIPT_HOLD]
+    );
+    control
+        .acknowledge_api_collection(&intent, &initial.receipt)
+        .await
+        .unwrap();
+    assert!(fixture.allocations.get_opt(&name).await.unwrap().is_none());
+    worker.stop().await;
+    stop_operator(&worker, &operator_binary).await;
+    worker.run(&["rm", "-r", "--", ROOT], None).await;
+    worker.run(&["test", "!", "-e", ROOT], None).await;
+    println!(
+        "goldenhoop-native-exit={}",
+        json!({
+            "pod_uid": uid, "allocation_uid": initial.receipt.allocation_uid,
+            "runtime": original_native["info"]["runtimeType"],
+            "live_native_binding": bound,
+            "native_record_reclaimed_before_worker_reconnected": true,
+            "terminal_api_state_without_worker_retained": true,
+            "operator_restart_without_worker_retained": true,
+            "unauthorized_hold_removal_denied": true,
+            "early_control_acknowledgement_denied":true,
+            "receipt": expected, "pod_absent_before_ack": true,
+            "acknowledged_allocation_absent": true,
+            "owned_listeners_and_credentials_removed": true,
+        })
+    );
+}
+
+async fn put(node: &FixtureNode<'_>, name: &str, data: &[u8]) {
+    node.run(
+        &[
+            "sh",
+            "-ec",
+            "umask 077; set -C; cat > \"$1\"",
+            "fixture",
+            &format!("{ROOT}/{name}"),
+        ],
+        Some(data),
+    )
+    .await;
+}
+
+async fn start_operator(node: &FixtureNode<'_>, executable: &str) {
+    let setup = format!(
+        "umask 077; echo \"$$\" > {ROOT}/operator.pid; exec \"$@\" >> {ROOT}/operator.log 2>&1"
+    );
+    let start = tokio::process::Command::new("docker")
+        .args([
+            "exec",
+            "-d",
+            node.node,
+            "sh",
+            "-ec",
+            &setup,
+            "fixture",
+            executable,
+            "run",
+            "--scope",
+            &format!("{ROOT}/scope.json"),
+            "--kubeconfig",
+            &format!("{ROOT}/operator.json"),
+            "--exit-routes",
+            &format!("{ROOT}/routes.json"),
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(start.status.success());
+    let check = format!("test \"$(readlink /proc/$(cat {ROOT}/operator.pid)/exe)\" = \"$1\"");
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if node_output(
+                node.node,
+                &["sh", "-ec", &check, "fixture", executable],
+                None,
+            )
+            .await
+            .status
+            .success()
+            {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("exit operator did not start");
+}
+
+async fn stop_operator(node: &FixtureNode<'_>, executable: &str) {
+    let stop = format!(
+        "pid=$(cat {ROOT}/operator.pid); test \"$(readlink /proc/$pid/exe)\" = \"$1\"; kill -TERM \"$pid\"; i=0; while test -d \"/proc/$pid\"; do i=$((i+1)); test \"$i\" -lt 100; sleep 0.1; done; rm -- {ROOT}/operator.pid"
+    );
+    node.run(&["sh", "-ec", &stop, "fixture", executable], None)
+        .await;
+}

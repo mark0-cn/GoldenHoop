@@ -10,8 +10,8 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::{
-    AllocationIntent, AllocationObservation, AllocationPhase, AllocationReceipt, ControlError,
-    ControlReservations, ReservationRequest,
+    AllocationIntent, AllocationObservation, AllocationReceipt, ControlError, ControlReservations,
+    ReservationRequest,
 };
 
 pub const ALLOCATION_JOURNAL_SCHEMA: &str = include_str!("allocation-journal-v1.sql");
@@ -174,7 +174,8 @@ impl DurableReservations {
                 .as_ref()
                 .is_some_and(|receipt| !matches_intent(&intent, receipt))
             || collection.as_ref().is_some_and(|collected| {
-                receipt.as_ref() != Some(&collected.receipt) || !is_api_collection(collected)
+                receipt.as_ref() != Some(&collected.receipt)
+                    || !is_api_collection(collected, &intent)
             })
             || receipt.is_some()
                 != matches!(
@@ -276,7 +277,7 @@ impl DurableReservations {
             DurablePhase::Collecting => {
                 let receipt = row.receipt.as_ref().ok_or(JournalError::Corrupt)?;
                 let observed = Box::pin(self.control.observe(&row.intent, receipt)).await?;
-                if is_api_collection(&observed) {
+                if is_api_collection(&observed, &row.intent) {
                     self.commit(
                         self.query(
                             "UPDATE goldenhoop_kube_allocations_v1
@@ -414,6 +415,7 @@ fn matching_request(
         || spec.cpu_millis != request.cpu_millis
         || spec.memory_mib != request.memory_mib
         || spec.expires_at != request.expires_at
+        || spec.confirm_native_exit != request.confirm_native_exit
     {
         return Err(JournalError::Conflict);
     }
@@ -428,13 +430,13 @@ fn matches_intent(intent: &AllocationIntent, receipt: &AllocationReceipt) -> boo
         && Some(receipt.submission_id) == intent.spec.submission_id
 }
 
-fn is_api_collection(observation: &AllocationObservation) -> bool {
+fn is_api_collection(observation: &AllocationObservation, intent: &AllocationIntent) -> bool {
     observation.deletion_requested
         && observation.pod_object_collected
         && observation
             .status
             .as_ref()
-            .is_some_and(|status| status.phase == AllocationPhase::Collected)
+            .is_some_and(|status| status.closed(&intent.spec))
 }
 
 async fn database<T>(

@@ -14,6 +14,20 @@ impl Cri {
         &mut self,
         target: &InventoryTarget,
     ) -> Result<NodeInventory, NodeExecError> {
+        self.sample(target).await.map(|(inventory, _)| inventory)
+    }
+
+    pub(crate) async fn terminal_inventory(
+        &mut self,
+        target: &InventoryTarget,
+    ) -> Result<bool, NodeExecError> {
+        self.sample(target).await.map(|(_, terminal)| terminal)
+    }
+
+    async fn sample(
+        &mut self,
+        target: &InventoryTarget,
+    ) -> Result<(NodeInventory, bool), NodeExecError> {
         let uid = target.pod_uid.to_string();
         // Select by UID, then check name and namespace independently. Narrowing
         // the server filter further would hide inconsistent identity records.
@@ -70,6 +84,7 @@ impl Cri {
             ready_sandboxes += u32::from(sandbox.state == SANDBOX_READY);
         }
         let mut running_containers = 0;
+        let mut exited_containers = 0;
         for container in &containers.items {
             if !native_id(&container.id)
                 || !ids.insert(container.id.as_str())
@@ -85,15 +100,20 @@ impl Cri {
                 return Err(NodeExecError::RuntimeIdentity);
             }
             running_containers += u32::from(container.state == CONTAINER_RUNNING);
+            exited_containers += usize::from(container.state == CONTAINER_EXITED);
         }
-        Ok(NodeInventory {
-            pod_uid: target.pod_uid,
-            node: target.node.clone(),
-            sandboxes: sandboxes.items.len() as u32,
-            ready_sandboxes,
-            containers: containers.items.len() as u32,
-            running_containers,
-        })
+        let terminal = ready_sandboxes == 0 && containers.items.len() == exited_containers;
+        Ok((
+            NodeInventory {
+                pod_uid: target.pod_uid,
+                node: target.node.clone(),
+                sandboxes: sandboxes.items.len() as u32,
+                ready_sandboxes,
+                containers: containers.items.len() as u32,
+                running_containers,
+            },
+            terminal,
+        ))
     }
 }
 
