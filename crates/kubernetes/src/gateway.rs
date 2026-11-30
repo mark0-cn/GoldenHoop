@@ -140,6 +140,7 @@ impl KubernetesDriver {
                     Capability::Commands,
                     Capability::Files,
                     Capability::NetworkIsolation,
+                    Capability::WarmPool,
                 ]
                 .into()
             } else {
@@ -155,6 +156,21 @@ impl KubernetesDriver {
             reason: (!available)
                 .then(|| "original Kubernetes agent readiness and cleanup are unconfirmed".into()),
         }
+    }
+
+    pub fn validate_launch_request(&self, request: &CreateSandbox) -> Result<(), ApiError> {
+        goldenhoop_core::validate_create(&self.snapshot(), request)?;
+        if request.image != self.image
+            || request.resources.pids != self.pid_limit
+            || request.resources.cpu_millis < 50
+            || request.resources.memory_bytes < 32 * MIB
+            || !request.resources.memory_bytes.is_multiple_of(MIB)
+        {
+            return Err(invalid(
+                "Kubernetes requires the pinned image, fixed Pod task limit and integral MiB resources",
+            ));
+        }
+        Ok(())
     }
 
     fn handle(&self, row: &DurableReservation) -> Result<RuntimeHandle, ApiError> {
@@ -418,18 +434,13 @@ impl RuntimeDriver for KubernetesDriver {
         sandbox: &Sandbox,
         request: &CreateSandbox,
     ) -> Result<RuntimeHandle, ApiError> {
-        goldenhoop_core::validate_create(&self.snapshot(), request)?;
+        self.validate_launch_request(request)?;
         if sandbox.profile != KUBERNETES_GVISOR
             || sandbox.image != request.image
             || sandbox.resources != request.resources
-            || request.image != self.image
-            || request.resources.pids != self.pid_limit
-            || request.resources.cpu_millis < 50
-            || request.resources.memory_bytes < 32 * MIB
-            || !request.resources.memory_bytes.is_multiple_of(MIB)
         {
             return Err(invalid(
-                "Kubernetes requires the pinned image, fixed Pod task limit and integral MiB resources",
+                "Kubernetes sandbox differs from its original request",
             ));
         }
         let memory_mib = u32::try_from(request.resources.memory_bytes / MIB)

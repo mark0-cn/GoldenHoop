@@ -201,9 +201,13 @@ async fn authorize(
     if !key.permissions.contains(&required) {
         return Err(denied());
     }
-    if pattern == "/v1/sandbox-batches" || pattern == "/v1/sandbox-batches/{id}" {
-        // A batch can disclose or stop several siblings at once. A grant
-        // for one sandbox cannot authorize operations on the whole batch.
+    if pattern == "/v1/sandbox-batches"
+        || pattern == "/v1/sandbox-batches/{id}"
+        || pattern == "/v1/sandbox-pools"
+        || pattern.starts_with("/v1/sandbox-pools/{id}")
+    {
+        // Managing multiple sandboxes or taking new capacity requires an
+        // installation-wide grant, even if each claimed sandbox is scoped.
         if !matches!(key.resources, KeyResources::All) {
             return Err(denied());
         }
@@ -326,7 +330,9 @@ pub async fn authenticate(
         };
     let (principal, target, sandbox, error) = match principal {
         Ok(principal) => {
-            if let Some(key) = &principal.key {
+            if let Err(error) = public_pool_visibility(&auth.store, &pattern, request.uri()).await {
+                (principal, None, None, Some(error))
+            } else if let Some(key) = &principal.key {
                 match authorize(&auth.store, key, &pattern, request.method(), request.uri()).await {
                     Ok((target, sandbox)) => (principal, target, sandbox, None),
                     Err(error) => (principal, None, None, Some(error)),
@@ -434,4 +440,28 @@ pub async fn authenticate(
         response = Response::from_parts(parts, Body::from_stream(stream));
     }
     response
+}
+
+async fn public_pool_visibility(
+    store: &Store,
+    pattern: &str,
+    uri: &axum::http::Uri,
+) -> Result<(), ApiError> {
+    let sandbox = pattern.starts_with("/v1/sandboxes/{id}");
+    if sandbox || pattern == "/v1/operations/{id}" {
+        let id = uri
+            .path()
+            .split('/')
+            .nth(3)
+            .and_then(|raw| Uuid::parse_str(raw).ok())
+            .ok_or_else(|| {
+                ApiError::new(ErrorCode::InvalidRequest, "invalid resource identifier")
+            })?;
+        if sandbox {
+            store.require_public_sandbox(id).await?;
+        } else {
+            store.require_public_pool_operation(id).await?;
+        }
+    }
+    Ok(())
 }

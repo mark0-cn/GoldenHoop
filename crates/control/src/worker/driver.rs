@@ -34,6 +34,13 @@ pub struct RuntimeSetup {
 
 #[async_trait]
 pub(super) trait WorkerDriver: SandboxRuntime {
+    fn validate_warm_template(&self, _request: &CreateSandbox) -> Result<(), ApiError> {
+        Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "this runtime does not support warm sandbox pools",
+        ))
+    }
+
     /// A durable reservation may be acknowledged before the guest is ready.
     fn create_requires_observation(&self) -> bool {
         false
@@ -146,6 +153,10 @@ impl WorkerDriver for DockerDriver {
 #[cfg(all(target_os = "linux", feature = "kubernetes"))]
 #[async_trait]
 impl WorkerDriver for goldenhoop_kubernetes::KubernetesDriver {
+    fn validate_warm_template(&self, request: &CreateSandbox) -> Result<(), ApiError> {
+        self.validate_launch_request(request)
+    }
+
     fn create_requires_observation(&self) -> bool {
         true
     }

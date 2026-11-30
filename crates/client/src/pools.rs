@@ -1,0 +1,106 @@
+use super::*;
+
+const PATH: &str = "v1/sandbox-pools";
+
+impl Client {
+    pub async fn create_pool(&self, request: &CreateSandboxPool, key: &str) -> Result<SandboxPool> {
+        let encode =
+            |spec| serde_json::to_value(spec).map_err(|_| Error::Protocol("invalid pool template"));
+        let submitted = encode(request)?;
+        let response = self
+            .send(Method::POST, PATH, Some(submitted.clone()), Some(key))
+            .await?;
+        let pool = check_pool(Self::json(response).await?, None, false)?;
+        if encode(&pool.spec)? != submitted {
+            return Err(Error::Protocol(
+                "pool response differs from submitted template",
+            ));
+        }
+        Ok(pool)
+    }
+
+    pub async fn pool(&self, id: Uuid) -> Result<SandboxPool> {
+        check_pool(self.get(&format!("{PATH}/{id}")).await?, Some(id), false)
+    }
+
+    pub async fn pools(&self, after: Option<Uuid>, limit: u32) -> Result<SandboxPoolPage> {
+        let mut path = format!("{PATH}?limit={limit}");
+        if let Some(after) = after {
+            path.push_str(&format!("&after={after}"));
+        }
+        let page: SandboxPoolPage = self.get(&path).await?;
+        if page.items.len() > limit as usize {
+            return Err(Error::Protocol("pool page exceeds request"));
+        }
+        let mut last = after;
+        let mut items = Vec::with_capacity(page.items.len());
+        for pool in page.items {
+            let pool = check_pool(pool, None, false)?;
+            if last.is_some_and(|id| pool.id <= id) {
+                return Err(Error::Protocol("pool page changed cursor order"));
+            }
+            last = Some(pool.id);
+            items.push(pool);
+        }
+        if page
+            .next_cursor
+            .is_some_and(|id| items.last().map(|pool| pool.id) != Some(id))
+        {
+            return Err(Error::Protocol("invalid next pool cursor"));
+        }
+        Ok(SandboxPoolPage {
+            items,
+            next_cursor: page.next_cursor,
+        })
+    }
+
+    pub async fn claim_pool(&self, id: Uuid, key: &str) -> Result<SandboxPoolClaim> {
+        let response = self
+            .send(
+                Method::POST,
+                &format!("{PATH}/{id}/claims"),
+                None,
+                Some(key),
+            )
+            .await?;
+        let claim: SandboxPoolClaim = Self::json(response).await?;
+        let sandbox = &claim.allocation.sandbox;
+        let operation = &claim.allocation.operation;
+        if claim.pool_id != id
+            || sandbox.id.is_nil()
+            || operation.id.is_nil()
+            || operation.resource_id != sandbox.id
+            || operation.state != OperationState::Succeeded
+            || claim.claimed_at < sandbox.created_at
+            || claim.claimed_at >= sandbox.expires_at
+        {
+            return Err(Error::Protocol("invalid original pool claim"));
+        }
+        Ok(claim)
+    }
+
+    pub async fn retire_pool(&self, id: Uuid, key: &str) -> Result<SandboxPool> {
+        let reply = self
+            .send(Method::DELETE, &format!("{PATH}/{id}"), None, Some(key))
+            .await?;
+        check_pool(Self::json(reply).await?, Some(id), true)
+    }
+}
+
+fn check_pool(pool: SandboxPool, expected: Option<Uuid>, retiring: bool) -> Result<SandboxPool> {
+    if pool.id.is_nil()
+        || expected.is_some_and(|id| pool.id != id)
+        || !(1..=MAX_SANDBOX_POOL_IDLE).contains(&pool.spec.idle_replicas)
+        || u64::from(pool.ready) + u64::from(pool.starting) + u64::from(pool.collecting)
+            > u64::from(pool.spec.idle_replicas)
+        || (retiring && pool.retired_at.is_none())
+        || pool
+            .retired_at
+            .is_some_and(|at| at < pool.created_at || pool.ready != 0)
+    {
+        return Err(Error::Protocol(
+            "invalid pool identity, lifecycle or counts",
+        ));
+    }
+    Ok(pool)
+}

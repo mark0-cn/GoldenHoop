@@ -1,5 +1,21 @@
 # Progress
 
+The public warm pool keeps ready Kubernetes gVisor sandboxes private
+until assignment. Competing claims for one slot produced one assignment.
+Its key returned the same sandbox and create operation after the pool
+replenished and after retirement.
+
+The [real kind evidence](evidence/m5-kubernetes-public-warm-pool-kind.json)
+records a refused claim after the Worker's readiness observation expired.
+A replacement Worker observed the original allocation and Pod, and the
+claim preserved their absolute expiry. The next claim used a new Pod with
+an independent workspace. Retirement collected the unused standby while
+the two assigned Pods remained available for ordinary sandbox cleanup.
+PostgreSQL confirmed all twelve original exits in the combined pool,
+batch, and Gateway fixture. Temporary fixture resources are gone.
+Kata, node VMs, volumes, the cluster control store, and full M5 acceptance
+are still open.
+
 The public sandbox batch API admits up to 16 independent members in one
 control transaction. It reserves aggregate quota and keeps the same member
 and operation IDs on retries. Users can stop the whole batch or any member
@@ -12,8 +28,7 @@ restart. A quota rejection added no reservations, each workspace stayed
 independent, and stopping one sandbox preserved its siblings. Whole-batch
 stop collected the original Pods and allocation objects, and PostgreSQL
 recorded the original native exit receipts. The fixture and its access
-files were removed. Warm pools, Kata, node VMs, volumes, the cluster control
-store and full M5 acceptance are open.
+files were removed.
 
 The public Gateway now registers the opt-in `kubernetes-gvisor` worker only
 after observing a real Agent and collecting the original startup probe.

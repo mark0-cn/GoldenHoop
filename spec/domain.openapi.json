@@ -207,7 +207,8 @@
           "gpu",
           "artifacts",
           "diagnostics",
-          "template_startup"
+          "template_startup",
+          "warm_pool"
         ]
       },
       "CleanupState": {
@@ -717,6 +718,33 @@
             "format": "int32",
             "maximum": 16,
             "minimum": 1
+          },
+          "template": {
+            "$ref": "#/components/schemas/CreateSandbox"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateSandboxPool": {
+        "type": "object",
+        "description": "Run an immutable template before assignment, with a fixed native expiry.",
+        "required": [
+          "template",
+          "idle_replicas",
+          "min_remaining_seconds"
+        ],
+        "properties": {
+          "idle_replicas": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 8,
+            "minimum": 1
+          },
+          "min_remaining_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Minimum usable lifetime left on the original instance at claim time.",
+            "minimum": 0
           },
           "template": {
             "$ref": "#/components/schemas/CreateSandbox"
@@ -1554,6 +1582,110 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Sandbox"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "SandboxPool": {
+        "type": "object",
+        "required": [
+          "id",
+          "spec",
+          "created_at",
+          "ready",
+          "starting",
+          "collecting",
+          "claimed"
+        ],
+        "properties": {
+          "claimed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "collecting": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "ready": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "refill_error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ApiError"
+              }
+            ]
+          },
+          "retired_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/CreateSandboxPool"
+          },
+          "starting": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "SandboxPoolClaim": {
+        "type": "object",
+        "required": [
+          "pool_id",
+          "claimed_at",
+          "allocation"
+        ],
+        "properties": {
+          "allocation": {
+            "$ref": "#/components/schemas/SandboxCreated"
+          },
+          "claimed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "pool_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "SandboxPoolPage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SandboxPool"
             }
           },
           "next_cursor": {

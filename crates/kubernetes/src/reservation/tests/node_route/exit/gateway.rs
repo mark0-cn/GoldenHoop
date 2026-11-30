@@ -5,6 +5,7 @@ use kube::api::ListParams;
 use super::*;
 
 mod batch;
+mod pool;
 
 const HTTP: &str = "http://127.0.0.1:38182";
 const STORE: &str = "/run/goldenhoop-gateway-contract/public.sqlite";
@@ -243,6 +244,9 @@ pub(super) async fn verify(
         assert_eq!(cli, "/usr/local/bin/goldenhoop");
         Box::pin(batch::verify(node, fixture, &api, executable, &cli, image)).await;
     }
+    if env::var("GH_KIND_WARM_POOL").as_deref() == Ok("1") {
+        Box::pin(pool::verify(node, fixture, &api, executable, image)).await;
+    }
     stop_worker(node, executable, "-INT").await;
     println!(
         "goldenhoop-kubernetes-public-gateway={}",
@@ -321,6 +325,23 @@ fn identifiers(created: &Value) -> (String, &str, &str) {
 
 fn allocation_name(id: &str) -> String {
     format!("ghp-{}", Uuid::parse_str(id).unwrap().simple())
+}
+
+async fn invoke_cli(node: &FixtureNode<'_>, cli: &str, group: &str, args: &[&str]) -> Value {
+    let mut command = vec![
+        "sh",
+        "-ec",
+        "f=$1; shift; export GOLDENHOOP_API_TOKEN=\"$(tr -d '\r\n' < \"$f\")\"; exec \"$@\"",
+        "fixture",
+        TOKEN,
+        cli,
+        "--endpoint",
+        HTTP,
+        group,
+    ];
+    command.extend_from_slice(args);
+    let output = node.run(&command, None).await;
+    serde_json::from_slice(&output.stdout).unwrap()
 }
 
 struct Gateway<'a>(&'a FixtureNode<'a>);

@@ -24,6 +24,7 @@ mod contexts;
 mod credentials;
 mod isolated;
 mod network_policy;
+mod pools;
 mod security;
 mod sessions;
 mod snapshots;
@@ -122,6 +123,17 @@ pub fn router_with_vault(
             "/v1/sandbox-batches/{id}",
             get(batches::inspect).delete(batches::terminate),
         )
+        .route(
+            "/v1/sandbox-pools",
+            get(pools::list)
+                .post(pools::create)
+                .layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/v1/sandbox-pools/{id}",
+            get(pools::inspect).delete(pools::retire),
+        )
+        .route("/v1/sandbox-pools/{id}/claims", post(pools::claim))
         .route("/v1/volumes", get(volumes::list).post(volumes::create))
         .route(
             "/v1/volumes/{id}",

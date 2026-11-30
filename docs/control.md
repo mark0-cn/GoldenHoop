@@ -43,6 +43,8 @@ All requests require `Authorization: Bearer <token>`. JSON DTO schemas are in sp
 
 [Sandbox batches](sandbox-batches.md) submit and stop multiple sandbox
 intents in one control transaction and expose each member's operations.
+[Warm pools](sandbox-pools.md) keep private ready instances and turn each
+of them into an ordinary public sandbox at most once.
 
 | Method | Path | Result |
 | --- | --- | --- |

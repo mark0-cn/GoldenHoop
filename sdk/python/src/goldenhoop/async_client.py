@@ -24,8 +24,9 @@ from ._isolated import check_scope, check_isolated_created
 from ._network import policy_state, policy_request, policy_change
 from . import _credentials, _snapshots
 from ._protocol import CreateSnapshot, RestoreSnapshot
-from . import _batches
+from . import _batches, _pools
 from ._batches import CreateSandboxBatch
+from ._pools import CreateSandboxPool
 
 
 class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
@@ -153,6 +154,30 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
         bid = identity(batch_id)
         value = await self._request("DELETE", f"v1/sandbox-batches/{bid}", key=key)
         return _batches.record(value, bid, stopping=True)
+
+    async def create_pool(self, request: CreateSandboxPool | Json, key: str) -> Json:
+        submitted = _pools.request(request)
+        value = await self._request("POST", "v1/sandbox-pools", submitted, key=key)
+        return _pools.record(value, submitted=submitted)
+
+    async def pool(self, pool_id: str) -> Json:
+        pid = identity(pool_id)
+        return _pools.record(await self._request("GET", f"v1/sandbox-pools/{pid}"), pid)
+
+    async def pools(self, after: str | None = None, limit: int = 20) -> Json:
+        after = identity(after) if after is not None else None
+        params = {"limit": limit, **({"after": after} if after is not None else {})}
+        return _pools.page(await self._request("GET", "v1/sandbox-pools", params=params), after, limit)
+
+    async def claim_pool(self, pool_id: str, key: str) -> Json:
+        pid = identity(pool_id)
+        value = await self._request("POST", f"v1/sandbox-pools/{pid}/claims", key=key)
+        return _pools.claim(value, pid)
+
+    async def retire_pool(self, pool_id: str, key: str) -> Json:
+        pid = identity(pool_id)
+        value = await self._request("DELETE", f"v1/sandbox-pools/{pid}", key=key)
+        return _pools.record(value, pid, retiring=True)
 
     async def create_isolated_session(self, parent_id: str, request: CreateIsolatedSession | Json, key: str) -> Json:
         parent_id, request = identity(parent_id), body(request)
