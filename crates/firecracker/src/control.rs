@@ -3,8 +3,10 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 mod rootfs;
+mod volume_barrier;
 pub mod volume_boot;
 pub use rootfs::{GuestFilesystemState, GuestRootFilesystem, GuestRootfsBarrierInfo};
+pub use volume_barrier::{GuestVolumeBarrierInfo, GuestVolumeBarrierOperation};
 
 pub const GUEST_CONTROL_VERSION: u16 = 3;
 
@@ -12,13 +14,38 @@ pub const GUEST_CONTROL_VERSION: u16 = 3;
 #[serde(tag = "guest_control", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GuestControlRequest {
     Info,
-    Quiesce { generation: Uuid, barrier: Uuid },
-    BarrierStatus { generation: Uuid, barrier: Uuid },
-    Thaw { generation: Uuid, barrier: Uuid },
-    TransferAuthority { transfer: GuestAuthorityTransfer },
-    RootfsQuiesce { generation: Uuid, barrier: Uuid },
-    RootfsStatus { generation: Uuid, barrier: Uuid },
-    RootfsThaw { generation: Uuid, barrier: Uuid },
+    Quiesce {
+        generation: Uuid,
+        barrier: Uuid,
+    },
+    BarrierStatus {
+        generation: Uuid,
+        barrier: Uuid,
+    },
+    Thaw {
+        generation: Uuid,
+        barrier: Uuid,
+    },
+    TransferAuthority {
+        transfer: GuestAuthorityTransfer,
+    },
+    RootfsQuiesce {
+        generation: Uuid,
+        barrier: Uuid,
+    },
+    RootfsStatus {
+        generation: Uuid,
+        barrier: Uuid,
+    },
+    RootfsThaw {
+        generation: Uuid,
+        barrier: Uuid,
+    },
+    VolumeBarrier {
+        generation: Uuid,
+        barrier: Uuid,
+        operation: GuestVolumeBarrierOperation,
+    },
 }
 
 /// Native RPCs are scoped at the guest admission boundary. Raw workload-agent

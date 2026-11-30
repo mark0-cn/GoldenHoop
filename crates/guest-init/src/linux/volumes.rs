@@ -7,7 +7,7 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, Read},
     os::{
-        fd::AsRawFd,
+        fd::{AsRawFd, FromRawFd},
         unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
@@ -228,6 +228,59 @@ pub(super) struct MountedVolumes {
     blocks: Vec<Block>,
 }
 impl MountedVolumes {
+    /// Open ordinary directory descriptors from PID1's original O_PATH pins.
+    /// The request never supplies a host or guest pathname for a freeze ioctl.
+    pub(super) fn writable_snapshot_mounts(
+        &self,
+        original: &GuestVolumeMountReport,
+    ) -> io::Result<Vec<Option<File>>> {
+        if !crate::is_guest_init_context() || &self.observe()? != original {
+            return Err(invalid(
+                "volume freeze requires the original PID1 mount set",
+            ));
+        }
+        self.mounted
+            .iter()
+            .zip(&original.mounts)
+            .map(|(held, mount)| {
+                if mount.device.read_only {
+                    return Ok(None);
+                }
+                // SAFETY: the pinned mount descriptor and static name are valid.
+                let fd = unsafe {
+                    libc::openat(
+                        held.as_raw_fd(),
+                        c".".as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if fd < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // SAFETY: successful openat returns a new owned descriptor.
+                let file = unsafe { File::from_raw_fd(fd) };
+                let pinned = held.metadata()?;
+                let new = file.metadata()?;
+                let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
+                // SAFETY: the live descriptor and output allocation are valid.
+                if unsafe { libc::fstatfs(file.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let filesystem = unsafe { filesystem.assume_init() };
+                if mount_id(&file)? != mount.mount_id
+                    || (new.dev(), new.ino()) != (pinned.dev(), pinned.ino())
+                    || i128::from(filesystem.f_type) != 0xef53
+                    || flags(&file)? & libc::ST_RDONLY != 0
+                {
+                    return Err(invalid(
+                        "volume freeze descriptor is not the original writable ext4 mount",
+                    ));
+                }
+                Ok(Some(file))
+            })
+            .collect()
+    }
+
     pub(super) fn observe(&self) -> io::Result<GuestVolumeMountReport> {
         // Holding each original mount FD prevents legacy mount-ID reuse during
         // this PID1 lifetime. No persisted report grants host mount authority.

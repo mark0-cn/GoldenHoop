@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 const LIMIT: Duration = Duration::from_secs(10);
 mod rootfs;
+mod volume;
 
 pub(super) struct Admission {
     open: AtomicBool,
@@ -92,6 +93,7 @@ impl Admission {
 struct State {
     active: Option<GuestBarrierInfo>,
     rootfs: Option<rootfs::Active>,
+    volume: Option<volume::Active>,
     // A resumed operation cannot become a fresh capture with a stale identifier.
     // Bounded by refusal rather than forgetting earlier acknowledgements.
     seen: HashSet<Uuid>,
@@ -99,6 +101,17 @@ struct State {
     transfers: HashMap<Uuid, GuestAuthorityTransfer>,
 }
 impl State {
+    fn memory_barrier_active(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|info| info.phase != GuestBarrierPhase::Resumed)
+    }
+
+    fn disk_barrier_active(&self) -> bool {
+        self.rootfs.as_ref().is_some_and(rootfs::Active::blocks)
+            || self.volume.as_ref().is_some_and(volume::Active::blocks)
+    }
+
     fn plan_transfer(
         &self,
         transfer: &GuestAuthorityTransfer,
@@ -178,9 +191,9 @@ impl Barrier {
         transfer: GuestAuthorityTransfer,
     ) -> io::Result<GuestAuthorityInfo> {
         let mut state = self.state.lock().await;
-        if state.rootfs.as_ref().is_some_and(rootfs::Active::blocks) {
+        if state.disk_barrier_active() {
             return Err(invalid(
-                "authority transfer is fenced by the active rootfs barrier",
+                "authority transfer is fenced by an active filesystem barrier",
             ));
         }
         let generation = self.generation().await;
@@ -281,14 +294,15 @@ impl Barrier {
             | GuestControlRequest::TransferAuthority { .. }
             | GuestControlRequest::RootfsQuiesce { .. }
             | GuestControlRequest::RootfsStatus { .. }
-            | GuestControlRequest::RootfsThaw { .. } => {
+            | GuestControlRequest::RootfsThaw { .. }
+            | GuestControlRequest::VolumeBarrier { .. } => {
                 return Err(invalid("not a guest barrier request"));
             }
         };
         let mut state = self.state.lock().await;
-        if state.rootfs.as_ref().is_some_and(rootfs::Active::blocks) {
+        if state.disk_barrier_active() {
             return Err(invalid(
-                "memory barrier is fenced by the active rootfs barrier",
+                "memory barrier is fenced by an active filesystem barrier",
             ));
         }
         if generation.is_nil() || barrier.is_nil() || self.generation().await != Some(generation) {
@@ -392,6 +406,14 @@ impl Barrier {
     ) -> io::Result<goldenhoop_firecracker::control::GuestRootfsBarrierInfo> {
         rootfs::request(self, request).await
     }
+
+    pub(super) async fn volume_request(
+        &self,
+        request: GuestControlRequest,
+        mounted: &super::volumes::MountedVolumes,
+    ) -> io::Result<goldenhoop_firecracker::control::GuestVolumeBarrierInfo> {
+        volume::request(self, request, mounted).await
+    }
 }
 
 fn bounded_read(path: &str) -> io::Result<String> {
@@ -444,6 +466,19 @@ async fn set_frozen(value: bool) -> io::Result<()> {
     }
     Ok(())
 }
+
+fn change_filesystem_freeze(file: &File, freeze: bool) -> io::Result<()> {
+    // Linux UAPI fs.h: _IOWR('X', 119/120, int). libc's encoder also
+    // selects the correct ioctl request type/architecture for GNU/musl.
+    let command = libc::_IOWR::<libc::c_int>(u32::from(b'X'), if freeze { 119 } else { 120 });
+    // SAFETY: fixed no-payload ioctls on an owned, verified guest mount.
+    // There is no async cancellation point inside the kernel dispatch.
+    if unsafe { libc::ioctl(file.as_raw_fd(), command, 0 as libc::c_ulong) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 fn sync_root() -> io::Result<()> {
     let root: File = OpenOptions::new()
         .read(true)

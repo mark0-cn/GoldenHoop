@@ -74,16 +74,7 @@ impl Root {
     }
     fn change(&self, freeze: bool) -> io::Result<()> {
         self.verify()?;
-        // Linux UAPI fs.h: _IOWR('X', 119/120, int). libc's encoder also
-        // selects the correct ioctl request type/architecture for GNU/musl.
-        let command = libc::_IOWR::<libc::c_int>(u32::from(b'X'), if freeze { 119 } else { 120 });
-        // SAFETY: fixed no-payload ioctls on the pinned, verified guest root.
-        // These calls have no await point; an uncertain/failed result remains
-        // fenced. The host RPC deadline does not undo an in-flight kernel call.
-        if unsafe { libc::ioctl(self.file.as_raw_fd(), command, 0 as libc::c_ulong) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        change_filesystem_freeze(&self.file, freeze)
     }
 }
 
@@ -210,13 +201,9 @@ pub(super) async fn request(
     if generation.is_nil() || id.is_nil() || barrier.generation().await != Some(generation) {
         return Err(invalid("rootfs barrier generation or identity differs"));
     }
-    if state
-        .active
-        .as_ref()
-        .is_some_and(|info| info.phase != GuestBarrierPhase::Resumed)
-    {
+    if state.memory_barrier_active() || state.volume.as_ref().is_some_and(volume::Active::blocks) {
         return Err(invalid(
-            "rootfs request is fenced by the active memory barrier",
+            "rootfs request is fenced by an active memory or data volume barrier",
         ));
     }
     if operation == Operation::Capture {
