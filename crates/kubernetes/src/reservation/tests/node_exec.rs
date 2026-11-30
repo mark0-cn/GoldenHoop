@@ -15,6 +15,7 @@ pub(super) async fn verify(
     name: &str,
     uid: &str,
     binary: &str,
+    fixture: &Fixture,
 ) -> Value {
     let server = node_output(
         node,
@@ -148,6 +149,7 @@ pub(super) async fn verify(
                 uid,
                 &scope,
                 &credentials,
+                fixture,
             ))
             .await,
         ),

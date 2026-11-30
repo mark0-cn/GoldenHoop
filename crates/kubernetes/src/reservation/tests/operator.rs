@@ -174,6 +174,7 @@ async fn recorded(fixture: &Fixture, name: &str) -> Pod {
         if let Some(AllocationStatus {
             phase: AllocationPhase::Recorded,
             pod_uid,
+            ..
         }) = allocation.status
         {
             let pod = fixture.pods.get(name).await.unwrap();

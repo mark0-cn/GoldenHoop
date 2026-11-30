@@ -1,5 +1,17 @@
 # Progress
 
+The Kubernetes operator now retains the original released Pod's node in its
+allocation receipt. The [two-node gVisor test](evidence/m5-kubernetes-node-inventory-kind.json)
+queried the trusted node over mTLS and observed one ready sandbox and one
+running container. After TTL and API object deletion, the same Pod UID still
+resolved to that node: CRI reported a retained sandbox record, zero ready
+sandboxes and zero running containers. The replacement UID, wrong worker,
+unregistered caller and unreachable worker all returned errors. The fixture
+listeners, credentials, nodes, volumes and images were removed.
+
+This is a point-in-time native inventory. A node teardown barrier, public
+Gateway integration and the rest of M5 still require verification.
+
 The Kubernetes control path now commits allocation decisions and collection
 receipts to PostgreSQL. The [real PostgreSQL and kind test](evidence/m5-postgres-reservation-kind.json)
 granted one create across two pools, discarded the Kubernetes write response,

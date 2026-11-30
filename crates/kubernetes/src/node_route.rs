@@ -1,4 +1,4 @@
-//! Private worker RPC for one guarded, synchronous execution on a placed Pod.
+//! Private worker RPC for execution and CRI observations of an original Pod.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -29,7 +29,9 @@ use tonic_prost::ProstCodec;
 use uuid::Uuid;
 
 use crate::{
-    NodeCommand, NodeExecError, NodeExit, Reconciler, cri::OUTPUT_LIMIT, reservation::dns_name,
+    NodeCommand, NodeExecError, NodeExit, Reconciler,
+    cri::{INVENTORY_LIMIT, OUTPUT_LIMIT},
+    reservation::dns_name,
 };
 
 mod server;
@@ -38,10 +40,12 @@ pub use server::NodeWorker;
 
 const SERVICE: &str = "goldenhoop.node.v1.NodeExecution";
 const METHOD: &str = "/goldenhoop.node.v1.NodeExecution/Execute";
+const OBSERVE_METHOD: &str = "/goldenhoop.node.v1.NodeExecution/Observe";
 const REQUEST_LIMIT: usize = 65536;
 const RESPONSE_LIMIT: usize = OUTPUT_LIMIT + 4096;
 const CONNECT_BUDGET: Duration = Duration::from_secs(5);
 const PLACEMENT_BUDGET: Duration = Duration::from_secs(12);
+const OBSERVE_BUDGET: Duration = Duration::from_secs(25);
 
 #[derive(Debug, Error)]
 pub enum RouteError {
@@ -61,6 +65,22 @@ pub enum RouteError {
     Unconfirmed,
     #[error("command output exceeds the supported result size")]
     OutputLimit,
+    #[error("node inventory observation was not confirmed")]
+    ObservationUnconfirmed,
+}
+
+/// Counts from two bounded reads of the original Pod UID at the trusted CRI
+/// socket. Empty counts are a sample of inventory, not a kubelet teardown
+/// barrier, a process exit status, or proof that nothing can start later.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeInventory {
+    pub pod_uid: Uuid,
+    pub node: String,
+    pub sandboxes: u32,
+    pub ready_sandboxes: u32,
+    pub containers: u32,
+    pub running_containers: u32,
 }
 
 /// An operator-supplied endpoint. Pod-controlled addresses are never used.
@@ -148,6 +168,85 @@ impl NodeRouter {
             reader,
             nodes,
             tls: Arc::new(tls),
+        })
+    }
+
+    /// Collect a fresh snapshot even after API object collection, while the
+    /// original allocation and its recorded placement are still retained.
+    pub async fn observe(
+        &self,
+        allocation: &str,
+        pod_uid: Uuid,
+    ) -> Result<NodeInventory, RouteError> {
+        let target = timeout(
+            PLACEMENT_BUDGET,
+            self.reader.inventory_target(allocation, pod_uid),
+        )
+        .await
+        .map_err(|_| RouteError::Placement)?
+        .map_err(|error| match error {
+            NodeExecError::Intent => RouteError::Intent,
+            _ => RouteError::Placement,
+        })?;
+        let destination = self.nodes.get(&target.node).ok_or(RouteError::Placement)?;
+        let channel = destination.connect(Arc::clone(&self.tls)).await?;
+        let mut grpc = Grpc::new(channel)
+            .max_encoding_message_size(REQUEST_LIMIT)
+            .max_decoding_message_size(4096);
+        timeout(CONNECT_BUDGET, grpc.ready())
+            .await
+            .map_err(|_| RouteError::Connection)?
+            .map_err(|_| RouteError::Connection)?;
+        let request_id = Uuid::new_v4().to_string();
+        let uid = target.pod_uid.to_string();
+        let mut request = Request::new(ObserveRequest {
+            request_id: request_id.clone(),
+            installation_id: self.reader.scope.installation_id.to_string(),
+            namespace: target.namespace,
+            namespace_uid: self.reader.scope.namespace_uid.clone(),
+            node: target.node.clone(),
+            allocation: target.allocation,
+            allocation_uid: target.allocation_uid.clone(),
+            pod_uid: uid.clone(),
+        });
+        request.set_timeout(OBSERVE_BUDGET);
+        let response: ObserveResponse = timeout(
+            OBSERVE_BUDGET,
+            grpc.unary(
+                request,
+                PathAndQuery::from_static(OBSERVE_METHOD),
+                ProstCodec::default(),
+            ),
+        )
+        .await
+        .map_err(|_| RouteError::ObservationUnconfirmed)?
+        .map_err(|status| match status.code() {
+            Code::PermissionDenied | Code::FailedPrecondition | Code::InvalidArgument => {
+                RouteError::Denied
+            }
+            Code::ResourceExhausted => RouteError::Busy,
+            _ => RouteError::ObservationUnconfirmed,
+        })?
+        .into_inner();
+        let sample = response.sample.ok_or(RouteError::ObservationUnconfirmed)?;
+        if response.request_id != request_id
+            || response.allocation_uid != target.allocation_uid
+            || response.pod_uid != uid
+            || response.node != target.node
+            || sample.sandboxes as usize > INVENTORY_LIMIT
+            || sample.containers as usize > INVENTORY_LIMIT
+            || sample.ready_sandboxes > sample.sandboxes
+            || sample.running_containers > sample.containers
+        {
+            return Err(RouteError::ObservationUnconfirmed);
+        }
+        Ok(NodeInventory {
+            pod_uid,
+            node: target.node,
+            sandboxes: sample.sandboxes,
+            ready_sandboxes: sample.ready_sandboxes,
+            containers: sample.containers,
+            running_containers: sample.running_containers,
         })
     }
 
@@ -320,4 +419,50 @@ struct ExecuteResponse {
     stdout: Vec<u8>,
     #[prost(bytes = "vec", tag = "6")]
     stderr: Vec<u8>,
+}
+
+#[derive(Message)]
+struct ObserveRequest {
+    #[prost(string, tag = "1")]
+    request_id: String,
+    #[prost(string, tag = "2")]
+    installation_id: String,
+    #[prost(string, tag = "3")]
+    namespace: String,
+    #[prost(string, tag = "4")]
+    namespace_uid: String,
+    #[prost(string, tag = "5")]
+    node: String,
+    #[prost(string, tag = "6")]
+    allocation: String,
+    #[prost(string, tag = "7")]
+    allocation_uid: String,
+    #[prost(string, tag = "8")]
+    pod_uid: String,
+}
+
+#[derive(Message)]
+struct ObserveResponse {
+    #[prost(string, tag = "1")]
+    request_id: String,
+    #[prost(string, tag = "2")]
+    allocation_uid: String,
+    #[prost(string, tag = "3")]
+    pod_uid: String,
+    #[prost(string, tag = "4")]
+    node: String,
+    #[prost(message, optional, tag = "5")]
+    sample: Option<InventorySample>,
+}
+
+#[derive(Message)]
+struct InventorySample {
+    #[prost(uint32, tag = "1")]
+    sandboxes: u32,
+    #[prost(uint32, tag = "2")]
+    ready_sandboxes: u32,
+    #[prost(uint32, tag = "3")]
+    containers: u32,
+    #[prost(uint32, tag = "4")]
+    running_containers: u32,
 }

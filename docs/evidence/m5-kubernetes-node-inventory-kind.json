@@ -1,0 +1,182 @@
+{
+  "schema": 1,
+  "result": "passed",
+  "scope": "Private mTLS node inventory by original Pod UID before and after Kubernetes API object collection",
+  "base_commit": "a163242f2ff40d12d3c6d6705121b286b708784a",
+  "observed_at_utc": "2026-11-30T16:16:53.4383366Z",
+  "git_source_blobs": {
+    "Cargo.lock": "5fde74c15b7c8e4702155b52e52141061d4418bd",
+    "Cargo.toml": "bd0bf0595d5ff5f28b459e4c52a48757cc39cd55",
+    "crates/kubernetes/Cargo.toml": "85283a3abb6bb8cb13726f79380d2c25505f2341",
+    "crates/kubernetes/src/admission.rs": "58bb259ba53326b39eb36faa51d35f36b5b33928",
+    "crates/kubernetes/src/allocation-journal-v1.sql": "a37bf626605310b45f4ceee79cb07c60c8546def",
+    "crates/kubernetes/src/bin/node_exec.rs": "b480dc74c5e63ec7dc222bedf91cd4618ca2fd4c",
+    "crates/kubernetes/src/bin/node_route.rs": "c5a3fe9b5dee1af6ce6101b7500f23272491e115",
+    "crates/kubernetes/src/bin/operator.rs": "8d004d8a5ef2db2826c5e9465dc3f0e7fc57bff5",
+    "crates/kubernetes/src/bin/runtime_guard.rs": "aac35fde49d3d7619b370d3e1a6b22095b179ba3",
+    "crates/kubernetes/src/control_admission.rs": "e044aef2fde79b50e06af2068e229e0dedc6f97b",
+    "crates/kubernetes/src/control.rs": "fea5a183ea4d06678fbaf6212651274668ac90b4",
+    "crates/kubernetes/src/cri.rs": "a7fa189d1796c6b1a428e8d8fc60530efda202f9",
+    "crates/kubernetes/src/cri/inventory.rs": "29a520825660f7b0e8976139f19001268ce2f9fb",
+    "crates/kubernetes/src/durable.rs": "5968ec6ffb7c5fb59616446fb7482ec1970f44e2",
+    "crates/kubernetes/src/durable/tests.rs": "519d1be292b5e1ce5022325791a73801e970f1d5",
+    "crates/kubernetes/src/guard.rs": "de0bba1199e964d7ee30364220e500bbf0eda941",
+    "crates/kubernetes/src/lib.rs": "03d1e7c536855751f467a5657b82368105ae4a48",
+    "crates/kubernetes/src/network.rs": "98f90ad3fce9bec93b2537d4de07539be7840f44",
+    "crates/kubernetes/src/node_exec.rs": "13cb18bede37aa8f4278dd647ba821c410664e22",
+    "crates/kubernetes/src/node_route.rs": "cce00db8e3a8a7db96c9bf6b4f8be55484e17a2b",
+    "crates/kubernetes/src/node_route/server.rs": "2d5f730ed5261f264ceb6b9322723fc9d3f2a467",
+    "crates/kubernetes/src/operator.rs": "365286116c3df0046121ce1e73cfe286f14c81e3",
+    "crates/kubernetes/src/rbac.rs": "fc2e855b47d4990465e033f58033037f281980f3",
+    "crates/kubernetes/src/reservation.rs": "2e64fc5d619f58eea0b21baef492287ea40fc111",
+    "crates/kubernetes/src/reservation/execution.rs": "87b5fcc990e7137517e4200b642c92bf7f05dee1",
+    "crates/kubernetes/src/reservation/tests.rs": "78e3bd2198fcf5cf1459569a7f441107ed60990f",
+    "crates/kubernetes/src/reservation/tests/activation.rs": "1ddfe8321802a339e354c058ba5548197179300c",
+    "crates/kubernetes/src/reservation/tests/admission.rs": "d230852dbc62ad5cf596cba282b7c38a972731df",
+    "crates/kubernetes/src/reservation/tests/control.rs": "050fea9d9d3cf6af7a4d68d98ce4772beb9ef076",
+    "crates/kubernetes/src/reservation/tests/network.rs": "379241e9c132be819beec77d49f16bf51a638fae",
+    "crates/kubernetes/src/reservation/tests/node_exec.rs": "dddeed2efc2053506c7958e5828261e9bc24b9f4",
+    "crates/kubernetes/src/reservation/tests/node_route.rs": "d55330b026b0a77302bb7e2a0d571f03f69c0c93",
+    "crates/kubernetes/src/reservation/tests/operator.rs": "91cae92e53101799d87623298e7dccf601c5ce4d",
+    "images/kubernetes-guard/Dockerfile": "8c365ad96900c282569084f68a1ed45f00d4c62f",
+    "tests/fixtures/kubernetes-activation.Dockerfile": "f33c324d92c920b68e19921e4420ec0faaffad1f"
+  },
+  "fixture": {
+    "cluster": "gh-m5-route-mx3fiv05",
+    "containerd_config_version": 2,
+    "guard": "docker.io/library/goldenhoop-kube-inventory-guard@sha256:a662aa0a41e0ecaf005d01ecf030bc7ed6d4855f5ae9b71677616040bd6cb4a5",
+    "gvisor_sha512": "bd0c27a0ad9489d5df82bce740512311db01755e2bc5be66564bbdf8febddf8eec46881a1d02fc79f7b2d167b6a320dc7596259df4d20f2e8dcf36db2273e967",
+    "kind": "0.33.0",
+    "node_image": "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed",
+    "workload": "docker.io/library/goldenhoop-kube-inventory-probe@sha256:f3d54b26e0954b79ef07c84ef79f241e797ac7b7b757cfca556f5b2282c73796",
+    "kubernetes": "v1.36.4",
+    "containerd": "v2.3.4",
+    "gvisor": "release-20261123.2",
+    "runtime_handler": "runsc-loopback"
+  },
+  "node_binary_sha256": {
+    "goldenhoop-kube-node-exec": "6500e4eef76e51a6d6786750c726dbd0f4acadf8fbb15fe077c1cbc222793230",
+    "goldenhoop-kube-node-route": "3ce03e40d3808fc53e948875668751d7656b73d00a079e5e24a534fb8f92060b"
+  },
+  "observations": {
+    "container": "containerd://7b924903482b6fdd9e3e93cf4af1c34ab80a8f52f20735614c8baff7878a0a72",
+    "cri_runtime_type": "io.containerd.runsc.v1",
+    "cri_sandbox_after_TTL": "SANDBOX_NOTREADY",
+    "inactive_binding_kept_gate": true,
+    "namespace": "gh-reservations",
+    "node": "gh-m5-route-mx3fiv05-control-plane",
+    "node_execution": {
+      "foreign_uid_refused": true,
+      "nonzero": {
+        "exitCode": 7,
+        "podUid": "6252ec47-dad9-4b1d-a1eb-28de449a68fa",
+        "stderrBase64": "c3RkZXJy",
+        "stdoutBase64": "AP8="
+      },
+      "oversized_result_refused": true,
+      "reader_cannot_patch_pods_read_secrets_or_use_pod_exec": true,
+      "routed_execution": {
+        "authenticated_worker_with_other_node_identity_refused": true,
+        "controller_node": "gh-m5-route-mx3fiv05-worker",
+        "dispatch_count_after_denials_and_timeout": 1,
+        "execution_node": "gh-m5-route-mx3fiv05-control-plane",
+        "exit": {
+          "exitCode": 7,
+          "podUid": "6252ec47-dad9-4b1d-a1eb-28de449a68fa",
+          "stderrBase64": "cm91dGVk",
+          "stdoutBase64": "AP8="
+        },
+        "foreign_CA_refused": true,
+        "inventory_after_api_collection": {
+          "containers": 0,
+          "node": "gh-m5-route-mx3fiv05-control-plane",
+          "podUid": "6252ec47-dad9-4b1d-a1eb-28de449a68fa",
+          "readySandboxes": 0,
+          "runningContainers": 0,
+          "sandboxes": 1
+        },
+        "inventory_live": {
+          "containers": 2,
+          "node": "gh-m5-route-mx3fiv05-control-plane",
+          "podUid": "6252ec47-dad9-4b1d-a1eb-28de449a68fa",
+          "readySandboxes": 1,
+          "runningContainers": 1,
+          "sandboxes": 1
+        },
+        "inventory_replacement_uid_refused_and_left_unscheduled": true,
+        "inventory_unreachable_is_error": true,
+        "inventory_wrong_node_and_unregistered_client_refused": true,
+        "missing_node_mapping_refused": true,
+        "owned_listeners_and_fixture_credentials_removed": true,
+        "pod_uid": "6252ec47-dad9-4b1d-a1eb-28de449a68fa",
+        "same_CA_and_SAN_wrong_node_certificate_refused": true,
+        "same_CA_unregistered_client_refused": true,
+        "timeout_unconfirmed": true
+      },
+      "success": {
+        "exitCode": 0,
+        "podUid": "6252ec47-dad9-4b1d-a1eb-28de449a68fa",
+        "stderrBase64": "",
+        "stdoutBase64": "Zmlyc3Q="
+      },
+      "temporary_reader_kubeconfig_removed": true,
+      "timeout_unconfirmed": true,
+      "uid": "6252ec47-dad9-4b1d-a1eb-28de449a68fa"
+    },
+    "original_UID_collected_at_TTL": true,
+    "original_guard_completed": true,
+    "original_running_cri_containers_remaining": 0,
+    "restarted_controller_observed_same_workload": true,
+    "same_name_replacement_untouched": true,
+    "uid": "6252ec47-dad9-4b1d-a1eb-28de449a68fa",
+    "unauthorized_and_guard_change_denied": true,
+    "workload_socket_activity_observed": true
+  },
+  "checks": {
+    "format": "passed",
+    "windows_strict_crate_clippy_with_postgres": "passed",
+    "windows_crate_tests_with_postgres": "passed",
+    "linux_offline_all_targets_check_with_postgres": "passed",
+    "linux_node_binary_build": "passed",
+    "real_two_node_kind_gvisor": "passed"
+  },
+  "diagnosis": [
+    {
+      "attempt": 1,
+      "raw_test_log_sha256": "15ce44bff833a706d29ad984de9150496baffd9f868264da48c359aefb7ee754",
+      "result": "Windows debug test stack overflow before the runtime fixture; give this test a dedicated bounded stack."
+    },
+    {
+      "attempt": 2,
+      "raw_test_log_sha256": "ec0b6a390892f2a5aee6c59cce3d9898a8785245f05753d4998a119acefaa3e6",
+      "result": "Startup probe timed out. The fixture had not established that its version 3 runtime table matched the image's containerd configuration file."
+    },
+    {
+      "attempt": 3,
+      "raw_test_log_sha256": "6b9aed0e1b8e0b53ecbff9ac2a69c93177c3f95788c0f856092fc776631b6675",
+      "result": "The next fixture aborted on the version preflight. The pinned kind image in fact uses configuration version 2."
+    },
+    {
+      "attempt": 4,
+      "raw_test_log_sha256": "6596c1d08d4a820aa2c6a404c70eb72a99e0d6e75c480d153d4d8db6816c5bb5",
+      "result": "Verified the active handler with CRI, but kubelet events proved that the partial archive extraction lacked gvisor-bin/gvisor_sentry. Install the complete pinned bundle."
+    }
+  ],
+  "raw_test_log_sha256": "338c374abaf171930f8b597116a7b02dadfa47763edac6067a5e37547e7b62c9",
+  "cleanup": {
+    "images_absent": [
+      "goldenhoop-kube-inventory-guard:mx3fiv05",
+      "goldenhoop-kube-inventory-probe:mx3fiv05"
+    ],
+    "nodes_absent": true,
+    "temporary_directory_absent": true,
+    "volumes_checked": [
+      "6adf5618ba9b85b0330719408a3f3f4250f6a56405de108f90fd5a5dc51665ff",
+      "9129cb01e6895f9c7f424dc83cf2314b9523a62672e8fd59d466de94bb2e1f7b"
+    ]
+  },
+  "limits": [
+    "Samples do not prove process exit status, a kubelet teardown barrier, or permission to reuse the allocation name.",
+    "The public Gateway path and complete M5 cluster gate were not exercised."
+  ]
+}

@@ -142,7 +142,13 @@ pub(super) async fn verify(admin: Config, fixture: &Fixture, image: &str) {
     );
     let (stop, task) = operator::start(account, scope.clone());
     timeout(Duration::from_secs(10), async {
-        while status(fixture, &name).await.phase != AllocationPhase::Released {
+        loop {
+            let observation = status(fixture, &name).await;
+            if observation.phase == AllocationPhase::Released
+                && observation.node_name.as_deref() == Some(node.as_str())
+            {
+                break;
+            }
             sleep(Duration::from_millis(100)).await;
         }
     })
@@ -158,7 +164,7 @@ pub(super) async fn verify(admin: Config, fixture: &Fixture, image: &str) {
     let node_execution = match env::var("GH_KIND_NODE_EXEC_BINARY") {
         Ok(binary) => Some(
             Box::pin(node_exec::verify(
-                &admin, &scope, &node, &name, &uid, &binary,
+                &admin, &scope, &node, &name, &uid, &binary, fixture,
             ))
             .await,
         ),

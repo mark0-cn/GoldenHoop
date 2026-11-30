@@ -21,6 +21,7 @@ pub(super) async fn verify(
     uid: &str,
     scope: &[u8],
     reader: &[u8],
+    fixture: &Fixture,
 ) -> Value {
     let cluster = node.strip_suffix("-control-plane").unwrap();
     assert!(cluster.starts_with("gh-m5-route-"));
@@ -130,7 +131,101 @@ pub(super) async fn verify(
         .await;
     assert_eq!(after["exitCode"], 0);
     assert_eq!(after["stdoutBase64"], "eA==");
+    let live = request.inventory(uid).await;
+    assert_eq!(live["podUid"], uid);
+    assert_eq!(live["node"], node);
+    assert_eq!(live["readySandboxes"], 1);
+    assert_eq!(live["runningContainers"], 1);
+    refused(
+        request.observe("wrong-node", "authorized", uid).await,
+        &["Denied"],
+    );
+    refused(
+        request.observe("valid", "unregistered", uid).await,
+        &["Denied"],
+    );
+    let mut replacement = fixture.pods.get(name).await.unwrap();
+    replacement.metadata = ObjectMeta {
+        name: Some(name.into()),
+        namespace: replacement.metadata.namespace.take(),
+        ..ObjectMeta::default()
+    };
+    replacement.status = None;
+    let spec = replacement.spec.as_mut().unwrap();
+    spec.node_name = None;
+    spec.scheduling_gates = Some(vec![PodSchedulingGate {
+        name: "fixture.goldenhoop.io/hold".into(),
+    }]);
+    timeout(Duration::from_secs(85), async {
+        loop {
+            let cr = fixture.allocations.get(name).await.unwrap();
+            if let Some(status) = cr.status.filter(|s| s.phase == AllocationPhase::Collected) {
+                assert_eq!(status.pod_uid.as_deref(), Some(uid));
+                assert_eq!(status.node_name.as_deref(), Some(node));
+                assert!(fixture.pods.get_opt(name).await.unwrap().is_none());
+                break;
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("original Pod API collection not observed");
+    let replacement = fixture
+        .pods
+        .create(&PostParams::default(), &replacement)
+        .await
+        .unwrap();
+    let replacement_uid = replacement.uid().unwrap();
+    assert_ne!(replacement_uid, uid);
+    refused(
+        request
+            .observe("valid", "authorized", &replacement_uid)
+            .await,
+        &["Placement"],
+    );
+    let after_api_collection = timeout(Duration::from_secs(10), async {
+        loop {
+            let sample = request.inventory(uid).await;
+            assert_eq!(sample["podUid"], uid);
+            assert_eq!(sample["node"], node);
+            if sample["readySandboxes"] == 0 && sample["runningContainers"] == 0 {
+                return sample;
+            }
+            sleep(Duration::from_millis(150)).await;
+        }
+    })
+    .await
+    .expect("original native inventory did not settle");
+    let untouched = fixture.pods.get(name).await.unwrap();
+    assert_eq!(untouched.uid().as_deref(), Some(replacement_uid.as_str()));
+    assert!(untouched.spec.unwrap().node_name.is_none());
+    fixture
+        .pods
+        .delete(
+            name,
+            &DeleteParams {
+                grace_period_seconds: Some(0),
+                preconditions: Some(Preconditions {
+                    uid: Some(replacement_uid),
+                    resource_version: None,
+                }),
+                ..DeleteParams::default()
+            },
+        )
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(8), async {
+        while fixture.pods.get_opt(name).await.unwrap().is_some() {
+            sleep(Duration::from_millis(150)).await;
+        }
+    })
+    .await
+    .expect("inert replacement was not cleaned up");
     primary.stop().await;
+    refused(
+        request.observe("valid", "authorized", uid).await,
+        &["Connection"],
+    );
     other.stop().await;
 
     json!({
@@ -140,6 +235,11 @@ pub(super) async fn verify(
         "authenticated_worker_with_other_node_identity_refused":true,
         "same_CA_unregistered_client_refused":true, "foreign_CA_refused":true,
         "timeout_unconfirmed":true, "dispatch_count_after_denials_and_timeout":1,
+        "inventory_live": live,
+        "inventory_after_api_collection": after_api_collection,
+        "inventory_replacement_uid_refused_and_left_unscheduled": true,
+        "inventory_wrong_node_and_unregistered_client_refused": true,
+        "inventory_unreachable_is_error": true,
         "owned_listeners_and_fixture_credentials_removed": true,
     })
 }
@@ -261,6 +361,44 @@ struct FixtureRequest<'a> {
 }
 
 impl FixtureRequest<'_> {
+    async fn request(
+        &self,
+        action: &str,
+        routes: &str,
+        identity: &str,
+        uid: &str,
+        tail: &[&str],
+    ) -> std::process::Output {
+        let scope = format!("{DIR}/scope.json");
+        let reader = format!("{DIR}/reader.json");
+        let routes = format!("{DIR}/{routes}.json");
+        let ca = format!("{DIR}/node-ca.pem");
+        let cert = format!("{DIR}/{identity}.pem");
+        let key = format!("{DIR}/{identity}.key");
+        let mut args = vec![
+            self.runner.binary,
+            "--scope",
+            &scope,
+            "--kubeconfig",
+            &reader,
+            action,
+            "--routes",
+            &routes,
+            "--node-ca",
+            &ca,
+            "--certificate",
+            &cert,
+            "--key",
+            &key,
+            "--allocation",
+            self.name,
+            "--pod-uid",
+            uid,
+        ];
+        args.extend_from_slice(tail);
+        node_output(self.runner.node, &args, None).await
+    }
+
     async fn run(
         &self,
         routes: &str,
@@ -268,44 +406,36 @@ impl FixtureRequest<'_> {
         budget: &str,
         script: &str,
     ) -> std::process::Output {
-        let args = [
-            self.runner.binary,
-            "--scope",
-            &format!("{DIR}/scope.json"),
-            "--kubeconfig",
-            &format!("{DIR}/reader.json"),
+        self.request(
             "exec",
-            "--routes",
-            &format!("{DIR}/{routes}.json"),
-            "--node-ca",
-            &format!("{DIR}/node-ca.pem"),
-            "--certificate",
-            &format!("{DIR}/{identity}.pem"),
-            "--key",
-            &format!("{DIR}/{identity}.key"),
-            "--allocation",
-            self.name,
-            "--pod-uid",
+            routes,
+            identity,
             self.uid,
-            "--timeout-seconds",
-            budget,
-            "--",
-            "python3",
-            "-c",
-            script,
-        ];
-        node_output(self.runner.node, &args, None).await
+            &["--timeout-seconds", budget, "--", "python3", "-c", script],
+        )
+        .await
+    }
+
+    async fn observe(&self, routes: &str, identity: &str, uid: &str) -> std::process::Output {
+        self.request("observe", routes, identity, uid, &[]).await
+    }
+
+    async fn inventory(&self, uid: &str) -> Value {
+        successful(self.observe("valid", "authorized", uid).await)
     }
 
     async fn exit(&self, budget: &str, script: &str) -> Value {
-        let output = self.run("valid", "authorized", budget, script).await;
-        assert!(
-            output.status.success(),
-            "node route failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        serde_json::from_slice(&output.stdout).unwrap()
+        successful(self.run("valid", "authorized", budget, script).await)
     }
+}
+
+fn successful(output: std::process::Output) -> Value {
+    assert!(
+        output.status.success(),
+        "node route failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
 }
 
 fn refused(output: std::process::Output, expected: &[&str]) {

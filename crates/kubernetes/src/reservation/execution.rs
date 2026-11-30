@@ -11,7 +11,85 @@ pub(crate) struct ExecutionTarget {
     pub(crate) expires_at: DateTime<Utc>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct InventoryTarget {
+    pub(crate) namespace: String,
+    pub(crate) allocation: String,
+    pub(crate) allocation_uid: String,
+    pub(crate) pod_uid: Uuid,
+    pub(crate) node: String,
+}
+
 impl Reconciler {
+    /// Recover the original placement through the operator's retained status.
+    /// A same-name Pod cannot supply placement after the original disappears.
+    pub(crate) async fn inventory_target(
+        &self,
+        name: &str,
+        uid: Uuid,
+    ) -> Result<InventoryTarget, NodeExecError> {
+        if uid.is_nil()
+            || !name
+                .strip_prefix("ghp-")
+                .is_some_and(|id| id.len() == 32 && lower_hex(id))
+        {
+            return Err(NodeExecError::Intent);
+        }
+        self.bound_namespace().await?;
+        let allocations =
+            Api::<PodAllocation>::namespaced(self.client.clone(), &self.scope.namespace);
+        let allocation = allocations
+            .get_opt(name)
+            .await
+            .map_err(ReconcileError::from)?
+            .ok_or(NodeExecError::OriginalUnavailable)?;
+        let intent = Intent::new(&allocation, &self.scope, name)?;
+        let uid_string = uid.to_string();
+        let status = allocation
+            .status
+            .as_ref()
+            .filter(|status| status.pod_uid.as_deref() == Some(uid_string.as_str()))
+            .ok_or(NodeExecError::OriginalUnavailable)?;
+        let node = status
+            .node_name
+            .as_deref()
+            .filter(|node| dns_name(node))
+            .ok_or(NodeExecError::OriginalUnavailable)?;
+        if allocation.spec.isolation != Isolation::Gvisor || !allocation.spec.activate {
+            return Err(NodeExecError::OriginalUnavailable);
+        }
+        match status.phase {
+            AllocationPhase::Releasing | AllocationPhase::Released => {
+                if !allocation.finalizers().iter().any(|f| f == FINALIZER) {
+                    return Err(NodeExecError::OriginalUnavailable);
+                }
+                let pods = Api::<Pod>::namespaced(self.client.clone(), &self.scope.namespace);
+                let pod = pods
+                    .get_opt(name)
+                    .await
+                    .map_err(ReconcileError::from)?
+                    .filter(|pod| has_uid(&pod.metadata, &uid_string))
+                    .ok_or(NodeExecError::OriginalUnavailable)?;
+                intent.owned_uid(&pod)?;
+                intent.require_released(&pod, &allocation.spec)?;
+                if pod.spec.as_ref().and_then(|spec| spec.node_name.as_deref()) != Some(node) {
+                    return Err(NodeExecError::OriginalUnavailable);
+                }
+            }
+            AllocationPhase::Collected
+                if allocation.metadata.deletion_timestamp.is_some()
+                    || Utc::now() >= allocation.spec.expires_at => {}
+            _ => return Err(NodeExecError::OriginalUnavailable),
+        }
+        Ok(InventoryTarget {
+            namespace: self.scope.namespace.clone(),
+            allocation: name.to_owned(),
+            allocation_uid: intent.allocation_uid,
+            pod_uid: uid,
+            node: node.to_owned(),
+        })
+    }
+
     /// A released status is only permission to inspect the original Pod.
     /// Return a native ID only after observing the guarded workload running.
     pub(crate) async fn execution_target(

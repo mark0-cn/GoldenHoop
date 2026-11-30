@@ -14,6 +14,9 @@ use tonic::{
 };
 use tonic_prost::ProstCodec;
 
+mod inventory;
+pub(crate) use inventory::INVENTORY_LIMIT;
+
 use crate::{
     NodeExecError,
     guard::LOOPBACK_HANDLER,
