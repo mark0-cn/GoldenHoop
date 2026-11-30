@@ -29,17 +29,11 @@ import uuid
 from firecracker_guest_contract import artifact, digest, download, run
 from firecracker_manager_fixture import Manager
 from firecracker_public_volume_contract import suite as public_volume_suite
+from firecracker_public_volume_contract import volume_root_binding
 from rootfs_host_fixture import absent as host_absent, identity as host_identity, observe as host_observe
 
 
 LEGACY_VOLUME_SOURCE = '8cd6820eae018027e276aaca21e24757ebb1cf42'
-
-
-def volume_root_binding(store, installation):
-    value = json.loads(os.getxattr(store, 'user.goldenhoop.volume.store.v1', follow_symlinks=False))
-    assert value['format'] in [1, 2] and value['installation'] == installation
-    assert value['path'] == str(store) and uuid.UUID(value['store']).int
-    return value
 
 
 def migration_inventory(store, installation, volumes):
