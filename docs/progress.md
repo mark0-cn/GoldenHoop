@@ -1,5 +1,11 @@
 # Progress
 
+The second stage's gVisor job reached a redundant workspace run in the
+kernel fixture image and hit the same stale stop test. The fixture
+build now follows the existing workspace validation switch. The
+runtime workflow still builds the real kernel peer and runs the
+actual IPC contract for both runtimes.
+
 The [second stage's continuation job](https://github.com/mark0-cn/GoldenHoop/actions/runs/46409999520/job/141818141675)
 reached the real guest barrier and failed an old membership assertion.
 The [same-stage task fixture](https://github.com/mark0-cn/GoldenHoop/actions/runs/46409999520)

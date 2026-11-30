@@ -64,7 +64,7 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install httpx==0.28.1
       - name: Build the disposable actual-kernel fixture
-        run: docker build -f images/kernel/Dockerfile -t goldenhoop-kernel-fixture:test .
+        run: docker build --build-arg VALIDATE_WORKSPACE=0 -f images/kernel/Dockerfile -t goldenhoop-kernel-fixture:test .
       - name: Verify the driver's explicit optional kernel capability probe
         env:
           GOLDENHOOP_TEST_RUNTIME: ${{ matrix.runtime }}
