@@ -458,7 +458,11 @@ async fn verify_fixture(config: Config) {
     );
     operator::verify(config.clone(), &fixture).await;
     if let Ok(image) = env::var("GH_KIND_CONTROL_WORKLOAD_IMAGE") {
-        Box::pin(control::verify(config.clone(), &fixture, &image)).await;
+        let _control = Box::pin(control::verify(config.clone(), &fixture, &image)).await;
+        #[cfg(feature = "postgres")]
+        if let Ok(url) = env::var("GH_KIND_POSTGRES_FIXTURE_URL") {
+            Box::pin(_control.verify_postgres(&fixture, &image, &url)).await;
+        }
     }
     if let Ok(image) = env::var("GH_KIND_ACTIVATION_WORKLOAD_IMAGE") {
         Box::pin(activation::verify(config, &fixture, &image)).await;

@@ -1,5 +1,15 @@
 # Progress
 
+The Kubernetes control path now commits allocation decisions and collection
+receipts to PostgreSQL. The [real PostgreSQL and kind test](evidence/m5-postgres-reservation-kind.json)
+granted one create across two pools, discarded the Kubernetes write response,
+and recovered the original UID from its persisted intent. It retained an
+unresolved decision without replay, handled a stale Kubernetes version,
+and committed the collection receipt before acknowledging it. All four
+fixture rows remained unchanged after a PostgreSQL process kill and restart.
+The temporary containers, volumes, images and access files were removed.
+The public Gateway and full cluster deployment remain open.
+
 The control plane can prepare, submit and recover an immutable Kubernetes
 allocation and request collection of its original UID. The
 [real kind test](evidence/m5-kubernetes-control-reservation-kind.json)

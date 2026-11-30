@@ -1,0 +1,130 @@
+{
+  "schema": 1,
+  "result": "passed",
+  "scope": "PostgreSQL allocation decisions and acknowledgements through an actual Kubernetes operator and guarded gVisor namespace",
+  "base_commit": "458ad3c20e63e8c0f7fd3b337591b5792805bf0c",
+  "observed_at_utc": "2026-11-30T15:38:07.2476262Z",
+  "git_source_blobs": {
+    "Cargo.toml": "bd0bf0595d5ff5f28b459e4c52a48757cc39cd55",
+    "Cargo.lock": "5fde74c15b7c8e4702155b52e52141061d4418bd",
+    "crates/kubernetes/Cargo.toml": "85283a3abb6bb8cb13726f79380d2c25505f2341",
+    "crates/kubernetes/src/lib.rs": "ffcf37a572355ea9e22297490d092be4137b7b3a",
+    "crates/kubernetes/src/control.rs": "fea5a183ea4d06678fbaf6212651274668ac90b4",
+    "crates/kubernetes/src/control_admission.rs": "e044aef2fde79b50e06af2068e229e0dedc6f97b",
+    "crates/kubernetes/src/rbac.rs": "fc2e855b47d4990465e033f58033037f281980f3",
+    "crates/kubernetes/src/allocation-journal-v1.sql": "a37bf626605310b45f4ceee79cb07c60c8546def",
+    "crates/kubernetes/src/durable.rs": "5968ec6ffb7c5fb59616446fb7482ec1970f44e2",
+    "crates/kubernetes/src/durable/tests.rs": "519d1be292b5e1ce5022325791a73801e970f1d5",
+    "crates/kubernetes/src/admission.rs": "58bb259ba53326b39eb36faa51d35f36b5b33928",
+    "crates/kubernetes/src/operator.rs": "365286116c3df0046121ce1e73cfe286f14c81e3",
+    "crates/kubernetes/src/reservation.rs": "ac2b34afeecebd03525b6e6e6270e1ac0f7c0a4b",
+    "crates/kubernetes/src/reservation/tests.rs": "df9a5ae327ceb14ebe7893bc26d4566e8efce61d",
+    "crates/kubernetes/src/reservation/tests/control.rs": "050fea9d9d3cf6af7a4d68d98ce4772beb9ef076",
+    "crates/kubernetes/src/reservation/tests/activation.rs": "9183da37cd5a6e93f8420e7f16ff982f86fc1ce7",
+    "crates/kubernetes/src/reservation/tests/operator.rs": "001f836aaffe504d40da4057e81ea46aab12434e",
+    "images/kubernetes-guard/Dockerfile": "8c365ad96900c282569084f68a1ed45f00d4c62f",
+    "tests/fixtures/kubernetes-activation.Dockerfile": "f33c324d92c920b68e19921e4420ec0faaffad1f"
+  },
+  "fixture": {
+    "kind": "v0.33.0",
+    "kubernetes": "v1.36.4",
+    "node_image": "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed",
+    "containerd": "v2.3.4",
+    "runtime_handler": "runsc-loopback",
+    "runtime_release": "release-20261123.2",
+    "guard_image": "docker.io/library/goldenhoop-kube-guard@sha256:116fc855c838d5a58f6859f2a3417bda0ca78c7e137694098f50b68dfed0e606",
+    "workload_image": "docker.io/library/goldenhoop-kube-workload@sha256:3c5d9e553989995ac760806dd5a63e0fe9b3f5c66fda4504e7b0cd676efa5f7c",
+    "postgres_version": "17.12",
+    "postgres_image": "postgres@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7",
+    "postgres_access": "fixture published on loopback"
+  },
+  "observations": {
+    "acknowledged_original_remains_name_fenced": true,
+    "allocation": "ghp-a04fce081e9f41609100ce116c9c0b9c",
+    "allocation_uid": "03dcbab6-98e3-4bbf-a758-02f0ee49220f",
+    "changed_intent_and_competing_generation_refused": true,
+    "collection_persisted_before_kubernetes_acknowledgement": true,
+    "kubernetes_stale_version_conflict_is_distinct": true,
+    "one_create_grant_across_two_pools": true,
+    "original_pod_uid": "a92e7444-576f-4a65-8f1e-41076553b250",
+    "postgres_fixture_uses_session_async_commit_and_journal_forces_sync": true,
+    "recovered_after_discarded_kubernetes_reply_with_fresh_pool": true,
+    "submission_id": "338582d9-12b9-46ca-b90e-b04193d7c5d8",
+    "test_managed_kubernetes_receipts_remaining": 0,
+    "uninterrupted_create_collection_and_acknowledgement": true,
+    "unknown_dispatch_stays_fenced_after_reopen_and_stop": true,
+    "withdrawn_before_dispatch_created_no_kubernetes_object": true
+  },
+  "retained_control_contract": {
+    "allocation": "ghp-f891bbfd23c14a4fbef4ef0b3086b192",
+    "collection_receipt_retained_until_acknowledgement": true,
+    "copied_spec_replacement_untouched_by_old_receipt": true,
+    "cri_after_restarted_operator_collection": "SANDBOX_NOTREADY",
+    "cri_runtime_type": "io.containerd.runsc.v1",
+    "explicit_collection_persisted_with_operator_offline": true,
+    "inactive_binding_refused_without_creating": true,
+    "installation_id": "2f33e907-eabf-482b-a5d6-3d782e03ef72",
+    "live_receipt_hold_cannot_be_removed": true,
+    "native_container": "7cb429a9acff1b8db1f42a9372d2300db0d81e3161154cb71d9b86eac0dac912",
+    "node": "gh-m5-res-pg-mx3ess4t-control-plane",
+    "original_allocation_uid": "aca0a353-c685-4c1c-b275-45f1d5a92845",
+    "original_and_fixture_replacement_receipts_removed": true,
+    "original_pod_and_native_process_collected": true,
+    "original_pod_uid": "c190f715-a9c9-4395-99c1-ad0d6966fa35",
+    "replacement_allocation_uid": "af6b353c-0b5e-4a8e-a307-42cddb88f28b",
+    "restart_recovered_exact_prepared_intent": true,
+    "writer_cannot_manage_pods_secrets_or_status": true,
+    "wrong_uid_cas_rejected": true
+  },
+  "actual_postgres_process_recovery": {
+    "rows": 4,
+    "phases": [
+      "acknowledged|2",
+      "dispatching|1",
+      "withdrawn|1"
+    ],
+    "fsync": "on",
+    "sigkill_and_restart": true,
+    "unchanged": true,
+    "row_snapshot_sha256": "1e53f77e393694f03644ac084f610ffc429409343d3f01c51af984195facabad"
+  },
+  "raw_test_log_sha256": "077bea9dbb8181738730a911b147371341d330cccb9e8b9528c01ca655a926c7",
+  "checks": {
+    "format": "passed",
+    "windows_crate_clippy_with_and_without_postgres": "passed",
+    "windows_crate_tests_with_postgres": "passed",
+    "linux_offline_postgres_all_targets": "passed",
+    "real_postgres_and_kubernetes": "passed"
+  },
+  "diagnosis": [
+    {
+      "attempt": 1,
+      "log_sha256": "53e4e8f0a88f5aec320301f99a5914bd76803455450b5ae01aecba4484906327",
+      "result": "Windows debug test stack overflow before any PostgreSQL schema or decision"
+    },
+    {
+      "attempt": 2,
+      "log_sha256": "be27e945ab4b4438c3c9b31274e0efce30df39c0fddebb1770039dae4031374f",
+      "result": "Windows debug test overflow after one durable dispatch and actual submission; split and boxed the control call paths and ran the PostgreSQL fixture on a bounded test-only stack"
+    },
+    {
+      "attempt": 3,
+      "log_sha256": "2fb561c7a3db5dc2a7ba38fbebcb3a4cd143841893c5c070af694ef745ae4d0a",
+      "result": "conditional write returned unconfirmed to the regular collection loop while the allocation was still recorded; final run separately exercises Kubernetes' actual stale resourceVersion conflict and resumes collection on fresh reads"
+    }
+  ],
+  "collection": {
+    "owned_kind_nodes_remaining": 0,
+    "owned_kind_volumes_remaining": 0,
+    "owned_postgres_containers_remaining": 0,
+    "owned_postgres_volumes_remaining": 0,
+    "temporary_fixture_directories_remaining": 0,
+    "temporary_image_tags_remaining": 0,
+    "temporary_builder_containers_remaining": 0
+  },
+  "unverified": [
+    "public Gateway and complete cluster control database integration",
+    "authenticated native node collection after unreachable-node failure",
+    "Kata, Kubernetes Firecracker node workers, volumes, warm pools, batches and full M5 acceptance"
+  ]
+}

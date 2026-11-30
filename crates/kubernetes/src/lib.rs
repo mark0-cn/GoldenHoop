@@ -5,6 +5,8 @@ mod control;
 mod control_admission;
 #[cfg(target_os = "linux")]
 mod cri;
+#[cfg(feature = "postgres")]
+mod durable;
 mod guard;
 mod network;
 #[cfg(target_os = "linux")]
@@ -21,6 +23,11 @@ pub use control::{
     ReservationRequest,
 };
 pub use control_admission::control_admission;
+#[cfg(feature = "postgres")]
+pub use durable::{
+    ALLOCATION_JOURNAL_SCHEMA, DurablePhase, DurableReservation, DurableReservations, JournalError,
+    ReservationKey,
+};
 pub use guard::GvisorLoopback;
 pub use network::operator_network_policy;
 #[cfg(target_os = "linux")]
