@@ -1,8 +1,8 @@
 {
-  "timestamp": "2026-11-30T01:32:08.060179+00:00",
+  "timestamp": "2026-11-30T01:54:41.440188+00:00",
   "result": "passed_static_checks",
   "files_sha256": {
-    "tests/firecracker_native_volume_contract.py": "6fe612be7ff13619bf6a14c90979b7f1b555a6e8519a992a52c816a06e249eb1",
+    "tests/firecracker_native_volume_contract.py": "c143b276b0b7b811b471fa6f6e6f1d9970a0aa9b61dd8b6404d74e144e43b951",
     ".github/workflows/firecracker-native-volumes.yml": "5c2a8eef1eae7f917453d936f7d40e4097751bb9056af5e49740bd6892f482e4",
     "tests/rootfs_host_fixture.py": "52e42c5970cfa4c63ab97c2a378afde9cc81c63fcfb972382676d264622b6b38"
   },
@@ -28,9 +28,9 @@
   "volume_snapshot_acceptance": "unverified",
   "product_metadata_modified_by_fixture": false,
   "hardware_dispatch_count": 0,
-  "superseded_static_preflight_sha256": "ab48201908fd01c93974cd336776fc5cc6b4195d721098b2098e12b07ab37d11",
+  "superseded_static_preflight_sha256": "c7c3be310a4f928c11c241604338f72353bffaa176b441d9cd25b5e4a20c65d9",
   "superseded_fixture_hashes": {
-    "tests/firecracker_native_volume_contract.py": "60e331d7491b39935ad565369d9d4c0e7be21871aa7e476672c8821396336042",
+    "tests/firecracker_native_volume_contract.py": "6fe612be7ff13619bf6a14c90979b7f1b555a6e8519a992a52c816a06e249eb1",
     ".github/workflows/firecracker-native-volumes.yml": "5c2a8eef1eae7f917453d936f7d40e4097751bb9056af5e49740bd6892f482e4",
     "tests/rootfs_host_fixture.py": "52e42c5970cfa4c63ab97c2a378afde9cc81c63fcfb972382676d264622b6b38"
   }

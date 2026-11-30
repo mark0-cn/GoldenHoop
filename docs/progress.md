@@ -1,5 +1,26 @@
 # Progress
 
+Original [KVM run 46336190350](evidence/m4-native-volume-mount-46336190350-archive.json)
+does not reach the shared-destination refusal: its new nested fixture data root
+exceeds the existing native Unix-socket path bound, so the manager exits before
+becoming ready. One formatting group passes; unknown cleanup and the original
+raw report remain preserved. Both exact guest/formatter images are collected.
+The fixture now uses the equally short sibling data roots `d` and `s`, binds
+all three real VM socket paths for each root before manager startup, then
+closes/unlinks the original sockets and removes only its empty preflight
+directories. This fixture-only correction does not change any of the 508
+accepted product inputs or the 14 required runtime cases. A new source-bound
+original gate is required; the prior failure is not replaced or accepted.
+
+[Local Linux validation](evidence/m4-native-volume-mount-socket-fixture-local.json)
+passes eight cases, including successful actual binds of all six short-root VM
+sockets (105/107/53 pathname bytes per root), rejection of the original long
+path, and positive socket/directory/container collection. All 508 product inputs
+still match complete CI 46336102162 exactly. No new Rust/SDK code or complete-CI
+criteria are changed; repeating that same product regression is unnecessary
+for this fixture-only correction. The new KVM gate must still validate the
+changed fixture and all 14 actual cases.
+
 Private-destination source efa2ce8 passes original
 [complete CI 46336102162](evidence/m4-native-volume-mount-ci-46336102162.json): 1,153 Rust / 86 SDK tests,
 unchanged Windows/Linux formatting, strict all-target Clippy and static guest/musl
