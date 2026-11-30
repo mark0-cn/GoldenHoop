@@ -24,6 +24,8 @@ from ._isolated import check_scope, check_isolated_created
 from ._network import policy_state, policy_request, policy_change
 from . import _credentials, _snapshots
 from ._protocol import CreateSnapshot, RestoreSnapshot
+from . import _batches
+from ._batches import CreateSandboxBatch
 
 
 class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
@@ -132,6 +134,25 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
     async def sandbox(self, sandbox_id: str) -> Json:
         sid = identity(sandbox_id)
         return check_record(await self._request("GET", f"v1/sandboxes/{sid}"), sid)
+
+    async def create_batch(self, request: CreateSandboxBatch | Json, key: str) -> Json:
+        submitted = _batches.request(request)
+        value = await self._request("POST", "v1/sandbox-batches", submitted, key=key)
+        return _batches.record(value, submitted=submitted)
+
+    async def batch(self, batch_id: str) -> Json:
+        bid = identity(batch_id)
+        return _batches.record(await self._request("GET", f"v1/sandbox-batches/{bid}"), bid)
+
+    async def batches(self, after: str | None = None, limit: int = 20) -> Json:
+        after = identity(after) if after is not None else None
+        params = {"limit": limit, **({"after": after} if after is not None else {})}
+        return _batches.page(await self._request("GET", "v1/sandbox-batches", params=params), after, limit)
+
+    async def terminate_batch(self, batch_id: str, key: str) -> Json:
+        bid = identity(batch_id)
+        value = await self._request("DELETE", f"v1/sandbox-batches/{bid}", key=key)
+        return _batches.record(value, bid, stopping=True)
 
     async def create_isolated_session(self, parent_id: str, request: CreateIsolatedSession | Json, key: str) -> Json:
         parent_id, request = identity(parent_id), body(request)

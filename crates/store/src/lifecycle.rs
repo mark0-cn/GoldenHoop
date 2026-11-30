@@ -5,13 +5,26 @@ pub(super) async fn check_quota(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     extra: &ResourceLimits,
 ) -> Result<(), ApiError> {
+    check_quota_many(tx, extra, 1).await
+}
+
+pub(super) async fn check_quota_many(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    extra: &ResourceLimits,
+    replicas: u32,
+) -> Result<(), ApiError> {
+    if !(1..=MAX_SANDBOX_BATCH_REPLICAS).contains(&replicas) {
+        return Err(internal());
+    }
     let used=sqlx::query("SELECT COUNT(*) AS count,COALESCE(SUM(cpu_millis),0) AS cpu,COALESCE(SUM(memory_bytes),0) AS memory,COALESCE(SUM(pids),0) AS pids FROM sandboxes WHERE cleanup<>'complete'").fetch_one(&mut **tx).await.map_err(db)?;
-    if extra.memory_bytes > 32 * 1024 * 1024 * 1024
-        || used.try_get::<i64, _>("count").map_err(db)? >= 16
-        || used.try_get::<i64, _>("cpu").map_err(db)? + i64::from(extra.cpu_millis) > 16000
-        || used.try_get::<i64, _>("memory").map_err(db)? + extra.memory_bytes as i64
+    let count = i64::from(replicas);
+    let memory = extra.memory_bytes.checked_mul(u64::from(replicas));
+    if memory.is_none_or(|value| value > 32 * 1024 * 1024 * 1024)
+        || used.try_get::<i64, _>("count").map_err(db)? + count > 16
+        || used.try_get::<i64, _>("cpu").map_err(db)? + i64::from(extra.cpu_millis) * count > 16000
+        || used.try_get::<i64, _>("memory").map_err(db)? + memory.unwrap_or_default() as i64
             > 32 * 1024 * 1024 * 1024
-        || used.try_get::<i64, _>("pids").map_err(db)? + i64::from(extra.pids) > 4096
+        || used.try_get::<i64, _>("pids").map_err(db)? + i64::from(extra.pids) * count > 4096
     {
         return Err(ApiError::new(
             ErrorCode::QuotaExceeded,
@@ -320,44 +333,65 @@ impl Store {
         desired: DesiredState,
         key: &str,
     ) -> Result<Operation, ApiError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let operation = Self::set_desired_tx(&mut tx, id, desired, key, None).await?;
+        tx.commit().await.map_err(db)?;
+        Ok(operation)
+    }
+
+    /// The batch writer uses the same lifecycle rules inside its atomic
+    /// group transaction, under a separate idempotency namespace.
+    pub(super) async fn set_desired_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        id: Uuid,
+        desired: DesiredState,
+        key: &str,
+        batch: Option<Uuid>,
+    ) -> Result<Operation, ApiError> {
         let kind = match desired {
             DesiredState::Running => "resume",
             DesiredState::Paused => "pause",
             DesiredState::Terminated => "terminate",
         };
-        let scope = format!("sandboxes:{id}:{kind}");
+        let scope = match batch {
+            Some(batch) => format!("sandbox-batches:{batch}:{id}:{kind}"),
+            None => format!("sandboxes:{id}:{kind}"),
+        };
         let operation_id = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         if let Some(existing) =
-            reserve(&mut tx, &scope, key, &fingerprint(&desired)?, operation_id).await?
+            reserve(tx, &scope, key, &fingerprint(&desired)?, operation_id).await?
         {
-            tx.commit().await.map_err(db)?;
-            return self.operation(existing).await;
+            let payload: String = sqlx::query_scalar("SELECT payload FROM operations WHERE id=?")
+                .bind(existing.to_string())
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(db)?
+                .ok_or_else(|| not_found("operation"))?;
+            return decode(&payload);
         }
         let row = sqlx::query("SELECT * FROM sandboxes WHERE id=?")
             .bind(id.to_string())
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(db)?
             .ok_or_else(|| not_found("sandbox"))?;
         let mut stored = sandbox_row(&row)?;
         if desired != DesiredState::Terminated {
-            super::snapshots::require_dispatch(&mut tx, id).await?;
-            super::isolated::require_feature_limit(&mut tx, id, Capability::Pause).await?;
+            super::snapshots::require_dispatch(tx, id).await?;
+            super::isolated::require_feature_limit(tx, id, Capability::Pause).await?;
         }
         if stored.sandbox.desired_state == desired {
             let pending: Option<String> = sqlx::query_scalar("SELECT payload FROM operations WHERE resource_id=? AND kind=? AND state IN('pending','running') LIMIT 1")
-                .bind(id.to_string()).bind(kind).fetch_optional(&mut *tx).await.map_err(db)?;
+                .bind(id.to_string()).bind(kind).fetch_optional(&mut **tx).await.map_err(db)?;
             if let Some(payload) = pending {
                 let operation: Operation = decode(&payload)?;
                 sqlx::query("UPDATE idempotency SET resource_id=? WHERE scope=? AND client_key=?")
                     .bind(operation.id.to_string())
                     .bind(&scope)
                     .bind(key)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await
                     .map_err(db)?;
-                tx.commit().await.map_err(db)?;
                 return Ok(operation);
             }
         }
@@ -391,7 +425,7 @@ impl Store {
             DesiredState::Terminated => stored.sandbox.cleanup == CleanupState::Complete,
         };
         if satisfied && desired != DesiredState::Terminated {
-            satisfied = super::isolated::subtree_settled(&mut tx, id).await?;
+            satisfied = super::isolated::subtree_settled(tx, id).await?;
         }
         let now = Utc::now();
         let operation = Operation {
@@ -408,7 +442,7 @@ impl Store {
         };
         // Desired lifecycle supersession must not cancel independent policy
         // intent. Its own source-version/native-confirmation path settles it.
-        let pending = sqlx::query("SELECT id,kind,payload FROM operations WHERE resource_id=? AND kind IN('create','snapshot_restore','pause','resume','terminate') AND state IN('pending','running')").bind(id.to_string()).fetch_all(&mut *tx).await.map_err(db)?;
+        let pending = sqlx::query("SELECT id,kind,payload FROM operations WHERE resource_id=? AND kind IN('create','snapshot_restore','pause','resume','terminate') AND state IN('pending','running')").bind(id.to_string()).fetch_all(&mut **tx).await.map_err(db)?;
         for row in pending {
             if row.try_get::<&str, _>("kind").map_err(db)? == "create"
                 && desired != DesiredState::Terminated
@@ -425,7 +459,7 @@ impl Store {
             sqlx::query("UPDATE operations SET state='cancelled',payload=? WHERE id=?")
                 .bind(encode(&previous)?)
                 .bind(previous.id.to_string())
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await
                 .map_err(db)?;
         }
@@ -434,13 +468,13 @@ impl Store {
             .bind(tag(&desired)?)
             .bind(encode(&stored.sandbox)?)
             .bind(id.to_string())
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(db)?;
         if desired == DesiredState::Terminated {
             // Permanent ancestor closure is a durable subtree intent. Pauses
             // are inherited separately so a child's own pause is preserved.
-            super::isolated::terminate_descendants(&mut tx, id).await?;
+            super::isolated::terminate_descendants(tx, id).await?;
         }
         sqlx::query("INSERT INTO operations(id,resource_id,kind,state,payload) VALUES(?,?,?,?,?)")
             .bind(operation.id.to_string())
@@ -448,10 +482,9 @@ impl Store {
             .bind(kind)
             .bind(tag(&operation.state)?)
             .bind(encode(&operation)?)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(db)?;
-        tx.commit().await.map_err(db)?;
         Ok(operation)
     }
 

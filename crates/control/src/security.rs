@@ -201,6 +201,21 @@ async fn authorize(
     if !key.permissions.contains(&required) {
         return Err(denied());
     }
+    if pattern == "/v1/sandbox-batches" || pattern == "/v1/sandbox-batches/{id}" {
+        // A batch can disclose or stop several siblings at once. A grant
+        // for one sandbox cannot authorize operations on the whole batch.
+        if !matches!(key.resources, KeyResources::All) {
+            return Err(denied());
+        }
+        let target = uri
+            .path()
+            .split('/')
+            .nth(3)
+            .map(Uuid::parse_str)
+            .transpose()
+            .map_err(|_| denied())?;
+        return Ok((target, None));
+    }
     if pattern.starts_with("/v1/templates") {
         let grant = if pattern == "/v1/templates/{id}/allocations" && method == Method::POST {
             KeyPermission::TemplateUse
