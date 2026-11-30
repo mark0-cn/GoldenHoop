@@ -1,5 +1,20 @@
 # Progress
 
+The Firecracker installation now checks volume snapshot readiness before
+advertising it. The probe writes a nonce to an owned guest disk, captures and
+restores it, changes the restored copy, and rereads the unchanged source.
+It records the original capture, restore, volume and lease identities before
+issuing side effects. Restart recovers incomplete probes first. A cached
+success must match the current configuration and the original stores, and
+the manager must recheck the exact cleanup of both VMs and all three disks.
+
+[Focused Linux validation](evidence/m4-installed-volume-snapshot-probe-linux.json)
+passed 57 test executions on 512 exact inputs; workspace Clippy, formatting
+and schema export comparison passed. The
+[public KVM fixture preflight](evidence/m4-installed-volume-snapshot-probe-fixture-preflight.json)
+checks the fixture and its case plan. The installed probe and authenticated
+read-write and read-only restore on hardware are pending this gate.
+
 Volume snapshot restoration now calls the authenticated Firecracker manager.
 It verifies the original snapshot publication and destination store, spends
 one import permit, and reconciles under the original binding after a lost
