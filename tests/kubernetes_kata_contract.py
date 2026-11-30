@@ -13,7 +13,7 @@ import time
 import tomllib
 from uuid import uuid4
 
-from kubernetes_kata_network import CNI_DIR, install_dummy, net_pod, new_markers, verify_boundary
+from kubernetes_kata_network import CNI_DIR, SUBNET, install_dummy, net_pod, new_markers, verify_boundary
 
 
 NODE_IMAGE = "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"
@@ -308,7 +308,7 @@ def probe_pod(name, image):
     }
 
 
-def verify(cluster, binary, qemu, dummy, probe, report):
+def verify(cluster, binary, qemu, operator, dummy, probe, report):
     node = cluster.node
     k = cluster.kubectl
 
@@ -394,7 +394,8 @@ def verify(cluster, binary, qemu, dummy, probe, report):
         "originalDevShmBytes": original_shm, "fixtureDevShmBytes": fixture_shm,
         "originalDevShmPropagation": original_propagation,
     })
-    install_dummy(cluster, copy_to_node, dummy, probe, NAMESPACE)
+    cni = json.loads(run(str(operator), "kata-detached-cni", "--subnet", str(SUBNET)))
+    install_dummy(cluster, copy_to_node, dummy, probe, NAMESPACE, cni)
     markers = new_markers()
     controls = [("ordinary-a", markers[0]), ("ordinary-b", markers[1])]
     for name, marker in controls:
@@ -456,6 +457,7 @@ def main():
     parser.add_argument("--kind", required=True, type=Path)
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--operator", required=True, type=Path)
     parser.add_argument("--cni-dummy", required=True, type=Path)
     parser.add_argument("--net-probe", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
@@ -463,6 +465,7 @@ def main():
     assert args.source_commit == run("git", "rev-parse", "HEAD")
     report = {
         "sourceCommit": args.source_commit, "binarySha256": sha256(args.binary),
+        "operatorBinarySha256": sha256(args.operator),
         "cniDummySha256": sha256(args.cni_dummy), "networkProbeSha256": sha256(args.net_probe),
         "result": "failed",
     }
@@ -474,7 +477,7 @@ def main():
                 install, qemu = prepare_archive(args.archive, scratch)
                 cluster.start(install)
                 verify(
-                    cluster, args.binary.resolve(strict=True), qemu,
+                    cluster, args.binary.resolve(strict=True), qemu, args.operator.resolve(strict=True),
                     args.cni_dummy.resolve(strict=True), args.net_probe.resolve(strict=True), report,
                 )
             except Exception:
