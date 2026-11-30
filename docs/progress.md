@@ -1,5 +1,13 @@
 # Progress
 
+The Kubernetes reservation reconciler now pins a trusted init image for a
+dedicated gVisor loopback RuntimeClass and refuses dispatch without the
+expected guard. A [real cluster startup fixture](evidence/m5-kubernetes-loopback-kind.json)
+ran the exact init container returned by the API. The first workload dial
+received `ENETUNREACH`, and loopback remained usable. Under connected gVisor
+and ordinary runc, the init process failed and CRI showed no application
+container. The managed Pod still retains its scheduling gate.
+
 The Kubernetes controller now checks the dedicated namespace's default-deny
 NetworkPolicy before creating a reservation. The API fixture refused dispatch
 with a missing, widened, or additional policy. The operator service account

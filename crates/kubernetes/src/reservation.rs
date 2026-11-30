@@ -24,6 +24,8 @@ use serde_json::json;
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::guard::{GvisorLoopback, LOOPBACK_HANDLER, init_container};
+
 #[cfg(test)]
 mod tests;
 
@@ -71,6 +73,9 @@ pub struct AllocationSpec {
     pub isolation: Isolation,
     pub runtime_class: String,
     pub runtime_class_uid: String,
+    /// Original trusted guard image for a gVisor loopback reservation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loopback_guard_image: Option<String>,
     pub image: String,
     #[schemars(range(min = 1, max = 64000))]
     pub cpu_millis: u32,
@@ -121,6 +126,8 @@ pub struct Scope {
     pub installation_id: Uuid,
     /// Allowed RuntimeClass names and their original API object UIDs.
     pub runtime_classes: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gvisor_loopback: Option<GvisorLoopback>,
 }
 
 impl Scope {
@@ -136,6 +143,10 @@ impl Scope {
                 .runtime_classes
                 .iter()
                 .any(|(name, uid)| !dns_name(name) || uid.is_empty())
+            || self.gvisor_loopback.as_ref().is_some_and(|profile| {
+                !self.runtime_classes.contains_key(&profile.runtime_class)
+                    || !digest_pinned(&profile.guard_image)
+            })
         {
             Err(ReconcileError::Ownership)
         } else {
@@ -366,7 +377,15 @@ impl Reconciler {
 
     async fn verify_class(&self, spec: &AllocationSpec) -> Result<(), ReconcileError> {
         let allowed = self.scope.runtime_classes.get(&spec.runtime_class);
-        if allowed != Some(&spec.runtime_class_uid) {
+        let loopback = self
+            .scope
+            .gvisor_loopback
+            .as_ref()
+            .filter(|profile| profile.runtime_class == spec.runtime_class);
+        if allowed != Some(&spec.runtime_class_uid)
+            || loopback.map(|profile| profile.guard_image.as_str())
+                != spec.loopback_guard_image.as_deref()
+        {
             return Err(ReconcileError::Isolation);
         }
         let classes: Api<RuntimeClass> = Api::all(self.client.clone());
@@ -374,7 +393,11 @@ impl Reconciler {
         if !class.is_some_and(|class| {
             has_uid(&class.metadata, &spec.runtime_class_uid)
                 && class.metadata.deletion_timestamp.is_none()
-                && spec.isolation.allows(&class.handler)
+                && if loopback.is_some() {
+                    class.handler == LOOPBACK_HANDLER && spec.isolation == Isolation::Gvisor
+                } else {
+                    spec.isolation.allows(&class.handler)
+                }
         }) {
             return Err(ReconcileError::Isolation);
         }
@@ -429,6 +452,10 @@ impl Intent {
             || !digest_pinned(&spec.image)
             || !dns_name(&spec.runtime_class)
             || spec.runtime_class_uid.is_empty()
+            || spec
+                .loopback_guard_image
+                .as_ref()
+                .is_some_and(|image| spec.isolation != Isolation::Gvisor || !digest_pinned(image))
         {
             return Err(ReconcileError::Intent);
         }
@@ -484,6 +511,10 @@ impl Intent {
                 automount_service_account_token: Some(false),
                 enable_service_links: Some(false),
                 restart_policy: Some("Never".into()),
+                init_containers: spec
+                    .loopback_guard_image
+                    .as_deref()
+                    .map(|image| vec![init_container(image)]),
                 security_context: Some(PodSecurityContext {
                     run_as_non_root: Some(true),
                     run_as_user: Some(USER),
@@ -502,15 +533,7 @@ impl Intent {
                         requests: Some(resources),
                         ..Default::default()
                     }),
-                    security_context: Some(SecurityContext {
-                        allow_privilege_escalation: Some(false),
-                        read_only_root_filesystem: Some(true),
-                        capabilities: Some(Capabilities {
-                            add: None,
-                            drop: Some(vec!["ALL".into()]),
-                        }),
-                        ..Default::default()
-                    }),
+                    security_context: Some(restricted_container()),
                     ..Default::default()
                 }],
                 ..Default::default()
@@ -549,7 +572,8 @@ impl Intent {
                 && actual.host_pid != Some(true)
                 && actual.host_ipc != Some(true)
                 && actual.volumes.as_ref().is_none_or(Vec::is_empty)
-                && actual.init_containers.as_ref().is_none_or(Vec::is_empty)
+                && actual.init_containers.as_deref().unwrap_or_default()
+                    == requires.init_containers.as_deref().unwrap_or_default()
                 && actual
                     .ephemeral_containers
                     .as_ref()
@@ -569,6 +593,18 @@ impl Intent {
                 })
         });
         valid.then_some(()).ok_or(ReconcileError::NotGated)
+    }
+}
+
+pub(crate) fn restricted_container() -> SecurityContext {
+    SecurityContext {
+        allow_privilege_escalation: Some(false),
+        read_only_root_filesystem: Some(true),
+        capabilities: Some(Capabilities {
+            add: None,
+            drop: Some(vec!["ALL".into()]),
+        }),
+        ..Default::default()
     }
 }
 

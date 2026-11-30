@@ -57,6 +57,10 @@ async fn create_allocation(
             isolation: Isolation::Gvisor,
             runtime_class: class.clone(),
             runtime_class_uid: uid.clone(),
+            loopback_guard_image: scope
+                .gvisor_loopback
+                .as_ref()
+                .map(|profile| profile.guard_image.clone()),
             // No image has to exist: a real scheduler must leave it unbound.
             image: format!("example.invalid/unused@sha256:{}", "01".repeat(32)),
             cpu_millis: 1000,
@@ -97,6 +101,7 @@ async fn real_api_preserves_original_reservation_and_collects_only_owned_uid() {
 }
 
 async fn verify_fixture(config: Config) {
+    let guard_image = env::var("GH_KIND_LOOPBACK_GUARD_IMAGE").ok();
     let client = Client::try_from(config.clone()).unwrap();
     let crds: Api<CustomResourceDefinition> = Api::all(client.clone());
     let created = crds
@@ -147,7 +152,11 @@ async fn verify_fixture(config: Config) {
                     name: Some("gh-reservation-gvisor".into()),
                     ..Default::default()
                 },
-                handler: "runsc".into(),
+                handler: if guard_image.is_some() {
+                    LOOPBACK_HANDLER.into()
+                } else {
+                    "runsc".into()
+                },
                 ..Default::default()
             },
         )
@@ -158,6 +167,10 @@ async fn verify_fixture(config: Config) {
         namespace_uid: ns.uid().unwrap(),
         installation_id: Uuid::new_v4(),
         runtime_classes: BTreeMap::from([(class.name_any(), class.uid().unwrap())]),
+        gvisor_loopback: guard_image.map(|guard_image| GvisorLoopback {
+            runtime_class: class.name_any(),
+            guard_image,
+        }),
     };
     let accounts: Api<ServiceAccount> = Api::namespaced(client.clone(), &scope.namespace);
     while accounts.get_opt("default").await.unwrap().is_none() {
@@ -207,6 +220,45 @@ async fn verify_fixture(config: Config) {
     admission::install(client, &fixture.scope).await;
     admission::await_active(&fixture, &fixture.scope, &first).await;
 
+    if fixture.scope.gvisor_loopback.is_some() {
+        let mut omitted = first.spec.clone();
+        omitted.sandbox_id = Uuid::new_v4();
+        omitted.loopback_guard_image = None;
+        let omitted_name = format!("ghp-{}", omitted.sandbox_id.simple());
+        fixture
+            .allocations
+            .create(
+                &PostParams::default(),
+                &PodAllocation::new(&omitted_name, omitted),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            fixture.reconciler.reconcile(&omitted_name).await,
+            Err(ReconcileError::Isolation)
+        ));
+        assert!(fixture.pods.get_opt(&omitted_name).await.unwrap().is_none());
+        assert!(
+            fixture
+                .allocations
+                .get(&omitted_name)
+                .await
+                .unwrap()
+                .status
+                .is_none()
+        );
+        fixture
+            .allocations
+            .delete(&omitted_name, &DeleteParams::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.reconciler.reconcile(&omitted_name).await.unwrap(),
+            Outcome::ObjectCollected
+        );
+        println!("the real controller refused loopback reservation without its pinned guard image");
+    }
+
     let (left, right) = tokio::join!(
         fixture.reconciler.reconcile(&first_name),
         fixture.reconciler.reconcile(&first_name)
@@ -231,6 +283,16 @@ async fn verify_fixture(config: Config) {
         }
         sleep(Duration::from_millis(150)).await;
     };
+    if let Some(profile) = &fixture.scope.gvisor_loopback {
+        let observed = fixture.pods.get(&first_name).await.unwrap();
+        assert_eq!(observed.uid().as_deref(), Some(first_uid.as_str()));
+        let init = observed.spec.unwrap().init_containers.unwrap();
+        assert_eq!(init, vec![init_container(&profile.guard_image)]);
+        println!(
+            "goldenhoop-loopback-init={}",
+            serde_json::to_string(&init[0]).unwrap()
+        );
+    }
     let status = fixture
         .allocations
         .get(&first_name)
