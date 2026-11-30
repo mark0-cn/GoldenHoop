@@ -4,9 +4,122 @@ on:
 permissions:
   contents: read
 jobs:
+  software:
+    uses: ./.github/workflows/ci.yml
   runtime:
     uses: ./.github/workflows/agent-contract.yml
   network:
     uses: ./.github/workflows/network-contract.yml
   artifacts:
     uses: ./.github/workflows/storage-contract.yml
+  kvm_prerequisites:
+    uses: ./.github/workflows/firecracker-prerequisites.yml
+  # Includes driver, public lifecycle, manager, metadata, cgroup and root recovery.
+  kvm_core:
+    uses: ./.github/workflows/firecracker-continuation.yml
+  kvm_agent:
+    uses: ./.github/workflows/firecracker-agent-tasks.yml
+  image_prepare:
+    uses: ./.github/workflows/image-prepare.yml
+    with:
+      component: prepare
+  image_recovery:
+    uses: ./.github/workflows/image-recovery.yml
+  image_boot:
+    uses: ./.github/workflows/image-prepared-guest.yml
+  image_placement:
+    uses: ./.github/workflows/firecracker-image-placement.yml
+  memory_restore:
+    uses: ./.github/workflows/firecracker-managed-restore.yml
+  memory_cut:
+    uses: ./.github/workflows/firecracker-restore-cut.yml
+  memory_public:
+    uses: ./.github/workflows/firecracker-memory-public.yml
+  memory_prepared:
+    uses: ./.github/workflows/firecracker-memory-prepared.yml
+  rootfs_inspection:
+    uses: ./.github/workflows/rootfs-inspection.yml
+  rootfs_barrier:
+    uses: ./.github/workflows/firecracker-rootfs-barrier.yml
+  rootfs_coldboot:
+    uses: ./.github/workflows/firecracker-rootfs-coldboot.yml
+  rootfs_public:
+    uses: ./.github/workflows/firecracker-rootfs-public.yml
+  rootfs_prepared:
+    uses: ./.github/workflows/firecracker-rootfs-prepared.yml
+  template_catalog:
+    uses: ./.github/workflows/firecracker-template-catalog.yml
+  template_pins:
+    uses: ./.github/workflows/firecracker-template-pins.yml
+  template_allocation:
+    uses: ./.github/workflows/firecracker-template-allocation.yml
+    with:
+      contract: allocation
+  template_startup:
+    uses: ./.github/workflows/firecracker-template-startup.yml
+  volume_formatter:
+    uses: ./.github/workflows/volume-format-parent.yml
+  volume_backing:
+    uses: ./.github/workflows/native-volumes.yml
+  volume_aliases:
+    uses: ./.github/workflows/native-volume-aliases.yml
+  volume_kvm:
+    uses: ./.github/workflows/firecracker-native-volumes.yml
+    with:
+      scope: full
+
+  m4_evidence:
+    if: ${{ always() }}
+    needs:
+      - software
+      - runtime
+      - network
+      - artifacts
+      - kvm_prerequisites
+      - kvm_core
+      - kvm_agent
+      - image_prepare
+      - image_recovery
+      - image_boot
+      - image_placement
+      - memory_restore
+      - memory_cut
+      - memory_public
+      - memory_prepared
+      - rootfs_inspection
+      - rootfs_barrier
+      - rootfs_coldboot
+      - rootfs_public
+      - rootfs_prepared
+      - template_catalog
+      - template_pins
+      - template_allocation
+      - template_startup
+      - volume_formatter
+      - volume_backing
+      - volume_aliases
+      - volume_kvm
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Collect same-run artifacts
+        id: receipts
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: stage-receipts
+      - name: Verify required jobs, source fingerprints and cleanup
+        env:
+          M4_JOB_RESULTS: ${{ toJSON(needs) }}
+          M4_DOWNLOAD_RESULT: ${{ steps.receipts.outcome }}
+        run: python3 -B tests/m4_stage_report.py --receipts stage-receipts --output m4-stage-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m4-stage-report
+          path: m4-stage-report.json
+          if-no-files-found: error

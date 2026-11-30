@@ -10,6 +10,10 @@ on:
           - public
         default: full
   workflow_call:
+    inputs:
+      scope:
+        type: string
+        default: full
 permissions:
   contents: read
 env:

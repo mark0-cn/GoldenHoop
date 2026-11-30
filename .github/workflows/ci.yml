@@ -1,5 +1,6 @@
 name: CI
 on:
+  workflow_call:
   push:
     paths-ignore:
       - 'docs/**'
@@ -11,6 +12,7 @@ permissions:
 jobs:
   rust:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -42,3 +44,5 @@ jobs:
         env:
           PYTHONPATH: sdk/python/src
         run: python -B -m unittest discover -s sdk/python/tests -v
+      - name: Stage report evidence contract
+        run: python -B tests/test_m4_stage_report.py -v

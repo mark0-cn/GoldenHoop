@@ -1,5 +1,10 @@
 name: Isolated Rust image preparation
 on:
+  workflow_call:
+    inputs:
+      component:
+        type: string
+        default: prepare
   workflow_dispatch:
     inputs:
       component:
