@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "result": "passed",
+  "observed_at_utc": "2026-11-30T11:17:17Z",
+  "scope": "namespaced reservation controller, scheduling gate and RBAC",
+  "base_commit": "0048d2ceeb2075f2935ff7ae6a779f3ff1c26f8a",
+  "git_source_blobs": {
+    "Cargo.lock": "4124ad9df0fc8dbc94e151b4169ffc7b2a0a6718",
+    "crates/kubernetes/Cargo.toml": "1afe86572f30b736df062d1d9f67526acda845e3",
+    "crates/kubernetes/src/lib.rs": "590cfd8c04ae37645e1c7cdd1d61f7e4541b0d18",
+    "crates/kubernetes/src/operator.rs": "2354951fc1f95045e940d1c406ebea480135919b",
+    "crates/kubernetes/src/rbac.rs": "dd3187f507bd676ada181f54ad4887edf61681b6",
+    "crates/kubernetes/src/bin/operator.rs": "4a273dda93b550f999be4e7bd2f008552159eb54",
+    "crates/kubernetes/src/reservation.rs": "a91f755fba81afef769c6db0d2cc4ea4c18a4dd0",
+    "crates/kubernetes/src/reservation/tests.rs": "c9cce3158c367cb1d52eccba7366f913377e6759",
+    "crates/kubernetes/src/reservation/tests/operator.rs": "d337ed064c49be4eb622dbd8a03eb2c128c2dc7d"
+  },
+  "fixture": {
+    "kind": "v0.33.0",
+    "kind_windows_amd64_sha256": "4b22adaa135368c5a465d56bbd8e520cbea87272a06ca00b6078e7b81515c9fc",
+    "node_image": "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed",
+    "observed_kubernetes_server": "v1.36.4",
+    "controller_authentication": "temporary Kubernetes service account token",
+    "namespace_admission": "restricted",
+    "runtime_installed": false
+  },
+  "verified": [
+    "service account may read its pinned namespace UID",
+    "other namespace, unapproved RuntimeClass, Secret listing and Pod patch denied with HTTP 403",
+    "startup list reconciled an existing unbound Pod reservation",
+    "watch event reconciled a new Pod reservation",
+    "idle deadline collected the original Pod by UID and released the finalizer",
+    "operator shutdown retained a live reservation and positive original Pod UID",
+    "restart completed the original pending deletion and confirmed absence",
+    "the prior ownership, scheduler, expiry and replacement checks still pass"
+  ],
+  "checks": {
+    "format": "passed",
+    "crate_tests": "passed",
+    "crate_clippy_with_warnings_denied": "passed",
+    "real_api_preserves_original_reservation_and_collects_only_owned_uid": "passed"
+  },
+  "cleanup": {
+    "fixture_nodes_remaining": 0,
+    "fixture_temporary_files_remaining": 0
+  },
+  "unverified": [
+    "runnable Kubernetes workload profiles",
+    "gVisor and Kata workload execution",
+    "network readiness and node backing cleanup"
+  ]
+}

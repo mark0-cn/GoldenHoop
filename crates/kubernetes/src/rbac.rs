@@ -1,0 +1,90 @@
+use k8s_openapi::api::{
+    core::v1::ServiceAccount,
+    rbac::v1::{ClusterRole, ClusterRoleBinding, PolicyRule, Role, RoleBinding, RoleRef, Subject},
+};
+use kube::api::ObjectMeta;
+use serde_json::{Value, json};
+
+use crate::{ReconcileError, Scope, reservation::GROUP};
+
+const RBAC: &str = "rbac.authorization.k8s.io";
+
+pub fn operator_identity(scope: &Scope) -> String {
+    format!("goldenhoop-reservations-{}", scope.installation_id.simple())
+}
+
+/// Generate administrative install objects. The running service account
+/// cannot install CRDs/RBAC, edit Pod specs, bind Pods, or reach other
+/// namespaces. Each installation uses a dedicated workload namespace.
+pub fn operator_rbac(scope: &Scope) -> Result<Value, ReconcileError> {
+    scope.validate()?;
+    let name = operator_identity(scope);
+    let local_meta = ObjectMeta {
+        name: Some(name.clone()),
+        namespace: Some(scope.namespace.clone()),
+        ..ObjectMeta::default()
+    };
+    let global_meta = ObjectMeta {
+        name: Some(name.clone()),
+        ..ObjectMeta::default()
+    };
+    let subject = Subject {
+        kind: "ServiceAccount".into(),
+        name: name.clone(),
+        namespace: Some(scope.namespace.clone()),
+        ..Subject::default()
+    };
+    let namespace_role = Role {
+        metadata: local_meta.clone(),
+        rules: Some(vec![
+            rule(GROUP, "podallocations", &["get", "list", "watch", "patch"]),
+            rule(GROUP, "podallocations/status", &["update"]),
+            rule("", "pods", &["get", "list", "watch", "create", "delete"]),
+        ]),
+    };
+    let mut read_namespace = rule("", "namespaces", &["get"]);
+    read_namespace.resource_names = Some(vec![scope.namespace.clone()]);
+    let mut read_runtime_classes = rule("node.k8s.io", "runtimeclasses", &["get"]);
+    read_runtime_classes.resource_names = Some(scope.runtime_classes.keys().cloned().collect());
+    let cluster_role = ClusterRole {
+        metadata: global_meta.clone(),
+        rules: Some(vec![read_namespace, read_runtime_classes]),
+        ..ClusterRole::default()
+    };
+    let local_binding = RoleBinding {
+        metadata: local_meta.clone(),
+        role_ref: RoleRef {
+            api_group: Some(RBAC.into()),
+            kind: "Role".into(),
+            name: name.clone(),
+        },
+        subjects: Some(vec![subject.clone()]),
+    };
+    let cluster_binding = ClusterRoleBinding {
+        metadata: global_meta,
+        role_ref: RoleRef {
+            api_group: Some(RBAC.into()),
+            kind: "ClusterRole".into(),
+            name,
+        },
+        subjects: Some(vec![subject]),
+    };
+    let service_account = ServiceAccount {
+        metadata: local_meta,
+        ..ServiceAccount::default()
+    };
+    Ok(json!({
+        "apiVersion": "v1",
+        "kind": "List",
+        "items": [service_account, namespace_role, cluster_role, local_binding, cluster_binding]
+    }))
+}
+
+fn rule(group: &str, resource: &str, verbs: &[&str]) -> PolicyRule {
+    PolicyRule {
+        api_groups: Some(vec![group.into()]),
+        resources: Some(vec![resource.into()]),
+        verbs: verbs.iter().map(|verb| (*verb).into()).collect(),
+        ..PolicyRule::default()
+    }
+}

@@ -1,5 +1,14 @@
 # Progress
 
+The Kubernetes reservation reconciler now runs continuously through
+`goldenhoop-kube-operator`. It lists owned intent on startup, watches
+allocations and owned Pods in one namespace, and schedules TTL collection
+even without a watch event. The [real API and RBAC fixture](evidence/m5-kubernetes-operator-kind.json)
+exercised the generated service account's allowed and denied requests
+and recovered an original Pod after shutdown and restart. The fixture
+cluster and temporary access files were collected. A runnable Kubernetes
+profile is still unverified.
+
 M5 has an internal Kubernetes Pod reservation reconciler. It records a
 create attempt before sending it, recovers only a Pod matching the original
 allocation, and collects by the observed Pod UID. A real Kubernetes v1.36.4

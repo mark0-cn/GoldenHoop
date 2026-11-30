@@ -1,0 +1,80 @@
+use std::{error::Error, fs, path::PathBuf};
+
+use clap::{Parser, Subcommand};
+use goldenhoop_kubernetes::{Scope, allocation_crd, operator_rbac, run_operator};
+use kube::{
+    Config,
+    config::{KubeConfigOptions, Kubeconfig},
+};
+
+#[derive(Parser)]
+#[command(name = "goldenhoop-kube-operator", version)]
+struct Args {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Print the PodAllocation CRD for an administrator to install.
+    Crd,
+    /// Print the service account and permissions for one installation.
+    Rbac {
+        #[arg(long)]
+        scope: PathBuf,
+    },
+    /// Watch reservations and reconcile the original gated Pod.
+    Run {
+        #[arg(long)]
+        scope: PathBuf,
+        /// Optional explicit kubeconfig; otherwise use an in-cluster identity.
+        #[arg(long)]
+        kubeconfig: Option<PathBuf>,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    match Args::parse().command {
+        Command::Crd => {
+            println!("{}", serde_json::to_string_pretty(&allocation_crd())?);
+        }
+        Command::Rbac { scope } => {
+            let scope: Scope = serde_json::from_slice(&fs::read(scope)?)?;
+            println!("{}", serde_json::to_string_pretty(&operator_rbac(&scope)?)?);
+        }
+        Command::Run { scope, kubeconfig } => {
+            let scope: Scope = serde_json::from_slice(&fs::read(scope)?)?;
+            let config = match kubeconfig {
+                Some(path) => {
+                    Config::from_custom_kubeconfig(
+                        Kubeconfig::read_from(path)?,
+                        &KubeConfigOptions::default(),
+                    )
+                    .await?
+                }
+                None => Config::incluster()?,
+            };
+            #[cfg(unix)]
+            let mut term =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+            let shutdown = async move {
+                #[cfg(unix)]
+                tokio::select! {
+                    _ = term.recv() => {}
+                    result = tokio::signal::ctrl_c() => {
+                        if let Err(error) = result {
+                            eprintln!("cannot receive operator interrupt: {error}");
+                        }
+                    }
+                }
+                #[cfg(not(unix))]
+                if let Err(error) = tokio::signal::ctrl_c().await {
+                    eprintln!("cannot receive operator interrupt: {error}");
+                }
+            };
+            run_operator(config, scope, shutdown).await?;
+        }
+    }
+    Ok(())
+}

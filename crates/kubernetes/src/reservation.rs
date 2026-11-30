@@ -27,7 +27,8 @@ use uuid::Uuid;
 #[cfg(test)]
 mod tests;
 
-const GROUP: &str = "goldenhoop.io";
+pub(crate) const GROUP: &str = "goldenhoop.io";
+pub(crate) const INSTALLATION_LABEL: &str = "goldenhoop.io/installation";
 const FINALIZER: &str = "goldenhoop.io/pod-reservation";
 const GATE: &str = "goldenhoop.io/runtime-verified";
 const CONTAINER: &str = "workload";
@@ -110,13 +111,35 @@ pub fn allocation_crd() -> CustomResourceDefinition {
     crd
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Scope {
     pub namespace: String,
     pub namespace_uid: String,
     pub installation_id: Uuid,
     /// Allowed RuntimeClass names and their original API object UIDs.
     pub runtime_classes: BTreeMap<String, String>,
+}
+
+impl Scope {
+    pub(crate) fn validate(&self) -> Result<(), ReconcileError> {
+        if self.namespace.len() > 63
+            || self.namespace.contains('.')
+            || !dns_name(&self.namespace)
+            || self.namespace_uid.is_empty()
+            || self.installation_id.is_nil()
+            || self.runtime_classes.is_empty()
+            || self.runtime_classes.len() > 64
+            || self
+                .runtime_classes
+                .iter()
+                .any(|(name, uid)| !dns_name(name) || uid.is_empty())
+        {
+            Err(ReconcileError::Ownership)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,23 +165,18 @@ pub enum ReconcileError {
     Isolation,
     #[error("the original Pod is no longer a gated reservation")]
     NotGated,
+    #[error("reservation observation timed out")]
+    Deadline,
 }
 
 pub struct Reconciler {
-    client: Client,
-    scope: Scope,
+    pub(crate) client: Client,
+    pub(crate) scope: Scope,
 }
 
 impl Reconciler {
     pub fn new(mut config: Config, scope: Scope) -> Result<Self, ReconcileError> {
-        if scope.namespace.len() > 63
-            || scope.namespace.contains('.')
-            || !dns_name(&scope.namespace)
-            || scope.namespace_uid.is_empty()
-            || scope.installation_id.is_nil()
-        {
-            return Err(ReconcileError::Ownership);
-        }
+        scope.validate()?;
         // Do not let the HTTP stack replay a write whose result is unknown.
         config.default_retry = false;
         Ok(Self {
@@ -177,12 +195,7 @@ impl Reconciler {
         {
             return Err(ReconcileError::Intent);
         }
-        let namespaces: Api<Namespace> = Api::all(self.client.clone());
-        let namespace = namespaces
-            .get_opt(&self.scope.namespace)
-            .await?
-            .filter(|ns| has_uid(&ns.metadata, &self.scope.namespace_uid))
-            .ok_or(ReconcileError::Ownership)?;
+        let namespace = self.bound_namespace().await?;
         let allocations: Api<PodAllocation> =
             Api::namespaced(self.client.clone(), &self.scope.namespace);
         let Some(mut allocation) = allocations.get_opt(name).await? else {
@@ -328,6 +341,14 @@ impl Reconciler {
         }
     }
 
+    pub(crate) async fn bound_namespace(&self) -> Result<Namespace, ReconcileError> {
+        Api::<Namespace>::all(self.client.clone())
+            .get_opt(&self.scope.namespace)
+            .await?
+            .filter(|ns| has_uid(&ns.metadata, &self.scope.namespace_uid))
+            .ok_or(ReconcileError::Ownership)
+    }
+
     async fn verify_class(&self, spec: &AllocationSpec) -> Result<(), ReconcileError> {
         let allowed = self.scope.runtime_classes.get(&spec.runtime_class);
         if allowed != Some(&spec.runtime_class_uid) {
@@ -401,10 +422,7 @@ impl Intent {
             name: name.into(),
             allocation_uid: uid,
             labels: BTreeMap::from([
-                (
-                    format!("{GROUP}/installation"),
-                    spec.installation_id.to_string(),
-                ),
+                (INSTALLATION_LABEL.into(), spec.installation_id.to_string()),
                 (format!("{GROUP}/sandbox"), spec.sandbox_id.to_string()),
                 (format!("{GROUP}/generation"), spec.generation.to_string()),
             ]),
