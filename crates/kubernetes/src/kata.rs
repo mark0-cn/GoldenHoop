@@ -63,8 +63,14 @@ pub enum KataObservationError {
     Runtime,
     #[error("the original Kata QEMU process or its KVM VM descriptor is unconfirmed")]
     VirtualMachine,
-    #[error("the original Kata guest's disconnected network is unconfirmed")]
+    #[error("the original Kata CNI namespace does not contain only loopback and a dummy link")]
     Network,
+    #[error("the original Kata network namespace is unconfirmed")]
+    NetworkNamespace,
+    #[error("the original Kata QEMU device and storage arguments are unconfirmed")]
+    NetworkOptions,
+    #[error("the original Kata network namespace could not be inspected")]
+    NetworkInspection,
     #[error(
         "the original Kata init did not acknowledge authorization; observe Pod startup before any further action"
     )]
@@ -168,10 +174,8 @@ async fn observe(
         .flatten()
         .ok_or(KataObservationError::VirtualMachine)?;
 
-    if let Some(netns) = &sandbox.netns
-        && !startup::detached(original, netns).await
-    {
-        return Err(KataObservationError::Network);
+    if let Some(netns) = &sandbox.netns {
+        startup::detached(original, netns).await?;
     }
     if read_placement(reader, &workload, expected_class, guard_image).await? != container_id {
         return Err(KataObservationError::Placement);
@@ -209,10 +213,8 @@ async fn observe(
         let netns = sandbox
             .netns
             .as_deref()
-            .ok_or(KataObservationError::Network)?;
-        if !startup::detached(original, netns).await {
-            return Err(KataObservationError::Network);
-        }
+            .ok_or(KataObservationError::NetworkNamespace)?;
+        startup::detached(original, netns).await?;
         cri.authorize_kata_guard(container_id.clone())
             .await
             .map_err(|_| KataObservationError::Authorization)?;

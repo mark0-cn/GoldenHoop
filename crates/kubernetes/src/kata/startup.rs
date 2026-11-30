@@ -11,7 +11,10 @@ use crate::{
     reservation::{CONTAINER, restricted_container},
 };
 
-use super::host::{VerifiedVm, detached_qemu, executable};
+use super::{
+    KataObservationError,
+    host::{VerifiedVm, detached_qemu, executable},
+};
 
 pub(super) fn held_init<'a>(pod: &'a Pod, image: &str) -> Option<&'a ContainerStatus> {
     let spec = pod.spec.as_ref()?;
@@ -87,26 +90,25 @@ struct LinkInfo {
     info_kind: String,
 }
 
-pub(super) async fn detached(vm: VerifiedVm, netns: &str) -> bool {
+pub(super) async fn detached(vm: VerifiedVm, netns: &str) -> Result<(), KataObservationError> {
     const NSENTER: &str = "/usr/bin/nsenter";
     const IP: &str = "/usr/sbin/ip";
     let Some(name) = netns
         .strip_prefix("/run/netns/cni-")
         .or_else(|| netns.strip_prefix("/var/run/netns/cni-"))
     else {
-        return false;
+        return Err(KataObservationError::NetworkNamespace);
     };
-    if Uuid::parse_str(name).is_err()
-        || name.len() != 36
-        || executable(Path::new(NSENTER)).is_none()
-        || executable(Path::new(IP)).is_none()
-        || !detached_qemu(vm)
-    {
-        return false;
+    if Uuid::parse_str(name).is_err() || name.len() != 36 {
+        return Err(KataObservationError::NetworkNamespace);
     }
-    let Some(original) = namespace_identity(netns) else {
-        return false;
-    };
+    if executable(Path::new(NSENTER)).is_none() || executable(Path::new(IP)).is_none() {
+        return Err(KataObservationError::NetworkInspection);
+    }
+    if !detached_qemu(vm) {
+        return Err(KataObservationError::NetworkOptions);
+    }
+    let original = namespace_identity(netns).ok_or(KataObservationError::NetworkNamespace)?;
     let output = Command::new(NSENTER)
         .arg(format!("--net={netns}"))
         .args(["--", IP, "-details", "-json", "link", "show"])
@@ -114,13 +116,12 @@ pub(super) async fn detached(vm: VerifiedVm, netns: &str) -> bool {
         .kill_on_drop(true)
         .output()
         .await;
-    let Ok(output) = output else { return false };
+    let output = output.map_err(|_| KataObservationError::NetworkInspection)?;
     if !output.status.success() || !output.stderr.is_empty() || output.stdout.len() > 16 * 1024 {
-        return false;
+        return Err(KataObservationError::NetworkInspection);
     }
-    let Ok(links) = serde_json::from_slice::<Vec<Link>>(&output.stdout) else {
-        return false;
-    };
+    let links = serde_json::from_slice::<Vec<Link>>(&output.stdout)
+        .map_err(|_| KataObservationError::NetworkInspection)?;
     let lo = links
         .iter()
         .any(|link| link.ifname == "lo" && link.link_type.as_deref() == Some("loopback"));
@@ -133,11 +134,16 @@ pub(super) async fn detached(vm: VerifiedVm, netns: &str) -> bool {
                 .as_ref()
                 .is_some_and(|info| info.info_kind == "dummy")
     });
-    links.len() == 2
-        && lo
-        && dummy
-        && namespace_identity(netns) == Some(original)
-        && detached_qemu(vm)
+    if namespace_identity(netns) != Some(original) {
+        return Err(KataObservationError::NetworkNamespace);
+    }
+    if !detached_qemu(vm) {
+        return Err(KataObservationError::NetworkOptions);
+    }
+    if links.len() != 2 || !lo || !dummy {
+        return Err(KataObservationError::Network);
+    }
+    Ok(())
 }
 
 fn namespace_identity(path: &str) -> Option<(u64, u64)> {

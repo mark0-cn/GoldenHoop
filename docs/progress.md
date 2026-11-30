@@ -42,6 +42,13 @@ The [first startup run](https://github.com/mark0-cn/GoldenHoop/actions/runs/4652
 stopped while copying the OCI archive into kind's /run tmpfs. Copying
 through the disposable node's ordinary root filesystem was verified on
 local kind, including digest import and init refusal with an attached NIC.
+The [next native run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46529897199)
+kept the correct init held because its QEMU options included Kata's
+inherited root disk descriptor. The [failed receipt](evidence/m5-kubernetes-kata-startup-storage-46529897199.json)
+is retained. The node now validates the exact Kata storage argument and
+checks that the original descriptor is an open, read-only file or block
+device. VM option, namespace and CNI topology failures are distinct; the
+ordinary CNI refusal must be a topology failure in the hardware gate.
 
 The [first hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46517102624)
 passed the same-handler runc refusal and collected its disposable cluster,

@@ -163,10 +163,10 @@ pub(super) fn detached_qemu(vm: VerifiedVm) -> bool {
     else {
         return false;
     };
-    no_network_args(&bytes) && process(&proc) == Some(owner)
+    no_network_args(&bytes, |fd| readonly_storage_fd(&proc, fd)) && process(&proc) == Some(owner)
 }
 
-fn no_network_args(bytes: &[u8]) -> bool {
+fn no_network_args(bytes: &[u8], is_storage: impl Fn(u32) -> bool) -> bool {
     let Some(args) = bytes.strip_suffix(&[0]) else {
         return false;
     };
@@ -179,7 +179,13 @@ fn no_network_args(bytes: &[u8]) -> bool {
         match option {
             Some(b"nodefaults") if arg == b"-nodefaults" => defaults_off = true,
             Some(b"no-user-config") if arg == b"-no-user-config" => user_config_off = true,
-            Some(b"net" | b"netdev" | b"nic" | b"readconfig" | b"set" | b"add-fd") => return false,
+            Some(b"net" | b"netdev" | b"nic" | b"readconfig" | b"set") => return false,
+            Some(b"add-fd") => {
+                if arg != b"-add-fd" || !args.next().and_then(storage_arg).is_some_and(&is_storage)
+                {
+                    return false;
+                }
+            }
             Some(b"device") => {
                 let Some(driver) = args
                     .next()
@@ -212,6 +218,48 @@ fn no_network_args(bytes: &[u8]) -> bool {
         }
     }
     defaults_off && user_config_off
+}
+
+fn storage_arg(value: &[u8]) -> Option<u32> {
+    let mut parts = std::str::from_utf8(value).ok()?.split(',');
+    let fd = numeric_pid(parts.next()?.strip_prefix("fd=")?)?;
+    numeric_pid(parts.next()?.strip_prefix("set=")?)?;
+    let name = parts
+        .next()?
+        .strip_prefix("opaque=kata-block:dev_")?
+        .strip_suffix(":block-source")?;
+    (fd > 2
+        && (1..=16).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && parts.next().is_none())
+    .then_some(fd)
+}
+
+fn readonly_storage_fd(proc: &Path, fd: u32) -> bool {
+    let descriptor = fd.to_string();
+    let file = proc.join("fd").join(&descriptor);
+    if !fs::read_link(&file).is_ok_and(|target| target.is_absolute())
+        || !fs::metadata(file).is_ok_and(|m| m.is_file() || m.file_type().is_block_device())
+    {
+        return false;
+    }
+    let Some(flags) = File::open(proc.join("fdinfo").join(descriptor))
+        .ok()
+        .and_then(|file| read_bounded(file, 4 * 1024))
+    else {
+        return false;
+    };
+    std::str::from_utf8(&flags)
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("flags:"))
+                .map(str::trim)
+        })
+        .and_then(|mode| u64::from_str_radix(mode, 8).ok())
+        .is_some_and(|mode| mode & 3 == 0)
 }
 
 fn trusted(meta: &Metadata) -> bool {
@@ -282,6 +330,30 @@ fn read_bounded(input: File, limit: usize) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detached_vm_allows_readonly_storage_but_not_a_socket_or_network_device() {
+        use std::os::{fd::AsRawFd, unix::net::UnixStream};
+
+        let file = File::open("/proc/self/status").unwrap();
+        let (socket, _peer) = UnixStream::pair().unwrap();
+        let args = |fd| {
+            format!(
+                "qemu\0-nodefaults\0-no-user-config\0-add-fd\0fd={fd},set=1,opaque=kata-block:dev_a07:block-source\0"
+            )
+        };
+        let check = |fd| readonly_storage_fd(Path::new("/proc/self"), fd);
+        assert!(no_network_args(args(file.as_raw_fd()).as_bytes(), check));
+        assert!(!no_network_args(args(socket.as_raw_fd()).as_bytes(), check));
+        assert!(!no_network_args(
+            b"qemu\0-nodefaults\0-no-user-config\0--netdev=user\0",
+            check
+        ));
+        assert!(!no_network_args(
+            b"qemu\0-nodefaults\0-no-user-config\0-device\0virtio-net-pci\0",
+            check
+        ));
+    }
 
     #[test]
     fn vm_process_identity_reads_exact_parent_and_start_after_the_last_paren() {
