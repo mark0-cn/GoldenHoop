@@ -2,7 +2,7 @@ use std::{error::Error, fs, path::PathBuf};
 
 use clap::{Parser, Subcommand};
 use goldenhoop_kubernetes::{
-    Scope, allocation_crd, operator_admission, operator_rbac, run_operator,
+    Scope, allocation_crd, operator_admission, operator_network_policy, operator_rbac, run_operator,
 };
 use kube::{
     Config,
@@ -27,6 +27,11 @@ enum Command {
     },
     /// Print the admission policy protecting the reservation scheduling gate.
     Admission {
+        #[arg(long)]
+        scope: PathBuf,
+    },
+    /// Print the dedicated workload namespace's default-deny NetworkPolicy.
+    NetworkPolicy {
         #[arg(long)]
         scope: PathBuf,
     },
@@ -55,6 +60,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&operator_admission(&scope)?)?
+            );
+        }
+        Command::NetworkPolicy { scope } => {
+            let scope: Scope = serde_json::from_slice(&fs::read(scope)?)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&operator_network_policy(&scope)?)?
             );
         }
         Command::Run { scope, kubeconfig } => {

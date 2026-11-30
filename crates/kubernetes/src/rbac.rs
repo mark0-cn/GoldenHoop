@@ -40,6 +40,7 @@ pub fn operator_rbac(scope: &Scope) -> Result<Value, ReconcileError> {
             rule(GROUP, "podallocations", &["get", "list", "watch", "patch"]),
             rule(GROUP, "podallocations/status", &["update"]),
             rule("", "pods", &["get", "list", "watch", "create", "delete"]),
+            rule("networking.k8s.io", "networkpolicies", &["list"]),
         ]),
     };
     let mut read_namespace = rule("", "namespaces", &["get"]);

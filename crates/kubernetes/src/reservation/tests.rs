@@ -8,6 +8,7 @@ use tokio::time::{sleep, timeout};
 use super::*;
 
 mod admission;
+mod network;
 mod operator;
 
 #[test]
@@ -188,6 +189,7 @@ async fn verify_fixture(config: Config) {
         .await;
     assert!(matches!(mutation, Err(kube::Error::Api(response)) if response.code == 422));
 
+    network::install_and_verify(client.clone(), &fixture, &first_name).await;
     assert!(matches!(
         fixture.reconciler.reconcile(&first_name).await,
         Err(ReconcileError::AdmissionUnverified)

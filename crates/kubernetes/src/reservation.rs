@@ -169,6 +169,8 @@ pub enum ReconcileError {
     NotGated,
     #[error("Kubernetes admission does not confirm the reservation gate")]
     AdmissionUnverified,
+    #[error("the dedicated namespace does not have the expected default-deny network policy")]
+    NetworkUnverified,
     #[error("reservation observation timed out")]
     Deadline,
 }
@@ -246,6 +248,7 @@ impl Reconciler {
                     }
                 }
                 self.verify_class(&allocation.spec).await?;
+                crate::network::prove_default_deny(&self.scope, &self.client).await?;
                 if Utc::now() >= allocation.spec.expires_at {
                     return Ok(Outcome::CollectionPending);
                 }
