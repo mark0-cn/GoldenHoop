@@ -8,6 +8,24 @@ import time
 import uuid
 
 
+def inspect_checkpoint(call, capture, until):
+    """Observe the original capture under a bounded read-only retry budget."""
+    request = {'operation': 'checkpoint_inspect', 'capture': capture}
+    while True:
+        remaining = until - time.monotonic()
+        assert remaining > 0, f'checkpoint {capture} observation deadline'
+        answer = call(request, expect=None, timeout=remaining)
+        if answer['ok']:
+            return answer['data']
+        error = answer['error']
+        assert (
+            error['code'] == 'backend_unavailable'
+            and error['retryable'] is True
+            and error['message'] == 'native checkpoint metadata is busy; inspect the original capture again'
+        ), answer
+        time.sleep(min(.1, max(0, until - time.monotonic())))
+
+
 class Manager:
     def __init__(self, binary, config, cfg):
         self.binary, self.config, self.cfg = binary, config, cfg

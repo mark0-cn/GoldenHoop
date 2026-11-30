@@ -6,6 +6,16 @@ use serde::{Deserialize, Serialize};
 use snapshot::VolumeRestoreLineage;
 use uuid::Uuid;
 
+pub const VOLUME_METADATA_BUSY: &str =
+    "native volume metadata is busy; inspect the original operation";
+
+/// An unchanged native operation deferred by a volume metadata lock.
+pub fn volume_metadata_busy(error: &ApiError) -> bool {
+    error.code == ErrorCode::BackendUnavailable
+        && error.retryable
+        && error.message == VOLUME_METADATA_BUSY
+}
+
 /// For guard reads performed before a native effect. A busy store lock
 /// refuses that effect while the original VM remains owned and unchanged.
 #[cfg(target_os = "linux")]
@@ -14,7 +24,7 @@ pub(crate) fn retryable_metadata_error(
 ) -> Option<ApiError> {
     error
         .downcast_ref::<ApiError>()
-        .filter(|error| error.code == ErrorCode::BackendUnavailable && error.retryable)
+        .filter(|error| volume_metadata_busy(error))
         .cloned()
 }
 

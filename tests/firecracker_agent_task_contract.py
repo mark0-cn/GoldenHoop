@@ -61,13 +61,19 @@ class Tasks:
     def read_json(self, path, job=None):
         until = time.monotonic() + 20
         while True:
+            if job:
+                current = self.client.execution(job['id'])
+                assert current['state'] in ['pending', 'running'], current
+                if current['state'] == 'pending':
+                    # A guest file read takes the worker's sandbox lock.
+                    # Wait for actual dispatch before polling the marker.
+                    assert time.monotonic() < until, (path, current)
+                    time.sleep(.05)
+                    continue
             try:
                 return json.loads(self.client.read_file(self.sid, path))
             except ApiError as error:
                 assert error.code == 'not_found', error
-            if job:
-                current = self.client.execution(job['id'])
-                assert current['state'] in ['pending', 'running'], current
             assert time.monotonic() < until, path
             time.sleep(.03)
 
