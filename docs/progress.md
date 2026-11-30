@@ -1,5 +1,21 @@
 # Progress
 
+A volume capture now has one durable native claim, regardless of whether
+reservation or pre-reservation closure wins. The manager verifies the
+original VM, attached volume set and protected store, and excludes an
+original source hold before closing an unused ID. Existing reservations
+retain their dispatch and quota; the closed ID cannot be reserved later.
+The record survives manager replacement without allocating a snapshot disk.
+
+[Local Linux verification](evidence/m4-native-volume-capture-closure-linux.json)
+passes 7 focused tests, including actual native claim races, original
+metadata reopening and orphan preservation, plus format and strict Clippy.
+Windows checked the control and Firecracker targets. The full KVM fixture
+[preflight](evidence/m4-native-volume-capture-closure-preflight.json) includes
+the private manager exchange and same receipt after replacement. This is
+still pending real KVM execution for the new source. Worker dispatch,
+public capture and restore, and installed capability proof remain pending.
+
 The [prepared-image REST gate](evidence/m4-native-prepared-volume-46364722505-archive.json)
 finished the 23 private KVM groups. The additional public manager then refused
 its nested data root because the resulting Unix socket pathname was too long.

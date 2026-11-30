@@ -69,6 +69,165 @@ fn marker(file: &File) -> [u8; 4] {
     bytes
 }
 
+fn worker_binding(
+    store: &VolumeSnapshotStore,
+    intent: &VolumeSnapshotIntent,
+) -> goldenhoop_runtime::volume_snapshots::VolumeCaptureBinding {
+    use goldenhoop_runtime::{
+        RuntimeHandle,
+        volume_snapshots::{VolumeCaptureBinding, VolumeCaptureRequest},
+    };
+    let source = &intent.source;
+    VolumeCaptureBinding {
+        store: store.store_id(),
+        request: VolumeCaptureRequest {
+            installation: source.installation,
+            capture: source.capture,
+            source: RuntimeHandle {
+                sandbox_id: source.sandbox,
+                profile: crate::lifecycle::PROFILE.into(),
+                backend_ref: format!("fc1:{}:{}", source.installation, source.source_generation),
+            },
+            attachments: intent
+                .slots
+                .iter()
+                .map(|slot| slot.attachment.clone())
+                .collect(),
+        },
+    }
+}
+
+#[test]
+fn closed_volume_capture_identity_survives_restart_and_preserves_live_reservations() {
+    let Some(fixture) = CopyFixture::new() else {
+        return;
+    };
+    let store = installed(&fixture);
+    let original = fixture.intent.clone();
+    let running = store.reserve(original.clone()).unwrap();
+    let mut unused = original.clone();
+    unused.source.capture = Uuid::new_v4();
+    let binding = worker_binding(&store, &unused);
+    let closed = store
+        .close_unstarted(&binding, unused.source.clone(), unused.source_store)
+        .unwrap()
+        .unwrap();
+    closed.validate_for(&binding).unwrap();
+    let reopened = reopen(&fixture);
+    assert_eq!(
+        reopened
+            .close_unstarted(&binding, unused.source.clone(), unused.source_store)
+            .unwrap(),
+        Some(closed)
+    );
+    assert!(reopened.reserve(unused.clone()).is_err());
+    assert!(reopened.inspect(unused.source.capture).is_err());
+    assert!(!disk(&path(&fixture), unused.source.capture, 0).exists());
+    assert!(reopened.intent(unused.source.capture).is_err());
+    let mut foreign = binding.clone();
+    foreign.store = Uuid::new_v4();
+    assert!(
+        reopened
+            .close_unstarted(&foreign, unused.source.clone(), unused.source_store)
+            .is_err()
+    );
+    let mut crossed = binding.clone();
+    crossed.request.attachments[0].read_only ^= true;
+    assert!(
+        reopened
+            .close_unstarted(&crossed, unused.source.clone(), unused.source_store)
+            .is_err()
+    );
+    assert_eq!(
+        reopened
+            .close_unstarted(
+                &worker_binding(&reopened, &original),
+                original.source.clone(),
+                original.source_store
+            )
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        running.status().unwrap().phase,
+        VolumeSnapshotPhase::Reserved
+    );
+    assert_eq!(
+        reopened
+            .inspect(original.source.capture)
+            .unwrap()
+            .reserved_bytes,
+        BYTES
+    );
+    assert_eq!(reopened.inventory().unwrap(), (1, BYTES, 2));
+    drop(running);
+    fixture.collect();
+}
+
+#[test]
+fn volume_capture_close_and_reserve_race_has_one_owner_and_preserves_orphans() {
+    fn contend<T>(mut op: impl FnMut() -> Result<T>) -> Result<T> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match op() {
+                Err(error)
+                    if error.downcast_ref::<ApiError>().is_some_and(|api| {
+                        api.code == ErrorCode::BackendUnavailable && api.retryable
+                    }) =>
+                {
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                result => return result,
+            }
+        }
+    }
+    let Some(fixture) = CopyFixture::new() else {
+        return;
+    };
+    let store = installed(&fixture);
+    let intent = fixture.intent.clone();
+    let binding = worker_binding(&store, &intent);
+    let other = reopen(&fixture);
+    let barrier = std::sync::Barrier::new(2);
+    let (reserved, closed) = std::thread::scope(|scope| {
+        let reservation = scope.spawn(|| {
+            barrier.wait();
+            contend(|| store.reserve(intent.clone())).is_ok()
+        });
+        let rejection = scope.spawn(|| {
+            barrier.wait();
+            contend(|| other.close_unstarted(&binding, intent.source.clone(), intent.source_store))
+                .unwrap()
+                .is_some()
+        });
+        (reservation.join().unwrap(), rejection.join().unwrap())
+    });
+    assert_ne!(reserved, closed);
+    assert_eq!(
+        store.inventory().unwrap(),
+        (u32::from(reserved), if reserved { BYTES } else { 0 }, 1)
+    );
+    let mut orphan = intent.clone();
+    orphan.source.capture = Uuid::new_v4();
+    let stray = disk(&path(&fixture), orphan.source.capture, 0);
+    std::fs::write(&stray, b"unidentified object").unwrap();
+    assert!(
+        store
+            .close_unstarted(
+                &worker_binding(&store, &orphan),
+                orphan.source.clone(),
+                orphan.source_store
+            )
+            .is_err()
+    );
+    assert!(store.reserve(orphan.clone()).is_err());
+    assert_eq!(std::fs::read(&stray).unwrap(), b"unidentified object");
+    let scope = store.root.scope(orphan.source.capture).unwrap();
+    assert!(!scope.exists(&header_name(orphan.source.capture)).unwrap());
+    fixture.collect();
+}
+
 #[tokio::test]
 async fn snapshot_import_publishes_independent_native_volumes_and_keeps_original_modes() {
     use crate::volumes::snapshot::{VolumeRestorePhase, VolumeRestoreRequest};
