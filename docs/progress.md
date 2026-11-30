@@ -1,5 +1,28 @@
 # Progress
 
+SQLite v29 now reserves an independent sandbox, the original provider and
+snapshot binding, new volume and lease identities, and the full quota in one
+cold volume-restore transaction. The ordinary volume scheduler cannot
+format or dispose of these reserved outputs. Only a complete original import
+receipt commits all new backing references and mount leases. A real guest
+mount acknowledgement is still required before the target or its operation
+can become Running or Succeeded.
+
+Terminating a target retires an undispatched group locally. If import may
+have started, the original snapshot remains pinned and capacity remains
+reserved. A late positive import is disposed of without booting a guest;
+only exact member-wide collection frees the original reservation. A
+cancelled operation keeps its outcome while this collection proceeds.
+Successful outputs are independent managed volumes.
+
+[Focused Linux verification](evidence/m4-volume-restore-ledger-linux.json) passed
+65 test executions, including transaction rollback
+after a second lease insert is refused, durable restart, quota exclusivity,
+positive mount gating and cancellation/collection. Formatting and strict
+workspace Clippy passed. The provider replies in these tests are synthetic.
+The authenticated native import and public worker route, installed capability
+probe, and real KVM restore acceptance remain open.
+
 The [public volume KVM gate](evidence/m4-public-volume-focused-46371782863-archive.json)
 passed all four groups on `665416b`. The original ext4 backing was dirty
 while writable and clean after explicit stop; the read-only remount read the

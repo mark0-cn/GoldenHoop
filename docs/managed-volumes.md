@@ -1,10 +1,20 @@
 # Managed volumes
 
-This increment implements private Rust intent and SQLite lease accounting only.
-It supplies no native backing provider, guest mount, public volume API or volume
-snapshot capability. Existing unsupported snapshot kinds retain their refusal.
-Real attachment and independent snapshot/restore remain required M4 work; M5
-Kubernetes/PVC placement remains separate.
+Managed volumes are available on a Firecracker installation that passes its
+local capability probe. The [public KVM receipt](evidence/m4-public-volume-focused-46371782863-archive.json)
+covers prepared-image boot, persistent data, read-only remount and cleanup.
+Public volume snapshots and restore remain gated pending the full installed
+capture and restore proof; Kubernetes/PVC placement is separate M5 work.
+
+A volume restore reserves an independent target and new volume identities from
+the retained snapshot. It preserves the mount names, read-only modes and
+capacities; a requester cannot substitute existing volumes. SQLite publishes
+the complete import and all original leases in one transaction. The operation
+requires the exact guest mounts before it succeeds. After success, the new
+volumes are independent; cancellation before boot leaves them owned by the
+restore until original collection is observed.
+
+The historical receipts below record the earlier metadata-only steps.
 
 The combined private metadata and [isolated formatter](volume-format.md) at
 4c3389b now have [full CI](evidence/m4-volume-format-ci-46259334400.json) with

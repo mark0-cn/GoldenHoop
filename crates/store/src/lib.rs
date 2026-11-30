@@ -20,7 +20,9 @@ mod credentials;
 mod pool_tests;
 mod restorations;
 mod rootfs_restorations;
+mod volume_restorations;
 pub use rootfs_restorations::StoredRootfsRestoration;
+pub use volume_restorations::{StoredVolumeRestoration, VolumeRestorationPhase};
 mod security;
 mod sessions;
 mod snapshots;
@@ -305,7 +307,7 @@ impl Store {
                 .await
                 .map_err(db)?;
         let version: u32 = version.parse().map_err(|_| internal())?;
-        if !(1..=28).contains(&version) {
+        if !(1..=29).contains(&version) {
             return Err(ApiError::new(
                 ErrorCode::UnsupportedCapability,
                 "database schema version is unsupported",
@@ -339,6 +341,7 @@ impl Store {
             (26, include_str!("schema-v26.sql")),
             (27, include_str!("schema-v27.sql")),
             (28, include_str!("schema-v28.sql")),
+            (29, include_str!("schema-v29.sql")),
         ];
         for (target, migration) in migrations {
             if version < target {
