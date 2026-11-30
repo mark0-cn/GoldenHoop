@@ -1,5 +1,29 @@
 # Progress
 
+The [focused public KVM run 46396800912](https://github.com/mark0-cn/GoldenHoop/actions/runs/46396800912)
+passed seven public groups and completed collection on `ce5568c`. The
+[same-source stage run 46399553688](https://github.com/mark0-cn/GoldenHoop/actions/runs/46399553688)
+then exposed several kinds of failure. It is not acceptance evidence.
+
+The Windows stack overflow reproduced locally in the startup cancellation
+test. Boxing the worker future let all 56 control library tests pass with
+strict lint checks. Two Linux rootfs publication and recovery tests also
+passed in an offline build with the bounded producer deadline adjusted for
+the observed hosted slowdown. Both native memory fixtures now retry only
+the original capture read on the confirmed metadata-lock response; the
+configured rootfs and memory probes are allowed to report capabilities
+that their actual checks verified.
+
+The combined KVM fixture refused a command right after a read-only volume
+restore, while native metadata reads could return a temporary busy
+response. The worker now preserves the last confirmed state on that
+specific status read, and the hardware contract requires an actual worker
+observation and an unchanged public state while holding the original
+lock. The task fixture waits for dispatch via the execution API before
+reading guest marker files. An exact Maven fixture cache hit now makes
+the two relevant workflows build with Maven offline. The candidate still
+requires real backend validation and combined stage acceptance.
+
 The [second public KVM run](evidence/m4-volume-snapshot-hardware-receipts.json)
 passed the installed probe and independent read-write restore. The original
 live writer encountered a busy store lock during a supervisor status read.

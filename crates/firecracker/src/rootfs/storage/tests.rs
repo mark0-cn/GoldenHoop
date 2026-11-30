@@ -1045,7 +1045,10 @@ fn crash_at_publication(cut_point: &str, missing_disk: bool) {
             .unwrap(),
     );
     let started = Instant::now();
-    let deadline = started + Duration::from_secs(15);
+    // The child verifies its executable and original producer before it
+    // reaches the publication marker. Hosted image builds can hash the
+    // shared debug binary concurrently.
+    let deadline = started + Duration::from_secs(45);
     while !fixture.path.join("child.ready").exists() {
         if let Some(status) = child.try_wait().unwrap() {
             panic!("rootfs fixture producer exited before capture: {status}");
