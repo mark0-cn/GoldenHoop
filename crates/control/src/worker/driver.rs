@@ -29,10 +29,28 @@ pub struct RuntimeSetup {
     pub kernel_probe_image: Option<String>,
     pub allow_runc_development: bool,
     pub firecracker_config: Option<PathBuf>,
+    pub kubernetes_config: Option<PathBuf>,
 }
 
 #[async_trait]
 pub(super) trait WorkerDriver: SandboxRuntime {
+    /// A durable reservation may be acknowledged before the guest is ready.
+    fn create_requires_observation(&self) -> bool {
+        false
+    }
+
+    async fn recover_runtime(&self, sandbox_id: Uuid) -> Result<Option<RuntimeHandle>, ApiError> {
+        Ok(self
+            .discover()
+            .await?
+            .into_iter()
+            .find(|handle| handle.sandbox_id == sandbox_id))
+    }
+
+    async fn fence_unopened_runtime(&self, _sandbox_id: Uuid) -> Result<(), ApiError> {
+        Ok(())
+    }
+
     async fn create_workload(
         &self,
         _store: &Store,
@@ -122,6 +140,30 @@ impl WorkerDriver for DockerDriver {
     }
     fn protected_docker(&self) -> Result<&DockerDriver, ApiError> {
         Ok(self)
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "kubernetes"))]
+#[async_trait]
+impl WorkerDriver for goldenhoop_kubernetes::KubernetesDriver {
+    fn create_requires_observation(&self) -> bool {
+        true
+    }
+
+    async fn recover_runtime(&self, sandbox_id: Uuid) -> Result<Option<RuntimeHandle>, ApiError> {
+        self.recover(sandbox_id).await
+    }
+
+    async fn fence_unopened_runtime(&self, sandbox_id: Uuid) -> Result<(), ApiError> {
+        self.collect_unopened(sandbox_id).await
+    }
+
+    async fn profile_snapshot(&self) -> RuntimeProfile {
+        self.snapshot()
+    }
+
+    async fn reap_expired(&self) -> Result<Vec<Uuid>, ApiError> {
+        self.reap_expired().await
     }
 }
 

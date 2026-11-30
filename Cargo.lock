@@ -1312,6 +1312,7 @@ dependencies = [
  "goldenhoop-egress",
  "goldenhoop-firecracker",
  "goldenhoop-images",
+ "goldenhoop-kubernetes",
  "goldenhoop-protocol",
  "goldenhoop-runtime",
  "goldenhoop-store",
@@ -1523,11 +1524,14 @@ dependencies = [
 name = "goldenhoop-kubernetes"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "async-trait",
  "base64 0.22.1",
  "chrono",
  "clap",
  "futures-util",
+ "goldenhoop-core",
  "goldenhoop-protocol",
+ "goldenhoop-runtime",
  "hex",
  "hyper-util",
  "k8s-openapi",

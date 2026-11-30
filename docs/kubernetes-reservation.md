@@ -106,8 +106,8 @@ credentials are absent.
 
 This controller can release an explicitly requested loopback workload and
 collect its API object. Expiration is evaluated against the absolute time by the
-controller, including after a restart. Public API registration, network grants,
-Kata and node VM execution, and node-loss cleanup have separate gates.
+controller, including after a restart. Network grants, Kata and node VM
+execution, and node-loss cleanup have separate gates.
 
 The [fixture evidence](evidence/m5-kubernetes-reservation-kind.json) came
 from the Kubernetes scheduler and API server in a disposable
@@ -508,9 +508,9 @@ For the disposable kind test, enable `--features postgres` and set
 `GH_KIND_POSTGRES_FIXTURE_URL` to the loopback PostgreSQL fixture in
 addition to `GH_KIND_CONTROL_WORKLOAD_IMAGE` and the normal kind settings.
 The fixture compares two independent pools and reconnects after
-discarding a real API response and after storing collection. This is
-an internal allocation journal; the public Gateway and other control
-state still require integration.
+discarding a real API response and after storing collection. The journal
+owns native dispatch and collection, while the public API still stores
+sandbox operations and execution records in its existing SQLite store.
 
 The standalone `real_postgres_fences_unopened_generation` test uses the same
 loopback PostgreSQL fixture and covers cancellation before preparation,
@@ -520,3 +520,71 @@ disposable kind fixture with kubelet `podPidsLimit: 256`. The supervised
 Agent test compares the three native limits, temporarily widens its own
 Pod's PID limit, verifies refusal, restores the limit, and confirms that
 the original workload is reachable again.
+
+## Public gVisor profile
+
+Build the Linux worker with
+`cargo build --locked -p goldenhoop-control --features kubernetes`. Start
+the usual `goldenhoopd api` and point a single worker at the same public
+database:
+
+```sh
+goldenhoopd --database /var/lib/goldenhoop/control.sqlite worker \
+  --runtime kubernetes --kubernetes-config /etc/goldenhoop/kubernetes.json
+```
+
+The configuration uses absolute paths on the trusted worker:
+
+```json
+{
+  "scope": "/etc/goldenhoop/scope.json",
+  "writerKubeconfig": "/etc/goldenhoop/writer.conf",
+  "readerKubeconfig": "/etc/goldenhoop/node-reader.conf",
+  "journalUrlFile": "/etc/goldenhoop/private/journal.url",
+  "routes": "/etc/goldenhoop/nodes.json",
+  "nodeCa": "/etc/goldenhoop/nodes-ca.pem",
+  "certificate": "/etc/goldenhoop/worker.pem",
+  "key": "/etc/goldenhoop/private/worker.key",
+  "podPidLimit": 256
+}
+```
+
+Match the scope's installation UUID to the authenticated `GET /healthz`. Install the CRD,
+admission, deny policy, operator, and scoped identities described above.
+Use the control writer for allocation requests and the read-only identity
+for placement lookup. Both kubeconfigs require the same verified TLS API
+server. Give the PostgreSQL role the journal permissions and use
+`sslmode=verify-full` for a remote server. Keep these files and TLS keys
+outside the workload.
+
+`GET /v1/profiles` reports `kubernetes-gvisor` as available only after
+startup verifies a real supervised Pod, its Agent protocol, and complete
+collection of the probe. The existing command, resumable event, and file
+routes use the original allocation and Pod UIDs. A live Kubernetes object
+alone does not make a sandbox Running; the driver requires an Agent reply.
+If a worker restarts, it recovers the original PostgreSQL reservation; if
+a create grant has an unknown result, it waits for the original instead of
+submitting a new create.
+
+Use the exact configured agent digest, integral MiB memory, at least 50m
+CPU, and the fixed kubelet task limit in a create request. The profile uses
+loopback-only networking. There is no automatic Docker fallback. The
+public API and Worker currently share the existing local control database;
+this profile does not provide the full PostgreSQL cluster control store or
+the remaining Kata, node VM, pool, batch, and volume support.
+
+The [public contract fixture](evidence/m5-kubernetes-public-gateway-kind.json)
+uses the same disposable kind fixture with `podPidsLimit: 256`.
+Install the Linux `goldenhoopd`, operator, and node-route binaries in
+`/usr/local/bin` on its control node. In that node, start a disposable
+PostgreSQL service reachable on loopback and install the journal schema.
+Put its URL in `/run/goldenhoop-gateway-contract/journal-url` and a test
+API bearer token in `/run/goldenhoop-gateway-contract/token`. Start
+`goldenhoopd --database /run/goldenhoop-gateway-contract/public.sqlite api
+--bind 127.0.0.1:38182` with that token. Set `GH_KIND_GATEWAY_BINARY` to
+`/usr/local/bin/goldenhoopd` and `GH_KIND_GATEWAY_INSTALLATION` to the
+reported installation UUID, in addition to the supervised fixture
+variables above. The Rust fixture starts the scoped Worker, Operator and
+node listener, calls the public HTTP endpoints, and checks the original
+Kubernetes objects. Remove the disposable cluster, PostgreSQL fixture,
+and access files after either result.

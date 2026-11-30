@@ -1,5 +1,22 @@
 # Progress
 
+The public Gateway now registers the opt-in `kubernetes-gvisor` worker only
+after observing a real Agent and collecting the original startup probe.
+The [actual public contract](evidence/m5-kubernetes-public-gateway-kind.json)
+verified authentication, rejected an unsupported task limit before native
+creation, and wrote, read and removed a 192 KiB file through HTTP. The
+worker was killed during a command. After restart the same Pod and
+allocation UIDs returned exit code 7 and distinct output streams. A
+file written by the command showed one invocation, and resuming the
+HTTP event stream reproduced the remaining persisted events.
+
+Explicit deletion and a separate TTL expiration both collected their
+original Pods and allocation objects. PostgreSQL retained native exit
+receipts for both public workloads and both readiness probes. This
+verifies the first public gVisor Pod profile. Kata, node VMs, pools,
+batches, volumes and the cluster control store still have their own
+work and acceptance. Temporary fixture services and access data are gone.
+
 The supervised Kubernetes node route can enforce the immutable host budget
 before an Agent request. It locates the original gVisor Sentry's Pod cgroup
 through CRI and checks the kernel's PID, CPU and memory limits. In the

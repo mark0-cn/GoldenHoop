@@ -1,0 +1,576 @@
+//! The public worker's runtime boundary. PostgreSQL owns allocation effects;
+//! the node route owns guest observations and never replays an RPC.
+
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::{Duration, Instant},
+};
+
+use async_trait::async_trait;
+use chrono::{TimeDelta, Utc};
+use goldenhoop_protocol::{
+    AgentReply, AgentRequest, AgentResponse, ApiError, Availability, Capability, CreateSandbox,
+    ErrorCode, Isolation, Placement, ResourceLimits, RuntimeProfile, Sandbox,
+};
+use goldenhoop_runtime::{
+    AgentTransport, ObservedState, RuntimeDriver, RuntimeHandle, RuntimeObservation,
+};
+use tokio::{
+    sync::{Mutex, OnceCell},
+    time::{sleep, timeout},
+};
+use uuid::Uuid;
+
+use crate::{
+    AllocationObservation, AllocationPhase, AllocationReceipt, ControlError, DurablePhase,
+    DurableReservation, DurableReservations, JournalError, NativePodBinding, NodeRouter,
+    ReservationKey, ReservationRequest, RouteError,
+};
+
+mod config;
+
+pub const KUBERNETES_GVISOR: &str = "kubernetes-gvisor";
+const PUBLIC_GENERATION: u64 = 1;
+// A separate, reserved generation lets startup find unfinished private probes
+// even if the worker died before it could register the public profile.
+const PROBE_GENERATION: u64 = 9_007_199_254_740_991;
+const MIB: u64 = 1 << 20;
+const POLL: Duration = Duration::from_millis(350);
+const HEALTH_FRESHNESS: Duration = Duration::from_secs(2);
+const WORK_BATCH: usize = 16;
+
+pub struct KubernetesDriver {
+    journal: DurableReservations,
+    router: NodeRouter,
+    image: String,
+    pid_limit: u32,
+    advertised: OnceCell<RuntimeProfile>,
+    ready: Mutex<HashMap<Uuid, (NativePodBinding, Instant)>>,
+    expiry_cursor: AtomicUsize,
+}
+
+impl KubernetesDriver {
+    fn new(
+        journal: DurableReservations,
+        router: NodeRouter,
+        pid_limit: u32,
+    ) -> Result<Self, ApiError> {
+        let scope = journal.scope();
+        if !router.belongs_to(scope)
+            || scope.gvisor_loopback.is_none()
+            || !(64..=32_768).contains(&pid_limit)
+        {
+            return Err(invalid("invalid guarded Kubernetes profile configuration"));
+        }
+        let image = scope.agent_image.clone().ok_or_else(|| {
+            invalid("Kubernetes profile requires an administrator-pinned agent image")
+        })?;
+        Ok(Self {
+            journal,
+            router,
+            image,
+            pid_limit,
+            advertised: OnceCell::new(),
+            ready: Mutex::new(HashMap::new()),
+            expiry_cursor: AtomicUsize::new(0),
+        })
+    }
+
+    pub fn snapshot(&self) -> RuntimeProfile {
+        self.advertised
+            .get()
+            .cloned()
+            .unwrap_or_else(|| self.profile(false))
+    }
+
+    pub async fn recover(&self, id: Uuid) -> Result<Option<RuntimeHandle>, ApiError> {
+        self.journal
+            .get(public_key(id))
+            .await
+            .map_err(journal_error)?
+            .map(|row| self.handle(&row))
+            .transpose()
+    }
+
+    pub async fn collect_unopened(&self, id: Uuid) -> Result<(), ApiError> {
+        self.advance_collection(public_key(id), None).await
+    }
+
+    pub async fn reap_expired(&self) -> Result<Vec<Uuid>, ApiError> {
+        let mut keys = self
+            .journal
+            .pending_supervised(PUBLIC_GENERATION, true)
+            .await
+            .map_err(journal_error)?;
+        keys.extend(
+            self.journal
+                .pending_supervised(PROBE_GENERATION, true)
+                .await
+                .map_err(journal_error)?,
+        );
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let start = self.expiry_cursor.fetch_add(WORK_BATCH, Ordering::Relaxed) % keys.len();
+        keys.rotate_left(start);
+        let mut removed = Vec::new();
+        for key in keys.into_iter().take(WORK_BATCH) {
+            if self.advance_collection(key, None).await.is_ok()
+                && key.generation == PUBLIC_GENERATION
+            {
+                removed.push(key.sandbox_id);
+            }
+        }
+        Ok(removed)
+    }
+
+    fn profile(&self, available: bool) -> RuntimeProfile {
+        RuntimeProfile {
+            id: KUBERNETES_GVISOR.into(),
+            placement: Placement::Kubernetes,
+            isolation: Isolation::Gvisor,
+            availability: if available {
+                Availability::Available
+            } else {
+                Availability::Unavailable
+            },
+            capabilities: if available {
+                [
+                    Capability::Commands,
+                    Capability::Files,
+                    Capability::NetworkIsolation,
+                ]
+                .into()
+            } else {
+                Default::default()
+            },
+            code_languages: Default::default(),
+            max_resources: ResourceLimits {
+                cpu_millis: 64_000,
+                memory_bytes: 262_144 * MIB,
+                pids: self.pid_limit,
+            },
+            max_ttl_seconds: 86_400,
+            reason: (!available)
+                .then(|| "original Kubernetes agent readiness and cleanup are unconfirmed".into()),
+        }
+    }
+
+    fn handle(&self, row: &DurableReservation) -> Result<RuntimeHandle, ApiError> {
+        if !row.supervised() {
+            return Err(unavailable());
+        }
+        let scope = self.journal.scope();
+        Ok(RuntimeHandle {
+            sandbox_id: row.key.sandbox_id,
+            profile: KUBERNETES_GVISOR.into(),
+            backend_ref: format!(
+                "pod-allocation/{}/{}/{}/{}",
+                scope.installation_id,
+                scope.namespace_uid,
+                row.key.generation,
+                row.submission().map_err(journal_error)?,
+            ),
+        })
+    }
+
+    async fn require_handle(&self, handle: &RuntimeHandle) -> Result<DurableReservation, ApiError> {
+        let row = self
+            .journal
+            .get(public_key(handle.sandbox_id))
+            .await
+            .map_err(journal_error)?
+            .ok_or_else(unavailable)?;
+        if self.handle(&row)? != *handle {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "Kubernetes handle differs from the original journal identity",
+            ));
+        }
+        Ok(row)
+    }
+
+    async fn prepare(&self, request: ReservationRequest) -> Result<DurableReservation, ApiError> {
+        let row = self.journal.prepare(request).await.map_err(journal_error)?;
+        if !row.supervised() || row.stop_requested {
+            return Err(unavailable());
+        }
+        self.advance_start(row).await
+    }
+
+    async fn advance_start(&self, row: DurableReservation) -> Result<DurableReservation, ApiError> {
+        let row = if matches!(
+            row.phase,
+            DurablePhase::Prepared | DurablePhase::Dispatching
+        ) {
+            self.journal
+                .reconcile(row.key)
+                .await
+                .map_err(journal_error)?
+        } else {
+            row
+        };
+        if row.stop_requested {
+            return Err(unavailable());
+        }
+        Ok(row)
+    }
+
+    async fn advance_collection(
+        &self,
+        key: ReservationKey,
+        expected: Option<Uuid>,
+    ) -> Result<(), ApiError> {
+        let prior = self.journal.get(key).await.map_err(journal_error)?;
+        if prior.as_ref().is_some_and(|row| !row.supervised()) {
+            return Err(unavailable());
+        }
+        let prior_submission = prior
+            .as_ref()
+            .map(DurableReservation::submission)
+            .transpose()
+            .map_err(journal_error)?;
+        if expected.is_some() && prior_submission != expected {
+            return Err(unavailable());
+        }
+        let Some(row) = self
+            .journal
+            .fence_collection(key)
+            .await
+            .map_err(journal_error)?
+        else {
+            if prior_submission.is_some() {
+                // Loss of an original durable row is not collection.
+                return Err(unavailable());
+            }
+            return Ok(());
+        };
+        let submission = row.submission().map_err(journal_error)?;
+        if !row.supervised() || prior_submission.is_some_and(|prior| prior != submission) {
+            return Err(unavailable());
+        }
+        let row = self.journal.reconcile(key).await.map_err(journal_error)?;
+        if row.submission().map_err(journal_error)? != submission {
+            return Err(unavailable());
+        }
+        if matches!(
+            row.phase,
+            DurablePhase::Acknowledged | DurablePhase::Withdrawn
+        ) {
+            self.ready.lock().await.remove(&key.sandbox_id);
+            Ok(())
+        } else {
+            Err(ApiError::new(
+                ErrorCode::BackendUnavailable,
+                "original Kubernetes workload collection is pending",
+            ))
+        }
+    }
+
+    async fn observe_row(&self, row: &DurableReservation) -> Result<RuntimeObservation, ApiError> {
+        let mut exit_code = None;
+        let state = if matches!(
+            row.phase,
+            DurablePhase::Acknowledged | DurablePhase::Withdrawn
+        ) {
+            ObservedState::Exited
+        } else if row.stop_requested || row.expires_at() <= Utc::now() {
+            ObservedState::Unknown
+        } else if row.phase != DurablePhase::Bound {
+            ObservedState::Starting
+        } else {
+            let live = self.journal.observe(row.key).await.map_err(journal_error)?;
+            if live.pod_object_collected {
+                exit_code = live
+                    .status
+                    .as_ref()
+                    .and_then(|s| s.termination.as_ref())
+                    .and_then(|r| r.exit.as_ref())
+                    .map(|e| i64::from(e.exit_code));
+                ObservedState::Exited
+            } else if let Some((uid, native)) = active(&live) {
+                let cached = self
+                    .ready
+                    .lock()
+                    .await
+                    .get(&row.key.sandbox_id)
+                    .is_some_and(|(identity, at)| {
+                        identity == native && at.elapsed() < HEALTH_FRESHNESS
+                    });
+                if cached || self.ping(&live.receipt, uid).await {
+                    if !cached {
+                        self.ready
+                            .lock()
+                            .await
+                            .insert(row.key.sandbox_id, (native.clone(), Instant::now()));
+                    }
+                    ObservedState::Running
+                } else {
+                    self.read_terminal(&live).await
+                }
+            } else {
+                self.read_terminal(&live).await
+            }
+        };
+        Ok(RuntimeObservation {
+            state,
+            exit_code,
+            oom_killed: None,
+            observed_at: Utc::now(),
+        })
+    }
+
+    async fn read_terminal(&self, live: &AllocationObservation) -> ObservedState {
+        let uid = live
+            .status
+            .as_ref()
+            .and_then(|s| s.pod_uid.as_deref())
+            .and_then(canonical_uid);
+        if let Some(uid) = uid
+            && self
+                .router
+                .supervised_terminal(&live.receipt, uid)
+                .await
+                .is_ok_and(|terminal| terminal)
+        {
+            return ObservedState::Exited;
+        }
+        ObservedState::Starting
+    }
+
+    async fn ping(&self, receipt: &AllocationReceipt, uid: Uuid) -> bool {
+        matches!(self.router.agent_rpc_bound(receipt, uid, &AgentRequest::Ping).await,
+            Ok(AgentReply::Success(AgentResponse::Pong { version })) if version == env!("CARGO_PKG_VERSION"))
+    }
+
+    async fn collect_probe(&self, key: ReservationKey) -> Result<(), ApiError> {
+        timeout(Duration::from_secs(55), async {
+            loop {
+                match self.advance_collection(key, None).await {
+                    Ok(()) => return Ok(()),
+                    Err(error) if error.retryable => sleep(POLL).await,
+                    Err(error) => return Err(error),
+                }
+            }
+        })
+        .await
+        .map_err(|_| unavailable())?
+    }
+
+    async fn run_probe(&self) -> Result<(), ApiError> {
+        let pending = self
+            .journal
+            .pending_supervised(PROBE_GENERATION, false)
+            .await
+            .map_err(journal_error)?;
+        // Settle any original canary before a new deployment admits work.
+        for key in pending {
+            Box::pin(self.collect_probe(key)).await?;
+        }
+        let key = ReservationKey {
+            sandbox_id: Uuid::new_v4(),
+            generation: PROBE_GENERATION,
+        };
+        let start = timeout(Duration::from_secs(50), async {
+            let mut row = Box::pin(self.prepare(ReservationRequest {
+                sandbox_id: key.sandbox_id,
+                generation: key.generation,
+                expires_at: Utc::now() + TimeDelta::minutes(3),
+                image: self.image.clone(),
+                cpu_millis: 250,
+                memory_mib: 384,
+                confirm_native_exit: true,
+                supervised_agent: true,
+                host_task_limit: Some(self.pid_limit),
+            }))
+            .await?;
+            loop {
+                if row.phase != DurablePhase::Bound {
+                    row = Box::pin(self.advance_start(row)).await?;
+                }
+                match Box::pin(self.observe_row(&row)).await?.state {
+                    ObservedState::Running => return Ok(()),
+                    ObservedState::Exited => return Err(unavailable()),
+                    _ => sleep(POLL).await,
+                }
+            }
+        })
+        .await
+        .map_err(|_| unavailable());
+        let closed = Box::pin(self.collect_probe(key)).await;
+        start??;
+        closed
+    }
+}
+
+#[async_trait]
+impl RuntimeDriver for KubernetesDriver {
+    async fn probe(&self) -> RuntimeProfile {
+        self.advertised
+            .get_or_init(|| async { self.profile(Box::pin(self.run_probe()).await.is_ok()) })
+            .await
+            .clone()
+    }
+
+    async fn create(
+        &self,
+        sandbox: &Sandbox,
+        request: &CreateSandbox,
+    ) -> Result<RuntimeHandle, ApiError> {
+        goldenhoop_core::validate_create(&self.snapshot(), request)?;
+        if sandbox.profile != KUBERNETES_GVISOR
+            || sandbox.image != request.image
+            || sandbox.resources != request.resources
+            || request.image != self.image
+            || request.resources.pids != self.pid_limit
+            || request.resources.cpu_millis < 50
+            || request.resources.memory_bytes < 32 * MIB
+            || !request.resources.memory_bytes.is_multiple_of(MIB)
+        {
+            return Err(invalid(
+                "Kubernetes requires the pinned image, fixed Pod task limit and integral MiB resources",
+            ));
+        }
+        let memory_mib = u32::try_from(request.resources.memory_bytes / MIB)
+            .map_err(|_| invalid("Kubernetes memory limit does not fit"))?;
+        let row = Box::pin(self.prepare(ReservationRequest {
+            sandbox_id: sandbox.id,
+            generation: PUBLIC_GENERATION,
+            expires_at: sandbox.expires_at,
+            image: request.image.clone(),
+            cpu_millis: request.resources.cpu_millis,
+            memory_mib,
+            confirm_native_exit: true,
+            supervised_agent: true,
+            host_task_limit: Some(self.pid_limit),
+        }))
+        .await?;
+        self.handle(&row)
+    }
+
+    async fn inspect(&self, handle: &RuntimeHandle) -> Result<RuntimeObservation, ApiError> {
+        let row = self.require_handle(handle).await?;
+        Box::pin(self.observe_row(&row)).await
+    }
+
+    async fn remove(&self, handle: &RuntimeHandle) -> Result<(), ApiError> {
+        let row = self.require_handle(handle).await?;
+        self.advance_collection(row.key, Some(row.submission().map_err(journal_error)?))
+            .await
+    }
+
+    async fn discover(&self) -> Result<Vec<RuntimeHandle>, ApiError> {
+        let keys = self
+            .journal
+            .pending_supervised(PUBLIC_GENERATION, false)
+            .await
+            .map_err(journal_error)?;
+        let mut handles = Vec::with_capacity(keys.len());
+        for key in keys {
+            let original = self
+                .journal
+                .get(key)
+                .await
+                .map_err(journal_error)?
+                .ok_or_else(unavailable)?;
+            handles.push(self.handle(&original)?);
+        }
+        Ok(handles)
+    }
+}
+
+#[async_trait]
+impl AgentTransport for KubernetesDriver {
+    async fn rpc(
+        &self,
+        handle: &RuntimeHandle,
+        request: &AgentRequest,
+    ) -> Result<AgentResponse, ApiError> {
+        self.rpc_reply(handle, request).await?.into_result()
+    }
+
+    async fn rpc_reply(
+        &self,
+        handle: &RuntimeHandle,
+        request: &AgentRequest,
+    ) -> Result<AgentReply, ApiError> {
+        let row = self.require_handle(handle).await?;
+        if row.phase != DurablePhase::Bound || row.stop_requested || row.expires_at() <= Utc::now()
+        {
+            return Err(unavailable());
+        }
+        let live = self.journal.observe(row.key).await.map_err(journal_error)?;
+        let (uid, _) = active(&live).ok_or_else(unavailable)?;
+        self.router
+            .agent_rpc_bound(&live.receipt, uid, request)
+            .await
+            .map_err(|error| {
+                if matches!(error, RouteError::OutputLimit) {
+                    ApiError::new(
+                        ErrorCode::QuotaExceeded,
+                        "Kubernetes agent envelope exceeds its limit",
+                    )
+                } else {
+                    unavailable()
+                }
+            })
+    }
+}
+
+fn public_key(sandbox_id: Uuid) -> ReservationKey {
+    ReservationKey {
+        sandbox_id,
+        generation: PUBLIC_GENERATION,
+    }
+}
+
+fn canonical_uid(value: &str) -> Option<Uuid> {
+    Uuid::parse_str(value)
+        .ok()
+        .filter(|uid| !uid.is_nil() && uid.to_string() == value)
+}
+
+fn active(live: &AllocationObservation) -> Option<(Uuid, &NativePodBinding)> {
+    let status = live.status.as_ref()?;
+    let uid = canonical_uid(status.pod_uid.as_deref()?)?;
+    if live.deletion_requested
+        || live.pod_object_collected
+        || status.phase != AllocationPhase::Released
+    {
+        return None;
+    }
+    let native = status
+        .native_binding
+        .as_ref()
+        .filter(|b| b.pod_uid == uid.to_string())?;
+    Some((uid, native))
+}
+
+fn invalid(message: &'static str) -> ApiError {
+    ApiError::new(ErrorCode::InvalidRequest, message)
+}
+
+fn unavailable() -> ApiError {
+    ApiError::new(
+        ErrorCode::BackendUnavailable,
+        "original guarded Kubernetes workload is unconfirmed",
+    )
+}
+
+fn journal_error(error: JournalError) -> ApiError {
+    match error {
+        JournalError::Conflict | JournalError::ActiveGeneration => ApiError::new(
+            ErrorCode::Conflict,
+            "Kubernetes allocation identity does not match",
+        ),
+        JournalError::Intent | JournalError::Control(ControlError::Intent) => {
+            invalid("invalid Kubernetes allocation intent")
+        }
+        JournalError::Closed => ApiError::new(
+            ErrorCode::InvalidState,
+            "Kubernetes allocation was closed before dispatch",
+        ),
+        _ => unavailable(),
+    }
+}

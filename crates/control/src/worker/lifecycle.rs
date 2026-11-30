@@ -27,11 +27,7 @@ impl Worker {
         if let Some(handle) = &stored.handle {
             return Ok(Some(handle.clone()));
         }
-        Ok(driver
-            .discover()
-            .await?
-            .into_iter()
-            .find(|handle| handle.sandbox_id == stored.sandbox.id))
+        driver.recover_runtime(stored.sandbox.id).await
     }
 
     pub(super) async fn reconcile(&self, id: Uuid) -> Result<(), ApiError> {
@@ -352,6 +348,11 @@ impl Worker {
                 };
             }
         }
+        if driver.create_requires_observation() {
+            self.save(stored, SandboxState::Starting, CleanupState::Pending, None)
+                .await?;
+            return Ok(());
+        }
         self.verify_workload_mounts(&stored, driver).await?;
         self.save(stored, SandboxState::Running, CleanupState::Pending, None)
             .await?;
@@ -469,6 +470,8 @@ impl Worker {
         }
         if let Some(handle) = &stored.handle {
             driver.remove(handle).await?;
+        } else {
+            driver.fence_unopened_runtime(id).await?;
         }
         self.close_workload_mounts(&stored, driver).await?;
         stored.handle = None;

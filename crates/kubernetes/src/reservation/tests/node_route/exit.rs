@@ -12,6 +12,7 @@ use crate::{
 
 const ROOT: &str = "/run/goldenhoop-fixture-exit";
 mod agent;
+mod gateway;
 
 pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixture, image: &str) {
     let scope = &fixture.scope;
@@ -98,7 +99,7 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
     .await;
     let mut writer_config = admin.clone();
     writer_config.auth_info = AuthInfo {
-        token: Some(control_token.into()),
+        token: Some(control_token.clone().into()),
         ..Default::default()
     };
     let control = ControlReservations::new(writer_config, scope.clone()).unwrap();
@@ -164,6 +165,16 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
         .start(&node_leaf, &controllers_ca, &controller.pin)
         .await;
     start_operator(&worker, &operator_binary).await;
+    if let Ok(executable) = env::var("GH_KIND_GATEWAY_BINARY") {
+        assert!(supervised_agent && intent.spec.host_task_limit == Some(256));
+        put(&worker, "writer.json", &kubeconfig(control_token)).await;
+        Box::pin(gateway::verify(&worker, fixture, &executable, image)).await;
+        worker.stop().await;
+        stop_operator(&worker, &operator_binary).await;
+        worker.run(&["rm", "-r", "--", ROOT], None).await;
+        worker.run(&["test", "!", "-e", ROOT], None).await;
+        return;
+    }
     let initial = control.submit_once(&intent).await.unwrap();
     let running = timeout(Duration::from_secs(25), async {
         loop {

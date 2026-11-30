@@ -78,6 +78,23 @@ pub struct DurableReservation {
     intent: AllocationIntent,
 }
 
+#[cfg(all(target_os = "linux", feature = "runtime"))]
+impl DurableReservation {
+    pub(crate) fn supervised(&self) -> bool {
+        self.intent.spec.supervised_agent
+            && self.intent.spec.confirm_native_exit
+            && self.intent.spec.host_task_limit.is_some()
+    }
+
+    pub(crate) fn submission(&self) -> Result<Uuid, JournalError> {
+        self.intent.spec.submission_id.ok_or(JournalError::Corrupt)
+    }
+
+    pub(crate) fn expires_at(&self) -> chrono::DateTime<Utc> {
+        self.intent.spec.expires_at
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum JournalError {
     #[error("invalid reservation key")]
@@ -92,6 +109,9 @@ pub enum JournalError {
     Closed,
     #[error("the allocation journal has inconsistent identity or state")]
     Corrupt,
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    #[error("the allocation discovery scan exceeded its supported bound")]
+    ObservationLimit,
     #[error("the allocation journal requires a writable PostgreSQL server with fsync enabled")]
     DatabaseConfiguration,
     #[error("the allocation journal operation did not finish within its database deadline")]
@@ -108,6 +128,50 @@ pub struct DurableReservations {
 }
 
 impl DurableReservations {
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    pub(crate) fn scope(&self) -> &crate::Scope {
+        self.control.scope()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "runtime"))]
+    pub(crate) async fn pending_supervised(
+        &self,
+        generation: u64,
+        expired_only: bool,
+    ) -> Result<Vec<ReservationKey>, JournalError> {
+        let generation = i64::try_from(generation).map_err(|_| JournalError::Intent)?;
+        let scope = self.scope();
+        let owner = scope.installation_id;
+        let namespace = &scope.namespace_uid;
+        let rows: Vec<Uuid> = database(
+            sqlx::query_scalar(
+                "SELECT sandbox_id FROM goldenhoop_kube_allocations_v1
+                 WHERE installation_id=$1 AND namespace_uid=$2 AND generation=$3
+                   AND phase NOT IN ('acknowledged','withdrawn')
+                   AND intent #>> '{spec,supervisedAgent}' = 'true'
+                   AND intent #>> '{spec,hostTaskLimit}' IS NOT NULL
+                   AND (NOT $4 OR (intent #>> '{spec,expiresAt}')::timestamptz <= $5::text::timestamptz)
+                 ORDER BY sandbox_id LIMIT 4097",
+            )
+            .bind(owner)
+            .bind(namespace)
+            .bind(generation)
+            .bind(expired_only)
+            .bind(Utc::now().to_rfc3339())
+            .fetch_all(&self.pool),
+        ).await?;
+        if rows.len() > 4096 {
+            return Err(JournalError::ObservationLimit);
+        }
+        Ok(rows
+            .into_iter()
+            .map(|sandbox_id| ReservationKey {
+                sandbox_id,
+                generation: generation as u64,
+            })
+            .collect())
+    }
+
     /// The administrator installs the schema and supplies its scoped pool.
     /// Do not create or migrate tables from an allocation request.
     pub async fn new(pool: PgPool, control: ControlReservations) -> Result<Self, JournalError> {

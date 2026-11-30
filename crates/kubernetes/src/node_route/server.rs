@@ -345,6 +345,7 @@ impl NodeWorker {
             ));
         }
         if workload_uid(&input.pod_uid).is_none()
+            || workload_uid(&input.allocation_uid).is_none()
             || !Uuid::parse_str(&input.request_id).is_ok_and(|id| !id.is_nil())
             || !native_id(&input.container_id)
             || input.payload.is_empty()
@@ -369,6 +370,7 @@ impl NodeWorker {
                 .as_ref()
                 .ok_or(NodeExecError::OriginalUnavailable)?;
             if target.node != config.node
+                || target.allocation_uid != input.allocation_uid
                 || target.container_id != input.container_id
                 || runtime_identity(&config.socket).await? != binding.runtime_id
             {
@@ -418,6 +420,7 @@ impl NodeWorker {
             pod_uid: input.pod_uid,
             container_id: input.container_id,
             payload,
+            allocation_uid: input.allocation_uid,
         }))
     }
 }

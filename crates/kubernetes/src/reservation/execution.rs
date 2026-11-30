@@ -5,6 +5,7 @@ use crate::{NodeExecError, guard::GUARD_NAME};
 pub(crate) struct ExecutionTarget {
     pub(crate) namespace: String,
     pub(crate) name: String,
+    pub(crate) allocation_uid: String,
     pub(crate) pod_uid: String,
     pub(crate) container_id: String,
     pub(crate) node: String,
@@ -116,6 +117,7 @@ impl Reconciler {
                             running_id(&pod).map(|container_id| ExecutionTarget {
                                 namespace: self.scope.namespace.clone(),
                                 name: name.to_owned(),
+                                allocation_uid: intent.allocation_uid.clone(),
                                 pod_uid: uid_string,
                                 container_id: container_id.to_owned(),
                                 node: node.to_owned(),
@@ -200,6 +202,7 @@ impl Reconciler {
         Ok(ExecutionTarget {
             namespace: self.scope.namespace.clone(),
             name: name.into(),
+            allocation_uid: intent.allocation_uid,
             pod_uid: uid.into(),
             container_id: container_id.into(),
             node: node.into(),
@@ -228,6 +231,46 @@ impl Reconciler {
             return Err(NodeExecError::OriginalUnavailable);
         }
         Ok(target)
+    }
+
+    #[cfg(feature = "runtime")]
+    pub(crate) async fn supervised_terminal(
+        &self,
+        receipt: &crate::AllocationReceipt,
+        uid: Uuid,
+    ) -> Result<bool, NodeExecError> {
+        self.bound_namespace().await?;
+        let allocations =
+            Api::<PodAllocation>::namespaced(self.client.clone(), &self.scope.namespace);
+        let allocation = allocations
+            .get_opt(&receipt.allocation)
+            .await
+            .map_err(ReconcileError::from)?
+            .ok_or(NodeExecError::OriginalUnavailable)?;
+        let intent = Intent::new(&allocation, &self.scope, &receipt.allocation)?;
+        let uid = uid.to_string();
+        if intent.allocation_uid != receipt.allocation_uid
+            || allocation.spec.submission_id != Some(receipt.submission_id)
+            || !allocation.spec.supervised_agent
+            || !allocation
+                .status
+                .as_ref()
+                .is_some_and(|status| status.pod_uid.as_deref() == Some(uid.as_str()))
+        {
+            return Err(NodeExecError::OriginalUnavailable);
+        }
+        let pods = Api::<Pod>::namespaced(self.client.clone(), &self.scope.namespace);
+        let pod = pods
+            .get_opt(&receipt.allocation)
+            .await
+            .map_err(ReconcileError::from)?
+            .filter(|pod| has_uid(&pod.metadata, &uid))
+            .ok_or(NodeExecError::OriginalUnavailable)?;
+        intent.owned_uid(&pod)?;
+        Ok(pod
+            .status
+            .as_ref()
+            .is_some_and(|status| matches!(status.phase.as_deref(), Some("Succeeded" | "Failed"))))
     }
 }
 
