@@ -1,5 +1,19 @@
 # Progress
 
+The [prepared-image REST gate](evidence/m4-native-prepared-volume-46364722505-archive.json)
+finished the 23 private KVM groups. The additional public manager then refused
+its nested data root because the resulting Unix socket pathname was too long.
+Its process and owned workflow images were collected, while final fixture
+directory collection remained unconfirmed in that run.
+
+The public manager now uses a short sibling directory within the same owned
+fixture. The [Linux preflight](evidence/m4-public-volume-socket-preflight-linux.json)
+reproduces the old kernel refusal and actually binds the three new sockpaths
+(105, 107, and 53 bytes), then verifies socket, directory and container
+collection. The KVM runner checks its exact roots before building a runtime.
+The workflow can run just the public prepared-volume lifecycle during
+development. Stage acceptance retains the full workflow by default.
+
 Volume snapshot publication now binds to the original sandbox handle and
 complete observed attachment set. The native manager reads the same retained
 publication after source release; it verifies all original object identities

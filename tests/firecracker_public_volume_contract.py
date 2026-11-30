@@ -25,10 +25,11 @@ def volume_root_binding(store, installation):
     return value
 
 
-def suite(control, native, volume_binary, source_config, fixture, images, base, builder, inventory):
+def suite(control, native, volume_binary, source_config, fixture, data, images, base, builder, inventory):
     public = fixture / 'p'
+    assert data.parent == fixture and not os.path.lexists(data)
     public.mkdir(mode=0o700)
-    data, store, config, database = (public / name for name in ('d', 'v', 'driver.json', 'control.db'))
+    store, config, database = (public / name for name in ('v', 'driver.json', 'control.db'))
     token = uuid.uuid4().hex + uuid.uuid4().hex
     owner_env = dict(PATH='/usr/sbin:/usr/bin:/sbin:/bin', LANG='C.UTF-8',
                      GOLDENHOOP_API_TOKEN=token, DOCKER_HOST='unix:///var/empty/no-docker.sock')
