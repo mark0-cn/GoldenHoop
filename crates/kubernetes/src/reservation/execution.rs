@@ -18,6 +18,9 @@ pub(crate) struct InventoryTarget {
     pub(crate) allocation_uid: String,
     pub(crate) pod_uid: Uuid,
     pub(crate) node: String,
+    pub(crate) terminating: Option<(String, NativePodExit)>,
+    pub(crate) running: Option<(String, ExecutionTarget)>,
+    pub(crate) binding: Option<NativePodBinding>,
 }
 
 impl Reconciler {
@@ -58,6 +61,8 @@ impl Reconciler {
         if allocation.spec.isolation != Isolation::Gvisor || !allocation.spec.activate {
             return Err(NodeExecError::OriginalUnavailable);
         }
+        let mut terminating = None;
+        let mut running = None;
         match status.phase {
             AllocationPhase::Releasing | AllocationPhase::Released => {
                 if !allocation.finalizers().iter().any(|f| f == FINALIZER) {
@@ -75,6 +80,30 @@ impl Reconciler {
                 if pod.spec.as_ref().and_then(|spec| spec.node_name.as_deref()) != Some(node) {
                     return Err(NodeExecError::OriginalUnavailable);
                 }
+                if allocation.spec.confirm_native_exit
+                    && pod.finalizers().iter().any(|f| f == EXIT_FINALIZER)
+                {
+                    terminating = pod
+                        .resource_version()
+                        .filter(|v| !v.is_empty())
+                        .zip(terminal_receipt(&pod, Some(node)).and_then(|receipt| receipt.exit));
+                    if status.phase == AllocationPhase::Released
+                        && allocation.metadata.deletion_timestamp.is_none()
+                        && pod.metadata.deletion_timestamp.is_none()
+                        && Utc::now() < allocation.spec.expires_at
+                    {
+                        running = pod.resource_version().filter(|v| !v.is_empty()).zip(
+                            running_id(&pod).map(|container_id| ExecutionTarget {
+                                namespace: self.scope.namespace.clone(),
+                                name: name.to_owned(),
+                                pod_uid: uid_string,
+                                container_id: container_id.to_owned(),
+                                node: node.to_owned(),
+                                expires_at: allocation.spec.expires_at,
+                            }),
+                        );
+                    }
+                }
             }
             AllocationPhase::Collected
                 if allocation.metadata.deletion_timestamp.is_some()
@@ -87,6 +116,9 @@ impl Reconciler {
             allocation_uid: intent.allocation_uid,
             pod_uid: uid,
             node: node.to_owned(),
+            terminating,
+            running,
+            binding: status.native_binding.clone(),
         })
     }
 
@@ -153,7 +185,7 @@ impl Reconciler {
     }
 }
 
-fn running_id(pod: &Pod) -> Option<&str> {
+pub(super) fn running_id(pod: &Pod) -> Option<&str> {
     let status = pod.status.as_ref()?;
     if status.phase.as_deref() != Some("Running") {
         return None;

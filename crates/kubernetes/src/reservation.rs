@@ -28,10 +28,15 @@ use crate::guard::{GvisorLoopback, LOOPBACK_HANDLER, init_container};
 
 #[cfg(target_os = "linux")]
 mod execution;
+mod termination;
 #[cfg(test)]
 mod tests;
 #[cfg(target_os = "linux")]
 pub(crate) use execution::{ExecutionTarget, InventoryTarget, native_id};
+#[cfg(target_os = "linux")]
+pub(crate) use termination::terminal_receipt;
+pub(crate) use termination::{EXIT_ANNOTATION, EXIT_FINALIZER, EXIT_MODE};
+pub use termination::{NativePodBinding, NativePodExit, PodTerminationReceipt};
 
 pub(crate) const GROUP: &str = "goldenhoop.io";
 pub(crate) const INSTALLATION_LABEL: &str = "goldenhoop.io/installation";
@@ -88,6 +93,9 @@ pub struct AllocationSpec {
     pub loopback_guard_image: Option<String>,
     #[serde(default)]
     pub activate: bool,
+    /// Retain the Pod until the original workload's exit is confirmed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm_native_exit: bool,
     pub image: String,
     #[schemars(range(min = 1, max = 64000))]
     pub cpu_millis: u32,
@@ -115,17 +123,49 @@ pub struct AllocationStatus {
     /// receipt after the Pod is deleted; this does not certify node cleanup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_binding: Option<NativePodBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub termination: Option<PodTerminationReceipt>,
+}
+
+impl AllocationStatus {
+    pub(crate) fn closed(&self, spec: &AllocationSpec) -> bool {
+        self.phase == AllocationPhase::Collected
+            && if spec.confirm_native_exit {
+                match self.pod_uid.as_deref() {
+                    None => {
+                        self.node_name.is_none()
+                            && self.termination.is_none()
+                            && self.native_binding.is_none()
+                    }
+                    Some(uid) => self.termination.as_ref().is_some_and(|receipt| {
+                        receipt.matches(uid, self.node_name.as_deref())
+                            && self.native_binding.as_ref().is_none_or(|binding| {
+                                receipt.exit.as_ref().is_some_and(|exit| {
+                                    binding.matches(uid, &exit.node_name, &exit.container_id)
+                                })
+                            })
+                    }),
+                }
+            } else {
+                self.termination.is_none()
+            }
+    }
 }
 
 /// Install this schema before using the reconciler. The intent used to
 /// recognize an original Pod cannot be rewritten after creation.
 pub fn allocation_crd() -> CustomResourceDefinition {
     let mut crd = PodAllocation::crd();
-    let spec_schema = crd.spec.versions[0]
+    let schema = crd.spec.versions[0]
         .schema
         .as_mut()
         .and_then(|schema| schema.open_api_v3_schema.as_mut())
-        .and_then(|schema| schema.properties.as_mut())
+        .expect("PodAllocation derives a schema");
+    let spec_schema = schema
+        .properties
+        .as_mut()
         .and_then(|props| props.get_mut("spec"))
         .expect("PodAllocation derives a spec schema");
     spec_schema.x_kubernetes_validations = Some(vec![ValidationRule {
@@ -133,6 +173,37 @@ pub fn allocation_crd() -> CustomResourceDefinition {
         message: Some("allocation intent is immutable".into()),
         ..Default::default()
     }]);
+    schema.x_kubernetes_validations = Some(vec![
+        ValidationRule {
+            rule: "!(has(self.spec.confirmNativeExit) && self.spec.confirmNativeExit &&
+                   has(self.status) && self.status.phase == 'collected' &&
+                   has(self.status.podUid)) ||
+                   (has(self.status.termination) &&
+                    self.status.termination.podUid == self.status.podUid &&
+                    (has(self.status.nodeName) == has(self.status.termination.exit)) &&
+                    (!has(self.status.nodeName) ||
+                     self.status.termination.exit.nodeName == self.status.nodeName))"
+                .into(),
+            message: Some("collection requires the original Pod exit receipt".into()),
+            ..Default::default()
+        },
+        ValidationRule {
+            rule: "!has(oldSelf.status) || !has(oldSelf.status.termination) ||
+                    (has(self.status) && has(self.status.termination) &&
+                     self.status.termination == oldSelf.status.termination)"
+                .into(),
+            message: Some("the original Pod exit receipt is immutable".into()),
+            ..Default::default()
+        },
+        ValidationRule {
+            rule: "!has(oldSelf.status) || !has(oldSelf.status.nativeBinding) ||
+                    (has(self.status) && has(self.status.nativeBinding) &&
+                     self.status.nativeBinding == oldSelf.status.nativeBinding)"
+                .into(),
+            message: Some("the original running Pod binding is immutable".into()),
+            ..Default::default()
+        },
+    ]);
     crd
 }
 
@@ -180,6 +251,8 @@ pub enum Outcome {
     ActivationPending,
     /// Only the original Pod's gate release was observed.
     Released,
+    /// The original live container has not yet confirmed its node instance.
+    BindingPending,
     DispatchUncertain,
     OriginalAbsent,
     CollectionPending,
@@ -212,6 +285,8 @@ pub enum ReconcileError {
 pub struct Reconciler {
     pub(crate) client: Client,
     pub(crate) scope: Scope,
+    #[cfg(target_os = "linux")]
+    node_router: Option<std::sync::Arc<crate::NodeRouter>>,
 }
 
 impl Reconciler {
@@ -222,6 +297,8 @@ impl Reconciler {
         Ok(Self {
             client: Client::try_from(config)?,
             scope,
+            #[cfg(target_os = "linux")]
+            node_router: None,
         })
     }
 
@@ -263,6 +340,9 @@ impl Reconciler {
             None => {
                 if namespace.metadata.deletion_timestamp.is_some() {
                     return Err(ReconcileError::Ownership);
+                }
+                if allocation.spec.confirm_native_exit && !self.has_exit_route() {
+                    return Err(ReconcileError::Isolation);
                 }
                 if !guarded {
                     let mut next = finalizers.to_vec();
@@ -334,10 +414,14 @@ impl Reconciler {
                     | AllocationPhase::Released),
                 pod_uid: Some(uid),
                 node_name,
+                native_binding,
+                termination,
             }) if guarded && !uid.is_empty() => {
                 let phase = *phase;
                 let uid = uid.clone();
                 let recorded_node = node_name.clone();
+                let native_binding = native_binding.clone();
+                let termination = termination.clone();
                 let observed = pods.get_opt(name).await?;
                 if observed
                     .as_ref()
@@ -348,6 +432,12 @@ impl Reconciler {
                 let original = observed.filter(|pod| has_uid(&pod.metadata, &uid));
                 let released = if let Some(pod) = original.as_ref() {
                     intent.owned_uid(pod)?;
+                    if allocation.spec.confirm_native_exit
+                        && termination.is_none()
+                        && !pod.finalizers().iter().any(|f| f == EXIT_FINALIZER)
+                    {
+                        return Err(ReconcileError::Ownership);
+                    }
                     let released = intent.require_recorded_shape(pod, &allocation.spec, phase)?;
                     let node = if released {
                         pod.spec.as_ref().and_then(|spec| spec.node_name.as_deref())
@@ -367,6 +457,8 @@ impl Reconciler {
                                 phase,
                                 pod_uid: Some(uid.clone()),
                                 node_name: node.map(str::to_owned),
+                                native_binding,
+                                termination: termination.clone(),
                             },
                         )
                         .await?;
@@ -375,9 +467,24 @@ impl Reconciler {
                 } else {
                     false
                 };
-                if expired {
+                if expired
+                    || (allocation.spec.confirm_native_exit
+                        && (termination.is_some()
+                            || original
+                                .as_ref()
+                                .is_some_and(|pod| pod.metadata.deletion_timestamp.is_some())))
+                {
                     if let Some(pod) = original {
                         if pod.metadata.deletion_timestamp.is_some() {
+                            if allocation.spec.confirm_native_exit {
+                                Box::pin(self.reconcile_termination(
+                                    &allocations,
+                                    &mut allocation,
+                                    &pods,
+                                    &pod,
+                                ))
+                                .await?;
+                            }
                             return Ok(Outcome::CollectionPending);
                         }
                         pods.delete(
@@ -391,6 +498,13 @@ impl Reconciler {
                             },
                         )
                         .await?;
+                        return Ok(Outcome::CollectionPending);
+                    }
+                    if allocation.spec.confirm_native_exit
+                        && !termination
+                            .as_ref()
+                            .is_some_and(|receipt| receipt.matches(&uid, recorded_node.as_deref()))
+                    {
                         return Ok(Outcome::CollectionPending);
                     }
                     write_status(
@@ -444,15 +558,27 @@ impl Reconciler {
                         ))
                         .await
                     }
-                    AllocationPhase::Released => Ok(Outcome::Released),
+                    AllocationPhase::Released => {
+                        if allocation.spec.confirm_native_exit
+                            && allocation
+                                .status
+                                .as_ref()
+                                .is_some_and(|s| s.native_binding.is_none())
+                        {
+                            return Box::pin(self.record_native_binding(
+                                &allocations,
+                                &mut allocation,
+                                &pod,
+                            ))
+                            .await;
+                        }
+                        Ok(Outcome::Released)
+                    }
                     AllocationPhase::Recorded => Ok(Outcome::Gated),
                     _ => Err(ReconcileError::Intent),
                 }
             }
-            Some(AllocationStatus {
-                phase: AllocationPhase::Collected,
-                ..
-            }) => {
+            Some(status) if status.closed(&allocation.spec) => {
                 self.release(&allocations, &allocation).await?;
                 Ok(Outcome::ObjectCollected)
             }
@@ -469,6 +595,9 @@ impl Reconciler {
         intent: &Intent,
         uid: &str,
     ) -> Result<Outcome, ReconcileError> {
+        if allocation.spec.confirm_native_exit && !self.has_exit_route() {
+            return Err(ReconcileError::Isolation);
+        }
         self.verify_class(&allocation.spec).await?;
         crate::network::prove_default_deny(&self.scope, &self.client).await?;
         let patch = crate::admission::release_patch(pod, uid)?;
@@ -566,6 +695,7 @@ struct Intent {
     allocation_uid: String,
     labels: BTreeMap<String, String>,
     activate: bool,
+    confirm_native_exit: bool,
 }
 
 impl Intent {
@@ -597,6 +727,7 @@ impl Intent {
             || !dns_name(&spec.runtime_class)
             || spec.runtime_class_uid.is_empty()
             || (spec.activate && spec.loopback_guard_image.is_none())
+            || (spec.confirm_native_exit && (!spec.activate || spec.isolation != Isolation::Gvisor))
             || spec
                 .loopback_guard_image
                 .as_ref()
@@ -609,6 +740,7 @@ impl Intent {
             name: name.into(),
             allocation_uid: uid,
             activate: spec.activate,
+            confirm_native_exit: spec.confirm_native_exit,
             labels: BTreeMap::from([
                 (INSTALLATION_LABEL.into(), spec.installation_id.to_string()),
                 (SANDBOX_LABEL.into(), spec.sandbox_id.to_string()),
@@ -643,15 +775,23 @@ impl Intent {
             ("cpu".into(), Quantity(cpu)),
             ("memory".into(), Quantity(memory)),
         ]);
+        let mut annotations = BTreeMap::new();
+        if self.activate {
+            annotations.insert(ACTIVATE_ANNOTATION.into(), LOOPBACK_MODE.into());
+        }
+        if self.confirm_native_exit {
+            annotations.insert(EXIT_ANNOTATION.into(), EXIT_MODE.into());
+        }
         Pod {
             metadata: ObjectMeta {
                 name: Some(self.name.clone()),
                 namespace: Some(self.namespace.clone()),
                 labels: Some(self.labels.clone()),
-                annotations: self
-                    .activate
-                    .then(|| BTreeMap::from([(ACTIVATE_ANNOTATION.into(), LOOPBACK_MODE.into())])),
+                annotations: (!annotations.is_empty()).then_some(annotations),
                 owner_references: Some(vec![self.owner()]),
+                finalizers: self
+                    .confirm_native_exit
+                    .then(|| vec![EXIT_FINALIZER.into()]),
                 ..ObjectMeta::default()
             },
             spec: Some(PodSpec {
@@ -707,6 +847,8 @@ impl Intent {
                 .get(ACTIVATE_ANNOTATION)
                 .map(String::as_str)
                 == self.activate.then_some(LOOPBACK_MODE)
+            && pod.annotations().get(EXIT_ANNOTATION).map(String::as_str)
+                == self.confirm_native_exit.then_some(EXIT_MODE)
     }
 
     fn owned_uid(&self, pod: &Pod) -> Result<String, ReconcileError> {
@@ -717,6 +859,9 @@ impl Intent {
 
     fn require_gate(&self, pod: &Pod, spec: &AllocationSpec) -> Result<(), ReconcileError> {
         let valid = !pod.annotations().contains_key(RELEASE_UID_ANNOTATION)
+            && (!spec.confirm_native_exit
+                || pod.metadata.deletion_timestamp.is_some()
+                || pod.finalizers().iter().any(|f| f == EXIT_FINALIZER))
             && pod.spec.as_ref().is_some_and(|actual| {
                 actual.node_name.is_none()
                     && matches!(actual.scheduling_gates.as_deref(), Some([gate]) if gate.name == GATE)
@@ -727,6 +872,9 @@ impl Intent {
 
     fn require_released(&self, pod: &Pod, spec: &AllocationSpec) -> Result<(), ReconcileError> {
         let valid = self.activate
+            && (!spec.confirm_native_exit
+                || pod.metadata.deletion_timestamp.is_some()
+                || pod.finalizers().iter().any(|f| f == EXIT_FINALIZER))
             && pod.metadata.uid.as_ref().is_some_and(|uid| {
                 !uid.is_empty() && pod.annotations().get(RELEASE_UID_ANNOTATION) == Some(uid)
             })
@@ -860,6 +1008,14 @@ async fn write_status(
         .status
         .as_ref()
         .and_then(|status| status.node_name.clone());
+    let termination = allocation
+        .status
+        .as_ref()
+        .and_then(|status| status.termination.clone());
+    let native_binding = allocation
+        .status
+        .as_ref()
+        .and_then(|status| status.native_binding.clone());
     replace_status(
         api,
         allocation,
@@ -867,6 +1023,8 @@ async fn write_status(
             phase,
             pod_uid,
             node_name,
+            native_binding,
+            termination,
         },
     )
     .await

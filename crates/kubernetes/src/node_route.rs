@@ -29,9 +29,10 @@ use tonic_prost::ProstCodec;
 use uuid::Uuid;
 
 use crate::{
-    NodeCommand, NodeExecError, NodeExit, Reconciler,
+    NativePodBinding, NodeCommand, NodeExecError, NodeExit, PodTerminationReceipt, Reconciler,
+    Scope,
     cri::{INVENTORY_LIMIT, OUTPUT_LIMIT},
-    reservation::dns_name,
+    reservation::{InventoryTarget, dns_name},
 };
 
 mod server;
@@ -46,6 +47,7 @@ const RESPONSE_LIMIT: usize = OUTPUT_LIMIT + 4096;
 const CONNECT_BUDGET: Duration = Duration::from_secs(5);
 const PLACEMENT_BUDGET: Duration = Duration::from_secs(12);
 const OBSERVE_BUDGET: Duration = Duration::from_secs(25);
+const EXIT_BUDGET: Duration = Duration::from_secs(36);
 
 #[derive(Debug, Error)]
 pub enum RouteError {
@@ -171,14 +173,18 @@ impl NodeRouter {
         })
     }
 
-    /// Collect a fresh snapshot even after API object collection, while the
-    /// original allocation and its recorded placement are still retained.
-    pub async fn observe(
+    pub(crate) fn belongs_to(&self, scope: &Scope) -> bool {
+        self.reader.scope.installation_id == scope.installation_id
+            && self.reader.scope.namespace_uid == scope.namespace_uid
+            && self.reader.scope.namespace == scope.namespace
+    }
+
+    async fn observed_target(
         &self,
         allocation: &str,
         pod_uid: Uuid,
-    ) -> Result<NodeInventory, RouteError> {
-        let target = timeout(
+    ) -> Result<InventoryTarget, RouteError> {
+        timeout(
             PLACEMENT_BUDGET,
             self.reader.inventory_target(allocation, pod_uid),
         )
@@ -187,7 +193,153 @@ impl NodeRouter {
         .map_err(|error| match error {
             NodeExecError::Intent => RouteError::Intent,
             _ => RouteError::Placement,
-        })?;
+        })
+    }
+
+    /// Collect a fresh snapshot even after API object collection, while the
+    /// original allocation and its recorded placement are still retained.
+    pub async fn observe(
+        &self,
+        allocation: &str,
+        pod_uid: Uuid,
+    ) -> Result<NodeInventory, RouteError> {
+        let target = self.observed_target(allocation, pod_uid).await?;
+        let response = self.request_observation(&target, None).await?;
+        let sample = response.sample.ok_or(RouteError::ObservationUnconfirmed)?;
+        if response.confirmed_exit.is_some()
+            || response.bound_runtime.is_some()
+            || sample.sandboxes as usize > INVENTORY_LIMIT
+            || sample.containers as usize > INVENTORY_LIMIT
+            || sample.ready_sandboxes > sample.sandboxes
+            || sample.running_containers > sample.containers
+        {
+            return Err(RouteError::ObservationUnconfirmed);
+        }
+        Ok(NodeInventory {
+            pod_uid,
+            node: target.node,
+            sandboxes: sample.sandboxes,
+            ready_sandboxes: sample.ready_sandboxes,
+            containers: sample.containers,
+            running_containers: sample.running_containers,
+        })
+    }
+
+    pub(crate) async fn confirm_exit(
+        &self,
+        allocation: &str,
+        allocation_uid: &str,
+        pod_version: &str,
+        receipt: &PodTerminationReceipt,
+        binding: Option<&NativePodBinding>,
+    ) -> Result<(), RouteError> {
+        let pod_uid = Uuid::parse_str(&receipt.pod_uid).map_err(|_| RouteError::Intent)?;
+        let exit = receipt.exit.as_ref().ok_or(RouteError::Intent)?;
+        let target = self.observed_target(allocation, pod_uid).await?;
+        if target.allocation_uid != allocation_uid
+            || target.binding.as_ref() != binding
+            || !target
+                .terminating
+                .as_ref()
+                .is_some_and(|(version, observed)| version == pod_version && observed == exit)
+        {
+            return Err(RouteError::Placement);
+        }
+        if let Some(binding) = binding {
+            let pin = self
+                .nodes
+                .get(&target.node)
+                .ok_or(RouteError::Placement)?
+                .pin;
+            if !binding.matches(&receipt.pod_uid, &target.node, &exit.container_id)
+                || binding.certificate_sha256 != hex::encode(pin)
+            {
+                return Err(RouteError::Denied);
+            }
+        }
+        let response = self
+            .request_observation(
+                &target,
+                Some(ExitQuery {
+                    pod_version: pod_version.to_owned(),
+                    container_id: exit.container_id.clone(),
+                    bind_running: false,
+                }),
+            )
+            .await?;
+        if response.sample.is_some()
+            || response.bound_runtime.is_some()
+            || !response.confirmed_exit.is_some_and(|confirmed| {
+                confirmed.pod_version == pod_version
+                    && confirmed.container_id == exit.container_id
+                    && confirmed.exit_code == exit.exit_code
+                    && confirmed.finished_at_seconds == exit.finished_at.timestamp()
+                    && confirmed.runtime_id.as_ref() == binding.map(|bound| &bound.runtime_id)
+            })
+        {
+            return Err(RouteError::ObservationUnconfirmed);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn bind_running(
+        &self,
+        allocation: &str,
+        allocation_uid: &str,
+        pod_uid: &str,
+        pod_version: &str,
+        container_id: &str,
+    ) -> Result<NativePodBinding, RouteError> {
+        let uid = Uuid::parse_str(pod_uid).map_err(|_| RouteError::Intent)?;
+        let target = self.observed_target(allocation, uid).await?;
+        if target.allocation_uid != allocation_uid
+            || target.binding.is_some()
+            || !target.running.as_ref().is_some_and(|(version, execution)| {
+                version == pod_version && execution.container_id == container_id
+            })
+        {
+            return Err(RouteError::Placement);
+        }
+        let response = self
+            .request_observation(
+                &target,
+                Some(ExitQuery {
+                    pod_version: pod_version.to_owned(),
+                    container_id: container_id.to_owned(),
+                    bind_running: true,
+                }),
+            )
+            .await?;
+        let bound = response
+            .bound_runtime
+            .ok_or(RouteError::ObservationUnconfirmed)?;
+        if response.sample.is_some()
+            || response.confirmed_exit.is_some()
+            || bound.pod_version != pod_version
+            || bound.container_id != container_id
+            || !crate::reservation::native_id(&bound.runtime_id)
+        {
+            return Err(RouteError::ObservationUnconfirmed);
+        }
+        let pin = self
+            .nodes
+            .get(&target.node)
+            .ok_or(RouteError::Placement)?
+            .pin;
+        Ok(NativePodBinding {
+            pod_uid: pod_uid.to_owned(),
+            node_name: target.node,
+            container_id: bound.container_id,
+            runtime_id: bound.runtime_id,
+            certificate_sha256: hex::encode(pin),
+        })
+    }
+
+    async fn request_observation(
+        &self,
+        target: &InventoryTarget,
+        exit: Option<ExitQuery>,
+    ) -> Result<ObserveResponse, RouteError> {
         let destination = self.nodes.get(&target.node).ok_or(RouteError::Placement)?;
         let channel = destination.connect(Arc::clone(&self.tls)).await?;
         let mut grpc = Grpc::new(channel)
@@ -199,19 +351,25 @@ impl NodeRouter {
             .map_err(|_| RouteError::Connection)?;
         let request_id = Uuid::new_v4().to_string();
         let uid = target.pod_uid.to_string();
+        let budget = if exit.is_some() {
+            EXIT_BUDGET
+        } else {
+            OBSERVE_BUDGET
+        };
         let mut request = Request::new(ObserveRequest {
             request_id: request_id.clone(),
             installation_id: self.reader.scope.installation_id.to_string(),
-            namespace: target.namespace,
+            namespace: target.namespace.clone(),
             namespace_uid: self.reader.scope.namespace_uid.clone(),
             node: target.node.clone(),
-            allocation: target.allocation,
+            allocation: target.allocation.clone(),
             allocation_uid: target.allocation_uid.clone(),
             pod_uid: uid.clone(),
+            exit,
         });
-        request.set_timeout(OBSERVE_BUDGET);
+        request.set_timeout(budget);
         let response: ObserveResponse = timeout(
-            OBSERVE_BUDGET,
+            budget,
             grpc.unary(
                 request,
                 PathAndQuery::from_static(OBSERVE_METHOD),
@@ -228,26 +386,14 @@ impl NodeRouter {
             _ => RouteError::ObservationUnconfirmed,
         })?
         .into_inner();
-        let sample = response.sample.ok_or(RouteError::ObservationUnconfirmed)?;
         if response.request_id != request_id
             || response.allocation_uid != target.allocation_uid
             || response.pod_uid != uid
             || response.node != target.node
-            || sample.sandboxes as usize > INVENTORY_LIMIT
-            || sample.containers as usize > INVENTORY_LIMIT
-            || sample.ready_sandboxes > sample.sandboxes
-            || sample.running_containers > sample.containers
         {
             return Err(RouteError::ObservationUnconfirmed);
         }
-        Ok(NodeInventory {
-            pod_uid,
-            node: target.node,
-            sandboxes: sample.sandboxes,
-            ready_sandboxes: sample.ready_sandboxes,
-            containers: sample.containers,
-            running_containers: sample.running_containers,
-        })
+        Ok(response)
     }
 
     pub async fn execute(&self, command: NodeCommand) -> Result<NodeExit, RouteError> {
@@ -439,6 +585,18 @@ struct ObserveRequest {
     allocation_uid: String,
     #[prost(string, tag = "8")]
     pod_uid: String,
+    #[prost(message, optional, tag = "9")]
+    exit: Option<ExitQuery>,
+}
+
+#[derive(Message)]
+struct ExitQuery {
+    #[prost(string, tag = "1")]
+    pod_version: String,
+    #[prost(string, tag = "2")]
+    container_id: String,
+    #[prost(bool, tag = "3")]
+    bind_running: bool,
 }
 
 #[derive(Message)]
@@ -453,8 +611,35 @@ struct ObserveResponse {
     node: String,
     #[prost(message, optional, tag = "5")]
     sample: Option<InventorySample>,
+    #[prost(message, optional, tag = "6")]
+    confirmed_exit: Option<ConfirmedExit>,
+    #[prost(message, optional, tag = "7")]
+    bound_runtime: Option<BoundRuntime>,
 }
 
+#[derive(Message)]
+struct ConfirmedExit {
+    #[prost(string, tag = "1")]
+    pod_version: String,
+    #[prost(string, tag = "2")]
+    container_id: String,
+    #[prost(int32, tag = "3")]
+    exit_code: i32,
+    #[prost(int64, tag = "4")]
+    finished_at_seconds: i64,
+    #[prost(string, optional, tag = "5")]
+    runtime_id: Option<String>,
+}
+
+#[derive(Message)]
+struct BoundRuntime {
+    #[prost(string, tag = "1")]
+    pod_version: String,
+    #[prost(string, tag = "2")]
+    container_id: String,
+    #[prost(string, tag = "3")]
+    runtime_id: String,
+}
 #[derive(Message)]
 struct InventorySample {
     #[prost(uint32, tag = "1")]

@@ -10,7 +10,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::time::sleep;
 
 use super::*;
-use crate::{PodAllocation, Scope, control::RECEIPT_HOLD};
+use crate::{AllocationPhase, PodAllocation, Scope, control::RECEIPT_HOLD};
 
 pub(crate) async fn verify(
     writer: Config,
@@ -46,6 +46,7 @@ pub(crate) async fn verify(
         image: image.into(),
         cpu_millis: 250,
         memory_mib: 128,
+        confirm_native_exit: false,
     };
     let (first, second) = tokio::join!(
         left.prepare(request.clone()),

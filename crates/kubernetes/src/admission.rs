@@ -22,14 +22,15 @@ use crate::{
     guard::GUARD_NAME,
     operator_identity,
     reservation::{
-        ACTIVATE_ANNOTATION, GATE, GENERATION_LABEL, GROUP, INSTALLATION_LABEL, LOOPBACK_MODE,
-        RELEASE_UID_ANNOTATION, SANDBOX_LABEL,
+        ACTIVATE_ANNOTATION, EXIT_ANNOTATION, EXIT_FINALIZER, EXIT_MODE, GATE, GENERATION_LABEL,
+        GROUP, INSTALLATION_LABEL, LOOPBACK_MODE, RELEASE_UID_ANNOTATION, SANDBOX_LABEL,
     },
 };
 
 const GATE_REQUIRED: &str = "GoldenHoop reservation must remain unbound with its scheduling gate";
 const IDENTITY_REQUIRED: &str = "GoldenHoop reservation identity does not match this installation";
 const OWNERSHIP_IMMUTABLE: &str = "GoldenHoop reservation ownership cannot change";
+const EXIT_HOLD_REQUIRED: &str = "GoldenHoop native exit requires its original Pod hold";
 
 fn policy_name(scope: &Scope) -> String {
     format!(
@@ -85,6 +86,21 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
     let marker = activation("object");
     let previous_marker = activation("oldObject");
     let received = annotation("object", RELEASE_UID_ANNOTATION);
+    let exit_marker = |object: &str| {
+        format!(
+            "({}) && {object}.metadata.annotations['{EXIT_ANNOTATION}'] == '{EXIT_MODE}'",
+            annotation(object, EXIT_ANNOTATION),
+        )
+    };
+    let hold = |object: &str| {
+        format!(
+            "has({object}.metadata.finalizers) && {object}.metadata.finalizers.exists(f, f == '{EXIT_FINALIZER}')"
+        )
+    };
+    let exit = exit_marker("object");
+    let held = hold("object");
+    let old_exit = exit_marker("oldObject");
+    let old_held = hold("oldObject");
     let required_guard = scope.gvisor_loopback.as_ref().map_or_else(
         || "false".to_owned(),
         |profile| {
@@ -183,6 +199,14 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
                      (object.spec.initContainers == oldObject.spec.initContainers &&
                       object.spec.containers == oldObject.spec.containers)))"),
                     "GoldenHoop activation intent and container specifications are immutable"),
+                deny(format!("(oldObject == null && (({exit}) == ({held})) && (!({exit}) || ({marker}))) ||
+                     (oldObject != null && (({exit}) == ({old_exit})) &&
+                      ((({held}) == ({old_held})) ||
+                      (({old_held}) && !({held}) && request.userInfo.username == {user} &&
+                       has(oldObject.metadata.deletionTimestamp) &&
+                       (!has(oldObject.spec.nodeName) || oldObject.spec.nodeName == '' ||
+                        (has(oldObject.status) && has(oldObject.status.phase) &&
+                         oldObject.status.phase in ['Succeeded', 'Failed'])))))"), EXIT_HOLD_REQUIRED),
             ]),
             ..ValidatingAdmissionPolicySpec::default()
         }),
@@ -234,14 +258,27 @@ pub(crate) async fn prove_admission(
         Err(error) if !matches!(error, kube::Error::Api(_)) => return Err(error.into()),
         _ => return Err(ReconcileError::AdmissionUnverified),
     }
+    if gated.finalizers().iter().any(|f| f == EXIT_FINALIZER) {
+        let mut unheld = gated.clone();
+        unheld.metadata.finalizers = None;
+        match pods.create(&params, &unheld).await {
+            Err(kube::Error::Api(response)) if denied_by(scope, &response, EXIT_HOLD_REQUIRED) => {}
+            Err(error) if !matches!(error, kube::Error::Api(_)) => return Err(error.into()),
+            _ => return Err(ReconcileError::AdmissionUnverified),
+        }
+    }
     Ok(pods.create(&params, gated).await?)
 }
 
 pub(crate) fn gate_denied(scope: &Scope, response: &kube::core::Status) -> bool {
+    denied_by(scope, response, GATE_REQUIRED)
+}
+
+fn denied_by(scope: &Scope, response: &kube::core::Status, message: &str) -> bool {
     response.code == 403
         && response.message.contains(&policy_name(scope))
         && response.message.contains(&binding_name(scope))
-        && response.message.contains(GATE_REQUIRED)
+        && response.message.contains(message)
 }
 
 pub(crate) fn release_patch(pod: &Pod, receipt: &str) -> Result<Value, ReconcileError> {

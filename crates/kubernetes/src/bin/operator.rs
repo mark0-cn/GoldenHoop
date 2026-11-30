@@ -58,7 +58,20 @@ enum Command {
         /// Optional explicit kubeconfig; otherwise use an in-cluster identity.
         #[arg(long)]
         kubeconfig: Option<PathBuf>,
+        /// Trusted mTLS configuration for confirming original Pod exits (Linux).
+        #[arg(long)]
+        exit_routes: Option<PathBuf>,
     },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExitRoutes {
+    routes: Vec<goldenhoop_kubernetes::NodeRoute>,
+    node_ca: PathBuf,
+    certificate: PathBuf,
+    key: PathBuf,
 }
 
 #[tokio::main]
@@ -103,7 +116,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 serde_json::to_string_pretty(&operator_network_policy(&scope)?)?
             );
         }
-        Command::Run { scope, kubeconfig } => {
+        Command::Run {
+            scope,
+            kubeconfig,
+            exit_routes,
+        } => {
             let scope: Scope = serde_json::from_slice(&fs::read(scope)?)?;
             let config = match kubeconfig {
                 Some(path) => {
@@ -133,7 +150,34 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     eprintln!("cannot receive operator interrupt: {error}");
                 }
             };
-            run_operator(config, scope, shutdown).await?;
+            if let Some(path) = exit_routes {
+                #[cfg(target_os = "linux")]
+                {
+                    use goldenhoop_kubernetes::{
+                        NodeRouter, Reconciler, run_operator_with_node_router,
+                    };
+                    let routes: ExitRoutes = serde_json::from_slice(&fs::read(path)?)?;
+                    let key = zeroize::Zeroizing::new(fs::read(routes.key)?);
+                    let router = NodeRouter::new(
+                        Reconciler::new(config.clone(), scope.clone())?,
+                        routes.routes,
+                        &fs::read(routes.node_ca)?,
+                        &fs::read(routes.certificate)?,
+                        &key,
+                    )?;
+                    drop(key);
+                    run_operator_with_node_router(config, scope, router, shutdown).await?;
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let _ = path;
+                    return Err(
+                        "native Kubernetes exit confirmation requires a Linux operator".into(),
+                    );
+                }
+            } else {
+                run_operator(config, scope, shutdown).await?;
+            }
         }
     }
     Ok(())

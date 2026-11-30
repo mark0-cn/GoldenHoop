@@ -1,4 +1,9 @@
-use std::{convert::Infallible, future::Future, path::PathBuf};
+use std::{
+    convert::Infallible,
+    future::Future,
+    os::unix::fs::{FileTypeExt, MetadataExt},
+    path::{Path, PathBuf},
+};
 
 use tokio::{net::TcpListener, sync::Semaphore};
 use tokio_stream::wrappers::TcpListenerStream;
@@ -143,6 +148,88 @@ impl NodeWorker {
         if target.allocation_uid != input.allocation_uid || target.node != config.node {
             return Err(Status::failed_precondition("original placement changed"));
         }
+        if let Some(query) = input.exit {
+            if query.bind_running {
+                let (version, live) = target
+                    .running
+                    .as_ref()
+                    .filter(|(version, live)| {
+                        *version == query.pod_version && live.container_id == query.container_id
+                    })
+                    .ok_or_else(|| Status::failed_precondition("original live state changed"))?;
+                if target.binding.is_some() {
+                    return Err(Status::failed_precondition(
+                        "the original live state is already bound",
+                    ));
+                }
+                let bound_runtime = async {
+                    let before = runtime_identity(&config.socket).await?;
+                    let mut cri = Cri::connect(&config.socket).await?;
+                    cri.check_target(live).await?;
+                    if runtime_identity(&config.socket).await? != before {
+                        return Err(NodeExecError::RuntimeIdentity);
+                    }
+                    Ok(BoundRuntime {
+                        pod_version: version.clone(),
+                        container_id: live.container_id.clone(),
+                        runtime_id: before,
+                    })
+                }
+                .await
+                .map_err(|_| Status::unavailable("original live state unconfirmed"))?;
+                return Ok(Response::new(ObserveResponse {
+                    request_id: input.request_id,
+                    allocation_uid: target.allocation_uid,
+                    pod_uid: target.pod_uid.to_string(),
+                    node: target.node,
+                    sample: None,
+                    confirmed_exit: None,
+                    bound_runtime: Some(bound_runtime),
+                }));
+            }
+            let (version, exit) = target
+                .terminating
+                .as_ref()
+                .filter(|(version, exit)| {
+                    *version == query.pod_version && exit.container_id == query.container_id
+                })
+                .ok_or_else(|| Status::failed_precondition("original terminal state changed"))?;
+            let verified_runtime = async {
+                let mut cri = Cri::connect(&config.socket).await?;
+                if let Some(bound) = target.binding.as_ref() {
+                    let uid = target.pod_uid.to_string();
+                    let before = runtime_identity(&config.socket).await?;
+                    if !bound.matches(&uid, &target.node, &exit.container_id)
+                        || before != bound.runtime_id
+                        || !cri.terminal_inventory(&target).await?
+                        || runtime_identity(&config.socket).await? != before
+                    {
+                        return Err(NodeExecError::Unconfirmed);
+                    }
+                    Ok(Some(before))
+                } else {
+                    cri.confirm_exit(&target, exit).await?;
+                    Ok(None)
+                }
+            }
+            .await
+            .map_err(|_| Status::unavailable("native exit unconfirmed"))?;
+            return Ok(Response::new(ObserveResponse {
+                request_id: input.request_id,
+                allocation_uid: target.allocation_uid,
+                pod_uid: target.pod_uid.to_string(),
+                node: target.node,
+                sample: None,
+                confirmed_exit: Some(ConfirmedExit {
+                    pod_version: version.clone(),
+                    container_id: exit.container_id.clone(),
+                    exit_code: exit.exit_code,
+                    finished_at_seconds: exit.finished_at.timestamp(),
+                    runtime_id: verified_runtime,
+                }),
+                bound_runtime: None,
+            }));
+        }
         let result = async {
             let mut cri = Cri::connect(&config.socket).await?;
             cri.inventory(&target).await
@@ -160,6 +247,8 @@ impl NodeWorker {
                 containers: result.containers,
                 running_containers: result.running_containers,
             }),
+            confirmed_exit: None,
+            bound_runtime: None,
         }))
     }
 
@@ -228,6 +317,32 @@ impl NodeWorker {
             stderr: output.stderr,
         }))
     }
+}
+
+/// A worker process can restart without changing this identity. A different
+/// kernel boot or containerd endpoint cannot use an empty inventory to close
+/// the prior instance. The client also pins the original worker certificate.
+async fn runtime_identity(socket: &Path) -> Result<String, NodeExecError> {
+    let boot = tokio::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .await
+        .ok()
+        .and_then(|value| Uuid::parse_str(value.trim()).ok())
+        .filter(|uid| !uid.is_nil())
+        .ok_or(NodeExecError::RuntimeIdentity)?;
+    let observed = tokio::fs::symlink_metadata(socket)
+        .await
+        .map_err(|_| NodeExecError::RuntimeUnavailable)?;
+    if !observed.file_type().is_socket() || observed.ino() == 0 {
+        return Err(NodeExecError::RuntimeIdentity);
+    }
+    let mut hash = Sha256::new();
+    hash.update(b"goldenhoop/containerd-instance/v1");
+    hash.update(boot.as_bytes());
+    hash.update(observed.dev().to_be_bytes());
+    hash.update(observed.ino().to_be_bytes());
+    hash.update(observed.ctime().to_be_bytes());
+    hash.update(observed.ctime_nsec().to_be_bytes());
+    Ok(hex::encode(hash.finalize()))
 }
 
 fn workload_uid(value: &str) -> Option<Uuid> {

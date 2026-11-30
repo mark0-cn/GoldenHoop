@@ -1,0 +1,125 @@
+{
+  "schema": 1,
+  "result": "passed",
+  "scope": "Confirmed original gVisor Pod termination after an authenticated worker outage, operator restart and kubelet CRI garbage collection",
+  "base_commit": "6b5ba38d3c81278f12610ff94f3f3e10fb137b93",
+  "merged_m4_main": "dc4a263a4be00a7456a02911f14e927c36972f9a",
+  "observed_at_utc": "2026-11-30T16:48:42.6457092Z",
+  "git_source_blobs": {
+    "Cargo.lock": "5fde74c15b7c8e4702155b52e52141061d4418bd",
+    "Cargo.toml": "bd0bf0595d5ff5f28b459e4c52a48757cc39cd55",
+    "crates/kubernetes/Cargo.toml": "85283a3abb6bb8cb13726f79380d2c25505f2341",
+    "crates/kubernetes/src/admission.rs": "bfbb9db767c2440722d9d801b2d37f522742b9e5",
+    "crates/kubernetes/src/allocation-journal-v1.sql": "a37bf626605310b45f4ceee79cb07c60c8546def",
+    "crates/kubernetes/src/bin/node_exec.rs": "b480dc74c5e63ec7dc222bedf91cd4618ca2fd4c",
+    "crates/kubernetes/src/bin/node_route.rs": "c5a3fe9b5dee1af6ce6101b7500f23272491e115",
+    "crates/kubernetes/src/bin/operator.rs": "25c28a5f9b40e9d5d1af65a9762bc26a0d90d18a",
+    "crates/kubernetes/src/bin/runtime_guard.rs": "aac35fde49d3d7619b370d3e1a6b22095b179ba3",
+    "crates/kubernetes/src/control_admission.rs": "e044aef2fde79b50e06af2068e229e0dedc6f97b",
+    "crates/kubernetes/src/control.rs": "1e2a103e59494892a776c83defa0364d7e55353b",
+    "crates/kubernetes/src/cri.rs": "6a611f2976a7371712f0e369beea3f30262f29a2",
+    "crates/kubernetes/src/cri/inventory.rs": "d2343bec088115b5fc895c6e509c9476b6280bdc",
+    "crates/kubernetes/src/durable.rs": "15225b0408ce6c439877ae67bb96fd89892f367a",
+    "crates/kubernetes/src/durable/tests.rs": "30b56319bde7eae2f225ba6936f48fefc27da28a",
+    "crates/kubernetes/src/guard.rs": "de0bba1199e964d7ee30364220e500bbf0eda941",
+    "crates/kubernetes/src/lib.rs": "de8eaaa3779396d8dc875eb0752daa1387ea3234",
+    "crates/kubernetes/src/network.rs": "98f90ad3fce9bec93b2537d4de07539be7840f44",
+    "crates/kubernetes/src/node_exec.rs": "13cb18bede37aa8f4278dd647ba821c410664e22",
+    "crates/kubernetes/src/node_route.rs": "d36a8b0b0cac238289387d6d51b5d20a57060ea1",
+    "crates/kubernetes/src/node_route/server.rs": "2061f1ba5f8e0f5ff1f980e8e0a3c449ad2e519d",
+    "crates/kubernetes/src/operator.rs": "8c0a07cf64dc45c653461cccceca28d3d2ee5528",
+    "crates/kubernetes/src/rbac.rs": "fc2e855b47d4990465e033f58033037f281980f3",
+    "crates/kubernetes/src/reservation.rs": "93eb18d6d491d3488d917b61b4fc34852bebca76",
+    "crates/kubernetes/src/reservation/execution.rs": "ca3dc322dd15b0ab072427d7c70564f00946acc4",
+    "crates/kubernetes/src/reservation/termination.rs": "64d17dd5f7df6d4a8d02e88d2cab648ab41fe68c",
+    "crates/kubernetes/src/reservation/tests.rs": "70b58465260961acb45475c2d2d86a38fef19c5b",
+    "crates/kubernetes/src/reservation/tests/activation.rs": "eb1861095f14136080d695c680ad67c0aea55421",
+    "crates/kubernetes/src/reservation/tests/admission.rs": "d230852dbc62ad5cf596cba282b7c38a972731df",
+    "crates/kubernetes/src/reservation/tests/control.rs": "11f2459efa717b207c9460da4ecda9433e411ebf",
+    "crates/kubernetes/src/reservation/tests/network.rs": "379241e9c132be819beec77d49f16bf51a638fae",
+    "crates/kubernetes/src/reservation/tests/node_exec.rs": "dddeed2efc2053506c7958e5828261e9bc24b9f4",
+    "crates/kubernetes/src/reservation/tests/node_route.rs": "2827413de852907c353748d5e2ef5926a0bd47fa",
+    "crates/kubernetes/src/reservation/tests/node_route/exit.rs": "683dc3220e4c6d48338a1bdd66ecafd9e7be51ce",
+    "crates/kubernetes/src/reservation/tests/operator.rs": "91cae92e53101799d87623298e7dccf601c5ce4d",
+    "images/kubernetes-guard/Dockerfile": "8c365ad96900c282569084f68a1ed45f00d4c62f",
+    "tests/fixtures/kubernetes-activation.Dockerfile": "f33c324d92c920b68e19921e4420ec0faaffad1f"
+  },
+  "fixture": {
+    "cluster": "gh-m5-res-exit-mx3gex02",
+    "containerd_config_version": 2,
+    "guard": "docker.io/library/goldenhoop-m5-exit-guard@sha256:c388b751700959c2890e2df5cec9e8de7afde4c3b3716d332cb0b07973c68ecd",
+    "gvisor_sha512": "bd0c27a0ad9489d5df82bce740512311db01755e2bc5be66564bbdf8febddf8eec46881a1d02fc79f7b2d167b6a320dc7596259df4d20f2e8dcf36db2273e967",
+    "kind": "0.33.0",
+    "node_image": "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed",
+    "runtime_release": "release-20261123.2",
+    "workload": "docker.io/library/goldenhoop-m5-exit-probe@sha256:2d24d182d800541e788cac7fd9e1ce49469e7a68e6a2f5c8dba4c8ae6efa5b19",
+    "kubernetes": "v1.36.4",
+    "containerd": "v2.3.4"
+  },
+  "node_binary_sha256": {
+    "goldenhoop-kube-node-route": "a7fb1d78058b3ea4ed2b9525b4b2fa32707cf4aee71d5f75b70073f53410dd79",
+    "goldenhoop-kube-operator": "0bad9095058f8bedfe6faa4979a911ca3cb047b09eabe3f5a9e77d600ceca997"
+  },
+  "observations": {
+    "acknowledged_allocation_absent": true,
+    "allocation_uid": "92122e0d-c4cf-4e2a-972b-9cebd1ba3cbe",
+    "early_control_acknowledgement_denied": true,
+    "live_native_binding": {
+      "certificateSha256": "ce201e10b1eb47c5c02336838bc70db8a27e881bb19a25b1c4fa06783c0ede22",
+      "containerId": "424e6ecdc3174001681372dff2746043904cff032584ed12cd5d22a9f5c24ee8",
+      "nodeName": "gh-m5-res-exit-mx3gex02-control-plane",
+      "podUid": "2b7fd30f-5424-48f0-b6e7-579227dedcb6",
+      "runtimeId": "e8b328257ba689259789234666bd8a51b2cacf5cfd8479e1a1e72f49b8ab3026"
+    },
+    "native_record_reclaimed_before_worker_reconnected": true,
+    "operator_restart_without_worker_retained": true,
+    "owned_listeners_and_credentials_removed": true,
+    "pod_absent_before_ack": true,
+    "pod_uid": "2b7fd30f-5424-48f0-b6e7-579227dedcb6",
+    "receipt": {
+      "exit": {
+        "containerId": "424e6ecdc3174001681372dff2746043904cff032584ed12cd5d22a9f5c24ee8",
+        "exitCode": 0,
+        "finishedAt": "2026-11-30T16:48:34Z",
+        "nodeName": "gh-m5-res-exit-mx3gex02-control-plane"
+      },
+      "podUid": "2b7fd30f-5424-48f0-b6e7-579227dedcb6"
+    },
+    "runtime": "io.containerd.runsc.v1",
+    "terminal_api_state_without_worker_retained": true,
+    "unauthorized_hold_removal_denied": true
+  },
+  "checks": {
+    "format": "passed",
+    "windows_targeted_tests_with_postgres": "passed",
+    "windows_strict_clippy_all_targets_with_postgres": "passed",
+    "linux_offline_all_targets_with_postgres": "passed",
+    "linux_operator_and_worker_build": "passed",
+    "focused_real_kind_gvisor": "passed"
+  },
+  "diagnosis": {
+    "initial_attempt_log_sha256": "00b911dfd1bfd0583e870ff2a2a15626ee05efd2eefa98e40abf0e9a2643b5e7",
+    "initial_result": "Held terminal Pod did not close because kubelet had already collected the original CRI entries; terminal API state alone did not close it.",
+    "upstream": [
+      "https://github.com/opensandbox-group/OpenSandbox/pull/2154",
+      "https://github.com/kubernetes/kubernetes/blob/v1.36.4/pkg/kubelet/kuberuntime/kuberuntime_gc.go",
+      "https://github.com/kubernetes/kubernetes/blob/v1.36.4/pkg/registry/core/pod/storage/storage.go#L210-L218"
+    ]
+  },
+  "raw_test_log_sha256": "e526fc1a1a56a65ed2e13e88df0c7c9d5b774b6dbc073e3a5b537c2d2a894ac2",
+  "cleanup": {
+    "fixture_directory_absent": true,
+    "images_absent": [
+      "goldenhoop-m5-exit-guard:mx3gex02",
+      "goldenhoop-m5-exit-probe:mx3gex02"
+    ],
+    "node_absent": true,
+    "volumes_absent": [
+      "f1d94fa17922bcf7b49db9a9ea429b64c3d76ec2d9bc3a1623726328a199d6db"
+    ]
+  },
+  "limits": [
+    "The actual outage and restart retained the original host kernel and containerd endpoint.",
+    "The test exercises original container exit and API collection, not physical host mount removal, rollback to another runtime, or a public Gateway."
+  ]
+}

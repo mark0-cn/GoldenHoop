@@ -18,9 +18,9 @@ mod inventory;
 pub(crate) use inventory::INVENTORY_LIMIT;
 
 use crate::{
-    NodeExecError,
+    NativePodExit, NodeExecError,
     guard::LOOPBACK_HANDLER,
-    reservation::{CONTAINER, ExecutionTarget, native_id},
+    reservation::{CONTAINER, ExecutionTarget, InventoryTarget, native_id},
 };
 
 const CONNECT_LIMIT: Duration = Duration::from_secs(3);
@@ -28,7 +28,9 @@ const INSPECT_LIMIT: Duration = Duration::from_secs(4);
 pub(crate) const OUTPUT_LIMIT: usize = 1024 * 1024;
 const RUNSC: &str = "io.containerd.runsc.v1";
 const CONTAINER_RUNNING: i32 = 1;
+const CONTAINER_EXITED: i32 = 2;
 const SANDBOX_READY: i32 = 0;
+const SANDBOX_NOTREADY: i32 = 1;
 
 pub(crate) struct Cri(Grpc<Channel>);
 
@@ -61,11 +63,80 @@ impl Cri {
         &mut self,
         target: &ExecutionTarget,
     ) -> Result<(), NodeExecError> {
+        let (status, info) = self
+            .exact_container(
+                &target.namespace,
+                &target.name,
+                &target.pod_uid,
+                &target.container_id,
+            )
+            .await?;
+        if status.state != CONTAINER_RUNNING
+            || status.started_at <= 0
+            || status.finished_at != 0
+            || info.pid == 0
+            || self
+                .sandbox_state(
+                    &target.namespace,
+                    &target.name,
+                    &target.pod_uid,
+                    &info.sandbox_id,
+                )
+                .await?
+                != SANDBOX_READY
+        {
+            return Err(NodeExecError::RuntimeIdentity);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn confirm_exit(
+        &mut self,
+        target: &InventoryTarget,
+        exit: &NativePodExit,
+    ) -> Result<(), NodeExecError> {
+        let uid = target.pod_uid.to_string();
+        let (status, info) = self
+            .exact_container(
+                &target.namespace,
+                &target.allocation,
+                &uid,
+                &exit.container_id,
+            )
+            .await?;
+        if status.state != CONTAINER_EXITED
+            || status.started_at <= 0
+            || status.finished_at < status.started_at
+            || status.finished_at / 1_000_000_000 != exit.finished_at.timestamp()
+            || status.exit_code != exit.exit_code
+            || self
+                .sandbox_state(
+                    &target.namespace,
+                    &target.allocation,
+                    &uid,
+                    &info.sandbox_id,
+                )
+                .await?
+                != SANDBOX_NOTREADY
+            || !self.terminal_inventory(target).await?
+        {
+            return Err(NodeExecError::Unconfirmed);
+        }
+        Ok(())
+    }
+
+    async fn exact_container(
+        &mut self,
+        namespace: &str,
+        name: &str,
+        uid: &str,
+        container_id: &str,
+    ) -> Result<(ContainerStatus, ContainerInfo), NodeExecError> {
         let reported: ContainerStatusResponse = self
             .call(
                 "/runtime.v1.RuntimeService/ContainerStatus",
                 ContainerStatusRequest {
-                    container_id: target.container_id.clone(),
+                    container_id: container_id.to_owned(),
                     verbose: true,
                 },
                 INSPECT_LIMIT,
@@ -73,17 +144,15 @@ impl Cri {
             .await
             .map_err(|_| NodeExecError::RuntimeUnavailable)?;
         let status = reported.status.ok_or(NodeExecError::RuntimeIdentity)?;
-        if status.id != target.container_id
-            || status.state != CONTAINER_RUNNING
-            || status.started_at <= 0
-            || status.finished_at != 0
+        if status.id != container_id
             || !status
                 .metadata
+                .as_ref()
                 .is_some_and(|meta| meta.name == CONTAINER && meta.attempt == 0)
             || ![
-                ("io.kubernetes.pod.uid", target.pod_uid.as_str()),
-                ("io.kubernetes.pod.namespace", target.namespace.as_str()),
-                ("io.kubernetes.pod.name", target.name.as_str()),
+                ("io.kubernetes.pod.uid", uid),
+                ("io.kubernetes.pod.namespace", namespace),
+                ("io.kubernetes.pod.name", name),
                 ("io.kubernetes.container.name", CONTAINER),
             ]
             .into_iter()
@@ -96,37 +165,40 @@ impl Cri {
             .get("info")
             .and_then(|json| serde_json::from_str(json).ok())
             .ok_or(NodeExecError::RuntimeIdentity)?;
-        if !native_id(&info.sandbox_id)
-            || info.removing
-            || info.pid == 0
-            || info.runtime_type != RUNSC
-        {
+        if !native_id(&info.sandbox_id) || info.removing || info.runtime_type != RUNSC {
             return Err(NodeExecError::RuntimeIdentity);
         }
+        Ok((status, info))
+    }
+
+    async fn sandbox_state(
+        &mut self,
+        namespace: &str,
+        name: &str,
+        uid: &str,
+        sandbox_id: &str,
+    ) -> Result<i32, NodeExecError> {
         let sandbox: SandboxStatusResponse = self
             .call(
                 "/runtime.v1.RuntimeService/PodSandboxStatus",
                 SandboxStatusRequest {
-                    sandbox_id: info.sandbox_id.clone(),
+                    sandbox_id: sandbox_id.to_owned(),
                 },
                 INSPECT_LIMIT,
             )
             .await
             .map_err(|_| NodeExecError::RuntimeUnavailable)?;
         let sandbox = sandbox.status.ok_or(NodeExecError::RuntimeIdentity)?;
-        if sandbox.id != info.sandbox_id
-            || sandbox.state != SANDBOX_READY
+        if sandbox.id != sandbox_id
             || sandbox.created_at <= 0
             || sandbox.runtime_handler != LOOPBACK_HANDLER
             || !sandbox.metadata.is_some_and(|meta| {
-                meta.uid == target.pod_uid
-                    && meta.name == target.name
-                    && meta.namespace == target.namespace
+                meta.uid == uid && meta.name == name && meta.namespace == namespace
             })
         {
             return Err(NodeExecError::RuntimeIdentity);
         }
-        Ok(())
+        Ok(sandbox.state)
     }
 
     pub(crate) async fn execute(
@@ -217,6 +289,8 @@ struct ContainerStatus {
     started_at: i64,
     #[prost(int64, tag = "6")]
     finished_at: i64,
+    #[prost(int32, tag = "7")]
+    exit_code: i32,
     #[prost(map = "string, string", tag = "12")]
     labels: HashMap<String, String>,
 }

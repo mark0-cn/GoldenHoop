@@ -17,8 +17,7 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::{
-    AllocationPhase, AllocationSpec, AllocationStatus, Isolation, PodAllocation, ReconcileError,
-    Reconciler, Scope,
+    AllocationSpec, AllocationStatus, Isolation, PodAllocation, ReconcileError, Reconciler, Scope,
     control_admission::missing_hold_denied,
     reservation::{FINALIZER, digest_pinned},
 };
@@ -64,6 +63,7 @@ pub struct ReservationRequest {
     pub image: String,
     pub cpu_millis: u32,
     pub memory_mib: u32,
+    pub confirm_native_exit: bool,
 }
 
 /// Persist this prepared intent before sending its single dispatch. Recover
@@ -155,6 +155,7 @@ impl ControlReservations {
                 runtime_class_uid: scope.runtime_classes[&guard.runtime_class].clone(),
                 loopback_guard_image: Some(guard.guard_image.clone()),
                 activate: true,
+                confirm_native_exit: request.confirm_native_exit,
                 image: request.image,
                 cpu_millis: request.cpu_millis,
                 memory_mib: request.memory_mib,
@@ -398,7 +399,7 @@ impl ControlReservations {
         let pod_object_collected = observed
             .status
             .as_ref()
-            .is_some_and(|status| status.phase == AllocationPhase::Collected)
+            .is_some_and(|status| status.closed(&intent.spec))
             && !observed.finalizers().iter().any(|name| name == FINALIZER);
         if !pod_object_collected && !observed.finalizers().iter().any(|name| name == FINALIZER) {
             return Err(ControlError::OriginalUnavailable);

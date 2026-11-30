@@ -266,6 +266,7 @@ async fn allocation(fixture: &Fixture, scope: &Scope, image: &str, ttl: i64) -> 
             runtime_class_uid: scope.runtime_classes[&profile.runtime_class].clone(),
             loopback_guard_image: Some(profile.guard_image.clone()),
             activate: true,
+            confirm_native_exit: false,
             image: image.into(),
             cpu_millis: 200,
             memory_mib: 128,
