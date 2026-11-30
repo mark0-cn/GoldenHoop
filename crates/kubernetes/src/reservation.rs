@@ -29,8 +29,10 @@ mod tests;
 
 pub(crate) const GROUP: &str = "goldenhoop.io";
 pub(crate) const INSTALLATION_LABEL: &str = "goldenhoop.io/installation";
+pub(crate) const SANDBOX_LABEL: &str = "goldenhoop.io/sandbox";
+pub(crate) const GENERATION_LABEL: &str = "goldenhoop.io/generation";
 const FINALIZER: &str = "goldenhoop.io/pod-reservation";
-const GATE: &str = "goldenhoop.io/runtime-verified";
+pub(crate) const GATE: &str = "goldenhoop.io/runtime-verified";
 const CONTAINER: &str = "workload";
 const USER: i64 = 65532;
 
@@ -165,6 +167,8 @@ pub enum ReconcileError {
     Isolation,
     #[error("the original Pod is no longer a gated reservation")]
     NotGated,
+    #[error("Kubernetes admission does not confirm the reservation gate")]
+    AdmissionUnverified,
     #[error("reservation observation timed out")]
     Deadline,
 }
@@ -246,6 +250,14 @@ impl Reconciler {
                     return Ok(Outcome::CollectionPending);
                 }
                 let pod = intent.pod(&allocation.spec);
+                let preview = crate::admission::prove_admission(&self.scope, &pods, &pod).await?;
+                if !intent.owns_metadata(&preview) {
+                    return Err(ReconcileError::Ownership);
+                }
+                intent.require_gate(&preview, &allocation.spec)?;
+                if Utc::now() >= allocation.spec.expires_at {
+                    return Ok(Outcome::CollectionPending);
+                }
                 // The successful resourceVersion update grants exactly one
                 // dispatch. Other reconcilers can only look for the original.
                 write_status(
@@ -423,8 +435,8 @@ impl Intent {
             allocation_uid: uid,
             labels: BTreeMap::from([
                 (INSTALLATION_LABEL.into(), spec.installation_id.to_string()),
-                (format!("{GROUP}/sandbox"), spec.sandbox_id.to_string()),
-                (format!("{GROUP}/generation"), spec.generation.to_string()),
+                (SANDBOX_LABEL.into(), spec.sandbox_id.to_string()),
+                (GENERATION_LABEL.into(), spec.generation.to_string()),
             ]),
         })
     }
@@ -504,16 +516,19 @@ impl Intent {
         }
     }
 
-    fn owned_uid(&self, pod: &Pod) -> Result<String, ReconcileError> {
-        let owns = pod.metadata.owner_references.as_deref() == Some(&[self.owner()])
+    fn owns_metadata(&self, pod: &Pod) -> bool {
+        pod.metadata.owner_references.as_deref() == Some(&[self.owner()])
             && pod.metadata.namespace.as_deref() == Some(&self.namespace)
             && pod.metadata.name.as_deref() == Some(&self.name)
             && self
                 .labels
                 .iter()
-                .all(|(key, value)| pod.labels().get(key) == Some(value));
+                .all(|(key, value)| pod.labels().get(key) == Some(value))
+    }
+
+    fn owned_uid(&self, pod: &Pod) -> Result<String, ReconcileError> {
         pod.uid()
-            .filter(|uid| owns && !uid.is_empty())
+            .filter(|uid| self.owns_metadata(pod) && !uid.is_empty())
             .ok_or(ReconcileError::Ownership)
     }
 

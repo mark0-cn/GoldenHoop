@@ -14,6 +14,13 @@ owner, generation and gated specification. If the outcome is unknown and
 there is no matching Pod to observe, the finalizer stays and the controller
 does not send another create.
 
+Before recording a new dispatch, the controller runs two admission checks
+without creating an object. The API server must reject the intended Pod
+without its gate under this installation's specific policy and binding.
+It must then admit the gated preview with the original owner and
+restricted Pod specification intact. A missing or inactive policy leaves
+the allocation undispatched.
+
 Pods have a scheduling gate, a pinned image digest, an explicitly approved
 gVisor or Kata RuntimeClass, CPU and memory limits, and restricted security
 settings. The controller cannot remove the gate. When an allocation expires
@@ -29,18 +36,26 @@ on a fresh read. Timed work uses the absolute allocation deadline even if
 no resource changes. A restart can pick up deletion of a previously
 recorded Pod without creating another one.
 
-The `goldenhoop-kube-operator` binary supports three commands:
+The `goldenhoop-kube-operator` binary supports these commands:
 
 | Command | Result |
 | --- | --- |
 | `crd` | Print the administrative CRD manifest. |
 | `rbac --scope scope.json` | Print the service account and permissions for one installation. |
+| `admission --scope scope.json` | Print the required reservation admission policy and binding. |
 | `run --scope scope.json` | Run the controller with its in-cluster identity. |
 
 The scope file contains `namespace`, `namespaceUid`, `installationId`,
 and a `runtimeClasses` map from approved class names to API object UIDs.
-A cluster administrator installs the generated manifests in a dedicated
-namespace. The operator's service account is named
+A cluster administrator installs the generated manifests for a dedicated
+namespace. The [admission policy](https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/)
+checks Pod creation and updates in that namespace. It preserves the
+scheduling gate, RuntimeClass and owner binding for this installation.
+The controller separately reads and checks the actual namespace UID.
+Keep policy administration and direct Pod binding restricted to trusted
+cluster components.
+
+The operator's service account is named
 `goldenhoop-reservations-<installation UUID without hyphens>`. The
 running account can watch allocations and their Pods, write allocation
 status and finalizers, and create and delete Pods in that namespace. Its
@@ -75,3 +90,8 @@ The [watch and RBAC evidence](evidence/m5-kubernetes-operator-kind.json)
 uses the same fixture. It installs the generated permissions and runs the
 controller as its own service account, then checks startup recovery,
 watch dispatch, deadline cleanup, and denied access.
+
+The [admission evidence](evidence/m5-kubernetes-admission-kind.json)
+records real API denial of gate and identity changes, refusal to dispatch
+without the policy, and the existing lifecycle tests under active
+admission.
