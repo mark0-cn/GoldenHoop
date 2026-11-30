@@ -123,7 +123,8 @@ impl DataDrive {
             ));
         }
         Ok(Self {
-            drive_id: format!("gh-volume-{index}"),
+            // Firecracker API resource IDs accept alphanumeric characters and underscores.
+            drive_id: format!("gh_volume_{index}"),
             path_on_host: format!("/volumes/disk-{index}.ext4"),
             is_root_device: false,
             is_read_only: read_only,
