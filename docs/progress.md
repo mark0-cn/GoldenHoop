@@ -1,5 +1,26 @@
 # Progress
 
+The [native Kata route run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46571519204)
+passed for the exact `0459491` runtime. Its
+[hardware report](evidence/m5-kubernetes-kata-agent-route-46571519204.json)
+records a 128 KiB binary round trip, the original command's exit status
+and completion event, UID/GID 1000 and the 96-task guest limit. It refused
+a held init, a different Pod UID, an unregistered controller certificate,
+the gVisor selector and an unsupported method. The original native
+objects and owned fixtures were collected.
+
+The control journal now prepares managed Kata requests from an
+administrator-pinned supervised scope. It retains the control receipt hold
+and never uses a gVisor intent to resolve a Kata generation. Two actual
+PostgreSQL pools returned the same intent; after withdrawal and reconnect,
+neither a fresh dispatch nor a change of runtime was permitted.
+The [Kubernetes admission run](evidence/m5-kubernetes-kata-control-admission-kind.json)
+accepted the pinned Kata request through the scoped writer, refused a
+changed RuntimeClass UID, image or task limit, and refused release of the
+receipt before collection. The same policy still admitted gVisor. These
+checks do not publish the Kata profile; a separate hardware run exercises
+the control receipt and the public Gateway still needs integration.
+
 The private Kubernetes node route accepts an explicit Kata agent request
 for a released supervised allocation. The client pins the original node
 certificate; the node re-reads the Pod, allocation and runtime class and

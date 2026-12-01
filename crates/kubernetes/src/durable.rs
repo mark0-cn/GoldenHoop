@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     AllocationIntent, AllocationObservation, AllocationReceipt, ControlError, ControlReservations,
-    ReservationRequest,
+    Isolation, ReservationRequest,
 };
 
 pub const ALLOCATION_JOURNAL_SCHEMA: &str = include_str!("allocation-journal-v1.sql");
@@ -252,14 +252,31 @@ impl DurableReservations {
         &self,
         request: ReservationRequest,
     ) -> Result<DurableReservation, JournalError> {
+        self.prepare_for(request, Isolation::Gvisor).await
+    }
+
+    /// Use the same durable dispatch or collection fence for a configured,
+    /// supervised Kata allocation.
+    pub async fn prepare_kata(
+        &self,
+        request: ReservationRequest,
+    ) -> Result<DurableReservation, JournalError> {
+        self.prepare_for(request, Isolation::Kata).await
+    }
+
+    async fn prepare_for(
+        &self,
+        request: ReservationRequest,
+        isolation: Isolation,
+    ) -> Result<DurableReservation, JournalError> {
         let key = ReservationKey {
             sandbox_id: request.sandbox_id,
             generation: request.generation,
         };
         if let Some(row) = self.get(key).await? {
-            return matching_request(row, &request);
+            return matching_request(row, &request, isolation);
         }
-        let intent = self.control.prepare(request.clone())?;
+        let intent = self.control.prepare_for(request.clone(), isolation)?;
         let insert = self
             .query(
                 "INSERT INTO goldenhoop_kube_allocations_v1
@@ -287,7 +304,7 @@ impl DurableReservations {
         } else {
             JournalError::ActiveGeneration
         })?;
-        matching_request(row, &request)
+        matching_request(row, &request, isolation)
     }
 
     pub async fn get(
@@ -598,9 +615,11 @@ async fn synchronous(transaction: &mut Transaction<'_, Postgres>) -> Result<(), 
 fn matching_request(
     row: DurableReservation,
     request: &ReservationRequest,
+    isolation: Isolation,
 ) -> Result<DurableReservation, JournalError> {
     let spec = &row.intent.spec;
-    if spec.image != request.image
+    if spec.isolation != isolation
+        || spec.image != request.image
         || spec.cpu_millis != request.cpu_millis
         || spec.memory_mib != request.memory_mib
         || spec.expires_at != request.expires_at

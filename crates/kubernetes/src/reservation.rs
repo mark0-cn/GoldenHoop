@@ -142,7 +142,7 @@ impl AllocationSpec {
         })
     }
 
-    fn valid_guest_agent(&self, scope: &Scope) -> bool {
+    pub(crate) fn valid_guest_agent(&self, scope: &Scope) -> bool {
         if self.isolation != Isolation::Kata || !self.supervised_agent {
             return self.guest_task_limit.is_none();
         }
@@ -990,7 +990,9 @@ impl Intent {
             || spec.runtime_class_uid.is_empty()
             || (spec.activate && spec.loopback_guard_image.is_none())
             || (spec.confirm_native_exit && !spec.activate)
-            || (spec.managed_kata() && spec.submission_id.is_some())
+            || (spec.isolation == Isolation::Kata
+                && spec.submission_id.is_some()
+                && (!spec.managed_kata() || !spec.supervised_agent))
             || (spec.supervised_agent && !spec.confirm_native_exit)
             || !spec.valid_host_task_limit()
             || !spec.valid_guest_agent(scope)

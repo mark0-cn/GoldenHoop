@@ -58,15 +58,49 @@ fn deny(expression: String, message: &str) -> Validation {
     }
 }
 
+fn guarded_profile(
+    scope: &Scope,
+    isolation: &str,
+    runtime_class: &str,
+    guard_image: &str,
+) -> String {
+    let class = json!(runtime_class);
+    let uid = json!(scope.runtime_classes[runtime_class]);
+    let guard = json!(guard_image);
+    format!(
+        "object.spec.isolation == '{isolation}' &&
+         object.spec.runtimeClass == {class} && object.spec.runtimeClassUid == {uid} &&
+         has(object.spec.loopbackGuardImage) && object.spec.loopbackGuardImage == {guard}"
+    )
+}
+
 /// Install this before the writer account. The writer can submit an intent
 /// and acknowledge its final observation, but it cannot release a live hold
 /// or edit an unrelated object's state.
 pub fn control_admission(scope: &Scope) -> Result<Value, ReconcileError> {
     scope.validate()?;
-    let profile = scope
-        .gvisor_loopback
-        .as_ref()
-        .ok_or(ReconcileError::Isolation)?;
+    let mut profiles = Vec::new();
+    if let Some(gvisor) = &scope.gvisor_loopback {
+        let guarded = guarded_profile(scope, "gvisor", &gvisor.runtime_class, &gvisor.guard_image);
+        profiles.push(format!("({guarded})"));
+    }
+    if let Some(kata) = &scope.kata_detached
+        && let Some(agent) = &kata.agent
+    {
+        let guarded = guarded_profile(scope, "kata", &kata.runtime_class, &kata.guard_image);
+        let image = json!(agent.image);
+        let limit = agent.guest_task_limit;
+        profiles.push(format!(
+            "({guarded} && object.spec.confirmNativeExit && object.spec.supervisedAgent &&
+               object.spec.image == {image} && has(object.spec.guestTaskLimit) &&
+               object.spec.guestTaskLimit == {limit} && !has(object.spec.hostTaskLimit) &&
+               (!has(object.spec.volumeMounts) || size(object.spec.volumeMounts) == 0))"
+        ));
+    }
+    if profiles.is_empty() {
+        return Err(ReconcileError::Isolation);
+    }
+    let profile_match = profiles.join(" || ");
     let name = policy_name(scope);
     let namespace = json!(scope.namespace);
     let install = json!(scope.installation_id);
@@ -80,9 +114,6 @@ pub fn control_admission(scope: &Scope) -> Result<Value, ReconcileError> {
     let old_managed = managed("oldObject", &install);
     let new_hold = includes_hold("object");
     let old_hold = includes_hold("oldObject");
-    let class = json!(profile.runtime_class);
-    let class_uid = json!(scope.runtime_classes[&profile.runtime_class]);
-    let guard = json!(profile.guard_image);
 
     let create = format!(
         "request.operation != 'CREATE' ||
@@ -90,9 +121,7 @@ pub fn control_admission(scope: &Scope) -> Result<Value, ReconcileError> {
           object.spec.submissionId != '00000000-0000-0000-0000-000000000000' &&
           object.spec.sandboxId != '00000000-0000-0000-0000-000000000000' &&
           object.metadata.name == 'ghp-' + object.spec.sandboxId.replace('-', '') &&
-          object.spec.isolation == 'gvisor' && object.spec.activate &&
-          object.spec.runtimeClass == {class} && object.spec.runtimeClassUid == {class_uid} &&
-          has(object.spec.loopbackGuardImage) && object.spec.loopbackGuardImage == {guard} &&
+          object.spec.activate && ({profile_match}) &&
           (!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) == 0) &&
           ({new_hold}) && '{FINALIZER}' in object.metadata.finalizers &&
           size(object.metadata.finalizers) == 2)"

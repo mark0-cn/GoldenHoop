@@ -84,11 +84,26 @@ impl AllocationIntent {
     }
 
     pub(crate) fn validate(&self, scope: &Scope) -> Result<(), ControlError> {
+        let valid_profile = match self.spec.isolation {
+            Isolation::Gvisor => self.spec.guest_task_limit.is_none(),
+            Isolation::Kata => {
+                self.spec.managed_kata()
+                    && self.spec.supervised_agent
+                    && self.spec.volume_mounts.is_empty()
+                    && self.spec.valid_guest_agent(scope)
+                    && scope.kata_detached.as_ref().is_some_and(|kata| {
+                        kata.runtime_class == self.spec.runtime_class
+                            && self.spec.loopback_guard_image.as_ref() == Some(&kata.guard_image)
+                            && scope.runtime_classes.get(&kata.runtime_class)
+                                == Some(&self.spec.runtime_class_uid)
+                    })
+            }
+        };
         if self.namespace_uid != scope.namespace_uid
             || self.spec.installation_id != scope.installation_id
             || self.spec.sandbox_id.is_nil()
             || self.spec.submission_id.is_none_or(|id| id.is_nil())
-            || self.spec.isolation != Isolation::Gvisor
+            || !valid_profile
             || !self.spec.activate
             || !self
                 .spec
@@ -146,11 +161,41 @@ impl ControlReservations {
     }
 
     pub fn prepare(&self, request: ReservationRequest) -> Result<AllocationIntent, ControlError> {
+        self.prepare_for(request, Isolation::Gvisor)
+    }
+
+    pub fn prepare_kata(
+        &self,
+        request: ReservationRequest,
+    ) -> Result<AllocationIntent, ControlError> {
+        self.prepare_for(request, Isolation::Kata)
+    }
+
+    pub(crate) fn prepare_for(
+        &self,
+        request: ReservationRequest,
+        isolation: Isolation,
+    ) -> Result<AllocationIntent, ControlError> {
         let scope = &self.0.scope;
-        let guard = scope.gvisor_loopback.as_ref().ok_or(ControlError::Intent)?;
-        if request.supervised_agent && scope.agent_image.as_deref() != Some(&request.image) {
-            return Err(ControlError::Intent);
-        }
+        let (runtime_class, guard_image, guest_task_limit) = match isolation {
+            Isolation::Gvisor => {
+                let guard = scope.gvisor_loopback.as_ref().ok_or(ControlError::Intent)?;
+                if request.supervised_agent && scope.agent_image.as_deref() != Some(&request.image)
+                {
+                    return Err(ControlError::Intent);
+                }
+                (&guard.runtime_class, &guard.guard_image, None)
+            }
+            Isolation::Kata => {
+                let kata = scope.kata_detached.as_ref().ok_or(ControlError::Intent)?;
+                let agent = kata.agent.as_ref().ok_or(ControlError::Intent)?;
+                (
+                    &kata.runtime_class,
+                    &kata.guard_image,
+                    Some(agent.guest_task_limit),
+                )
+            }
+        };
         let intent = AllocationIntent {
             namespace_uid: scope.namespace_uid.clone(),
             spec: AllocationSpec {
@@ -159,15 +204,15 @@ impl ControlReservations {
                 submission_id: Some(Uuid::new_v4()),
                 generation: request.generation,
                 expires_at: request.expires_at,
-                isolation: Isolation::Gvisor,
-                runtime_class: guard.runtime_class.clone(),
-                runtime_class_uid: scope.runtime_classes[&guard.runtime_class].clone(),
-                loopback_guard_image: Some(guard.guard_image.clone()),
+                isolation,
+                runtime_class: runtime_class.clone(),
+                runtime_class_uid: scope.runtime_classes[runtime_class].clone(),
+                loopback_guard_image: Some(guard_image.clone()),
                 activate: true,
                 confirm_native_exit: request.confirm_native_exit,
                 supervised_agent: request.supervised_agent,
                 host_task_limit: request.host_task_limit,
-                guest_task_limit: None,
+                guest_task_limit,
                 volume_mounts: request.volume_mounts,
                 image: request.image,
                 cpu_millis: request.cpu_millis,
@@ -183,12 +228,12 @@ impl ControlReservations {
 
     /// Submit exactly one create after proving the installation's active
     /// admission. A missing or lost response never triggers another create.
-    /// Mounted allocations must go through the durable reservation journal.
+    /// Mounted and Kata allocations must go through the durable journal.
     pub async fn submit_once(
         &self,
         intent: &AllocationIntent,
     ) -> Result<AllocationObservation, ControlError> {
-        if !intent.spec.volume_mounts.is_empty() {
+        if !intent.spec.volume_mounts.is_empty() || intent.spec.isolation == Isolation::Kata {
             return Err(ControlError::Intent);
         }
         let proposed = Box::pin(self.verify_submission(intent)).await?;
