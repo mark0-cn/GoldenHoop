@@ -13,9 +13,10 @@ from firecracker_guest_contract import run
 
 
 class PreparedVolumeFixture:
-    def __init__(self, public, database, binary, base, builder, inventory):
+    def __init__(self, public, database, binary, base, builder, inventory, host_mount=False):
         self.database, self.binary, self.base, self.builder = database, binary, base, builder
         self.inventory = inventory
+        self.host_mount = host_mount
         self.staging, self.blobs = public / 's', public / 'artifacts'
         self.owner, self.job, self.generation = (str(uuid.uuid4()) for _ in range(3))
         self.tag = 'goldenhoop-native-prepared-volume:' + self.owner
@@ -53,6 +54,10 @@ class PreparedVolumeFixture:
         self.mount_attempted = True
         run(['mount','-t','tmpfs','-o','size=512m,mode=0700,nr_inodes=128',
              'goldenhoop-'+self.owner,str(self.staging)])
+        if self.host_mount:
+            # The installed manager copies this existing filesystem when it
+            # creates its namespace; later host mount events must not fan out.
+            run(['mount', '--make-private', str(self.staging)])
         ((self.mount_id, kind, source),) = self.mounts()
         assert kind == 'tmpfs' and source == 'goldenhoop-'+self.owner
         self.initial_free = os.statvfs(self.staging).f_bfree

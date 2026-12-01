@@ -221,7 +221,13 @@ def main():
         assert legacy_sha256 != digest(volume_binary)
     assert re.fullmatch(r'mnt:\[[0-9]+\]', args.original_mount_namespace)
     current_namespace = os.readlink('/proc/self/ns/mnt')
-    assert current_namespace != args.original_mount_namespace, 'fixture requires an independently held mount namespace'
+    if args.scope == 'installed':
+        assert current_namespace == args.original_mount_namespace == os.readlink('/proc/1/ns/mnt'), (
+            'prepare the owned staging mount before systemd copies the host namespace')
+        boundary = 'owned bounded staging mount in the systemd host; installed kernel mount namespace for native effects'
+    else:
+        assert current_namespace != args.original_mount_namespace, 'fixture requires an independently held mount namespace'
+        boundary = 'independently held private mount namespace; original host mounts are not changed'
     repo = Path(__file__).resolve().parents[1]
     assert run(['git', 'rev-parse', 'HEAD'], cwd=repo).decode().strip() == args.source_commit
     sources = [repo / p for p in ['Cargo.toml', 'Cargo.lock', 'images/agent/Dockerfile',
@@ -259,7 +265,7 @@ def main():
         timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(), source_commit=args.source_commit,
         source_files_sha256=inputs, cases=[], observations={}, volumes=[], creation_intents=[],
         mount_scope=dict(original_namespace=args.original_mount_namespace, actual_namespace=current_namespace,
-                         boundary='independently held private mount namespace; original host mounts are not changed'),
+                         boundary=boundary),
         public_volume_capability=False, volume_snapshot_acceptance='unverified',
         gate_scope=args.scope,
         scope='Private native volume capture and cold restore, plus authenticated REST volume creation, prepared-image boot, restart and collection. Public volume snapshots and full M4-M6 remain unverified.')

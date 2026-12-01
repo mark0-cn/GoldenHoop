@@ -42,7 +42,8 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
                   control_sha256=digest(control))
     installation, endpoint, manager = None, None, None
     policy_path = public / 'volume-policy.json'
-    prepared = PreparedVolumeFixture(public, database, images, base, builder, inventory)
+    prepared = PreparedVolumeFixture(public, database, images, base, builder, inventory,
+                                      host_mount=installed_service)
     report['images_binary_sha256'] = digest(images)
 
     def write(path, value):
@@ -523,7 +524,7 @@ else:
                 stop(name)
             except Exception as error:
                 errors.append(f'{name} collection: {error}')
-        if manager:
+        if manager and (not installed_service or manager.owner is not None):
             try:
                 manager.ensure_collection_owner()
                 for path in sorted((data / 'records').glob('*.json')):
@@ -570,6 +571,12 @@ else:
                     if (not installed['unit_collected'] or not ended or not ended['actual_stored_descriptor_absent']
                             or not ended['original_mounts_and_leases']):
                         errors.append('original installed native volume retirement remains unconfirmed')
+        elif manager:
+            try:
+                manager.cleanup_before_admission()
+            except Exception as error:
+                errors.append(f'unadmitted manager collection: {error}')
+            report['observations']['manager'] = manager.diagnostics()
         try:
             job = image_job()
         except Exception as error:

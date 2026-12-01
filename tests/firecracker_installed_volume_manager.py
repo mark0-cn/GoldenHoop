@@ -38,6 +38,7 @@ class InstalledVolumeManager(Manager):
         self.retirement = None
         self.unit_collected = False
         self.last_pid = None
+        self.staging_observation = None
 
     def _systemctl(self, *args):
         return run(['systemctl', *args], timeout=25).decode().strip()
@@ -137,6 +138,16 @@ class InstalledVolumeManager(Manager):
         self.namespace = namespace
         self.namespace_inode = receipt['namespace']
         assert self._saved_descriptors()
+        staging = Path(self.cfg['prepared_images']['staging_root'])
+        native = Path(f'/proc/{pid}/root') / staging.relative_to('/')
+        host, joined = staging.stat(), native.stat()
+        assert (host.st_dev, host.st_ino) == (joined.st_dev, joined.st_ino)
+        stats = os.statvfs(native)
+        capacity = stats.f_bsize * stats.f_blocks
+        assert self.cfg['prepared_images']['max_disk_bytes'] <= capacity <= self.cfg['prepared_images']['staging_bytes']
+        seen = {'device': joined.st_dev, 'inode': joined.st_ino, 'bytes': capacity}
+        assert self.staging_observation in (None, seen)
+        self.staging_observation = seen
         return self.verify_start(pid)
 
     def hard_kill(self):
@@ -249,14 +260,53 @@ class InstalledVolumeManager(Manager):
         assert retired == {**receipt, 'phase': 'retired'} and not self._saved_descriptors()
         assert not (self.root / 'manager.json').exists() and not (self.root / 'manager.sock').exists()
         self.retirement = {'actual_stored_descriptor_absent': True, 'record': retired, 'original_mounts_and_leases': readback}
+        self._remove_owned_unit()
+        return None
 
+    def _remove_owned_unit(self):
         self._owner_file()
         self._systemctl('disable', '--runtime', self.unit)
+        if self._status()['ActiveState'] == 'failed':
+            self._systemctl('reset-failed', self.unit)
         self.unit_path.unlink()
         self._systemctl('daemon-reload')
         assert not os.path.lexists(self.unit_path) and self._load_state() == 'not-found'
         self.unit_collected = True
-        return None
+
+    def cleanup_before_admission(self):
+        # This is only fixture cleanup before the worker was ever started.
+        # No native generation, cgroup or manager socket may be left behind.
+        assert self.owner is None
+        if self.unit_id is None:
+            return
+        self._owner_file()
+        self._systemctl('stop', self.unit)
+        assert self._status()['MainPID'] == '0'
+        assert not any(os.path.lexists(self.root / name) for name in ('manager.json', 'manager.sock'))
+        for name in ('vm', 'records'):
+            directory = self.root / name
+            if directory.exists():
+                assert not directory.is_symlink() and not any(directory.iterdir())
+        key = uuid.UUID(self.cfg['installation_id']).hex
+        assert not any(group.name.startswith((f'ghm-{key}-', f'ghv-{key}-', f'ghs-{key}-'))
+                       for group in Path('/sys/fs/cgroup').iterdir())
+        if (self.root / RECEIPT).exists():
+            receipt = self._receipt()
+            assert receipt['phase'] in ('prepared', 'active')
+            assert receipt['boot'] == Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+            self.namespace = f'mnt:[{receipt["namespace"]["inode"]}]'
+            assert self.namespace not in (self.first_namespace, self.harness_namespace)
+            for path in self._saved_descriptors():
+                metadata = path.stat()
+                assert (metadata.st_dev, metadata.st_ino) == (receipt['namespace']['device'], receipt['namespace']['inode'])
+        else:
+            assert self._status()['NFileDescriptorStore'] == '0'
+        self._remove_owned_unit()
+        if self.namespace is not None:
+            until = time.monotonic() + 12
+            while self._saved_descriptors() and time.monotonic() < until:
+                time.sleep(.1)
+            assert not self._saved_descriptors()
 
     def diagnostics(self):
         tail = ''
@@ -267,4 +317,5 @@ class InstalledVolumeManager(Manager):
                 tail = str(error)
         return {'owner': self.owner, 'actual_manager_deaths': self.deaths, 'retirement': self.retirement,
                 'unit_collected': self.unit_collected, 'maintenance_restart': self.maintenance_restart,
+                'prepared_staging_readback': self.staging_observation,
                 'stderr_tail': tail}
