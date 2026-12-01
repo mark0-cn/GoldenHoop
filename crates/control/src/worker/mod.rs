@@ -31,8 +31,9 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Request, State},
     middleware,
+    response::Response,
     routing::post,
 };
 use chrono::Utc;
@@ -76,6 +77,7 @@ impl Worker {
         artifacts: goldenhoop_artifacts::BlobStore,
         network: NetworkSetup,
     ) -> Result<Arc<Self>, ApiError> {
+        store.check_worker_ownership().await?;
         let RuntimeSetup {
             agent_image,
             kernel_probe_image,
@@ -354,6 +356,10 @@ impl Worker {
             .fallback(not_found)
             .layer(DefaultBodyLimit::max(24 * 1024 * 1024))
             .layer(ConcurrencyLimitLayer::new(16))
+            .layer(middleware::from_fn_with_state(
+                self.clone(),
+                check_ownership,
+            ))
             .layer(middleware::from_fn_with_state(auth, authenticate))
             .with_state(self.clone()))
     }
@@ -382,6 +388,11 @@ impl Worker {
         loop {
             if *shutdown.borrow() {
                 break;
+            }
+            if let Err(error) = self.store.check_worker_ownership().await {
+                report("worker_ownership_lost", &error);
+                tasks.shutdown().await;
+                return;
             }
             if Instant::now() >= pool_scan {
                 pool_scan = Instant::now() + Duration::from_secs(1);
@@ -522,6 +533,10 @@ impl Worker {
     pub async fn expire(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
         loop {
             for driver in self.drivers.values() {
+                if let Err(error) = self.store.check_worker_ownership().await {
+                    report("worker_ownership_lost", &error);
+                    return;
+                }
                 match driver.reap_expired().await {
                     Ok(ids) => {
                         for id in ids {
@@ -570,6 +585,15 @@ impl Worker {
         self.store.observe(stored).await?;
         self.store.sandbox(id).await
     }
+}
+
+async fn check_ownership(
+    State(worker): State<Arc<Worker>>,
+    request: Request,
+    next: middleware::Next,
+) -> Result<Response, HttpError> {
+    worker.store.check_worker_ownership().await?;
+    Ok(next.run(request).await)
 }
 
 fn report(event: &str, error: &ApiError) {

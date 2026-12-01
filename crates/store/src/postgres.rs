@@ -1,8 +1,9 @@
-//! PostgreSQL control storage increment. The public API and worker still use
-//! SQLite until the rest of the storage contract is implemented and verified.
+//! PostgreSQL catalog, control schema migrations and worker session locking.
 
 mod boot;
+mod worker;
 pub use boot::{RootBoot, RootCollection, RootWork};
+pub(super) use worker::{acquire_worker_session, verify_worker_session};
 
 use std::{net::IpAddr, str::FromStr};
 

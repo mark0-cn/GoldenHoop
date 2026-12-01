@@ -1,11 +1,11 @@
 # API and worker
 
-`goldenhoopd api` and `goldenhoopd worker` are separate processes sharing one private local SQLite database. The API authenticates requests and commits intent. Only the worker accesses Docker. It performs actual runtime probes, reconciliation, event collection and expiration independently of API availability. An OS file lock prevents two local workers from owning the same database.
+`goldenhoopd api` and `goldenhoopd worker` are separate processes sharing a private metadata database. The API authenticates requests and commits intent. The worker accesses the runtime. It performs actual runtime probes, reconciliation, event collection and expiration independently of API availability. In the default SQLite configuration, an OS file lock prevents two workers from owning the same database.
 
 ```mermaid
 flowchart LR
     Client[Rust / Python / CLI] --> API[Authenticated API]
-    API --> DB[(SQLite intent and events)]
+    API --> DB[(Metadata database)]
     Worker[Runtime worker] <--> DB
     API -->|Private file / artifact / diagnostics requests| Worker
     Worker --> Runtime[Docker / gVisor]
@@ -36,6 +36,23 @@ Start the worker and API in separate terminals using the same database path:
     goldenhoopd --database state/control.db api
 
 Set `GOLDENHOOP_API_TOKEN` in the API's environment before starting it. Generate a random value with your secret manager or a cryptographic generator, for example `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Do not embed a production token in a script, image or committed configuration. The agent/workload image must be cached locally. Add `--allow-runc-development` explicitly to the worker command only for the ordinary-container development profile.
+
+## PostgreSQL metadata
+
+Build with `cargo build -p goldenhoop-control --features postgres-metadata --bin goldenhoopd`.
+Give both processes `--postgres-url-file FILE` or set `GOLDENHOOP_POSTGRES_URL_FILE`.
+The file contains one PostgreSQL URL for a dedicated database owned by the
+control role. Restrict the file to that operating system account; use
+mode `0600` on Unix. Use `sslmode=verify-full` for remote databases.
+This selection is exclusive with `--database` and `GOLDENHOOP_DATABASE`.
+
+Configure an explicit [S3 artifact backend](artifacts.md) on the worker.
+Use a direct PostgreSQL connection or a connection pinned to one database
+session. A second worker is refused while the first owns the session lock.
+If the session is lost, restart the worker so it can recover the installation.
+Both processes still need access to the same loopback interface for their
+private handoff. Local Firecracker image coordination still requires SQLite.
+See [implementation progress](progress.md) for the verified scope.
 
 ## REST surface
 
@@ -111,6 +128,16 @@ Worker heartbeat freshness is ten seconds. New operations requiring runtime supp
     python -B tests/api_contract.py --binary target/debug/goldenhoopd --runtime runc --work-dir .test-work --output evidence/api-runc.json
 
 The suite launches separate services with a fresh installation and private random credentials. It exercises refusal, create/commands/files/events, stream resume, failures, timeout, cancellation, idempotency, real worker crashes, API restarts, paused expiration without the API, PID exhaustion, failed provisioning, diagnostics, retained artifacts and repeated deletion. Supplying the Rust client and CLI binaries also exercises four actual clients. The S3 option adds actual backend interruption and explicit committed/late-write fault injection. It removes its labeled containers and volumes, stops service processes, closes database/log handles and verifies temporary-directory removal. Failed cleanup is a failed test and retains a failure record rather than claiming a pass.
+
+To check the PostgreSQL metadata path, cache the `postgres:17-bookworm`
+image, the RustFS image pinned in [the S3 fixture](../tests/artifact_contract.py),
+and the trusted test agent image. Build with `postgres-metadata`, then run:
+
+    python -B tests/postgres_metadata_contract.py --binary target/debug/goldenhoopd --work-dir .test-work --image goldenhoop-agent:test
+
+The test stops the exact worker's database session, checks the successor
+recovers the original development container and retained artifact, and
+verifies collection of its temporary fixtures.
 
 Supply `--kernel-image goldenhoop-kernel-fixture:test` after building `images/kernel/Dockerfile` to add six actual public-context groups. `--contexts-only` runs those groups independently for diagnosis; it does not count as the full API/client suite. CI runs the full suite with this option on both runtimes and the S3-compatible backend.
 

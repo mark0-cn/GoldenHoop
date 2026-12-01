@@ -76,6 +76,8 @@ enum MetadataBackend {
     Sqlite,
     #[cfg(feature = "postgres")]
     Postgres,
+    #[cfg(feature = "postgres")]
+    PostgresWorker,
 }
 
 #[derive(Clone)]
@@ -376,13 +378,35 @@ impl Store {
     /// database. No SQLite connection is attempted if setup or migration fails.
     #[cfg(feature = "postgres")]
     pub async fn open_postgres(url: &str) -> Result<Self, ApiError> {
+        Self::open_postgres_as(url, false).await
+    }
+
+    /// Open the sole worker for this PostgreSQL installation. The pool keeps
+    /// its original locked server session and cannot replace it after loss.
+    #[cfg(feature = "postgres")]
+    pub async fn open_postgres_worker(url: &str) -> Result<Self, ApiError> {
+        Self::open_postgres_as(url, true).await
+    }
+
+    #[cfg(feature = "postgres")]
+    async fn open_postgres_as(url: &str, worker: bool) -> Result<Self, ApiError> {
+        use std::sync::{Arc, OnceLock};
+
         let installation_id = postgres::prepare_shared(url).await?;
         sqlx::any::install_default_drivers();
-        let pool = AnyPoolOptions::new()
-            .max_connections(8)
+        let original = Arc::new(OnceLock::new());
+        let attempt = original.clone();
+        let mut options = AnyPoolOptions::new()
+            .max_connections(if worker { 1 } else { 8 })
             .acquire_timeout(Duration::from_secs(10))
-            .after_connect(|connection, _| {
-                Box::pin(async {
+            .after_connect(move |connection, _| {
+                let attempt = attempt.clone();
+                Box::pin(async move {
+                    if worker && attempt.get().is_some() {
+                        return Err(sqlx::Error::Protocol(
+                            "PostgreSQL worker session cannot be replaced".into(),
+                        ));
+                    }
                     for statement in [
                         "SET search_path TO pg_catalog, goldenhoop_control, pg_temp",
                         "SET lock_timeout TO '10s'",
@@ -390,12 +414,32 @@ impl Store {
                     ] {
                         sqlx::query(statement).execute(&mut *connection).await?;
                     }
+                    if worker {
+                        let locked = postgres::acquire_worker_session(connection).await?;
+                        attempt.set(locked).map_err(|_| {
+                            sqlx::Error::Protocol(
+                                "PostgreSQL worker tried to open a second session".into(),
+                            )
+                        })?;
+                    }
                     Ok(())
                 })
-            })
-            .connect(url)
-            .await
-            .map_err(db)?;
+            });
+        if worker {
+            options = options
+                .acquire_timeout(Duration::from_secs(3))
+                .test_before_acquire(false)
+                .idle_timeout(None)
+                .max_lifetime(None);
+        }
+        let pool = options.connect(url).await.map_err(db)?;
+        if worker && original.get() != Some(&true) {
+            pool.close().await;
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "another worker already owns this PostgreSQL installation",
+            ));
+        }
         let actual = sqlx::query_scalar::<_, String>(
             "SELECT value FROM goldenhoop_control.meta WHERE key='installation_id'",
         )
@@ -410,13 +454,35 @@ impl Store {
         let store = Self {
             pool,
             installation_id,
-            backend: MetadataBackend::Postgres,
+            backend: if worker {
+                MetadataBackend::PostgresWorker
+            } else {
+                MetadataBackend::Postgres
+            },
         };
         if let Err(error) = store.claim_shared_postgres().await {
             store.close().await;
             return Err(error);
         }
         Ok(store)
+    }
+
+    /// Verify the live worker session. The local worker holds its existing
+    /// filesystem lock for the process lifetime.
+    pub async fn check_worker_ownership(&self) -> Result<(), ApiError> {
+        match self.backend {
+            MetadataBackend::Sqlite => Ok(()),
+            #[cfg(feature = "postgres")]
+            MetadataBackend::Postgres => Err(ApiError::new(
+                ErrorCode::Conflict,
+                "PostgreSQL worker ownership is required",
+            )),
+            #[cfg(feature = "postgres")]
+            MetadataBackend::PostgresWorker => {
+                let mut connection = self.pool.acquire().await.map_err(db)?;
+                postgres::verify_worker_session(&mut connection).await
+            }
+        }
     }
 
     #[cfg(feature = "postgres")]
@@ -549,12 +615,15 @@ impl Store {
         match self.backend {
             MetadataBackend::Sqlite => self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db),
             #[cfg(feature = "postgres")]
-            MetadataBackend::Postgres => {
+            MetadataBackend::Postgres | MetadataBackend::PostgresWorker => {
                 let mut tx = self
                     .pool
                     .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
                     .await
                     .map_err(db)?;
+                if self.backend == MetadataBackend::PostgresWorker {
+                    postgres::verify_worker_session(&mut tx).await?;
+                }
                 sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1) IS NULL")
                     .bind(postgres::CONTROL_WRITE_LOCK)
                     .execute(&mut *tx)
@@ -566,6 +635,13 @@ impl Store {
     }
 
     pub async fn register_worker(&self, worker: &WorkerRegistration) -> Result<(), ApiError> {
+        #[cfg(feature = "postgres")]
+        if self.backend == MetadataBackend::Postgres {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "PostgreSQL worker ownership is required",
+            ));
+        }
         let mut tx = self.begin_write().await?;
         let previous: Option<String> =
             sqlx::query_scalar("SELECT value FROM meta WHERE key='worker'")

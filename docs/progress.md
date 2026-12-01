@@ -1,5 +1,35 @@
 # Progress
 
+The API and worker can now share PostgreSQL metadata. Build
+`goldenhoopd` with `postgres-metadata` and select the same database in
+both processes using `--postgres-url-file`. Worker startup requires an
+explicit S3 artifact backend. SQLite remains the default, and the local
+Firecracker image coordinator still uses SQLite.
+
+Only one worker can acquire the installation's PostgreSQL session lock.
+Worker writes check the lock through the original session inside their
+transaction. The worker cannot reconnect after losing that session and
+exits so a new process can recover durable intent and observe the runtime.
+This requires a direct or session-pinned database connection. Runtime
+effects already submitted need reconciliation by the next owner.
+
+The [process contract](../tests/postgres_metadata_contract.py) passed
+against PostgreSQL 17, RustFS, and a Docker runc development sandbox. It
+refused a second worker and local artifact storage. Terminating the exact
+worker database session stopped the old process. The next worker recovered
+the original container, and the restarted API replayed the same sandbox
+and operation IDs. It returned the original artifact bytes after source
+sandbox deletion, then removed the S3 object and all owned fixture
+resources. No local SQLite state appeared. The shared store contract also
+refused an old worker write after a replacement acquired the lock.
+Conflicting database options and malformed URL files failed without creating
+SQLite state. The 224 targeted control and store tests, five explicit
+PostgreSQL fixture tests, and strict Clippy for both packages passed.
+
+These results cover the control metadata path. Combined Kubernetes
+acceptance, including public Kata and Kubernetes placement of node VMs,
+still requires a real cluster run.
+
 The first PostgreSQL control storage increment records one installation
 identity and ordinary root sandbox creation in a dedicated schema. The
 idempotency key, quota charge, pending sandbox and operation, root scope
@@ -87,9 +117,6 @@ The PostgreSQL contract and recovery cases use a third disposable
 database via `GOLDENHOOP_TEST_CONTROL_POSTGRES_SHARED_URL`, with tests
 `shared::postgres_shared_contract` and `shared::postgres_shared_recovery`
 run separately around the database restart using `--ignored --exact`.
-The `goldenhoopd` API and worker launch configuration still selects
-SQLite. The worker's process ownership and cluster artifact configuration
-must be connected and verified before exposing PostgreSQL deployments.
 
 The public store now uses numbered bind parameters in its 405
 parameterized queries and one entry point for its 136 write transactions.
