@@ -9,7 +9,7 @@ use goldenhoop_runtime::volume_snapshots::{
 impl Store {
     pub(super) async fn original_volume_capture(
         &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        tx: &mut crate::MetadataTx<'_>,
         id: Uuid,
         handle: &RuntimeHandle,
         source: &StoredSandbox,
@@ -35,7 +35,7 @@ impl Store {
 
     pub(super) async fn record_volume_capture_dispatch(
         &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        tx: &mut crate::MetadataTx<'_>,
         stored: &StoredSnapshot,
         source: &StoredSandbox,
         binding: &VolumeCaptureBinding,
@@ -50,7 +50,7 @@ impl Store {
                 "volume capture dispatch differs from its original mounted group",
             ));
         }
-        sqlx::query("INSERT INTO volume_snapshot_dispatches(snapshot_id,store_id,request_sha256) VALUES(?,?,?)")
+        sqlx::query("INSERT INTO volume_snapshot_dispatches(snapshot_id,store_id,request_sha256) VALUES($1,$2,$3)")
             .bind(id.to_string())
             .bind(binding.store.to_string())
             .bind(request.fingerprint()?)
@@ -62,7 +62,7 @@ impl Store {
 
     pub(crate) async fn original_volume_capture_binding(
         &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        tx: &mut crate::MetadataTx<'_>,
         stored: &StoredSnapshot,
         source: &StoredSandbox,
     ) -> Result<VolumeCaptureBinding, ApiError> {
@@ -74,7 +74,7 @@ impl Store {
         }
         let id = stored.snapshot.id;
         let (store, sha): (String, String) = sqlx::query_as(
-            "SELECT store_id,request_sha256 FROM volume_snapshot_dispatches WHERE snapshot_id=?",
+            "SELECT store_id,request_sha256 FROM volume_snapshot_dispatches WHERE snapshot_id=$1",
         )
         .bind(id.to_string())
         .fetch_optional(&mut **tx)
@@ -149,7 +149,7 @@ impl Store {
         evidence: &VolumeCaptureReady,
     ) -> Result<(), ApiError> {
         let id = evidence.reference().capture;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, id).await?;
         let source =
             super::super::isolated::source(&mut tx, stored.snapshot.source_sandbox_id).await?;
@@ -192,7 +192,7 @@ impl Store {
         &self,
         receipt: &VolumeCaptureRefusalReceipt,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, receipt.capture).await?;
         let source =
             super::super::isolated::source(&mut tx, stored.snapshot.source_sandbox_id).await?;
@@ -225,7 +225,7 @@ impl Store {
                 ));
             }
         };
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, evidence.capture()).await?;
         let source =
             super::super::isolated::source(&mut tx, stored.snapshot.source_sandbox_id).await?;

@@ -2,7 +2,7 @@ use super::*;
 use goldenhoop_core::{validate_code_context, validate_code_run};
 mod events;
 
-fn context_row(row: &sqlx::sqlite::SqliteRow) -> Result<StoredCodeContext, ApiError> {
+fn context_row(row: &crate::MetadataRow) -> Result<StoredCodeContext, ApiError> {
     let mut context: CodeContext = decode(row.try_get("payload").map_err(db)?)?;
     context.desired_state = decode(&format!(
         "\"{}\"",
@@ -24,7 +24,7 @@ fn context_row(row: &sqlx::sqlite::SqliteRow) -> Result<StoredCodeContext, ApiEr
             .map_err(|_| internal())?,
     })
 }
-fn run_row(row: &sqlx::sqlite::SqliteRow) -> Result<StoredCodeRun, ApiError> {
+fn run_row(row: &crate::MetadataRow) -> Result<StoredCodeRun, ApiError> {
     Ok(StoredCodeRun {
         run: decode(row.try_get("payload").map_err(db)?)?,
         spec: decode(row.try_get("spec").map_err(db)?)?,
@@ -32,12 +32,9 @@ fn run_row(row: &sqlx::sqlite::SqliteRow) -> Result<StoredCodeRun, ApiError> {
         cancel_requested: row.try_get("cancel_requested").map_err(db)?,
     })
 }
-async fn load(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    id: Uuid,
-) -> Result<StoredCodeContext, ApiError> {
+async fn load(tx: &mut crate::MetadataTx<'_>, id: Uuid) -> Result<StoredCodeContext, ApiError> {
     context_row(
-        &sqlx::query("SELECT * FROM code_contexts WHERE id=?")
+        &sqlx::query("SELECT * FROM code_contexts WHERE id=$1")
             .bind(id.to_string())
             .fetch_optional(&mut **tx)
             .await
@@ -45,11 +42,8 @@ async fn load(
             .ok_or_else(|| not_found("code context"))?,
     )
 }
-async fn save(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    context: &CodeContext,
-) -> Result<(), ApiError> {
-    sqlx::query("UPDATE code_contexts SET desired=?,state=?,cleanup=?,payload=? WHERE id=?")
+async fn save(tx: &mut crate::MetadataTx<'_>, context: &CodeContext) -> Result<(), ApiError> {
+    sqlx::query("UPDATE code_contexts SET desired=$1,state=$2,cleanup=$3,payload=$4 WHERE id=$5")
         .bind(tag(&context.desired_state)?)
         .bind(tag(&context.state)?)
         .bind(tag(&context.cleanup)?)
@@ -60,19 +54,16 @@ async fn save(
         .map_err(db)?;
     Ok(())
 }
-async fn running_source(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    id: Uuid,
-) -> Result<(), ApiError> {
+async fn running_source(tx: &mut crate::MetadataTx<'_>, id: Uuid) -> Result<(), ApiError> {
     super::isolated::require_work(tx, id, Capability::CodeContexts).await
 }
 async fn close_intent(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     context: &mut CodeContext,
 ) -> Result<(), ApiError> {
     context.desired_state = CodeContextDesiredState::Closed;
     save(tx, context).await?;
-    sqlx::query("UPDATE code_runs SET cancel_requested=1 WHERE context_id=? AND settled=0")
+    sqlx::query("UPDATE code_runs SET cancel_requested=1 WHERE context_id=$1 AND settled=0")
         .bind(context.id.to_string())
         .execute(&mut **tx)
         .await
@@ -83,7 +74,7 @@ async fn close_intent(
 impl Store {
     pub async fn code_context(&self, id: Uuid) -> Result<StoredCodeContext, ApiError> {
         context_row(
-            &sqlx::query("SELECT * FROM code_contexts WHERE id=?")
+            &sqlx::query("SELECT * FROM code_contexts WHERE id=$1")
                 .bind(id.to_string())
                 .fetch_optional(&self.pool)
                 .await
@@ -93,7 +84,7 @@ impl Store {
     }
     pub async fn code_run(&self, id: Uuid) -> Result<StoredCodeRun, ApiError> {
         run_row(
-            &sqlx::query("SELECT * FROM code_runs WHERE id=?")
+            &sqlx::query("SELECT * FROM code_runs WHERE id=$1")
                 .bind(id.to_string())
                 .fetch_optional(&self.pool)
                 .await
@@ -109,7 +100,7 @@ impl Store {
     ) -> Result<CodeContext, ApiError> {
         validate_code_context(spec)?;
         let id = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         if let Some(existing) = reserve(
             &mut tx,
             &format!("contexts:{sandbox}:create"),
@@ -123,7 +114,7 @@ impl Store {
             return Ok(self.code_context(existing).await?.context);
         }
         running_source(&mut tx, sandbox).await?;
-        let row=sqlx::query("SELECT COUNT(*) AS history,COALESCE(SUM(cleanup!='complete'),0) AS live FROM code_contexts WHERE sandbox_id=?")
+        let row=sqlx::query("SELECT COUNT(*) AS history,COUNT(CASE WHEN cleanup!='complete' THEN 1 END) AS live FROM code_contexts WHERE sandbox_id=$1")
             .bind(sandbox.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
         if row.try_get::<i64, _>("history").map_err(db)? >= 16
             || row.try_get::<i64, _>("live").map_err(db)? >= 4
@@ -146,13 +137,13 @@ impl Store {
             kernel_info: None,
             reason: None,
         };
-        sqlx::query("INSERT INTO code_contexts(id,sandbox_id,desired,state,cleanup,payload) VALUES(?,?,'open','starting','pending',?)")
+        sqlx::query("INSERT INTO code_contexts(id,sandbox_id,desired,state,cleanup,payload) VALUES($1,$2,'open','starting','pending',$3)")
             .bind(id.to_string()).bind(sandbox.to_string()).bind(encode(&context)?).execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         Ok(context)
     }
     pub async fn close_code_context(&self, id: Uuid, key: &str) -> Result<CodeContext, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         reserve(
             &mut tx,
             &format!("contexts:{id}:close"),
@@ -168,7 +159,7 @@ impl Store {
     }
     /// Returns true only for the first durably recorded dispatch attempt.
     pub async fn dispatch_code_context(&self, id: Uuid) -> Result<bool, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let stored = load(&mut tx, id).await?;
         if stored.dispatched {
             tx.commit().await.map_err(db)?;
@@ -183,7 +174,7 @@ impl Store {
             ));
         }
         running_source(&mut tx, stored.context.sandbox_id).await?;
-        sqlx::query("UPDATE code_contexts SET dispatched=1 WHERE id=?")
+        sqlx::query("UPDATE code_contexts SET dispatched=1 WHERE id=$1")
             .bind(id.to_string())
             .execute(&mut *tx)
             .await
@@ -199,7 +190,7 @@ impl Store {
     ) -> Result<CodeRun, ApiError> {
         validate_code_run(spec)?;
         let id = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         if let Some(existing) = reserve(
             &mut tx,
             &format!("contexts:{context}:run"),
@@ -222,9 +213,9 @@ impl Store {
             ));
         }
         running_source(&mut tx, stored.context.sandbox_id).await?;
-        let row=sqlx::query("SELECT COUNT(*) AS history,COALESCE(SUM(state='pending' AND settled=0),0) AS queued FROM code_runs WHERE context_id=?")
+        let row=sqlx::query("SELECT COUNT(*) AS history,COUNT(CASE WHEN state='pending' AND settled=0 THEN 1 END) AS queued FROM code_runs WHERE context_id=$1")
             .bind(context.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
-        let total:i64=sqlx::query_scalar("SELECT COUNT(*) FROM code_runs r JOIN code_contexts c ON c.id=r.context_id WHERE c.sandbox_id=?")
+        let total:i64=sqlx::query_scalar("SELECT COUNT(*) FROM code_runs r JOIN code_contexts c ON c.id=r.context_id WHERE c.sandbox_id=$1")
             .bind(stored.context.sandbox_id.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
         if total >= 128
             || row.try_get::<i64, _>("history").map_err(db)? >= 64
@@ -236,7 +227,7 @@ impl Store {
             ));
         }
         let events_after: i64 =
-            sqlx::query_scalar("SELECT event_cursor FROM code_contexts WHERE id=?")
+            sqlx::query_scalar("SELECT event_cursor FROM code_contexts WHERE id=$1")
                 .bind(context.to_string())
                 .fetch_one(&mut *tx)
                 .await
@@ -254,7 +245,7 @@ impl Store {
             reason: None,
         };
         sqlx::query(
-            "INSERT INTO code_runs(id,context_id,state,payload,spec) VALUES(?,?,'pending',?,?)",
+            "INSERT INTO code_runs(id,context_id,state,payload,spec) VALUES($1,$2,'pending',$3,$4)",
         )
         .bind(id.to_string())
         .bind(context.to_string())
@@ -267,8 +258,8 @@ impl Store {
         Ok(run)
     }
     pub async fn dispatch_code_run(&self, id: Uuid) -> Result<bool, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-        let row = sqlx::query("SELECT * FROM code_runs WHERE id=?")
+        let mut tx = self.begin_write().await?;
+        let row = sqlx::query("SELECT * FROM code_runs WHERE id=$1")
             .bind(id.to_string())
             .fetch_optional(&mut *tx)
             .await
@@ -291,7 +282,7 @@ impl Store {
             ));
         }
         running_source(&mut tx, context.sandbox_id).await?;
-        sqlx::query("UPDATE code_runs SET dispatched=1 WHERE id=?")
+        sqlx::query("UPDATE code_runs SET dispatched=1 WHERE id=$1")
             .bind(id.to_string())
             .execute(&mut *tx)
             .await
@@ -300,8 +291,8 @@ impl Store {
         Ok(true)
     }
     pub async fn cancel_code_run(&self, id: Uuid) -> Result<CodeRun, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-        let row = sqlx::query("SELECT * FROM code_runs WHERE id=?")
+        let mut tx = self.begin_write().await?;
+        let row = sqlx::query("SELECT * FROM code_runs WHERE id=$1")
             .bind(id.to_string())
             .fetch_optional(&mut *tx)
             .await
@@ -319,13 +310,13 @@ impl Store {
         &self,
         sandbox: Uuid,
     ) -> Result<Vec<StoredCodeContext>, ApiError> {
-        sqlx::query("SELECT * FROM code_contexts WHERE sandbox_id=? AND cleanup!='complete' ORDER BY id LIMIT 16")
+        sqlx::query("SELECT * FROM code_contexts WHERE sandbox_id=$1 AND cleanup!='complete' ORDER BY id LIMIT 16")
             .bind(sandbox.to_string()).fetch_all(&self.pool).await.map_err(db)?.iter().map(context_row).collect()
     }
     pub async fn code_run_work(&self, context: Uuid) -> Result<Vec<StoredCodeRun>, ApiError> {
         // Row insertion order is the durable FIFO, independent of random UUIDs.
         sqlx::query(
-            "SELECT * FROM code_runs WHERE context_id=? AND settled=0 ORDER BY rowid LIMIT 64",
+            "SELECT * FROM code_runs WHERE context_id=$1 AND settled=0 ORDER BY rowid LIMIT 64",
         )
         .bind(context.to_string())
         .fetch_all(&self.pool)
@@ -342,7 +333,7 @@ impl Store {
         limit: u32,
     ) -> Result<CodeContextPage, ApiError> {
         page_limit(limit)?;
-        let rows=sqlx::query("SELECT * FROM code_contexts WHERE (? IS NULL OR sandbox_id=?) AND (? IS NULL OR id>?) ORDER BY id LIMIT ?")
+        let rows=sqlx::query("SELECT * FROM code_contexts WHERE ($1 IS NULL OR sandbox_id=$2) AND ($3 IS NULL OR id>$4) ORDER BY id LIMIT $5")
             .bind(sandbox.map(|id|id.to_string())).bind(sandbox.map(|id|id.to_string())).bind(after.map(|id|id.to_string())).bind(after.map(|id|id.to_string()))
             .bind(i64::from(limit)+1).fetch_all(&self.pool).await.map_err(db)?;
         let mut items = rows
@@ -365,7 +356,7 @@ impl Store {
     ) -> Result<CodeRunPage, ApiError> {
         page_limit(limit)?;
         self.code_context(context).await?;
-        let rows=sqlx::query("SELECT * FROM code_runs WHERE context_id=? AND (? IS NULL OR id>?) ORDER BY id LIMIT ?")
+        let rows=sqlx::query("SELECT * FROM code_runs WHERE context_id=$1 AND ($2 IS NULL OR id>$3) ORDER BY id LIMIT $4")
             .bind(context.to_string()).bind(after.map(|id|id.to_string())).bind(after.map(|id|id.to_string())).bind(i64::from(limit)+1)
             .fetch_all(&self.pool).await.map_err(db)?;
         let mut items = rows

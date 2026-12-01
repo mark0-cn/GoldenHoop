@@ -55,14 +55,21 @@ use goldenhoop_runtime::RuntimeHandle;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use sqlx::{
-    Row, SqlitePool,
+    Row,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 use uuid::Uuid;
 
+// API-facing store methods share this database boundary. SQLite connection
+// configuration and migrations remain specific to the local backend.
+type MetadataDb = sqlx::Sqlite;
+type MetadataPool = sqlx::Pool<MetadataDb>;
+type MetadataRow = sqlx::sqlite::SqliteRow;
+type MetadataTx<'c> = sqlx::Transaction<'c, MetadataDb>;
+
 #[derive(Clone)]
 pub struct Store {
-    pub(crate) pool: SqlitePool,
+    pub(crate) pool: MetadataPool,
     installation_id: Uuid,
 }
 
@@ -153,7 +160,7 @@ pub fn fingerprint(value: &impl Serialize) -> Result<String, ApiError> {
 fn not_found(what: &str) -> ApiError {
     ApiError::new(ErrorCode::NotFound, format!("{what} not found"))
 }
-fn sandbox_row(row: &sqlx::sqlite::SqliteRow) -> Result<StoredSandbox, ApiError> {
+fn sandbox_row(row: &crate::MetadataRow) -> Result<StoredSandbox, ApiError> {
     let mut sandbox: Sandbox = decode(row.try_get("payload").map_err(db)?)?;
     sandbox.desired_state = decode(&format!(
         "\"{}\"",
@@ -174,20 +181,20 @@ fn sandbox_row(row: &sqlx::sqlite::SqliteRow) -> Result<StoredSandbox, ApiError>
 }
 
 async fn reserve(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     scope: &str,
     key: &str,
     fingerprint: &str,
     id: Uuid,
 ) -> Result<Option<Uuid>, ApiError> {
     goldenhoop_core::validate_idempotency_key(key)?;
-    let inserted = sqlx::query("INSERT OR IGNORE INTO idempotency(scope,client_key,fingerprint,resource_id) VALUES(?,?,?,?)")
+    let inserted = sqlx::query("INSERT INTO idempotency(scope,client_key,fingerprint,resource_id) VALUES($1,$2,$3,$4) ON CONFLICT(scope,client_key) DO NOTHING")
         .bind(scope).bind(key).bind(fingerprint).bind(id.to_string()).execute(&mut **tx).await.map_err(db)?;
     if inserted.rows_affected() == 1 {
         return Ok(None);
     }
     let row = sqlx::query(
-        "SELECT fingerprint,resource_id FROM idempotency WHERE scope=? AND client_key=?",
+        "SELECT fingerprint,resource_id FROM idempotency WHERE scope=$1 AND client_key=$2",
     )
     .bind(scope)
     .bind(key)
@@ -297,16 +304,18 @@ impl Store {
         })
     }
 
-    async fn initialize(pool: &SqlitePool) -> Result<Uuid, ApiError> {
+    async fn initialize(pool: &MetadataPool) -> Result<Uuid, ApiError> {
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         sqlx::raw_sql(include_str!("schema.sql"))
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        sqlx::query("INSERT OR IGNORE INTO meta(key,value) VALUES('schema_version','1')")
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
+        sqlx::query(
+            "INSERT INTO meta(key,value) VALUES('schema_version','1') ON CONFLICT(key) DO NOTHING",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         let version: String =
             sqlx::query_scalar("SELECT value FROM meta WHERE key='schema_version'")
                 .fetch_one(&mut *tx)
@@ -359,11 +368,13 @@ impl Store {
                     .map_err(db)?;
             }
         }
-        sqlx::query("INSERT OR IGNORE INTO meta(key,value) VALUES('installation_id',?)")
-            .bind(Uuid::new_v4().to_string())
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
+        sqlx::query(
+            "INSERT INTO meta(key,value) VALUES('installation_id',$1) ON CONFLICT(key) DO NOTHING",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         let value: String =
             sqlx::query_scalar("SELECT value FROM meta WHERE key='installation_id'")
                 .fetch_one(&mut *tx)
@@ -381,8 +392,12 @@ impl Store {
         self.pool.close().await;
     }
 
+    async fn begin_write(&self) -> Result<crate::MetadataTx<'_>, ApiError> {
+        self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)
+    }
+
     pub async fn register_worker(&self, worker: &WorkerRegistration) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let previous: Option<String> =
             sqlx::query_scalar("SELECT value FROM meta WHERE key='worker'")
                 .fetch_optional(&mut *tx)
@@ -395,7 +410,7 @@ impl Store {
         if previous.as_ref().is_none_or(|old| old.id != worker.id) {
             network_policy::fence_other_workers(&mut tx, worker.id, self.installation_id).await?;
         }
-        sqlx::query("INSERT INTO meta(key,value) VALUES('worker',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+        sqlx::query("INSERT INTO meta(key,value) VALUES('worker',$1) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
             .bind(encode(worker)?).execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         Ok(())
@@ -437,7 +452,7 @@ impl Store {
     ) -> Result<Option<Uuid>, ApiError> {
         goldenhoop_core::validate_idempotency_key(key)?;
         let row = sqlx::query(
-            "SELECT fingerprint,resource_id FROM idempotency WHERE scope=? AND client_key=?",
+            "SELECT fingerprint,resource_id FROM idempotency WHERE scope=$1 AND client_key=$2",
         )
         .bind(scope)
         .bind(key)

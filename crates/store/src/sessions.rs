@@ -1,7 +1,7 @@
 use super::*;
 use goldenhoop_core::{MAX_SESSION_TOTAL_INPUT_BYTES, validate_session_control};
 
-fn control_row(row: &sqlx::sqlite::SqliteRow) -> Result<StoredSessionControl, ApiError> {
+fn control_row(row: &crate::MetadataRow) -> Result<StoredSessionControl, ApiError> {
     Ok(StoredSessionControl {
         request: decode(row.try_get("request").map_err(db)?)?,
         receipt: decode(row.try_get("payload").map_err(db)?)?,
@@ -11,7 +11,7 @@ fn control_row(row: &sqlx::sqlite::SqliteRow) -> Result<StoredSessionControl, Ap
 impl Store {
     pub async fn session_spec(&self, id: Uuid) -> Result<Option<SessionSpec>, ApiError> {
         let spec: Option<String> =
-            sqlx::query_scalar("SELECT spec FROM sessions WHERE execution_id=?")
+            sqlx::query_scalar("SELECT spec FROM sessions WHERE execution_id=$1")
                 .bind(id.to_string())
                 .fetch_optional(&self.pool)
                 .await
@@ -55,7 +55,7 @@ impl Store {
                 "session page limit must be 1..1000",
             ));
         }
-        let rows=sqlx::query("SELECT e.payload AS execution,s.spec AS session FROM executions e JOIN sessions s ON s.execution_id=e.id WHERE (? IS NULL OR e.sandbox_id=?) AND (? IS NULL OR e.id>?) ORDER BY e.id LIMIT ?")
+        let rows=sqlx::query("SELECT e.payload AS execution,s.spec AS session FROM executions e JOIN sessions s ON s.execution_id=e.id WHERE ($1 IS NULL OR e.sandbox_id=$2) AND ($3 IS NULL OR e.id>$4) ORDER BY e.id LIMIT $5")
             .bind(sandbox.map(|id|id.to_string())).bind(sandbox.map(|id|id.to_string())).bind(after.map(|id|id.to_string())).bind(after.map(|id|id.to_string())).bind(i64::from(limit)+1).fetch_all(&self.pool).await.map_err(db)?;
         let mut items = rows
             .iter()
@@ -83,7 +83,7 @@ impl Store {
             ApiError::new(ErrorCode::InvalidRequest, "control sequence is too large")
         })?;
         control_row(
-            &sqlx::query("SELECT * FROM session_controls WHERE execution_id=? AND sequence=?")
+            &sqlx::query("SELECT * FROM session_controls WHERE execution_id=$1 AND sequence=$2")
                 .bind(id.to_string())
                 .bind(sequence)
                 .fetch_optional(&self.pool)
@@ -119,9 +119,9 @@ impl Store {
     ) -> Result<SessionControlReceipt, ApiError> {
         let bytes = validate_session_control(control)?;
         let fingerprint = fingerprint(control)?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         if let Some(row) =
-            sqlx::query("SELECT * FROM session_controls WHERE execution_id=? AND sequence=?")
+            sqlx::query("SELECT * FROM session_controls WHERE execution_id=$1 AND sequence=$2")
                 .bind(id.to_string())
                 .bind(control.sequence as i64)
                 .fetch_optional(&mut *tx)
@@ -138,7 +138,7 @@ impl Store {
             tx.commit().await.map_err(db)?;
             return Ok(receipt);
         }
-        let row=sqlx::query("SELECT e.payload AS execution,e.cancel_requested,s.spec AS session FROM sessions s JOIN executions e ON e.id=s.execution_id WHERE e.id=?")
+        let row=sqlx::query("SELECT e.payload AS execution,e.cancel_requested,s.spec AS session FROM sessions s JOIN executions e ON e.id=s.execution_id WHERE e.id=$1")
             .bind(id.to_string()).fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(||not_found("session"))?;
         let execution: Execution = decode(row.try_get("execution").map_err(db)?)?;
         let session: SessionSpec = decode(row.try_get("session").map_err(db)?)?;
@@ -157,7 +157,7 @@ impl Store {
                 .await?;
         }
         let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM session_controls WHERE execution_id=?")
+            sqlx::query_scalar("SELECT COUNT(*) FROM session_controls WHERE execution_id=$1")
                 .bind(id.to_string())
                 .fetch_one(&mut *tx)
                 .await
@@ -169,7 +169,7 @@ impl Store {
             ));
         }
         let used: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(input_bytes),0) FROM session_controls WHERE execution_id=?",
+            "SELECT CAST(COALESCE(SUM(input_bytes),0) AS BIGINT) FROM session_controls WHERE execution_id=$1",
         )
         .bind(id.to_string())
         .fetch_one(&mut *tx)
@@ -188,7 +188,7 @@ impl Store {
             observed_at: Utc::now(),
             error: None,
         };
-        sqlx::query("INSERT INTO session_controls(execution_id,sequence,state,fingerprint,request,payload,input_bytes) VALUES(?,?,'pending',?,?,?,?)")
+        sqlx::query("INSERT INTO session_controls(execution_id,sequence,state,fingerprint,request,payload,input_bytes) VALUES($1,$2,'pending',$3,$4,$5,$6)")
             .bind(id.to_string()).bind(control.sequence as i64).bind(fingerprint).bind(encode(control)?).bind(encode(&receipt)?).bind(bytes as i64).execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         Ok(receipt)
@@ -197,7 +197,7 @@ impl Store {
         &self,
         id: Uuid,
     ) -> Result<Vec<StoredSessionControl>, ApiError> {
-        sqlx::query("SELECT * FROM session_controls WHERE execution_id=? AND state='pending' ORDER BY sequence LIMIT 16").bind(id.to_string()).fetch_all(&self.pool).await.map_err(db)?.iter().map(control_row).collect()
+        sqlx::query("SELECT * FROM session_controls WHERE execution_id=$1 AND state='pending' ORDER BY sequence LIMIT 16").bind(id.to_string()).fetch_all(&self.pool).await.map_err(db)?.iter().map(control_row).collect()
     }
     pub async fn observe_session_control(
         &self,
@@ -211,10 +211,10 @@ impl Store {
                 "invalid session control observation",
             ));
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let previous: SessionControlReceipt = decode(
             &sqlx::query_scalar::<_, String>(
-                "SELECT payload FROM session_controls WHERE execution_id=? AND sequence=?",
+                "SELECT payload FROM session_controls WHERE execution_id=$1 AND sequence=$2",
             )
             .bind(receipt.execution_id.to_string())
             .bind(i64::try_from(receipt.sequence).map_err(|_| internal())?)
@@ -231,7 +231,7 @@ impl Store {
             ));
         }
         sqlx::query(
-            "UPDATE session_controls SET state=?,payload=? WHERE execution_id=? AND sequence=?",
+            "UPDATE session_controls SET state=$1,payload=$2 WHERE execution_id=$3 AND sequence=$4",
         )
         .bind(tag(&receipt.state)?)
         .bind(encode(receipt)?)
@@ -246,11 +246,11 @@ impl Store {
 }
 
 pub(super) async fn finish_pending_controls(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
 ) -> Result<(), ApiError> {
     let rows =
-        sqlx::query("SELECT * FROM session_controls WHERE execution_id=? AND state='pending'")
+        sqlx::query("SELECT * FROM session_controls WHERE execution_id=$1 AND state='pending'")
             .bind(id.to_string())
             .fetch_all(&mut **tx)
             .await
@@ -263,7 +263,7 @@ pub(super) async fn finish_pending_controls(
             ErrorCode::BackendUnavailable,
             "execution ended before input delivery could be confirmed",
         ));
-        sqlx::query("UPDATE session_controls SET state='unknown',payload=? WHERE execution_id=? AND sequence=?").bind(encode(&receipt)?).bind(id.to_string()).bind(receipt.sequence as i64).execute(&mut **tx).await.map_err(db)?;
+        sqlx::query("UPDATE session_controls SET state='unknown',payload=$1 WHERE execution_id=$2 AND sequence=$3").bind(encode(&receipt)?).bind(id.to_string()).bind(receipt.sequence as i64).execute(&mut **tx).await.map_err(db)?;
     }
     Ok(())
 }

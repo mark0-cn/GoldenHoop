@@ -1,6 +1,6 @@
 use super::*;
 
-fn row(value: &sqlx::sqlite::SqliteRow) -> Result<StoredArtifact, ApiError> {
+fn row(value: &crate::MetadataRow) -> Result<StoredArtifact, ApiError> {
     let mut artifact: Artifact = decode(value.try_get("payload").map_err(db)?)?;
     artifact.desired_state = decode(&format!(
         "\"{}\"",
@@ -13,11 +13,8 @@ fn row(value: &sqlx::sqlite::SqliteRow) -> Result<StoredArtifact, ApiError> {
             .map_err(|_| internal())?,
     })
 }
-async fn load(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    id: Uuid,
-) -> Result<StoredArtifact, ApiError> {
-    let value = sqlx::query("SELECT * FROM artifacts WHERE id=?")
+async fn load(tx: &mut crate::MetadataTx<'_>, id: Uuid) -> Result<StoredArtifact, ApiError> {
+    let value = sqlx::query("SELECT * FROM artifacts WHERE id=$1")
         .bind(id.to_string())
         .fetch_optional(&mut **tx)
         .await
@@ -25,11 +22,8 @@ async fn load(
         .ok_or_else(|| not_found("artifact"))?;
     row(&value)
 }
-async fn save(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    artifact: &Artifact,
-) -> Result<(), ApiError> {
-    sqlx::query("UPDATE artifacts SET desired=?,state=?,cleanup=?,payload=? WHERE id=?")
+async fn save(tx: &mut crate::MetadataTx<'_>, artifact: &Artifact) -> Result<(), ApiError> {
+    sqlx::query("UPDATE artifacts SET desired=$1,state=$2,cleanup=$3,payload=$4 WHERE id=$5")
         .bind(tag(&artifact.desired_state)?)
         .bind(tag(&artifact.state)?)
         .bind(tag(&artifact.cleanup)?)
@@ -41,20 +35,20 @@ async fn save(
     Ok(())
 }
 async fn finish(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
     kind: &str,
     state: OperationState,
     error: Option<ApiError>,
 ) -> Result<(), ApiError> {
-    let values=sqlx::query("SELECT payload FROM operations WHERE resource_id=? AND kind=? AND state IN('pending','running')")
+    let values=sqlx::query("SELECT payload FROM operations WHERE resource_id=$1 AND kind=$2 AND state IN('pending','running')")
         .bind(id.to_string()).bind(kind).fetch_all(&mut **tx).await.map_err(db)?;
     for value in values {
         let mut operation: Operation = decode(value.try_get("payload").map_err(db)?)?;
         operation.state = state;
         operation.error = error.clone();
         operation.finished_at = state.is_terminal().then(Utc::now);
-        sqlx::query("UPDATE operations SET state=?,payload=? WHERE id=?")
+        sqlx::query("UPDATE operations SET state=$1,payload=$2 WHERE id=$3")
             .bind(tag(&state)?)
             .bind(encode(&operation)?)
             .bind(operation.id.to_string())
@@ -77,12 +71,14 @@ impl Store {
                 "invalid artifact namespace identity",
             ));
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-        sqlx::query("INSERT OR IGNORE INTO meta(key,value) VALUES('artifact_backend',?)")
-            .bind(binding)
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
+        let mut tx = self.begin_write().await?;
+        sqlx::query(
+            "INSERT INTO meta(key,value) VALUES('artifact_backend',$1) ON CONFLICT(key) DO NOTHING",
+        )
+        .bind(binding)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         let current: String =
             sqlx::query_scalar("SELECT value FROM meta WHERE key='artifact_backend'")
                 .fetch_one(&mut *tx)
@@ -98,7 +94,7 @@ impl Store {
         Ok(())
     }
     pub async fn artifact(&self, id: Uuid) -> Result<StoredArtifact, ApiError> {
-        let value = sqlx::query("SELECT * FROM artifacts WHERE id=?")
+        let value = sqlx::query("SELECT * FROM artifacts WHERE id=$1")
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await
@@ -122,7 +118,7 @@ impl Store {
         goldenhoop_core::validate_artifact(request)?;
         let id = Uuid::new_v4();
         let operation_id = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         if let Some(existing) = reserve(
             &mut tx,
             &format!("sandboxes:{sandbox_id}:artifacts:create"),
@@ -167,10 +163,10 @@ impl Store {
             finished_at: None,
             error: None,
         };
-        sqlx::query("INSERT INTO artifacts(id,sandbox_id,desired,state,cleanup,payload,request,create_operation) VALUES(?,?,?,?,?,?,?,?)")
+        sqlx::query("INSERT INTO artifacts(id,sandbox_id,desired,state,cleanup,payload,request,create_operation) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
             .bind(id.to_string()).bind(sandbox_id.to_string()).bind("available").bind("pending").bind("pending")
             .bind(encode(&artifact)?).bind(encode(request)?).bind(operation_id.to_string()).execute(&mut *tx).await.map_err(db)?;
-        sqlx::query("INSERT INTO operations(id,resource_id,kind,state,payload) VALUES(?,?,'artifact_create','pending',?)")
+        sqlx::query("INSERT INTO operations(id,resource_id,kind,state,payload) VALUES($1,$2,'artifact_create','pending',$3)")
             .bind(operation_id.to_string()).bind(id.to_string()).bind(encode(&operation)?).execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         Ok(ArtifactCreated {
@@ -185,7 +181,7 @@ impl Store {
     }
     /// A late backend write reopens cleanup, never the deleted business resource.
     pub async fn note_artifact_residue(&self, id: Uuid) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, id).await?;
         if !matches!(
             stored.artifact.state,
@@ -215,7 +211,7 @@ impl Store {
         if !(1..=1000).contains(&limit) {
             return Err(invalid_page());
         }
-        let values=sqlx::query("SELECT * FROM artifacts WHERE (? IS NULL OR sandbox_id=?) AND id>? ORDER BY id LIMIT ?")
+        let values=sqlx::query("SELECT * FROM artifacts WHERE ($1 IS NULL OR sandbox_id=$2) AND id>$3 ORDER BY id LIMIT $4")
             .bind(sandbox.map(|id|id.to_string())).bind(sandbox.map(|id|id.to_string()))
             .bind(after.map(|id|id.to_string()).unwrap_or_default()).bind(limit as i64+1).fetch_all(&self.pool).await.map_err(db)?;
         let mut items = values
@@ -249,7 +245,7 @@ impl Store {
                 "artifact content metadata exceeds limits or has an invalid digest",
             ));
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, id).await?;
         if stored
             .artifact
@@ -292,24 +288,26 @@ impl Store {
     pub async fn delete_artifact(&self, id: Uuid, key: &str) -> Result<Operation, ApiError> {
         let operation_id = Uuid::new_v4();
         let scope = format!("artifacts:{id}:delete");
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         if let Some(existing) = reserve(&mut tx, &scope, key, "delete", operation_id).await? {
             tx.commit().await.map_err(db)?;
             return self.operation(existing).await;
         }
         let mut stored = load(&mut tx, id).await?;
         if stored.artifact.desired_state == ArtifactDesiredState::Deleted {
-            let pending:Option<String>=sqlx::query_scalar("SELECT payload FROM operations WHERE resource_id=? AND kind='artifact_delete' AND state IN('pending','running') LIMIT 1")
+            let pending:Option<String>=sqlx::query_scalar("SELECT payload FROM operations WHERE resource_id=$1 AND kind='artifact_delete' AND state IN('pending','running') LIMIT 1")
                 .bind(id.to_string()).fetch_optional(&mut *tx).await.map_err(db)?;
             if let Some(payload) = pending {
                 let operation: Operation = decode(&payload)?;
-                sqlx::query("UPDATE idempotency SET resource_id=? WHERE scope=? AND client_key=?")
-                    .bind(operation.id.to_string())
-                    .bind(scope)
-                    .bind(key)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(db)?;
+                sqlx::query(
+                    "UPDATE idempotency SET resource_id=$1 WHERE scope=$2 AND client_key=$3",
+                )
+                .bind(operation.id.to_string())
+                .bind(scope)
+                .bind(key)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
                 tx.commit().await.map_err(db)?;
                 return Ok(operation);
             }
@@ -348,7 +346,7 @@ impl Store {
         )
         .await?;
         save(&mut tx, &stored.artifact).await?;
-        sqlx::query("INSERT INTO operations(id,resource_id,kind,state,payload) VALUES(?,?,'artifact_delete',?,?)")
+        sqlx::query("INSERT INTO operations(id,resource_id,kind,state,payload) VALUES($1,$2,'artifact_delete',$3,$4)")
             .bind(operation_id.to_string()).bind(id.to_string()).bind(tag(&operation.state)?).bind(encode(&operation)?)
             .execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
@@ -377,7 +375,7 @@ impl Store {
                 "artifact deletion lacks confirmed cleanup",
             ));
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, id).await?;
         let previous = &stored.artifact;
         if previous.cleanup == CleanupState::Complete && state != previous.state {

@@ -1,11 +1,8 @@
 use super::*;
 use subtle::ConstantTimeEq;
 
-async fn audit(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    event: &AuditEvent,
-) -> Result<(), ApiError> {
-    sqlx::query("INSERT INTO audit(event) VALUES(?)")
+async fn audit(tx: &mut crate::MetadataTx<'_>, event: &AuditEvent) -> Result<(), ApiError> {
+    sqlx::query("INSERT INTO audit(event) VALUES($1)")
         .bind(encode(event)?)
         .execute(&mut **tx)
         .await
@@ -66,11 +63,11 @@ impl Store {
             Uuid::new_v4().simple()
         );
         let verifier = Sha256::digest(token.as_bytes());
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         if let KeyResources::Sandboxes(ids) = &key.resources {
             for id in ids {
                 let exists: bool =
-                    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sandboxes s WHERE s.id=? AND NOT EXISTS(SELECT 1 FROM sandbox_pool_slots p WHERE p.sandbox_id=s.id AND p.claimed_at IS NULL))")
+                    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sandboxes s WHERE s.id=$1 AND NOT EXISTS(SELECT 1 FROM sandbox_pool_slots p WHERE p.sandbox_id=s.id AND p.claimed_at IS NULL))")
                         .bind(id.to_string())
                         .fetch_one(&mut *tx)
                         .await
@@ -80,7 +77,7 @@ impl Store {
                 }
             }
         }
-        sqlx::query("INSERT INTO api_keys(id,verifier,payload) VALUES(?,?,?)")
+        sqlx::query("INSERT INTO api_keys(id,verifier,payload) VALUES($1,$2,$3)")
             .bind(key.id.to_string())
             .bind(verifier.as_slice())
             .bind(encode(&key)?)
@@ -93,7 +90,7 @@ impl Store {
     }
 
     pub async fn api_key(&self, id: Uuid) -> Result<ApiKey, ApiError> {
-        let payload: String = sqlx::query_scalar("SELECT payload FROM api_keys WHERE id=?")
+        let payload: String = sqlx::query_scalar("SELECT payload FROM api_keys WHERE id=$1")
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await
@@ -119,7 +116,7 @@ impl Store {
             })
             .and_then(|(id, _)| Uuid::parse_str(id).ok())
             .ok_or_else(invalid)?;
-        let row = sqlx::query("SELECT verifier,payload FROM api_keys WHERE id=?")
+        let row = sqlx::query("SELECT verifier,payload FROM api_keys WHERE id=$1")
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await
@@ -138,8 +135,8 @@ impl Store {
     }
 
     pub async fn revoke_api_key(&self, id: Uuid, request_id: Uuid) -> Result<ApiKey, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-        let payload: String = sqlx::query_scalar("SELECT payload FROM api_keys WHERE id=?")
+        let mut tx = self.begin_write().await?;
+        let payload: String = sqlx::query_scalar("SELECT payload FROM api_keys WHERE id=$1")
             .bind(id.to_string())
             .fetch_optional(&mut *tx)
             .await
@@ -148,7 +145,7 @@ impl Store {
         let mut key: ApiKey = decode(&payload)?;
         if key.revoked_at.is_none() {
             key.revoked_at = Some(Utc::now());
-            sqlx::query("UPDATE api_keys SET payload=? WHERE id=?")
+            sqlx::query("UPDATE api_keys SET payload=$1 WHERE id=$2")
                 .bind(encode(&key)?)
                 .bind(id.to_string())
                 .execute(&mut *tx)
@@ -161,7 +158,7 @@ impl Store {
     }
 
     pub async fn append_audit(&self, event: &AuditEvent) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         audit(&mut tx, event).await?;
         tx.commit().await.map_err(db)
     }
@@ -194,7 +191,7 @@ impl Store {
             ));
         }
         let rows = sqlx::query(
-            "SELECT * FROM audit WHERE sequence>? AND sequence<=? ORDER BY sequence LIMIT ?",
+            "SELECT * FROM audit WHERE sequence>$1 AND sequence<=$2 ORDER BY sequence LIMIT $3",
         )
         .bind(after as i64)
         .bind(through_sequence as i64)

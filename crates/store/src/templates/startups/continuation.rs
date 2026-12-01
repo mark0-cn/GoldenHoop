@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) async fn validate(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     value: &StoredTemplateStartup,
 ) -> Result<(), ApiError> {
     match (value.source_execution, value.retained.as_ref()) {
@@ -14,7 +14,7 @@ pub(super) async fn validate(
                 && source != value.execution
                 && value.dispatched =>
         {
-            let original = sqlx::query("SELECT origin_target_id,version_id,version_sha256,command_sha256,started_at FROM sandbox_startups WHERE execution_id=?")
+            let original = sqlx::query("SELECT origin_target_id,version_id,version_sha256,command_sha256,started_at FROM sandbox_startups WHERE execution_id=$1")
                 .bind(source.to_string()).fetch_one(&mut **tx).await.map_err(db)?;
             if original
                 .try_get::<&str, _>("origin_target_id")
@@ -47,7 +47,7 @@ pub(super) async fn validate(
 }
 
 pub(crate) async fn copy_continuation(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     source_sandbox: Uuid,
     source_execution: Uuid,
     execution: &Execution,
@@ -67,7 +67,7 @@ pub(crate) async fn copy_continuation(
             "memory startup continuation has no original captured start observation",
         ));
     }
-    let row = sqlx::query("SELECT * FROM restored_execution_bindings WHERE execution_id=?")
+    let row = sqlx::query("SELECT * FROM restored_execution_bindings WHERE execution_id=$1")
         .bind(execution.id.to_string())
         .fetch_one(&mut **tx)
         .await
@@ -88,7 +88,7 @@ pub(crate) async fn copy_continuation(
         acknowledged: false,
     };
     value.binding_sha256 = value.fingerprint()?;
-    sqlx::query("INSERT INTO sandbox_startups(target_id,origin_target_id,version_id,execution_id,source_execution_id,version_sha256,command_sha256,binding_sha256,dispatched,started_at,created_at) VALUES(?,?,?,?,?,?,?,?,1,?,?)")
+    sqlx::query("INSERT INTO sandbox_startups(target_id,origin_target_id,version_id,execution_id,source_execution_id,version_sha256,command_sha256,binding_sha256,dispatched,started_at,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,1,$9,$10)")
         .bind(value.target.to_string()).bind(value.origin_target.to_string()).bind(value.version.to_string())
         .bind(value.execution.to_string()).bind(source_execution.to_string()).bind(&value.version_sha256)
         .bind(&value.command_sha256).bind(&value.binding_sha256).bind(value.started_at.map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)))

@@ -23,8 +23,8 @@ impl goldenhoop_credentials::CredentialAudit for Store {
             phase: AuditPhase::Observed,
             http_status: status,
         };
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-        sqlx::query("INSERT INTO audit(event,observation) VALUES(?,?)")
+        let mut tx = self.begin_write().await?;
+        sqlx::query("INSERT INTO audit(event,observation) VALUES($1,$2)")
             .bind(encode(&event)?)
             .bind(encode(&record)?)
             .execute(&mut *tx)
@@ -71,9 +71,9 @@ impl Store {
         if batch.is_empty() {
             return Ok(());
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let source: Option<String> = sqlx::query_scalar(
-            "SELECT sandbox_id FROM network_controllers WHERE controller_generation=?",
+            "SELECT sandbox_id FROM network_controllers WHERE controller_generation=$1",
         )
         .bind(controller.to_string())
         .fetch_optional(&mut *tx)
@@ -102,7 +102,7 @@ impl Store {
             }
             let encoded = encode(record)?;
             let fingerprint = format!("{:x}", Sha256::digest(encoded.as_bytes()));
-            let previous:Option<(String,String,String)>=sqlx::query_as("SELECT controller_generation,sandbox_id,fingerprint FROM credential_audit_deliveries WHERE id=?")
+            let previous:Option<(String,String,String)>=sqlx::query_as("SELECT controller_generation,sandbox_id,fingerprint FROM credential_audit_deliveries WHERE id=$1")
                 .bind(item.id.to_string()).fetch_optional(&mut *tx).await.map_err(db)?;
             if let Some(previous) = previous {
                 if previous != (controller.to_string(), sandbox.to_string(), fingerprint) {
@@ -134,14 +134,15 @@ impl Store {
                 phase: AuditPhase::Observed,
                 http_status: status,
             };
-            let sequence = sqlx::query("INSERT INTO audit(event,observation) VALUES(?,?)")
-                .bind(encode(&event)?)
-                .bind(encoded)
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?
-                .last_insert_rowid();
-            sqlx::query("INSERT INTO credential_audit_deliveries(id,controller_generation,sandbox_id,fingerprint,audit_sequence) VALUES(?,?,?,?,?)")
+            let sequence: i64 = sqlx::query_scalar(
+                "INSERT INTO audit(event,observation) VALUES($1,$2) RETURNING sequence",
+            )
+            .bind(encode(&event)?)
+            .bind(encoded)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+            sqlx::query("INSERT INTO credential_audit_deliveries(id,controller_generation,sandbox_id,fingerprint,audit_sequence) VALUES($1,$2,$3,$4,$5)")
                 .bind(item.id.to_string()).bind(controller.to_string()).bind(sandbox.to_string()).bind(fingerprint).bind(sequence).execute(&mut *tx).await.map_err(db)?;
         }
         tx.commit().await.map_err(db)
@@ -162,7 +163,7 @@ impl Store {
                 "credential desired state or controller changed",
             )
         };
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let policy = super::network_policy::source(&mut tx, sandbox, self.installation_id).await?;
         super::network_policy::live(&mut tx, &policy, self.installation_id).await?;
         if policy.owner.as_ref() != Some(owner) || policy.phase != super::NetworkPolicyPhase::Active
@@ -170,13 +171,13 @@ impl Store {
             return Err(conflict());
         }
         super::network_policy::current_worker(&mut tx, owner.worker_id).await?;
-        let controller:Option<(String,Option<String>)>=sqlx::query_as("SELECT phase,container_id FROM network_controllers WHERE controller_generation=? AND sandbox_id=?")
+        let controller:Option<(String,Option<String>)>=sqlx::query_as("SELECT phase,container_id FROM network_controllers WHERE controller_generation=$1 AND sandbox_id=$2")
             .bind(owner.controller_generation.to_string()).bind(sandbox.to_string()).fetch_optional(&mut *tx).await.map_err(db)?;
         if controller != Some(("running".into(), Some(owner.container_id.clone()))) {
             return Err(conflict());
         }
         let installed_payload = encode(&installation)?;
-        let previous:Option<(String,String)>=sqlx::query_as("SELECT sandbox_id,payload FROM credential_controller_history WHERE controller_generation=?")
+        let previous:Option<(String,String)>=sqlx::query_as("SELECT sandbox_id,payload FROM credential_controller_history WHERE controller_generation=$1")
             .bind(owner.controller_generation.to_string()).fetch_optional(&mut *tx).await.map_err(db)?;
         if previous
             .is_some_and(|(id, payload)| id != sandbox.to_string() || payload != installed_payload)
@@ -186,7 +187,7 @@ impl Store {
             return Err(conflict());
         }
         let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT id,payload FROM credential_bindings WHERE sandbox_id=? ORDER BY id",
+            "SELECT id,payload FROM credential_bindings WHERE sandbox_id=$1 ORDER BY id",
         )
         .bind(sandbox.to_string())
         .fetch_all(&mut *tx)
@@ -250,7 +251,7 @@ impl Store {
                     return Err(conflict());
                 }
                 let ca: String = sqlx::query_scalar(
-                    "SELECT public_sha256 FROM credential_cas WHERE sandbox_id=?",
+                    "SELECT public_sha256 FROM credential_cas WHERE sandbox_id=$1",
                 )
                 .bind(sandbox.to_string())
                 .fetch_one(&mut *tx)
@@ -276,7 +277,7 @@ impl Store {
             None => return Err(conflict()),
         }
         for record in updated {
-            sqlx::query("UPDATE credential_bindings SET payload=? WHERE id=?")
+            sqlx::query("UPDATE credential_bindings SET payload=$1 WHERE id=$2")
                 .bind(encode(&record)?)
                 .bind(record.id.to_string())
                 .execute(&mut *tx)
@@ -284,14 +285,14 @@ impl Store {
                 .map_err(db)?;
             let mut observed = event(Uuid::new_v4(), sandbox, record.id, AuditPhase::Observed);
             observed.actor = AuditActor::System;
-            sqlx::query("INSERT INTO audit(event,observation) VALUES(?,?)")
+            sqlx::query("INSERT INTO audit(event,observation) VALUES($1,$2)")
                 .bind(encode(&observed)?)
                 .bind(serde_json::json!({"revision":record.revision,"state":record.state,"applied_revision":record.applied_revision,"controller_generation":owner.controller_generation,"broker_epoch":installation.map(|v|v.epoch)}).to_string())
                 .execute(&mut *tx).await.map_err(db)?;
         }
-        sqlx::query("INSERT INTO credential_epochs(sandbox_id,controller_generation,payload) VALUES(?,?,?) ON CONFLICT(sandbox_id) DO UPDATE SET controller_generation=excluded.controller_generation,payload=excluded.payload")
+        sqlx::query("INSERT INTO credential_epochs(sandbox_id,controller_generation,payload) VALUES($1,$2,$3) ON CONFLICT(sandbox_id) DO UPDATE SET controller_generation=excluded.controller_generation,payload=excluded.payload")
             .bind(sandbox.to_string()).bind(owner.controller_generation.to_string()).bind(&installed_payload).execute(&mut *tx).await.map_err(db)?;
-        sqlx::query("INSERT OR IGNORE INTO credential_controller_history(controller_generation,sandbox_id,payload) VALUES(?,?,?)")
+        sqlx::query("INSERT INTO credential_controller_history(controller_generation,sandbox_id,payload) VALUES($1,$2,$3) ON CONFLICT(controller_generation) DO NOTHING")
             .bind(owner.controller_generation.to_string()).bind(sandbox.to_string()).bind(installed_payload).execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)
     }
@@ -301,8 +302,8 @@ impl Store {
             self.installation_id().as_bytes(),
             b"GoldenHoop vault master key check v1",
         )?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-        sqlx::query("INSERT OR IGNORE INTO meta(key,value) VALUES('credential_vault_key_check',?)")
+        let mut tx = self.begin_write().await?;
+        sqlx::query("INSERT INTO meta(key,value) VALUES('credential_vault_key_check',$1) ON CONFLICT(key) DO NOTHING")
             .bind(&expected)
             .execute(&mut *tx)
             .await
@@ -332,7 +333,7 @@ impl Store {
         }
         // Never overwrite an existing damaged or undecryptable CA.
         let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM credential_cas WHERE sandbox_id=?)")
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM credential_cas WHERE sandbox_id=$1)")
                 .bind(sandbox.to_string())
                 .fetch_one(&self.pool)
                 .await
@@ -343,7 +344,7 @@ impl Store {
                 "stored credential CA cannot be restored",
             ));
         }
-        let expected: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key=?")
+        let expected: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key=$1")
             .bind(format!("credential_ca_expected:{sandbox}"))
             .fetch_optional(&self.pool)
             .await
@@ -358,7 +359,7 @@ impl Store {
         let plaintext = Zeroizing::new(serde_json::to_vec(&material).map_err(|_| internal())?);
         let sealed = key.seal(self.installation_id(), sandbox, Uuid::nil(), 1, &plaintext)?;
         let fingerprint = format!("{:x}", Sha256::digest(material.certificate_pem.as_bytes()));
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         super::isolated::require_feature_limit(&mut tx, sandbox, Capability::SecretInjection)
             .await?;
         if super::isolated::effective_desired(&mut tx, sandbox).await? == DesiredState::Terminated {
@@ -367,9 +368,9 @@ impl Store {
                 "sandbox is not accepting a credential CA",
             ));
         }
-        sqlx::query("INSERT OR IGNORE INTO credential_cas(sandbox_id,public_pem,public_sha256,sealed) VALUES(?,?,?,?)")
+        sqlx::query("INSERT INTO credential_cas(sandbox_id,public_pem,public_sha256,sealed) VALUES($1,$2,$3,$4) ON CONFLICT(sandbox_id) DO NOTHING")
             .bind(sandbox.to_string()).bind(&material.certificate_pem).bind(fingerprint).bind(encode(&sealed)?).execute(&mut *tx).await.map_err(db)?;
-        sqlx::query("INSERT OR IGNORE INTO meta(key,value) VALUES(?,'1')")
+        sqlx::query("INSERT INTO meta(key,value) VALUES($1,'1') ON CONFLICT(key) DO NOTHING")
             .bind(format!("credential_ca_expected:{sandbox}"))
             .execute(&mut *tx)
             .await
@@ -382,7 +383,7 @@ impl Store {
     }
 
     pub async fn credential_ca_public(&self, sandbox: Uuid) -> Result<String, ApiError> {
-        sqlx::query_scalar("SELECT public_pem FROM credential_cas WHERE sandbox_id=?")
+        sqlx::query_scalar("SELECT public_pem FROM credential_cas WHERE sandbox_id=$1")
             .bind(sandbox.to_string())
             .fetch_optional(&self.pool)
             .await
@@ -395,7 +396,7 @@ impl Store {
         key: &VaultKey,
         sandbox: Uuid,
     ) -> Result<goldenhoop_credentials::CaMaterial, ApiError> {
-        let row = sqlx::query("SELECT * FROM credential_cas WHERE sandbox_id=?")
+        let row = sqlx::query("SELECT * FROM credential_cas WHERE sandbox_id=$1")
             .bind(sandbox.to_string())
             .fetch_optional(&self.pool)
             .await
@@ -422,7 +423,7 @@ impl Store {
     }
     pub async fn credential(&self, sandbox: Uuid, id: Uuid) -> Result<CredentialBinding, ApiError> {
         let payload: String = sqlx::query_scalar(
-            "SELECT payload FROM credential_bindings WHERE sandbox_id=? AND id=?",
+            "SELECT payload FROM credential_bindings WHERE sandbox_id=$1 AND id=$2",
         )
         .bind(sandbox.to_string())
         .bind(id.to_string())
@@ -435,7 +436,7 @@ impl Store {
 
     pub async fn credentials(&self, sandbox: Uuid) -> Result<Vec<CredentialBinding>, ApiError> {
         let rows: Vec<String> = sqlx::query_scalar(
-            "SELECT payload FROM credential_bindings WHERE sandbox_id=? ORDER BY id LIMIT 257",
+            "SELECT payload FROM credential_bindings WHERE sandbox_id=$1 ORDER BY id LIMIT 257",
         )
         .bind(sandbox.to_string())
         .fetch_all(&self.pool)
@@ -497,7 +498,7 @@ impl Store {
             state: CredentialState::Pending,
             binding,
         };
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         super::isolated::require_feature_limit(&mut tx, sandbox, Capability::SecretInjection)
             .await?;
         if super::isolated::effective_desired(&mut tx, sandbox).await? == DesiredState::Terminated {
@@ -508,7 +509,7 @@ impl Store {
         }
         // A missing parent or terminated lifecycle cannot acquire a secret.
         let parent = sandbox_row(
-            &sqlx::query("SELECT * FROM sandboxes WHERE id=?")
+            &sqlx::query("SELECT * FROM sandboxes WHERE id=$1")
                 .bind(sandbox.to_string())
                 .fetch_optional(&mut *tx)
                 .await
@@ -524,7 +525,7 @@ impl Store {
             ));
         }
         let existing = sqlx::query(
-            "SELECT sandbox_id,revision,fingerprint,payload FROM credential_bindings WHERE id=?",
+            "SELECT sandbox_id,revision,fingerprint,payload FROM credential_bindings WHERE id=$1",
         )
         .bind(id.to_string())
         .fetch_optional(&mut *tx)
@@ -555,7 +556,7 @@ impl Store {
             ));
         }
         let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM credential_bindings WHERE sandbox_id=?")
+            sqlx::query_scalar("SELECT COUNT(*) FROM credential_bindings WHERE sandbox_id=$1")
                 .bind(sandbox.to_string())
                 .fetch_one(&mut *tx)
                 .await
@@ -566,10 +567,10 @@ impl Store {
                 "credential binding limit exceeded",
             ));
         }
-        sqlx::query("INSERT INTO credential_bindings(id,sandbox_id,revision,fingerprint,payload,sealed) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,fingerprint=excluded.fingerprint,payload=excluded.payload,sealed=excluded.sealed")
+        sqlx::query("INSERT INTO credential_bindings(id,sandbox_id,revision,fingerprint,payload,sealed) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,fingerprint=excluded.fingerprint,payload=excluded.payload,sealed=excluded.sealed")
             .bind(id.to_string()).bind(sandbox.to_string()).bind(revision as i64).bind(fingerprint).bind(encode(&record)?).bind(encode(&sealed)?)
             .execute(&mut *tx).await.map_err(db)?;
-        sqlx::query("INSERT INTO audit(event,observation) VALUES(?,?)")
+        sqlx::query("INSERT INTO audit(event,observation) VALUES($1,$2)")
             .bind(encode(&event(
                 request_id,
                 sandbox,
@@ -592,7 +593,7 @@ impl Store {
         id: Uuid,
         revision: u64,
     ) -> Result<SecretSource, ApiError> {
-        let row=sqlx::query("SELECT payload,sealed FROM credential_bindings WHERE sandbox_id=? AND id=? AND revision=?")
+        let row=sqlx::query("SELECT payload,sealed FROM credential_bindings WHERE sandbox_id=$1 AND id=$2 AND revision=$3")
             .bind(sandbox.to_string()).bind(id.to_string()).bind(revision as i64).fetch_optional(&self.pool).await.map_err(db)?.ok_or_else(||not_found("current credential"))?;
         let metadata: CredentialBinding = decode(row.try_get("payload").map_err(db)?)?;
         if matches!(
@@ -629,9 +630,9 @@ impl Store {
         sandbox: Uuid,
         id: Uuid,
     ) -> Result<CredentialBinding, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let payload: String = sqlx::query_scalar(
-            "SELECT payload FROM credential_bindings WHERE sandbox_id=? AND id=?",
+            "SELECT payload FROM credential_bindings WHERE sandbox_id=$1 AND id=$2",
         )
         .bind(sandbox.to_string())
         .bind(id.to_string())
@@ -650,9 +651,9 @@ impl Store {
                 .filter(|v| *v < i64::MAX as u64)
                 .ok_or_else(internal)?;
             record.state = CredentialState::Revoking;
-            sqlx::query("UPDATE credential_bindings SET revision=?,payload=?,sealed=NULL,fingerprint='' WHERE id=?")
+            sqlx::query("UPDATE credential_bindings SET revision=$1,payload=$2,sealed=NULL,fingerprint='' WHERE id=$3")
                 .bind(record.revision as i64).bind(encode(&record)?).bind(id.to_string()).execute(&mut *tx).await.map_err(db)?;
-            sqlx::query("INSERT INTO audit(event,observation) VALUES(?,?)")
+            sqlx::query("INSERT INTO audit(event,observation) VALUES($1,$2)")
                 .bind(encode(&event(
                     request_id,
                     sandbox,

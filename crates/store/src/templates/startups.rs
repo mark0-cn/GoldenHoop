@@ -58,10 +58,10 @@ impl StoredTemplateStartup {
 }
 
 pub(super) async fn load(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     target: Uuid,
 ) -> Result<Option<StoredTemplateStartup>, ApiError> {
-    let Some(row) = sqlx::query("SELECT * FROM sandbox_startups WHERE target_id=?")
+    let Some(row) = sqlx::query("SELECT * FROM sandbox_startups WHERE target_id=$1")
         .bind(target.to_string())
         .fetch_optional(&mut **tx)
         .await
@@ -82,7 +82,7 @@ pub(super) async fn load(
             .map(Uuid::parse_str)
             .transpose()
             .map_err(|_| internal())?,
-        retained: sqlx::query("SELECT * FROM restored_execution_bindings WHERE execution_id=?")
+        retained: sqlx::query("SELECT * FROM restored_execution_bindings WHERE execution_id=$1")
             .bind(row.try_get::<&str, _>("execution_id").map_err(db)?)
             .fetch_optional(&mut **tx)
             .await
@@ -109,13 +109,14 @@ pub(super) async fn load(
         .startup
         .as_ref()
         .ok_or_else(|| conflict("startup binding has no original frozen startup command"))?;
-    let allocation =
-        sqlx::query("SELECT version_id,version_sha256 FROM template_allocations WHERE target_id=?")
-            .bind(value.origin_target.to_string())
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(db)?;
-    let execution = sqlx::query("SELECT sandbox_id,spec,payload,state FROM executions WHERE id=?")
+    let allocation = sqlx::query(
+        "SELECT version_id,version_sha256 FROM template_allocations WHERE target_id=$1",
+    )
+    .bind(value.origin_target.to_string())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    let execution = sqlx::query("SELECT sandbox_id,spec,payload,state FROM executions WHERE id=$1")
         .bind(value.execution.to_string())
         .fetch_one(&mut **tx)
         .await
@@ -150,7 +151,7 @@ pub(super) async fn load(
 }
 
 pub(super) async fn admit(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     target: Uuid,
     original: &StoredTemplateVersion,
 ) -> Result<(), ApiError> {
@@ -174,7 +175,7 @@ pub(super) async fn admit(
         acknowledged: false,
     };
     binding.binding_sha256 = binding.fingerprint()?;
-    sqlx::query("INSERT INTO sandbox_startups(target_id,origin_target_id,version_id,execution_id,version_sha256,command_sha256,binding_sha256,created_at) VALUES(?,?,?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO sandbox_startups(target_id,origin_target_id,version_id,execution_id,version_sha256,command_sha256,binding_sha256,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
         .bind(target.to_string()).bind(target.to_string()).bind(binding.version.to_string())
         .bind(execution.to_string()).bind(&binding.version_sha256).bind(&binding.command_sha256)
         .bind(&binding.binding_sha256).bind(Utc::now().to_rfc3339())
@@ -184,11 +185,11 @@ pub(super) async fn admit(
 
 /// A startup-bearing target cannot silently take the no-startup activation path.
 pub(crate) async fn require_activation(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     target: Uuid,
 ) -> Result<(), ApiError> {
     let Some(value) = load(tx, target).await? else {
-        let expected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM template_allocations a JOIN template_versions v ON v.id=a.version_id WHERE a.target_id=? AND json_type(v.definition,'$.definition.startup')='object')")
+        let expected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM template_allocations a JOIN template_versions v ON v.id=a.version_id WHERE a.target_id=$1 AND json_type(v.definition,'$.definition.startup')='object')")
             .bind(target.to_string()).fetch_one(&mut **tx).await.map_err(db)?;
         return if expected {
             Err(conflict("original startup execution binding is missing"))
@@ -196,7 +197,7 @@ pub(crate) async fn require_activation(
             Ok(())
         };
     };
-    let row = sqlx::query("SELECT payload,cancel_requested FROM executions WHERE id=?")
+    let row = sqlx::query("SELECT payload,cancel_requested FROM executions WHERE id=$1")
         .bind(value.execution.to_string())
         .fetch_one(&mut **tx)
         .await

@@ -32,10 +32,10 @@ fn require_original(
 }
 
 pub(super) async fn load(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     target: Uuid,
 ) -> Result<StoredTemplateAllocation, ApiError> {
-    let row = sqlx::query("SELECT * FROM template_allocations WHERE target_id=?")
+    let row = sqlx::query("SELECT * FROM template_allocations WHERE target_id=$1")
         .bind(target.to_string())
         .fetch_optional(&mut **tx)
         .await
@@ -72,11 +72,11 @@ pub(super) async fn load(
 }
 
 pub(super) async fn pending(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     version: Uuid,
 ) -> Result<bool, ApiError> {
     let targets: Vec<String> = sqlx::query_scalar(
-        "SELECT target_id FROM template_allocations WHERE version_id=? ORDER BY target_id",
+        "SELECT target_id FROM template_allocations WHERE version_id=$1 ORDER BY target_id",
     )
     .bind(version.to_string())
     .fetch_all(&mut **tx)
@@ -120,7 +120,7 @@ impl Store {
             ));
         }
         let target = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         if let Some(previous) = reserve(
             &mut tx,
             &format!("templates:{template}:allocate"),
@@ -177,7 +177,7 @@ impl Store {
         .await?;
         let restoration = super::super::rootfs_restorations::load(&mut tx, target).await?;
         require_original(&original, &restoration.request)?;
-        sqlx::query("INSERT INTO template_allocations(target_id,version_id,version_sha256,pin_request_sha256,request_sha256,created_at) VALUES(?,?,?,?,?,?)")
+        sqlx::query("INSERT INTO template_allocations(target_id,version_id,version_sha256,pin_request_sha256,request_sha256,created_at) VALUES($1,$2,$3,$4,$5,$6)")
             .bind(target.to_string()).bind(version.to_string()).bind(&original.pin.version_sha256)
             .bind(original.pin.fingerprint()?).bind(restoration.request.fingerprint()?)
             .bind(Utc::now().to_rfc3339()).execute(&mut *tx).await.map_err(db)?;

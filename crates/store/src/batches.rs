@@ -17,7 +17,7 @@ impl Store {
         key: &str,
     ) -> Result<SandboxBatch, ApiError> {
         let proposed = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         if let Some(original) = reserve(
             &mut tx,
             BATCH_CREATE_SCOPE,
@@ -50,7 +50,7 @@ impl Store {
         let created_at = Utc::now();
         let expires_at = created_at + chrono::Duration::seconds(template.ttl_seconds as i64);
         sqlx::query(
-            "INSERT INTO sandbox_batches(id,created_at,expires_at,replicas) VALUES(?,?,?,?)",
+            "INSERT INTO sandbox_batches(id,created_at,expires_at,replicas) VALUES($1,$2,$3,$4)",
         )
         .bind(proposed.to_string())
         .bind(created_at.to_rfc3339())
@@ -66,7 +66,7 @@ impl Store {
                 .await?;
             isolated::insert_scope(&mut tx, id, None, template).await?;
             sqlx::query(
-                "INSERT INTO sandbox_batch_members(batch_id,ordinal,sandbox_id) VALUES(?,?,?)",
+                "INSERT INTO sandbox_batch_members(batch_id,ordinal,sandbox_id) VALUES($1,$2,$3)",
             )
             .bind(proposed.to_string())
             .bind(i64::from(ordinal))
@@ -100,7 +100,7 @@ impl Store {
         }
         let mut tx = self.pool.begin().await.map_err(db)?;
         let ids = sqlx::query_scalar::<_, String>(
-            "SELECT id FROM sandbox_batches WHERE id>? ORDER BY id LIMIT ?",
+            "SELECT id FROM sandbox_batches WHERE id>$1 ORDER BY id LIMIT $2",
         )
         .bind(after.map(|id| id.to_string()).unwrap_or_default())
         .bind(i64::from(limit) + 1)
@@ -124,7 +124,7 @@ impl Store {
     /// A batch has one irreversible stop intent. Replay preserves its
     /// original operations, even if some members have since been collected.
     pub async fn terminate_sandbox_batch(&self, id: Uuid) -> Result<SandboxBatch, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let batch = read(&mut tx, id).await?;
         if batch.termination_requested_at.is_some() {
             tx.commit().await.map_err(db)?;
@@ -142,8 +142,8 @@ impl Store {
             )
             .await?;
             let updated = sqlx::query(
-                "UPDATE sandbox_batch_members SET termination_operation=?
-                 WHERE batch_id=? AND sandbox_id=? AND termination_operation IS NULL",
+                "UPDATE sandbox_batch_members SET termination_operation=$1
+                 WHERE batch_id=$2 AND sandbox_id=$3 AND termination_operation IS NULL",
             )
             .bind(operation.id.to_string())
             .bind(id.to_string())
@@ -155,7 +155,7 @@ impl Store {
                 return Err(internal());
             }
         }
-        sqlx::query("UPDATE sandbox_batches SET termination_requested_at=? WHERE id=?")
+        sqlx::query("UPDATE sandbox_batches SET termination_requested_at=$1 WHERE id=$2")
             .bind(requested_at.to_rfc3339())
             .bind(id.to_string())
             .execute(&mut *tx)
@@ -169,7 +169,7 @@ impl Store {
 
 async fn read(tx: &mut Transaction<'_, Sqlite>, id: Uuid) -> Result<SandboxBatch, ApiError> {
     let parent = sqlx::query(
-        "SELECT created_at,expires_at,replicas,termination_requested_at FROM sandbox_batches WHERE id=?",
+        "SELECT created_at,expires_at,replicas,termination_requested_at FROM sandbox_batches WHERE id=$1",
     ).bind(id.to_string()).fetch_optional(&mut **tx).await.map_err(db)?
         .ok_or_else(|| not_found("sandbox batch"))?;
     let created_at = timestamp(parent.try_get("created_at").map_err(db)?)?;
@@ -187,7 +187,7 @@ async fn read(tx: &mut Transaction<'_, Sqlite>, id: Uuid) -> Result<SandboxBatch
          JOIN sandboxes s ON s.id=m.sandbox_id
          JOIN operations c ON c.id=s.create_operation AND c.resource_id=s.id AND c.kind='create'
          LEFT JOIN operations t ON t.id=m.termination_operation AND t.resource_id=s.id AND t.kind='terminate'
-         WHERE m.batch_id=? ORDER BY m.ordinal",
+         WHERE m.batch_id=$1 ORDER BY m.ordinal",
     ).bind(id.to_string()).fetch_all(&mut **tx).await.map_err(db)?;
     if rows.len() != replicas as usize || !(1..=MAX_SANDBOX_BATCH_REPLICAS).contains(&replicas) {
         return Err(internal());

@@ -106,10 +106,7 @@ fn same_context(
     }
     Ok(())
 }
-fn row(
-    value: &sqlx::sqlite::SqliteRow,
-    installation: Uuid,
-) -> Result<NetworkPolicyControl, ApiError> {
+fn row(value: &crate::MetadataRow, installation: Uuid) -> Result<NetworkPolicyControl, ApiError> {
     let record: NetworkPolicyControl = decode(value.try_get("payload").map_err(db)?)?;
     record.validate(installation)?;
     if value.try_get::<&str, _>("sandbox_id").map_err(db)? != record.sandbox_id.to_string()
@@ -126,11 +123,11 @@ fn row(
     Ok(record)
 }
 pub(super) async fn source(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
     installation: Uuid,
 ) -> Result<NetworkPolicyControl, ApiError> {
-    let value = sqlx::query("SELECT * FROM network_policies WHERE sandbox_id=?")
+    let value = sqlx::query("SELECT * FROM network_policies WHERE sandbox_id=$1")
         .bind(id.to_string())
         .fetch_optional(&mut **tx)
         .await
@@ -139,7 +136,7 @@ pub(super) async fn source(
     row(&value, installation)
 }
 pub(super) async fn save(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     record: &mut NetworkPolicyControl,
 ) -> Result<(), ApiError> {
     let previous = record.revision;
@@ -148,12 +145,12 @@ pub(super) async fn save(
         .filter(|v| *v <= i64::MAX as u64)
         .ok_or_else(conflict)?;
     record.validate(record.checkpoint.allocation.installation_id)?;
-    let changed = sqlx::query("UPDATE network_policies SET revision=?,desired_revision=?,payload=? WHERE sandbox_id=? AND revision=?")
+    let changed = sqlx::query("UPDATE network_policies SET revision=$1,desired_revision=$2,payload=$3 WHERE sandbox_id=$4 AND revision=$5")
         .bind(record.revision as i64).bind(record.desired_revision as i64).bind(encode(record)?).bind(record.sandbox_id.to_string()).bind(previous as i64).execute(&mut **tx).await.map_err(db)?;
     if changed.rows_affected() != 1 {
         return Err(conflict());
     }
-    sqlx::query("INSERT INTO network_policy_events(sandbox_id,revision,payload) VALUES(?,?,?)")
+    sqlx::query("INSERT INTO network_policy_events(sandbox_id,revision,payload) VALUES($1,$2,$3)")
         .bind(record.sandbox_id.to_string())
         .bind(record.revision as i64)
         .bind(encode(record)?)
@@ -163,12 +160,12 @@ pub(super) async fn save(
     Ok(())
 }
 pub(super) async fn live(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     record: &NetworkPolicyControl,
     installation: Uuid,
 ) -> Result<StoredSandbox, ApiError> {
     let network = super::networks::source(tx, record.sandbox_id, installation).await?;
-    let value = sqlx::query("SELECT * FROM sandboxes WHERE id=?")
+    let value = sqlx::query("SELECT * FROM sandboxes WHERE id=$1")
         .bind(record.sandbox_id.to_string())
         .fetch_one(&mut **tx)
         .await
@@ -201,7 +198,7 @@ pub(super) async fn live(
     Ok(sandbox)
 }
 pub(super) async fn current_worker(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     worker_id: Uuid,
 ) -> Result<(), ApiError> {
     let value: String = sqlx::query_scalar("SELECT value FROM meta WHERE key='worker'")
@@ -221,10 +218,10 @@ pub(super) async fn current_worker(
 /// Invalidate the public observation before an asynchronous policy/recovery
 /// transition. Existing runtime identity and ever-running evidence are kept.
 pub(super) async fn fence_sandbox(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
 ) -> Result<(), ApiError> {
-    let value = sqlx::query("SELECT * FROM sandboxes WHERE id=?")
+    let value = sqlx::query("SELECT * FROM sandboxes WHERE id=$1")
         .bind(id.to_string())
         .fetch_one(&mut **tx)
         .await
@@ -239,18 +236,20 @@ pub(super) async fn fence_sandbox(
         stored.sandbox.cleanup = CleanupState::Unknown;
         stored.sandbox.reason = Some("network policy requires fresh worker confirmation".into());
         stored.sandbox.observed_at = Some(Utc::now());
-        sqlx::query("UPDATE sandboxes SET state='unknown',cleanup='unknown',payload=? WHERE id=?")
-            .bind(encode(&stored.sandbox)?)
-            .bind(id.to_string())
-            .execute(&mut **tx)
-            .await
-            .map_err(db)?;
+        sqlx::query(
+            "UPDATE sandboxes SET state='unknown',cleanup='unknown',payload=$1 WHERE id=$2",
+        )
+        .bind(encode(&stored.sandbox)?)
+        .bind(id.to_string())
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
     }
     Ok(())
 }
 
 pub(super) async fn stage(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     record: &NetworkPolicyControl,
     installation: Uuid,
 ) -> Result<(), ApiError> {
@@ -259,7 +258,7 @@ pub(super) async fn stage(
     if sandbox.ever_running || sandbox.sandbox.state != SandboxState::Starting {
         return Err(conflict());
     }
-    if sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM network_policies WHERE sandbox_id=?")
+    if sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM network_policies WHERE sandbox_id=$1")
         .bind(record.sandbox_id.to_string())
         .fetch_one(&mut **tx)
         .await
@@ -268,9 +267,9 @@ pub(super) async fn stage(
     {
         return Err(conflict());
     }
-    sqlx::query("INSERT INTO network_policies(sandbox_id,allocation_generation,revision,desired_revision,payload) VALUES(?,?,0,0,?)")
+    sqlx::query("INSERT INTO network_policies(sandbox_id,allocation_generation,revision,desired_revision,payload) VALUES($1,$2,0,0,$3)")
         .bind(record.sandbox_id.to_string()).bind(record.allocation_generation.to_string()).bind(encode(record)?).execute(&mut **tx).await.map_err(db)?;
-    sqlx::query("INSERT INTO network_policy_events(sandbox_id,revision,payload) VALUES(?,0,?)")
+    sqlx::query("INSERT INTO network_policy_events(sandbox_id,revision,payload) VALUES($1,0,$2)")
         .bind(record.sandbox_id.to_string())
         .bind(encode(record)?)
         .execute(&mut **tx)
@@ -283,7 +282,7 @@ pub(super) async fn stage(
 /// acknowledgements and Running observation in the same SQLite transaction.
 /// Heartbeats of the same registered worker never enter this path.
 pub(super) async fn fence_other_workers(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     worker_id: Uuid,
     installation: Uuid,
 ) -> Result<(), ApiError> {
@@ -310,7 +309,7 @@ pub(super) async fn fence_other_workers(
 }
 impl Store {
     pub async fn network_policy(&self, id: Uuid) -> Result<NetworkPolicyControl, ApiError> {
-        let value = sqlx::query("SELECT * FROM network_policies WHERE sandbox_id=?")
+        let value = sqlx::query("SELECT * FROM network_policies WHERE sandbox_id=$1")
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await
@@ -344,7 +343,7 @@ impl Store {
             attempt: None,
             observation: None,
         };
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         stage(&mut tx, &record, self.installation_id).await?;
         tx.commit().await.map_err(db)?;
         Ok(record)
@@ -357,7 +356,7 @@ impl Store {
         config: Config,
     ) -> Result<NetworkPolicyControl, ApiError> {
         let digest = config.digest()?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut record = source(&mut tx, id, self.installation_id).await?;
         if record.public_inputs.is_some() {
             return Err(ApiError::new(
@@ -391,7 +390,7 @@ impl Store {
         worker_id: Uuid,
         generation: Uuid,
     ) -> Result<NetworkPolicyControl, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut record = source(&mut tx, id, self.installation_id).await?;
         live(&mut tx, &record, self.installation_id).await?;
         current_worker(&mut tx, worker_id).await?;
@@ -442,7 +441,7 @@ impl Store {
         expected: u64,
         owner: &NetworkPolicyOwner,
     ) -> Result<NetworkPolicyControl, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut record = source(&mut tx, id, self.installation_id).await?;
         live(&mut tx, &record, self.installation_id).await?;
         current_worker(&mut tx, owner.worker_id).await?;
@@ -485,7 +484,7 @@ impl Store {
         attempt: Uuid,
         receipt: EffectivePolicyReceipt,
     ) -> Result<NetworkPolicyControl, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut record = source(&mut tx, id, self.installation_id).await?;
         live(&mut tx, &record, self.installation_id).await?;
         current_worker(&mut tx, owner.worker_id).await?;
@@ -517,7 +516,7 @@ impl Store {
         id: Uuid,
         owner: &NetworkPolicyOwner,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut record = source(&mut tx, id, self.installation_id).await?;
         if record.owner.as_ref() != Some(owner) {
             return Err(conflict());

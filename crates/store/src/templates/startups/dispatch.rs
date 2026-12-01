@@ -2,7 +2,7 @@
 use super::*;
 
 async fn require_handle(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     value: &StoredTemplateStartup,
     handle: &RuntimeHandle,
 ) -> Result<(), ApiError> {
@@ -21,7 +21,7 @@ async fn require_handle(
     }
     super::super::super::snapshots::require_dispatch(tx, value.target).await?;
     if value.source_execution.is_some() {
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM snapshot_restorations WHERE target_id=? AND dispatched=1 AND collected=0 AND runtime_handle=?)")
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM snapshot_restorations WHERE target_id=$1 AND dispatched=1 AND collected=0 AND runtime_handle=$2)")
             .bind(value.target.to_string()).bind(encode(handle)?).fetch_one(&mut **tx).await.map_err(db)?;
         if !exists {
             return Err(conflict("retained startup has no original memory target"));
@@ -44,7 +44,7 @@ impl Store {
         target: Uuid,
         handle: &RuntimeHandle,
     ) -> Result<bool, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let value = load(&mut tx, target)
             .await?
             .ok_or_else(|| not_found("template startup"))?;
@@ -58,7 +58,7 @@ impl Store {
             tx.commit().await.map_err(db)?;
             return Ok(false);
         }
-        let row = sqlx::query("SELECT cancel_requested,payload FROM executions WHERE id=?")
+        let row = sqlx::query("SELECT cancel_requested,payload FROM executions WHERE id=$1")
             .bind(value.execution.to_string())
             .fetch_one(&mut *tx)
             .await
@@ -72,7 +72,7 @@ impl Store {
                 "startup no longer has its original pending command intent",
             ));
         }
-        sqlx::query("UPDATE sandbox_startups SET dispatched=1 WHERE target_id=?")
+        sqlx::query("UPDATE sandbox_startups SET dispatched=1 WHERE target_id=$1")
             .bind(target.to_string())
             .execute(&mut *tx)
             .await
@@ -87,12 +87,12 @@ impl Store {
         target: Uuid,
         handle: &RuntimeHandle,
     ) -> Result<bool, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let value = load(&mut tx, target)
             .await?
             .ok_or_else(|| not_found("template startup"))?;
         require_handle(&mut tx, &value, handle).await?;
-        let row = sqlx::query("SELECT payload,cancel_requested FROM executions WHERE id=?")
+        let row = sqlx::query("SELECT payload,cancel_requested FROM executions WHERE id=$1")
             .bind(value.execution.to_string())
             .fetch_one(&mut *tx)
             .await
@@ -121,7 +121,7 @@ impl Store {
                 "startup acknowledgement changed its original start identity",
             ));
         }
-        sqlx::query("UPDATE sandbox_startups SET acknowledged=1,started_at=? WHERE target_id=?")
+        sqlx::query("UPDATE sandbox_startups SET acknowledged=1,started_at=$1 WHERE target_id=$2")
             .bind(
                 execution
                     .started_at

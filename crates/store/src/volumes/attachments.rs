@@ -1,7 +1,7 @@
 use super::*;
 
 async fn insert_attachment(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     installation: Uuid,
     id: Uuid,
     target: Uuid,
@@ -25,7 +25,7 @@ async fn insert_attachment(
     require_target(tx, &request).await?;
     super::super::volume_restorations::require_attachment_owner(tx, &request).await?;
     let target_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM managed_volume_attachments WHERE target_id=? AND closed=0",
+        "SELECT COUNT(*) FROM managed_volume_attachments WHERE target_id=$1 AND closed=0",
     )
     .bind(target.to_string())
     .fetch_one(&mut **tx)
@@ -39,7 +39,7 @@ async fn insert_attachment(
             "volume attachment quota exceeded",
         ));
     }
-    let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM managed_volume_attachments WHERE closed=0 AND ((volume_id=? AND (read_only=0 OR ?=0 OR target_id=?)) OR (target_id=? AND mount_name=?)))")
+    let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM managed_volume_attachments WHERE closed=0 AND ((volume_id=$1 AND (read_only=0 OR $2=0 OR target_id=$3)) OR (target_id=$4 AND mount_name=$5)))")
         .bind(request.volume.volume.to_string()).bind(request.read_only).bind(target.to_string())
         .bind(&request.mount_name).fetch_one(&mut **tx).await.map_err(db)?;
     if busy {
@@ -47,19 +47,19 @@ async fn insert_attachment(
             "volume writer, target backing or mount already has an original lease",
         ));
     }
-    sqlx::query("INSERT INTO managed_volume_attachments(id,volume_id,target_id,mount_name,read_only,request_sha256,request,created_at) VALUES(?,?,?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO managed_volume_attachments(id,volume_id,target_id,mount_name,read_only,request_sha256,request,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
         .bind(id.to_string()).bind(request.volume.volume.to_string()).bind(target.to_string()).bind(&request.mount_name).bind(request.read_only)
         .bind(request.fingerprint()?).bind(encode(&request)?).bind(Utc::now().to_rfc3339()).execute(&mut **tx).await.map_err(db)?;
     load_attachment(tx, id, installation).await
 }
 
 async fn target_attachments(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     installation: Uuid,
     target: Uuid,
 ) -> Result<Vec<StoredVolumeAttachment>, ApiError> {
     let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM managed_volume_attachments WHERE target_id=? ORDER BY mount_name,id LIMIT 17",
+        "SELECT id FROM managed_volume_attachments WHERE target_id=$1 ORDER BY mount_name,id LIMIT 17",
     ).bind(target.to_string()).fetch_all(&mut **tx).await.map_err(db)?;
     if ids.len() > 16 {
         return Err(conflict("sandbox volume attachment history exceeds bounds"));
@@ -105,7 +105,7 @@ fn require_original_mounts(
 }
 
 async fn attach_observed(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     value: &StoredVolumeAttachment,
     observed: &ManagedVolumeAttachmentObservation,
 ) -> Result<(), ApiError> {
@@ -119,7 +119,7 @@ async fn attach_observed(
             "attachment ACK cannot replace or revive the original lease",
         ));
     }
-    sqlx::query("UPDATE managed_volume_attachments SET attached=1,receipt=? WHERE id=?")
+    sqlx::query("UPDATE managed_volume_attachments SET attached=1,receipt=$1 WHERE id=$2")
         .bind(encode(&receipt)?)
         .bind(value.request.attachment.to_string())
         .execute(&mut **tx)
@@ -133,7 +133,7 @@ impl Store {
     /// request even after the source and its leases have been collected.
     pub(crate) async fn snapshot_volume_mounts(
         &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        tx: &mut crate::MetadataTx<'_>,
         source: &StoredSandbox,
         require_open: bool,
     ) -> Result<Vec<ManagedVolumeAttachment>, ApiError> {
@@ -157,7 +157,7 @@ impl Store {
 
     pub(crate) async fn require_sandbox_volume_state(
         &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        tx: &mut crate::MetadataTx<'_>,
         previous: &StoredSandbox,
         observed: &Sandbox,
     ) -> Result<(), ApiError> {
@@ -197,7 +197,7 @@ impl Store {
     /// observe its pending row. One invalid mount rolls back the entire set.
     pub(crate) async fn plan_sandbox_volume_mounts(
         &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        tx: &mut crate::MetadataTx<'_>,
         target: Uuid,
         mounts: &[VolumeMount],
     ) -> Result<(), ApiError> {
@@ -209,7 +209,7 @@ impl Store {
 
     pub(crate) async fn materialize_restore_volume_mount(
         &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        tx: &mut crate::MetadataTx<'_>,
         id: Uuid,
         target: Uuid,
         mount: &VolumeMount,
@@ -234,8 +234,8 @@ impl Store {
         &self,
         target: Uuid,
     ) -> Result<Vec<ManagedVolumeAttachment>, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-        let row = sqlx::query("SELECT * FROM sandboxes WHERE id=?")
+        let mut tx = self.begin_write().await?;
+        let row = sqlx::query("SELECT * FROM sandboxes WHERE id=$1")
             .bind(target.to_string())
             .fetch_optional(&mut *tx)
             .await
@@ -281,7 +281,7 @@ impl Store {
                 }
             }
             sqlx::query(
-                "UPDATE managed_volume_attachments SET dispatched=1 WHERE target_id=? AND closed=0",
+                "UPDATE managed_volume_attachments SET dispatched=1 WHERE target_id=$1 AND closed=0",
             )
             .bind(target.to_string())
             .execute(&mut *tx)
@@ -298,7 +298,7 @@ impl Store {
         request: &CreateSandbox,
         observations: &[ManagedVolumeAttachmentObservation],
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let values = target_attachments(&mut tx, self.installation_id, target).await?;
         require_original_mounts(request, &values)?;
         if observations.len() != values.len() {
@@ -319,7 +319,7 @@ impl Store {
         &self,
         target: Uuid,
     ) -> Result<Vec<ManagedVolumeAttachment>, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut dispatched = Vec::new();
         for value in target_attachments(&mut tx, self.installation_id, target).await? {
             close_attachment(&mut tx, &value).await?;
@@ -339,7 +339,7 @@ impl Store {
         read_only: bool,
         key: &str,
     ) -> Result<StoredVolumeAttachment, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let id = Uuid::new_v4();
         let fingerprint = fingerprint(&(volume, target, mount_name, read_only))?;
         if let Some(previous) = reserve(
@@ -410,7 +410,7 @@ impl Store {
         &self,
         id: Uuid,
     ) -> Result<Option<ManagedVolumeAttachment>, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let value = load_attachment(&mut tx, id, self.installation_id).await?;
         let request = if !value.dispatched && !value.closing {
             let volume =
@@ -419,7 +419,7 @@ impl Store {
                 return Err(conflict("volume no longer admits attachment dispatch"));
             }
             require_target(&mut tx, &value.request).await?;
-            sqlx::query("UPDATE managed_volume_attachments SET dispatched=1 WHERE id=?")
+            sqlx::query("UPDATE managed_volume_attachments SET dispatched=1 WHERE id=$1")
                 .bind(id.to_string())
                 .execute(&mut *tx)
                 .await
@@ -437,7 +437,7 @@ impl Store {
         id: Uuid,
         observed: &ManagedVolumeAttachmentObservation,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let value = load_attachment(&mut tx, id, self.installation_id).await?;
         attach_observed(&mut tx, &value, observed).await?;
         tx.commit().await.map_err(db)?;
@@ -445,7 +445,7 @@ impl Store {
     }
 
     pub async fn close_managed_volume_attachment(&self, id: Uuid) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let value = load_attachment(&mut tx, id, self.installation_id).await?;
         close_attachment(&mut tx, &value).await?;
         tx.commit().await.map_err(db)?;
@@ -457,7 +457,7 @@ impl Store {
         id: Uuid,
         observed: &ManagedVolumeAttachmentObservation,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let value = load_attachment(&mut tx, id, self.installation_id).await?;
         observed.validate_for(&value.request, true)?;
         let receipt = provider_receipt(&value.request.fingerprint()?, observed.receipt());
@@ -469,7 +469,7 @@ impl Store {
                 "attachment collection lacks its original closing dispatch",
             ));
         }
-        sqlx::query("UPDATE managed_volume_attachments SET closed=1,collection=? WHERE id=?")
+        sqlx::query("UPDATE managed_volume_attachments SET closed=1,collection=$1 WHERE id=$2")
             .bind(encode(&receipt)?)
             .bind(id.to_string())
             .execute(&mut *tx)

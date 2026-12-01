@@ -60,7 +60,7 @@ fn encoded(value: &Value) -> Result<String, ApiError> {
 fn fingerprint(value: &Value) -> Result<String, ApiError> {
     Ok(format!("{:x}", Sha256::digest(encoded(value)?.as_bytes())))
 }
-fn record(value: sqlx::sqlite::SqliteRow, installation: Uuid) -> Result<ImageJob, ApiError> {
+fn record(value: crate::MetadataRow, installation: Uuid) -> Result<ImageJob, ApiError> {
     let json = |name: &str| -> Result<Value, ApiError> {
         let raw: &str = value.try_get(name).map_err(db)?;
         if raw.len() > LIMIT {
@@ -112,8 +112,8 @@ impl Store {
         let request_json = encoded(request)?;
         let payload_json = encoded(initial)?;
         let request_sha256 = fingerprint(request)?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-        if let Some(row) = sqlx::query("SELECT * FROM image_jobs WHERE id=?")
+        let mut tx = self.begin_write().await?;
+        if let Some(row) = sqlx::query("SELECT * FROM image_jobs WHERE id=$1")
             .bind(id.to_string())
             .fetch_optional(&mut *tx)
             .await
@@ -126,7 +126,7 @@ impl Store {
             tx.commit().await.map_err(db)?;
             return Ok(existing);
         }
-        if sqlx::query("SELECT id FROM image_jobs WHERE installation_id=? AND generation=?")
+        if sqlx::query("SELECT id FROM image_jobs WHERE installation_id=$1 AND generation=$2")
             .bind(self.installation_id.to_string())
             .bind(generation.to_string())
             .fetch_optional(&mut *tx)
@@ -136,10 +136,10 @@ impl Store {
         {
             return Err(conflict());
         }
-        sqlx::query("INSERT INTO image_jobs(id,installation_id,generation,request_sha256,request_json,payload_json,revision,created_at) VALUES(?,?,?,?,?,?,0,?)")
+        sqlx::query("INSERT INTO image_jobs(id,installation_id,generation,request_sha256,request_json,payload_json,revision,created_at) VALUES($1,$2,$3,$4,$5,$6,0,$7)")
             .bind(id.to_string()).bind(self.installation_id.to_string()).bind(generation.to_string()).bind(request_sha256)
             .bind(request_json).bind(payload_json).bind(Utc::now().to_rfc3339()).execute(&mut *tx).await.map_err(db)?;
-        let row = sqlx::query("SELECT * FROM image_jobs WHERE id=?")
+        let row = sqlx::query("SELECT * FROM image_jobs WHERE id=$1")
             .bind(id.to_string())
             .fetch_one(&mut *tx)
             .await
@@ -149,7 +149,7 @@ impl Store {
         Ok(result)
     }
     pub async fn image_job(&self, id: Uuid) -> Result<ImageJob, ApiError> {
-        let row = sqlx::query("SELECT * FROM image_jobs WHERE id=?")
+        let row = sqlx::query("SELECT * FROM image_jobs WHERE id=$1")
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await
@@ -173,14 +173,14 @@ impl Store {
             return Err(conflict());
         }
         let bytes = encoded(payload)?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-        let changed = sqlx::query("UPDATE image_jobs SET payload_json=?,revision=? WHERE id=? AND installation_id=? AND generation=? AND request_sha256=? AND revision=?")
+        let mut tx = self.begin_write().await?;
+        let changed = sqlx::query("UPDATE image_jobs SET payload_json=$1,revision=$2 WHERE id=$3 AND installation_id=$4 AND generation=$5 AND request_sha256=$6 AND revision=$7")
             .bind(bytes).bind(next).bind(expected.id.to_string()).bind(self.installation_id.to_string()).bind(expected.generation.to_string())
             .bind(&expected.request_sha256).bind(i64::try_from(expected.revision).map_err(|_| conflict())?).execute(&mut *tx).await.map_err(db)?;
         if changed.rows_affected() != 1 {
             return Err(conflict());
         }
-        let row = sqlx::query("SELECT * FROM image_jobs WHERE id=?")
+        let row = sqlx::query("SELECT * FROM image_jobs WHERE id=$1")
             .bind(expected.id.to_string())
             .fetch_one(&mut *tx)
             .await
@@ -272,14 +272,14 @@ mod tests {
                 .is_err()
         );
         assert_eq!(store.image_job(id).await.unwrap().revision, 0);
-        sqlx::query("UPDATE image_jobs SET request_json=? WHERE id=?")
+        sqlx::query("UPDATE image_jobs SET request_json=$1 WHERE id=$2")
             .bind("{\"image\":\"foreign\"}")
             .bind(id.to_string())
             .execute(&store.pool)
             .await
             .unwrap();
         assert!(store.image_job(id).await.is_err());
-        sqlx::query("UPDATE image_jobs SET request_json=?,installation_id=? WHERE id=?")
+        sqlx::query("UPDATE image_jobs SET request_json=$1,installation_id=$2 WHERE id=$3")
             .bind("{\"image\":\"pinned\"}")
             .bind(Uuid::new_v4().to_string())
             .bind(id.to_string())

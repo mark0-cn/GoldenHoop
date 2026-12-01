@@ -50,16 +50,17 @@ fn validate(record: &NetworkCreateDispatch) -> Result<(), ApiError> {
     Ok(())
 }
 async fn source(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
     kind: NetworkCreateKind,
 ) -> Result<Option<NetworkCreateDispatch>, ApiError> {
-    let row = sqlx::query("SELECT * FROM network_create_dispatches WHERE sandbox_id=? AND kind=?")
-        .bind(id.to_string())
-        .bind(tag(&kind)?)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(db)?;
+    let row =
+        sqlx::query("SELECT * FROM network_create_dispatches WHERE sandbox_id=$1 AND kind=$2")
+            .bind(id.to_string())
+            .bind(tag(&kind)?)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db)?;
     row.map(|row| {
         let record: NetworkCreateDispatch = decode(row.try_get("payload").map_err(db)?)?;
         validate(&record)?;
@@ -78,7 +79,7 @@ async fn source(
     .transpose()
 }
 pub(super) async fn require_settled(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
 ) -> Result<(), ApiError> {
     for kind in [NetworkCreateKind::Bridge, NetworkCreateKind::Workload] {
@@ -118,7 +119,7 @@ impl Store {
                 "invalid network create fingerprint",
             ));
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         if source(&mut tx, id, kind).await?.is_some() {
             return Err(conflict());
         }
@@ -164,7 +165,7 @@ impl Store {
             physical_id: None,
         };
         validate(&record)?;
-        sqlx::query("INSERT INTO network_create_dispatches(sandbox_id,kind,allocation_generation,attempt,payload) VALUES(?,?,?,?,?)")
+        sqlx::query("INSERT INTO network_create_dispatches(sandbox_id,kind,allocation_generation,attempt,payload) VALUES($1,$2,$3,$4,$5)")
             .bind(id.to_string()).bind(tag(&kind)?).bind(generation.to_string()).bind(record.attempt.to_string()).bind(encode(&record)?)
             .execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
@@ -182,7 +183,7 @@ impl Store {
         if physical_id.is_some_and(|id| !digest(id)) {
             return Err(conflict());
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut record = source(&mut tx, id, kind).await?.ok_or_else(conflict)?;
         if record.attempt != attempt
             || record
@@ -204,7 +205,7 @@ impl Store {
             record.physical_id = Some(id.into());
         }
         validate(&record)?;
-        sqlx::query("UPDATE network_create_dispatches SET payload=? WHERE sandbox_id=? AND kind=? AND attempt=?")
+        sqlx::query("UPDATE network_create_dispatches SET payload=$1 WHERE sandbox_id=$2 AND kind=$3 AND attempt=$4")
             .bind(encode(&record)?).bind(id.to_string()).bind(tag(&kind)?).bind(attempt.to_string()).execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         Ok(record)

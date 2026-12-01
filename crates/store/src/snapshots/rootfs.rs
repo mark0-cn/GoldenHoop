@@ -10,7 +10,7 @@ impl Store {
         id: Uuid,
         source: &RuntimeHandle,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, id).await?;
         let current = super::super::isolated::source(&mut tx, source.sandbox_id).await?;
         // A persisted release is an acknowledgement of this original operation.

@@ -5,7 +5,7 @@ fn invalid(message: &str) -> ApiError {
     ApiError::new(ErrorCode::InvalidState, message)
 }
 async fn emit(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     cursor: &mut u64,
     context: Uuid,
     run: Option<Uuid>,
@@ -25,17 +25,17 @@ async fn emit(
         kind,
         data,
     };
-    sqlx::query("INSERT INTO code_context_events(context_id,sequence,run_id,kind,payload) VALUES(?,?,?,?,?)")
+    sqlx::query("INSERT INTO code_context_events(context_id,sequence,run_id,kind,payload) VALUES($1,$2,$3,$4,$5)")
         .bind(context.to_string()).bind(*cursor as i64).bind(run.map(|id|id.to_string())).bind(tag(&kind)?).bind(encode(&event)?)
         .execute(&mut **tx).await.map_err(db)?;
     Ok(())
 }
 async fn save_run(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     run: &CodeRun,
     settled: bool,
 ) -> Result<(), ApiError> {
-    sqlx::query("UPDATE code_runs SET state=?,payload=?,settled=? WHERE id=?")
+    sqlx::query("UPDATE code_runs SET state=$1,payload=$2,settled=$3 WHERE id=$4")
         .bind(tag(&run.state)?)
         .bind(encode(run)?)
         .bind(settled)
@@ -46,11 +46,11 @@ async fn save_run(
     Ok(())
 }
 async fn run_record(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     context: Uuid,
     id: Uuid,
-) -> Result<sqlx::sqlite::SqliteRow, ApiError> {
-    sqlx::query("SELECT * FROM code_runs WHERE context_id=? AND id=?")
+) -> Result<crate::MetadataRow, ApiError> {
+    sqlx::query("SELECT * FROM code_runs WHERE context_id=$1 AND id=$2")
         .bind(context.to_string())
         .bind(id.to_string())
         .fetch_optional(&mut **tx)
@@ -107,14 +107,14 @@ fn proposal(raw: &serde_json::Value, stored: &StoredCodeRun) -> Result<CodeRun, 
     Ok(value)
 }
 async fn settle_runs(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     context: &CodeContext,
     cursor: &mut u64,
     time: DateTime<Utc>,
     reason: &str,
     fallback: Option<CodeRunState>,
 ) -> Result<(), ApiError> {
-    let rows = sqlx::query("SELECT * FROM code_runs WHERE context_id=? AND settled=0 ORDER BY id")
+    let rows = sqlx::query("SELECT * FROM code_runs WHERE context_id=$1 AND settled=0 ORDER BY id")
         .bind(context.id.to_string())
         .fetch_all(&mut **tx)
         .await
@@ -187,8 +187,8 @@ impl Store {
     /// A typed agent rejection or a local refusal before dispatch proves this run
     /// was never accepted. A transport failure must never call this method.
     pub async fn reject_code_run(&self, id: Uuid, error: &ApiError) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-        let row = sqlx::query("SELECT * FROM code_runs WHERE id=?")
+        let mut tx = self.begin_write().await?;
+        let row = sqlx::query("SELECT * FROM code_runs WHERE id=$1")
             .bind(id.to_string())
             .fetch_optional(&mut *tx)
             .await
@@ -209,7 +209,7 @@ impl Store {
         }
         let context = load(&mut tx, run.context_id).await?.context;
         let mut cursor: u64 =
-            sqlx::query_scalar::<_, i64>("SELECT event_cursor FROM code_contexts WHERE id=?")
+            sqlx::query_scalar::<_, i64>("SELECT event_cursor FROM code_contexts WHERE id=$1")
                 .bind(context.id.to_string())
                 .fetch_one(&mut *tx)
                 .await
@@ -240,7 +240,7 @@ impl Store {
             now,
         )
         .await?;
-        sqlx::query("UPDATE code_contexts SET event_cursor=? WHERE id=?")
+        sqlx::query("UPDATE code_contexts SET event_cursor=$1 WHERE id=$2")
             .bind(cursor as i64)
             .bind(context.id.to_string())
             .execute(&mut *tx)
@@ -255,7 +255,7 @@ impl Store {
         after: u64,
     ) -> Result<Vec<CodeContextEvent>, ApiError> {
         let after = i64::try_from(after).map_err(|_| invalid("context cursor exceeds limit"))?;
-        let current: i64 = sqlx::query_scalar("SELECT event_cursor FROM code_contexts WHERE id=?")
+        let current: i64 = sqlx::query_scalar("SELECT event_cursor FROM code_contexts WHERE id=$1")
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await
@@ -266,7 +266,7 @@ impl Store {
         }
         // Bound bytes as well as count. The window scans lengths, so fetching a
         // batch of rich results never materializes 256 maximum-sized payloads.
-        sqlx::query("WITH sizes AS (SELECT sequence,length(CAST(payload AS BLOB)) AS bytes FROM code_context_events WHERE context_id=? AND sequence>? ORDER BY sequence LIMIT 256), running AS (SELECT sequence,SUM(bytes) OVER (ORDER BY sequence ROWS UNBOUNDED PRECEDING) AS bytes FROM sizes) SELECT payload FROM code_context_events WHERE context_id=? AND sequence>? AND sequence<=(SELECT MAX(sequence) FROM running WHERE bytes<=16777216) ORDER BY sequence LIMIT 256")
+        sqlx::query("WITH sizes AS (SELECT sequence,octet_length(payload) AS bytes FROM code_context_events WHERE context_id=$1 AND sequence>$2 ORDER BY sequence LIMIT 256), running AS (SELECT sequence,SUM(bytes) OVER (ORDER BY sequence ROWS UNBOUNDED PRECEDING) AS bytes FROM sizes) SELECT payload FROM code_context_events WHERE context_id=$3 AND sequence>$4 AND sequence<=(SELECT MAX(sequence) FROM running WHERE bytes<=16777216) ORDER BY sequence LIMIT 256")
             .bind(id.to_string()).bind(after).bind(id.to_string()).bind(after).fetch_all(&self.pool).await.map_err(db)?.iter().map(|row|decode(row.try_get("payload").map_err(db)?)).collect()
     }
 
@@ -291,10 +291,10 @@ impl Store {
         if bytes > 24 * 1024 * 1024 {
             return Err(invalid("context event batch exceeds byte limit"));
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, id).await?;
         let mut cursor: u64 =
-            sqlx::query_scalar::<_, i64>("SELECT event_cursor FROM code_contexts WHERE id=?")
+            sqlx::query_scalar::<_, i64>("SELECT event_cursor FROM code_contexts WHERE id=$1")
                 .bind(id.to_string())
                 .fetch_one(&mut *tx)
                 .await
@@ -307,7 +307,7 @@ impl Store {
             }
             let hash = fingerprint(event)?;
             if event.sequence <= stored.cursor {
-                let existing:Option<String>=sqlx::query_scalar("SELECT fingerprint FROM code_context_sources WHERE context_id=? AND sequence=?")
+                let existing:Option<String>=sqlx::query_scalar("SELECT fingerprint FROM code_context_sources WHERE context_id=$1 AND sequence=$2")
                     .bind(id.to_string()).bind(event.sequence as i64).fetch_optional(&mut *tx).await.map_err(db)?;
                 if existing.as_deref() != Some(&hash) {
                     return Err(ApiError::new(
@@ -437,7 +437,7 @@ impl Store {
                         )
                         .await?;
                     } else {
-                        sqlx::query("UPDATE code_runs SET pending_result=? WHERE id=?")
+                        sqlx::query("UPDATE code_runs SET pending_result=$1 WHERE id=$2")
                             .bind(encode(&run)?)
                             .bind(run_id.to_string())
                             .execute(&mut *tx)
@@ -499,12 +499,13 @@ impl Store {
                         stored.context.state = CodeContextState::Unknown;
                         stored.context.cleanup = CleanupState::Unknown;
                         stored.context.reason = observed.reason.clone();
-                        let pending =
-                            sqlx::query("SELECT * FROM code_runs WHERE context_id=? AND settled=0")
-                                .bind(id.to_string())
-                                .fetch_all(&mut *tx)
-                                .await
-                                .map_err(db)?;
+                        let pending = sqlx::query(
+                            "SELECT * FROM code_runs WHERE context_id=$1 AND settled=0",
+                        )
+                        .bind(id.to_string())
+                        .fetch_all(&mut *tx)
+                        .await
+                        .map_err(db)?;
                         for row in pending {
                             let mut run = run_row(&row)?.run;
                             run.state = CodeRunState::Unknown;
@@ -569,7 +570,7 @@ impl Store {
                                 ));
                             }
                             sqlx::query(
-                                "UPDATE code_runs SET output_bytes=output_bytes+? WHERE id=?",
+                                "UPDATE code_runs SET output_bytes=output_bytes+$1 WHERE id=$2",
                             )
                             .bind(size as i64)
                             .bind(run.run.id.to_string())
@@ -580,7 +581,7 @@ impl Store {
                             return Err(invalid("unattributed output must be background output"));
                         } else {
                             let used: i64 = sqlx::query_scalar(
-                                "SELECT background_bytes FROM code_contexts WHERE id=?",
+                                "SELECT background_bytes FROM code_contexts WHERE id=$1",
                             )
                             .bind(id.to_string())
                             .fetch_one(&mut *tx)
@@ -589,7 +590,7 @@ impl Store {
                             if used as u64 + size > 1024 * 1024 {
                                 return Err(invalid("context background output exceeds budget"));
                             }
-                            sqlx::query("UPDATE code_contexts SET background_bytes=background_bytes+? WHERE id=?").bind(size as i64).bind(id.to_string()).execute(&mut *tx).await.map_err(db)?;
+                            sqlx::query("UPDATE code_contexts SET background_bytes=background_bytes+$1 WHERE id=$2").bind(size as i64).bind(id.to_string()).execute(&mut *tx).await.map_err(db)?;
                         }
                     }
                     if event.kind == CodeContextEventKind::OutputTruncated
@@ -618,7 +619,7 @@ impl Store {
                 }
             }
             sqlx::query(
-                "INSERT INTO code_context_sources(context_id,sequence,fingerprint) VALUES(?,?,?)",
+                "INSERT INTO code_context_sources(context_id,sequence,fingerprint) VALUES($1,$2,$3)",
             )
             .bind(id.to_string())
             .bind(event.sequence as i64)
@@ -629,7 +630,7 @@ impl Store {
             stored.cursor = event.sequence;
         }
         save(&mut tx, &stored.context).await?;
-        sqlx::query("UPDATE code_contexts SET cursor=?,event_cursor=?,ever_ready=? WHERE id=?")
+        sqlx::query("UPDATE code_contexts SET cursor=$1,event_cursor=$2,ever_ready=$3 WHERE id=$4")
             .bind(stored.cursor as i64)
             .bind(cursor as i64)
             .bind(stored.ever_ready)
@@ -675,14 +676,14 @@ impl Store {
         if reason.len() > 4096 {
             return Err(invalid("context absence reason exceeds limit"));
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, id).await?;
         if stored.context.cleanup == CleanupState::Complete {
             tx.commit().await.map_err(db)?;
             return Ok(());
         }
         let mut cursor: u64 =
-            sqlx::query_scalar::<_, i64>("SELECT event_cursor FROM code_contexts WHERE id=?")
+            sqlx::query_scalar::<_, i64>("SELECT event_cursor FROM code_contexts WHERE id=$1")
                 .bind(id.to_string())
                 .fetch_one(&mut *tx)
                 .await
@@ -712,7 +713,7 @@ impl Store {
         )
         .await?;
         save(&mut tx, &stored.context).await?;
-        sqlx::query("UPDATE code_contexts SET event_cursor=? WHERE id=?")
+        sqlx::query("UPDATE code_contexts SET event_cursor=$1 WHERE id=$2")
             .bind(cursor as i64)
             .bind(id.to_string())
             .execute(&mut *tx)

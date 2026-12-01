@@ -68,7 +68,7 @@ async fn load(
     tx: &mut Transaction<'_>,
     target: Uuid,
 ) -> Result<Option<StoredVolumeRestoration>, ApiError> {
-    let Some(row) = sqlx::query("SELECT * FROM volume_snapshot_restorations WHERE target_id=?")
+    let Some(row) = sqlx::query("SELECT * FROM volume_snapshot_restorations WHERE target_id=$1")
         .bind(target.to_string())
         .fetch_optional(&mut **tx)
         .await
@@ -97,7 +97,7 @@ async fn load(
         ));
     }
     let slots: Vec<(String, String, i64, String, bool)> = sqlx::query_as(
-        "SELECT volume_id,attachment_id,ordinal,mount_name,read_only FROM volume_snapshot_restore_slots WHERE target_id=? ORDER BY ordinal LIMIT 9",
+        "SELECT volume_id,attachment_id,ordinal,mount_name,read_only FROM volume_snapshot_restore_slots WHERE target_id=$1 ORDER BY ordinal LIMIT 9",
     )
     .bind(target.to_string())
     .fetch_all(&mut **tx)
@@ -141,7 +141,7 @@ async fn require_restore(
 }
 
 async fn phase(tx: &mut Transaction<'_>, target: Uuid, next: Phase) -> Result<(), ApiError> {
-    sqlx::query("UPDATE volume_snapshot_restorations SET phase=? WHERE target_id=?")
+    sqlx::query("UPDATE volume_snapshot_restorations SET phase=$1 WHERE target_id=$2")
         .bind(tag(&next)?)
         .bind(target.to_string())
         .execute(&mut **tx)
@@ -157,7 +157,7 @@ async fn operation(
     error: Option<ApiError>,
 ) -> Result<(), ApiError> {
     let payload: String = sqlx::query_scalar(
-        "SELECT payload FROM operations WHERE id=? AND resource_id=? AND kind='snapshot_restore'",
+        "SELECT payload FROM operations WHERE id=$1 AND resource_id=$2 AND kind='snapshot_restore'",
     )
     .bind(binding.restore.to_string())
     .bind(binding.target.to_string())
@@ -181,7 +181,7 @@ async fn operation(
     value.state = next;
     value.finished_at = next.is_terminal().then(Utc::now);
     value.error = error;
-    sqlx::query("UPDATE operations SET state=?,payload=? WHERE id=?")
+    sqlx::query("UPDATE operations SET state=$1,payload=$2 WHERE id=$3")
         .bind(tag(&next)?)
         .bind(encode(&value)?)
         .bind(binding.restore.to_string())
@@ -196,7 +196,7 @@ pub(super) async fn require_ordinary_volume_owner(
     volume: Uuid,
     collection: bool,
 ) -> Result<(), ApiError> {
-    let state: Option<String> = sqlx::query_scalar("SELECT r.phase FROM volume_snapshot_restore_slots s JOIN volume_snapshot_restorations r USING(target_id) WHERE s.volume_id=?")
+    let state: Option<String> = sqlx::query_scalar("SELECT r.phase FROM volume_snapshot_restore_slots s JOIN volume_snapshot_restorations r USING(target_id) WHERE s.volume_id=$1")
         .bind(volume.to_string()).fetch_optional(&mut **tx).await.map_err(db)?;
     if state.as_deref().is_none_or(|state| {
         state == "active" || collection && matches!(state, "discarding" | "discarded")
@@ -214,7 +214,7 @@ pub(super) async fn require_attachment_owner(
     request: &ManagedVolumeAttachment,
 ) -> Result<(), ApiError> {
     let target = request.target.to_string();
-    let allowed: bool = sqlx::query_scalar("SELECT CASE WHEN EXISTS(SELECT 1 FROM volume_snapshot_restorations WHERE target_id=?) THEN EXISTS(SELECT 1 FROM volume_snapshot_restore_slots s JOIN volume_snapshot_restorations r USING(target_id) WHERE s.target_id=? AND s.volume_id=? AND s.attachment_id=? AND s.mount_name=? AND s.read_only=? AND r.phase='materialized') ELSE NOT EXISTS(SELECT 1 FROM volume_snapshot_restore_slots s JOIN volume_snapshot_restorations r USING(target_id) WHERE s.volume_id=? AND r.phase<>'active') END")
+    let allowed: bool = sqlx::query_scalar("SELECT CASE WHEN EXISTS(SELECT 1 FROM volume_snapshot_restorations WHERE target_id=$1) THEN EXISTS(SELECT 1 FROM volume_snapshot_restore_slots s JOIN volume_snapshot_restorations r USING(target_id) WHERE s.target_id=$2 AND s.volume_id=$3 AND s.attachment_id=$4 AND s.mount_name=$5 AND s.read_only=$6 AND r.phase='materialized') ELSE NOT EXISTS(SELECT 1 FROM volume_snapshot_restore_slots s JOIN volume_snapshot_restorations r USING(target_id) WHERE s.volume_id=$7 AND r.phase<>'active') END")
         .bind(&target).bind(&target).bind(request.volume.volume.to_string()).bind(request.attachment.to_string())
         .bind(&request.mount_name).bind(request.read_only).bind(request.volume.volume.to_string())
         .fetch_one(&mut **tx).await.map_err(db)?;
@@ -230,7 +230,7 @@ pub(super) async fn allocated_mount_slots(
     tx: &mut Transaction<'_>,
     converting: Option<Uuid>,
 ) -> Result<i64, ApiError> {
-    sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM managed_volume_attachments) + (SELECT COUNT(*) FROM volume_snapshot_restore_slots s JOIN volume_snapshot_restorations r USING(target_id) WHERE r.phase NOT IN('discarding','discarded') AND s.attachment_id<>? AND NOT EXISTS(SELECT 1 FROM managed_volume_attachments a WHERE a.id=s.attachment_id))")
+    sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM managed_volume_attachments) + (SELECT COUNT(*) FROM volume_snapshot_restore_slots s JOIN volume_snapshot_restorations r USING(target_id) WHERE r.phase NOT IN('discarding','discarded') AND s.attachment_id<>$1 AND NOT EXISTS(SELECT 1 FROM managed_volume_attachments a WHERE a.id=s.attachment_id))")
         .bind(converting.map(|id| id.to_string()).unwrap_or_default())
         .fetch_one(&mut **tx).await.map_err(db)
 }
@@ -239,7 +239,7 @@ pub(super) async fn discarded_before_mounts(
     tx: &mut Transaction<'_>,
     target: Uuid,
 ) -> Result<bool, ApiError> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM volume_snapshot_restorations WHERE target_id=? AND phase='discarded')")
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM volume_snapshot_restorations WHERE target_id=$1 AND phase='discarded')")
         .bind(target.to_string()).fetch_one(&mut **tx).await.map_err(db)
 }
 
@@ -294,7 +294,7 @@ impl Store {
         key: &str,
     ) -> Result<SnapshotRestored, ApiError> {
         let target = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         if let Some(previous) = reserve(
             &mut tx,
             &format!("snapshots:{snapshot}:restore"),
@@ -397,17 +397,17 @@ impl Store {
             target,
             slots,
         };
-        sqlx::query("UPDATE operations SET kind='snapshot_restore' WHERE id=?")
+        sqlx::query("UPDATE operations SET kind='snapshot_restore' WHERE id=$1")
             .bind(binding.restore.to_string())
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        sqlx::query("INSERT INTO volume_snapshot_restorations(target_id,snapshot_id,operation_id,binding,binding_sha256) VALUES(?,?,?,?,?)")
+        sqlx::query("INSERT INTO volume_snapshot_restorations(target_id,snapshot_id,operation_id,binding,binding_sha256) VALUES($1,$2,$3,$4,$5)")
             .bind(target.to_string()).bind(snapshot.to_string()).bind(binding.restore.to_string())
             .bind(encode(&binding)?).bind(binding.fingerprint()?).execute(&mut *tx).await.map_err(db)?;
         for (index, (slot, mount)) in binding.slots.iter().zip(mounts(&binding)).enumerate() {
             insert_volume_reservation(&mut tx, &slot.volume).await?;
-            sqlx::query("INSERT INTO volume_snapshot_restore_slots(volume_id,target_id,attachment_id,ordinal,mount_name,read_only) VALUES(?,?,?,?,?,?)")
+            sqlx::query("INSERT INTO volume_snapshot_restore_slots(volume_id,target_id,attachment_id,ordinal,mount_name,read_only) VALUES($1,$2,$3,$4,$5,$6)")
                 .bind(mount.volume_id.to_string()).bind(target.to_string()).bind(slot.attachment.to_string())
                 .bind(index as i64).bind(&mount.mount_name).bind(mount.read_only).execute(&mut *tx).await.map_err(db)?;
         }
@@ -441,7 +441,7 @@ impl Store {
             return Ok(None);
         };
         let target = super::isolated::source(&mut tx, id).await?;
-        let payload: String = sqlx::query_scalar("SELECT payload FROM operations WHERE id=? AND resource_id=? AND kind='snapshot_restore'")
+        let payload: String = sqlx::query_scalar("SELECT payload FROM operations WHERE id=$1 AND resource_id=$2 AND kind='snapshot_restore'")
             .bind(restore.binding.restore.to_string()).bind(id.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
         let operation = decode(&payload)?;
         tx.commit().await.map_err(db)?;
@@ -464,14 +464,14 @@ impl Store {
         &self,
         target: Uuid,
     ) -> Result<(VolumeRestoreBinding, bool), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let stored = require_restore(&mut tx, target).await?;
         let first = !stored.dispatched;
         match stored.phase {
             Phase::Pending if admit_boot(&super::isolated::source(&mut tx, target).await?) => {
-                sqlx::query("UPDATE volume_snapshot_restorations SET phase='importing',dispatched=1 WHERE target_id=?")
+                sqlx::query("UPDATE volume_snapshot_restorations SET phase='importing',dispatched=1 WHERE target_id=$1")
                     .bind(target.to_string()).execute(&mut *tx).await.map_err(db)?;
-                let changed = sqlx::query("UPDATE managed_volumes SET dispatched=1,phase='provisioning' WHERE dispatched=0 AND phase='pending' AND id IN(SELECT volume_id FROM volume_snapshot_restore_slots WHERE target_id=?)")
+                let changed = sqlx::query("UPDATE managed_volumes SET dispatched=1,phase='provisioning' WHERE dispatched=0 AND phase='pending' AND id IN(SELECT volume_id FROM volume_snapshot_restore_slots WHERE target_id=$1)")
                     .bind(target.to_string()).execute(&mut *tx).await.map_err(db)?.rows_affected();
                 if changed != stored.binding.slots.len() as u64 {
                     return Err(conflict(
@@ -498,7 +498,7 @@ impl Store {
         evidence: &VolumeRestoreImported,
     ) -> Result<(), ApiError> {
         let id = evidence.target();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let stored = require_restore(&mut tx, id).await?;
         evidence.validate_for(&stored.binding)?;
         if !stored.dispatched {
@@ -519,7 +519,7 @@ impl Store {
             }
             if first {
                 sqlx::query(
-                    "UPDATE managed_volumes SET reference=?,phase=?,delete_requested=? WHERE id=?",
+                    "UPDATE managed_volumes SET reference=$1,phase=$2,delete_requested=$3 WHERE id=$4",
                 )
                 .bind(encode(receipt.reference())?)
                 .bind(if boot { "ready" } else { "deleting" })
@@ -557,7 +557,7 @@ impl Store {
         &self,
         receipt: &VolumeRestoreRefusalReceipt,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let stored = require_restore(&mut tx, receipt.target).await?;
         receipt.validate_for(&stored.binding)?;
         let proofs = stored
@@ -585,7 +585,7 @@ impl Store {
         &self,
         evidence: &VolumeRestoreRetired,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let stored = require_restore(&mut tx, evidence.target()).await?;
         evidence.validate_for(&stored.binding)?;
         self.settle_volume_restore_failure(
@@ -639,7 +639,7 @@ impl Store {
                     "restore closure lacks its dispatched member reservation",
                 ));
             }
-            sqlx::query("UPDATE managed_volumes SET delete_requested=1,delete_dispatched=1,phase='collected',reserved=0,collection=? WHERE id=?")
+            sqlx::query("UPDATE managed_volumes SET delete_requested=1,delete_dispatched=1,phase='collected',reserved=0,collection=$1 WHERE id=$2")
                 .bind(encode(&receipt)?).bind(slot.volume.volume.to_string()).execute(&mut **tx).await.map_err(db)?;
         }
         if first {
@@ -659,7 +659,7 @@ impl Store {
     /// Retire only this restore's resources. A dispatched but unresolved import
     /// remains fenced; it cannot be declared absent by this local method.
     pub async fn discard_volume_restoration(&self, target: Uuid) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let restore = require_restore(&mut tx, target).await?;
         let current = super::isolated::source(&mut tx, target).await?;
         if admit_boot(&current) || current.ever_running {
@@ -682,14 +682,14 @@ impl Store {
                 .await?;
             }
             Phase::Materialized => {
-                let mounts_open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM managed_volume_attachments WHERE target_id=? AND closed=0)")
+                let mounts_open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM managed_volume_attachments WHERE target_id=$1 AND closed=0)")
                     .bind(target.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
                 if mounts_open {
                     return Err(invalid(
                         "original restore leases must close before volume disposal",
                     ));
                 }
-                let changed = sqlx::query("UPDATE managed_volumes SET delete_requested=1,phase='deleting' WHERE phase='ready' AND reserved=1 AND id IN(SELECT volume_id FROM volume_snapshot_restore_slots WHERE target_id=?)")
+                let changed = sqlx::query("UPDATE managed_volumes SET delete_requested=1,phase='deleting' WHERE phase='ready' AND reserved=1 AND id IN(SELECT volume_id FROM volume_snapshot_restore_slots WHERE target_id=$1)")
                     .bind(target.to_string()).execute(&mut *tx).await.map_err(db)?.rows_affected();
                 if changed != restore.binding.slots.len() as u64 {
                     return Err(conflict(

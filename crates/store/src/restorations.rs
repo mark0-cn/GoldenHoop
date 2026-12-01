@@ -22,10 +22,10 @@ pub struct RestoredExecutionBinding {
 fn conflict(message: &str) -> ApiError {
     ApiError::new(ErrorCode::Conflict, message)
 }
-fn uuid(row: &sqlx::sqlite::SqliteRow, name: &str) -> Result<Uuid, ApiError> {
+fn uuid(row: &crate::MetadataRow, name: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(row.try_get(name).map_err(db)?).map_err(|_| internal())
 }
-fn row(value: &sqlx::sqlite::SqliteRow) -> Result<StoredRestoration, ApiError> {
+fn row(value: &crate::MetadataRow) -> Result<StoredRestoration, ApiError> {
     let target: Sandbox = decode(value.try_get("target_payload").map_err(db)?)?;
     if target.id != uuid(value, "target_id")? {
         return Err(internal());
@@ -44,12 +44,9 @@ fn row(value: &sqlx::sqlite::SqliteRow) -> Result<StoredRestoration, ApiError> {
             .transpose()?,
     })
 }
-async fn load(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    target: Uuid,
-) -> Result<StoredRestoration, ApiError> {
+async fn load(tx: &mut crate::MetadataTx<'_>, target: Uuid) -> Result<StoredRestoration, ApiError> {
     row(
-        &sqlx::query("SELECT * FROM snapshot_restorations WHERE target_id=?")
+        &sqlx::query("SELECT * FROM snapshot_restorations WHERE target_id=$1")
             .bind(target.to_string())
             .fetch_optional(&mut **tx)
             .await
@@ -57,9 +54,7 @@ async fn load(
             .ok_or_else(|| not_found("restoration"))?,
     )
 }
-pub(super) fn binding(
-    value: &sqlx::sqlite::SqliteRow,
-) -> Result<RestoredExecutionBinding, ApiError> {
+pub(super) fn binding(value: &crate::MetadataRow) -> Result<RestoredExecutionBinding, ApiError> {
     Ok(RestoredExecutionBinding {
         target_id: uuid(value, "target_id")?,
         source_execution_id: uuid(value, "source_execution_id")?,
@@ -73,13 +68,13 @@ pub(super) fn binding(
     })
 }
 async fn settle(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     r: &StoredRestoration,
     state: OperationState,
     error: Option<ApiError>,
 ) -> Result<(), ApiError> {
     let value: String = sqlx::query_scalar(
-        "SELECT payload FROM operations WHERE id=? AND kind='snapshot_restore' AND resource_id=?",
+        "SELECT payload FROM operations WHERE id=$1 AND kind='snapshot_restore' AND resource_id=$2",
     )
     .bind(r.operation_id.to_string())
     .bind(r.target.id.to_string())
@@ -93,7 +88,7 @@ async fn settle(
     op.state = state;
     op.error = error;
     op.finished_at = state.is_terminal().then(Utc::now);
-    sqlx::query("UPDATE operations SET state=?,payload=? WHERE id=?")
+    sqlx::query("UPDATE operations SET state=$1,payload=$2 WHERE id=$3")
         .bind(tag(&op.state)?)
         .bind(encode(&op)?)
         .bind(op.id.to_string())
@@ -107,14 +102,14 @@ fn same(a: &RuntimeHandle, b: &RuntimeHandle) -> bool {
 }
 
 pub(super) async fn require_unreferenced(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     snapshot: Uuid,
 ) -> Result<(), ApiError> {
     super::rootfs_restorations::require_unreferenced(tx, snapshot).await?;
     super::templates::require_unreferenced(tx, snapshot).await?;
     let retained: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM snapshot_restorations WHERE snapshot_id=? AND collected=0)
-          OR EXISTS(SELECT 1 FROM volume_snapshot_restorations WHERE snapshot_id=? AND phase NOT IN('active','discarded'))",
+        "SELECT EXISTS(SELECT 1 FROM snapshot_restorations WHERE snapshot_id=$1 AND collected=0)
+          OR EXISTS(SELECT 1 FROM volume_snapshot_restorations WHERE snapshot_id=$2 AND phase NOT IN('active','discarded'))",
     )
     .bind(snapshot.to_string())
     .bind(snapshot.to_string())
@@ -130,11 +125,11 @@ pub(super) async fn require_unreferenced(
     Ok(())
 }
 pub(super) async fn observe(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     stored: &StoredSandbox,
 ) -> Result<(), ApiError> {
     super::rootfs_restorations::observe(tx, stored).await?;
-    let Some(value) = sqlx::query("SELECT * FROM snapshot_restorations WHERE target_id=?")
+    let Some(value) = sqlx::query("SELECT * FROM snapshot_restorations WHERE target_id=$1")
         .bind(stored.sandbox.id.to_string())
         .fetch_optional(&mut **tx)
         .await
@@ -167,7 +162,7 @@ pub(super) async fn observe(
 
 impl Store {
     pub async fn restoration(&self, target: Uuid) -> Result<Option<StoredRestoration>, ApiError> {
-        sqlx::query("SELECT * FROM snapshot_restorations WHERE target_id=?")
+        sqlx::query("SELECT * FROM snapshot_restorations WHERE target_id=$1")
             .bind(target.to_string())
             .fetch_optional(&self.pool)
             .await
@@ -180,7 +175,7 @@ impl Store {
         &self,
         id: Uuid,
     ) -> Result<Option<RestoredExecutionBinding>, ApiError> {
-        sqlx::query("SELECT * FROM restored_execution_bindings WHERE execution_id=?")
+        sqlx::query("SELECT * FROM restored_execution_bindings WHERE execution_id=$1")
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await
@@ -218,7 +213,7 @@ impl Store {
             .restoration(target)
             .await?
             .ok_or_else(|| not_found("restoration"))?;
-        let rows=sqlx::query("SELECT b.source_execution_id,e.payload FROM restored_execution_bindings b JOIN executions e ON e.id=b.execution_id WHERE b.target_id=? ORDER BY b.source_execution_id").bind(target.to_string()).fetch_all(&self.pool).await.map_err(db)?;
+        let rows=sqlx::query("SELECT b.source_execution_id,e.payload FROM restored_execution_bindings b JOIN executions e ON e.id=b.execution_id WHERE b.target_id=$1 ORDER BY b.source_execution_id").bind(target.to_string()).fetch_all(&self.pool).await.map_err(db)?;
         let executions = rows
             .iter()
             .map(|r| {
@@ -244,7 +239,7 @@ impl Store {
         key: &str,
     ) -> Result<SnapshotRestored, ApiError> {
         let target = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         if let Some(prior) = reserve(
             &mut tx,
             &format!("snapshots:{snapshot}:restore"),
@@ -272,7 +267,7 @@ impl Store {
             ));
         }
         let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM snapshot_restorations WHERE snapshot_id=?)",
+            "SELECT EXISTS(SELECT 1 FROM snapshot_restorations WHERE snapshot_id=$1)",
         )
         .bind(snapshot.to_string())
         .fetch_one(&mut *tx)
@@ -322,13 +317,13 @@ impl Store {
         )
         .await?;
         super::isolated::insert_scope(&mut tx, target, None, requested).await?;
-        sqlx::query("UPDATE operations SET kind='snapshot_restore' WHERE id=?")
+        sqlx::query("UPDATE operations SET kind='snapshot_restore' WHERE id=$1")
             .bind(created.operation.id.to_string())
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        sqlx::query("INSERT INTO snapshot_restorations(snapshot_id,target_id,operation_id,target_payload) VALUES(?,?,?,?)").bind(snapshot.to_string()).bind(target.to_string()).bind(created.operation.id.to_string()).bind(encode(&created.sandbox)?).execute(&mut *tx).await.map_err(db)?;
-        let candidates=sqlx::query("SELECT c.*,b.agent_id,b.agent_sandbox_id,b.event_offset FROM snapshot_execution_candidates c LEFT JOIN restored_execution_bindings b ON b.execution_id=c.source_execution_id WHERE c.snapshot_id=? ORDER BY c.source_execution_id").bind(snapshot.to_string()).fetch_all(&mut *tx).await.map_err(db)?;
+        sqlx::query("INSERT INTO snapshot_restorations(snapshot_id,target_id,operation_id,target_payload) VALUES($1,$2,$3,$4)").bind(snapshot.to_string()).bind(target.to_string()).bind(created.operation.id.to_string()).bind(encode(&created.sandbox)?).execute(&mut *tx).await.map_err(db)?;
+        let candidates=sqlx::query("SELECT c.*,b.agent_id,b.agent_sandbox_id,b.event_offset FROM snapshot_execution_candidates c LEFT JOIN restored_execution_bindings b ON b.execution_id=c.source_execution_id WHERE c.snapshot_id=$1 ORDER BY c.source_execution_id").bind(snapshot.to_string()).fetch_all(&mut *tx).await.map_err(db)?;
         for value in candidates {
             let previous: Execution = decode(value.try_get("payload").map_err(db)?)?;
             let source_id = uuid(&value, "source_execution_id")?;
@@ -371,8 +366,8 @@ impl Store {
                 reason: Some("retained execution awaiting authenticated target observation".into()),
                 ..previous
             };
-            sqlx::query("INSERT INTO executions(id,sandbox_id,state,payload,spec) VALUES(?,?,'unknown',?,?)").bind(execution.id.to_string()).bind(target.to_string()).bind(encode(&execution)?).bind(value.try_get::<&str,_>("spec").map_err(db)?).execute(&mut *tx).await.map_err(db)?;
-            sqlx::query("INSERT INTO restored_execution_bindings(execution_id,target_id,source_execution_id,agent_id,agent_sandbox_id,event_offset) VALUES(?,?,?,?,?,?)").bind(execution.id.to_string()).bind(target.to_string()).bind(source_id.to_string()).bind(agent_id.to_string()).bind(agent_sandbox.to_string()).bind(offset).execute(&mut *tx).await.map_err(db)?;
+            sqlx::query("INSERT INTO executions(id,sandbox_id,state,payload,spec) VALUES($1,$2,'unknown',$3,$4)").bind(execution.id.to_string()).bind(target.to_string()).bind(encode(&execution)?).bind(value.try_get::<&str,_>("spec").map_err(db)?).execute(&mut *tx).await.map_err(db)?;
+            sqlx::query("INSERT INTO restored_execution_bindings(execution_id,target_id,source_execution_id,agent_id,agent_sandbox_id,event_offset) VALUES($1,$2,$3,$4,$5,$6)").bind(execution.id.to_string()).bind(target.to_string()).bind(source_id.to_string()).bind(agent_id.to_string()).bind(agent_sandbox.to_string()).bind(offset).execute(&mut *tx).await.map_err(db)?;
             super::templates::copy_startup_continuation(
                 &mut tx,
                 source.sandbox.id,
@@ -385,10 +380,10 @@ impl Store {
         self.restored(target).await
     }
     pub async fn begin_restoration(&self, target: Uuid) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let r = load(&mut tx, target).await?;
         let current = super::isolated::source(&mut tx, target).await?;
-        let value: String = sqlx::query_scalar("SELECT payload FROM operations WHERE id=?")
+        let value: String = sqlx::query_scalar("SELECT payload FROM operations WHERE id=$1")
             .bind(r.operation_id.to_string())
             .fetch_one(&mut *tx)
             .await
@@ -414,7 +409,7 @@ impl Store {
                 "restoration target is no longer accepting dispatch",
             ));
         }
-        sqlx::query("UPDATE snapshot_restorations SET dispatched=1 WHERE target_id=?")
+        sqlx::query("UPDATE snapshot_restorations SET dispatched=1 WHERE target_id=$1")
             .bind(target.to_string())
             .execute(&mut *tx)
             .await
@@ -427,7 +422,7 @@ impl Store {
         target: Uuid,
         handle: &RuntimeHandle,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let r = load(&mut tx, target).await?;
         if !r.dispatched
             || r.collected
@@ -440,13 +435,13 @@ impl Store {
                 "restoration runtime handle differs from its original target",
             ));
         }
-        sqlx::query("UPDATE snapshot_restorations SET runtime_handle=? WHERE target_id=?")
+        sqlx::query("UPDATE snapshot_restorations SET runtime_handle=$1 WHERE target_id=$2")
             .bind(encode(handle)?)
             .bind(target.to_string())
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        sqlx::query("UPDATE sandboxes SET handle=? WHERE id=?")
+        sqlx::query("UPDATE sandboxes SET handle=$1 WHERE id=$2")
             .bind(encode(handle)?)
             .bind(target.to_string())
             .execute(&mut *tx)
@@ -459,7 +454,7 @@ impl Store {
         target: Uuid,
         handle: &RuntimeHandle,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let r = load(&mut tx, target).await?;
         let mut stored = super::isolated::source(&mut tx, target).await?;
         if !r.dispatched
@@ -481,13 +476,13 @@ impl Store {
         stored.sandbox.cleanup = CleanupState::Pending;
         stored.sandbox.observed_at = Some(Utc::now());
         stored.sandbox.reason = None;
-        sqlx::query("UPDATE snapshot_restorations SET active=1 WHERE target_id=?")
+        sqlx::query("UPDATE snapshot_restorations SET active=1 WHERE target_id=$1")
             .bind(target.to_string())
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        sqlx::query("UPDATE sandboxes SET state='running',cleanup='pending',ever_running=1,payload=? WHERE id=?").bind(encode(&stored.sandbox)?).bind(target.to_string()).execute(&mut *tx).await.map_err(db)?;
-        let rows=sqlx::query("SELECT e.payload FROM executions e JOIN restored_execution_bindings b ON b.execution_id=e.id WHERE b.target_id=?").bind(target.to_string()).fetch_all(&mut *tx).await.map_err(db)?;
+        sqlx::query("UPDATE sandboxes SET state='running',cleanup='pending',ever_running=1,payload=$1 WHERE id=$2").bind(encode(&stored.sandbox)?).bind(target.to_string()).execute(&mut *tx).await.map_err(db)?;
+        let rows=sqlx::query("SELECT e.payload FROM executions e JOIN restored_execution_bindings b ON b.execution_id=e.id WHERE b.target_id=$1").bind(target.to_string()).fetch_all(&mut *tx).await.map_err(db)?;
         for value in rows {
             let mut e: Execution = decode(value.try_get("payload").map_err(db)?)?;
             if e.state.is_terminal() {
@@ -495,7 +490,7 @@ impl Store {
             }
             e.state = ExecutionState::Running;
             e.reason = None;
-            sqlx::query("UPDATE executions SET state='running',payload=? WHERE id=?")
+            sqlx::query("UPDATE executions SET state='running',payload=$1 WHERE id=$2")
                 .bind(encode(&e)?)
                 .bind(e.id.to_string())
                 .execute(&mut *tx)
@@ -507,9 +502,9 @@ impl Store {
     }
     /// Worker calls this only for undispatched intent or a positive backend close.
     pub async fn restoration_collected(&self, target: Uuid) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         load(&mut tx, target).await?;
-        sqlx::query("UPDATE snapshot_restorations SET collected=1,active=0 WHERE target_id=?")
+        sqlx::query("UPDATE snapshot_restorations SET collected=1,active=0 WHERE target_id=$1")
             .bind(target.to_string())
             .execute(&mut *tx)
             .await
@@ -517,7 +512,7 @@ impl Store {
         tx.commit().await.map_err(db)
     }
     pub async fn restoration_failed(&self, target: Uuid, error: &ApiError) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let r = load(&mut tx, target).await?;
         if r.active {
             return Err(conflict(
@@ -529,7 +524,7 @@ impl Store {
         if current.sandbox.cleanup != CleanupState::Complete {
             current.sandbox.state = SandboxState::Failed;
             current.sandbox.reason = Some(error.message.clone());
-            sqlx::query("UPDATE sandboxes SET state='failed',payload=? WHERE id=?")
+            sqlx::query("UPDATE sandboxes SET state='failed',payload=$1 WHERE id=$2")
                 .bind(encode(&current.sandbox)?)
                 .bind(target.to_string())
                 .execute(&mut *tx)

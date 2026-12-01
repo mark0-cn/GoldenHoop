@@ -2,7 +2,7 @@ use super::*;
 type Transaction<'a> = sqlx::Transaction<'a, sqlx::Sqlite>;
 
 fn optional_json(
-    row: &sqlx::sqlite::SqliteRow,
+    row: &crate::MetadataRow,
     field: &str,
 ) -> Result<Option<serde_json::Value>, ApiError> {
     row.try_get::<Option<&str>, _>(field)
@@ -47,7 +47,7 @@ pub(crate) async fn load_volume(
     id: Uuid,
     installation: Uuid,
 ) -> Result<StoredManagedVolume, ApiError> {
-    let row = sqlx::query("SELECT * FROM managed_volumes WHERE id=?")
+    let row = sqlx::query("SELECT * FROM managed_volumes WHERE id=$1")
         .bind(id.to_string())
         .fetch_optional(&mut **tx)
         .await
@@ -122,7 +122,7 @@ pub(super) async fn load_attachment(
     id: Uuid,
     installation: Uuid,
 ) -> Result<StoredVolumeAttachment, ApiError> {
-    let row = sqlx::query("SELECT * FROM managed_volume_attachments WHERE id=?")
+    let row = sqlx::query("SELECT * FROM managed_volume_attachments WHERE id=$1")
         .bind(id.to_string())
         .fetch_optional(&mut **tx)
         .await
@@ -182,7 +182,7 @@ pub(super) async fn require_closed_attachments(
     installation: Uuid,
 ) -> Result<(), ApiError> {
     let open: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM managed_volume_attachments WHERE volume_id=? AND closed=0)",
+        "SELECT EXISTS(SELECT 1 FROM managed_volume_attachments WHERE volume_id=$1 AND closed=0)",
     )
     .bind(id.to_string())
     .fetch_one(&mut **tx)
@@ -194,7 +194,7 @@ pub(super) async fn require_closed_attachments(
         ));
     }
     let ids: Vec<String> =
-        sqlx::query_scalar("SELECT id FROM managed_volume_attachments WHERE volume_id=?")
+        sqlx::query_scalar("SELECT id FROM managed_volume_attachments WHERE volume_id=$1")
             .bind(id.to_string())
             .fetch_all(&mut **tx)
             .await
@@ -214,7 +214,7 @@ pub(super) async fn require_target(
     tx: &mut Transaction<'_>,
     request: &ManagedVolumeAttachment,
 ) -> Result<(), ApiError> {
-    let row = sqlx::query("SELECT * FROM sandboxes WHERE id=?")
+    let row = sqlx::query("SELECT * FROM sandboxes WHERE id=$1")
         .bind(request.target.to_string())
         .fetch_optional(&mut **tx)
         .await
@@ -243,14 +243,14 @@ pub(super) async fn close_attachment(
 ) -> Result<(), ApiError> {
     if !value.closing {
         if value.dispatched {
-            sqlx::query("UPDATE managed_volume_attachments SET closing=1 WHERE id=?")
+            sqlx::query("UPDATE managed_volume_attachments SET closing=1 WHERE id=$1")
                 .bind(value.request.attachment.to_string())
                 .execute(&mut **tx)
                 .await
                 .map_err(db)?;
         } else {
             sqlx::query(
-                "UPDATE managed_volume_attachments SET closing=1,closed=1,collection=? WHERE id=?",
+                "UPDATE managed_volume_attachments SET closing=1,closed=1,collection=$1 WHERE id=$2",
             )
             .bind(encode(&never_dispatched(&value.request.fingerprint()?))?)
             .bind(value.request.attachment.to_string())
@@ -268,7 +268,7 @@ pub(super) async fn close_volume_attachments(
     installation: Uuid,
 ) -> Result<(), ApiError> {
     let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM managed_volume_attachments WHERE volume_id=? AND closed=0",
+        "SELECT id FROM managed_volume_attachments WHERE volume_id=$1 AND closed=0",
     )
     .bind(id.to_string())
     .fetch_all(&mut **tx)

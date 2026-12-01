@@ -2,7 +2,7 @@ use super::*;
 use goldenhoop_runtime::RootfsPinObservation;
 
 pub(super) async fn retire_version(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     value: &mut StoredTemplateVersion,
     error: Option<ApiError>,
     publication_state: OperationState,
@@ -18,7 +18,7 @@ pub(super) async fn retire_version(
         OperationState::Running,
     )
     .await?;
-    sqlx::query("UPDATE templates SET current_version=NULL WHERE id=? AND current_version=?")
+    sqlx::query("UPDATE templates SET current_version=NULL WHERE id=$1 AND current_version=$2")
         .bind(value.pin.template.to_string())
         .bind(value.pin.version.to_string())
         .execute(&mut **tx)
@@ -48,7 +48,7 @@ impl Store {
         key: &str,
     ) -> Result<Operation, ApiError> {
         let id = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let scope = format!("template-versions:{version}:retire");
         if let Some(previous) = reserve(&mut tx, &scope, key, "retire", id).await? {
             let value = operation(&mut tx, previous, version, "template_version_retire").await?;
@@ -57,7 +57,7 @@ impl Store {
         }
         let mut value = load_version(&mut tx, version).await?;
         let op = retire_version(&mut tx, &mut value, None, OperationState::Cancelled).await?;
-        sqlx::query("UPDATE idempotency SET resource_id=? WHERE scope=? AND client_key=?")
+        sqlx::query("UPDATE idempotency SET resource_id=$1 WHERE scope=$2 AND client_key=$3")
             .bind(op.id.to_string())
             .bind(scope)
             .bind(key)
@@ -69,7 +69,7 @@ impl Store {
     }
     pub async fn retire_template(&self, template: Uuid, key: &str) -> Result<Operation, ApiError> {
         let id = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let scope = format!("templates:{template}:retire");
         if let Some(previous) = reserve(&mut tx, &scope, key, "retire", id).await? {
             let value = operation(&mut tx, previous, template, "template_retire").await?;
@@ -78,7 +78,7 @@ impl Store {
         }
         let catalog = load_template(&mut tx, template).await?;
         if let Some(previous) = catalog.retire_operation {
-            sqlx::query("UPDATE idempotency SET resource_id=? WHERE scope=? AND client_key=?")
+            sqlx::query("UPDATE idempotency SET resource_id=$1 WHERE scope=$2 AND client_key=$3")
                 .bind(previous.to_string())
                 .bind(scope)
                 .bind(key)
@@ -98,7 +98,7 @@ impl Store {
         )
         .await?;
         sqlx::query(
-            "UPDATE templates SET current_version=NULL,retired=1,retire_operation=? WHERE id=?",
+            "UPDATE templates SET current_version=NULL,retired=1,retire_operation=$1 WHERE id=$2",
         )
         .bind(id.to_string())
         .bind(template.to_string())
@@ -106,7 +106,7 @@ impl Store {
         .await
         .map_err(db)?;
         let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM template_versions WHERE template_id=? AND phase!='closed' ORDER BY id",
+            "SELECT id FROM template_versions WHERE template_id=$1 AND phase!='closed' ORDER BY id",
         )
         .bind(template.to_string())
         .fetch_all(&mut *tx)
@@ -140,7 +140,7 @@ impl Store {
         version: Uuid,
         observed: &RootfsPinObservation,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut value = load_version(&mut tx, version).await?;
         observed.require_closed(&value.pin)?;
         if value.phase == TemplateVersionPhase::Closed {
@@ -176,7 +176,7 @@ impl Store {
         .await?;
         let catalog = load_template(&mut tx, value.pin.template).await?;
         if let Some(id) = catalog.retire_operation {
-            let outstanding: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM template_versions WHERE template_id=? AND phase!='closed')")
+            let outstanding: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM template_versions WHERE template_id=$1 AND phase!='closed')")
                 .bind(catalog.id.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
             if !outstanding {
                 settle_operation(
