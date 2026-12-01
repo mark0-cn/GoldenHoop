@@ -1,5 +1,15 @@
 # Progress
 
+The [focused gVisor volume run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46609047324)
+verified driver registration and reached the public case. The stored
+[failure receipt](evidence/m5-kubernetes-gvisor-volumes-46609047324-failed.json)
+matches all 619 source fingerprints at `1b84304` and confirms fixture
+cleanup. PostgreSQL reproduced the first mounted sandbox's SQL error:
+the attachment conflict query expected five parameters and supplied
+four. That query now binds the target once and checks both the original
+backing and the target mount name. The dedicated volume job will repeat
+the actual PVC lifecycle on the fix before the combined stage is rerun.
+
 The [first combined M5 run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46605279950)
 reached CSI driver startup, but the kubelet briefly reported a null
 `CSINode.spec.drivers` list. The fixture raised before its receipt could
