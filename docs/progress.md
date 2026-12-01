@@ -1,5 +1,14 @@
 # Progress
 
+The [first combined M5 run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46605279950)
+reached CSI driver startup, but the kubelet briefly reported a null
+`CSINode.spec.drivers` list. The fixture raised before its receipt could
+be written, so that run does not establish CSI volume acceptance.
+The fixture now keeps waiting for the exact driver and original node ID
+and saves a report on unexpected setup errors. A change to the CSI
+fixture triggers its focused job; rerun the combined gate only after its
+remaining failures are understood.
+
 All four targeted jobs passed on exact source `bd3a8bf`: ordinary CI,
 [public Kata](evidence/m5-kubernetes-kata-public-46600572969.json),
 [private Firecracker](evidence/m5-kubernetes-firecracker-46600573182.json)

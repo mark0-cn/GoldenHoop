@@ -2,6 +2,11 @@ name: Kubernetes gVisor stage contracts
 on:
   workflow_call:
   workflow_dispatch:
+  push:
+    branches:
+      - 'codex/m5-kubernetes-lifecycle-*'
+    paths:
+      - 'tests/kubernetes_stage_csi.py'
 permissions:
   contents: read
 jobs:
@@ -11,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cases: [lifecycle, volumes]
+        cases: ${{ fromJSON(github.event_name == 'push' && '["volumes"]' || '["lifecycle","volumes"]') }}
     env:
       CASES: ${{ matrix.cases }}
       OWNER: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.cases }}
