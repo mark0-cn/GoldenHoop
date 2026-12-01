@@ -1,5 +1,12 @@
 # Progress
 
+The combined M6 stage passed for 9d2fcce and the same commit was
+fast-forwarded to main. The verified v0.1.0-alpha.1 prerelease publishes
+the accepted Linux single-host and Kubernetes packages, benchmark, and
+stage report. GitHub readback confirmed the tag, all nine asset digests,
+and the original report from stage run 46698099497. See the release
+manifest and coverage notes for the tested profiles.
+
 The optional Linux NVIDIA guest probe checks device exposure and CUDA
 enumeration, writes a sentinel on each requested device, runs a fixed
 challenge kernel, checks memory readback and closes the original CUDA
@@ -36,6 +43,27 @@ or altered count. This increment does not advertise hardware support.
 Windows workspace Clippy and the Linux workspace suite with two test
 threads passed. The owned build container and its scratch directory
 were collected. These checks did not use an NVIDIA device.
+
+The first combined M6 attempt on `1fdf191` found two distinct Firecracker
+failures. The [verified failure receipts](evidence/m6-stage-46677276309-firecracker-failures.json)
+bind 635 native and 445 Kubernetes inputs to their original Git blobs.
+The packaged native fixture hit systemd's start limit during retirement
+with the original mount namespace descriptor still held. It now resets
+only its stopped, owned unit before the planned retirement start and
+checks that the descriptor is unchanged. The shipped rate limit remains
+in force.
+
+A Kubernetes guest reached its deadline while the control worker was
+awaiting inspection. The worker treated the missing runtime as a fault
+even after the node had collected it. The worker now rechecks the durable
+termination intent before classifying that observation. A local test
+reproduced the failure on the old logic, then passed with the repair:
+unexpected early loss still fails, and deadline collection remains pending
+until removal of the original runtime succeeds. All 57 control library
+tests passed. [OpenSandbox's pinned expiry handling](https://github.com/opensandbox-group/OpenSandbox/blob/8af823ed83f71209772d334df73626f90dd72496/server/opensandbox_server/services/k8s/batchsandbox_provider.py#L1146-L1166)
+likewise gives expiry a distinct terminal reason. GoldenHoop requires its
+own confirmed collection. Both repairs require the focused packaged
+hardware checks and the same-revision combined acceptance before release.
 
 All six focused jobs on `807ca63` passed. The
 [actual KVM upgrade receipt](evidence/m6-kvm-upgrade-46670765393-verified.json)

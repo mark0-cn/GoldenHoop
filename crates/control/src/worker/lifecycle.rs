@@ -223,6 +223,19 @@ impl Worker {
                     .await;
             }
             None | Some(ObservedState::Missing | ObservedState::Exited) => {
+                // The native owner can honor the deadline while inspect is
+                // in flight. Resolve current closure intent before deciding
+                // that a disappeared runtime was an unexpected failure.
+                if self.store.effective_desired(id).await? == DesiredState::Terminated {
+                    return self
+                        .stop(
+                            stored,
+                            driver,
+                            "sandbox deadline or termination requested",
+                            ExecutionState::Cancelled,
+                        )
+                        .await;
+                }
                 let reason = match &observation {
                     Some(observation) if observation.state == ObservedState::Exited => format!(
                         "runtime exited before a terminal result was collected; exit_code={:?}, oom_killed={:?}",
@@ -746,6 +759,178 @@ fn workload_projection(request: &CreateSandbox) -> CreateSandbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use async_trait::async_trait;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct ClosingRuntime {
+        profile: RuntimeProfile,
+        original: Uuid,
+        inspect_deadline: Option<chrono::DateTime<Utc>>,
+        inspected: AtomicBool,
+        collections: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl RuntimeDriver for ClosingRuntime {
+        async fn probe(&self) -> RuntimeProfile {
+            self.profile.clone()
+        }
+        async fn create(&self, _: &Sandbox, _: &CreateSandbox) -> Result<RuntimeHandle, ApiError> {
+            panic!("an observed sandbox must not be recreated")
+        }
+        async fn inspect(&self, handle: &RuntimeHandle) -> Result<RuntimeObservation, ApiError> {
+            assert_eq!(handle.sandbox_id, self.original);
+            assert!(!self.inspected.swap(true, Ordering::SeqCst));
+            if let Some(deadline) = self.inspect_deadline {
+                let remaining = (deadline - Utc::now()).to_std().unwrap();
+                tokio::time::sleep(remaining + std::time::Duration::from_millis(10)).await;
+            }
+            Ok(RuntimeObservation {
+                state: ObservedState::Missing,
+                exit_code: None,
+                oom_killed: None,
+                observed_at: Utc::now(),
+            })
+        }
+        async fn remove(&self, handle: &RuntimeHandle) -> Result<(), ApiError> {
+            assert_eq!(handle.sandbox_id, self.original);
+            if self.collections.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(ApiError::new(
+                    ErrorCode::BackendUnavailable,
+                    "original runtime collection is not yet confirmed",
+                ));
+            }
+            Ok(())
+        }
+        async fn discover(&self) -> Result<Vec<RuntimeHandle>, ApiError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[async_trait]
+    impl goldenhoop_runtime::AgentTransport for ClosingRuntime {
+        async fn rpc(
+            &self,
+            _: &RuntimeHandle,
+            _: &AgentRequest,
+        ) -> Result<AgentResponse, ApiError> {
+            panic!("a missing sandbox must not receive agent requests")
+        }
+    }
+
+    #[async_trait]
+    impl WorkerDriver for ClosingRuntime {
+        async fn profile_snapshot(&self) -> RuntimeProfile {
+            self.profile.clone()
+        }
+        async fn reap_expired(&self) -> Result<Vec<Uuid>, ApiError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_runtime_that_disappears_during_inspection_at_its_deadline_is_collected_as_expired() {
+        for crosses_deadline in [false, true] {
+            let fixture = tempfile::tempdir().unwrap();
+            let store = Store::memory().await.unwrap();
+            let profile = RuntimeProfile {
+                id: "closing-fixture".into(),
+                placement: Placement::Local,
+                isolation: Isolation::Firecracker,
+                availability: Availability::Available,
+                capabilities: [Capability::Commands, Capability::NetworkIsolation].into(),
+                code_languages: Default::default(),
+                max_resources: ResourceLimits::default(),
+                max_ttl_seconds: 3600,
+                reason: None,
+            };
+            let mut request = CreateSandbox::new(&profile.id, "fixture");
+            request.ttl_seconds = if crosses_deadline { 3 } else { 3600 };
+            let created = store
+                .create_sandbox(&profile, &request, "create")
+                .await
+                .unwrap();
+            let id = created.sandbox.id;
+            let mut original = store.sandbox(id).await.unwrap();
+            original.sandbox.state = SandboxState::Starting;
+            original.handle = Some(RuntimeHandle {
+                sandbox_id: id,
+                profile: profile.id.clone(),
+                backend_ref: "original".into(),
+            });
+            store.observe(original.clone()).await.unwrap();
+            original.sandbox.state = SandboxState::Running;
+            store.observe(original).await.unwrap();
+            store
+                .finish_operations(id, "create", OperationState::Succeeded, None)
+                .await
+                .unwrap();
+
+            let driver = Arc::new(ClosingRuntime {
+                profile: profile.clone(),
+                original: id,
+                inspect_deadline: crosses_deadline.then_some(created.sandbox.expires_at),
+                inspected: AtomicBool::new(false),
+                collections: AtomicUsize::new(0),
+            });
+            let artifacts = goldenhoop_artifacts::BlobStore::local(
+                &fixture.path().join("blobs"),
+                store.installation_id(),
+            )
+            .unwrap();
+            let worker = Worker {
+                store: store.clone(),
+                drivers: HashMap::from([(
+                    profile.id.clone(),
+                    driver.clone() as Arc<dyn WorkerDriver>,
+                )]),
+                registration: WorkerRegistration {
+                    id: Uuid::new_v4(),
+                    endpoint: "http://127.0.0.1:1".into(),
+                    token: "closing-fixture-token".into(),
+                    heartbeat: Utc::now(),
+                    profiles: vec![profile],
+                },
+                locks: Mutex::new(HashMap::new()),
+                concurrency: Arc::new(Semaphore::new(1)),
+                cancellations: Mutex::new(HashMap::new()),
+                context_closures: Mutex::new(HashMap::new()),
+                artifacts,
+                artifact_concurrency: Arc::new(Semaphore::new(1)),
+                snapshot_concurrency: Arc::new(Semaphore::new(1)),
+                template_concurrency: Arc::new(Semaphore::new(1)),
+                network_controller_image: None,
+                network_options: None,
+                credentials: None,
+                network_tasks: Mutex::new(HashMap::new()),
+            };
+            assert_eq!(
+                worker.reconcile(id).await.unwrap_err().code,
+                ErrorCode::BackendUnavailable
+            );
+            let pending = store.sandbox(id).await.unwrap();
+            worker.reconcile(id).await.unwrap();
+            let collected = store.sandbox(id).await.unwrap();
+            store.close().await;
+            drop(worker);
+            fixture.close().unwrap();
+
+            assert!(driver.inspected.load(Ordering::SeqCst));
+            assert_eq!(driver.collections.load(Ordering::SeqCst), 2);
+            assert_eq!(pending.sandbox.cleanup, CleanupState::Pending);
+            assert_eq!(collected.sandbox.cleanup, CleanupState::Complete);
+            assert_eq!(
+                (pending.sandbox.state, collected.sandbox.state),
+                if crosses_deadline {
+                    assert_eq!(collected.sandbox.desired_state, DesiredState::Terminated);
+                    (SandboxState::Stopping, SandboxState::Terminated)
+                } else {
+                    (SandboxState::Failed, SandboxState::Failed)
+                }
+            );
+        }
+    }
 
     #[test]
     fn host_credential_capability_is_checked_before_runtime_projection() {
