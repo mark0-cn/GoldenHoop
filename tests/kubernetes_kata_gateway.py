@@ -5,13 +5,14 @@ from pathlib import Path
 import time
 from types import SimpleNamespace
 from urllib.request import Request
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from postgres_metadata_contract import Contract as PostgresContract
 
 
 PROFILE = "kubernetes-kata"
 TASK_LIMIT = 96
+NATIVE_COLLECTION_TIMEOUT_SECONDS = 160
 MIB = 1024 * 1024
 SCHEMA = Path(__file__).resolve().parents[1] / "crates/kubernetes/src/allocation-journal-v1.sql"
 
@@ -73,6 +74,15 @@ class KataGateway(PostgresContract):
         assert len(raw) <= 1_048_576
         return [json.loads(line[6:]) for line in raw.splitlines() if line.startswith(b"data: ")]
 
+    def collection_record(self, identity):
+        sandbox = UUID(identity)
+        install = UUID(self.installation)
+        return self.pg.query(
+            "SELECT phase, COALESCE(collection #>> '{status,kataCollection}','')"
+            " FROM goldenhoop_kube_allocations_v1"
+            f" WHERE installation_id='{install}' AND sandbox_id='{sandbox}' AND generation=1"
+        )
+
     def verify(self, cluster, namespace, image, config):
         self.kubernetes_config.write_text(json.dumps(config), encoding="utf-8")
         worker_log = self.worker_ready()
@@ -103,6 +113,29 @@ class KataGateway(PostgresContract):
             sample = node("sh", "-ec", 'if test -r "$1"; then cat "$1"; fi', "fixture", f"/proc/{qemu}/stat")
             assert not sample or int(sample.rsplit(") ", 1)[1].split()[19]) != qemu_start
 
+        def collection_snapshot(identity, original):
+            name, _, _, uid, sandbox_id, _, _ = original
+            raw = k("-n", namespace, "get", "podallocation", name, "-o", "json", "--ignore-not-found")
+            record = json.loads(raw) if raw else {}
+            metadata, status = record.get("metadata", {}), record.get("status", {})
+            pod = k("-n", namespace, "get", "pod", name, "-o", "name", "--ignore-not-found")
+            cri = json.loads(node("crictl", "pods", "--label", f"io.kubernetes.pod.uid={uid}", "-o", "json"))
+            runtime = node("sh", "-ec", 'test ! -e "$1" || printf present', "fixture", f"/run/kata/{sandbox_id}")
+            info = {"allocation": name, "pod": pod, "phase": status.get("phase"),
+                    "finalizers": metadata.get("finalizers"), "deletion": metadata.get("deletionTimestamp"),
+                    "nativeCollection": status.get("kataCollection"), "criSandboxes": len(cri.get("items", [])),
+                    "kataRuntimeDirectory": bool(runtime), "journal": self.collection_record(identity)}
+            print(json.dumps({"kataCollection": info}), flush=True)
+        def report_collection(identity, original):
+            try:
+                collection_snapshot(identity, original)
+                log = replacement_log.read_text(encoding="utf-8")[-3000:]
+            except Exception as error:
+                log = f"Collection diagnostics unavailable: {type(error).__name__}"
+            for secret in (self.pg.password, self.token, self.artifact_fixture.secret, self.artifact_fixture.access):
+                log = log.replace(secret, "[redacted]")
+            print(log, flush=True)
+
         body, create_key, created = self.create_sandbox(image, 240)
         identity = created["sandbox"]["id"]
         original = allocation(identity)
@@ -122,7 +155,7 @@ class KataGateway(PostgresContract):
         self.pg.lose_worker_session()
         assert self.processes["worker"].wait(timeout=18) != 0
         assert "PostgreSQL worker session lost" in worker_log.read_text(encoding="utf-8")
-        self.worker_ready()
+        replacement_log = self.worker_ready()
         completed = self.observe(exec_path, lambda result: result["finished_at"] is not None, 40)
         assert completed["state"] == "succeeded" and completed["exit_code"] == 0, completed
         assert completed["cleanup"] == "complete" and allocation(identity) == original
@@ -135,8 +168,28 @@ class KataGateway(PostgresContract):
         self.launch_pg("api", use_environment=True)
         replay = self.request("POST", "/v1/sandboxes", body, create_key)
         assert replay["sandbox"]["id"] == identity and replay["operation"]["id"] == created["operation"]["id"]
-        self.wait_operation(self.request("DELETE", sandbox, key=uuid4().hex)["id"])
-        gone(original)
+        deletion = self.request("DELETE", sandbox, key=uuid4().hex)
+        wait_started = time.monotonic()
+        sampled = False
+
+        def collected(operation):
+            nonlocal sampled
+            if operation["state"] in ("failed", "cancelled"):
+                raise AssertionError(operation)
+            if operation["state"] == "succeeded":
+                return True
+            if not sampled and time.monotonic() - wait_started >= 35:
+                report_collection(identity, original)
+                sampled = True
+            return False
+
+        try:
+            self.observe(f'/v1/operations/{deletion["id"]}', collected, NATIVE_COLLECTION_TIMEOUT_SECONDS)
+            gone(original)
+            assert self.collection_record(identity) == "acknowledged|native"
+        except Exception:
+            report_collection(identity, original)
+            raise
         download = Request(self.base + artifact_path + "/content",
                            headers={"authorization": f"Bearer {self.token}"})
         with self.client.open(download, timeout=25) as response:
@@ -147,9 +200,14 @@ class KataGateway(PostgresContract):
         _, _, expiring = self.create_sandbox(image, 60)
         expiry_id = expiring["sandbox"]["id"]
         expired = allocation(expiry_id)
-        self.observe(f"/v1/sandboxes/{expiry_id}",
-                     lambda record: record["state"] == "terminated" and record["cleanup"] == "complete", 120)
-        gone(expired)
+        try:
+            self.observe(f"/v1/sandboxes/{expiry_id}",
+                         lambda record: record["state"] == "terminated" and record["cleanup"] == "complete", 120)
+            gone(expired)
+            assert self.collection_record(expiry_id) == "acknowledged|native"
+        except Exception:
+            report_collection(expiry_id, expired)
+            raise
         for kind in ("podallocations", "pods"):
             assert not json.loads(k("-n", namespace, "get", kind, "-o", "json"))["items"]
         assert not self.bucket_keys()
