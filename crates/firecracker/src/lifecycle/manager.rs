@@ -1737,7 +1737,7 @@ async fn run_manager_inner(
         return Err(invalid("native manager executable mismatch").into());
     }
     let (lease, installed) = if let Some(namespace) = namespace {
-        let (lease, scope) = namespace.into_native_scope(cfg.installation_id, &cfg.data_root)?;
+        let (lease, scope) = namespace.into_native_scope(&cfg)?;
         (lease, Some(scope))
     } else {
         let lock = metadata::claim_installation(&cfg.data_root, cfg.installation_id)?;

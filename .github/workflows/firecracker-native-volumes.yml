@@ -5,6 +5,8 @@ on:
       - 'codex/m6-installation-*'
     paths:
       - 'tests/firecracker_installed_volume_manager.py'
+      - 'tests/firecracker_public_volume_contract.py'
+      - 'crates/firecracker/src/lifecycle/installation/**'
       - '.github/workflows/firecracker-native-volumes.yml'
   workflow_dispatch:
     inputs:
@@ -15,6 +17,7 @@ on:
           - full
           - public
           - installed
+          - installed-upgrade
         default: full
   workflow_call:
     inputs:
@@ -31,11 +34,12 @@ env:
   M4_IMAGE: goldenhoop-native-volume-guest:${{ github.run_id }}-${{ github.run_attempt }}
   M4_BUILDER: goldenhoop-native-volume-builder:${{ github.run_id }}-${{ github.run_attempt }}
   M4_LEGACY_VOLUME_SOURCE: 8cd6820eae018027e276aaca21e24757ebb1cf42
-  M4_TEST_SCOPE: ${{ inputs.scope || (github.event_name == 'push' && 'installed') || 'full' }}
+  PREVIOUS_MANAGER_SOURCE: 85761d5e1ed5bcc7075ef0b823aa5f192eb52d70
+  M4_TEST_SCOPE: ${{ inputs.scope || (github.event_name == 'push' && 'installed-upgrade') || 'full' }}
 jobs:
   kvm:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.scope == 'installed-upgrade' && 70 || github.event_name == 'push' && 70 || 45 }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -48,7 +52,7 @@ jobs:
         with:
           python-version: '3.11'
       - name: Verify the installed fixture can see its checkout from systemd's namespace
-        if: env.M4_TEST_SCOPE == 'installed'
+        if: env.M4_TEST_SCOPE == 'installed' || env.M4_TEST_SCOPE == 'installed-upgrade'
         shell: bash
         run: |
           set -euo pipefail
@@ -89,6 +93,24 @@ jobs:
           sha256sum "$legacy"
       - name: Build the production driver manager supervisor and backing harness
         run: cargo build --locked --release -p goldenhoop-firecracker --bin goldenhoop-firecracker --example native_volumes --example native_volume_barrier
+      - name: Build the original installed supervisor from its verified source revision
+        if: env.M4_TEST_SCOPE == 'installed-upgrade'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$PREVIOUS_MANAGER_SOURCE"
+          test "$(git rev-parse FETCH_HEAD)" = "$PREVIOUS_MANAGER_SOURCE"
+          scratch=$(mktemp -d "$RUNNER_TEMP/gh-m6-supervisor-src.XXXXXXXX")
+          trap 'root=$(realpath -- "$RUNNER_TEMP"); target=$(realpath -- "$scratch"); [[ "$target" == "$root"/gh-m6-supervisor-src.???????? && ! -L "$scratch" ]] && rm -rf -- "$target"' EXIT
+          git archive "$PREVIOUS_MANAGER_SOURCE" Cargo.toml Cargo.lock crates | tar -x -C "$scratch"
+          target="$scratch/target"
+          cargo build --locked --release --manifest-path "$scratch/Cargo.toml" \
+            --target-dir "$target" -p goldenhoop-firecracker --bin goldenhoop-firecracker
+          previous="$RUNNER_TEMP/gh-m6-supervisor-$M4_OWNER"
+          test ! -e "$previous" && test ! -L "$previous"
+          install -m 0500 "$target/release/goldenhoop-firecracker" "$previous"
+          ! cmp -s "$previous" target/release/goldenhoop-firecracker
+          sha256sum "$previous" target/release/goldenhoop-firecracker
       - name: Build the real REST gateway, native worker and prepared image producer
         run: cargo build --locked --release -p goldenhoop-control -p goldenhoop-images --bin goldenhoopd --bin goldenhoop-images
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -129,9 +151,14 @@ jobs:
           parent_namespace=$(readlink /proc/self/ns/mnt)
           original_namespace=$parent_namespace
           runner=(sudo -n unshare --mount --propagation private)
-          if [[ "$M4_TEST_SCOPE" == installed ]]; then
+          upgrade=()
+          if [[ "$M4_TEST_SCOPE" == installed || "$M4_TEST_SCOPE" == installed-upgrade ]]; then
             original_namespace=$(sudo -n readlink /proc/1/ns/mnt)
             runner=(sudo -n nsenter --mount=/proc/1/ns/mnt --wdns="$PWD" --)
+          fi
+          if [[ "$M4_TEST_SCOPE" == installed-upgrade ]]; then
+            upgrade=(--previous-manager-binary "$RUNNER_TEMP/gh-m6-supervisor-$M4_OWNER"
+                     --previous-manager-source "$PREVIOUS_MANAGER_SOURCE")
           fi
           "${runner[@]}" "$pythonLocation/bin/python3" -B "$PWD/tests/firecracker_native_volume_contract.py" \
             --binary "$PWD/target/release/goldenhoop-firecracker" \
@@ -141,7 +168,7 @@ jobs:
             --images-binary "$PWD/target/release/goldenhoop-images" \
             --legacy-volumes-binary "$RUNNER_TEMP/gh-native-format1-$M4_OWNER" \
             --legacy-volumes-source "$M4_LEGACY_VOLUME_SOURCE" \
-            --scope "$M4_TEST_SCOPE" \
+            --scope "$M4_TEST_SCOPE" "${upgrade[@]}" \
             --image "$M4_IMAGE" --builder-image "$M4_BUILDER" --owner "$M4_OWNER" \
             --original-mount-namespace "$original_namespace" \
             --source-commit "$GITHUB_SHA" --output "$PWD/evidence/firecracker-native-volumes.json"
@@ -156,6 +183,17 @@ jobs:
             rm -- "$legacy"
           fi
           test ! -e "$legacy" && test ! -L "$legacy"
+      - name: Collect the exact previous installed supervisor fixture binary
+        if: always() && env.M4_TEST_SCOPE == 'installed-upgrade'
+        shell: bash
+        run: |
+          set -euo pipefail
+          previous="$RUNNER_TEMP/gh-m6-supervisor-$M4_OWNER"
+          if [[ -e "$previous" ]]; then
+            [[ -f "$previous" && ! -L "$previous" ]]
+            rm -- "$previous"
+          fi
+          [[ ! -e "$previous" && ! -L "$previous" ]]
       - name: Collect exact owned images and verify absence
         if: always()
         shell: python
@@ -178,6 +216,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ env.M4_TEST_SCOPE == 'installed' && 'firecracker-installed-native-volumes' || 'firecracker-native-volumes' }}
+          name: ${{ env.M4_TEST_SCOPE == 'installed-upgrade' && 'firecracker-installed-supervisor-upgrade' || env.M4_TEST_SCOPE == 'installed' && 'firecracker-installed-native-volumes' || 'firecracker-native-volumes' }}
           path: evidence/*.json
           if-no-files-found: error

@@ -56,3 +56,21 @@ Require the `firecracker-installed-native-volumes` receipt with the
 candidate's source hashes, original namespace and mount IDs after
 manager recovery, continued guest I/O, closed original mount leases,
 actual descriptor removal and complete fixture collection.
+
+For the [stopped supervisor upgrade](firecracker-installation.md#upgrade-the-installed-supervisor):
+
+```sh
+gh workflow run firecracker-native-volumes.yml --ref <candidate-branch> -f scope=installed-upgrade
+```
+
+Require `firecracker-installed-supervisor-upgrade` on the candidate branch.
+It builds the earlier and candidate supervisor from their exact revisions.
+The previous supervisor must boot a KVM guest, write and flush the original
+volume, collect its VM and drain. Confirm the replacement admits work only
+under the original namespace, with a new epoch, the same backing file and
+store identity, and the original bytes visible to a fresh read-only KVM
+guest. Require refusal of a delayed request for the collected sandbox,
+actual cleanup of both generations and original descriptor retirement.
+Separate systemd refusal and cancellation evidence covers rollback before
+activation; this gate covers a supervisor change within a stable native
+volume format, not a guest snapshot or host migration.

@@ -205,8 +205,17 @@ def main():
     parser.add_argument('--original-mount-namespace', required=True)
     parser.add_argument('--legacy-volumes-binary', type=Path)
     parser.add_argument('--legacy-volumes-source')
-    parser.add_argument('--scope', choices=('full', 'public', 'installed'), default='full')
+    parser.add_argument('--previous-manager-binary', type=Path)
+    parser.add_argument('--previous-manager-source')
+    parser.add_argument('--scope', choices=('full', 'public', 'installed', 'installed-upgrade'), default='full')
     args = parser.parse_args()
+    installed = args.scope in ('installed', 'installed-upgrade')
+    upgrade = None
+    if args.scope == 'installed-upgrade':
+        assert args.previous_manager_source == '85761d5e1ed5bcc7075ef0b823aa5f192eb52d70' and args.previous_manager_binary
+        upgrade = (args.previous_manager_binary.resolve(strict=True), args.previous_manager_source)
+    else:
+        assert args.previous_manager_binary is None and args.previous_manager_source is None
     assert os.geteuid() == 0 and re.fullmatch(r'[0-9]+-[0-9]+', args.owner)
     assert re.fullmatch(r'[0-9a-f]{40}', args.source_commit)
     volume_binary = args.volumes_binary.resolve(strict=True)
@@ -221,7 +230,7 @@ def main():
         assert legacy_sha256 != digest(volume_binary)
     assert re.fullmatch(r'mnt:\[[0-9]+\]', args.original_mount_namespace)
     current_namespace = os.readlink('/proc/self/ns/mnt')
-    if args.scope == 'installed':
+    if installed:
         assert current_namespace == args.original_mount_namespace == os.readlink('/proc/1/ns/mnt'), (
             'prepare the owned staging mount before systemd copies the host namespace')
         boundary = 'owned bounded staging mount in the systemd host; installed kernel mount namespace for native effects'
@@ -236,7 +245,7 @@ def main():
         'tests/firecracker_manager_fixture.py', 'tests/rootfs_host_fixture.py',
         'tests/firecracker_public_volume_contract.py', 'tests/firecracker_prepared_volume_fixture.py',
         '.github/workflows/firecracker-native-volumes.yml']]
-    if args.scope == 'installed':
+    if installed:
         sources += [repo / name for name in ['tests/firecracker_installed_volume_manager.py',
                                              'packaging/systemd/goldenhoop-firecracker@.service']]
     sources += sorted(p for p in (repo / 'crates').rglob('*') if p.is_file() and '__pycache__' not in p.parts)
@@ -561,10 +570,12 @@ def main():
             capacity=dict(cpu_millis=2000, memory_bytes=2 * 1024**3, max_vms=2), max_ttl_seconds=300,
             native_volumes=dict(path=str(store), policy=policy),
             volume_snapshots=dict(store=dict(max_captures=2, max_bytes=256 * 1024**2), copy_timeout_seconds=45))
-        if args.scope in ('public', 'installed'):
+        if args.scope == 'public' or installed:
             report['scope'] = 'Authenticated REST volume lifecycle and prepared-image boot; private capture/restore and full M4-M6 are separate gates.'
-            if args.scope == 'installed':
+            if installed:
                 report['scope'] = 'Actual installed systemd manager, public KVM volume workload, same-namespace recovery and native retirement.'
+            if upgrade:
+                report['scope'] = 'Actual installed supervisor version change after drain; original KVM volume backing, guest readback and collection.'
             exercise_public(builder['Id'], prepared_inventory)
             return
         write(policy_path, policy)
@@ -1177,17 +1188,19 @@ for tick in range(2000):
     def exercise_public(builder, inventory):
         public_volume = public_volume_suite(control_binary, binary, volume_binary, cfg, fixture,
                                             public_data, images_binary, args.image, builder, inventory,
-                                            snapshot_support=args.scope != 'installed',
-                                            installed_service=args.scope == 'installed')
+                                            snapshot_support=not installed,
+                                            installed_service=installed, supervisor_upgrade=upgrade)
         report['public_volume_validation'] = public_volume; save()
         assert public_volume['result'] == 'passed' and public_volume['cleanup'] == 'complete', (
             public_volume.get('error'), public_volume.get('cleanup_errors'), public_volume['cases'])
         report['public_volume_capability'] = True
-        if args.scope == 'installed':
+        if installed:
             observed = public_volume['observations']
             assert (observed['original_installed_volume_mounts'] == observed['recovered_installed_volume_mounts']
                     and observed['manager']['retirement']['original_mounts_and_leases']['original_attachment_leases_closed'])
             report['installed_volume_namespace_retirement'] = observed['manager']['retirement']
+        if upgrade:
+            assert public_volume['observations']['supervisor_upgrade']['candidate_kvm_guest_read_original_volume_bytes']
         case('authenticated_gateway_worker_and_native_probe_observe_real_managed_volume_lifecycle',
              {'observed_public_cases': public_volume['cases'], 'cleanup': public_volume['cleanup']})
         report['result'] = 'passed'

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from tempfile import NamedTemporaryFile
 import time
 import uuid
 
@@ -21,13 +22,7 @@ class InstalledVolumeManager(Manager):
         installation = str(uuid.UUID(cfg['installation_id']))
         self.unit = f'goldenhoop-m6-volume-{installation}.service'
         self.unit_path = Path('/run/systemd/system') / self.unit
-        for path in (binary, config):
-            assert re.fullmatch(r'/[A-Za-z0-9_./-]+', str(path))
-        original = UNIT.read_text(encoding='utf-8')
-        template, edits = re.subn(r'^ExecStart=.+$', f'ExecStart={binary} manage-installed '
-                                  f'--installation {installation} --config {config}', original, flags=re.M)
-        assert edits == 1
-        self.content = template.replace('%i', installation).encode()
+        self.content = self._unit_content(binary, config)
         self.unit_id = None
         self.namespace = None
         self.namespace_inode = None
@@ -39,6 +34,16 @@ class InstalledVolumeManager(Manager):
         self.unit_collected = False
         self.last_pid = None
         self.staging_observation = None
+
+    def _unit_content(self, binary, config):
+        for path in (binary, config):
+            assert re.fullmatch(r'/[A-Za-z0-9_./-]+', str(path))
+        installation = str(uuid.UUID(self.cfg['installation_id']))
+        original = UNIT.read_text(encoding='utf-8')
+        template, edits = re.subn(r'^ExecStart=.+$', f'ExecStart={binary} manage-installed '
+                                  f'--installation {installation} --config {config}', original, flags=re.M)
+        assert edits == 1
+        return template.replace('%i', installation).encode()
 
     def _systemctl(self, *args):
         return run(['systemctl', *args], timeout=25).decode().strip()
@@ -230,9 +235,7 @@ class InstalledVolumeManager(Manager):
         return {'original_kernel_mount_ids_absent': True, 'original_alias_closed': True,
                 'original_attachment_leases_closed': leases}
 
-    def close(self):
-        if self.unit_id is None:
-            return None
+    def stop_drained(self):
         self._owner_file()
         self.ensure_collection_owner()
         self._systemctl('stop', '--no-block', self.unit)
@@ -243,6 +246,36 @@ class InstalledVolumeManager(Manager):
         assert stopped['NFileDescriptorStore'] == '1' and len(self._saved_descriptors()) == 1
         receipt = self._receipt()
         assert receipt['phase'] == 'drained' and not (self.root/'manager.sock').exists()
+        return stopped, receipt
+
+    def install_replacement(self, binary, config, cfg):
+        self._owner_file()
+        assert self._status()['MainPID'] == '0' and self._status()['ActiveState'] == 'inactive'
+        assert self._receipt()['phase'] == 'drained' and len(self._saved_descriptors()) == 1
+        assert cfg == {**self.cfg, 'supervisor': cfg['supervisor']}
+        content = self._unit_content(binary, config)
+        with NamedTemporaryFile(mode='wb', prefix='.gh-upgrade-unit-', dir=self.unit_path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                stream.write(content)
+                stream.flush()
+                os.fchmod(stream.fileno(), 0o644)
+                os.fsync(stream.fileno())
+                self._owner_file()
+                os.replace(temporary, self.unit_path)
+                info = stream.fileno()
+                self.unit_id = (os.fstat(info).st_dev, os.fstat(info).st_ino)
+            finally:
+                if temporary.exists():
+                    temporary.unlink()
+        self.content, self.binary, self.config, self.cfg = content, binary, config, cfg
+        self._owner_file()
+        self._systemctl('daemon-reload')
+
+    def close(self):
+        if self.unit_id is None:
+            return None
+        stopped, receipt = self.stop_drained()
         readback = self._observe_drained_mounts()
         if readback:
             inventory = receipt['drain']['inventory']

@@ -1,5 +1,18 @@
 # Progress
 
+Installed Firecracker supervisors can now be replaced after a confirmed
+drain. Only the separately pinned supervisor executable may change; the
+original systemd unit must reenter its held namespace and recheck its VM,
+mount and lease inventory before making the new configuration active.
+The [two-version Kind receipt](evidence/m6-installed-supervisor-upgrade-kind.json)
+records the same root and namespace, a new manager epoch, refusal with a
+late mount or an unprepared configuration, and backward startup refusal.
+It exercises both cancellation and resume from a recreated state between
+configuration publication and activation, then retires the original
+descriptor and collects the fixture. This local case ran no KVM guest.
+The new installed upgrade workflow separately requires a real writer and
+reader across the version change on the same original backing disk.
+
 The [packaged Kubernetes run on `dc65293`](https://github.com/mark0-cn/GoldenHoop/actions/runs/46653444319)
 passed the package, administrative installation, gVisor lifecycle, Kata
 QEMU and Firecracker node jobs. Its CSI job stopped before workload
