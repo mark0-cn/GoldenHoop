@@ -1,6 +1,9 @@
 //! PostgreSQL control storage increment. The public API and worker still use
 //! SQLite until the rest of the storage contract is implemented and verified.
 
+mod boot;
+pub use boot::{RootBoot, RootCollection, RootWork};
+
 use std::{net::IpAddr, str::FromStr};
 
 use goldenhoop_core::{request_fingerprint, validate_idempotency_key};
@@ -11,13 +14,14 @@ use sqlx::{
 };
 
 use super::{
-    ApiError, CreateSandbox, Duration, ErrorCode, RuntimeProfile, SandboxCreated, Utc, Uuid, db,
-    decode, encode, internal, not_found,
+    ApiError, CreateSandbox, DateTime, Duration, ErrorCode, RuntimeProfile, SandboxCreated, Utc,
+    Uuid, db, decode, encode, internal, not_found,
 };
 use crate::lifecycle::{enforce_quota, pending_sandbox, root_envelope};
 
 const SCHEMA: &str = include_str!("postgres/schema.sql");
-const SCHEMA_VERSION: i16 = 1;
+const SCHEMA_LIFECYCLE: &str = include_str!("postgres/schema-v2.sql");
+const SCHEMA_VERSION: i16 = 2;
 const CONTROL_WRITE_LOCK: i64 = 0x4748_4354_524c_0001;
 const ROOT_CREATE: &str = "sandboxes:create";
 
@@ -52,7 +56,7 @@ impl PostgresControl {
             .await
             .map_err(db)?;
         let mut tx = write(&pool).await?;
-        let installation_id = match private_schema(&mut tx).await? {
+        let (version, installation_id) = match private_schema(&mut tx).await? {
             None => {
                 sqlx::raw_sql(SCHEMA).execute(&mut *tx).await.map_err(db)?;
                 if private_schema(&mut tx).await? != Some(true) {
@@ -61,29 +65,38 @@ impl PostgresControl {
                 let id = Uuid::new_v4();
                 sqlx::query(
                     "INSERT INTO goldenhoop_control.metadata(singleton,schema_version,installation_id)
-                     VALUES(true,$1,$2)",
+                     VALUES(true,1,$1)",
                 )
-                .bind(SCHEMA_VERSION)
                 .bind(id)
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
-                id
+                (1, id)
             }
             Some(true) => {
-                let (version, id): (i16, Uuid) = sqlx::query_as(
+                sqlx::query_as(
                     "SELECT schema_version,installation_id FROM goldenhoop_control.metadata WHERE singleton",
                 )
                 .fetch_one(&mut *tx)
                 .await
-                .map_err(db)?;
-                if version != SCHEMA_VERSION || id.is_nil() {
-                    return Err(internal());
-                }
-                id
+                .map_err(db)?
             }
             Some(false) => return Err(untrusted_schema()),
         };
+        if installation_id.is_nil() || !matches!(version, 1 | SCHEMA_VERSION) {
+            return Err(internal());
+        }
+        if version == 1 {
+            sqlx::raw_sql(SCHEMA_LIFECYCLE)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            sqlx::query("UPDATE goldenhoop_control.metadata SET schema_version=$1 WHERE singleton")
+                .bind(SCHEMA_VERSION)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
         tx.commit().await.map_err(db)?;
         Ok(Self {
             pool,
@@ -103,38 +116,10 @@ impl PostgresControl {
         request: &CreateSandbox,
         key: &str,
     ) -> Result<SandboxCreated, ApiError> {
-        validate_idempotency_key(key)?;
         let fingerprint = request_fingerprint(request)?;
         let id = Uuid::new_v4();
         let mut tx = write(&self.pool).await?;
-        let inserted = sqlx::query(
-            "INSERT INTO goldenhoop_control.idempotency(scope,client_key,fingerprint,resource_id)
-             VALUES($1,$2,$3,$4) ON CONFLICT(scope,client_key) DO NOTHING",
-        )
-        .bind(ROOT_CREATE)
-        .bind(key)
-        .bind(&fingerprint)
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(db)?
-        .rows_affected();
-        if inserted == 0 {
-            let (saved, id): (String, Uuid) = sqlx::query_as(
-                "SELECT fingerprint,resource_id FROM goldenhoop_control.idempotency
-                 WHERE scope=$1 AND client_key=$2",
-            )
-            .bind(ROOT_CREATE)
-            .bind(key)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db)?;
-            if saved != fingerprint {
-                return Err(ApiError::new(
-                    ErrorCode::Conflict,
-                    "idempotency key has different request content",
-                ));
-            }
+        if let Some(id) = reserve_key(&mut tx, ROOT_CREATE, key, &fingerprint, id).await? {
             let created = fetch_created(&mut *tx, id).await?;
             tx.commit().await.map_err(db)?;
             return Ok(created);
@@ -156,7 +141,7 @@ impl PostgresControl {
         .await
         .map_err(db)?;
         enforce_quota(used, &envelope, 1)?;
-        let now = Utc::now();
+        let now = database_time(&mut tx).await?;
         let created = pending_sandbox(
             id,
             request,
@@ -220,16 +205,7 @@ impl PostgresControl {
                 json!({"state":"pending"}),
             ),
         ] {
-            let event = json!({
-                "actor":"system", "key_id":null, "request_id":null, "target_id":target,
-                "sandbox_id":id, "action":action, "phase":"observed", "http_status":null,
-            });
-            sqlx::query("INSERT INTO goldenhoop_control.audit(event,observation) VALUES($1,$2)")
-                .bind(encode(&event)?)
-                .bind(encode(&observation)?)
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
+            append_observation(&mut tx, id, target, action, observation).await?;
         }
         tx.commit().await.map_err(db)?;
         Ok(created)
@@ -238,6 +214,74 @@ impl PostgresControl {
     pub async fn created(&self, sandbox_id: Uuid) -> Result<SandboxCreated, ApiError> {
         fetch_created(&self.pool, sandbox_id).await
     }
+}
+
+async fn reserve_key(
+    connection: &mut PgConnection,
+    scope: &str,
+    key: &str,
+    fingerprint: &str,
+    id: Uuid,
+) -> Result<Option<Uuid>, ApiError> {
+    validate_idempotency_key(key)?;
+    let inserted = sqlx::query(
+        "INSERT INTO goldenhoop_control.idempotency(scope,client_key,fingerprint,resource_id)
+         VALUES($1,$2,$3,$4) ON CONFLICT(scope,client_key) DO NOTHING",
+    )
+    .bind(scope)
+    .bind(key)
+    .bind(fingerprint)
+    .bind(id)
+    .execute(&mut *connection)
+    .await
+    .map_err(db)?
+    .rows_affected();
+    if inserted != 0 {
+        return Ok(None);
+    }
+    let (saved, id): (String, Uuid) = sqlx::query_as(
+        "SELECT fingerprint,resource_id FROM goldenhoop_control.idempotency
+         WHERE scope=$1 AND client_key=$2",
+    )
+    .bind(scope)
+    .bind(key)
+    .fetch_one(connection)
+    .await
+    .map_err(db)?;
+    if saved != fingerprint {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "idempotency key has different request content",
+        ));
+    }
+    Ok(Some(id))
+}
+
+async fn database_time(connection: &mut PgConnection) -> Result<DateTime<Utc>, ApiError> {
+    sqlx::query_scalar("SELECT pg_catalog.clock_timestamp()")
+        .fetch_one(connection)
+        .await
+        .map_err(db)
+}
+
+async fn append_observation(
+    connection: &mut PgConnection,
+    sandbox_id: Uuid,
+    target: Uuid,
+    action: &'static str,
+    observation: serde_json::Value,
+) -> Result<(), ApiError> {
+    let event = json!({
+        "actor":"system", "key_id":null, "request_id":null, "target_id":target,
+        "sandbox_id":sandbox_id, "action":action, "phase":"observed", "http_status":null,
+    });
+    sqlx::query("INSERT INTO goldenhoop_control.audit(event,observation) VALUES($1,$2)")
+        .bind(encode(&event)?)
+        .bind(encode(&observation)?)
+        .execute(connection)
+        .await
+        .map_err(db)?;
+    Ok(())
 }
 
 fn untrusted_schema() -> ApiError {
