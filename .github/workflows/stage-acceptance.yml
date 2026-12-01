@@ -5,7 +5,7 @@ on:
       milestone:
         type: choice
         description: Stage to validate on this source revision
-        options: [m4, m5]
+        options: [m4, m5, m6]
         default: m4
   workflow_call:
     inputs:
@@ -121,13 +121,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Select retained evidence without downloading release packages
+        id: index
+        env:
+          PYTHONPATH: tests
+        run: |
+          python3 -B -c 'from m4_stage_report import REPORTS; print("pattern=@(" + "|".join(sorted({receipt.artifact for group in REPORTS.values() for receipt in group})) + ")")' >> "$GITHUB_OUTPUT"
       - name: Collect same-run artifacts
         id: receipts
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
           path: stage-receipts
-          pattern: "!*.dockerbuild"
+          pattern: ${{ steps.index.outputs.pattern }}
       - name: Verify required jobs, source fingerprints and cleanup
         env:
           M4_JOB_RESULTS: ${{ toJSON(needs) }}
@@ -141,23 +147,23 @@ jobs:
           if-no-files-found: error
 
   gvisor:
-    if: inputs.milestone == 'm5'
+    if: inputs.milestone == 'm5' || inputs.milestone == 'm6'
     uses: ./.github/workflows/kubernetes-gvisor-stage.yml
   kata:
-    if: inputs.milestone == 'm5'
+    if: inputs.milestone == 'm5' || inputs.milestone == 'm6'
     uses: ./.github/workflows/kubernetes-kata-native.yml
     with:
       public_gateway: true
   firecracker_node:
-    if: inputs.milestone == 'm5'
+    if: inputs.milestone == 'm5' || inputs.milestone == 'm6'
     uses: ./.github/workflows/kubernetes-firecracker-native.yml
   firecracker_public:
-    if: inputs.milestone == 'm5'
+    if: inputs.milestone == 'm5' || inputs.milestone == 'm6'
     uses: ./.github/workflows/kubernetes-firecracker-native.yml
     with:
       public_gateway: true
   m5_evidence:
-    if: ${{ always() && inputs.milestone == 'm5' }}
+    if: ${{ always() && (inputs.milestone == 'm5' || inputs.milestone == 'm6') }}
     needs: [m4_evidence, gvisor, kata, firecracker_node, firecracker_public]
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -166,12 +172,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Select only the retained and source-built cluster receipts
+        id: index
+        env:
+          PYTHONPATH: tests
+        run: |
+          python3 -B -c 'from m5_stage_report import RECEIPTS; print("pattern=@(m4-stage-report|" + "|".join(sorted(artifact for artifact, _, _ in RECEIPTS.values())) + ")")' >> "$GITHUB_OUTPUT"
       - id: receipts
         uses: actions/download-artifact@v4
         continue-on-error: true
         with:
           path: stage-receipts
-          pattern: "!*.dockerbuild"
+          pattern: ${{ steps.index.outputs.pattern }}
       - name: Verify the retained gate and Kubernetes recovery and cleanup receipts
         env:
           M5_JOB_RESULTS: ${{ toJSON(needs) }}
@@ -182,4 +194,66 @@ jobs:
         with:
           name: m5-stage-report
           path: m5-stage-report.json
+          if-no-files-found: error
+
+  m6_package:
+    if: inputs.milestone == 'm6'
+    uses: ./.github/workflows/kubernetes-package.yml
+  m6_host:
+    if: inputs.milestone == 'm6'
+    uses: ./.github/workflows/single-host-install.yml
+    with:
+      release_acceptance: true
+  m6_kubernetes:
+    if: inputs.milestone == 'm6'
+    needs: m6_package
+    uses: ./.github/workflows/kubernetes-installation.yml
+    with:
+      provided_bundle: true
+  m6_namespace:
+    if: inputs.milestone == 'm6'
+    uses: ./.github/workflows/firecracker-install-namespace.yml
+  m6_native_install:
+    if: inputs.milestone == 'm6'
+    needs: m6_package
+    uses: ./.github/workflows/firecracker-native-volumes.yml
+    with:
+      scope: installed
+      installation_bundle: true
+  m6_native_upgrade:
+    if: inputs.milestone == 'm6'
+    needs: m6_package
+    uses: ./.github/workflows/firecracker-native-volumes.yml
+    with:
+      scope: installed-upgrade
+      installation_bundle: true
+  m6_evidence:
+    if: ${{ always() && inputs.milestone == 'm6' }}
+    needs: [m5_evidence, m6_package, m6_host, m6_kubernetes, m6_namespace, m6_native_install, m6_native_upgrade]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Select installation, upgrade and release artifacts for this run
+        id: index
+        run: python3 -B tests/m6_stage_report.py --artifact-pattern >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        id: receipts
+        continue-on-error: true
+        with:
+          path: stage-receipts
+          pattern: ${{ steps.index.outputs.pattern }}
+      - name: Verify recovery observations, exact packaged bytes and the retained stage
+        env:
+          M6_JOB_RESULTS: ${{ toJSON(needs) }}
+          M6_DOWNLOAD_RESULT: ${{ steps.receipts.outcome }}
+        run: python3 -B tests/m6_stage_report.py --receipts stage-receipts --output m6-stage-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m6-stage-report
+          path: m6-stage-report.json
           if-no-files-found: error

@@ -24,6 +24,10 @@ on:
       scope:
         type: string
         default: full
+      installation_bundle:
+        description: Use the checksummed package from this run for installed programs and guest assets
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
@@ -39,7 +43,7 @@ env:
 jobs:
   kvm:
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.scope == 'installed-upgrade' && 70 || github.event_name == 'push' && 70 || 45 }}
+    timeout-minutes: ${{ (inputs.scope == 'installed-upgrade' || inputs.installation_bundle || github.event_name == 'push') && 70 || 45 }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -91,8 +95,39 @@ jobs:
             --target-dir "$scratch/target" -p goldenhoop-firecracker --example native_volumes
           install -m 0500 "$scratch/target/release/examples/native_volumes" "$legacy"
           sha256sum "$legacy"
-      - name: Build the production driver manager supervisor and backing harness
-        run: cargo build --locked --release -p goldenhoop-firecracker --bin goldenhoop-firecracker --example native_volumes --example native_volume_barrier
+      - name: Allocate an owned directory for the release archive
+        if: inputs.installation_bundle
+        id: package_directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$M4_TEST_SCOPE" == installed || "$M4_TEST_SCOPE" == installed-upgrade ]]
+          root=$(mktemp -d "$RUNNER_TEMP/gh-m6-native-bundle.XXXXXXXX")
+          echo "path=$root" >> "$GITHUB_OUTPUT"
+          echo "GH_NATIVE_PACKAGE_ROOT=$root" >> "$GITHUB_ENV"
+          mkdir "$root/verified"
+      - uses: actions/download-artifact@v4
+        if: inputs.installation_bundle
+        with:
+          name: goldenhoop-kubernetes-linux-amd64-candidate
+          path: ${{ steps.package_directory.outputs.path }}/candidate
+      - name: Unpack the exact installed release programs and guest assets
+        if: inputs.installation_bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$GH_NATIVE_PACKAGE_ROOT"
+          name=goldenhoop-kubernetes-linux-amd64.tar.gz
+          (cd "$root/candidate"; sha256sum --strict --check "$name.sha256")
+          tar --no-same-owner -xzf "$root/candidate/$name" -C "$root/verified"
+          (cd "$root/verified"; test "$(cat SOURCE_REVISION)" = "$GITHUB_SHA"; sha256sum --strict --check SHA256SUMS)
+      - name: Build the backing harness and optional development supervisor
+        shell: bash
+        run: |
+          set -euo pipefail
+          targets=(--example native_volumes --example native_volume_barrier)
+          if [[ -z "${GH_NATIVE_PACKAGE_ROOT:-}" ]]; then targets+=(--bin goldenhoop-firecracker); fi
+          cargo build --locked --release -p goldenhoop-firecracker "${targets[@]}"
       - name: Build the original installed supervisor from its verified source revision
         if: env.M4_TEST_SCOPE == 'installed-upgrade'
         shell: bash
@@ -109,17 +144,23 @@ jobs:
           previous="$RUNNER_TEMP/gh-m6-supervisor-$M4_OWNER"
           test ! -e "$previous" && test ! -L "$previous"
           install -m 0500 "$target/release/goldenhoop-firecracker" "$previous"
-          ! cmp -s "$previous" target/release/goldenhoop-firecracker
-          sha256sum "$previous" target/release/goldenhoop-firecracker
+          bin="${GH_NATIVE_PACKAGE_ROOT:-}/verified/bin"
+          if [[ -z "${GH_NATIVE_PACKAGE_ROOT:-}" ]]; then bin=target/release; fi
+          candidate="$bin/goldenhoop-firecracker"
+          test -x "$candidate"
+          ! cmp -s "$previous" "$candidate"
+          sha256sum "$previous" "$candidate"
       - name: Build the real REST gateway, native worker and prepared image producer
+        if: ${{ !inputs.installation_bundle }}
         run: cargo build --locked --release -p goldenhoop-control -p goldenhoop-images --bin goldenhoopd --bin goldenhoop-images
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build identical pinned guest assets
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: .
-          file: images/agent/Dockerfile
-          target: microvm-rootfs
+          context: ${{ inputs.installation_bundle && format('{0}/verified', steps.package_directory.outputs.path) || '.' }}
+          file: ${{ inputs.installation_bundle && format('{0}/verified/config/agent.dockerfile', steps.package_directory.outputs.path) || 'images/agent/Dockerfile' }}
+          target: ${{ inputs.installation_bundle && 'packaged-microvm-rootfs' || 'microvm-rootfs' }}
+          build-contexts: ${{ inputs.installation_bundle && format('goldenhoop_bundle={0}/verified', steps.package_directory.outputs.path) || '' }}
           build-args: VALIDATE_WORKSPACE=0
           load: true
           tags: ${{ env.M4_IMAGE }}
@@ -152,6 +193,8 @@ jobs:
           original_namespace=$parent_namespace
           runner=(sudo -n unshare --mount --propagation private)
           upgrade=()
+          package=()
+          bin="$PWD/target/release"
           if [[ "$M4_TEST_SCOPE" == installed || "$M4_TEST_SCOPE" == installed-upgrade ]]; then
             original_namespace=$(sudo -n readlink /proc/1/ns/mnt)
             runner=(sudo -n nsenter --mount=/proc/1/ns/mnt --wdns="$PWD" --)
@@ -160,15 +203,20 @@ jobs:
             upgrade=(--previous-manager-binary "$RUNNER_TEMP/gh-m6-supervisor-$M4_OWNER"
                      --previous-manager-source "$PREVIOUS_MANAGER_SOURCE")
           fi
+          if [[ -n "${GH_NATIVE_PACKAGE_ROOT:-}" ]]; then
+            bin="$GH_NATIVE_PACKAGE_ROOT/verified/bin"
+            package=(--bundle-dir "$GH_NATIVE_PACKAGE_ROOT/verified"
+              --bundle-archive "$GH_NATIVE_PACKAGE_ROOT/candidate/goldenhoop-kubernetes-linux-amd64.tar.gz")
+          fi
           "${runner[@]}" "$pythonLocation/bin/python3" -B "$PWD/tests/firecracker_native_volume_contract.py" \
-            --binary "$PWD/target/release/goldenhoop-firecracker" \
+            --binary "$bin/goldenhoop-firecracker" \
             --volumes-binary "$PWD/target/release/examples/native_volumes" \
             --volume-barrier-binary "$PWD/target/release/examples/native_volume_barrier" \
-            --control-binary "$PWD/target/release/goldenhoopd" \
-            --images-binary "$PWD/target/release/goldenhoop-images" \
+            --control-binary "$bin/goldenhoopd" \
+            --images-binary "$bin/goldenhoop-images" \
             --legacy-volumes-binary "$RUNNER_TEMP/gh-native-format1-$M4_OWNER" \
             --legacy-volumes-source "$M4_LEGACY_VOLUME_SOURCE" \
-            --scope "$M4_TEST_SCOPE" "${upgrade[@]}" \
+            --scope "$M4_TEST_SCOPE" "${upgrade[@]}" "${package[@]}" \
             --image "$M4_IMAGE" --builder-image "$M4_BUILDER" --owner "$M4_OWNER" \
             --original-mount-namespace "$original_namespace" \
             --source-commit "$GITHUB_SHA" --output "$PWD/evidence/firecracker-native-volumes.json"
@@ -194,6 +242,16 @@ jobs:
             rm -- "$previous"
           fi
           [[ ! -e "$previous" && ! -L "$previous" ]]
+      - name: Collect the owned release directory
+        if: always() && env.GH_NATIVE_PACKAGE_ROOT != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=$(realpath -- "$GH_NATIVE_PACKAGE_ROOT")
+          runner=$(realpath -- "$RUNNER_TEMP")
+          [[ "$root" == "$runner"/gh-m6-native-bundle.???????? && ! -L "$GH_NATIVE_PACKAGE_ROOT" ]]
+          rm -rf -- "$root"
+          test ! -e "$root"
       - name: Collect exact owned images and verify absence
         if: always()
         shell: python

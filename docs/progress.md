@@ -1,5 +1,35 @@
 # Progress
 
+The M6 stage now schedules the retained M4/M5 regressions, the single-host
+installation, benchmark and populated upgrade, and exact package testing.
+One Kubernetes and native archive feeds the four cluster jobs and the two
+installed KVM jobs independently. Native volume testing uses that archive's
+manager, control and image programs, systemd template and guest programs.
+The [release verifier](../tests/m6_stage_report.py) rehashes both archives,
+their members and the Git inputs before accepting the runtime and cleanup
+receipts. Its failure tests reject a changed member with an updated outer
+checksum, previous-attempt retained evidence, a crossed upgrade binary and
+an unreleased descriptor. The combined M6 run and publication are still open.
+
+On `1bff0a1`, all six [packaged Kubernetes jobs](https://github.com/mark0-cn/GoldenHoop/actions/runs/46659753176)
+passed, including the corrected CSI sidecars, gVisor lifecycle, Kata QEMU
+and Firecracker. The [runtime receipt verification](evidence/m6-packaged-kube-46659753176-runtime-verified.json)
+rechecks the original report artifacts, source inputs, package identities
+and cleanup for the five administrative and workload jobs. It does not
+replace verification of the updated M6 archive on the next candidate.
+
+The same candidate's [systemd namespace workflow](https://github.com/mark0-cn/GoldenHoop/actions/runs/46659752966)
+retained the original private mount but timed out waiting for a debug
+manager to reenter its namespace. The [original receipt](evidence/m6-namespace-46659752966-startup-budget.json)
+records a long first invocation followed by automatic restart and complete
+fixture cleanup. The manager now reads the executable once when the
+pinned and running file descriptors have the same identity. Both files
+still require hashes when the identities differ, as can happen when a
+filesystem remaps IDs (see [runc's overlay note](https://github.com/opencontainers/runc/blob/main/libcontainer/exeseal/overlayfs_linux.go)).
+The namespace workflow exercises optimized release executables within the
+same readiness budget. Linux all-target compilation passes; actual
+release-binary namespace and KVM checks remain separate.
+
 Installed Firecracker supervisors can now be replaced after a confirmed
 drain. Only the separately pinned supervisor executable may change; the
 original systemd unit must reenter its held namespace and recheck its VM,

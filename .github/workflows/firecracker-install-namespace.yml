@@ -30,7 +30,7 @@ jobs:
       - name: Build and lint the installed manager and namespace fixture
         run: |
           cargo clippy --locked -p goldenhoop-firecracker --all-targets -- -D warnings
-          cargo build --locked -p goldenhoop-firecracker --bin goldenhoop-firecracker --example installation_namespace
+          cargo build --locked --release -p goldenhoop-firecracker --bin goldenhoop-firecracker --example installation_namespace
       - name: Require original namespace recovery, retirement fencing and descriptor release
         id: actual
         shell: bash
@@ -44,8 +44,8 @@ jobs:
           chmod 0755 "$scratch/kind"
           python3 -B tests/firecracker_install_mount_namespace.py --kind "$scratch/kind" \
             --work-dir "$scratch" --source-commit "$GITHUB_SHA" \
-            --binary target/debug/examples/installation_namespace \
-            --manager-binary target/debug/goldenhoop-firecracker \
+            --binary target/release/examples/installation_namespace \
+            --manager-binary target/release/goldenhoop-firecracker \
             --output evidence/firecracker-install-namespace.json
       - uses: actions/upload-artifact@v4
         if: always() && steps.actual.outcome != 'skipped'

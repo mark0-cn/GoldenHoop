@@ -6,6 +6,32 @@ The release candidate must satisfy the [project design](design.md), the
 Run the retained stage only for acceptance; use the affected fixture
 while developing individual features.
 
+Run the combined runtime and package acceptance on the candidate branch:
+
+```sh
+gh workflow run stage-acceptance.yml --ref <candidate-branch> -f milestone=m6
+```
+
+Require the `m6-stage-report` from the same run and attempt, with
+`result: passed`, the exact candidate `source_commit`, both archive
+digests and no failures. The retained M4 and M5 verifiers download only
+their own reports. The fresh single-host install, benchmark and populated
+upgrade share one host archive. The separately built Kubernetes and native
+archive feeds the four Kubernetes workload jobs and both installed native KVM
+jobs independently; those jobs do not wait for each other. The final
+verifier rehashes both archives, their individual members and the source
+inputs. If a candidate changes or an attempt has mixed evidence, start a
+fresh stage run for the candidate. A successful individual job is not a
+combined result.
+
+Use the report's version, revision and exact archive digests in the
+release notes and asset manifest. Publish the two tested archive files and
+their checksum files, not a rebuild for the tag. Check the capability
+matrix and notes against the passing receipts before publishing. This
+follows [OpenSandbox's release design](https://github.com/opensandbox-group/OpenSandbox/blob/main/oseps/0016-unified-umbrella-release-governance.md)
+of one release identity and an artifact manifest shared by the validation
+and publication steps.
+
 | Required outcome | Evidence for acceptance |
 | --- | --- |
 | Repeatable single-host installation | Install verified release artifacts into a fresh supported Linux host. Start the control service, worker and configured runtime. Authenticate the first request, run a command, retain a file and collect the original sandbox after restart. Verify unsupported profiles stay unavailable. |
@@ -65,12 +91,16 @@ gh workflow run firecracker-native-volumes.yml --ref <candidate-branch> -f scope
 
 Require `firecracker-installed-supervisor-upgrade` on the candidate branch.
 It builds the earlier and candidate supervisor from their exact revisions.
+The M6 combined run uses the packaged candidate supervisor, other installed
+programs, unit template and guest assets for both installed KVM cases.
 The previous supervisor must boot a KVM guest, write and flush the original
 volume, collect its VM and drain. Confirm the replacement admits work only
 under the original namespace, with a new epoch, the same backing file and
 store identity, and the original bytes visible to a fresh read-only KVM
 guest. Require refusal of a delayed request for the collected sandbox,
 actual cleanup of both generations and original descriptor retirement.
-Separate systemd refusal and cancellation evidence covers rollback before
-activation; this gate covers a supervisor change within a stable native
-volume format, not a guest snapshot or host migration.
+Before activation, cancel a prepared replacement and verify that the
+original manager can resume with the same namespace, volume store and
+backing bytes. The separate systemd fixture exercises an interrupted
+configuration publication. This gate covers a supervisor change within a
+stable native volume format, not a guest snapshot or host migration.

@@ -4,8 +4,10 @@ Use a fresh, dedicated workload namespace for each installation. A
 trusted administrator supplies the namespace, profile, runtime or node
 pool, and approved images. The bundle supplies the Linux x86-64 control
 and guest programs, the guest image recipe and default init config,
-SQL schemas and this guide. It contains no kubeconfigs, database
-credentials, workload images or runtime downloads.
+SQL schemas and this guide. It also includes the image tool and unit for
+the [standalone native Firecracker installation](firecracker-installation.md).
+It contains no kubeconfigs, database credentials, workload images or
+runtime downloads.
 
 Verify the archive against the digest published with the candidate
 before unpacking it into an empty directory. Then verify the contents:

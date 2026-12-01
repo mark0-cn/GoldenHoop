@@ -207,6 +207,8 @@ def main():
     parser.add_argument('--legacy-volumes-source')
     parser.add_argument('--previous-manager-binary', type=Path)
     parser.add_argument('--previous-manager-source')
+    parser.add_argument('--bundle-archive', type=Path)
+    parser.add_argument('--bundle-dir', type=Path)
     parser.add_argument('--scope', choices=('full', 'public', 'installed', 'installed-upgrade'), default='full')
     args = parser.parse_args()
     installed = args.scope in ('installed', 'installed-upgrade')
@@ -222,6 +224,15 @@ def main():
     barrier_binary = args.volume_barrier_binary.resolve(strict=True)
     control_binary = args.control_binary.resolve(strict=True)
     images_binary = args.images_binary.resolve(strict=True)
+    bundle = unit_template = None
+    assert (args.bundle_archive is None) == (args.bundle_dir is None)
+    if args.bundle_archive:
+        from kubernetes_bundle import Bundle
+        assert installed, 'the release bundle is used by the installed native service'
+        bundle = Bundle.verify(args.bundle_archive, args.bundle_dir, args.source_commit)
+        bundle.require_paths(goldenhoop_firecracker=args.binary, goldenhoopd=control_binary,
+                             goldenhoop_images=images_binary)
+        unit_template = bundle.file('config/firecracker-instance.service')
     legacy_binary = legacy_sha256 = None
     if args.scope == 'full':
         assert args.legacy_volumes_source == LEGACY_VOLUME_SOURCE and args.legacy_volumes_binary
@@ -248,6 +259,9 @@ def main():
     if installed:
         sources += [repo / name for name in ['tests/firecracker_installed_volume_manager.py',
                                              'packaging/systemd/goldenhoop-firecracker@.service']]
+    if bundle:
+        sources.append(repo / 'tests/kubernetes_bundle.py')
+        assert digest(unit_template) == digest(repo / 'packaging/systemd/goldenhoop-firecracker@.service')
     sources += sorted(p for p in (repo / 'crates').rglob('*') if p.is_file() and '__pycache__' not in p.parts)
     inputs = {p.relative_to(repo).as_posix(): digest(p) for p in sources}
     blobs = run(['git', 'cat-file', '--batch'], cwd=repo,
@@ -279,6 +293,9 @@ def main():
         gate_scope=args.scope,
         scope='Private native volume capture and cold restore, plus authenticated REST volume creation, prepared-image boot, restart and collection. Public volume snapshots and full M4-M6 remain unverified.')
     report['barrier_probe_sha256'] = digest(barrier_binary)
+    if bundle:
+        report['bundle'] = bundle.receipt()
+        report['installed_service_template_sha256'] = digest(unit_template)
     manager = None
     handles = {}
     containers = []
@@ -523,12 +540,21 @@ def main():
             subprocess.run(['docker', 'export', export], stdout=target, stderr=subprocess.PIPE, check=True, timeout=60)
         contents = fixture / 'rootfs'; contents.mkdir()
         run(['tar', '-xf', str(fixture / 'rootfs.tar'), '-C', str(contents)])
+        if bundle:
+            paths = {'bin/goldenhoop-agent': 'usr/local/bin/goldenhoop-agent',
+                     'bin/goldenhoop-init': 'sbin/goldenhoop-init',
+                     'config/microvm-guest.json': 'etc/goldenhoop/guest.json'}
+            observed = {asset: digest(contents / target) for asset, target in paths.items()}
+            assert observed == {asset: bundle.file_hashes[asset] for asset in paths}
+            report['installed_guest_assets_sha256'] = observed
         run(['mkfs.ext4', '-q', '-F', '-b', '4096', '-d', str(contents), str(fixture / 'rootfs.ext4'), '262144'], timeout=120)
         (fixture / 'rootfs.ext4').chmod(0o400)
         shutil.copyfile(args.binary.resolve(strict=True), binary); binary.chmod(0o500)
         boot = {name: artifact(fixture / path) for name, path in [
             ('firecracker', 'firecracker'), ('jailer', 'jailer'), ('kernel', 'kernel'), ('rootfs', 'rootfs.ext4')]}
         report['artifacts'] = boot; report['binary_sha256'] = digest(binary)
+        if bundle:
+            assert report['binary_sha256'] == bundle.file_hashes['bin/goldenhoop-firecracker']
         builder = json.loads(run(['docker', 'image', 'inspect', args.builder_image]))[0]
         assert builder['Config']['Labels']['dev.goldenhoop.owner'] == args.owner
         assert builder['Config']['Labels']['dev.goldenhoop.source'] == args.source_commit
@@ -1189,7 +1215,8 @@ for tick in range(2000):
         public_volume = public_volume_suite(control_binary, binary, volume_binary, cfg, fixture,
                                             public_data, images_binary, args.image, builder, inventory,
                                             snapshot_support=not installed,
-                                            installed_service=installed, supervisor_upgrade=upgrade)
+                                            installed_service=installed, supervisor_upgrade=upgrade,
+                                            unit_template=unit_template)
         report['public_volume_validation'] = public_volume; save()
         assert public_volume['result'] == 'passed' and public_volume['cleanup'] == 'complete', (
             public_volume.get('error'), public_volume.get('cleanup_errors'), public_volume['cases'])

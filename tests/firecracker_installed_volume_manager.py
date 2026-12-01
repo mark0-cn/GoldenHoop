@@ -17,11 +17,12 @@ RECEIPT = 'installation-mount-namespace.json'
 
 
 class InstalledVolumeManager(Manager):
-    def __init__(self, binary, config, cfg):
+    def __init__(self, binary, config, cfg, *, unit_template=None):
         super().__init__(binary, config, cfg)
         installation = str(uuid.UUID(cfg['installation_id']))
         self.unit = f'goldenhoop-m6-volume-{installation}.service'
         self.unit_path = Path('/run/systemd/system') / self.unit
+        self.unit_template = unit_template if unit_template is not None else UNIT
         self.content = self._unit_content(binary, config)
         self.unit_id = None
         self.namespace = None
@@ -39,7 +40,7 @@ class InstalledVolumeManager(Manager):
         for path in (binary, config):
             assert re.fullmatch(r'/[A-Za-z0-9_./-]+', str(path))
         installation = str(uuid.UUID(self.cfg['installation_id']))
-        original = UNIT.read_text(encoding='utf-8')
+        original = self.unit_template.read_text(encoding='utf-8')
         template, edits = re.subn(r'^ExecStart=.+$', f'ExecStart={binary} manage-installed '
                                   f'--installation {installation} --config {config}', original, flags=re.M)
         assert edits == 1
