@@ -715,8 +715,14 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     assert args.source_commit == run("git", "rev-parse", "HEAD")
+    paths = run(
+        "git", "ls-files", "-z", "--", "Cargo.toml", "Cargo.lock", "crates", "tests/kubernetes_kata_*.py",
+        "tests/kubernetes_kata_net_probe.rs", "tests/artifact_contract.py", "tests/api_contract.py",
+        "tests/postgres_metadata_contract.py", ".github/workflows/kubernetes-kata-native.yml",
+    ).split("\0")
     report = {
         "sourceCommit": args.source_commit, "binarySha256": sha256(args.binary),
+        "source_files_sha256": {path: sha256(Path(path)) for path in paths if path},
         "operatorBinarySha256": sha256(args.operator),
         "cniDummySha256": sha256(args.cni_dummy), "networkProbeSha256": sha256(args.net_probe),
         "startGuardSha256": sha256(args.start_guard),
@@ -746,6 +752,8 @@ def main():
                 raise
             finally:
                 report["fixtureCleanup"] = cluster.close()
+        report["fixtureCleanup"]["fixtureDirectoryAbsent"] = not scratch.exists()
+        assert report["fixtureCleanup"]["fixtureDirectoryAbsent"]
         report["result"] = "passed"
     finally:
         args.output.parent.mkdir(parents=True, exist_ok=True)

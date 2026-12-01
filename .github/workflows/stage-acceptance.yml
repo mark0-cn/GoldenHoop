@@ -1,6 +1,17 @@
 name: Stage acceptance
 on:
   workflow_dispatch:
+    inputs:
+      milestone:
+        type: choice
+        description: Stage to validate on this source revision
+        options: [m4, m5]
+        default: m4
+  workflow_call:
+    inputs:
+      milestone:
+        type: string
+        default: m4
 permissions:
   contents: read
 jobs:
@@ -127,4 +138,48 @@ jobs:
         with:
           name: m4-stage-report
           path: m4-stage-report.json
+          if-no-files-found: error
+
+  gvisor:
+    if: inputs.milestone == 'm5'
+    uses: ./.github/workflows/kubernetes-gvisor-stage.yml
+  kata:
+    if: inputs.milestone == 'm5'
+    uses: ./.github/workflows/kubernetes-kata-native.yml
+    with:
+      public_gateway: true
+  firecracker_node:
+    if: inputs.milestone == 'm5'
+    uses: ./.github/workflows/kubernetes-firecracker-native.yml
+  firecracker_public:
+    if: inputs.milestone == 'm5'
+    uses: ./.github/workflows/kubernetes-firecracker-native.yml
+    with:
+      public_gateway: true
+  m5_evidence:
+    if: ${{ always() && inputs.milestone == 'm5' }}
+    needs: [m4_evidence, gvisor, kata, firecracker_node, firecracker_public]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - id: receipts
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: stage-receipts
+          pattern: "!*.dockerbuild"
+      - name: Verify the retained gate and Kubernetes recovery and cleanup receipts
+        env:
+          M5_JOB_RESULTS: ${{ toJSON(needs) }}
+          M5_DOWNLOAD_RESULT: ${{ steps.receipts.outcome }}
+        run: python3 -B tests/m5_stage_report.py --receipts stage-receipts --output m5-stage-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m5-stage-report
+          path: m5-stage-report.json
           if-no-files-found: error

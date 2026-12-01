@@ -1,5 +1,28 @@
 # Progress
 
+All four targeted jobs passed on exact source `bd3a8bf`: ordinary CI,
+[public Kata](evidence/m5-kubernetes-kata-public-46600572969.json),
+[private Firecracker](evidence/m5-kubernetes-firecracker-46600573182.json)
+and [public Firecracker](evidence/m5-kubernetes-firecracker-public-46600573336.json).
+The public Firecracker report shows that the reopened worker recovered
+the original native VM generation and continued the original command
+once. It recovered and collected 32 KiB of artifact bytes, confirmed
+the guest had no external interface, and verified the original VM,
+reservation CRI sandbox and Pod were collected after explicit deletion
+and TTL. The owned node, database, object store, network, volumes and
+temporary files were removed.
+
+The [M5 acceptance workflow](m5-stage-acceptance.md) adds the same-revision
+gVisor and CSI cluster contracts, public Kata, both Firecracker gates
+and a report verifier to the retained stage entry. A
+[real kind preflight](evidence/m5-stage-fixtures-preflight.json) verified
+the installed gVisor handler, PID limit and an actual loopback Pod. The
+API server admitted all seven prepared CSI objects in dry run. Both
+fixtures were removed. These checks do not establish public API and
+CSI lifecycle acceptance. Stage verifier tests reject
+stale source fingerprints, missing artifacts and unconfirmed native
+collection. Full M5 acceptance is still required.
+
 The opt-in Kubernetes Firecracker profile is connected to the public
 worker. Start records a stable reservation, a live check uses the
 original scheduler placement and native boot, and delete releases the
