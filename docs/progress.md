@@ -1,13 +1,31 @@
 # Progress
 
+Explicit installed Firecracker retirement is implemented. A request
+requires the original stopped installation, configuration and drain
+receipt. The same systemd service checks the actual original VM, mount
+and volume inventory again before requesting removal of its original
+descriptor. A fresh invocation must observe that PID 1 no longer holds
+it before writing `retired`. The terminal record prevents reopening the
+installation for work, and its retained data is preserved.
+
+The [real systemd retirement receipt](evidence/m6-explicit-namespace-retirement-kind.json)
+matched 120 source hashes and both executable hashes. It rejected a
+running manager, changed configuration and a mount added after the
+drain. That mount and the original descriptor remained present on
+refusal. After unmount and retry, both systemd's stored descriptor count
+and independent PID 1 fd inspection confirmed release. A subsequent
+start and the manual manager could not reopen the retired root. The
+fixture node, network, volumes and scratch directory were removed.
+Linux all-targets checking and focused native VM/lease tests passed.
+The independent hardware case with a volume-bearing VM remains required.
+
 The installed Firecracker manager now waits for accepted work to settle
 before attempting to mark a planned stop drained. Its final proof reads
 the original VM journals and physical paths, the kernel mount and
 cgroup lists, and the native alias and attachment records, including
 older VM generations. A live or unconfirmed resource refuses the receipt.
 Systemd keeps holding the original descriptor; a normal restart removes
-the old drain receipt before native admission. Explicit release and
-the volume-bearing KVM gate remain open.
+the old drain receipt before native admission.
 
 The [actual installed manager receipt](evidence/m6-installed-drain-kind.json)
 matched 118 source hashes and both Linux executable hashes. With systemd

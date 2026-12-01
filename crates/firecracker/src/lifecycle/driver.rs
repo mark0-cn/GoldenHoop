@@ -14,6 +14,7 @@ use tokio::{
 };
 mod checkpoints;
 mod drain;
+pub(super) use drain::observe_drained;
 mod fixed_boot;
 mod initial_boot;
 pub(super) mod managed_volumes;
@@ -83,6 +84,68 @@ fn inventory(cfg: &DriverConfig) -> Result<Vec<VmJournal>> {
         records.push(record);
     }
     Ok(records)
+}
+
+fn recover_records(cfg: &DriverConfig, allow_unconfirmed: bool) -> Result<metadata::Recovery> {
+    metadata::recover_entries(
+        &cfg.data_root.join("records"),
+        &[],
+        allow_unconfirmed,
+        |name, bytes| {
+            let id = name
+                .strip_suffix(".json")
+                .ok_or_else(|| invalid("pending journal filename differs"))?;
+            let parsed = Uuid::parse_str(id)?;
+            if parsed.to_string() != id {
+                return Err(invalid("pending journal id is not canonical").into());
+            }
+            let record: VmJournal = serde_json::from_slice(bytes)?;
+            record.validate(cfg, parsed)?;
+            cfg.validate_journal_image(&record)
+        },
+    )
+}
+
+fn supervisor_gone(record: &VmJournal) -> Result<bool> {
+    let Some(expected) = &record.supervisor else {
+        return Ok(true);
+    };
+    if expected.boot_id != boot_id()? {
+        return Ok(true);
+    }
+    match std::fs::read_to_string(
+        Path::new("/proc")
+            .join(expected.pid.to_string())
+            .join("stat"),
+    ) {
+        Ok(stat) => Ok(stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().nth(19))
+            .and_then(|ticks| ticks.parse::<u64>().ok())
+            .is_some_and(|ticks| ticks != expected.start_ticks)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn physical_absence(cfg: &DriverConfig, record: &VmJournal) -> Result<bool> {
+    let paths = cfg.paths(record.owner.generation)?;
+    if !super::recovery::absent(&paths.root)?
+        || !super::recovery::absent(&paths.vm_cgroup)?
+        || !super::recovery::absent(&paths.supervisor_cgroup)?
+        || !supervisor_gone(record)?
+    {
+        return Ok(false);
+    }
+    match &record.volume_boot {
+        None => Ok(true),
+        Some(binding) => cfg
+            .native_volumes
+            .as_ref()
+            .ok_or_else(|| invalid("original native VM volume store configuration absent"))?
+            .open(cfg.installation_id)?
+            .aliases_collected(&record.owner, record.vm_root.as_ref(), binding),
+    }
 }
 #[derive(Clone)]
 pub(super) struct NativeEngine {
@@ -361,20 +424,7 @@ impl NativeEngine {
         {
             return Err(invalid("native supervisor artifact mismatch").into());
         }
-        let metadata_recovery =
-            metadata::recover_entries(&cfg.data_root.join("records"), &[], true, |name, bytes| {
-                let id = name
-                    .strip_suffix(".json")
-                    .ok_or_else(|| invalid("pending journal filename differs"))?;
-                let parsed = Uuid::parse_str(id)?;
-                if parsed.to_string() != id {
-                    return Err(invalid("pending journal id is not canonical").into());
-                }
-                let record: VmJournal = serde_json::from_slice(bytes)?;
-                record.validate(&cfg, parsed)?;
-                cfg.validate_journal_image(&record)?;
-                Ok(())
-            })?;
+        let metadata_recovery = recover_records(&cfg, true)?;
         let recovered = inventory(&cfg)?
             .into_iter()
             .filter(|record| record.phase != "collected")
@@ -1335,51 +1385,13 @@ impl NativeEngine {
     }
 
     fn physical_absence(&self, record: &VmJournal) -> Result<bool> {
-        let paths = self.inner.cfg.paths(record.owner.generation)?;
-        let gone = super::recovery::absent(&paths.root)?
-            && super::recovery::absent(&paths.vm_cgroup)?
-            && super::recovery::absent(&paths.supervisor_cgroup)?
-            && self.supervisor_gone(record)?
-            && !matches!(
-                self.child_state(record.owner.sandbox_id, record.supervisor.as_ref())?,
-                ChildState::Running
-            );
-        if !gone {
+        if matches!(
+            self.child_state(record.owner.sandbox_id, record.supervisor.as_ref())?,
+            ChildState::Running
+        ) {
             return Ok(false);
         }
-        match &record.volume_boot {
-            None => Ok(true),
-            Some(binding) => self
-                .inner
-                .cfg
-                .native_volumes
-                .as_ref()
-                .ok_or_else(|| invalid("original native VM volume store configuration absent"))?
-                .open(self.inner.cfg.installation_id)?
-                .aliases_collected(&record.owner, record.vm_root.as_ref(), binding),
-        }
-    }
-
-    fn supervisor_gone(&self, record: &VmJournal) -> Result<bool> {
-        let Some(expected) = &record.supervisor else {
-            return Ok(true);
-        };
-        if expected.boot_id != boot_id()? {
-            return Ok(true);
-        }
-        match std::fs::read_to_string(
-            Path::new("/proc")
-                .join(expected.pid.to_string())
-                .join("stat"),
-        ) {
-            Ok(stat) => Ok(stat
-                .rsplit_once(')')
-                .and_then(|(_, rest)| rest.split_whitespace().nth(19))
-                .and_then(|ticks| ticks.parse::<u64>().ok())
-                .is_some_and(|ticks| ticks != expected.start_ticks)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-            Err(error) => Err(error.into()),
-        }
+        physical_absence(&self.inner.cfg, record)
     }
 
     async fn settle_collected(&self, record: &VmJournal) -> Result<()> {
@@ -1388,7 +1400,7 @@ impl NativeEngine {
             if matches!(
                 self.child_state(record.owner.sandbox_id, record.supervisor.as_ref())?,
                 ChildState::NotOwned
-            ) && !self.supervisor_gone(record)?
+            ) && !supervisor_gone(record)?
                 && let Some(identity) = &record.supervisor
                 && let Some(target) = super::reaper::recorded(identity)?
             {
@@ -1397,7 +1409,7 @@ impl NativeEngine {
             // After an acknowledged stop, wait for the original identity's
             // actual absence. Its /proc/exe can disappear before exit/reaping;
             // this read-only wait must not reauthenticate a running service.
-            if self.supervisor_gone(record)? {
+            if supervisor_gone(record)? {
                 supervisor::collect_supervisor_cgroup(&self.inner.cfg, record)?;
                 if self.physical_absence(record)? {
                     self.close_collected_restore(record).await?;

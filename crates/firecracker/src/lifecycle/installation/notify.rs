@@ -49,6 +49,18 @@ impl Store {
             format!("FDSTORE=1\nFDNAME={FD_NAME}\nFDPOLL=0").as_bytes(),
             file.as_raw_fd(),
         )?;
+        self.barrier()
+    }
+
+    pub(super) fn release(&self) -> Result<()> {
+        let message = format!("FDSTOREREMOVE=1\nFDNAME={FD_NAME}");
+        if self.0.send(message.as_bytes())? != message.len() {
+            return Err(invalid("systemd descriptor release notification was incomplete").into());
+        }
+        self.barrier()
+    }
+
+    fn barrier(&self) -> Result<()> {
         let mut pipe = [-1; 2];
         syscall(unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) })?;
         let read = unsafe { OwnedFd::from_raw_fd(pipe[0]) };

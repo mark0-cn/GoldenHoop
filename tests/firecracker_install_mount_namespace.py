@@ -224,7 +224,8 @@ def check_manager_drain(cluster, binary, report):
     def status():
         return dict(line.split("=", 1) for line in node(
             "systemctl", "show", unit, "-p", "ActiveState", "-p", "MainPID",
-            "-p", "NFileDescriptorStore", "-p", "ExecMainStatus").splitlines())
+            "-p", "NFileDescriptorStore", "-p", "ExecMainStatus",
+            "-p", "ExecMainStartTimestampMonotonic").splitlines())
 
     def receipt():
         return json.loads(node("cat", data_root + "/" + RECEIPT))
@@ -259,6 +260,35 @@ def check_manager_drain(cluster, binary, report):
         node("systemctl", "stop", "--no-block", unit)
         return wait(False)
 
+    def refuse(*argv, message):
+        output = node("sh", "-ec", 'if "$@" 2>&1; then exit 99; fi', "fixture", *argv)
+        assert message in output, output
+
+    def original_store_files():
+        expected = f'mnt:[{original["namespace"]["inode"]}]'
+        files = node("sh", "-ec", r'''
+for fd in /proc/1/fd/*; do
+    if test "$(readlink "$fd" || :)" = "$1"; then printf '%s\n' "$fd"; fi
+done
+''', "fixture", expected).splitlines()
+        assert all(re.fullmatch(r"/proc/1/fd/[0-9]+", file) for file in files)
+        return files
+
+    def inside_saved(*argv):
+        [fd] = original_store_files()
+        return node("nsenter", f"--mount={fd}", "--", *argv)
+
+    def wait_for_exit(previous, expected_state, code, descriptors):
+        until = time.monotonic() + 35
+        while time.monotonic() < until:
+            state = status()
+            if (state["ExecMainStartTimestampMonotonic"] != previous
+                    and state["ActiveState"] == expected_state and state["MainPID"] == "0"):
+                assert state["ExecMainStatus"] == code and state["NFileDescriptorStore"] == descriptors, state
+                return state
+            time.sleep(.25)
+        raise AssertionError("installed retirement did not settle: " + journal()[-3500:])
+
     mounted = False
     original = None
     try:
@@ -275,6 +305,7 @@ def check_manager_drain(cluster, binary, report):
         assert receipt() == original
         assert "a mount remains at or below the installed VM directory" in journal()
         report["mount_refused_drain_with_original_descriptor_held"] = True
+        refuse(program, "request-retirement", "--config", config, message="retirement requires a confirmed drain")
         if state["ActiveState"] == "failed":
             node("systemctl", "reset-failed", unit)
         node("systemctl", "start", "--no-block", unit)
@@ -294,16 +325,63 @@ def check_manager_drain(cluster, binary, report):
         _, resumed = wait(True)
         assert resumed == original
         report["clean_restart_consumed_previous_drain_receipt"] = True
+        refuse(program, "request-retirement", "--config", config, message="native installation already has an owner")
+        assert receipt() == original
+        report["retirement_request_refused_running_manager"] = True
+        state = stop()
+        assert state["ExecMainStatus"] == "0" and receipt() == drained
+
+        mismatch = scope + "/other-config.json"
+        node("sh", "-ec", 'set -C; umask 077; cat > "$1"', "fixture", mismatch,
+             data=json.dumps({**cfg, "max_ttl_seconds": 61}).encode())
+        refuse(program, "request-retirement", "--config", mismatch, message="differs from the original drain")
+        assert receipt() == drained and len(original_store_files()) == 1
+        report["retirement_request_refused_changed_configuration"] = True
+
+        request = node(program, "request-retirement", "--config", config)
+        assert json.loads(request) == {"retirement": "requested", "requires_service_start": True}
+        requested = {**drained, "phase": "retirement_requested"}
+        assert receipt() == requested and len(original_store_files()) == 1
+        # Add a late kernel mount after the drain and durable request. The
+        # first retirement invocation must reobserve it through the saved FD.
+        inside_saved("mount", "-t", "tmpfs", "-o", "size=256k,mode=0700,nodev,nosuid,noexec",
+                     "gh-retirement-probe", vm_root)
+        mounted = True
+        late = inside_saved("findmnt", "-n", "-o", "ID", "--mountpoint", vm_root)
+        node("systemctl", "reset-failed", unit)
+        before = status()["ExecMainStartTimestampMonotonic"]
+        node("systemctl", "start", "--no-block", unit)
+        wait_for_exit(before, "failed", "78", "1")
+        assert receipt() == requested and "installed namespace retirement refused" in journal()
+        assert "a mount remains at or below the installed VM directory" in journal()
+        assert inside_saved("findmnt", "-n", "-o", "ID", "--mountpoint", vm_root) == late
+        report["late_mount_blocked_retirement_and_preserved_original_descriptor"] = True
+        inside_saved("umount", "--", vm_root)
+        mounted = False
+
+        # Retry the exact request. A successful release must run a second
+        # invocation without its inherited FD before observing retirement.
+        assert json.loads(node(program, "request-retirement", "--config", config)) == json.loads(request)
+        node("systemctl", "reset-failed", unit)
+        before = status()["ExecMainStartTimestampMonotonic"]
+        node("systemctl", "start", "--no-block", unit)
+        final = wait_for_exit(before, "inactive", "0", "0")
+        retired = {**drained, "phase": "retired"}
+        assert receipt() == retired and not original_store_files()
+        assert '"retirement":"complete"' in journal()
+        node("test", "!", "-e", data_root + "/manager.sock")
+        report["actual_namespace_retirement"] = {"phase": "retired", "original_descriptor_absent": True,
+                                                "recorded_namespace": retired["namespace"]}
+
+        refuse(program, "manage", "--config", config, message="installed manager must recover")
+        node("systemctl", "start", "--no-block", unit)
+        wait_for_exit(final["ExecMainStartTimestampMonotonic"], "inactive", "0", "0")
+        assert receipt() == retired and not original_store_files()
+        node("test", "!", "-e", data_root + "/manager.sock")
+        report["retired_scope_cannot_admit_new_work"] = True
     finally:
         if mounted:
-            state = status()
-            if state["ActiveState"] == "failed":
-                node("systemctl", "reset-failed", unit)
-            if not int(state["MainPID"]):
-                node("systemctl", "start", "--no-block", unit)
-            actor, current = wait(True)
-            assert current == original
-            inside(actor, "umount", "--", vm_root)
+            inside_saved("umount", "--", vm_root)
         state = stop()
         node("systemctl", "disable", "--runtime", unit)
         if state["ActiveState"] == "failed":
@@ -329,6 +407,7 @@ def main():
     if args.source_commit:
         assert re.fullmatch(r"[0-9a-f]{40}", args.source_commit) and args.source_commit == head
     sources = [ROOT / name for name in ("Cargo.toml", "Cargo.lock", "tests/firecracker_install_mount_namespace.py",
+                                       ".github/workflows/firecracker-install-namespace.yml",
                                        "tests/kubernetes_gvisor_stage.py",
                                        "packaging/systemd/goldenhoop-firecracker@.service")]
     sources += sorted((ROOT / "crates/firecracker").rglob("*.rs"))

@@ -26,6 +26,11 @@ enum Action {
         #[arg(long)]
         config: std::path::PathBuf,
     },
+    /// Stage retirement of a stopped, positively drained installed namespace.
+    RequestRetirement {
+        #[arg(long)]
+        config: std::path::PathBuf,
+    },
     /// Observe actual KVM access; does not establish a usable runtime profile.
     ProbeKvm,
     /// Private actual jailed boot/guest/collection gate; no profile publication.
@@ -105,6 +110,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 DriverConfig,
                 installation::{
                     self as native_installation, NamespaceStart, RESTART_FOR_NAMESPACE,
+                    RETIREMENT_REFUSED, RetirementExit,
                 },
                 run_installed_manager,
             };
@@ -115,6 +121,19 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             let namespace = match native_installation::acquire(*installation, &cfg.data_root)? {
                 NamespaceStart::RestartRequired => std::process::exit(RESTART_FOR_NAMESPACE),
                 NamespaceStart::Joined(namespace) => namespace,
+                NamespaceStart::Retirement(retirement) => match retirement.finish(&cfg) {
+                    Ok(RetirementExit::RestartRequired) => {
+                        std::process::exit(RESTART_FOR_NAMESPACE)
+                    }
+                    Ok(RetirementExit::Complete) => {
+                        println!("{}", serde_json::json!({"retirement":"complete"}));
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        eprintln!("installed namespace retirement refused: {error}");
+                        std::process::exit(RETIREMENT_REFUSED);
+                    }
+                },
             };
             return tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -143,6 +162,22 @@ async fn run(action: Action) -> Result<(), Box<dyn std::error::Error + Send + Sy
             }
         }
         Action::ManageInstalled { .. } => unreachable!("namespace entry must precede Tokio"),
+        Action::RequestRetirement { config } => {
+            #[cfg(target_os = "linux")]
+            {
+                use goldenhoop_firecracker::lifecycle::{DriverConfig, installation};
+                installation::request_retirement(&DriverConfig::read(&config)?)?;
+                println!(
+                    "{}",
+                    serde_json::json!({"retirement":"requested","requires_service_start":true})
+                );
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = config;
+                return Err("installed retirement requires Linux root and systemd".into());
+            }
+        }
         Action::ManagerStop { config } => {
             #[cfg(target_os = "linux")]
             {

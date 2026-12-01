@@ -31,7 +31,7 @@ jobs:
         run: |
           cargo clippy --locked -p goldenhoop-firecracker --all-targets -- -D warnings
           cargo build --locked -p goldenhoop-firecracker --bin goldenhoop-firecracker --example installation_namespace
-      - name: Require systemd and mount identity recovery after manager-process death
+      - name: Require original namespace recovery, retirement fencing and descriptor release
         id: actual
         shell: bash
         run: |

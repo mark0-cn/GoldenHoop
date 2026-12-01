@@ -20,6 +20,9 @@ use std::{
 use uuid::Uuid;
 
 mod notify;
+mod retirement;
+use retirement::ServiceOwner;
+pub use retirement::{InstalledRetirement, RetirementExit, request_retirement};
 
 const RECORD_NAME: &str = "installation-mount-namespace.json";
 const FD_NAME: &str = "goldenhoop-mount-namespace";
@@ -28,10 +31,13 @@ const NSFS_MAGIC: i128 = 0x6e736673;
 /// A provisioned descriptor must be handed back by a different service
 /// invocation before any native workload or mount may be started.
 pub const RESTART_FOR_NAMESPACE: i32 = 75;
+/// A refused retirement needs operator reconciliation, not automatic retries.
+pub const RETIREMENT_REFUSED: i32 = 78;
 
 pub enum NamespaceStart {
     RestartRequired,
     Joined(InstalledMountNamespace),
+    Retirement(InstalledRetirement),
 }
 
 pub struct InstalledMountNamespace {
@@ -81,6 +87,18 @@ enum Phase {
     Prepared,
     Active,
     Drained,
+    RetirementRequested,
+    ReleasePending,
+    Retired,
+}
+
+impl Phase {
+    fn is_retirement(self) -> bool {
+        matches!(
+            self,
+            Self::RetirementRequested | Self::ReleasePending | Self::Retired
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +133,8 @@ struct NamespaceRecord {
     namespace: Identity,
     phase: Phase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    service: Option<ServiceOwner>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     drain: Option<DrainReceipt>,
 }
 
@@ -125,9 +145,17 @@ impl NamespaceRecord {
             && self.root == root
             && self.boot == boot
             && self.namespace.inode != 0
+            && self.service.as_ref().is_none_or(ServiceOwner::valid)
+            && (!self.phase.is_retirement() || self.service.is_some())
             && match (&self.phase, &self.drain) {
                 (Phase::Prepared | Phase::Active, None) => true,
-                (Phase::Drained, Some(drain)) => {
+                (
+                    Phase::Drained
+                    | Phase::RetirementRequested
+                    | Phase::ReleasePending
+                    | Phase::Retired,
+                    Some(drain),
+                ) => {
                     drain.config_sha256.len() == 64
                         && drain
                             .config_sha256
@@ -279,6 +307,7 @@ pub fn acquire(installation: Uuid, data_root: &Path) -> Result<NamespaceStart> {
     }
     let returned = received_descriptor()?;
     let notify = notify::Store::connect()?;
+    let service = ServiceOwner::current()?;
     let lease = metadata::claim_installation(data_root, installation)?;
     let root = Identity::of(&File::open(data_root)?)?;
     let boot = boot_id()?;
@@ -298,6 +327,10 @@ pub fn acquire(installation: Uuid, data_root: &Path) -> Result<NamespaceStart> {
         if receipt.namespace != Identity::mount_namespace(&fd)? || receipt.namespace == ambient {
             return Err(invalid("systemd returned a substituted mount namespace").into());
         }
+        if receipt.phase == Phase::Retired {
+            return Err(invalid("retired installation received an unexpected descriptor").into());
+        }
+        service.require_original(&receipt)?;
         syscall(unsafe { libc::unshare(libc::CLONE_FS) })?;
         syscall(unsafe { libc::setns(fd.as_fd().as_raw_fd(), libc::CLONE_NEWNS) })?;
         if current_namespace()? != receipt.namespace
@@ -306,13 +339,28 @@ pub fn acquire(installation: Uuid, data_root: &Path) -> Result<NamespaceStart> {
             return Err(invalid("joined mount namespace or installation root differs").into());
         }
         private_propagation()?;
+        if receipt.phase.is_retirement() {
+            return Ok(NamespaceStart::Retirement(InstalledRetirement::new(
+                JoinedScope {
+                    installation,
+                    data_root: data_root.into(),
+                    receipt,
+                },
+                lease,
+                notify,
+                true,
+            )));
+        }
         if receipt.phase == Phase::Prepared {
             metadata::namespace_preparation_inventory(data_root, RECORD_NAME)?;
         }
-        if receipt.phase != Phase::Active {
+        if receipt.phase != Phase::Active || receipt.service.is_none() {
             // Clear the drain receipt before the manager can admit any new work.
             receipt.phase = Phase::Active;
             receipt.drain = None;
+            // Older records can be bound only after the exact descriptor is
+            // handed back and the durable root and namespace are verified.
+            receipt.service = Some(service);
             metadata::atomic_json(&path, &receipt)?;
         }
         return Ok(NamespaceStart::Joined(InstalledMountNamespace {
@@ -325,11 +373,38 @@ pub fn acquire(installation: Uuid, data_root: &Path) -> Result<NamespaceStart> {
         }));
     }
 
-    if existing
-        .as_ref()
-        .is_some_and(|record| record.phase != Phase::Prepared)
-    {
-        return Err(invalid("original active mount namespace descriptor is missing").into());
+    if let Some(receipt) = &existing {
+        match receipt.phase {
+            Phase::ReleasePending | Phase::Retired => {
+                service.require_original(receipt)?;
+                if ambient == receipt.namespace {
+                    return Err(
+                        invalid("release confirmation is still in the original namespace").into(),
+                    );
+                }
+                return Ok(NamespaceStart::Retirement(InstalledRetirement::new(
+                    JoinedScope {
+                        installation,
+                        data_root: data_root.into(),
+                        receipt: receipt.clone(),
+                    },
+                    lease,
+                    notify,
+                    false,
+                )));
+            }
+            Phase::RetirementRequested => {
+                return Err(
+                    invalid("retirement requires the original mount namespace descriptor").into(),
+                );
+            }
+            Phase::Active | Phase::Drained => {
+                return Err(
+                    invalid("original active mount namespace descriptor is missing").into(),
+                );
+            }
+            Phase::Prepared => service.require_original(receipt)?,
+        }
     }
     // A crash before the first verified join has exposed no VM or host mount.
     // Re-prepare only while the old record is provisional and the root unused.
@@ -346,6 +421,7 @@ pub fn acquire(installation: Uuid, data_root: &Path) -> Result<NamespaceStart> {
         root,
         namespace,
         phase: Phase::Prepared,
+        service: Some(service),
         drain: None,
     };
     if existing.is_some() {
