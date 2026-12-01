@@ -132,6 +132,17 @@ The routed KVM check still needs to verify the supervisor's readiness
 and recorded limits. Kata command and file dispatch is not registered
 publicly.
 
+The [first supervised hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46541684844)
+stopped before supervisor startup: the Operator could not yet prove the
+reservation admission policy, and the 14-second fixture deadline did
+not reach its 30-second retry. Its [report](evidence/m5-kubernetes-kata-supervisor-46541684844-failed.json)
+confirms collection of the test cluster. Following [Kubernetes' policy integration tests](https://github.com/kubernetes/kubernetes/blob/v1.36.4/test/integration/apiserver/cel/validatingadmissionpolicy_test.go),
+the fixture now waits for the exact policy and binding rejection through
+a server dry-run, and then confirms that the gated dry-run passes.
+The raw and supervised Kata scopes passed these checks on Kubernetes
+v1.36.4 without creating a Pod. The local node, network, volume and
+temporary access files were verified absent after the fixture.
+
 The [first hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46517102624)
 passed the same-handler runc refusal and collected its disposable cluster,
 as recorded in the [failed native report](evidence/m5-kubernetes-kata-native-first-46517102624.json).

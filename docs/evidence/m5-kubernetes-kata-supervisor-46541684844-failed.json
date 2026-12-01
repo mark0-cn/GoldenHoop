@@ -1,0 +1,27 @@
+{
+  "sourceCommit": "22516134fa2a9f286f87a728d27ca19e8fc96aa5",
+  "binarySha256": "9e851180024aadb0b139dd1682694de0c987bc3d0d78e8c72460df63a1bbde0f",
+  "operatorBinarySha256": "dad47235be4540635ca335dc4ceaf2f22e212e4e76a01b548038335bd3fd3468",
+  "cniDummySha256": "88f9c9d018681a2b806db2c33184a0a4a532773cb71a60e975a9bf2f017199f6",
+  "networkProbeSha256": "f2f993aae815f80557299405ad6076b618a1c552bf8ddf7afec632dfc2550121",
+  "startGuardSha256": "fa2da578eeafe1dad9e9d9ee3c3f3430417fe815b801c4ab1fffd72517c0ae11",
+  "agentSha256": "95605a662057886caf2b4284de55c45034db46f46d9eb7719067fe34eaf91e40",
+  "result": "failed",
+  "kindNodeImage": "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed",
+  "fixturePauseImage": "registry.k8s.io/pause:3.10",
+  "fixturePauseImageId": "sha256:873ed75102791e5b0b8a7fcd41606c92fcec98d56d05ead4ac5131650004c136",
+  "runcBehindIdenticalHandlerRefused": true,
+  "fixtureSystemdBusVersion": "s \"257.13-1~deb13u1\"",
+  "fixtureKernel": "7.0.0-1020-azure",
+  "fixtureVsockNamespace": [],
+  "originalDevShmBytes": 67108864,
+  "fixtureDevShmBytes": 3221225472,
+  "originalDevShmPropagation": "shared",
+  "startupGuardImage": "localhost/goldenhoop/kata-start-guard@sha256:3e5abfde4eeb29a72b2f71c0f0dc614d2afe781ce9c78f7908d07904284b7c89",
+  "fixtureCleanup": {
+    "cluster": "gh-kata-35e511cb2df44d7d",
+    "nodeAbsent": true,
+    "networkAbsent": true,
+    "nodeVolumesAbsent": true
+  }
+}

@@ -16,7 +16,9 @@ from uuid import uuid4
 
 from kubernetes_kata_network import CNI_DIR, SUBNET, install_dummy, net_pod, new_markers, verify_boundary
 from kubernetes_kata_route import verify_routed_lifecycle
-from kubernetes_kata_startup import GUARD, guard_pod, import_agent, import_guard
+from kubernetes_kata_startup import (
+    GUARD, guard_pod, import_agent, import_guard, wait_for_reservation_admission,
+)
 
 
 NODE_IMAGE = "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"
@@ -345,6 +347,7 @@ def verify_guarded_reservation(cluster, operator, scope, guard_image):
     k("wait", "--for=condition=Established", "--timeout=30s", "crd/podallocations.goldenhoop.io")
     for command in ("rbac", "admission", "network-policy"):
         k("create", "-f", "-", stdin=run(str(operator), command, "--scope", str(scope_path)))
+    wait_for_reservation_admission(k, scope, RUNTIME_CLASS, until)
     original_context = json.loads(k("config", "view", "--minify", "--raw", "-o", "json"))
     cluster_record, = original_context["clusters"]
     # Do not pass the administrator credentials to the Operator.
@@ -412,7 +415,8 @@ def verify_guarded_reservation(cluster, operator, scope, guard_image):
             receipt = read("podallocation")["status"]
             assert receipt["podUid"] == uid and "nodeName" not in receipt and not read("pod")
             k("-n", namespace, "delete", "podallocation", name, "--timeout=20s")
-            return {"originalPodUid": uid, "earlySchedulingDenied": True, "expiredPodCollected": True}
+            return {"originalPodUid": uid, "admissionReadyBeforeAllocation": True,
+                    "earlySchedulingDenied": True, "expiredPodCollected": True}
         finally:
             if controller.poll() is None:
                 controller.terminate()

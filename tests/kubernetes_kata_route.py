@@ -10,6 +10,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from kubernetes_kata_startup import wait_for_reservation_admission
+
 
 NAMESPACE = "goldenhoop-kata-routed"
 TLS_NAME = "kata-worker.fixture"
@@ -109,6 +111,7 @@ def verify_routed_lifecycle(cluster, operator, node_binary, copy_to_node, runtim
         profile.write_text(json.dumps(scope), encoding="utf-8")
         for command in ("rbac", "node-reader-rbac", "admission", "network-policy"):
             k("create", "-f", "-", stdin=run(str(operator), command, "--scope", str(profile)))
+        wait_for_reservation_admission(k, scope, runtime_class, until)
         operator_creds = root / "operator.json"
         operator_creds.write_text(json.dumps(credential(
             cluster, f"goldenhoop-reservations-{installation.hex}", kube_cluster,
@@ -236,7 +239,8 @@ def verify_routed_lifecycle(cluster, operator, node_binary, copy_to_node, runtim
                     node("test", "!", "-e", f'/run/kata/{witness["sandboxId"]}')
                     k("-n", NAMESPACE, "delete", "podallocation", name, "--timeout=20s")
                     return {
-                        "originalPodUid": uid, "unregisteredControllerHeld": True,
+                        "originalPodUid": uid, "admissionReadyBeforeAllocation": True,
+                        "unregisteredControllerHeld": True,
                         "originalWorkloadConfirmed": True, "collectedAfterOperatorRestart": True,
                         "supervisedAgent": agent_evidence,
                         "runtimeId": witness["runtimeId"], "sandboxId": witness["sandboxId"],
