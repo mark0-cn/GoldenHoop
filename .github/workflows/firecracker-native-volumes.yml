@@ -114,8 +114,14 @@ jobs:
       - name: Require actual KVM data access readonly denial same-boot recovery and collection
         run: |
           set -euo pipefail
-          original_namespace=$(readlink /proc/self/ns/mnt)
-          sudo -n unshare --mount --propagation private "$pythonLocation/bin/python3" -B tests/firecracker_native_volume_contract.py \
+          parent_namespace=$(readlink /proc/self/ns/mnt)
+          original_namespace=$parent_namespace
+          runner=(sudo -n unshare --mount --propagation private)
+          if [[ "$M4_TEST_SCOPE" == installed ]]; then
+            original_namespace=$(sudo -n readlink /proc/1/ns/mnt)
+            runner=(sudo -n nsenter --mount=/proc/1/ns/mnt --)
+          fi
+          "${runner[@]}" "$pythonLocation/bin/python3" -B tests/firecracker_native_volume_contract.py \
             --binary "$PWD/target/release/goldenhoop-firecracker" \
             --volumes-binary "$PWD/target/release/examples/native_volumes" \
             --volume-barrier-binary "$PWD/target/release/examples/native_volume_barrier" \
@@ -127,7 +133,7 @@ jobs:
             --image "$M4_IMAGE" --builder-image "$M4_BUILDER" --owner "$M4_OWNER" \
             --original-mount-namespace "$original_namespace" \
             --source-commit "$GITHUB_SHA" --output "$PWD/evidence/firecracker-native-volumes.json"
-          test "$(readlink /proc/self/ns/mnt)" = "$original_namespace"
+          test "$(readlink /proc/self/ns/mnt)" = "$parent_namespace"
       - name: Collect the original format 1 fixture binary
         if: always() && env.M4_TEST_SCOPE == 'full'
         run: |

@@ -1,5 +1,18 @@
 # Progress
 
+The [first installed KVM attempt](https://github.com/mark0-cn/GoldenHoop/actions/runs/46620735444)
+stopped before a VM boot. The [failure receipt](evidence/m6-installed-native-volumes-46620735444-failed.json)
+matches 629 source hashes and reports unconfirmed cleanup. Its temporary
+staging tmpfs was mounted after the test harness entered a different
+namespace from systemd, so the manager correctly rejected it. The
+installed gate now prepares its owned, bounded private staging mount in
+the systemd host namespace before starting the service. The harness
+compares the original staging device, inode and capacity through the
+manager after each start. The retained manual runtime scope still uses
+its own private namespace. A failed startup can unload only an owned
+fixture unit after observing that no native workload was admitted and
+no VM, manager socket or cgroup remains.
+
 The [cloud retirement rerun](https://github.com/mark0-cn/GoldenHoop/actions/runs/46621955391)
 passed on `7bca190`. Its [receipt](evidence/m6-explicit-namespace-retirement-46621955391.json)
 matches 120 source hashes and confirms that the cloud copy carried UID
