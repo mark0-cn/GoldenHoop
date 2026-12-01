@@ -1,0 +1,23 @@
+[Unit]
+Description=GoldenHoop native Firecracker installation %i
+StartLimitIntervalSec=45s
+StartLimitBurst=6
+
+[Service]
+Type=exec
+User=root
+Group=root
+ExecStart=/usr/local/libexec/goldenhoop-firecracker manage-installed --installation %i --config /etc/goldenhoop/%i/firecracker.json
+NotifyAccess=main
+FileDescriptorStoreMax=1
+FileDescriptorStorePreserve=yes
+Restart=on-failure
+RestartSec=1s
+PrivateMounts=no
+KillMode=process
+KillSignal=SIGTERM
+TimeoutStopSec=180s
+SendSIGKILL=no
+
+[Install]
+WantedBy=multi-user.target

@@ -14,6 +14,13 @@ enum Action {
         #[arg(long)]
         config: std::path::PathBuf,
     },
+    /// Foreground manager with a mount namespace retained by a systemd unit.
+    ManageInstalled {
+        #[arg(long)]
+        config: std::path::PathBuf,
+        #[arg(long)]
+        installation: uuid::Uuid,
+    },
     /// Request draining; the service's parent still confirms final collection.
     ManagerStop {
         #[arg(long)]
@@ -85,9 +92,47 @@ fn checkpoint_store(
     }
 }
 
+fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let action = Args::parse().command;
+    if let Action::ManageInstalled {
+        config,
+        installation,
+    } = &action
+    {
+        #[cfg(target_os = "linux")]
+        {
+            use goldenhoop_firecracker::lifecycle::{
+                DriverConfig,
+                installation::{
+                    self as native_installation, NamespaceStart, RESTART_FOR_NAMESPACE,
+                },
+                run_installed_manager,
+            };
+            let cfg = DriverConfig::read(config)?;
+            if cfg.installation_id != *installation {
+                return Err("systemd instance and native installation identities differ".into());
+            }
+            let namespace = match native_installation::acquire(*installation, &cfg.data_root)? {
+                NamespaceStart::RestartRequired => std::process::exit(RESTART_FOR_NAMESPACE),
+                NamespaceStart::Joined(namespace) => namespace,
+            };
+            return tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(run_installed_manager(cfg, namespace));
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (config, installation);
+            return Err("installed native manager requires Linux root/KVM and systemd".into());
+        }
+    }
+    run(action)
+}
+
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    match Args::parse().command {
+async fn run(action: Action) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    match action {
         Action::Manage { config } => {
             #[cfg(target_os = "linux")]
             goldenhoop_firecracker::lifecycle::run_manager(config).await?;
@@ -97,6 +142,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 return Err("native manager requires Linux root/KVM".into());
             }
         }
+        Action::ManageInstalled { .. } => unreachable!("namespace entry must precede Tokio"),
         Action::ManagerStop { config } => {
             #[cfg(target_os = "linux")]
             {

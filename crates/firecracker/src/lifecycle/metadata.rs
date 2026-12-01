@@ -31,6 +31,10 @@ pub(crate) fn initial_json(path: &Path, value: &impl Serialize) -> Result<()> {
     json(path, value, false)
 }
 
+pub(super) fn namespace_preparation_inventory(root: &Path, record: &str) -> Result<()> {
+    atomic::namespace_preparation_inventory(root, record)
+}
+
 #[cfg(test)]
 pub(crate) fn json_observed(
     path: &Path,

@@ -1,5 +1,25 @@
 # Progress
 
+The M6 branch adds a systemd unit and a native mount namespace owner.
+First startup commits the exact original namespace identity and asks
+systemd to retain the descriptor. A second invocation must receive and
+join the original scope before the real manager can start. Manual
+startup shares the installation lock and refuses an installed root.
+First preparation admits only verified native metadata coordination
+files, and a missing active descriptor never authorizes a replacement.
+
+The [actual systemd and kernel fixture](evidence/m6-installed-mount-namespace-recovery-kind.json)
+confirmed the same namespace, private mount ID and original content
+after SIGKILL and explicit stop/start, with a new service PID on each
+recovery. It refused a missing descriptor and a foreign ordinary file.
+The test unmounted its probe and confirmed the original descriptor,
+cluster, owned volumes, network and temporary files were collected.
+Linux all-targets checking and the native metadata ownership test
+passed, as did formatting and strict portable Clippy.
+This verifies namespace ownership only. The installed volume-bearing
+KVM contract, retirement and the [remaining M6 gate](m6-release-gate.md)
+are still open.
+
 All four targeted jobs passed on exact source `bd3a8bf`: ordinary CI,
 [public Kata](evidence/m5-kubernetes-kata-public-46600572969.json),
 [private Firecracker](evidence/m5-kubernetes-firecracker-46600573182.json)

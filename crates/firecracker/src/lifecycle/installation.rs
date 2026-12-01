@@ -1,0 +1,332 @@
+//! Same-boot ownership of the private mount namespace used by the native manager.
+//! A systemd unit holds the namespace descriptor independently of the manager.
+
+use std::{
+    env, fs,
+    os::{
+        fd::{AsFd, FromRawFd},
+        unix::fs::MetadataExt,
+    },
+};
+
+use super::{Result, invalid, metadata, read_json};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::File,
+    io,
+    os::fd::AsRawFd,
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+
+mod notify;
+
+const RECORD_NAME: &str = "installation-mount-namespace.json";
+const FD_NAME: &str = "goldenhoop-mount-namespace";
+const NSFS_MAGIC: i128 = 0x6e736673;
+
+/// A provisioned descriptor must be handed back by a different service
+/// invocation before any native workload or mount may be started.
+pub const RESTART_FOR_NAMESPACE: i32 = 75;
+
+pub enum NamespaceStart {
+    RestartRequired,
+    Joined(InstalledMountNamespace),
+}
+
+pub struct InstalledMountNamespace {
+    installation: Uuid,
+    data_root: PathBuf,
+    receipt: NamespaceRecord,
+    // This is the same native installation lock used by the manual manager.
+    lease: File,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Identity {
+    device: u64,
+    inode: u64,
+}
+
+impl Identity {
+    fn of(file: &File) -> io::Result<Self> {
+        let stat = file.metadata()?;
+        Ok(Self {
+            device: stat.dev(),
+            inode: stat.ino(),
+        })
+    }
+
+    fn mount_namespace(file: &File) -> Result<Self> {
+        let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        syscall(unsafe { libc::fstatfs(file.as_raw_fd(), info.as_mut_ptr()) })?;
+        // NS_GET_NSTYPE is _IO(0xb7, 3), a Linux nsfs ioctl, with no operand.
+        if i128::from(unsafe { info.assume_init() }.f_type) != NSFS_MAGIC
+            || unsafe { libc::ioctl(file.as_raw_fd(), 0xb703) } != libc::CLONE_NEWNS
+        {
+            return Err(invalid("descriptor is not a Linux mount namespace").into());
+        }
+        Ok(Self::of(file)?)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Phase {
+    Prepared,
+    Active,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NamespaceRecord {
+    format: u32,
+    installation: Uuid,
+    boot: Uuid,
+    root: Identity,
+    namespace: Identity,
+    phase: Phase,
+}
+
+impl NamespaceRecord {
+    fn validate(&self, installation: Uuid, root: Identity, boot: Uuid) -> Result<()> {
+        if self.format == 1
+            && self.installation == installation
+            && self.root == root
+            && self.boot == boot
+            && self.namespace.inode != 0
+        {
+            Ok(())
+        } else {
+            Err(
+                invalid("mount namespace record differs from the original installation or boot")
+                    .into(),
+            )
+        }
+    }
+}
+
+fn syscall(result: libc::c_int) -> io::Result<()> {
+    if result == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn current_namespace() -> Result<Identity> {
+    Identity::mount_namespace(&File::open("/proc/thread-self/ns/mnt")?)
+}
+
+fn private_propagation() -> Result<()> {
+    let mountinfo = fs::read_to_string("/proc/thread-self/mountinfo")?;
+    let mut seen = false;
+    for line in mountinfo.lines() {
+        let (entry, _) = line
+            .split_once(" - ")
+            .ok_or_else(|| invalid("invalid mount namespace inventory"))?;
+        let mut fields = entry.split_ascii_whitespace();
+        if fields.nth(5).is_none()
+            || fields.any(|part| {
+                ["shared:", "master:", "propagate_from:"]
+                    .iter()
+                    .any(|prefix| part.starts_with(prefix))
+            })
+        {
+            return Err(invalid("native installation mount propagation is not private").into());
+        }
+        seen = true;
+    }
+    if !seen {
+        return Err(invalid("native installation mount inventory is empty").into());
+    }
+    Ok(())
+}
+
+fn create_private() -> Result<File> {
+    // Only the helper thread changes namespace. Move its owned descriptor back
+    // to the service's original thread; the unjoined namespace stays alive.
+    std::thread::spawn(|| {
+        syscall(unsafe { libc::unshare(libc::CLONE_NEWNS) })?;
+        syscall(unsafe {
+            libc::mount(
+                std::ptr::null(),
+                c"/".as_ptr(),
+                std::ptr::null(),
+                libc::MS_REC | libc::MS_PRIVATE,
+                std::ptr::null(),
+            )
+        })?;
+        private_propagation()?;
+        Ok(File::open("/proc/thread-self/ns/mnt")?)
+    })
+    .join()
+    .map_err(|_| invalid("mount namespace preparation thread failed"))?
+}
+
+fn received_descriptor() -> Result<Option<File>> {
+    let (pid, count, names) = (
+        env::var_os("LISTEN_PID"),
+        env::var_os("LISTEN_FDS"),
+        env::var_os("LISTEN_FDNAMES"),
+    );
+    if pid.is_none() && count.is_none() && names.is_none() {
+        return Ok(None);
+    }
+    if pid
+        .as_deref()
+        .and_then(|value| value.to_str())
+        .and_then(|value| value.parse::<u32>().ok())
+        != Some(std::process::id())
+        || count.as_deref() != Some(std::ffi::OsStr::new("1"))
+        || names.as_deref() != Some(std::ffi::OsStr::new(FD_NAME))
+    {
+        return Err(invalid("unexpected systemd activation descriptor set").into());
+    }
+    const ACTIVATION_FD: libc::c_int = 3;
+    let flags = unsafe { libc::fcntl(ACTIVATION_FD, libc::F_GETFD) };
+    syscall(flags)?;
+    syscall(unsafe { libc::fcntl(ACTIVATION_FD, libc::F_SETFD, flags | libc::FD_CLOEXEC) })?;
+    // Own only our new copy. The activation descriptor also stays CLOEXEC
+    // for the remaining service lifetime, including all native child execs.
+    let copy = unsafe { libc::fcntl(ACTIVATION_FD, libc::F_DUPFD_CLOEXEC, 3) };
+    syscall(copy)?;
+    Ok(Some(unsafe { File::from_raw_fd(copy) }))
+}
+
+fn record_present(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn reconcile_marker(
+    data_root: &Path,
+    installation: Uuid,
+    root: Identity,
+    boot: Uuid,
+) -> Result<()> {
+    metadata::recover_entries(data_root, &[RECORD_NAME], false, |_, bytes| {
+        let record: NamespaceRecord = serde_json::from_slice(bytes)?;
+        record.validate(installation, root, boot)
+    })?;
+    Ok(())
+}
+
+fn boot_id() -> Result<Uuid> {
+    let id: Uuid = fs::read_to_string("/proc/sys/kernel/random/boot_id")?
+        .trim()
+        .parse()?;
+    if id.is_nil() {
+        return Err(invalid("no original Linux host boot identity").into());
+    }
+    Ok(id)
+}
+
+/// Enter only the original mount namespace handed back by systemd. The
+/// process must call this before starting its runtime or opening descriptors.
+pub fn acquire(installation: Uuid, data_root: &Path) -> Result<NamespaceStart> {
+    if unsafe { libc::geteuid() } != 0 {
+        return Err(invalid("native installation mount ownership requires root").into());
+    }
+    let returned = received_descriptor()?;
+    let notify = notify::Store::connect()?;
+    let lease = metadata::claim_installation(data_root, installation)?;
+    let root = Identity::of(&File::open(data_root)?)?;
+    let boot = boot_id()?;
+    let ambient = current_namespace()?;
+    let path = data_root.join(RECORD_NAME);
+    reconcile_marker(data_root, installation, root, boot)?;
+    let existing = record_present(&path)?
+        .then(|| read_json::<NamespaceRecord>(&path))
+        .transpose()?;
+    if let Some(record) = &existing {
+        record.validate(installation, root, boot)?;
+    }
+
+    if let Some(fd) = returned {
+        let mut receipt =
+            existing.ok_or_else(|| invalid("inherited mount namespace has no durable owner"))?;
+        if receipt.namespace != Identity::mount_namespace(&fd)? || receipt.namespace == ambient {
+            return Err(invalid("systemd returned a substituted mount namespace").into());
+        }
+        syscall(unsafe { libc::unshare(libc::CLONE_FS) })?;
+        syscall(unsafe { libc::setns(fd.as_fd().as_raw_fd(), libc::CLONE_NEWNS) })?;
+        if current_namespace()? != receipt.namespace
+            || Identity::of(&File::open(data_root)?)? != root
+        {
+            return Err(invalid("joined mount namespace or installation root differs").into());
+        }
+        private_propagation()?;
+        if receipt.phase == Phase::Prepared {
+            metadata::namespace_preparation_inventory(data_root, RECORD_NAME)?;
+            receipt.phase = Phase::Active;
+            metadata::atomic_json(&path, &receipt)?;
+        }
+        return Ok(NamespaceStart::Joined(InstalledMountNamespace {
+            installation,
+            data_root: data_root.into(),
+            receipt,
+            lease,
+        }));
+    }
+
+    if existing
+        .as_ref()
+        .is_some_and(|record| record.phase == Phase::Active)
+    {
+        return Err(invalid("original active mount namespace descriptor is missing").into());
+    }
+    // A crash before the first verified join has exposed no VM or host mount.
+    // Re-prepare only while the old record is provisional and the root unused.
+    metadata::namespace_preparation_inventory(data_root, RECORD_NAME)?;
+    let fd = create_private()?;
+    let namespace = Identity::mount_namespace(&fd)?;
+    if namespace == ambient || current_namespace()? != ambient {
+        return Err(invalid("failed to prepare a distinct private mount namespace").into());
+    }
+    let record = NamespaceRecord {
+        format: 1,
+        installation,
+        boot,
+        root,
+        namespace,
+        phase: Phase::Prepared,
+    };
+    if existing.is_some() {
+        metadata::atomic_json(&path, &record)?;
+    } else {
+        metadata::initial_json(&path, &record)?;
+    }
+    notify.retain(&fd)?;
+    Ok(NamespaceStart::RestartRequired)
+}
+
+impl InstalledMountNamespace {
+    pub(super) fn into_native_lock(self, installation: Uuid, data_root: &Path) -> Result<File> {
+        if (self.installation, self.data_root.as_path()) != (installation, data_root)
+            || self.receipt.namespace != current_namespace()?
+            || self.receipt.root != Identity::of(&File::open(data_root)?)?
+            || self.receipt.phase != Phase::Active
+        {
+            return Err(
+                invalid("verified mount namespace does not own this native manager").into(),
+            );
+        }
+        Ok(self.lease)
+    }
+}
+
+pub(super) fn require_manual_scope(data_root: &Path, installation: Uuid) -> Result<()> {
+    let root = Identity::of(&File::open(data_root)?)?;
+    reconcile_marker(data_root, installation, root, boot_id()?)?;
+    if record_present(&data_root.join(RECORD_NAME))? {
+        return Err(
+            invalid("installed manager must recover its original systemd mount namespace").into(),
+        );
+    }
+    Ok(())
+}
