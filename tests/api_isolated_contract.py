@@ -4,6 +4,7 @@ import json
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 
 def limits(cpu=250, mib=256, pids=128):
@@ -207,21 +208,51 @@ class IsolatedCases:
 
     def isolated_paused_deadlines_collect_the_tree_while_api_is_down(self):
         from api_contract import docker
-        parent = self.is_root(ttl=15)
+        # Budget both creates and the pause before observing the real lease.
+        ttl = 3 * self.operation_wait_seconds + 15
+        parent = self.is_root(ttl=ttl)
         child = self.is_child(parent, {"resources": limits(), "ttl_seconds": 86400})["sandbox"]["id"]
-        root = self.request("GET", f"/v1/sandboxes/{parent}")
-        assert self.request("GET", f"/v1/sandboxes/{child}")["expires_at"] == root["expires_at"]
+        sandboxes = (parent, child)
+        original = {sid: self.container(sid) for sid in sandboxes}
+        expires_at = self.request("GET", f"/v1/sandboxes/{parent}")["expires_at"]
         paused = self.request("POST", f"/v1/sandboxes/{parent}/pause", key=str(uuid.uuid4()))
         self.wait_operation(paused["id"])
+        for sid in sandboxes:
+            record = self.request("GET", f"/v1/sandboxes/{sid}")
+            assert record["state"] == "paused" and record["expires_at"] == expires_at, record
+        expires = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+        expiry = time.monotonic() + (expires - datetime.now(timezone.utc)).total_seconds()
+        assert expiry - time.monotonic() > 5, f"pause left too little lease time: {expires_at}"
+
         self.stop("api")
-        deadline = time.monotonic() + 35
-        while time.monotonic() < deadline:
-            alive = [docker("ps", "-a", "--filter", f"label=dev.goldenhoop.installation={self.installation}", "--filter", f"label=dev.goldenhoop.sandbox={sid}", "--format", "{{.ID}}") for sid in (parent,child)]
-            if not any(alive):break
-            time.sleep(.2)
-        assert not any(alive), alive
+        for sid, container in original.items():
+            assert self.container_ids(sid) == [container], sid
+            assert json.loads(docker("inspect", "--format", "{{json .State.Paused}}", container)) is True
+        paused_before_expiry = expiry - time.monotonic()
+        assert paused_before_expiry > 0, f"lease expired before verifying the paused containers: {expires_at}"
+
+        # Require the original containers until expiry, then check physical
+        # removal within the cleanup budget before bringing the API back.
+        while True:
+            alive = {sid: self.container_ids(sid) for sid in sandboxes}
+            since_expiry = time.monotonic() - expiry
+            assert since_expiry <= 35, f"expiry cleanup did not settle: {alive}"
+            for sid, ids in alive.items():
+                assert ids == [original[sid]] or (not ids and since_expiry >= 0), (sid, ids, expires_at)
+            if not any(alive.values()):
+                break
+            time.sleep(min(1, -since_expiry) if since_expiry < 0 else .2)
+
+        self.isolated_expiry_observation = {
+            "expires_at": expires_at,
+            "parent_ttl_seconds": ttl,
+            "paused_container_ids": original,
+            "paused_while_api_down_seconds_before_expiry": round(paused_before_expiry, 3),
+            "containers_absent_while_api_down_seconds_after_expiry": round(since_expiry, 3),
+        }
         self.launch("api")
-        for sid in (parent,child):
-            record = self.is_wait(lambda:self.request("GET", f"/v1/sandboxes/{sid}"), lambda v:v["cleanup"] == "complete")
+        for sid in sandboxes:
+            record = self.is_wait(lambda: self.request("GET", f"/v1/sandboxes/{sid}"),
+                                  lambda value: value["cleanup"] == "complete")
             assert record["desired_state"] == "terminated", record
         self.is_close(parent, [child])
