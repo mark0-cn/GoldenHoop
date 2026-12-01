@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from kubernetes_kata_network import CNI_DIR, SUBNET, install_dummy, net_pod, new_markers, verify_boundary
 from kubernetes_kata_route import verify_routed_lifecycle
-from kubernetes_kata_startup import GUARD, guard_pod, import_guard
+from kubernetes_kata_startup import GUARD, guard_pod, import_agent, import_guard
 
 
 NODE_IMAGE = "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"
@@ -427,7 +427,7 @@ def verify_guarded_reservation(cluster, operator, scope, guard_image):
                 print(errors[-3000:], flush=True)
 
 
-def verify(cluster, binary, qemu, guest_image, operator, dummy, probe, start_guard, report):
+def verify(cluster, binary, qemu, guest_image, operator, dummy, probe, start_guard, agent, report):
     node = cluster.node
     k = cluster.kubectl
 
@@ -669,14 +669,8 @@ def verify(cluster, binary, qemu, guest_image, operator, dummy, probe, start_gua
     report["differentPodCollectionRefused"] = True
     report["originalPodVmCriAndStateCollected"] = True
     report["originalCniAndIpamCollected"] = True
-    # Reuse the fixture's real, locally cached pause image under its manifest digest.
-    listing = node("ctr", "-n", "k8s.io", "images", "ls").splitlines()
-    manifest, = [line.split()[2] for line in listing if line.split() and line.split()[0] == image]
-    assert re.fullmatch(r"sha256:[0-9a-f]{64}", manifest)
-    workload_image = f"{image.rsplit(':', 1)[0]}@{manifest}"
-    if workload_image not in node("ctr", "-n", "k8s.io", "images", "ls", "-q").splitlines():
-        node("ctr", "-n", "k8s.io", "images", "tag", image, workload_image)
-    assert json.loads(node("crictl", "inspecti", workload_image))["status"]["id"] == image_id
+    workload_image = import_agent(cluster, copy_to_node, agent, probe)
+    report["supervisedAgentImage"] = workload_image
     report["operatorRoutedKata"] = verify_routed_lifecycle(
         cluster, operator, OBSERVER, copy_to_node, RUNTIME_CLASS, class_uid, qemu, SHIM,
         guest_image, guard_image, workload_image, run, until,
@@ -697,6 +691,7 @@ def main():
     parser.add_argument("--cni-dummy", required=True, type=Path)
     parser.add_argument("--net-probe", required=True, type=Path)
     parser.add_argument("--start-guard", required=True, type=Path)
+    parser.add_argument("--agent", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     assert args.source_commit == run("git", "rev-parse", "HEAD")
@@ -705,6 +700,7 @@ def main():
         "operatorBinarySha256": sha256(args.operator),
         "cniDummySha256": sha256(args.cni_dummy), "networkProbeSha256": sha256(args.net_probe),
         "startGuardSha256": sha256(args.start_guard),
+        "agentSha256": sha256(args.agent),
         "result": "failed",
     }
     try:
@@ -717,7 +713,7 @@ def main():
                 verify(
                     cluster, args.binary.resolve(strict=True), qemu, guest_image, args.operator.resolve(strict=True),
                     args.cni_dummy.resolve(strict=True), args.net_probe.resolve(strict=True),
-                    args.start_guard.resolve(strict=True), report,
+                    args.start_guard.resolve(strict=True), args.agent.resolve(strict=True), report,
                 )
             except Exception:
                 try:

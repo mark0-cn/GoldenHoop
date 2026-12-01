@@ -1,0 +1,152 @@
+{
+  "sourceCommit": "7b4e63798069868227b076cc7229a22b7724bbd1",
+  "binarySha256": "73f8d9648e472f1728cc820ed6f664d29a1bbb32ec60ac9d6f19b895cf20a7e1",
+  "operatorBinarySha256": "925768d3f851a795d5802b9cff0255018380437829a202c5060297d96235500f",
+  "cniDummySha256": "88f9c9d018681a2b806db2c33184a0a4a532773cb71a60e975a9bf2f017199f6",
+  "networkProbeSha256": "6c98c92c8d0f14abc68eafb21035c05ecbc9fd7f2e9198b8b4e60261382bcba6",
+  "startGuardSha256": "fa2da578eeafe1dad9e9d9ee3c3f3430417fe815b801c4ab1fffd72517c0ae11",
+  "result": "passed",
+  "kindNodeImage": "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed",
+  "fixturePauseImage": "registry.k8s.io/pause:3.10",
+  "fixturePauseImageId": "sha256:873ed75102791e5b0b8a7fcd41606c92fcec98d56d05ead4ac5131650004c136",
+  "runcBehindIdenticalHandlerRefused": true,
+  "fixtureSystemdBusVersion": "s \"257.13-1~deb13u1\"",
+  "fixtureKernel": "7.0.0-1020-azure",
+  "fixtureVsockNamespace": [],
+  "originalDevShmBytes": 67108864,
+  "fixtureDevShmBytes": 3221225472,
+  "originalDevShmPropagation": "shared",
+  "startupGuardImage": "localhost/goldenhoop/kata-start-guard@sha256:3e5abfde4eeb29a72b2f71c0f0dc614d2afe781ce9c78f7908d07904284b7c89",
+  "operatorGuardedReservation": {
+    "originalPodUid": "2a614349-c891-4a9d-bbde-b3ac8bcad0e6",
+    "earlySchedulingDenied": true,
+    "expiredPodCollected": true
+  },
+  "wrongCniRefusedBeforeWorkload": true,
+  "wrongGuardImageRefusedBeforeWorkload": true,
+  "startupPreparation": {
+    "podUid": "16e01adb-0549-417e-a8d0-70a8bcb0c26f",
+    "node": "gh-kata-ab5f1db40a3241b8-control-plane",
+    "runtimeClassUid": "202aa295-1ae6-4468-9429-915d64e6f180",
+    "runtimeHandler": "kata-qemu-runtime-rs",
+    "containerId": "796e02cf0ed2388eb150dd4c201bd8c92dced18b230be2c78bca14b0ba4f1171",
+    "sandboxId": "bce2c862447702c7bc3f47a48e1fcdf9d3bfbb9ffe0866b936ce8a07c2c7bdc5",
+    "runtimeId": "23d007e2227ee6756c0e21efc5ae8e4f7fdb51281d8af515e15b5a677d132549",
+    "qemuPid": 6748,
+    "qemuStartTicks": 24882,
+    "shimPid": 6732,
+    "shimStartTicks": 24878,
+    "kvmVmOpen": true,
+    "startupGuardAuthorized": false,
+    "witness": {
+      "installationId": "327433b5-a159-4d49-a924-a2660393ff99",
+      "namespaceUid": "743fa3d1-28b3-481a-9678-ee1272783056",
+      "node": "gh-kata-ab5f1db40a3241b8-control-plane",
+      "pod": "kata",
+      "podUid": "16e01adb-0549-417e-a8d0-70a8bcb0c26f",
+      "runtimeClass": "goldenhoop-kata-contract",
+      "runtimeClassUid": "202aa295-1ae6-4468-9429-915d64e6f180",
+      "runtimeId": "23d007e2227ee6756c0e21efc5ae8e4f7fdb51281d8af515e15b5a677d132549",
+      "sandboxId": "bce2c862447702c7bc3f47a48e1fcdf9d3bfbb9ffe0866b936ce8a07c2c7bdc5",
+      "initContainerId": "796e02cf0ed2388eb150dd4c201bd8c92dced18b230be2c78bca14b0ba4f1171",
+      "qemuPid": 6748,
+      "qemuStartTicks": 24882,
+      "shimPid": 6732,
+      "shimStartTicks": 24878,
+      "network": {
+        "namespace": "a6323251-272d-4f6e-2af0-9ff1f3a3d842",
+        "address": "198.18.13.2"
+      }
+    }
+  },
+  "liveVmCollectionRefused": true,
+  "changedWitnessRefusedBeforeWorkload": true,
+  "startupAuthorization": {
+    "podUid": "16e01adb-0549-417e-a8d0-70a8bcb0c26f",
+    "node": "gh-kata-ab5f1db40a3241b8-control-plane",
+    "runtimeClassUid": "202aa295-1ae6-4468-9429-915d64e6f180",
+    "runtimeHandler": "kata-qemu-runtime-rs",
+    "containerId": "796e02cf0ed2388eb150dd4c201bd8c92dced18b230be2c78bca14b0ba4f1171",
+    "sandboxId": "bce2c862447702c7bc3f47a48e1fcdf9d3bfbb9ffe0866b936ce8a07c2c7bdc5",
+    "runtimeId": "23d007e2227ee6756c0e21efc5ae8e4f7fdb51281d8af515e15b5a677d132549",
+    "qemuPid": 6748,
+    "qemuStartTicks": 24882,
+    "shimPid": 6732,
+    "shimStartTicks": 24878,
+    "kvmVmOpen": true,
+    "startupGuardAuthorized": true,
+    "witness": {
+      "installationId": "327433b5-a159-4d49-a924-a2660393ff99",
+      "namespaceUid": "743fa3d1-28b3-481a-9678-ee1272783056",
+      "node": "gh-kata-ab5f1db40a3241b8-control-plane",
+      "pod": "kata",
+      "podUid": "16e01adb-0549-417e-a8d0-70a8bcb0c26f",
+      "runtimeClass": "goldenhoop-kata-contract",
+      "runtimeClassUid": "202aa295-1ae6-4468-9429-915d64e6f180",
+      "runtimeId": "23d007e2227ee6756c0e21efc5ae8e4f7fdb51281d8af515e15b5a677d132549",
+      "sandboxId": "bce2c862447702c7bc3f47a48e1fcdf9d3bfbb9ffe0866b936ce8a07c2c7bdc5",
+      "initContainerId": "796e02cf0ed2388eb150dd4c201bd8c92dced18b230be2c78bca14b0ba4f1171",
+      "qemuPid": 6748,
+      "qemuStartTicks": 24882,
+      "shimPid": 6732,
+      "shimStartTicks": 24878,
+      "network": {
+        "namespace": "a6323251-272d-4f6e-2af0-9ff1f3a3d842",
+        "address": "198.18.13.2"
+      }
+    }
+  },
+  "originalVmStartedWorkloadAfterAuthorization": true,
+  "originalVmUsesFixtureDevShm": true,
+  "originalNativeVm": {
+    "podUid": "16e01adb-0549-417e-a8d0-70a8bcb0c26f",
+    "node": "gh-kata-ab5f1db40a3241b8-control-plane",
+    "runtimeClassUid": "202aa295-1ae6-4468-9429-915d64e6f180",
+    "runtimeHandler": "kata-qemu-runtime-rs",
+    "containerId": "e01e3be6d977dd6985eb5e2336ccf75ee4aace269a465cb80884e55248349030",
+    "sandboxId": "bce2c862447702c7bc3f47a48e1fcdf9d3bfbb9ffe0866b936ce8a07c2c7bdc5",
+    "runtimeId": "23d007e2227ee6756c0e21efc5ae8e4f7fdb51281d8af515e15b5a677d132549",
+    "qemuPid": 6748,
+    "qemuStartTicks": 24882,
+    "shimPid": 6732,
+    "shimStartTicks": 24878,
+    "kvmVmOpen": true,
+    "startupGuardAuthorized": false
+  },
+  "wrongPodUidRefused": true,
+  "networkBoundary": {
+    "cniDummyAddress": "198.18.13.2",
+    "guestInterfaces": [
+      "lo"
+    ],
+    "qemuNetdevAbsent": true,
+    "routedPeersConnected": true,
+    "guestLoopbackConnected": true,
+    "guestToRoutedPeerBlocked": true,
+    "routedPeerToGuestBlocked": true
+  },
+  "nativeCollectionReceipt": {
+    "podUid": "16e01adb-0549-417e-a8d0-70a8bcb0c26f",
+    "node": "gh-kata-ab5f1db40a3241b8-control-plane",
+    "sandboxId": "bce2c862447702c7bc3f47a48e1fcdf9d3bfbb9ffe0866b936ce8a07c2c7bdc5",
+    "runtimeId": "23d007e2227ee6756c0e21efc5ae8e4f7fdb51281d8af515e15b5a677d132549"
+  },
+  "differentPodCollectionRefused": true,
+  "originalPodVmCriAndStateCollected": true,
+  "originalCniAndIpamCollected": true,
+  "operatorRoutedKata": {
+    "originalPodUid": "46d6c0d1-766b-4357-8901-dd26960e9cbc",
+    "unregisteredControllerHeld": true,
+    "originalWorkloadConfirmed": true,
+    "collectedAfterOperatorRestart": true,
+    "runtimeId": "23d007e2227ee6756c0e21efc5ae8e4f7fdb51281d8af515e15b5a677d132549",
+    "sandboxId": "06bbd0e1a74336ccdbca98e4296a5b34407b166c02575de681a4e63b78da918a"
+  },
+  "originalDevShmRestored": true,
+  "fixtureCleanup": {
+    "cluster": "gh-kata-ab5f1db40a3241b8",
+    "nodeAbsent": true,
+    "networkAbsent": true,
+    "nodeVolumesAbsent": true
+  }
+}

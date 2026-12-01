@@ -14,6 +14,19 @@ from uuid import uuid4
 NAMESPACE = "goldenhoop-kata-routed"
 TLS_NAME = "kata-worker.fixture"
 PORT = 57443
+TASK_LIMIT = 96
+
+
+def verify_guest_supervisor(kubectl, name, workload):
+    probe = workload["spec"]["containers"][0]["readinessProbe"]
+    assert probe["exec"]["command"] == ["/usr/local/bin/goldenhoop-agent", "ready"]
+    kubectl("-n", NAMESPACE, "exec", name, "-c", "workload", "--",
+            "/usr/local/bin/goldenhoop-agent", "ready")
+    limits = kubectl("-n", NAMESPACE, "exec", name, "-c", "workload", "--",
+                     "/usr/local/bin/kata-fixture-probe", "supervisor-limits")
+    assert limits == f"{TASK_LIMIT} {TASK_LIMIT}", limits
+    return {"kubeletReadinessConfirmed": True, "softGuestTaskLimit": TASK_LIMIT,
+            "hardGuestTaskLimit": TASK_LIMIT, "noNewPrivileges": True}
 
 
 def certificate(root, name, purpose, run):
@@ -67,13 +80,14 @@ def verify_routed_lifecycle(cluster, operator, node_binary, copy_to_node, runtim
     k, node = cluster.kubectl, cluster.node
     created = cluster.create({
         "apiVersion": "v1", "kind": "Namespace",
-        "metadata": {"name": NAMESPACE, "labels": {"pod-security.kubernetes.io/enforce": "restricted"}},
+        "metadata": {"name": NAMESPACE, "labels": {"pod-security.kubernetes.io/enforce": "baseline"}},
     })
     installation = uuid4()
     scope = {
         "namespace": NAMESPACE, "namespaceUid": created["metadata"]["uid"],
         "installationId": str(installation), "runtimeClasses": {runtime_class: class_uid},
-        "kataDetached": {"runtimeClass": runtime_class, "guardImage": guard_image},
+        "kataDetached": {"runtimeClass": runtime_class, "guardImage": guard_image,
+                         "agent": {"image": workload_image, "guestTaskLimit": TASK_LIMIT}},
     }
     kube_cluster, = json.loads(k("config", "view", "--minify", "--raw", "-o", "json"))["clusters"]
     node_server = node("awk", "$1 == \"server:\" {print $2}", "/etc/kubernetes/admin.conf")
@@ -169,9 +183,10 @@ def verify_routed_lifecycle(cluster, operator, node_binary, copy_to_node, runtim
                         "metadata": {"namespace": NAMESPACE, "name": name},
                         "spec": {
                             "installationId": str(installation), "sandboxId": str(sandbox), "generation": 1,
-                            "expiresAt": (datetime.now(timezone.utc) + timedelta(seconds=125)).isoformat(),
+                            "expiresAt": (datetime.now(timezone.utc) + timedelta(seconds=155)).isoformat(),
                             "runtimeClass": runtime_class, "runtimeClassUid": class_uid,
                             "isolation": "kata", "activate": True, "confirmNativeExit": True,
+                            "supervisedAgent": True, "guestTaskLimit": TASK_LIMIT,
                             "loopbackGuardImage": guard_image, "image": workload_image,
                             "cpuMillis": 250, "memoryMib": 128,
                         },
@@ -205,6 +220,7 @@ def verify_routed_lifecycle(cluster, operator, node_binary, copy_to_node, runtim
                     assert main["ready"] and main["containerID"] == f'containerd://{released["kataWorkloadId"]}'
                     node("test", "-d", f'/run/kata/{witness["sandboxId"]}')
                     node("test", "-e", f'/proc/{witness["qemuPid"]}/stat')
+                    agent_evidence = verify_guest_supervisor(k, name, workload)
 
                 # Stop the Operator before deletion. Its replacement must use
                 # the durable VM witness and remove only the original Pod.
@@ -222,6 +238,7 @@ def verify_routed_lifecycle(cluster, operator, node_binary, copy_to_node, runtim
                     return {
                         "originalPodUid": uid, "unregisteredControllerHeld": True,
                         "originalWorkloadConfirmed": True, "collectedAfterOperatorRestart": True,
+                        "supervisedAgent": agent_evidence,
                         "runtimeId": witness["runtimeId"], "sandboxId": witness["sandboxId"],
                     }
             except Exception:

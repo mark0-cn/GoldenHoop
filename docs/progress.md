@@ -88,9 +88,28 @@ without a recoverable VM witness remains pending and cannot free capacity.
 The updated Linux Operator, node worker, and guard built and 11 Kubernetes
 crate tests passed. Local kind accepted the new CRD and admission objects,
 refused early scheduling for a passive reservation, and collected the
-original unbound Pod at expiry. The routed hardware case still needs to confirm that an
-unregistered certificate leaves the guard held and that restart preserves
-the original collection identity. Public Kata capability remains unregistered.
+original unbound Pod at expiry. The [routed hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46538769310)
+at `7b4e637` confirmed that an unregistered certificate left the guard held,
+the approved Operator started the same Pod, and a replacement Operator
+collected the original VM. The [raw report](evidence/m5-kubernetes-kata-operator-46538769310.json)
+also records collection of the test cluster.
+
+The internal Kata profile now accepts an administrator-pinned supervisor
+image and a fixed guest task limit. The non-root init stays held until the
+node authorizes the original VM. The supervisor checks the hard and soft
+guest limits before binding its private socket, uses one workload UID,
+and rejects requests that would create separately attributed contexts.
+Kubelet checks the supervisor's local socket with a fixed readiness
+probe before the Operator can confirm the workload. No guest network
+endpoint or daemon socket is exposed. Local Linux verified the requested
+96-thread limit in the spawned work, UID 1000, no new privileges, an
+agent-written file read by the workload, and refusal of an unsupported
+context request. The fixed probe passed only after the local supervisor
+started. A real Kubernetes API admitted the pinned probe and rejected
+a changed command. The agent and Kubernetes suites passed 19 tests.
+The routed KVM check still needs to verify the supervisor's readiness
+and recorded limits. Kata command and file dispatch is not registered
+publicly.
 
 The [first hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46517102624)
 passed the same-handler runc refusal and collected its disposable cluster,

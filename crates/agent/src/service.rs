@@ -51,6 +51,7 @@ struct Agent {
     // explicitly supplies per-task ownership before admitting parallel commands.
     commands: Arc<Semaphore>,
     task_groups: Option<tasks::TaskGroups>,
+    guest_task_limit: Option<u32>,
     buffered: AtomicUsize,
     contexts: contexts::Contexts,
 }
@@ -126,6 +127,28 @@ impl Agent {
     }
 
     async fn request(self: &Arc<Self>, request: AgentRequest) -> Result<AgentResponse, ApiError> {
+        // This guest policy counts one workload UID. Requests that create
+        // separately attributed context users are outside that contract.
+        if self.guest_task_limit.is_some()
+            && !matches!(
+                request,
+                AgentRequest::Ping
+                    | AgentRequest::TaskOwnership {}
+                    | AgentRequest::Start { .. }
+                    | AgentRequest::Inspect { .. }
+                    | AgentRequest::Events { .. }
+                    | AgentRequest::Cancel { .. }
+                    | AgentRequest::WriteFile { .. }
+                    | AgentRequest::ReadFile { .. }
+                    | AgentRequest::ListFiles { .. }
+                    | AgentRequest::RemoveFile { .. }
+            )
+        {
+            return Err(ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "request exceeds the guest task policy",
+            ));
+        }
         match request {
             AgentRequest::Ping => Ok(AgentResponse::Pong {
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -593,11 +616,28 @@ pub async fn serve_with_task_groups(
     workspace: &Path,
     task_groups: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    serve_with_limits(socket, workspace, task_groups, None).await
+}
+
+/// The dedicated guest process applies the exact workload limit before it
+/// binds the command socket. Its children run as the fixed non-root UID.
+pub async fn serve_with_limits(
+    socket: &Path,
+    workspace: &Path,
+    task_groups: bool,
+    guest_task_limit: Option<u32>,
+) -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: querying the effective UID has no preconditions.
     if unsafe { libc::geteuid() } != 0 {
         return Err(
             "agent supervisor must run as container root and drop workload identity".into(),
         );
+    }
+    if let Some(limit) = guest_task_limit {
+        if task_groups {
+            return Err("guest task limit requires the single workload UID mode".into());
+        }
+        process::install_guest_task_limit(limit)?;
     }
     std::fs::create_dir_all(workspace)?;
     let workspace_fd = std::fs::File::open(workspace)?;
@@ -622,6 +662,7 @@ pub async fn serve_with_task_groups(
         jobs: Mutex::new(HashMap::new()),
         commands: Arc::new(Semaphore::new(command_limit)),
         task_groups,
+        guest_task_limit,
         buffered: AtomicUsize::new(0),
         contexts: contexts::Contexts::new()?,
     });
@@ -664,4 +705,22 @@ pub async fn rpc_stdio(socket: &Path) -> Result<(), Box<dyn std::error::Error>> 
     stdout.write_all(&reply).await?;
     stdout.flush().await?;
     Ok(())
+}
+
+/// Check the exact local supervisor without accepting an input request.
+pub async fn ready(socket: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let mut stream = UnixStream::connect(socket).await?;
+        stream.write_all(b"{\"method\":\"ping\"}\n").await?;
+        let reply: AgentReply = serde_json::from_slice(&read_frame(stream.take(4096)).await?)?;
+        match reply {
+            AgentReply::Success(AgentResponse::Pong { version })
+                if version == env!("CARGO_PKG_VERSION") =>
+            {
+                Ok(())
+            }
+            _ => Err("the original agent did not confirm readiness".into()),
+        }
+    })
+    .await?
 }

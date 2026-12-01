@@ -22,11 +22,15 @@ enum Action {
         workspace: std::path::PathBuf,
         #[arg(long)]
         task_cgroups: bool,
+        /// Limit threads across the fixed non-root workload UID in this guest.
+        #[arg(long, conflicts_with = "task_cgroups")]
+        guest_task_limit: Option<u32>,
     },
     Rpc {
         #[arg(long, default_value = "/run/goldenhoop/agent.sock")]
         socket: std::path::PathBuf,
     },
+    Ready,
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -39,17 +43,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             socket,
             workspace,
             task_cgroups,
+            guest_task_limit,
         } => {
             if std::env::var("GOLDENHOOP_ISOLATED_AGENT").as_deref() != Ok("1") {
                 return Err(
                     "refusing host execution: isolated worker environment is required".into(),
                 );
             }
-            goldenhoop_agent::service::serve_with_task_groups(&socket, &workspace, task_cgroups)
-                .await?;
+            goldenhoop_agent::service::serve_with_limits(
+                &socket,
+                &workspace,
+                task_cgroups,
+                guest_task_limit,
+            )
+            .await?;
         }
         Action::Rpc { socket } => {
             goldenhoop_agent::service::rpc_stdio(&socket).await?;
+        }
+        Action::Ready => {
+            goldenhoop_agent::service::ready(std::path::Path::new("/run/goldenhoop/agent.sock"))
+                .await?;
         }
     }
     #[cfg(not(target_os = "linux"))]

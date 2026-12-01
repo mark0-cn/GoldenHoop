@@ -8,7 +8,8 @@ use tokio::process::Command;
 use crate::{
     KataVmWitness,
     guard::{GUARD_COMMAND, KATA_GUARD_NAME},
-    reservation::{CONTAINER, native_id, restricted_container},
+    reservation::{CONTAINER, USER, native_id, restricted_container},
+    supervisor::{AGENT_ANNOTATION, AGENT_MODE},
 };
 
 pub(super) fn started_workload(pod: &Pod, original: &KataVmWitness) -> Option<String> {
@@ -75,9 +76,6 @@ pub(super) fn held_init<'a>(pod: &'a Pod, image: &str) -> Option<&'a ContainerSt
             .ephemeral_containers
             .as_ref()
             .is_some_and(|v| !v.is_empty())
-        || !spec.security_context.as_ref().is_some_and(|ctx| {
-            ctx.run_as_non_root == Some(true) && ctx.run_as_user.is_some_and(|uid| uid > 0)
-        })
         || !matches!(spec.containers.as_slice(), [workload] if workload.name == CONTAINER)
         || !status
             .container_statuses
@@ -99,12 +97,32 @@ pub(super) fn held_init<'a>(pod: &'a Pod, image: &str) -> Option<&'a ContainerSt
     let [guard] = spec.init_containers.as_deref()? else {
         return None;
     };
+    let context = spec.security_context.as_ref()?;
+    let mut expected = restricted_container();
+    if pod
+        .metadata
+        .annotations
+        .as_ref()
+        .and_then(|annotations| annotations.get(AGENT_ANNOTATION))
+        .is_some_and(|mode| mode == AGENT_MODE)
+    {
+        if context.run_as_user != Some(0) || context.run_as_non_root != Some(false) {
+            return None;
+        }
+        expected.run_as_non_root = Some(true);
+        expected.run_as_user = Some(USER);
+        expected.run_as_group = Some(USER);
+    } else if context.run_as_non_root != Some(true)
+        || context.run_as_user.is_none_or(|uid| uid <= 0)
+    {
+        return None;
+    }
     if guard.name != KATA_GUARD_NAME
         || guard.image.as_deref() != Some(image)
         || !matches!(guard.command.as_deref(), Some([arg]) if arg == GUARD_COMMAND)
         || !matches!(guard.args.as_deref(), Some([arg]) if arg == "kata-hold")
         || guard.restart_policy.is_some()
-        || guard.security_context.as_ref() != Some(&restricted_container())
+        || guard.security_context.as_ref() != Some(&expected)
         || guard.env.as_ref().is_some_and(|v| !v.is_empty())
         || guard.env_from.as_ref().is_some_and(|v| !v.is_empty())
         || guard.volume_mounts.as_ref().is_some_and(|v| !v.is_empty())

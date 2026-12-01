@@ -72,6 +72,7 @@ async fn create_allocation(
             confirm_native_exit: false,
             supervised_agent: false,
             host_task_limit: None,
+            guest_task_limit: None,
             volume_mounts: Vec::new(),
             // No image has to exist: a real scheduler must leave it unbound.
             image: format!("example.invalid/unused@sha256:{}", "01".repeat(32)),

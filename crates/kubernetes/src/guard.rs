@@ -28,6 +28,15 @@ pub struct GvisorLoopback {
 pub struct KataDetached {
     pub runtime_class: String,
     pub guard_image: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<KataAgent>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct KataAgent {
+    pub image: String,
+    pub guest_task_limit: u32,
 }
 
 pub(crate) fn kata_init_container(image: &str) -> Container {

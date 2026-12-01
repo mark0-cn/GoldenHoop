@@ -167,6 +167,7 @@ impl ControlReservations {
                 confirm_native_exit: request.confirm_native_exit,
                 supervised_agent: request.supervised_agent,
                 host_task_limit: request.host_task_limit,
+                guest_task_limit: None,
                 volume_mounts: request.volume_mounts,
                 image: request.image,
                 cpu_millis: request.cpu_millis,

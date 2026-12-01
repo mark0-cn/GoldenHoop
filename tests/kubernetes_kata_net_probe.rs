@@ -92,6 +92,34 @@ fn main() -> io::Result<()> {
             }
         }
         [action] if action == "interfaces" => interfaces(),
+        [action] if action == "supervisor-limits" => supervisor_limits(),
         _ => Err(io::Error::other("invalid fixture action")),
     }
+}
+
+fn supervisor_limits() -> io::Result<()> {
+    let command = fs::read("/proc/1/cmdline")?;
+    if !command.starts_with(b"/usr/local/bin/goldenhoop-agent\0serve\0--guest-task-limit\0") {
+        return Err(io::Error::other(
+            "the container supervisor is not the pinned agent",
+        ));
+    }
+    let status = fs::read_to_string("/proc/1/status")?;
+    if !status.lines().any(|line| {
+        line.strip_prefix("NoNewPrivs:")
+            .is_some_and(|value| value.trim() == "1")
+    }) {
+        return Err(io::Error::other(
+            "supervisor does not enforce no new privileges",
+        ));
+    }
+    let limits = fs::read_to_string("/proc/1/limits")?;
+    let process_limit = limits
+        .lines()
+        .find_map(|line| line.strip_prefix("Max processes"))
+        .map(|limits| limits.split_whitespace().collect::<Vec<_>>())
+        .filter(|fields| fields.len() == 3)
+        .ok_or_else(|| io::Error::other("missing workload task limit"))?;
+    println!("{} {}", process_limit[0], process_limit[1]);
+    Ok(())
 }

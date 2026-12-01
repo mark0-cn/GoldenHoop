@@ -1,7 +1,7 @@
 use k8s_openapi::{
     api::core::v1::{
-        Container, EmptyDirVolumeSource, EnvVar, PodSecurityContext, SeccompProfile, Volume,
-        VolumeMount,
+        Container, EmptyDirVolumeSource, EnvVar, ExecAction, PodSecurityContext, Probe,
+        SeccompProfile, Volume, VolumeMount,
     },
     apimachinery::pkg::api::resource::Quantity,
 };
@@ -12,6 +12,8 @@ pub(crate) const AGENT_ANNOTATION: &str = "goldenhoop.io/agent";
 pub(crate) const AGENT_MODE: &str = "supervised-v1";
 pub(crate) const AGENT_BINARY: &str = "/usr/local/bin/goldenhoop-agent";
 pub(crate) const AGENT_ENV: &str = "GOLDENHOOP_ISOLATED_AGENT";
+pub(crate) const GUEST_TASK_FLAG: &str = "--guest-task-limit";
+pub(crate) const AGENT_READY: &str = "ready";
 pub(crate) const AGENT_CAPS: [&str; 6] = [
     "SETUID",
     "SETGID",
@@ -28,9 +30,26 @@ const MOUNTS: [(&str, &str, &str); 3] = [
 
 /// Guest supervisor privileges match the existing Docker agent. User code is
 /// launched separately by the trusted agent, with its workload UID and GID.
-pub(crate) fn project(container: &mut Container) -> (PodSecurityContext, Vec<Volume>) {
+pub(crate) fn project(
+    container: &mut Container,
+    guest_task_limit: Option<u32>,
+) -> (PodSecurityContext, Vec<Volume>) {
     container.command = Some(vec![AGENT_BINARY.into()]);
-    container.args = Some(vec!["serve".into()]);
+    let mut args = vec!["serve".into()];
+    if let Some(limit) = guest_task_limit {
+        args.extend([GUEST_TASK_FLAG.into(), limit.to_string()]);
+        container.readiness_probe = Some(Probe {
+            exec: Some(ExecAction {
+                command: Some(vec![AGENT_BINARY.into(), AGENT_READY.into()]),
+            }),
+            timeout_seconds: Some(2),
+            period_seconds: Some(2),
+            failure_threshold: Some(3),
+            success_threshold: Some(1),
+            ..Probe::default()
+        });
+    }
+    container.args = Some(args);
     container.env = Some(vec![EnvVar {
         name: AGENT_ENV.into(),
         value: Some("1".into()),

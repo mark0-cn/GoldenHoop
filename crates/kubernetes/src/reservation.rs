@@ -59,7 +59,7 @@ pub(crate) const LOOPBACK_MODE: &str = "gvisor-loopback";
 pub(crate) const KATA_DETACHED_MODE: &str = "kata-detached";
 pub(crate) const CONTAINER: &str = "workload";
 pub(crate) const KATA_QEMU_HANDLER: &str = "kata-qemu-runtime-rs";
-const USER: i64 = 65532;
+pub(crate) const USER: i64 = 65532;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -114,6 +114,10 @@ pub struct AllocationSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 64, max = 32768))]
     pub host_task_limit: Option<u32>,
+    /// Hard guest thread limit enforced by the trusted Kata supervisor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 64, max = 32768))]
+    pub guest_task_limit: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 8))]
     pub volume_mounts: Vec<crate::KubernetesVolumeMount>,
@@ -131,8 +135,28 @@ impl AllocationSpec {
 
     pub(crate) fn valid_host_task_limit(&self) -> bool {
         self.host_task_limit.is_none_or(|limit| {
-            self.supervised_agent && self.cpu_millis >= 50 && (64..=32_768).contains(&limit)
+            self.isolation == Isolation::Gvisor
+                && self.supervised_agent
+                && self.cpu_millis >= 50
+                && (64..=32_768).contains(&limit)
         })
+    }
+
+    fn valid_guest_agent(&self, scope: &Scope) -> bool {
+        if self.isolation != Isolation::Kata || !self.supervised_agent {
+            return self.guest_task_limit.is_none();
+        }
+        self.managed_kata()
+            && scope
+                .kata_detached
+                .as_ref()
+                .filter(|profile| profile.runtime_class == self.runtime_class)
+                .and_then(|profile| profile.agent.as_ref())
+                .is_some_and(|agent| {
+                    agent.image == self.image
+                        && (64..=32_768).contains(&agent.guest_task_limit)
+                        && self.guest_task_limit == Some(agent.guest_task_limit)
+                })
     }
 }
 
@@ -351,6 +375,10 @@ impl Scope {
             || self.kata_detached.as_ref().is_some_and(|profile| {
                 !self.runtime_classes.contains_key(&profile.runtime_class)
                     || !digest_pinned(&profile.guard_image)
+                    || profile.agent.as_ref().is_some_and(|agent| {
+                        !digest_pinned(&agent.image)
+                            || !(64..=32_768).contains(&agent.guest_task_limit)
+                    })
                     || self
                         .gvisor_loopback
                         .as_ref()
@@ -857,7 +885,10 @@ impl Reconciler {
         };
         if allowed != Some(&spec.runtime_class_uid)
             || required_guard != spec.loopback_guard_image.as_deref()
-            || (spec.supervised_agent && self.scope.agent_image.as_deref() != Some(&spec.image))
+            || (spec.supervised_agent
+                && spec.isolation == Isolation::Gvisor
+                && self.scope.agent_image.as_deref() != Some(&spec.image))
+            || !spec.valid_guest_agent(&self.scope)
         {
             return Err(ReconcileError::Isolation);
         }
@@ -959,9 +990,10 @@ impl Intent {
             || spec.runtime_class_uid.is_empty()
             || (spec.activate && spec.loopback_guard_image.is_none())
             || (spec.confirm_native_exit && !spec.activate)
-            || (spec.managed_kata() && (spec.submission_id.is_some() || spec.supervised_agent))
+            || (spec.managed_kata() && spec.submission_id.is_some())
             || (spec.supervised_agent && !spec.confirm_native_exit)
             || !spec.valid_host_task_limit()
+            || !spec.valid_guest_agent(scope)
             || !valid_volume_mounts(spec, scope)
             || spec
                 .loopback_guard_image
@@ -1068,7 +1100,7 @@ impl Intent {
         let mut volumes = None;
         if self.supervised_agent {
             annotations.insert(AGENT_ANNOTATION.into(), AGENT_MODE.into());
-            let (guest, mut mounts) = supervisor::project(&mut workload);
+            let (guest, mut mounts) = supervisor::project(&mut workload, spec.guest_task_limit);
             pod_security = guest;
             crate::volume::project_mounts(
                 &mut workload,

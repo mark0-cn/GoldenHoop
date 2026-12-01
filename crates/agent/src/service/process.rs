@@ -6,6 +6,47 @@ use tokio::process::{Child, Command};
 use super::{WORKLOAD_UID, tasks::TaskGroup, terminal::Pty};
 use std::os::fd::AsRawFd;
 
+pub(super) fn install_guest_task_limit(limit: u32) -> io::Result<()> {
+    if !(64..=32_768).contains(&limit) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid guest task limit",
+        ));
+    }
+    let desired = libc::rlim_t::from(limit);
+    let mut current = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: current is writable and both calls affect or read only this process.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NPROC, &mut current) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if desired > current.rlim_cur || desired > current.rlim_max {
+        return Err(io::Error::other(
+            "existing guest task limit cannot be raised",
+        ));
+    }
+    let exact = libc::rlimit {
+        rlim_cur: desired,
+        rlim_max: desired,
+    };
+    // SAFETY: exact is initialized and the operation can only lower process limits.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &exact) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: current remains writable.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NPROC, &mut current) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if current.rlim_cur != desired || current.rlim_max != desired {
+        return Err(io::Error::other(
+            "hard guest task limit could not be confirmed",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn spawn(
     command: &mut Command,
     terminal: Option<TerminalSize>,
