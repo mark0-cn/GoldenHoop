@@ -22,11 +22,14 @@ installed copy of the checksummed candidate archive. An API-only smoke
 result does not satisfy the workload or upgrade requirements.
 The [installed gVisor benchmark](lifecycle-benchmark.md) records the
 separate create, readiness, command and collection timings on that copy.
-The [Kubernetes installation foundation](kubernetes-installation.md) gives
+The [Kubernetes installation guide](kubernetes-installation.md) gives
 the order for applying verified, scoped components from a candidate
-archive. Its Kind test covers the administrative foundation. Starting
-the installed services with real PostgreSQL, S3 and each supported
-runtime is a separate installation gate.
+archive. The package workflow verifies the administrative foundation
+and runs gVisor lifecycle and CSI cases from the same archive on separate
+fresh clusters with PostgreSQL and S3. Both cases must bind the active
+programs and schemas to the package and complete original resource
+collection. The Kata and Firecracker bundles require independent
+hardware installation observations.
 The [offline upgrade preparation](single-host-upgrade.md) checks the
 SQLite copy and original identity before a live upgrade. It is separate
 from the installed upgrade and actual data preservation gate. The

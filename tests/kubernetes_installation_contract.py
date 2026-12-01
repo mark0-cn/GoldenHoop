@@ -47,9 +47,9 @@ class Contract:
         self.cluster.kubectl('apply', '--server-side', '--field-manager=goldenhoop-foundation-fixture',
                              '-f', '-', data=serialized(manifest), timeout=45)
 
-    def namespace(self, name):
+    def namespace(self, name, enforcement='restricted'):
         manifest = resource('v1', 'Namespace', name)
-        manifest['metadata']['labels'] = {'pod-security.kubernetes.io/enforce': 'restricted'}
+        manifest['metadata']['labels'] = {'pod-security.kubernetes.io/enforce': enforcement}
         self.apply(manifest)
         return self.observe('namespace', name)['metadata']['uid']
 
@@ -84,26 +84,31 @@ class Contract:
         assert (result.returncode,result.stdout.strip()) == ((0,b'yes') if allow else (1,b'no')), (
             username, verb, access, result.stderr.decode(errors='replace'), result.stdout)
 
-    def default_pod_refused(self, namespace, binding, installation):
+    def pod_creates_refused(self, namespace, policy, installation, operator):
         pod = resource('v1','Pod','ungated-installation-check',namespace=namespace,spec={
             'automountServiceAccountToken':False, 'restartPolicy':'Never',
             'securityContext':{'runAsNonRoot':True,'runAsUser':1000,'seccompProfile':{'type':'RuntimeDefault'}},
             'containers':[{'name':'fixture','image':PINNED_FIXTURE_IMAGE,'securityContext':{
                 'allowPrivilegeEscalation':False,'capabilities':{'drop':['ALL']}}}],
         })
+        def refused(actor, message):
+            until=time.monotonic()+15
+            while time.monotonic()<until:
+                answer=self.kubectl_result('create','--dry-run=server',*actor,'-f','-',data=serialized(pod))
+                error=answer.stderr.decode(errors='replace')
+                if answer.returncode and policy in error and message in error:
+                    return
+                time.sleep(.15)
+            raise AssertionError(f'the installed admission did not report {message!r}')
+        refused((), 'dedicated GoldenHoop namespace accepts Pods only from its operator')
         pod['metadata']['labels']={'goldenhoop.io/installation':installation}
-        until=time.monotonic()+15
-        while time.monotonic()<until:
-            answer=self.kubectl_result('create','--dry-run=server','-f','-',data=serialized(pod))
-            if answer.returncode and binding in answer.stderr.decode(errors='replace'):
-                return
-            time.sleep(.15)
-        raise AssertionError('the installed reservation admission never refused the ungated preview')
+        identity=f'system:serviceaccount:{namespace}:{operator}'
+        refused(('--as',identity), 'reservation must remain unbound with its scheduling gate')
 
     def pod(self):
         namespace='gh-install-pods'
         instance=str(uuid4())
-        uid=self.namespace(namespace)
+        uid=self.namespace(namespace,'baseline')
         gvisor=self.runtime('gh-installed-gvisor','runsc-loopback')
         kata=self.runtime('gh-installed-kata','kata-qemu-runtime-rs')
         storage='gh-install-test-storage'
@@ -118,11 +123,21 @@ class Contract:
                    managedVolumes=dict(namespace=namespace,namespaceUid=uid,installationId=instance,
                        storageClass=storage,storageClassUid=self.observe('storageclass',storage)['metadata']['uid'],
                        provisioner=csi,mountDriverUid=self.observe('csidriver',csi)['metadata']['uid']))
+        for incompatible in ('restricted','privileged'):
+            assert self.namespace(namespace,incompatible)==uid
+            self.render('pod',scope,refused='baseline Pod Security label')
+        assert self.namespace(namespace,'baseline')==uid
+        restricted_scope=dict(scope, namespace='gh-install-restricted', installationId=str(uuid4()))
+        restricted_scope['namespaceUid']=self.namespace(restricted_scope['namespace'])
+        del restricted_scope['agentImage'],restricted_scope['managedVolumes']
         self.render('pod',scope,refused='podallocations.goldenhoop')
         crd=json.loads(self.cluster.on_node(OPERATOR,'crd'))
         self.apply(crd)
         self.cluster.kubectl('wait','--for=condition=Established','--timeout=30s',
                              'crd/'+crd['metadata']['name'],timeout=36)
+        self.render('pod',restricted_scope)
+        assert self.namespace(restricted_scope['namespace'],'baseline')==restricted_scope['namespaceUid']
+        self.render('pod',restricted_scope,refused='restricted Pod Security label')
         different_namespace_uid=str(uuid4())
         self.render('pod',{**scope,'namespaceUid':different_namespace_uid,
                     'managedVolumes':{**scope['managedVolumes'],'namespaceUid':different_namespace_uid}},
@@ -158,7 +173,7 @@ class Contract:
             self.can(namespace,username,verb,target,allow)
         policy='goldenhoop-reservation-gate-'+instance.replace('-','')
         assert 'ValidatingAdmissionPolicy/'+policy in before
-        self.default_pod_refused(namespace,policy,instance)
+        self.pod_creates_refused(namespace,policy,instance,operator)
         extra=resource('networking.k8s.io/v1','NetworkPolicy','unrelated-boundary',namespace=namespace,
                        spec={'podSelector':{},'policyTypes':['Egress']})
         self.apply(extra)
@@ -167,7 +182,8 @@ class Contract:
         assert self.observe_manifest(manifest)==before
         return dict(objects=before,namespace_uid=uid,runtime_classes=scope['runtimeClasses'],
                     exact_reapply=True,stale_namespace_class_and_csi_refused=True,missing_crd_refused=True,
-                    scoped_identities_enforced=True,ungated_pod_refused_by_admission=True,extra_policy_refused=True)
+                    scoped_identities_enforced=True,ungated_pod_refused_by_admission=True,extra_policy_refused=True,
+                    incompatible_pod_security_refused=True,unrelated_pod_writer_refused=True)
 
     def firecracker(self):
         namespace='gh-install-firecracker'
@@ -219,7 +235,8 @@ def main():
         assert args.source_commit==head
     paths=('Cargo.toml','Cargo.lock','crates/kubernetes/src/bin/operator.rs','crates/kubernetes/src/install.rs',
            'crates/kubernetes/src/lib.rs','crates/kubernetes/src/rbac.rs','crates/kubernetes/src/network.rs',
-           'crates/kubernetes/src/node_vm.rs','tests/kubernetes_installation_contract.py','tests/kubernetes_gvisor_stage.py')
+           'crates/kubernetes/src/node_vm.rs','crates/kubernetes/src/admission.rs','tests/kubernetes_bundle.py',
+           'tests/kubernetes_installation_contract.py','tests/kubernetes_gvisor_stage.py')
     report=dict(scope='actual Kubernetes API installation and authorization; no runtime boot or storage provisioning',
                 checkout_base_commit=head,operator_sha256=digest_file(args.operator),result='failed',cleanup='unknown',
                 source_files_sha256={name:digest_file(REPO/name) for name in paths})

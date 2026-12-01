@@ -11,17 +11,114 @@ use crate::{
 };
 
 const ROOT: &str = "/run/goldenhoop-fixture-exit";
+const ADMIN: &str = "/etc/kubernetes/admin.conf";
 mod agent;
 mod gateway;
 #[cfg(feature = "postgres")]
 mod mount;
 
+fn fixture_node() -> String {
+    let context = env::var("GH_KIND_FIXTURE_CONTEXT").unwrap();
+    let cluster = context.strip_prefix("kind-gh-m5-res-").unwrap();
+    assert!(
+        !cluster.is_empty()
+            && cluster
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    );
+    format!("gh-m5-res-{cluster}-control-plane")
+}
+
+fn using_bundle() -> bool {
+    env::var_os("GH_KIND_INSTALLATION_BUNDLE").is_some()
+}
+
+async fn apply_bundle(node: &FixtureNode<'_>, manifest: &[u8]) {
+    node.run(
+        &[
+            "kubectl",
+            "--kubeconfig",
+            ADMIN,
+            "apply",
+            "--server-side",
+            "--field-manager=goldenhoop-package-fixture",
+            "-f",
+            "-",
+        ],
+        Some(manifest),
+    )
+    .await;
+}
+
+pub(in crate::reservation::tests) async fn install_bundled_crd() -> Option<String> {
+    if !using_bundle() {
+        return None;
+    }
+    assert!(env::var_os("GH_KIND_GATEWAY_BINARY").is_some());
+    let executable = env::var("GH_KIND_EXIT_OPERATOR_BINARY").unwrap();
+    assert_eq!(executable, "/usr/local/bin/goldenhoop-kube-operator");
+    let node = fixture_node();
+    let operator = FixtureNode {
+        node: &node,
+        binary: &executable,
+    };
+    let output = operator.run(&[&executable, "crd"], None).await;
+    let crd: CustomResourceDefinition = serde_json::from_slice(&output.stdout).unwrap();
+    let name = crd.name_any();
+    assert_eq!(name, allocation_crd().name_any());
+    apply_bundle(&operator, &output.stdout).await;
+    Some(name)
+}
+
+async fn install_bundled_scope(node: &FixtureNode<'_>, executable: &str, scope: &Scope) {
+    let context = node
+        .run(
+            &[
+                "kubectl",
+                "--kubeconfig",
+                ADMIN,
+                "config",
+                "current-context",
+            ],
+            None,
+        )
+        .await;
+    let result = node
+        .run(
+            &[
+                executable,
+                "installation-manifests",
+                "--profile",
+                "pod",
+                "--scope",
+                &format!("{ROOT}/scope.json"),
+                "--kubeconfig",
+                ADMIN,
+                "--context",
+                str::from_utf8(&context.stdout).unwrap().trim(),
+            ],
+            None,
+        )
+        .await;
+    let items: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let items = items["items"].as_array().unwrap();
+    assert!(items.iter().all(|item| item["kind"] != "Secret"));
+    apply_bundle(node, &result.stdout).await;
+    println!(
+        "goldenhoop-kubernetes-public-installation={}",
+        json!({
+            "operator_rendered_and_applied": true,
+            "namespace_uid": scope.namespace_uid,
+            "manifest_sha256": format!("{:x}", Sha256::digest(&result.stdout)),
+            "applied_objects": items.len(),
+        })
+    );
+}
+
 pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixture, image: &str) {
     let scope = &fixture.scope;
     let supervised_agent = scope.agent_image.is_some();
-    let context = env::var("GH_KIND_FIXTURE_CONTEXT").unwrap();
-    let cluster = context.strip_prefix("kind-gh-m5-res-").unwrap();
-    let node = format!("gh-m5-res-{cluster}-control-plane");
+    let node = fixture_node();
     let worker_binary = env::var("GH_KIND_NODE_ROUTE_BINARY").unwrap();
     let operator_binary = env::var("GH_KIND_EXIT_OPERATOR_BINARY").unwrap();
     assert_eq!(worker_binary, "/usr/local/bin/goldenhoop-kube-node-route");
@@ -31,34 +128,45 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
         binary: &worker_binary,
     };
     let client = Client::try_from(admin.clone()).unwrap();
-    admission::install(client.clone(), scope).await;
-    let policy = control_admission(scope).unwrap();
-    Api::<ValidatingAdmissionPolicy>::all(client.clone())
-        .create(
-            &PostParams::default(),
-            &serde_json::from_value(policy["items"][0].clone()).unwrap(),
+    let installed = using_bundle();
+    worker.run(&["mkdir", "-m", "700", ROOT], None).await;
+    let scoped = serde_json::to_vec(scope).unwrap();
+    put(&worker, "scope.json", &scoped).await;
+    if installed {
+        install_bundled_scope(&worker, &operator_binary, scope).await;
+    } else {
+        admission::install(client.clone(), scope).await;
+        let policy = control_admission(scope).unwrap();
+        Api::<ValidatingAdmissionPolicy>::all(client.clone())
+            .create(
+                &PostParams::default(),
+                &serde_json::from_value(policy["items"][0].clone()).unwrap(),
+            )
+            .await
+            .unwrap();
+        Api::<ValidatingAdmissionPolicyBinding>::all(client.clone())
+            .create(
+                &PostParams::default(),
+                &serde_json::from_value(policy["items"][1].clone()).unwrap(),
+            )
+            .await
+            .unwrap();
+        let net = crate::operator_network_policy(scope).unwrap();
+        Api::<k8s_openapi::api::networking::v1::NetworkPolicy>::namespaced(
+            client.clone(),
+            &scope.namespace,
         )
-        .await
-        .unwrap();
-    Api::<ValidatingAdmissionPolicyBinding>::all(client.clone())
-        .create(
-            &PostParams::default(),
-            &serde_json::from_value(policy["items"][1].clone()).unwrap(),
-        )
-        .await
-        .unwrap();
-    let net = crate::operator_network_policy(scope).unwrap();
-    Api::<k8s_openapi::api::networking::v1::NetworkPolicy>::namespaced(client, &scope.namespace)
         .create(&PostParams::default(), &net)
         .await
         .unwrap();
+    }
 
     let api_endpoint = worker
         .run(
             &[
                 "kubectl",
                 "--kubeconfig",
-                "/etc/kubernetes/admin.conf",
+                ADMIN,
                 "config",
                 "view",
                 "--minify",
@@ -78,27 +186,21 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
         "contexts":[{"name":"fixture", "context":{"cluster":"local", "user":"account"}}],
     })).unwrap()
     };
-    let operator_token = operator::install_token(
-        &admin,
-        scope,
-        &operator_identity(scope),
-        &operator_rbac(scope).unwrap(),
-    )
-    .await;
-    let node_token = operator::install_token(
-        &admin,
-        scope,
-        &node_reader_identity(scope),
-        &node_reader_rbac(scope).unwrap(),
-    )
-    .await;
-    let control_token = operator::install_token(
-        &admin,
-        scope,
-        &control_identity(scope),
-        &control_rbac(scope).unwrap(),
-    )
-    .await;
+    let accounts = Api::<ServiceAccount>::namespaced(client, &scope.namespace);
+    let mut tokens = Vec::new();
+    for (identity, manifest) in [
+        (operator_identity(scope), operator_rbac as fn(&Scope) -> _),
+        (node_reader_identity(scope), node_reader_rbac),
+        (control_identity(scope), control_rbac),
+    ] {
+        let token = if installed {
+            operator::request_token(&accounts, &identity).await
+        } else {
+            operator::install_token(&admin, scope, &identity, &manifest(scope).unwrap()).await
+        };
+        tokens.push(token);
+    }
+    let [operator_token, node_token, control_token]: [String; 3] = tokens.try_into().unwrap();
     let mut writer_config = admin.clone();
     writer_config.auth_info = AuthInfo {
         token: Some(control_token.clone().into()),
@@ -131,8 +233,6 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
     .expect("control submission admission never became active");
 
     worker.run(&["mkdir", "-m", "700", DIR], None).await;
-    worker.run(&["mkdir", "-m", "700", ROOT], None).await;
-    let scoped = serde_json::to_vec(scope).unwrap();
     let node_reader = kubeconfig(node_token);
     worker.put("scope.json", &scoped).await;
     worker.put("reader.json", &node_reader).await;
@@ -154,7 +254,6 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
     }))
     .unwrap();
     for (file, data) in [
-        ("scope.json", scoped.as_slice()),
         ("routes.json", routes.as_slice()),
         ("client-routes.json", client_routes.as_slice()),
         ("node-ca.pem", nodes_ca.as_bytes()),
@@ -184,8 +283,13 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
     if let Ok(executable) = env::var("GH_KIND_GATEWAY_BINARY") {
         assert!(supervised_agent && intent.spec.host_task_limit == Some(256));
         put(&worker, "writer.json", &kubeconfig(control_token)).await;
-        if scope.managed_volumes.is_some() {
-            let volume_token = install_volume_writer(&admin, scope).await;
+        if let Some(storage) = &scope.managed_volumes {
+            let volume_token = if installed {
+                let identity = crate::volume_writer_identity(storage);
+                operator::request_token(&accounts, &identity).await
+            } else {
+                install_volume_writer(&admin, scope).await
+            };
             put(&worker, "volume-writer.json", &kubeconfig(volume_token)).await;
         }
         Box::pin(gateway::verify(&worker, fixture, &executable, image)).await;

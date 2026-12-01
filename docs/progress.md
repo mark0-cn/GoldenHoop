@@ -1,5 +1,33 @@
 # Progress
 
+In [the first packaged installation run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46643917326),
+the combined build produced its archive, but the installed operator
+panicked when it built the Kubernetes TLS client. The
+[original failure receipt](evidence/m6-packaged-installation-46643917326-rustls-provider.json)
+matches ten source hashes and confirms complete Kind cleanup. The
+operator now selects its Kubernetes provider at startup as recommended
+by the [Rustls application guidance](https://docs.rs/rustls/latest/rustls/crypto/struct.CryptoProvider.html#using-the-per-process-default-cryptoprovider).
+The [local retest](evidence/m6-packaged-operator-mixed-provider-kind.json)
+uses a Linux operator with both `ring` and `aws-lc-rs` enabled. It
+connects over verified TLS and applies both profiles in real Kind,
+rejects unrelated Pod writers and incompatible security levels, and
+confirms complete fixture collection. This is the local
+administrative scope; packaged workload evidence remains separate.
+
+The [Kubernetes installation workflow](kubernetes-installation.md)
+now builds the archive once and hands it to three independent cases:
+the administrative foundation and the gVisor lifecycle and CSI
+contracts. The runtime tests install the unpacked binaries, render the
+scope and CRD with the installed operator, obtain the scoped accounts
+and apply the archived PostgreSQL journals. The receipts check the
+installed bytes against the original archive. The installer selects
+Baseline only for a configured supervisor and requires Restricted
+otherwise; its Pod admission rejects unrelated writers even if they
+are authorized by RBAC. The Linux Kubernetes library passes 11 tests;
+four cases require their own fixtures. Windows strict lint and
+workflow syntax checks also pass. Packaged gVisor, Kata and Firecracker
+runtime outcomes remain distinct.
+
 The [M5 stage acceptance run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46636319506)
 passed on `eb8588d` and that exact commit was fast-forwarded to `main`.
 The [independent archive](evidence/m5-stage-46636319506-verified.json)

@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use super::{node_exec::node_output, *};
 
 mod exit;
-pub(super) use exit::verify as verify_exit;
+pub(super) use exit::{install_bundled_crd, verify as verify_exit};
 
 const DIR: &str = "/run/goldenhoop-fixture-route";
 const PORT: u16 = 38463;

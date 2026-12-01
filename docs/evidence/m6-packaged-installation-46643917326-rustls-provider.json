@@ -1,0 +1,54 @@
+{
+  "archive_sha256": "187d2fa2cd47cb42e85b7257d7bee9f4dabeda7ddb5053bc65ebceef438a6251",
+  "artifact_id": 15487027888,
+  "github_run": 46643917326,
+  "receipt": {
+    "checkout_base_commit": "28b99e07b1abec2589200b034e8dc2a64a4300be",
+    "cleanup": "complete",
+    "cluster": "gh-m5-res-pg-7913aa29b3bf",
+    "error": "b\"\\nthread 'main' (4586) panicked at /home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rustls-0.23.46/src/crypto/mod.rs:249:14:\\n\\nCould not automatically determine the process-level CryptoProvider from Rustls crate features.\\nCall CryptoProvider::install_default() before this point to select a provider manually, or make sure exactly one of the 'aws-lc-rs' and 'ring' features is enabled.\\nSee the documentation of the CryptoProvider type for more information.\\n            \\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\\n\"",
+    "failure_site": [
+      {
+        "file": "kubernetes_installation_contract.py",
+        "function": "main",
+        "line": 233
+      },
+      {
+        "file": "kubernetes_installation_contract.py",
+        "function": "exercise",
+        "line": 206
+      },
+      {
+        "file": "kubernetes_installation_contract.py",
+        "function": "pod",
+        "line": 121
+      },
+      {
+        "file": "kubernetes_installation_contract.py",
+        "function": "render",
+        "line": 66
+      }
+    ],
+    "operator_sha256": "f79c3ff0918376cac4e6ef9537f1c8bb2ad273ffa8316c595456ec0c4df8d8a9",
+    "owned_cluster_network_and_volumes_absent": true,
+    "result": "failed",
+    "scope": "actual Kubernetes API installation and authorization; no runtime boot or storage provisioning",
+    "source_commit": "28b99e07b1abec2589200b034e8dc2a64a4300be",
+    "source_files_sha256": {
+      "Cargo.lock": "2faa45feb96f39d5b62241fc5537ef4ff13cf59235983c7ea36cee34bdfbfb65",
+      "Cargo.toml": "9422d850e73a79720733800f70abad69447975c239af923a8720f5e4dd2f54b0",
+      "crates/kubernetes/src/bin/operator.rs": "6921941b49c620492ad2c0a3cb96960e98b83ac9555963d1b06dd25f17bf679b",
+      "crates/kubernetes/src/install.rs": "f35468ebb546db6482460313bcef8d5140cc91de110e500275b86ee946d1e2cf",
+      "crates/kubernetes/src/lib.rs": "3559381ec512c535fa733c1b11bf77d4c663d6a458dab3ea6e01be7becd7c329",
+      "crates/kubernetes/src/network.rs": "88d439982f8c667552ac26a7828432c4c19ab9f4bf283d2f4260b48353cf3c28",
+      "crates/kubernetes/src/node_vm.rs": "81d2f06b4f86cf7be6cafde73cd1a707e76a3732c528a4f587061a8c3d7ada9e",
+      "crates/kubernetes/src/rbac.rs": "26c326616f867a4c6cea60f42cd7de7bc9636b92b41be8e47200d322d7d85577",
+      "tests/kubernetes_gvisor_stage.py": "5fafe64d6aa4a1629620cf567d4efbb326dc4c91df86251b0b2805b475759828",
+      "tests/kubernetes_installation_contract.py": "8a7a8356082db1c937390aab68684a90c640233fcb73001c4b441881dfa0a0d3"
+    },
+    "temporary_directory_absent": true
+  },
+  "run_attempt": 1,
+  "verified_input_count": 10,
+  "workflow": ".github/workflows/kubernetes-installation.yml"
+}
