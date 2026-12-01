@@ -202,7 +202,14 @@ def check_manager_drain(cluster, binary, report):
     node = cluster.on_node
     node("mkdir", "-m", "0700", scope)
     call(["docker", "cp", binary, f"{cluster.node}:{program}"], timeout=65)
-    node("chmod", "0700", program)
+    node("test", "-f", program)
+    node("test", "!", "-L", program)
+    copied = node("stat", "-c", "%u:%g:%a", program)
+    node("chown", "0:0", program)
+    node("chmod", "0500", program)
+    installed = node("stat", "-c", "%u:%g:%a", program)
+    assert installed == "0:0:500", installed
+    report["manager_binary_ownership"] = {"copied": copied, "installed": installed}
     artifact = {"path": program, "size": binary.stat().st_size, "sha256": digest_file(binary)}
     assert node("sha256sum", program).split()[0] == artifact["sha256"]
     report["manager_binary_sha256"] = artifact["sha256"]

@@ -1,5 +1,12 @@
 # Progress
 
+The cloud namespace fixture reached the real manager after the ordinary
+namespace recovery checks, but its copied binary failed the Rust artifact
+ownership validation. The [source verified receipt](evidence/m6-explicit-namespace-retirement-ci-trusted-artifact-failed.json)
+records the rejection and complete cleanup. The fixture now establishes
+and records the copied binary's root ownership and private mode before
+starting the manager. No runtime ownership check was relaxed.
+
 The installed hardware fixture reuses the real public native-volume
 workload and deploys an owned instance of the shipped systemd unit. It
 requires the original KVM VM and each actual kernel mount ID to survive
