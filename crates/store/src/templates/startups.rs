@@ -99,8 +99,11 @@ pub(super) async fn load(
         version_sha256: row.try_get("version_sha256").map_err(db)?,
         command_sha256: row.try_get("command_sha256").map_err(db)?,
         binding_sha256: row.try_get("binding_sha256").map_err(db)?,
-        dispatched: row.try_get("dispatched").map_err(db)?,
-        acknowledged: row.try_get("acknowledged").map_err(db)?,
+        dispatched: row.try_get::<crate::DbFlag, _>("dispatched").map_err(db)?.0,
+        acknowledged: row
+            .try_get::<crate::DbFlag, _>("acknowledged")
+            .map_err(db)?
+            .0,
     };
     let version = load_version(tx, value.version).await?;
     let command = version
@@ -189,7 +192,7 @@ pub(crate) async fn require_activation(
     target: Uuid,
 ) -> Result<(), ApiError> {
     let Some(value) = load(tx, target).await? else {
-        let expected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM template_allocations a JOIN template_versions v ON v.id=a.version_id WHERE a.target_id=$1 AND json_type(v.definition,'$.definition.startup')='object')")
+        let crate::DbFlag(expected) = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM template_allocations a JOIN template_versions v ON v.id=a.version_id WHERE a.target_id=$1 AND json_type(v.definition,'$.definition.startup')='object')")
             .bind(target.to_string()).fetch_one(&mut **tx).await.map_err(db)?;
         return if expected {
             Err(conflict("original startup execution binding is missing"))
@@ -215,7 +218,10 @@ pub(crate) async fn require_activation(
     if execution.id != value.execution
         || execution.sandbox_id != target
         || !value.acknowledged
-        || row.try_get::<bool, _>("cancel_requested").map_err(db)?
+        || row
+            .try_get::<crate::DbFlag, _>("cancel_requested")
+            .map_err(db)?
+            .0
         || !observed
     {
         return Err(conflict(

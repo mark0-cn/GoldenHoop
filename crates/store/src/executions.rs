@@ -5,7 +5,10 @@ fn execution_row(row: &crate::MetadataRow) -> Result<StoredExecution, ApiError> 
     Ok(StoredExecution {
         execution: decode(row.try_get("payload").map_err(db)?)?,
         spec: decode(row.try_get("spec").map_err(db)?)?,
-        cancel_requested: row.try_get("cancel_requested").map_err(db)?,
+        cancel_requested: row
+            .try_get::<crate::DbFlag, _>("cancel_requested")
+            .map_err(db)?
+            .0,
         cursor: row
             .try_get::<i64, _>("cursor")
             .map_err(db)?

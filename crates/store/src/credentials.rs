@@ -332,7 +332,7 @@ impl Store {
             return Ok(material.certificate_pem);
         }
         // Never overwrite an existing damaged or undecryptable CA.
-        let exists: bool =
+        let crate::DbFlag(exists) =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM credential_cas WHERE sandbox_id=$1)")
                 .bind(sandbox.to_string())
                 .fetch_one(&self.pool)

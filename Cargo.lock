@@ -1605,6 +1605,7 @@ dependencies = [
  "goldenhoop-policy",
  "goldenhoop-protocol",
  "goldenhoop-runtime",
+ "percent-encoding",
  "serde",
  "serde_json",
  "sha2 0.10.9",

@@ -21,7 +21,7 @@ async fn require_handle(
     }
     super::super::super::snapshots::require_dispatch(tx, value.target).await?;
     if value.source_execution.is_some() {
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM snapshot_restorations WHERE target_id=$1 AND dispatched=1 AND collected=0 AND runtime_handle=$2)")
+        let crate::DbFlag(exists) = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM snapshot_restorations WHERE target_id=$1 AND dispatched=1 AND collected=0 AND runtime_handle=$2)")
             .bind(value.target.to_string()).bind(encode(handle)?).fetch_one(&mut **tx).await.map_err(db)?;
         if !exists {
             return Err(conflict("retained startup has no original memory target"));
@@ -64,7 +64,10 @@ impl Store {
             .await
             .map_err(db)?;
         let execution: Execution = decode(row.try_get("payload").map_err(db)?)?;
-        if row.try_get::<bool, _>("cancel_requested").map_err(db)?
+        if row
+            .try_get::<crate::DbFlag, _>("cancel_requested")
+            .map_err(db)?
+            .0
             || execution.state != ExecutionState::Pending
             || execution.started_at.is_some()
         {
@@ -108,7 +111,10 @@ impl Store {
             };
         if !value.dispatched
             || !observed
-            || row.try_get::<bool, _>("cancel_requested").map_err(db)?
+            || row
+                .try_get::<crate::DbFlag, _>("cancel_requested")
+                .map_err(db)?
+                .0
         {
             tx.commit().await.map_err(db)?;
             return Ok(false);

@@ -1,7 +1,6 @@
 //! A batch submits independent sandbox intents in one control transaction.
 //! Native provisioning and collection still belong to each original member.
 use goldenhoop_core::{allocation_envelope, validate_create};
-use sqlx::{Sqlite, Transaction};
 
 use super::*;
 use lifecycle::{check_quota_many, insert_sandbox_record};
@@ -167,14 +166,18 @@ impl Store {
     }
 }
 
-async fn read(tx: &mut Transaction<'_, Sqlite>, id: Uuid) -> Result<SandboxBatch, ApiError> {
+async fn read(tx: &mut crate::MetadataTx<'_>, id: Uuid) -> Result<SandboxBatch, ApiError> {
     let parent = sqlx::query(
         "SELECT created_at,expires_at,replicas,termination_requested_at FROM sandbox_batches WHERE id=$1",
     ).bind(id.to_string()).fetch_optional(&mut **tx).await.map_err(db)?
         .ok_or_else(|| not_found("sandbox batch"))?;
     let created_at = timestamp(parent.try_get("created_at").map_err(db)?)?;
     let expires_at = timestamp(parent.try_get("expires_at").map_err(db)?)?;
-    let replicas: u32 = parent.try_get("replicas").map_err(db)?;
+    let replicas: u32 = parent
+        .try_get::<i64, _>("replicas")
+        .map_err(db)?
+        .try_into()
+        .map_err(|_| internal())?;
     let termination_requested_at = parent
         .try_get::<Option<&str>, _>("termination_requested_at")
         .map_err(db)?

@@ -143,7 +143,10 @@ impl Store {
         let execution: Execution = decode(row.try_get("execution").map_err(db)?)?;
         let session: SessionSpec = decode(row.try_get("session").map_err(db)?)?;
         if execution.state.is_terminal()
-            || row.try_get::<bool, _>("cancel_requested").map_err(db)?
+            || row
+                .try_get::<crate::DbFlag, _>("cancel_requested")
+                .map_err(db)?
+                .0
         {
             return Err(ApiError::new(
                 ErrorCode::InvalidState,

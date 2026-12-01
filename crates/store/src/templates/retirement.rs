@@ -176,7 +176,7 @@ impl Store {
         .await?;
         let catalog = load_template(&mut tx, value.pin.template).await?;
         if let Some(id) = catalog.retire_operation {
-            let outstanding: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM template_versions WHERE template_id=$1 AND phase!='closed')")
+            let crate::DbFlag(outstanding) = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM template_versions WHERE template_id=$1 AND phase!='closed')")
                 .bind(catalog.id.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
             if !outstanding {
                 settle_operation(
