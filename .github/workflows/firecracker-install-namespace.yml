@@ -7,6 +7,7 @@ on:
       - '.github/workflows/firecracker-install-namespace.yml'
       - 'crates/firecracker/src/lifecycle/installation.rs'
       - 'crates/firecracker/src/lifecycle/installation/**'
+      - 'crates/firecracker/src/lifecycle/driver/drain.rs'
       - 'crates/firecracker/examples/installation_namespace.rs'
       - 'packaging/systemd/goldenhoop-firecracker@.service'
       - 'tests/firecracker_install_mount_namespace.py'
@@ -44,6 +45,7 @@ jobs:
           python3 -B tests/firecracker_install_mount_namespace.py --kind "$scratch/kind" \
             --work-dir "$scratch" --source-commit "$GITHUB_SHA" \
             --binary target/debug/examples/installation_namespace \
+            --manager-binary target/debug/goldenhoop-firecracker \
             --output evidence/firecracker-install-namespace.json
       - uses: actions/upload-artifact@v4
         if: always() && steps.actual.outcome != 'skipped'

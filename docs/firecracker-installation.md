@@ -30,6 +30,17 @@ or different boot does not authorize a new namespace for an existing
 installation. An interrupted first preparation may be repeated only
 while the original native root has never admitted any work.
 
+On a planned stop, the installed manager settles accepted operations
+and verifies underlying VM objects, cgroups, mounts and original
+attachment leases before persisting a `drained` receipt in the same
+ownership record. The receipt is tied to the original namespace and
+configuration. This follows the principle of
+[containerd's mount backreferences](https://containerd.io/docs/main/mounts/):
+resource references must settle before releasing mount ownership.
+An unconfirmed resource leaves the original descriptor held and no
+drain receipt. A normal restart consumes the previous receipt before
+it starts admitting work.
+
 Use the native manager's readiness and cleanup observations for the
 worker and for maintenance. The systemd unit's active state alone does
 not prove the manager has recovered its native generations. Ordinary
@@ -43,7 +54,8 @@ confirmed the exact mount ID and data after both a hard process kill
 and an explicit stop/start. A different service without the descriptor
 and a non-namespace descriptor were refused. The fixture observed
 unmount and original descriptor release before disposing of its
-owned Kind node. It does not exercise KVM or native volume retirement. Production
-retirement must positively collect the original VM, mounts and leases
-before releasing the systemd descriptor. The installed KVM, retirement,
-upgrade and full M6 release gates remain required.
+owned Kind node. The [installed manager's drain fixture](evidence/m6-installed-drain-kind.json) separately
+exercises refusal with an actual private mount and durable drain after
+that mount is gone, with no VM workload. Explicit production descriptor
+release, the installed volume-bearing KVM case, upgrade and the full
+M6 release gate remain required.

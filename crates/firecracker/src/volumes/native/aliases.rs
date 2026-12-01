@@ -448,6 +448,89 @@ impl NativeNamedVolumeBoot {
 }
 
 impl NativeVolumeStore {
+    /// Recheck the entire installation, including tombstones for older VM
+    /// generations no longer named by their sandbox journal.
+    pub(crate) fn namespace_drain_inventory(&self) -> Result<(usize, usize)> {
+        let _quota = self.root.quota(true)?;
+        let mut aliases = std::collections::BTreeSet::new();
+        for scope in self.root.scopes()? {
+            for (prefix, json, lock) in [
+                (
+                    "alias-",
+                    record_name as fn(Uuid) -> String,
+                    mutex_name as fn(Uuid) -> String,
+                ),
+                ("lease-", lease_record, lease_mutex),
+            ] {
+                let ids = scope.names(prefix, ".lock")?;
+                for id in scope.names(prefix, ".json")? {
+                    if !scope.exists(&lock(id))? {
+                        return Err(
+                            invalid("native mount or lease journal has no original mutex").into(),
+                        );
+                    }
+                }
+                for id in ids {
+                    self.recover(&scope, &[&lock(id), &json(id)])?;
+                    if prefix == "lease-" {
+                        continue;
+                    }
+                    if aliases.len() >= MAX_LEASES || !aliases.insert(id) {
+                        return Err(invalid(
+                            "native alias history exceeds bounds or repeats an identity",
+                        )
+                        .into());
+                    }
+                    let header: Header = scope.read(&lock(id))?.ok_or_else(|| {
+                        invalid("native alias header disappeared during installed drain")
+                    })?;
+                    header.validate(&self.root)?;
+                    let record = self
+                        .alias_load(&scope, &header)?
+                        .ok_or_else(|| invalid("native alias settlement is missing"))?;
+                    if !scope.contains(id)
+                        || header.key() != id
+                        || header.context != MountContext::current()?
+                        || !record.closed
+                        || record.phase != Phase::Collected
+                        || scope.identity(&lock(id))? != record.mutex
+                    {
+                        return Err(invalid(
+                            "original native alias collection remains unconfirmed",
+                        )
+                        .into());
+                    }
+                    header.producer.stopped_or_current()?;
+                    if let Some(state) = record.state {
+                        if status(state.anchor_id)?.is_some() {
+                            return Err(
+                                invalid("original native alias anchor remains mounted").into()
+                            );
+                        }
+                        for link in state.links {
+                            if status(link.mount_unique_id)?.is_some() {
+                                return Err(
+                                    invalid("original native file alias remains mounted").into()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let leases = self.lease_headers()?;
+        if leases.iter().any(|(_, lease)| {
+            lease.as_ref().is_none_or(|lease| {
+                !lease.closed || lease.alias.is_some_and(|id| !aliases.contains(&id))
+            })
+        }) {
+            return Err(
+                invalid("original native attachment lease collection remains unconfirmed").into(),
+            );
+        }
+        Ok((aliases.len(), leases.len()))
+    }
+
     pub(crate) fn has_alias_header(&self, generation: Uuid) -> Result<bool> {
         let _quota = self.root.quota(true)?;
         self.recover_all_headers()?;
