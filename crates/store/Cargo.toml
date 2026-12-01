@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-postgres = ["sqlx/postgres", "sqlx/tls-rustls-ring-native-roots", "sqlx/uuid"]
+postgres = ["sqlx/chrono", "sqlx/postgres", "sqlx/tls-rustls-ring-native-roots", "sqlx/uuid"]
 
 [dependencies]
 goldenhoop-core.workspace = true

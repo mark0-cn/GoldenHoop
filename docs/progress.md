@@ -16,10 +16,35 @@ the last CPU quota. Database access was refused when the schema was
 granted to another principal. A direct audit truncate was refused. The
 committed records matched before and after a database process kill and
 restart, and the owned test container and volume were verified absent.
-The store's 139 existing tests and targeted Clippy checks passed. To run
-the separate database test, set `GOLDENHOOP_TEST_CONTROL_POSTGRES_URL` to
-a fresh disposable database and run
-`cargo test -p goldenhoop-store --features postgres --test postgres_control -- --ignored`.
+The store's 139 existing tests and targeted Clippy checks passed.
+
+The PostgreSQL v2 migration preserves installations and existing create
+records. It records a single startup dispatch before any runtime call
+and commits the matching readiness observation and create operation
+together. Stop intent is durable and keeps the quota reserved. A
+dispatched root can release that quota only when the trusted runtime
+worker reports collection and permanent closure of the original
+dispatch. The store refuses the wrong dispatch or known runtime handle
+and retains the matched handle for reconciliation. These are private
+storage operations; they do not yet select PostgreSQL in the running API
+or worker.
+
+PostgreSQL 17 tests covered concurrent v1 upgrade, exactly one startup
+claim, a ready observation, coalesced stop intents, refusal of missing
+and crossed collection receipts, and releasing quota only after the
+matching receipt committed. After SIGKILL and restart of the database,
+a new client process rediscovered the outstanding dispatch and refused
+both a repeat launch and collection without evidence. All committed
+records matched before and after the restart. The disposable database
+container and its volume were removed.
+
+To repeat these database tests, point
+`GOLDENHOOP_TEST_CONTROL_POSTGRES_URL` at a fresh database owned by a
+non-superuser. Run `cargo test -p goldenhoop-store --features postgres
+--test postgres_control postgres_control_authority -- --ignored --exact`.
+Then stop and restart that database without deleting its data, refresh
+the connection URL if the fixture's port changes, and use the same
+command with `postgres_control_recovery` instead.
 
 The Kubernetes node reader has a private Kata runtime-rs QEMU observer.
 It checks the original Pod, pinned RuntimeClass, containerd sandbox, Kata

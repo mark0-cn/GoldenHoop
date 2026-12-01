@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 
 use goldenhoop_protocol::*;
-use goldenhoop_store::postgres::PostgresControl;
+use goldenhoop_runtime::RuntimeHandle;
+use goldenhoop_store::postgres::{PostgresControl, RootBoot, RootCollection};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -142,8 +143,40 @@ async fn postgres_control_authority() {
         .execute(&inspection)
         .await
         .unwrap();
-    let reopened = PostgresControl::open(&url).await.unwrap();
+    // Leave exactly the v1 schema and the original allocations in place.
+    // No v2 dispatch has been made yet.
+    let mut previous = inspection.begin().await.unwrap();
+    sqlx::raw_sql(
+        "DROP TRIGGER sandbox_preserve_root_generation ON goldenhoop_control.sandboxes;
+         DROP FUNCTION goldenhoop_control.preserve_root_generation();
+         DROP INDEX goldenhoop_control.root_one_pending_terminate;
+         ALTER TABLE goldenhoop_control.sandboxes DROP CONSTRAINT root_handle_requires_dispatch,
+             DROP CONSTRAINT terminal_cleanup_state, DROP COLUMN start_dispatch_id;
+         UPDATE goldenhoop_control.metadata SET schema_version=1;",
+    )
+    .execute(&mut *previous)
+    .await
+    .unwrap();
+    previous.commit().await.unwrap();
+    let (reopened, replacement) =
+        tokio::join!(PostgresControl::open(&url), PostgresControl::open(&url));
+    let (reopened, replacement) = (reopened.unwrap(), replacement.unwrap());
     assert_eq!(reopened.installation_id(), installation);
+    assert_eq!(replacement.installation_id(), installation);
+    assert_eq!(
+        sqlx::query_scalar::<_, i16>("SELECT schema_version FROM goldenhoop_control.metadata")
+            .fetch_one(&inspection)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM goldenhoop_control.audit")
+            .fetch_one(&inspection)
+            .await
+            .unwrap(),
+        4
+    );
     let original = reopened.created(a.sandbox.id).await.unwrap();
     assert_eq!(original.operation.id, a.operation.id);
     profile.availability = Availability::Unavailable;
@@ -155,5 +188,190 @@ async fn postgres_control_authority() {
             .sandbox
             .id,
         a.sandbox.id
+    );
+    profile.availability = Availability::Available;
+    let id = a.sandbox.id;
+    let (claim_a, claim_b) = tokio::join!(
+        reopened.claim_root_boot(id),
+        replacement.claim_root_boot(id)
+    );
+    let boot = match (claim_a.unwrap(), claim_b.unwrap()) {
+        (Some(boot), None) | (None, Some(boot)) => boot,
+        result => panic!("exactly one store should obtain startup dispatch: {result:?}"),
+    };
+    drop(reopened);
+    drop(replacement);
+    let recovered = PostgresControl::open(&url).await.unwrap();
+    let work = recovered.root_work(id).await.unwrap();
+    assert_eq!(work.boot, Some(boot));
+    assert_eq!(work.stored.sandbox.state, SandboxState::Starting);
+    assert_eq!(
+        recovered.created(id).await.unwrap().operation.state,
+        OperationState::Running
+    );
+    assert!(recovered.claim_root_boot(id).await.unwrap().is_none());
+    let handle = RuntimeHandle {
+        sandbox_id: id,
+        profile: profile.id.clone(),
+        backend_ref: "native-receipt-fixture".into(),
+    };
+    let wrong_boot = RootBoot {
+        dispatch_id: Uuid::new_v4(),
+        ..boot
+    };
+    assert_eq!(
+        recovered
+            .observe_root_running(wrong_boot, &handle)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    recovered.observe_root_running(boot, &handle).await.unwrap();
+    let ready = recovered.created(id).await.unwrap();
+    assert_eq!(ready.sandbox.state, SandboxState::Running);
+    assert_eq!(ready.operation.state, OperationState::Succeeded);
+
+    let peer = PostgresControl::open(&url).await.unwrap();
+    let (a_stop, b_stop) = tokio::join!(
+        recovered.request_root_stop(id, "terminate-a"),
+        peer.request_root_stop(id, "terminate-b"),
+    );
+    let stop = a_stop.unwrap();
+    assert_eq!(b_stop.unwrap().id, stop.id);
+    assert_eq!(stop.state, OperationState::Pending);
+    assert_eq!(
+        recovered.created(id).await.unwrap().sandbox.desired_state,
+        DesiredState::Terminated
+    );
+    assert_eq!(
+        recovered
+            .observe_root_running(boot, &handle)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidState
+    );
+    assert_eq!(
+        peer.complete_root_stop(id, None).await.unwrap_err().code,
+        ErrorCode::InvalidState
+    );
+    for wrong in [
+        RootCollection {
+            boot: wrong_boot,
+            handle: handle.clone(),
+        },
+        RootCollection {
+            boot,
+            handle: RuntimeHandle {
+                backend_ref: "different-generation".into(),
+                ..handle.clone()
+            },
+        },
+    ] {
+        assert_eq!(
+            peer.complete_root_stop(id, Some(&wrong))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+    }
+    assert_eq!(
+        peer.create_root(&profile, &base, "after-receipt")
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::QuotaExceeded
+    );
+    let collected = RootCollection { boot, handle };
+    peer.complete_root_stop(id, Some(&collected)).await.unwrap();
+    recovered
+        .complete_root_stop(id, Some(&collected))
+        .await
+        .unwrap();
+    let finished = peer.request_root_stop(id, "terminate-a").await.unwrap();
+    assert_eq!(
+        (finished.id, finished.state),
+        (stop.id, OperationState::Succeeded)
+    );
+    assert_eq!(
+        peer.created(id).await.unwrap().sandbox.cleanup,
+        CleanupState::Complete
+    );
+    assert!(
+        peer.live_roots()
+            .await
+            .unwrap()
+            .iter()
+            .all(|root| root.stored.sandbox.id != id)
+    );
+
+    // Quota and the failed create's idempotency key become usable again
+    // only after the original collected observation commits.
+    let unopened = peer
+        .create_root(&profile, &base, "after-receipt")
+        .await
+        .unwrap();
+    let unopened_id = unopened.sandbox.id;
+    peer.request_root_stop(unopened_id, "never-dispatched")
+        .await
+        .unwrap();
+    assert!(
+        recovered
+            .claim_root_boot(unopened_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    peer.complete_root_stop(unopened_id, None).await.unwrap();
+    let closed = recovered.created(unopened_id).await.unwrap();
+    assert_eq!(closed.sandbox.state, SandboxState::Terminated);
+    assert_eq!(closed.operation.state, OperationState::Cancelled);
+
+    // Leave an unresolved dispatch for the independent process restart test.
+    let remaining = recovered.live_roots().await.unwrap();
+    let [remaining] = remaining.as_slice() else {
+        panic!("expected one remaining root");
+    };
+    let remaining = remaining.stored.sandbox.id;
+    recovered.claim_root_boot(remaining).await.unwrap().unwrap();
+    recovered
+        .request_root_stop(remaining, "after-uncertain-dispatch")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "run after postgres_control_authority and an actual PostgreSQL process restart"]
+async fn postgres_control_recovery() {
+    let url = std::env::var("GOLDENHOOP_TEST_CONTROL_POSTGRES_URL").expect("test database URL");
+    let reopened = PostgresControl::open(&url).await.unwrap();
+    let active = reopened.live_roots().await.unwrap();
+    let [root] = active.as_slice() else {
+        panic!("expected one unresolved startup dispatch after restart");
+    };
+    let id = root.stored.sandbox.id;
+    assert_eq!(root.boot.unwrap().sandbox_id, id);
+    assert_eq!(root.stored.sandbox.state, SandboxState::Starting);
+    assert_eq!(root.stored.sandbox.desired_state, DesiredState::Terminated);
+    assert_eq!(root.stored.sandbox.cleanup, CleanupState::Pending);
+    assert!(root.stored.handle.is_none());
+    assert!(reopened.claim_root_boot(id).await.unwrap().is_none());
+    assert_eq!(
+        reopened
+            .complete_root_stop(id, None)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidState,
+    );
+    assert_eq!(
+        reopened
+            .request_root_stop(id, "after-uncertain-dispatch")
+            .await
+            .unwrap()
+            .state,
+        OperationState::Pending,
     );
 }
