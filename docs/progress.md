@@ -1,5 +1,15 @@
 # Progress
 
+The installed hardware fixture reuses the real public native-volume
+workload and deploys an owned instance of the shipped systemd unit. It
+requires the original KVM VM and each actual kernel mount ID to survive
+manager SIGKILL before repeating the original guest I/O. It also checks
+that a live volume refuses retirement. After guest and volume deletion it
+reads the original alias and lease records and kernel mount table while
+the descriptor is still held, then verifies actual descriptor release.
+This separated `installed` scope is ready for the real KVM runner; its
+hardware result is still pending.
+
 Explicit installed Firecracker retirement is implemented. A request
 requires the original stopped installation, configuration and drain
 receipt. The same systemd service checks the actual original VM, mount

@@ -1,5 +1,10 @@
 name: Firecracker configured native data-volume boots
 on:
+  push:
+    branches:
+      - 'codex/m6-installation-*'
+    paths:
+      - 'tests/firecracker_installed_volume_manager.py'
   workflow_dispatch:
     inputs:
       scope:
@@ -8,6 +13,7 @@ on:
         options:
           - full
           - public
+          - installed
         default: full
   workflow_call:
     inputs:
@@ -24,7 +30,7 @@ env:
   M4_IMAGE: goldenhoop-native-volume-guest:${{ github.run_id }}-${{ github.run_attempt }}
   M4_BUILDER: goldenhoop-native-volume-builder:${{ github.run_id }}-${{ github.run_attempt }}
   M4_LEGACY_VOLUME_SOURCE: 8cd6820eae018027e276aaca21e24757ebb1cf42
-  M4_TEST_SCOPE: ${{ inputs.scope || 'full' }}
+  M4_TEST_SCOPE: ${{ inputs.scope || (github.event_name == 'push' && 'installed') || 'full' }}
 jobs:
   kvm:
     runs-on: ubuntu-latest
@@ -55,7 +61,7 @@ jobs:
           sudo systemctl reload docker
           runsc --version
       - name: Build the original format 1 volume producer
-        if: inputs.scope != 'public'
+        if: env.M4_TEST_SCOPE == 'full'
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$M4_LEGACY_VOLUME_SOURCE"
@@ -123,7 +129,7 @@ jobs:
             --source-commit "$GITHUB_SHA" --output "$PWD/evidence/firecracker-native-volumes.json"
           test "$(readlink /proc/self/ns/mnt)" = "$original_namespace"
       - name: Collect the original format 1 fixture binary
-        if: always() && inputs.scope != 'public'
+        if: always() && env.M4_TEST_SCOPE == 'full'
         run: |
           set -euo pipefail
           legacy="$RUNNER_TEMP/gh-native-format1-$M4_OWNER"
@@ -154,6 +160,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: firecracker-native-volumes
+          name: ${{ env.M4_TEST_SCOPE == 'installed' && 'firecracker-installed-native-volumes' || 'firecracker-native-volumes' }}
           path: evidence/*.json
           if-no-files-found: error

@@ -21,3 +21,13 @@ provides the mount namespace ownership and explicit retirement path. Its
 independent fixture exercises the real systemd descriptor store and a
 private kernel mount. The release gate still requires the same lifecycle
 with a real volume-bearing KVM VM and original native leases.
+Run that hardware case separately while developing the installation:
+
+```sh
+gh workflow run firecracker-native-volumes.yml --ref <candidate-branch> -f scope=installed
+```
+
+Require the `firecracker-installed-native-volumes` receipt with the
+candidate's source hashes, original namespace and mount IDs after
+manager recovery, continued guest I/O, closed original mount leases,
+actual descriptor removal and complete fixture collection.
