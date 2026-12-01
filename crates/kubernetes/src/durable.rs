@@ -80,10 +80,14 @@ pub struct DurableReservation {
 
 #[cfg(all(target_os = "linux", feature = "runtime"))]
 impl DurableReservation {
-    pub(crate) fn supervised(&self) -> bool {
+    pub(crate) fn supervised(&self, isolation: Isolation) -> bool {
         self.intent.spec.supervised_agent
             && self.intent.spec.confirm_native_exit
-            && self.intent.spec.host_task_limit.is_some()
+            && self.intent.spec.isolation == isolation
+            && match isolation {
+                Isolation::Gvisor => self.intent.spec.host_task_limit.is_some(),
+                Isolation::Kata => self.intent.spec.guest_task_limit.is_some(),
+            }
     }
 
     pub(crate) fn submission(&self) -> Result<Uuid, JournalError> {
@@ -187,6 +191,7 @@ impl DurableReservations {
         &self,
         generation: u64,
         expired_only: bool,
+        isolation: Isolation,
     ) -> Result<Vec<ReservationKey>, JournalError> {
         let generation = i64::try_from(generation).map_err(|_| JournalError::Intent)?;
         let scope = self.scope();
@@ -198,7 +203,9 @@ impl DurableReservations {
                  WHERE installation_id=$1 AND namespace_uid=$2 AND generation=$3
                    AND phase NOT IN ('acknowledged','withdrawn')
                    AND intent #>> '{spec,supervisedAgent}' = 'true'
-                   AND intent #>> '{spec,hostTaskLimit}' IS NOT NULL
+                   AND intent #>> '{spec,isolation}' = $6
+                   AND (($6 = 'gvisor' AND intent #>> '{spec,hostTaskLimit}' IS NOT NULL)
+                        OR ($6 = 'kata' AND intent #>> '{spec,guestTaskLimit}' IS NOT NULL))
                    AND (NOT $4 OR (intent #>> '{spec,expiresAt}')::timestamptz <= $5::text::timestamptz)
                  ORDER BY sandbox_id LIMIT 4097",
             )
@@ -207,6 +214,7 @@ impl DurableReservations {
             .bind(generation)
             .bind(expired_only)
             .bind(Utc::now().to_rfc3339())
+            .bind(isolation.as_str())
             .fetch_all(&self.pool),
         ).await?;
         if rows.len() > 4096 {
@@ -385,6 +393,14 @@ impl DurableReservations {
         &self,
         key: ReservationKey,
     ) -> Result<Option<DurableReservation>, JournalError> {
+        self.fence_collection_for(key, None).await
+    }
+
+    pub(crate) async fn fence_collection_for(
+        &self,
+        key: ReservationKey,
+        isolation: Option<Isolation>,
+    ) -> Result<Option<DurableReservation>, JournalError> {
         let update = self.query(
             "UPDATE goldenhoop_kube_allocations_v1 SET stop_requested=true,
                  phase=CASE phase WHEN 'prepared' THEN 'withdrawn'
@@ -394,15 +410,36 @@ impl DurableReservations {
             key,
         )?;
         let generation = key.verify()?;
-        database(async {
+        let closed = database(async {
             let mut transaction = self.pool.begin().await?;
             synchronous(&mut transaction).await?;
             self.lock_gate(&mut transaction, key, generation, true)
                 .await?;
+            if let Some(isolation) = isolation {
+                let scope = self.control.scope();
+                let original: Option<String> = sqlx::query_scalar(
+                    "SELECT intent #>> '{spec,isolation}' FROM goldenhoop_kube_allocations_v1
+                     WHERE installation_id=$1 AND namespace_uid=$2 AND sandbox_id=$3 AND generation=$4",
+                )
+                .bind(scope.installation_id)
+                .bind(&scope.namespace_uid)
+                .bind(key.sandbox_id)
+                .bind(generation)
+                .fetch_optional(&mut *transaction)
+                .await?;
+                if original.is_some_and(|existing| existing != isolation.as_str()) {
+                    transaction.rollback().await?;
+                    return Ok(false);
+                }
+            }
             update.execute(&mut *transaction).await?;
-            transaction.commit().await
+            transaction.commit().await?;
+            Ok(true)
         })
         .await?;
+        if !closed {
+            return Err(JournalError::Conflict);
+        }
         self.get(key).await
     }
 

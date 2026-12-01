@@ -1,0 +1,26 @@
+name: Kubernetes Kata public gateway
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'codex/m5-kubernetes-lifecycle-*'
+    paths:
+      - '.github/workflows/kubernetes-kata-public.yml'
+      - '.github/workflows/kubernetes-kata-native.yml'
+      - 'crates/kubernetes/src/gateway.rs'
+      - 'crates/kubernetes/src/gateway/**'
+      - 'crates/kubernetes/src/durable.rs'
+      - 'crates/kubernetes/src/node_route/**'
+      - 'crates/kubernetes/src/reservation/kata_lifecycle.rs'
+      - 'crates/control/src/worker/driver.rs'
+      - 'tests/kubernetes_kata_*.py'
+      - 'tests/kubernetes_kata_net_probe.rs'
+      - 'tests/postgres_metadata_contract.py'
+      - 'tests/artifact_contract.py'
+permissions:
+  contents: read
+jobs:
+  kata-public:
+    uses: ./.github/workflows/kubernetes-kata-native.yml
+    with:
+      public_gateway: true

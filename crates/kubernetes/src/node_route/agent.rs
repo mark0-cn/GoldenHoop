@@ -13,7 +13,10 @@ struct AgentDestination {
     allocation_uid: String,
     container_id: String,
     certificate_sha256: String,
+    kata_version: String,
 }
+
+type KataMatch<'a> = (&'a crate::KataVmBinding, &'a str, Uuid);
 
 impl NodeRouter {
     /// Call the existing agent protocol on the original supervised Pod.
@@ -24,7 +27,7 @@ impl NodeRouter {
         pod_uid: Uuid,
         request: &AgentRequest,
     ) -> Result<AgentReply, RouteError> {
-        self.agent_rpc_checked(allocation, None, pod_uid, request, false)
+        self.agent_rpc_checked(allocation, None, pod_uid, request, false, None)
             .await
     }
 
@@ -36,7 +39,7 @@ impl NodeRouter {
         pod_uid: Uuid,
         request: &AgentRequest,
     ) -> Result<AgentReply, RouteError> {
-        self.agent_rpc_checked(allocation, None, pod_uid, request, true)
+        self.agent_rpc_checked(allocation, None, pod_uid, request, true, None)
             .await
     }
 
@@ -58,6 +61,32 @@ impl NodeRouter {
             pod_uid,
             request,
             false,
+            None,
+        )
+        .await
+    }
+
+    #[cfg(all(feature = "runtime", target_arch = "x86_64"))]
+    pub(crate) async fn kata_agent_rpc_bound(
+        &self,
+        receipt: &crate::AllocationReceipt,
+        pod_uid: Uuid,
+        binding: &crate::KataVmBinding,
+        container: &str,
+        request: &AgentRequest,
+    ) -> Result<AgentReply, RouteError> {
+        if receipt.installation_id != self.reader.scope.installation_id
+            || receipt.namespace_uid != self.reader.scope.namespace_uid
+        {
+            return Err(RouteError::Denied);
+        }
+        self.agent_rpc_checked(
+            &receipt.allocation,
+            Some(&receipt.allocation_uid),
+            pod_uid,
+            request,
+            true,
+            Some((binding, container, receipt.submission_id)),
         )
         .await
     }
@@ -84,6 +113,7 @@ impl NodeRouter {
         pod_uid: Uuid,
         request: &AgentRequest,
         require_kata: bool,
+        expected_kata: Option<KataMatch<'_>>,
     ) -> Result<AgentReply, RouteError> {
         let payload = serde_json::to_vec(request).map_err(|_| RouteError::Intent)?;
         if payload.len() >= AGENT_FRAME_LIMIT {
@@ -92,7 +122,7 @@ impl NodeRouter {
         let uid = pod_uid.to_string();
         let target = timeout(
             PLACEMENT_BUDGET,
-            self.agent_destination(allocation, pod_uid, require_kata),
+            self.agent_destination(allocation, pod_uid, require_kata, expected_kata),
         )
         .await
         .map_err(|_| RouteError::Placement)??;
@@ -124,6 +154,7 @@ impl NodeRouter {
             container_id: target.container_id.clone(),
             payload,
             require_kata,
+            kata_version: target.kata_version,
         });
         message.set_timeout(AGENT_ROUTE_BUDGET);
         let response: AgentAnswer = timeout(
@@ -161,7 +192,11 @@ impl NodeRouter {
         allocation: &str,
         pod_uid: Uuid,
         require_kata: bool,
+        expected_kata: Option<KataMatch<'_>>,
     ) -> Result<AgentDestination, RouteError> {
+        if !require_kata && expected_kata.is_some() {
+            return Err(RouteError::Denied);
+        }
         if require_kata {
             #[cfg(target_arch = "x86_64")]
             {
@@ -170,11 +205,19 @@ impl NodeRouter {
                     .kata_agent_target(allocation, pod_uid)
                     .await
                     .map_err(|_| RouteError::Placement)?;
+                if expected_kata.is_some_and(|(binding, container, submission)| {
+                    &target.binding != binding
+                        || target.container_id != container
+                        || target.submission_id != Some(submission)
+                }) {
+                    return Err(RouteError::Denied);
+                }
                 return Ok(AgentDestination {
                     node: target.key.node,
                     allocation_uid: target.key.allocation_uid,
                     container_id: target.container_id,
                     certificate_sha256: target.binding.certificate_sha256,
+                    kata_version: target.key.version,
                 });
             }
             #[cfg(not(target_arch = "x86_64"))]
@@ -190,6 +233,7 @@ impl NodeRouter {
             allocation_uid: target.allocation_uid,
             container_id: target.container_id,
             certificate_sha256: target.binding.ok_or(RouteError::Denied)?.certificate_sha256,
+            kata_version: String::new(),
         })
     }
 }
@@ -218,6 +262,8 @@ pub(super) struct AgentCall {
     pub(super) allocation_uid: String,
     #[prost(bool, tag = "11")]
     pub(super) require_kata: bool,
+    #[prost(string, tag = "12")]
+    pub(super) kata_version: String,
 }
 
 #[derive(Message)]

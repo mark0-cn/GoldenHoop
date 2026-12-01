@@ -600,6 +600,15 @@ limit. Only the control writer can submit the managed allocation and
 acknowledge its original collection receipt. The private route,
 the control journal and public Kata availability have separate gates.
 
+For the opt-in public Kata profile, set `"isolation": "kata"` in the
+worker's Kubernetes configuration and use a scope with `kataDetached.agent`.
+Omit `podPidLimit` and `managedVolumes`. A create request selects
+`kubernetes-kata`, uses the scoped supervisor image, and sets `pids`
+to the scoped guest task limit. Keep a separate scope for each configured
+runtime; a worker refuses to switch while that journal still owns
+allocations for the other profile. The worker only advertises availability
+after a private guest probe and positive collection of its original VM.
+
 `GET /v1/profiles` reports `kubernetes-gvisor` as available only after
 startup verifies a real supervised Pod, its Agent protocol, and complete
 collection of the probe. The existing command, resumable event, and file

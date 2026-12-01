@@ -37,7 +37,7 @@ pub use durable::{
     ReservationKey,
 };
 #[cfg(all(target_os = "linux", feature = "runtime"))]
-pub use gateway::{KUBERNETES_GVISOR, KubernetesDriver};
+pub use gateway::{KUBERNETES_GVISOR, KUBERNETES_KATA, KubernetesDriver};
 pub use guard::{GvisorLoopback, KataAgent, KataDetached};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use kata::{

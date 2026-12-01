@@ -69,6 +69,14 @@ pub enum Isolation {
 }
 
 impl Isolation {
+    #[cfg(feature = "postgres")]
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Gvisor => "gvisor",
+            Self::Kata => "kata",
+        }
+    }
+
     fn allows(self, handler: &str) -> bool {
         match self {
             Self::Gvisor => handler == "runsc",

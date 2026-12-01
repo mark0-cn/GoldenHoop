@@ -420,6 +420,15 @@ async fn real_postgres_fences_unopened_generation() {
         Err(JournalError::Conflict)
     ));
     assert!(matches!(
+        right
+            .fence_collection_for(original.key, Some(Isolation::Gvisor))
+            .await,
+        Err(JournalError::Conflict)
+    ));
+    let unchanged = left.read(original.key).await.unwrap();
+    assert_eq!(unchanged.phase, DurablePhase::Prepared);
+    assert!(!unchanged.stop_requested);
+    assert!(matches!(
         left.prepare_kata(ReservationRequest {
             sandbox_id: Uuid::new_v4(),
             host_task_limit: Some(96),

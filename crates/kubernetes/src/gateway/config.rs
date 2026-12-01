@@ -32,9 +32,15 @@ struct GatewayConfig {
     node_ca: PathBuf,
     certificate: PathBuf,
     key: PathBuf,
-    pod_pid_limit: u32,
+    #[serde(default = "default_isolation")]
+    isolation: AllocationIsolation,
+    pod_pid_limit: Option<u32>,
     #[serde(default)]
     managed_volumes: Option<ManagedVolumesConfig>,
+}
+
+fn default_isolation() -> AllocationIsolation {
+    AllocationIsolation::Gvisor
 }
 
 #[derive(Deserialize)]
@@ -55,11 +61,38 @@ impl KubernetesDriver {
                 "Kubernetes scope and public worker installation identities differ",
             ));
         }
-        if scope.gvisor_loopback.is_none() || scope.agent_image.is_none() {
-            return Err(invalid(
-                "Kubernetes profile requires a guarded class and pinned agent image",
-            ));
-        }
+        let (image, pid_limit) = match config.isolation {
+            AllocationIsolation::Gvisor => match (
+                scope.gvisor_loopback.as_ref(),
+                scope.agent_image.as_ref(),
+                config.pod_pid_limit,
+            ) {
+                (Some(_), Some(image), Some(limit)) => (image.clone(), limit),
+                _ => {
+                    return Err(invalid(
+                        "Kubernetes gVisor requires a guarded class, pinned agent and podPidLimit",
+                    ));
+                }
+            },
+            AllocationIsolation::Kata => {
+                if !cfg!(target_arch = "x86_64")
+                    || config.pod_pid_limit.is_some()
+                    || config.managed_volumes.is_some()
+                {
+                    return Err(invalid(
+                        "Kubernetes Kata requires Linux x86-64 and its guest task configuration",
+                    ));
+                }
+                let agent = scope
+                    .kata_detached
+                    .as_ref()
+                    .and_then(|kata| kata.agent.as_ref())
+                    .ok_or_else(|| {
+                        invalid("Kubernetes Kata requires the guarded class and pinned supervisor")
+                    })?;
+                (agent.image.clone(), agent.guest_task_limit)
+            }
+        };
         let (writer, reader) = tokio::try_join!(
             kubeconfig(&config.writer_kubeconfig),
             kubeconfig(&config.reader_kubeconfig),
@@ -141,7 +174,23 @@ impl KubernetesDriver {
         let journal = DurableReservations::new(pool, control)
             .await
             .map_err(|_| journal_unavailable())?;
-        Self::new(journal, router, config.pod_pid_limit, volumes)
+        let other = match config.isolation {
+            AllocationIsolation::Gvisor => AllocationIsolation::Kata,
+            AllocationIsolation::Kata => AllocationIsolation::Gvisor,
+        };
+        for generation in [PUBLIC_GENERATION, PROBE_GENERATION] {
+            if !journal
+                .pending_supervised(generation, false, other)
+                .await
+                .map_err(journal_error)?
+                .is_empty()
+            {
+                return Err(invalid(
+                    "Kubernetes journal still owns allocations for a different isolation profile",
+                ));
+            }
+        }
+        Self::new(journal, router, config.isolation, image, pid_limit, volumes)
     }
 }
 
