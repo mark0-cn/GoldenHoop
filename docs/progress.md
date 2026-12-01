@@ -153,9 +153,7 @@ agent-written file read by the workload, and refusal of an unsupported
 context request. The fixed probe passed only after the local supervisor
 started. A real Kubernetes API admitted the pinned probe and rejected
 a changed command. The agent and Kubernetes suites passed 19 tests.
-The routed KVM check still needs to verify the supervisor's readiness
-and recorded limits. Kata command and file dispatch is not registered
-publicly.
+Kata command and file dispatch is not registered publicly.
 
 The [first supervised hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46541684844)
 stopped before supervisor startup: the Operator could not yet prove the
@@ -181,6 +179,15 @@ overhead. Local validation confirmed the TOML override and fixture syntax.
 The hardware assertion reads the original QEMU memory argument and Pod
 limit; the previous failure does not establish that memory caused the
 vsock error.
+
+The [sized Kata hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46547800178)
+passed at `f785c4b`. The [raw report](evidence/m5-kubernetes-kata-supervisor-46547800178.json)
+confirms the 128 MiB container limit and 384 MiB QEMU guest, the fixed
+kubelet readiness probe, the guest hard and soft task limits of 96,
+and no new privileges. An unregistered controller could not authorize
+startup; the registered controller released the original Pod and its
+replacement confirmed collection of the same VM. The report also
+confirms the fixture node, network and volume were removed.
 
 The [first hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46517102624)
 passed the same-handler runc refusal and collected its disposable cluster,
