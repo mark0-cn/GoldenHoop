@@ -3,6 +3,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import secrets
 import subprocess
 import time
@@ -17,18 +18,26 @@ from artifact_contract import Contract as S3Fixture, docker
 
 
 class PostgresFixture:
-    def __init__(self):
-        self.name = f"gh-postgres-metadata-{uuid4().hex[:16]}"
+    def __init__(self, *, node=None):
+        self.node = node
+        if node:
+            assert re.fullmatch(r"gh-m5-res-pg-[a-z0-9]+-control-plane", node)
+            self.name = node.removesuffix("-control-plane") + "-postgres"
+        else:
+            self.name = f"gh-postgres-metadata-{uuid4().hex[:16]}"
         self.label = f"dev.goldenhoop.test-postgres={self.name}"
         self.admin = secrets.token_hex(20)
         self.password = secrets.token_hex(20)
         self.url = None
 
     def start(self):
+        transport = (["--network", f"container:{self.node}"] if self.node
+                     else ["-p", "127.0.0.1::5432"])
+        options = ["-c", "listen_addresses=127.0.0.1"] if self.node else []
         result = subprocess.run(
             ["docker", "run", "-d", "--rm", "--pull", "never", "--name", self.name,
              "--label", self.label, "--tmpfs", "/var/lib/postgresql/data",
-             "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD", "postgres:17-bookworm"],
+             *transport, "-e", "POSTGRES_PASSWORD", "postgres:17-bookworm", *options],
             env={**os.environ, "POSTGRES_PASSWORD": self.admin},
             capture_output=True, timeout=45, check=True,
         )
@@ -50,7 +59,7 @@ class PostgresFixture:
             "CREATE DATABASE gh_control OWNER gh_control;\n",
             "postgres", "postgres",
         )
-        address = docker("port", self.name, "5432/tcp")
+        address = "127.0.0.1:5432" if self.node else docker("port", self.name, "5432/tcp")
         assert address.startswith("127.0.0.1:") and address.split(":")[1].isdigit()
         self.url = f"postgres://gh_control:{self.password}@{address}/gh_control?sslmode=disable"
 

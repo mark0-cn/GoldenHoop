@@ -597,7 +597,9 @@ submitting a new create.
 Use the exact configured agent digest, integral MiB memory, at least 50m
 CPU, and the fixed kubelet task limit in a create request. The profile uses
 loopback-only networking. There is no automatic Docker fallback. The
-public API and Worker currently share the existing local control database.
+public API and worker can use the local SQLite database or the
+[PostgreSQL metadata configuration](control.md#postgresql-metadata).
+The Kubernetes reservation journal still has its own configuration.
 It supports [batches](sandbox-batches.md) and [warm pools](sandbox-pools.md);
 the full PostgreSQL cluster control store, Kata, node VMs and volumes have
 separate acceptance requirements.
@@ -620,6 +622,24 @@ variables above. The Rust fixture starts the scoped Worker, Operator and
 node listener, calls the public HTTP endpoints, and checks the original
 Kubernetes objects. Remove the disposable cluster, PostgreSQL fixture,
 and access files after either result.
+
+To exercise the PostgreSQL control configuration, prepare a fresh single-node
+kind cluster named `gh-m5-res-pg-<unique>` with the same gVisor handler,
+image digests and PID limit. Use a dedicated Docker network with the same
+name and the label `goldenhoop.check=<cluster>` for the cluster. Map node
+port 9000 to a free host port on `127.0.0.1` for the fixture's RustFS checks.
+Cache the PostgreSQL and RustFS images listed in [the control test setup](control.md#actual-test).
+Build the Linux worker, operator and node route binaries, and run:
+
+    python -B tests/kubernetes_postgres_contract.py --cluster <cluster> --kubeconfig <file> --linux-bin-dir <dir> --guard-image <digest-ref> --agent-image <digest-ref>
+
+The runner starts the API and the disposable PostgreSQL and RustFS services.
+PostgreSQL is reachable only from the test node's loopback interface. The
+API, worker and reservation journal use the same fixture database. The test
+ends the original worker's database session during an execution, checks
+that the next worker recovers the original Pod and execution history, and
+verifies removal of the retained S3 artifact and native objects. Delete the
+dedicated cluster, its network and test access files after the runner exits.
 
 To exercise [the batch API](sandbox-batches.md) in the same fixture, also
 install the Linux CLI as `/usr/local/bin/goldenhoop` and set
