@@ -1,7 +1,11 @@
 """Install the pinned single-node CSI hostpath fixture, only in the owned stage cluster."""
 import json
+from pathlib import Path
+import re
+import tarfile
+import tempfile
 import time
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 
 from artifact_contract import docker
 
@@ -89,21 +93,41 @@ def prepare(cluster, folder):
     return {"apiVersion": "v1", "kind": "List", "items": [driver, identity, *granted, *bindings, app]}
 
 
+def install_images(cluster):
+    image_observations = {}
+    for name, (tag, expected) in CSI_IMAGES.items():
+        original, = json.loads(docker("image", "inspect", tag))
+        repository_digests = {value.rsplit("@", 1)[-1] for value in original["RepoDigests"] or []}
+        assert expected in {original["Id"], *repository_digests}, f"unverified CSI fixture image {tag}"
+        # Kind documents targeted platform archives for Docker's containerd image store.
+        # Use one archive per image to preserve each tag and prove its actual config in CRI.
+        with tempfile.TemporaryDirectory(prefix="csi-image-", dir=cluster.root) as folder:
+            path = Path(folder) / f"{name}.tar"
+            docker("image", "save", "--platform", "linux/amd64", "--output", str(path), tag)
+            with tarfile.open(path, "r:") as archive:
+                with archive.extractfile("manifest.json") as file:
+                    entry, = json.load(file)
+                assert entry["RepoTags"] == [tag], f"CSI archive is missing its exact tag: {tag}"
+                assert re.fullmatch(r"(?:blobs/sha256/)?[0-9a-f]{64}(?:\.json)?", entry["Config"])
+                with archive.extractfile(entry["Config"]) as file:
+                    raw = file.read()
+                config = json.loads(raw)
+                assert (config["os"], config["architecture"]) == ("linux", "amd64")
+                config_id = "sha256:" + sha256(raw).hexdigest()
+            cluster.load_image_archive(path)
+        assert not path.exists()
+        observed = json.loads(cluster.on_node("crictl", "inspecti", tag))["status"]
+        assert observed["id"] == config_id and tag in observed["repoTags"], f"CSI image differs on node: {tag}"
+        image_observations[tag] = {"expected": expected, "host_image_id": original["Id"],
+                                   "archive_config_id": config_id, "node_image_id": observed["id"]}
+    return image_observations
+
+
 def install(cluster, folder):
     assert not cluster.kubectl("get", "csidriver", DRIVER, "--ignore-not-found")
     assert cluster.kubectl("get", "nodes", "-o", "name") == f"node/{cluster.node}"
     manifest = prepare(cluster, folder)
-    image_observations = {}
-    for tag, expected in CSI_IMAGES.values():
-        original, = json.loads(docker("image", "inspect", tag))
-        repository_digests = {value.rsplit("@", 1)[-1] for value in original["RepoDigests"] or []}
-        assert expected in {original["Id"], *repository_digests}, f"unverified CSI fixture image {tag}"
-        image_observations[tag] = {"expected": expected, "host_image_id": original["Id"]}
-    cluster.load_images(*(tag for tag, _ in CSI_IMAGES.values()))
-    for tag in image_observations:
-        observed = json.loads(cluster.on_node("crictl", "inspecti", tag))["status"]
-        assert observed["id"] and tag in observed["repoTags"], f"CSI fixture image not loaded: {tag}"
-        image_observations[tag]["node_image_id"] = observed["id"]
+    image_observations = install_images(cluster)
     cluster.kubectl("create", "namespace", NAMESPACE)
     cluster.kubectl("create", "-f", "-", data=json.dumps(manifest).encode())
     cluster.kubectl("-n", NAMESPACE, "rollout", "status", f"statefulset/{STATEFULSET}",

@@ -179,6 +179,9 @@ nodes:
         call([self.kind, "load", "docker-image", "--name", self.name, *images],
              env=self.env, timeout=240)
 
+    def load_image_archive(self, path):
+        call([self.kind, "load", "image-archive", "--name", self.name, path], env=self.env, timeout=120)
+
     def pin(self, local_tag):
         name = local_tag.split(":", 1)[0]
         assert re.fullmatch(r"goldenhoop-m5-[a-z-]+", name)
