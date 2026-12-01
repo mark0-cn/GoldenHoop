@@ -56,14 +56,14 @@ class Tasks:
         key = key or str(uuid.uuid4())
         value = self.client.start(self.sid, command, key)
         self.jobs.append(value['id'])
-        return dict(id=value['id'], command=command, key=key)
+        return dict(id=value['id'], command=command, key=key, timeout_seconds=seconds)
 
     def read_json(self, path, job=None):
         until = time.monotonic() + 20
         while True:
             if job:
                 current = self.client.execution(job['id'])
-                assert current['state'] in ['pending', 'running'], current
+                assert current['state'] in ['pending', 'running'], (path, job['timeout_seconds'], current)
                 if current['state'] == 'pending':
                     # A guest file read takes the worker's sandbox lock.
                     # Wait for actual dispatch before polling the marker.
@@ -105,6 +105,7 @@ print({nonce!r}, end='')
         assert Path(root['group']).name == 'task-' + job['id'].replace('-', '')
         assert root['uid'] == descendant['uid'] == 1000
         value = dict(role=role, id=job['id'], command=job['command'], key=job['key'],
+            timeout_seconds=job['timeout_seconds'],
             root=root, descendant=descendant, root_path=root_path, child_path=child_path, release=release)
         # The report contains immutable command metadata and actual identities,
         # not a Command object or any control/transport token.
@@ -167,7 +168,9 @@ result = dict(metadata=item, denied=denied, descriptors=links,
             self.client.cancel(cancelled['id'])
             value = self.client.wait_execution(cancelled['id'], timeout=25)
             assert value['state'] == 'cancelled' and value['cleanup'] == 'complete', value
-            timed = self.long_task('timed-out-independent', seconds=3)
+            # Budget both guest process startups and the original identity
+            # readback over the worker before expecting the command deadline.
+            timed = self.long_task('timed-out-independent', seconds=12)
             timed_result = self.client.wait_execution(timed['id'], timeout=25)
             assert timed_result['state'] == 'timed_out' and timed_result['cleanup'] == 'complete', timed_result
             self.observed['cancel_and_timeout'] = dict(cancelled=value, timed_out=timed_result,
