@@ -1,5 +1,21 @@
 # Progress
 
+The public Kubernetes worker accepts an explicit Kata isolation profile.
+It uses the same journal and scopes discovery, probes and expiry to the
+configured isolation. The original submission, Pod, workload container
+and VM binding must agree before an agent call. Availability requires
+both a response from the original supervised guest and confirmed
+collection of the probe. A collection transaction refuses to close a
+generation owned by a different isolation.
+
+The Linux worker build and 11 Kubernetes unit tests passed. The real
+PostgreSQL fixture verified that a cross-runtime collection rolls back
+and leaves the original prepared Kata row untouched. The separate
+public Kata hardware gate exercises ordinary HTTP creation, execution,
+files, retained artifacts, worker session loss, replay and original VM
+collection. The native-only gate does not depend on those fixture services.
+
+
 The [native Kata route run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46571519204)
 passed for the exact `0459491` runtime. Its
 [hardware report](evidence/m5-kubernetes-kata-agent-route-46571519204.json)

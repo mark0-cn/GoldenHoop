@@ -616,6 +616,8 @@ impl NodeWorker {
             || input.payload.is_empty()
             || input.payload.len() >= AGENT_FRAME_LIMIT
             || input.payload.contains(&b'\n')
+            || input.require_kata == input.kata_version.is_empty()
+            || input.kata_version.len() > 128
         {
             return Err(Status::invalid_argument("invalid agent request"));
         }
@@ -716,6 +718,7 @@ impl NodeWorker {
             .await?;
         if target.key.node != config.node
             || target.key.allocation_uid != input.allocation_uid
+            || target.key.version != input.kata_version
             || target.container_id != input.container_id
             || config
                 .certificate_sha256

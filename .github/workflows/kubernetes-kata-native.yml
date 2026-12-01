@@ -1,6 +1,10 @@
 name: Kubernetes Kata native identity
 on:
   workflow_call:
+    inputs:
+      public_gateway:
+        type: boolean
+        default: false
   workflow_dispatch:
   push:
     branches:
@@ -59,8 +63,16 @@ jobs:
             --bin goldenhoop-kube-node-route --bin goldenhoop-kube-operator
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS='-C linker=rust-lld -C linker-flavor=ld.lld -C link-self-contained=yes -C strip=symbols' \
             cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-agent
+      - name: Build the public gateway and prepare its fixture services
+        if: ${{ inputs.public_gateway }}
+        run: |
+          cargo build --locked -p goldenhoop-control --features kubernetes --bin goldenhoopd
+          docker pull postgres:17-bookworm
+          docker pull rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
       - name: Verify identity, network isolation and deletion on a real Kata QEMU Pod
         shell: bash
+        env:
+          GOLDENHOOP_TEST_PUBLIC_KATA: ${{ inputs.public_gateway }}
         run: |
           set -euo pipefail
           scratch=$(mktemp -d "$RUNNER_TEMP/goldenhoop-kata.XXXXXXXX")
@@ -99,14 +111,18 @@ jobs:
             echo 'the supervised fixture agent requires a shared loader' >&2
             exit 1
           fi
+          gateway=()
+          if [[ "$GOLDENHOOP_TEST_PUBLIC_KATA" == true ]]; then
+            gateway=(--gateway target/debug/goldenhoopd)
+          fi
           python3 -B tests/kubernetes_kata_contract.py \
             --source-commit "$GITHUB_SHA" --kind "$scratch/kind" --archive "$scratch/kata.tar.zst" \
             --binary target/debug/goldenhoop-kube-node-route --operator target/debug/goldenhoop-kube-operator \
             --cni-dummy "$scratch/dummy" --start-guard "$scratch/start-guard" \
-            --net-probe "$scratch/net-probe" --agent "$agent" --output evidence/kubernetes-kata-native.json
+            --net-probe "$scratch/net-probe" --agent "$agent" "${gateway[@]}" --output evidence/kubernetes-kata-native.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: kubernetes-kata-native
+          name: ${{ inputs.public_gateway && 'kubernetes-kata-public' || 'kubernetes-kata-native' }}
           path: evidence/kubernetes-kata-native.json
           if-no-files-found: warn

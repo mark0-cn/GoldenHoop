@@ -27,6 +27,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
+use crate::Isolation as AllocationIsolation;
 use crate::{
     AllocationObservation, AllocationPhase, AllocationReceipt, ControlError, DurablePhase,
     DurableReservation, DurableReservations, JournalError, NativePodBinding, NodeRouter,
@@ -37,6 +38,7 @@ mod config;
 mod volumes;
 
 pub const KUBERNETES_GVISOR: &str = "kubernetes-gvisor";
+pub const KUBERNETES_KATA: &str = "kubernetes-kata";
 const PUBLIC_GENERATION: u64 = 1;
 // A separate, reserved generation lets startup find unfinished private probes
 // even if the worker died before it could register the public profile.
@@ -46,14 +48,57 @@ const POLL: Duration = Duration::from_millis(350);
 const HEALTH_FRESHNESS: Duration = Duration::from_secs(2);
 const WORK_BATCH: usize = 16;
 
+impl AllocationIsolation {
+    fn profile_id(self) -> &'static str {
+        match self {
+            Self::Gvisor => KUBERNETES_GVISOR,
+            Self::Kata => KUBERNETES_KATA,
+        }
+    }
+
+    fn protocol_isolation(self) -> Isolation {
+        match self {
+            Self::Gvisor => Isolation::Gvisor,
+            Self::Kata => Isolation::Kata,
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum ActiveAgent {
+    Gvisor(Uuid, NativePodBinding),
+    #[cfg(target_arch = "x86_64")]
+    Kata(Uuid, Box<crate::KataVmBinding>, String),
+}
+
+impl ActiveAgent {
+    async fn rpc(
+        &self,
+        router: &NodeRouter,
+        receipt: &AllocationReceipt,
+        request: &AgentRequest,
+    ) -> Result<AgentReply, RouteError> {
+        match self {
+            Self::Gvisor(uid, _) => router.agent_rpc_bound(receipt, *uid, request).await,
+            #[cfg(target_arch = "x86_64")]
+            Self::Kata(uid, binding, container) => {
+                router
+                    .kata_agent_rpc_bound(receipt, *uid, binding, container, request)
+                    .await
+            }
+        }
+    }
+}
+
 pub struct KubernetesDriver {
     journal: DurableReservations,
     router: NodeRouter,
+    isolation: AllocationIsolation,
     image: String,
     pid_limit: u32,
     volumes: Option<volumes::VolumeAccess>,
     advertised: OnceCell<RuntimeProfile>,
-    ready: Mutex<HashMap<Uuid, (NativePodBinding, Instant)>>,
+    ready: Mutex<HashMap<Uuid, (ActiveAgent, Instant)>>,
     expiry_cursor: AtomicUsize,
 }
 
@@ -61,22 +106,19 @@ impl KubernetesDriver {
     fn new(
         journal: DurableReservations,
         router: NodeRouter,
+        isolation: AllocationIsolation,
+        image: String,
         pid_limit: u32,
         volumes: Option<volumes::VolumeAccess>,
     ) -> Result<Self, ApiError> {
         let scope = journal.scope();
-        if !router.belongs_to(scope)
-            || scope.gvisor_loopback.is_none()
-            || !(64..=32_768).contains(&pid_limit)
-        {
+        if !router.belongs_to(scope) || !(64..=32_768).contains(&pid_limit) {
             return Err(invalid("invalid guarded Kubernetes profile configuration"));
         }
-        let image = scope.agent_image.clone().ok_or_else(|| {
-            invalid("Kubernetes profile requires an administrator-pinned agent image")
-        })?;
         Ok(Self {
             journal,
             router,
+            isolation,
             image,
             pid_limit,
             volumes,
@@ -109,12 +151,12 @@ impl KubernetesDriver {
     pub async fn reap_expired(&self) -> Result<Vec<Uuid>, ApiError> {
         let mut keys = self
             .journal
-            .pending_supervised(PUBLIC_GENERATION, true)
+            .pending_supervised(PUBLIC_GENERATION, true, self.isolation)
             .await
             .map_err(journal_error)?;
         keys.extend(
             self.journal
-                .pending_supervised(PROBE_GENERATION, true)
+                .pending_supervised(PROBE_GENERATION, true, self.isolation)
                 .await
                 .map_err(journal_error)?,
         );
@@ -136,9 +178,9 @@ impl KubernetesDriver {
 
     fn profile(&self, available: bool, volumes_ready: bool) -> RuntimeProfile {
         let mut profile = RuntimeProfile {
-            id: KUBERNETES_GVISOR.into(),
+            id: self.isolation.profile_id().into(),
             placement: Placement::Kubernetes,
-            isolation: Isolation::Gvisor,
+            isolation: self.isolation.protocol_isolation(),
             availability: if available {
                 Availability::Available
             } else {
@@ -149,7 +191,6 @@ impl KubernetesDriver {
                     Capability::Commands,
                     Capability::Files,
                     Capability::NetworkIsolation,
-                    Capability::WarmPool,
                 ]
                 .into()
             } else {
@@ -165,6 +206,9 @@ impl KubernetesDriver {
             reason: (!available)
                 .then(|| "original Kubernetes agent readiness and cleanup are unconfirmed".into()),
         };
+        if available && self.isolation == AllocationIsolation::Gvisor {
+            profile.capabilities.insert(Capability::WarmPool);
+        }
         if available && volumes_ready {
             profile.capabilities.insert(Capability::ManagedVolumes);
         }
@@ -180,20 +224,20 @@ impl KubernetesDriver {
             || !request.resources.memory_bytes.is_multiple_of(MIB)
         {
             return Err(invalid(
-                "Kubernetes requires the pinned image, fixed Pod task limit and integral MiB resources",
+                "Kubernetes requires the pinned image, configured task limit and integral MiB resources",
             ));
         }
         Ok(())
     }
 
     fn handle(&self, row: &DurableReservation) -> Result<RuntimeHandle, ApiError> {
-        if !row.supervised() {
+        if !row.supervised(self.isolation) {
             return Err(unavailable());
         }
         let scope = self.journal.scope();
         Ok(RuntimeHandle {
             sandbox_id: row.key.sandbox_id,
-            profile: KUBERNETES_GVISOR.into(),
+            profile: self.isolation.profile_id().into(),
             backend_ref: format!(
                 "pod-allocation/{}/{}/{}/{}",
                 scope.installation_id,
@@ -221,8 +265,12 @@ impl KubernetesDriver {
     }
 
     async fn prepare(&self, request: ReservationRequest) -> Result<DurableReservation, ApiError> {
-        let row = self.journal.prepare(request).await.map_err(journal_error)?;
-        if !row.supervised() || row.stop_requested {
+        let row = match self.isolation {
+            AllocationIsolation::Gvisor => self.journal.prepare(request).await,
+            AllocationIsolation::Kata => self.journal.prepare_kata(request).await,
+        }
+        .map_err(journal_error)?;
+        if !row.supervised(self.isolation) || row.stop_requested {
             return Err(unavailable());
         }
         self.advance_start(row).await
@@ -252,7 +300,10 @@ impl KubernetesDriver {
         expected: Option<Uuid>,
     ) -> Result<(), ApiError> {
         let prior = self.journal.get(key).await.map_err(journal_error)?;
-        if prior.as_ref().is_some_and(|row| !row.supervised()) {
+        if prior
+            .as_ref()
+            .is_some_and(|row| !row.supervised(self.isolation))
+        {
             return Err(unavailable());
         }
         let prior_submission = prior
@@ -265,7 +316,7 @@ impl KubernetesDriver {
         }
         let Some(row) = self
             .journal
-            .fence_collection(key)
+            .fence_collection_for(key, Some(self.isolation))
             .await
             .map_err(journal_error)?
         else {
@@ -276,7 +327,9 @@ impl KubernetesDriver {
             return Ok(());
         };
         let submission = row.submission().map_err(journal_error)?;
-        if !row.supervised() || prior_submission.is_some_and(|prior| prior != submission) {
+        if !row.supervised(self.isolation)
+            || prior_submission.is_some_and(|prior| prior != submission)
+        {
             return Err(unavailable());
         }
         let row = self.journal.reconcile(key).await.map_err(journal_error)?;
@@ -318,21 +371,27 @@ impl KubernetesDriver {
                     .and_then(|r| r.exit.as_ref())
                     .map(|e| i64::from(e.exit_code));
                 ObservedState::Exited
-            } else if let Some((uid, native)) = active(&live) {
+            } else if let Some(agent) = self.active_agent(&live) {
                 let cached = self
                     .ready
                     .lock()
                     .await
                     .get(&row.key.sandbox_id)
                     .is_some_and(|(identity, at)| {
-                        identity == native && at.elapsed() < HEALTH_FRESHNESS
+                        identity == &agent && at.elapsed() < HEALTH_FRESHNESS
                     });
-                if cached || self.ping(&live.receipt, uid).await {
+                let responding = cached
+                    || matches!(
+                        agent.rpc(&self.router, &live.receipt, &AgentRequest::Ping).await,
+                        Ok(AgentReply::Success(AgentResponse::Pong { version }))
+                            if version == env!("CARGO_PKG_VERSION")
+                    );
+                if responding {
                     if !cached {
                         self.ready
                             .lock()
                             .await
-                            .insert(row.key.sandbox_id, (native.clone(), Instant::now()));
+                            .insert(row.key.sandbox_id, (agent, Instant::now()));
                     }
                     ObservedState::Running
                 } else {
@@ -373,8 +432,52 @@ impl KubernetesDriver {
             Ok(AgentReply::Success(AgentResponse::Pong { version })) if version == env!("CARGO_PKG_VERSION"))
     }
 
+    fn active_agent(&self, live: &AllocationObservation) -> Option<ActiveAgent> {
+        match self.isolation {
+            AllocationIsolation::Gvisor => {
+                active(live).map(|(uid, native)| ActiveAgent::Gvisor(uid, native.clone()))
+            }
+            AllocationIsolation::Kata => {
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let (uid, status) = released(live)?;
+                    let binding = status.kata_binding.as_ref()?;
+                    let container = status.kata_workload_id.as_ref()?;
+                    if binding.vm.pod_uid != uid
+                        || binding.vm.installation_id != live.receipt.installation_id
+                        || binding.vm.namespace_uid != live.receipt.namespace_uid
+                        || binding.vm.pod != live.receipt.allocation
+                        || status.node_name.as_ref() != Some(&binding.vm.node)
+                        || !crate::reservation::native_id(container)
+                        || *container == binding.vm.init_container_id
+                        || status.kata_collection.is_some()
+                        || status.native_binding.is_some()
+                        || status.termination.is_some()
+                    {
+                        return None;
+                    }
+                    Some(ActiveAgent::Kata(
+                        uid,
+                        Box::new(binding.clone()),
+                        container.clone(),
+                    ))
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                None
+            }
+        }
+    }
+
+    fn host_task_limit(&self) -> Option<u32> {
+        (self.isolation == AllocationIsolation::Gvisor).then_some(self.pid_limit)
+    }
+
     async fn collect_probe(&self, key: ReservationKey) -> Result<(), ApiError> {
-        timeout(Duration::from_secs(55), async {
+        let budget = match self.isolation {
+            AllocationIsolation::Gvisor => Duration::from_secs(55),
+            AllocationIsolation::Kata => Duration::from_secs(100),
+        };
+        timeout(budget, async {
             loop {
                 match self.advance_collection(key, None).await {
                     Ok(()) => return Ok(()),
@@ -390,7 +493,7 @@ impl KubernetesDriver {
     async fn run_probe(&self) -> Result<(), ApiError> {
         let pending = self
             .journal
-            .pending_supervised(PROBE_GENERATION, false)
+            .pending_supervised(PROBE_GENERATION, false, self.isolation)
             .await
             .map_err(journal_error)?;
         // Settle any original canary before a new deployment admits work.
@@ -401,7 +504,11 @@ impl KubernetesDriver {
             sandbox_id: Uuid::new_v4(),
             generation: PROBE_GENERATION,
         };
-        let start = timeout(Duration::from_secs(50), async {
+        let budget = match self.isolation {
+            AllocationIsolation::Gvisor => Duration::from_secs(50),
+            AllocationIsolation::Kata => Duration::from_secs(95),
+        };
+        let start = timeout(budget, async {
             let mut row = Box::pin(self.prepare(ReservationRequest {
                 sandbox_id: key.sandbox_id,
                 generation: key.generation,
@@ -411,7 +518,7 @@ impl KubernetesDriver {
                 memory_mib: 384,
                 confirm_native_exit: true,
                 supervised_agent: true,
-                host_task_limit: Some(self.pid_limit),
+                host_task_limit: self.host_task_limit(),
                 volume_mounts: Vec::new(),
             }))
             .await?;
@@ -440,7 +547,7 @@ impl KubernetesDriver {
         volume_mounts: Vec<crate::KubernetesVolumeMount>,
     ) -> Result<RuntimeHandle, ApiError> {
         self.validate_launch_request(request)?;
-        if sandbox.profile != KUBERNETES_GVISOR
+        if sandbox.profile != self.isolation.profile_id()
             || sandbox.image != request.image
             || sandbox.resources != request.resources
         {
@@ -459,7 +566,7 @@ impl KubernetesDriver {
             memory_mib,
             confirm_native_exit: true,
             supervised_agent: true,
-            host_task_limit: Some(self.pid_limit),
+            host_task_limit: self.host_task_limit(),
             volume_mounts,
         }))
         .await?;
@@ -541,7 +648,7 @@ impl RuntimeDriver for KubernetesDriver {
     async fn discover(&self) -> Result<Vec<RuntimeHandle>, ApiError> {
         let keys = self
             .journal
-            .pending_supervised(PUBLIC_GENERATION, false)
+            .pending_supervised(PUBLIC_GENERATION, false, self.isolation)
             .await
             .map_err(journal_error)?;
         let mut handles = Vec::with_capacity(keys.len());
@@ -579,9 +686,9 @@ impl AgentTransport for KubernetesDriver {
             return Err(unavailable());
         }
         let live = self.journal.observe(row.key).await.map_err(journal_error)?;
-        let (uid, _) = active(&live).ok_or_else(unavailable)?;
-        self.router
-            .agent_rpc_bound(&live.receipt, uid, request)
+        let agent = self.active_agent(&live).ok_or_else(unavailable)?;
+        agent
+            .rpc(&self.router, &live.receipt, request)
             .await
             .map_err(|error| {
                 if matches!(error, RouteError::OutputLimit) {
@@ -609,7 +716,7 @@ fn canonical_uid(value: &str) -> Option<Uuid> {
         .filter(|uid| !uid.is_nil() && uid.to_string() == value)
 }
 
-fn active(live: &AllocationObservation) -> Option<(Uuid, &NativePodBinding)> {
+fn released(live: &AllocationObservation) -> Option<(Uuid, &crate::AllocationStatus)> {
     let status = live.status.as_ref()?;
     let uid = canonical_uid(status.pod_uid.as_deref()?)?;
     if live.deletion_requested
@@ -618,6 +725,11 @@ fn active(live: &AllocationObservation) -> Option<(Uuid, &NativePodBinding)> {
     {
         return None;
     }
+    Some((uid, status))
+}
+
+fn active(live: &AllocationObservation) -> Option<(Uuid, &NativePodBinding)> {
+    let (uid, status) = released(live)?;
     let native = status
         .native_binding
         .as_ref()

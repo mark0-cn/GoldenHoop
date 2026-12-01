@@ -94,6 +94,16 @@ fn main() -> io::Result<()> {
         [action] if action == "interfaces" => interfaces(),
         [action] if action == "supervisor-limits" => supervisor_limits(),
         [action] if action == "workload-limits" => workload_limits(),
+        [action] if action == "gateway-once" => {
+            use std::io::Write;
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open("/workspace/gateway-once.txt")?
+                .write_all(b"once\n")?;
+            std::thread::sleep(std::time::Duration::from_secs(7));
+            workload_limits()
+        }
         _ => Err(io::Error::other("invalid fixture action")),
     }
 }

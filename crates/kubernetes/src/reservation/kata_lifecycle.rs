@@ -21,6 +21,7 @@ pub(crate) struct KataAgentTarget {
     pub(crate) runtime_class: String,
     pub(crate) container_id: String,
     pub(crate) expires_at: DateTime<Utc>,
+    pub(crate) submission_id: Option<Uuid>,
 }
 
 impl KataNodeKey {
@@ -113,6 +114,7 @@ impl Reconciler {
             runtime_class: allocation.spec.runtime_class,
             container_id: container_id.to_owned(),
             expires_at: allocation.spec.expires_at,
+            submission_id: allocation.spec.submission_id,
         })
     }
 

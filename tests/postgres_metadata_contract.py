@@ -103,7 +103,11 @@ class Contract(ApiContract):
         self.pg = PostgresFixture()
         self.postgres_file = self.root / "postgres.url"
 
-    def launch_pg(self, role, name=None, refused=None, *, no_s3=False, use_environment=False):
+    def worker_arguments(self):
+        return ["--agent-image", self.args.image, "--allow-runc-development"]
+
+    def launch_pg(self, role, name=None, refused=None, *, no_s3=False, use_environment=False,
+                  startup_timeout=60):
         name = name or role
         path = self.root / f"{name}-{len(self.logs)}.log"
         log = path.open("wb")
@@ -121,7 +125,7 @@ class Contract(ApiContract):
             environment["GOLDENHOOP_API_TOKEN"] = self.token
         elif not no_s3:
             s3 = self.artifact_fixture
-            command.extend(["--agent-image", self.args.image, "--allow-runc-development",
+            command.extend([*self.worker_arguments(),
                             "--artifact-backend", "s3", "--artifact-endpoint", s3.endpoint,
                             "--artifact-bucket", s3.bucket])
             environment.update(GOLDENHOOP_ARTIFACT_ACCESS_KEY=s3.access,
@@ -136,7 +140,7 @@ class Contract(ApiContract):
             assert child.wait(timeout=20) != 0
             assert refused in path.read_text(encoding="utf-8")
             return path
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + startup_timeout
         while time.monotonic() < deadline and child.poll() is None:
             for line in path.read_text(encoding="utf-8").splitlines():
                 try:
@@ -163,13 +167,16 @@ class Contract(ApiContract):
         objects = ET.fromstring(self.artifact_fixture.admin("GET", query={"list-type": "2"}))
         return [node.text for node in objects.iter() if node.tag.split("}")[-1] == "Key"]
 
-    def lifecycle(self):
+    def start_backends(self):
         self.pg.start()
         with os.fdopen(os.open(self.postgres_file, os.O_WRONLY | os.O_EXCL | os.O_CREAT, 0o600),
                        "w", encoding="utf-8") as file:
             file.write(self.pg.url + "\n")
         self.artifact_fixture = S3Fixture(SimpleNamespace(remove_image=False))
         self.artifact_fixture.start()
+
+    def lifecycle(self):
+        self.start_backends()
         self.launch_pg("api")
         assert self.request("GET", "/healthz")["worker_ready"] is False
         self.launch_pg("worker", "local-artifacts-refused",
@@ -246,22 +253,25 @@ class Contract(ApiContract):
             time.sleep(0.2)
         raise AssertionError(f"operation did not finish: {identity}")
 
+    def close_backends(self):
+        try:
+            self.cleanup()
+        finally:
+            try:
+                if self.artifact_fixture:
+                    self.artifact_fixture.cleanup()
+            finally:
+                try:
+                    self.pg.clean()
+                finally:
+                    self.temporary.cleanup()
+        assert not self.root.exists()
+
     def run_postgres(self):
         try:
             result = self.lifecycle()
         finally:
-            try:
-                self.cleanup()
-            finally:
-                try:
-                    if self.artifact_fixture:
-                        self.artifact_fixture.cleanup()
-                finally:
-                    try:
-                        self.pg.clean()
-                    finally:
-                        self.temporary.cleanup()
-        assert not self.root.exists()
+            self.close_backends()
         print(json.dumps({**result, "fixtureCleanup": "complete"}))
 
 

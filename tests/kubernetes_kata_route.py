@@ -9,7 +9,7 @@ import re
 import socket
 import subprocess
 from tempfile import TemporaryDirectory
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from kubernetes_kata_startup import POD_MEMORY_OVERHEAD_MIB, VM_MEMORY_OVERHEAD_MIB, wait_for_reservation_admission
 
@@ -129,13 +129,13 @@ def operator_process(operator, profile, credentials, routing, logs):
 
 
 def verify_routed_lifecycle(cluster, operator, client_binary, node_binary, copy_to_node, runtime_class, class_uid,
-                            qemu, shim, guest_image, guard_image, workload_image, run, until):
+                            qemu, shim, guest_image, guard_image, workload_image, run, until, gateway=None):
     k, node = cluster.kubectl, cluster.node
     created = cluster.create({
         "apiVersion": "v1", "kind": "Namespace",
         "metadata": {"name": NAMESPACE, "labels": {"pod-security.kubernetes.io/enforce": "baseline"}},
     })
-    installation = uuid4()
+    installation = UUID(gateway.installation) if gateway else uuid4()
     scope = {
         "namespace": NAMESPACE, "namespaceUid": created["metadata"]["uid"],
         "installationId": str(installation), "runtimeClasses": {runtime_class: class_uid},
@@ -350,6 +350,18 @@ def verify_routed_lifecycle(cluster, operator, client_binary, node_binary, copy_
                                      "finalizers": []},
                     }))
                     until(lambda: not get("podallocation"), 20, "acknowledged Kata allocation still exists")
+                    public = {}
+                    if gateway:
+                        writer_gateway = root / "gateway-writer.json"
+                        writer_gateway.write_text(json.dumps(credential(
+                            cluster, f"goldenhoop-control-{installation.hex}", kube_cluster,
+                        )), encoding="utf-8")
+                        public["publicGateway"] = gateway.verify(cluster, NAMESPACE, workload_image, {
+                            "isolation": "kata", "scope": str(profile), "writerKubeconfig": str(writer_gateway),
+                            "readerKubeconfig": str(client_credentials), "journalUrlFile": str(gateway.postgres_file),
+                            "routes": str(client_routes), "nodeCa": str(ca), "certificate": str(controller_cert),
+                            "key": str(controller_key),
+                        })
                     return {
                         "originalPodUid": uid, "admissionReadyBeforeAllocation": True,
                         "unregisteredControllerHeld": True,
@@ -359,6 +371,7 @@ def verify_routed_lifecycle(cluster, operator, client_binary, node_binary, copy_
                         "supervisedAgent": agent_evidence,
                         "nodeAgentRoute": {**routed_agent, "heldInitRefused": True},
                         "runtimeId": witness["runtimeId"], "sandboxId": witness["sandboxId"],
+                        **public,
                     }
             except Exception:
                 if logs.is_file():
