@@ -329,6 +329,7 @@ impl NativeEngine {
         request.ttl_seconds = cfg.max_ttl_seconds.min(300);
         let now = Utc::now();
         let source = Sandbox {
+            gpu_count: None,
             id: Uuid::new_v4(),
             profile: PROFILE.into(),
             image: cfg.image.clone(),
@@ -685,6 +686,7 @@ mod tests {
         request.ttl_seconds = 240;
         let now = Utc::now();
         let source = Sandbox {
+            gpu_count: None,
             id: Uuid::new_v4(),
             profile: PROFILE.into(),
             image: cfg.image.clone(),

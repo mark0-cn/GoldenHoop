@@ -183,6 +183,7 @@ mod tests {
             backend_ref: "original-source-generation".into(),
         };
         let target = Sandbox {
+            gpu_count: create.gpu_count,
             id: Uuid::new_v4(),
             profile: create.profile.clone(),
             image: create.image.clone(),

@@ -205,13 +205,17 @@ fn not_found(what: &str) -> ApiError {
 }
 fn sandbox_row(row: &crate::MetadataRow) -> Result<StoredSandbox, ApiError> {
     let mut sandbox: Sandbox = decode(row.try_get("payload").map_err(db)?)?;
+    let request: CreateSandbox = decode(row.try_get("request").map_err(db)?)?;
+    if sandbox.gpu_count != request.gpu_count {
+        return Err(internal());
+    }
     sandbox.desired_state = decode(&format!(
         "\"{}\"",
         row.try_get::<&str, _>("desired").map_err(db)?
     ))?;
     Ok(StoredSandbox {
         sandbox,
-        request: decode(row.try_get("request").map_err(db)?)?,
+        request,
         handle: row
             .try_get::<Option<&str>, _>("handle")
             .map_err(db)?

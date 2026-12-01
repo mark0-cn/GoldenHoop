@@ -109,6 +109,7 @@ pub(super) fn pending_sandbox(
     expires_at: DateTime<Utc>,
 ) -> SandboxCreated {
     let sandbox = Sandbox {
+        gpu_count: request.gpu_count,
         id,
         profile: request.profile.clone(),
         image: request.image.clone(),

@@ -38,6 +38,7 @@ fn fixture() -> (DriverConfig, MemoryCaptureRequest, CheckpointManifest) {
     };
     let now = Utc::now();
     let source = Sandbox {
+        gpu_count: None,
         id: manifest.source.sandbox,
         profile: PROFILE.into(),
         image: cfg.image.clone(),

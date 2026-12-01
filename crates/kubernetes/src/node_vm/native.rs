@@ -166,6 +166,7 @@ impl NodeVmBoot {
         request.resources = self.resources.clone();
         request.metadata = metadata.clone();
         let sandbox = Sandbox {
+            gpu_count: None,
             id: self.placement.submission,
             profile: PROFILE.into(),
             image: self.image.clone(),

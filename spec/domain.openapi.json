@@ -662,6 +662,16 @@
             "description": "An immutable ceiling for callable features; runtime restrictions still apply.",
             "uniqueItems": true
           },
+          "gpu_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Request this many devices from the selected profile's verified GPU pool.",
+            "maximum": 16,
+            "minimum": 1
+          },
           "image": {
             "type": "string"
           },
@@ -1411,6 +1421,16 @@
           "expires_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "gpu_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The requested device count; the runtime still has to confirm allocation.",
+            "maximum": 16,
+            "minimum": 1
           },
           "id": {
             "type": "string",

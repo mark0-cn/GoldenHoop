@@ -1,5 +1,18 @@
 # Progress
 
+The independent Kubernetes GPU work adds an optional device count to
+sandbox requests and durable sandbox records. Without an advertised GPU
+profile, admission refuses the request before allocating a sandbox.
+Requests that omit the count keep their original representation and
+idempotency behavior. The Rust CLI and the Python SDK send the count, and
+clients reject a receipt that silently loses it. Windows core tests and a
+SQLite reopen/replay test checked admission, immutable identity and count
+readback. All 50 Python SDK tests passed, including refusal of a missing
+or altered count. This increment does not advertise hardware support.
+Windows workspace Clippy and the Linux workspace suite with two test
+threads passed. The owned build container and its scratch directory
+were collected. These checks did not use an NVIDIA device.
+
 All six focused jobs on `807ca63` passed. The
 [actual KVM upgrade receipt](evidence/m6-kvm-upgrade-46670765393-verified.json)
 binds 634 Git inputs and seven public volume cases to the original

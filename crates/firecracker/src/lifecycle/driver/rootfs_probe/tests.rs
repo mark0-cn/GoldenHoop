@@ -43,6 +43,7 @@ fn fixture(directory: &Path) -> (DriverConfig, RootfsProbe) {
     target_request.resources.pids = 64;
     let now = Utc::now();
     let source = Sandbox {
+        gpu_count: None,
         id: Uuid::new_v4(),
         profile: PROFILE.into(),
         image: cfg.image.clone(),

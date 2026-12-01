@@ -344,6 +344,13 @@ impl NativeEngine {
         rootfs_request: Option<&RootfsBootRequest>,
         volumes: Option<crate::volumes::VolumeBootBinding>,
     ) -> Result<RuntimeHandle> {
+        if request.gpu_count.is_some() || sandbox.gpu_count.is_some() {
+            return Err(ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "native Firecracker does not allocate GPU devices",
+            )
+            .into());
+        }
         let lock = self.vm_lock(sandbox.id).await;
         let _guard = lock.lock().await;
         let result = async {
@@ -1627,6 +1634,7 @@ impl RuntimeDriver for NativeEngine {
         };
         request.ttl_seconds = self.inner.cfg.max_ttl_seconds.min(240);
         let sandbox = Sandbox {
+            gpu_count: None,
             id,
             profile: PROFILE.into(),
             image: request.image.clone(),
@@ -2038,6 +2046,7 @@ mod recovery_tests {
         let id = Uuid::new_v4();
         let generation = Uuid::new_v4();
         let sandbox = Sandbox {
+            gpu_count: None,
             id,
             profile: PROFILE.into(),
             image: cfg.image.clone(),

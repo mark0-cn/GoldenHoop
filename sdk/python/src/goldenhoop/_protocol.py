@@ -124,6 +124,7 @@ class CreateSandbox:
     metadata: dict[str, str] = field(default_factory=dict)
     child_budget: Json | None = None
     feature_limit: list[str] | None = None
+    gpu_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -216,7 +217,7 @@ def body(value: CreateSandbox | CreateIsolatedSession | Command | CreateArtifact
         return {"target": body(value.target)}
     result = asdict(value) if isinstance(value, (CreateSandbox, CreateIsolatedSession, Command, CreateArtifact, CreateSnapshot, CreateTemplate, AllocateTemplateVersion, SessionSpec, SessionControl, CodeContextSpec, CodeRunSpec)) else dict(value)
     if isinstance(value, (CreateSandbox, CreateIsolatedSession)):
-        for name in ("child_budget", "feature_limit", "ttl_seconds", "image", "network"):
+        for name in ("child_budget", "feature_limit", "ttl_seconds", "image", "network", "gpu_count"):
             if result.get(name) is None:
                 result.pop(name, None)
     return result
@@ -332,6 +333,9 @@ def check_created(value: Any, request: Json) -> Json:
         if (identity(sandbox["id"]) != value["operation"]["resource_id"]
                 or sandbox["profile"] != request["profile"] or sandbox["image"] != request["image"]):
             raise ProtocolError("create response identity mismatch")
+        count = sandbox.get("gpu_count")
+        if (count is not None and type(count) is not int) or count != request.get("gpu_count"):
+            raise ProtocolError("create response GPU count mismatch")
     except (KeyError, TypeError):
         raise ProtocolError("invalid create response") from None
     return value

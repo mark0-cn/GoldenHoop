@@ -299,6 +299,64 @@ async fn unknown_is_not_completion_and_worker_progress_preserves_cancellation() 
 }
 
 #[tokio::test]
+async fn gpu_request_is_refused_without_capability_and_bound_to_the_original_reservation() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("control.db");
+    let store = Store::open(&path).await.unwrap();
+    let mut requested = request();
+    requested.gpu_count = Some(1);
+    let mut advertised = profile();
+    let key = "gpu-reservation";
+    assert_eq!(
+        store
+            .create_sandbox(&advertised, &requested, key)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::UnsupportedCapability
+    );
+    assert!(
+        store
+            .list_sandboxes(None, 10)
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+
+    // A controlled profile supplies the capability for the metadata test.
+    advertised.capabilities.insert(Capability::Gpu);
+    let original = store
+        .create_sandbox(&advertised, &requested, key)
+        .await
+        .unwrap();
+    assert_eq!(original.sandbox.gpu_count, Some(1));
+    store.close().await;
+
+    let reopened = Store::open(&path).await.unwrap();
+    let stored = reopened.sandbox(original.sandbox.id).await.unwrap();
+    assert_eq!(stored.request.gpu_count, Some(1));
+    assert_eq!(stored.sandbox.gpu_count, Some(1));
+    let replay = reopened
+        .create_sandbox(&advertised, &requested, key)
+        .await
+        .unwrap();
+    assert_eq!(replay.sandbox.id, original.sandbox.id);
+    assert_eq!(replay.operation.id, original.operation.id);
+    requested.gpu_count = Some(2);
+    assert_eq!(
+        reopened
+            .create_sandbox(&advertised, &requested, key)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    reopened.close().await;
+    directory.close().unwrap();
+}
+
+#[tokio::test]
 async fn sqlite_restart_keeps_identity_requests_results_and_replay_cursor() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("control.db");

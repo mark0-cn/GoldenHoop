@@ -232,6 +232,9 @@ impl Client {
         {
             return Err(Error::Protocol("create response identity mismatch"));
         }
+        if value.sandbox.gpu_count != request.gpu_count {
+            return Err(Error::Protocol("create response GPU count mismatch"));
+        }
         Ok(value)
     }
     pub async fn sandbox(&self, id: Uuid) -> Result<Sandbox> {

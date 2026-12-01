@@ -95,6 +95,7 @@ async fn execution(
 fn sandbox(request: &CreateSandbox) -> Sandbox {
     let now = Utc::now();
     Sandbox {
+        gpu_count: request.gpu_count,
         id: Uuid::new_v4(),
         profile: request.profile.clone(),
         image: request.image.clone(),

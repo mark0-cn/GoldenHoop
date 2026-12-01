@@ -332,6 +332,7 @@ async fn schema_one_migration_preserves_existing_identity_and_operation() {
     let now = chrono::Utc::now();
     let request = CreateSandbox::new("test", "image:test");
     let sandbox = Sandbox {
+        gpu_count: None,
         id: sandbox_id,
         profile: "test".into(),
         image: "image:test".into(),

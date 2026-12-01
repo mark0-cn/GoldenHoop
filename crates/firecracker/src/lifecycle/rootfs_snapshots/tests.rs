@@ -333,6 +333,7 @@ pub(in crate::lifecycle) fn fixture() -> (DriverConfig, RootfsCaptureRequest, se
             manifest.intent.source.source_generation,
         ),
         source: Sandbox {
+            gpu_count: None,
             id: manifest.intent.source.sandbox,
             profile: PROFILE.into(),
             image: cfg.image.clone(),
