@@ -1,5 +1,16 @@
 # Progress
 
+The [second combined M5 run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46615982028)
+hit an expired GitHub release-asset redirect in the retained template
+allocation job. Its [failure receipt](evidence/m5-template-allocation-46615982028-expired-asset.json)
+matches 667 source fingerprints on `978751a`, confirms that no guest was
+started, and records complete fixture cleanup. The pinned asset helper
+now requests revalidation and resolves the original public release URL
+once more on the exact stale-signature response. It keeps the pinned
+digest and size checks. Both focused downloader regressions passed, and
+an actual fetch of the pinned Firecracker archive matched its digest.
+Targeted template allocation runs before the next combined gate.
+
 The [focused CSI recheck](https://github.com/mark0-cn/GoldenHoop/actions/runs/46613141131)
 passed on `eaee5db`. The [verified receipt](evidence/m5-kubernetes-gvisor-volumes-46613141131.json)
 matched all 619 source fingerprints. With a real gVisor worker, upstream
