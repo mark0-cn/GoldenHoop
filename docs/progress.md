@@ -1,5 +1,16 @@
 # Progress
 
+The [focused Jupyter run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46631420224)
+passed on `45b9182` with real runc and gVisor kernels. Both
+[receipts](evidence/m5-jupyter-kernel-focused-46631420224.json) match 11
+source hashes, verify authenticated replies, stateful output and the
+expected exception, and confirm process, file and fixture collection.
+The [focused Firecracker task run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46631408499)
+passed 18 cases on the same commit. Its [receipt](evidence/m5-firecracker-agent-tasks-46631408499.json)
+matches 651 inputs. It records independent cancellation and timeout,
+continued operation of the original guest/task across manager recovery,
+and collection of all original tasks and their descendants.
+
 The [Kata public rerun](https://github.com/mark0-cn/GoldenHoop/actions/runs/46627875871)
 passed on `d8a39e9`. Its [receipt](evidence/m5-kubernetes-kata-public-46627875871.json)
 matches 622 source hashes and includes same-VM takeover, original VM and
