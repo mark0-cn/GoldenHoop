@@ -1,5 +1,11 @@
 # Progress
 
+The [focused template allocation run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46621536718)
+passed 19 real KVM cases on `7b96e76`. Its [receipt](evidence/m5-template-allocation-46621536718.json)
+matches 667 source fingerprints, confirms the guest and its verified
+runtime capabilities, and records complete collection. The combined M5
+gate is still required on the candidate before merge.
+
 The [second combined M5 run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46615982028)
 hit an expired GitHub release-asset redirect in the retained template
 allocation job. Its [failure receipt](evidence/m5-template-allocation-46615982028-expired-asset.json)
