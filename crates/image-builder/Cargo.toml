@@ -1,6 +1,8 @@
 [package]
 name = "goldenhoop-image-builder"
-version.workspace = true
+# Formatter and inspector manifests persist this tool's version. Keep it
+# independent of the product version while the original tool is unchanged.
+version = "0.1.0-alpha.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

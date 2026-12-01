@@ -25,6 +25,19 @@ used the same packaged operator and passed the installation, stale
 identity, scoped authorization, and admission checks with complete
 fixture cleanup. Combined M6 acceptance remains required.
 
+The [format 1 volume job](https://github.com/mark0-cn/GoldenHoop/actions/runs/46740334347/job/142975437594)
+and the [installed supervisor upgrade](https://github.com/mark0-cn/GoldenHoop/actions/runs/46740334347/job/142995130448)
+both stopped when the old binaries rejected the unchanged builder's new
+version in its inventory. Keep the image-builder crate version independent
+of the release version while its tool source is unchanged. Product
+packages remain at `1.0.0`, and inventory, tool hash, and original request
+validation are unchanged. The [Linux inventory recheck](evidence/m6-formatter-compatibility-46740334347-recheck.json)
+built the old and corrected tool under their respective locked sources;
+their emitted volume inventories matched byte for byte. Eighteen Linux
+and nine Windows image-builder tests passed. The owned container and
+scratch were collected. The actual KVM volume and upgrade gates still
+need the corrected candidate's combined M6 run.
+
 The Kubernetes operator now includes a server-side NVIDIA admission
 check. [Kind v1.36.4](evidence/kubernetes-nvidia-admission-kind.json)
 verified all eight outcomes, including rejection of device changes

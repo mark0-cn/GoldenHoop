@@ -1,0 +1,28 @@
+{
+  "candidate_cargo_lock_sha256": "3755e69b72333ba93e1af77402188bf7f74f860ac3bd832319e8cac99a0310c6",
+  "candidate_manifest_sha256": "503b9b71006c801eac50809556d517bbea66528242fca7c4e6a015591c797866",
+  "candidate_parent": "199141f73ad19d2085bed7749362fea5ab508555",
+  "inventory": {
+    "builder_version": "0.1.0-alpha.1",
+    "debugfs": {
+      "sha256": "be6904c094fb1ebd18c8282b3f872a4b9914e20e445a18b076282104d93cb3c6",
+      "size_bytes": 239440
+    },
+    "e2fsck": {
+      "sha256": "c54f467a7cab52d61bc44ad010044a1f08653c1baff2f65497796f1cc793c4a6",
+      "size_bytes": 356624
+    },
+    "format": 1,
+    "mke2fs": {
+      "sha256": "86706a8f295ffc70ff52d2510decc49c15e91144622b17d02916e50d37187c7c",
+      "size_bytes": 141904
+    }
+  },
+  "inventory_sha256": "72e0b4c4691340a3919ce22e16bade609cc835ac95f71987e4622de69bf57ef9",
+  "legacy_and_current_tool_sources_identical": true,
+  "legacy_source": "8cd6820eae018027e276aaca21e24757ebb1cf42",
+  "linux_focused_tests": "passed",
+  "owned_container_absent": true,
+  "owned_scratch_absent": true,
+  "same_actual_inventory": true
+}
