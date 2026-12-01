@@ -5,12 +5,77 @@ import hashlib
 import io
 import json
 import tarfile
+from uuid import uuid4
 
 
 GUARD = "goldenhoop-kata-start-guard"
 GUARD_COMMAND = "/goldenhoop-kube-guard"
 REPOSITORY = "localhost/goldenhoop/kata-start-guard"
 MEDIA_PREFIX = "application/vnd.oci"
+
+
+def wait_for_reservation_admission(kubectl, scope, runtime_class, until):
+    """Require observable policy enforcement before starting the Operator."""
+    namespace, installation = scope["namespace"], scope["installationId"]
+    compact = installation.replace("-", "")
+    actor = f"system:serviceaccount:{namespace}:goldenhoop-reservations-{compact}"
+    policy = f"goldenhoop-reservation-gate-{compact}"
+    sandbox = uuid4()
+    name = f"ghp-{sandbox.hex}"
+    pod = {
+        "apiVersion": "v1", "kind": "Pod",
+        "metadata": {
+            "name": name, "namespace": namespace,
+            "labels": {
+                "goldenhoop.io/installation": installation,
+                "goldenhoop.io/sandbox": str(sandbox),
+                "goldenhoop.io/generation": "1",
+            },
+            "ownerReferences": [{
+                "apiVersion": "goldenhoop.io/v1alpha1", "kind": "PodAllocation",
+                "name": name, "uid": str(uuid4()), "controller": True,
+            }],
+        },
+        "spec": {
+            "runtimeClassName": runtime_class, "automountServiceAccountToken": False,
+            "restartPolicy": "Never",
+            "securityContext": {"runAsNonRoot": True, "runAsUser": 65532,
+                                "seccompProfile": {"type": "RuntimeDefault"}},
+            "containers": [{
+                "name": "fixture", "image": f"example.invalid/inert@sha256:{'42' * 32}",
+                "securityContext": {"allowPrivilegeEscalation": False,
+                                    "capabilities": {"drop": ["ALL"]}},
+            }],
+        },
+    }
+
+    def dry_run():
+        return kubectl("-n", namespace, "--as", actor, "create", "--dry-run=server", "-f", "-",
+                       stdin=json.dumps(pod))
+
+    last_reply = "no result"
+
+    def denies_ungated():
+        nonlocal last_reply
+        try:
+            dry_run()
+        except RuntimeError as error:
+            last_reply = str(error)
+            return all(part in last_reply for part in (
+                f"ValidatingAdmissionPolicy '{policy}'", f"binding '{policy}-deny'",
+                "must remain unbound with its scheduling gate",
+            ))
+        last_reply = "the ungated dry-run was accepted"
+        return False
+
+    # Kubernetes activates newly created policies and bindings asynchronously.
+    # These requests cannot allocate anything, even before activation.
+    try:
+        until(denies_ungated, 30, f"the API did not enforce {policy} before allocation")
+    except RuntimeError as error:
+        raise RuntimeError(f"{error}; last dry-run: {last_reply[-1000:]}") from error
+    pod["spec"]["schedulingGates"] = [{"name": "goldenhoop.io/runtime-verified"}]
+    dry_run()
 
 
 def content_json(value):
