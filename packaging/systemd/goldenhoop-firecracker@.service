@@ -12,6 +12,7 @@ NotifyAccess=main
 FileDescriptorStoreMax=1
 FileDescriptorStorePreserve=yes
 Restart=on-failure
+RestartPreventExitStatus=78
 RestartSec=1s
 PrivateMounts=no
 KillMode=process

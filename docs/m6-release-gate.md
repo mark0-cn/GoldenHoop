@@ -17,6 +17,7 @@ while developing individual features.
 | Release provenance | Publish versioned artifacts, their digests, source revision, release notes and the successful gate report. Verify clean installation and the documented upgrade against those exact artifacts. |
 
 The [Firecracker installation service](firecracker-installation.md)
-provides the mount namespace ownership path. Its independent systemd
-fixture exercises the Linux kernel and service-manager boundary;
-the native KVM and retirement evidence above is separate.
+provides the mount namespace ownership and explicit retirement path. Its
+independent fixture exercises the real systemd descriptor store and a
+private kernel mount. The release gate still requires the same lifecycle
+with a real volume-bearing KVM VM and original native leases.

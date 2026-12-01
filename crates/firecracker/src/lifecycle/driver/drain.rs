@@ -43,52 +43,59 @@ fn require_unmounted_vm_scope(vm_root: &Path) -> Result<()> {
 
 impl NativeEngine {
     pub(in crate::lifecycle) fn prove_namespace_drained(&self) -> Result<DrainInventory> {
-        let cfg = &self.inner.cfg;
-        let records = self.records()?;
         if !self.children_collected()? {
             return Err(invalid("native children remain during installed drain").into());
         }
-        for record in &records {
-            if record.phase != "collected" || !self.physical_absence(record)? {
-                return Err(invalid("original native VM collection remains unconfirmed").into());
-            }
-        }
-        let vm_root = cfg.data_root.join("vm");
-        if fs::read_dir(&vm_root)?.next().transpose()?.is_some() {
-            return Err(invalid("installed VM directory is not empty after drain").into());
-        }
-        require_unmounted_vm_scope(&vm_root)?;
-        let id = cfg.installation_id.simple();
-        let prefixes = [
-            format!("ghv-{id}-"),
-            format!("ghs-{id}-"),
-            format!("ghm-{id}-"),
-        ];
-        for entry in fs::read_dir("/sys/fs/cgroup")? {
-            let name = entry?.file_name();
-            if prefixes
-                .iter()
-                .any(|prefix| name.as_encoded_bytes().starts_with(prefix.as_bytes()))
-            {
-                return Err(
-                    invalid("a cgroup of the original installation remains after drain").into(),
-                );
-            }
-        }
-        let volumes = if cfg.native_volumes.is_some() {
-            let store = self.managed_store()?;
-            let (alias_generations, attachment_leases) = store.namespace_drain_inventory()?;
-            Some(VolumeDrainInventory {
-                store: store.store_id(),
-                alias_generations,
-                attachment_leases,
-            })
-        } else {
-            None
-        };
-        Ok(DrainInventory {
-            vm_generations: records.len(),
-            volumes,
-        })
+        observe_drained(&self.inner.cfg)
     }
+}
+
+/// Shared by graceful shutdown and the independent service invocation that
+/// checks the saved proof. The caller holds the original installation lock
+/// and has already joined the verified mount namespace.
+pub(in crate::lifecycle) fn observe_drained(cfg: &DriverConfig) -> Result<DrainInventory> {
+    recover_records(cfg, false)?;
+    let records = inventory(cfg)?;
+    for record in &records {
+        if record.phase != "collected" || !physical_absence(cfg, record)? {
+            return Err(invalid("original native VM collection remains unconfirmed").into());
+        }
+    }
+    let vm_root = cfg.data_root.join("vm");
+    if fs::read_dir(&vm_root)?.next().transpose()?.is_some() {
+        return Err(invalid("installed VM directory is not empty after drain").into());
+    }
+    require_unmounted_vm_scope(&vm_root)?;
+    let id = cfg.installation_id.simple();
+    let prefixes = [
+        format!("ghv-{id}-"),
+        format!("ghs-{id}-"),
+        format!("ghm-{id}-"),
+    ];
+    for entry in fs::read_dir("/sys/fs/cgroup")? {
+        let name = entry?.file_name();
+        if prefixes
+            .iter()
+            .any(|prefix| name.as_encoded_bytes().starts_with(prefix.as_bytes()))
+        {
+            return Err(
+                invalid("a cgroup of the original installation remains after drain").into(),
+            );
+        }
+    }
+    let volumes = if let Some(config) = &cfg.native_volumes {
+        let store = config.open(cfg.installation_id)?;
+        let (alias_generations, attachment_leases) = store.namespace_drain_inventory()?;
+        Some(VolumeDrainInventory {
+            store: store.store_id(),
+            alias_generations,
+            attachment_leases,
+        })
+    } else {
+        None
+    };
+    Ok(DrainInventory {
+        vm_generations: records.len(),
+        volumes,
+    })
 }

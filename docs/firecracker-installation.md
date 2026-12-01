@@ -7,7 +7,8 @@ the installation UUID in the native configuration. Use a root-owned
 binary at `/usr/local/libexec/goldenhoop-firecracker`, and a new private
 native data root. The native workload still requires its configured KVM,
 jailer, guest and volume prerequisites. This service setup requires the
-system systemd manager (v254 or newer). Enable the instance under
+system systemd manager (v254 or newer), cgroup v2, and root access to the
+system manager's descriptor table in `/proc/1/fd`. Enable the instance under
 `multi-user.target` so the system manager keeps an inactive instance
 referenced during a planned service stop. A transient, unreferenced
 unit is not a durable deployment.
@@ -41,6 +42,36 @@ An unconfirmed resource leaves the original descriptor held and no
 drain receipt. A normal restart consumes the previous receipt before
 it starts admitting work.
 
+For explicit retirement, first stop the worker from sending new requests.
+Leave the installed unit enabled so systemd retains its descriptor while
+the manager drains. With `installation` set to the config's UUID:
+
+```sh
+unit="goldenhoop-firecracker@${installation}.service"
+config="/etc/goldenhoop/${installation}/firecracker.json"
+sudo systemctl stop "$unit"
+sudo /usr/local/libexec/goldenhoop-firecracker request-retirement --config "$config"
+sudo systemctl start "$unit"
+sudo systemctl show "$unit" -p ActiveState -p MainPID -p NFileDescriptorStore -p Result
+```
+
+The request requires the stopped original installation, its exact config,
+and a durable `drained` receipt. It does not release anything. On start,
+the same systemd unit joins its original namespace and rechecks all native
+cleanup. If the check passes, it records `release_pending` before using
+[systemd's named descriptor removal](https://www.freedesktop.org/software/systemd/man/256/sd_pid_notify_with_fds.html#FDSTOREREMOVE=1).
+A fresh invocation then checks that PID 1 no longer holds the original
+descriptor and commits `retired`. Confirm that phase in
+`installation-mount-namespace.json` and confirm the unit is inactive with
+zero stored descriptors before disabling it. An accepted `systemctl start`
+only starts this verification, and does not confirm retirement.
+
+A refused recheck preserves the original descriptor. Inspect that unit's
+journal and reconcile the original resource before restarting the unit to
+retry the same request. Do not clear the descriptor store to bypass the
+check. A retired installation cannot reopen its native data root for
+work. Its ownership record and retained data stay in place.
+
 Use the native manager's readiness and cleanup observations for the
 worker and for maintenance. The systemd unit's active state alone does
 not prove the manager has recovered its native generations. Ordinary
@@ -56,6 +87,8 @@ and a non-namespace descriptor were refused. The fixture observed
 unmount and original descriptor release before disposing of its
 owned Kind node. The [installed manager's drain fixture](evidence/m6-installed-drain-kind.json) separately
 exercises refusal with an actual private mount and durable drain after
-that mount is gone, with no VM workload. Explicit production descriptor
-release, the installed volume-bearing KVM case, upgrade and the full
-M6 release gate remain required.
+that mount is gone. The [explicit retirement fixture](evidence/m6-explicit-namespace-retirement-kind.json)
+also exercises a mount that appears after drain and observes actual
+descriptor release after the same request is retried. These fixtures ran
+without KVM workloads. The installed volume-bearing KVM case, upgrade
+and the full M6 release gate remain required.
