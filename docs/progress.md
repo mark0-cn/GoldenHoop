@@ -10,6 +10,14 @@ checks the packaged worker on a fresh Linux runner, including original
 sandbox and artifact recovery and collection. That workload check is
 separate from the local API result.
 
+The [third installed KVM attempt](https://github.com/mark0-cn/GoldenHoop/actions/runs/46628396332)
+passed the early host namespace and checkout check. Its verified [failure
+receipt](evidence/m6-installed-native-volumes-46628396332-expired-asset.json)
+matches 629 source hashes and shows that an expired signed GitHub redirect
+stopped the attempt before boot, with complete fixture cleanup. The
+installed harness now uses the same bounded public URL revalidation and
+pinned digest and length checks as the successful M5 template run.
+
 The [second installed KVM attempt](https://github.com/mark0-cn/GoldenHoop/actions/runs/46625519172)
 failed before launching the Python fixture because `nsenter` had reset
 its working directory to `/`. The runner now selects the checkout inside
