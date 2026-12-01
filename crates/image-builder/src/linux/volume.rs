@@ -12,7 +12,7 @@ pub fn inventory() -> io::Result<VolumeFormatInventory> {
     let cancel = AtomicBool::new(false);
     let result = VolumeFormatInventory {
         format: 1,
-        builder_version: env!("CARGO_PKG_VERSION").into(),
+        builder_version: crate::BUILDER_VERSION.into(),
         mke2fs: content(trusted(Path::new(MKFS))?, &cancel)?,
         e2fsck: content(trusted(Path::new(FSCK))?, &cancel)?,
         debugfs: content(trusted(Path::new(DEBUGFS))?, &cancel)?,

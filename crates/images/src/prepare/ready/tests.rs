@@ -14,7 +14,7 @@ fn fixture() -> (tempfile::TempDir, BlobStore, ImageJob, BuilderInventory) {
     };
     let inventory = BuilderInventory {
         format: 1,
-        builder_version: env!("CARGO_PKG_VERSION").into(),
+        builder_version: goldenhoop_image_builder::BUILDER_VERSION.into(),
         agent: content.clone(),
         init: content.clone(),
         mke2fs: content.clone(),

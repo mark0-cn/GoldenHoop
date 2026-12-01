@@ -486,7 +486,7 @@ mod tests {
             image: format!("sha256:{}", "b".repeat(64)),
             inventory: RootfsInspectionInventory {
                 format: 1,
-                builder_version: env!("CARGO_PKG_VERSION").into(),
+                builder_version: goldenhoop_image_builder::BUILDER_VERSION.into(),
                 agent: asset.clone(),
                 init: asset.clone(),
                 e2fsck: asset.clone(),

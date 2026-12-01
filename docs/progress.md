@@ -38,6 +38,15 @@ and nine Windows image-builder tests passed. The owned container and
 scratch were collected. The actual KVM volume and upgrade gates still
 need the corrected candidate's combined M6 run.
 
+The [Linux candidate CI](https://github.com/mark0-cn/GoldenHoop/actions/runs/46751040215/job/143013917012)
+found that prepared-image, rootfs, and volume test fixtures still took
+their inventory version from the consuming crate. The builder now owns
+one version value used by inventory producers, strict validation, and
+the cross-crate fixtures. The focused three-crate check passed 213 Linux
+and 33 Windows tests, including the 17 previously failing Firecracker
+cases. Two dedicated hardware tests remained ignored locally. The
+temporary Linux test container was removed.
+
 The Kubernetes operator now includes a server-side NVIDIA admission
 check. [Kind v1.36.4](evidence/kubernetes-nvidia-admission-kind.json)
 verified all eight outcomes, including rejection of device changes

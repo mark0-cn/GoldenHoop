@@ -15,7 +15,7 @@ pub struct BuilderInventory {
 }
 impl BuilderInventory {
     pub fn validate(&self) -> io::Result<()> {
-        if self.format != 1 || self.builder_version != env!("CARGO_PKG_VERSION") {
+        if self.format != 1 || self.builder_version != crate::BUILDER_VERSION {
             return Err(invalid("unsupported pinned builder inventory"));
         }
         for item in [&self.agent, &self.init, &self.mke2fs, &self.e2fsck] {
@@ -176,7 +176,7 @@ mod tests {
         };
         let inventory = BuilderInventory {
             format: 1,
-            builder_version: env!("CARGO_PKG_VERSION").into(),
+            builder_version: crate::BUILDER_VERSION.into(),
             agent: content.clone(),
             init: content.clone(),
             mke2fs: content.clone(),

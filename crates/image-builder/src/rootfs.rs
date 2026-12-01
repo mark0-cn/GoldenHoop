@@ -77,7 +77,7 @@ pub struct RootfsInspectionInventory {
 }
 impl RootfsInspectionInventory {
     pub fn validate(&self) -> io::Result<()> {
-        if self.format != 1 || self.builder_version != env!("CARGO_PKG_VERSION") {
+        if self.format != 1 || self.builder_version != crate::BUILDER_VERSION {
             return Err(invalid("unsupported pinned rootfs inspector inventory"));
         }
         for value in [&self.agent, &self.init, &self.e2fsck, &self.debugfs] {
@@ -204,7 +204,7 @@ mod tests {
         };
         let inventory = RootfsInspectionInventory {
             format: 1,
-            builder_version: env!("CARGO_PKG_VERSION").into(),
+            builder_version: crate::BUILDER_VERSION.into(),
             agent: asset.clone(),
             init: asset.clone(),
             e2fsck: asset.clone(),

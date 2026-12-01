@@ -265,7 +265,7 @@ pub(in crate::lifecycle) fn fixture() -> (DriverConfig, RootfsCaptureRequest, se
     };
     let inventory = RootfsInspectionInventory {
         format: 1,
-        builder_version: env!("CARGO_PKG_VERSION").into(),
+        builder_version: goldenhoop_image_builder::BUILDER_VERSION.into(),
         agent: content(&manifest.intent.boot.agent),
         init: content(&manifest.intent.boot.init),
         e2fsck: Content {

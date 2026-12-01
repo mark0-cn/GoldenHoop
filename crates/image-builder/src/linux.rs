@@ -99,7 +99,7 @@ pub fn inventory() -> io::Result<BuilderInventory> {
     let cancel = AtomicBool::new(false);
     let value = BuilderInventory {
         format: 1,
-        builder_version: env!("CARGO_PKG_VERSION").into(),
+        builder_version: crate::BUILDER_VERSION.into(),
         agent: content(trusted(Path::new(AGENT))?, &cancel)?,
         init: content(trusted(Path::new(INIT))?, &cancel)?,
         mke2fs: content(trusted(Path::new(MKFS))?, &cancel)?,
@@ -698,7 +698,7 @@ async fn prepare_inner(
             mke2fs,
             e2fsck,
             created_at: chrono::Utc::now(),
-            builder_version: env!("CARGO_PKG_VERSION").into(),
+            builder_version: crate::BUILDER_VERSION.into(),
         };
         let bytes = serde_json::to_vec(&manifest)?;
         let mut output = OpenOptions::new()
