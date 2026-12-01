@@ -1,5 +1,14 @@
 # Progress
 
+The [focused Firecracker continuation run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46631413679)
+passed 70 cases on `45b9182`. Its [receipt](evidence/m5-firecracker-continuation-46631413679.json)
+verifies 668 source hashes, retained disk and RAM, continuation in a new
+VMM of the same captured execution, and confirmed collection. The cloud
+disk read passed directly; the journal-only branch was verified separately
+on an actual ext4 filesystem. Every failed leaf from the prior combined
+gate now has a passing focused recheck. The combined M5 gate is still
+required on the candidate commit.
+
 The [focused Jupyter run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46631420224)
 passed on `45b9182` with real runc and gVisor kernels. Both
 [receipts](evidence/m5-jupyter-kernel-focused-46631420224.json) match 11

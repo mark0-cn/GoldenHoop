@@ -1,0 +1,413 @@
+{
+  "run_id": 46631413679,
+  "artifact_id": 15479718944,
+  "archive_sha256": "d1c06b84a06425a892f2e0ac8499972f686a55a557b8d4c8f2a0ceafb93f1821",
+  "source_commit": "45b9182688269600c958996df6feea2bc15394bc",
+  "evidence_member": "firecracker-continuation.json",
+  "evidence_member_sha256": "3a2a474d9feba8fdd92f4bbd0fef079fbc915041f2d4c5386ea765bb0df0fbf6",
+  "matching_source_hashes": 668,
+  "result": "passed",
+  "cleanup": "complete",
+  "fixture_absent": true,
+  "export_container_absent": true,
+  "guest_started": true,
+  "runtime_capabilities_verified": true,
+  "cases": [
+    "corrupt_kernel_digest_refused_before_launch_with_confirmed_collection",
+    "bounded_digest_verified_artifact_copies",
+    "actual_guest_ping_over_authenticated_vsock",
+    "jailed_uid_pid_namespace_cgroup_seccomp_observed",
+    "guest_file_write_read_remove_nonce",
+    "actual_uid1000_command_nnp_caps_pids_no_nic_and_no_host_authority",
+    "root:actual_bind_mount_crossing_refused_and_source_sentinel_preserved",
+    "root:actual_unmounted_original_root_inode_collected",
+    "root:actual_unacknowledged_root_refusal_retains_reservation_allows_independent_progress_and_scoped_fixture_rollback",
+    "root:actual_release_pending_receipt_recovers_original_root_without_replaying_create",
+    "root:actual_release_partial_delete_recovers_original_root_without_replaying_create",
+    "root:actual_same_marker_and_copied_receipt_replacement_refused_then_original_root_collected",
+    "cgroup:actual_missing_changed_and_old_boot_receipts_refuse_with_child_alive",
+    "cgroup:actual_acknowledged_group_kill_parent_reap_and_removal_observed",
+    "cgroup:actual_replacement_group_refuses_stale_open_read_kill_remove",
+    "cgroup:actual_machine_drop_preserves_replacement_group_and_process",
+    "metadata:actual_release_manager_SIGKILL_at_rename_1_recovers_installation.lock_and_drains_scoped_control",
+    "metadata:actual_release_manager_SIGKILL_at_rename_2_recovers_installation.json_and_drains_scoped_control",
+    "metadata:actual_release_manager_SIGKILL_at_rename_3_recovers_config.json_and_drains_scoped_control",
+    "metadata:actual_release_manager_SIGKILL_at_rename_5_recovers_manager.json_and_drains_scoped_control",
+    "metadata:actual_release_manager_SIGKILL_at_rename_6_recovers_manager.json_and_drains_scoped_control",
+    "driver:actual_trait_probe_requires_command_file_pause_resume_and_collection",
+    "driver:durable_same_intent_reconnects_the_same_generation_without_relaunch",
+    "driver:actual_per_sandbox_cpu_memory_pids_uid_and_clean_supervisor_environment",
+    "driver:actual_pause_resume_and_file_absence_after_remove",
+    "driver:guest_control_and_workloads_are_distinct_children_under_the_actual_aggregate_task_ceiling",
+    "driver:wrong_generation_and_nil_barrier_close_without_acknowledgement_and_preserve_original_guest_health",
+    "driver:actual_concurrent_host_write_finishes_before_ack_or_is_refused_with_matching_physical_disk_observation",
+    "driver:actual_running_command_stops_mutating_synced_disk_while_PID1_remains_reachable_and_new_dispatch_is_refused",
+    "driver:same_barrier_survives_real_VMM_pause_resume_and_explicit_thaw_resumes_the_original_command_without_reusing_spent_authority",
+    "driver:foreign_generation_and_foreign_process_cannot_authorize_collection",
+    "driver:independent_disks_and_dynamic_guest_limits_with_reserved_installation_capacity",
+    "driver:caller_SIGKILL_during_creation_recovers_same_live_supervisor_and_generation",
+    "driver:independent_absolute_expiry_collects_paused_VM_after_callers_and_caller_service_group_disappear",
+    "driver:actual_guest_refuses_unbound_agent_frames_while_generation_bound_source_RPC_remains_usable",
+    "driver:actual_frozen_authority_transition_is_idempotent_keeps_workloads_closed_and_refuses_changed_intent_or_old_generation_thaw",
+    "driver:actual_delayed_old_frame_and_new_old_generation_RPC_have_no_file_effect_after_thaw_while_target_scoped_RPC_works",
+    "driver:idempotent_generation_collection_and_empty_owned_discovery",
+    "driver:managed_capture_completes_after_submitting_client_disconnect_with_independent_VM_operation",
+    "driver:managed_capture_exact_retry_conflict_source_hold_and_early_collection_refusal",
+    "driver:managed_capture_Ready_content_and_same_source_hold_survive_actual_manager_SIGKILL_reconnect",
+    "driver:managed_capture_persists_independent_drive_after_source_collection_and_observes_exact_object_GC",
+    "public:native_only_worker_probes_real_KVM_with_no_Docker_profiles_or_connection",
+    "public:public_admission_refuses_unverified_features_and_network_without_runtime_fallback",
+    "public:Python_SDK_idempotent_create_actual_file_and_command_stdout",
+    "public:Rust_CLI_and_Rust_client_observe_same_generation_and_actual_stdout",
+    "public:public_pause_resume_preserves_guest_file",
+    "public:public_worker_SIGKILL_recovers_same_VM_and_execution_without_replay",
+    "public:manager_recovery:actual_live_manager_excludes_duplicate_owner_before_control_or_configuration_mutation",
+    "public:manager_recovery:killed_manager_rejects_changed_configuration_without_mutating_original_inventory_or_guest",
+    "public:manager_recovery:replacement_socket_inode_is_refused_and_preserved_before_owned_endpoint_restoration",
+    "public:manager_recovery:replacement_empty_cgroup_inode_is_refused_and_preserved_without_signalling_processes",
+    "public:manager_recovery:changed_supervisor_identity_stays_unconfirmed_without_VM_restart_or_installation_wide_shutdown",
+    "public:manager_recovery:actual_manager_SIGKILL_recovers_same_VM_and_running_public_execution_once_with_nonchild_supervisor",
+    "public:manager_recovery:stale_manager_epoch_cannot_shutdown_the_replacement_service",
+    "public:manager_recovery:paused_VM_survives_second_manager_SIGKILL_without_automatic_resume_or_identity_change",
+    "public:native_file_artifact_survives_VM_collection_then_confirms_storage_collection",
+    "public:paused_VM_expires_with_worker_and_manager_dead_before_fenced_restart_and_collection",
+    "public:paused_VM_expires_with_worker_dead_and_public_recovery_confirms_physical_collection",
+    "capture:actual_quiesced_paused_full_snapshot_publishes_three_verified_objects_outside_source_jail",
+    "capture:actual_guest_RAM_cookie_and_synced_copied_drive_nonce_survive_source_VMM_root_and_cgroup_collection",
+    "capture:continuation:fresh_jailed_target_loads_paused_then_transfers_frozen_guest_authority_before_explicit_thaw",
+    "capture:continuation:original_captured_execution_finishes_without_Start_replay_and_emits_its_retained_random_RAM_token",
+    "capture:continuation:old_source_generation_frame_is_refused_on_the_new_physical_target_without_a_drive_effect",
+    "capture:continuation:target_guest_drive_changes_leave_original_checkpoint_objects_unchanged",
+    "capture:continuation:actual_fresh_target_VMM_jail_and_cgroup_collection_closes_only_the_original_continuation_reservation",
+    "capture:continuation:actual_completed_continuation_retry_returns_original_target_without_relaunch_and_changed_target_is_refused",
+    "capture:actual_capture_quota_refusal_precedes_guest_quiescence_and_preserves_source_health",
+    "capture:altered_owned_state_file_is_rejected_by_Rust_reference_inspection",
+    "capture:Rust_exact_source_fenced_capture_collection_observes_all_owned_object_absence_and_releases_reservation"
+  ],
+  "checkpoint": {
+    "cases": [
+      "actual_quiesced_paused_full_snapshot_publishes_three_verified_objects_outside_source_jail",
+      "actual_guest_RAM_cookie_and_synced_copied_drive_nonce_survive_source_VMM_root_and_cgroup_collection",
+      "continuation:fresh_jailed_target_loads_paused_then_transfers_frozen_guest_authority_before_explicit_thaw",
+      "continuation:original_captured_execution_finishes_without_Start_replay_and_emits_its_retained_random_RAM_token",
+      "continuation:old_source_generation_frame_is_refused_on_the_new_physical_target_without_a_drive_effect",
+      "continuation:target_guest_drive_changes_leave_original_checkpoint_objects_unchanged",
+      "continuation:actual_fresh_target_VMM_jail_and_cgroup_collection_closes_only_the_original_continuation_reservation",
+      "continuation:actual_completed_continuation_retry_returns_original_target_without_relaunch_and_changed_target_is_refused",
+      "actual_capture_quota_refusal_precedes_guest_quiescence_and_preserves_source_health",
+      "altered_owned_state_file_is_rejected_by_Rust_reference_inspection",
+      "Rust_exact_source_fenced_capture_collection_observes_all_owned_object_absence_and_releases_reservation"
+    ],
+    "offline_disk_read": {
+      "direct_read": {
+        "returncode": 0,
+        "bytes": 84,
+        "stderr": "debugfs 1.47.2 (1-Jan-2025)\n"
+      },
+      "method": "direct_read"
+    },
+    "continuation": {
+      "result": "passed",
+      "cleanup": "complete",
+      "cases": [
+        "fresh_jailed_target_loads_paused_then_transfers_frozen_guest_authority_before_explicit_thaw",
+        "original_captured_execution_finishes_without_Start_replay_and_emits_its_retained_random_RAM_token",
+        "old_source_generation_frame_is_refused_on_the_new_physical_target_without_a_drive_effect",
+        "target_guest_drive_changes_leave_original_checkpoint_objects_unchanged",
+        "actual_fresh_target_VMM_jail_and_cgroup_collection_closes_only_the_original_continuation_reservation",
+        "actual_completed_continuation_retry_returns_original_target_without_relaunch_and_changed_target_is_refused"
+      ],
+      "observations": {
+        "first": {
+          "result": "passed",
+          "cleanup": "complete",
+          "target": {
+            "generation": "14cb4786-2dfe-4362-af67-6d51bfd7f2a1",
+            "passed": true,
+            "guest_started": true,
+            "checks": [],
+            "process": {
+              "pid": 16612,
+              "start_ticks": 142661,
+              "boot_id": "33afea91-968e-4067-8f5b-22de9d78f2ca",
+              "executable_sha256": "b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba",
+              "uid": 10000,
+              "namespace_pid": 1,
+              "namespace_isolated": true,
+              "network_namespace_isolated": true,
+              "no_new_privileges": true,
+              "effective_capabilities": "0000000000000000",
+              "seccomp_mode": 2
+            },
+            "cleanup": "complete",
+            "root_absent": true,
+            "cgroup_absent": true,
+            "vmm_reaped": true,
+            "error": null,
+            "console": "2026-12-01T11:19:06.052475973 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:main] Running Firecracker v1.18.0\n2026-12-01T11:19:06.052602040 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:main] Listening on API socket (\"/api.sock\").\n2026-12-01T11:19:06.052764346 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] API server started.\n2026-12-01T11:19:06.078090526 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.078137586 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:06.174499256 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.174559095 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:06.174806060 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Put request on \"/snapshot/load\" with body \"{\\\"snapshot_path\\\":\\\"/restore/state\\\",\\\"mem_backend\\\":{\\\"backend_type\\\":\\\"File\\\",\\\"backend_path\\\":\\\"/restore/memory\\\"},\\\"resume_vm\\\":false,\\\"track_dirty_pages\\\":false}\".\n2026-12-01T11:19:06.179554017 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:main] Host CPU vendor ID: [65, 117, 116, 104, 101, 110, 116, 105, 99, 65, 77, 68]\n2026-12-01T11:19:06.179798870 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:main] Snapshot CPU vendor ID: [65, 117, 116, 104, 101, 110, 116, 105, 99, 65, 77, 68]\n2026-12-01T11:19:06.185862671 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 204 No Content.\n2026-12-01T11:19:06.185881258 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] 'load snapshot' API request took 11079 us.\n2026-12-01T11:19:06.187318382 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.187378371 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:06.430902532 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.430967758 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:06.431045273 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Patch request on \"/vm\" with body \"{\\\"state\\\":\\\"Resumed\\\"}\".\n2026-12-01T11:19:06.431070525 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:main] Artificially kick devices\n2026-12-01T11:19:06.431080851 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:main] [Block:rootfs] notifying queues\n2026-12-01T11:19:06.431087661 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:main] [Vsock:vsock] signaling event queue\n2026-12-01T11:19:06.431101932 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:main] [Vsock:vsock] notifying tx queue\n2026-12-01T11:19:06.431159126 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_vcpu 0] Received a VcpuEvent::Resume message with immediate_exit enabled. immediate_exit was disabled before proceeding\n2026-12-01T11:19:06.431175691 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:main] 'resume vm' VMM action took 111 us.\n2026-12-01T11:19:06.431213983 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 204 No Content.\n2026-12-01T11:19:06.431219832 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] 'resume vm' API request took 176 us.\n2026-12-01T11:19:06.431993457 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.432523182 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n[    1.694854] random: crng reseeded due to virtual machine fork\r\n2026-12-01T11:19:06.658624398 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.658718777 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:06.668221081 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.668289112 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:06.668967396 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.669026945 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:06.771656518 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.771750247 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:06.780876684 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.780939918 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:06.783922926 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.783976385 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:06.830306718 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.830381109 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:06.853459731 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.853589052 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:06.876243706 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.876335442 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:06.898438098 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.898521521 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:06.920635224 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.920818074 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:06.945408625 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.945505148 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:06.967989770 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.968074786 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:06.990408694 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:06.990510265 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:07.012722273 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:07.012798495 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:07.013641614 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:07.013682054 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n2026-12-01T11:19:07.029067140 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The API server received a Get request on \"/\".\n2026-12-01T11:19:07.029116584 [14cb4786-2dfe-4362-af67-6d51bfd7f2a1:fc_api] The request was executed successfully. Status code: 200 OK.\n",
+            "console_truncated": false,
+            "runtime_profile_published": false
+          },
+          "original_restoration": null,
+          "restoration_collection": {
+            "capture": "98085526-0b2e-4204-8172-3c5e36c94696",
+            "restoration": {
+              "directory": {
+                "generation": "14cb4786-2dfe-4362-af67-6d51bfd7f2a1",
+                "inode": {
+                  "birth_nanoseconds": 161234446,
+                  "birth_seconds": 1796123940,
+                  "device": 66305,
+                  "inode": 9038096
+                },
+                "parent": {
+                  "birth_nanoseconds": 643370060,
+                  "birth_seconds": 1794270505,
+                  "device": 66305,
+                  "inode": 97960
+                },
+                "path": "/var/lib/ghv-14cb4786"
+              },
+              "error": null,
+              "intent": {
+                "destination": {
+                  "generation": "14cb4786-2dfe-4362-af67-6d51bfd7f2a1",
+                  "parent": {
+                    "birth_nanoseconds": 643370060,
+                    "birth_seconds": 1794270505,
+                    "device": 66305,
+                    "inode": 97960
+                  },
+                  "path": "/var/lib/ghv-14cb4786"
+                },
+                "generation": "14cb4786-2dfe-4362-af67-6d51bfd7f2a1",
+                "reference": {
+                  "capture": "98085526-0b2e-4204-8172-3c5e36c94696",
+                  "installation": "b949fb0e-e108-413a-8d4e-7f89ce1e038b",
+                  "manifest_sha256": "f476a524519e055b96459c9191055598bf71e05462ee6d4b90c510670c8eb850"
+                },
+                "restoration": "bc404fbe-51bd-4af1-8e59-6e558d9911a6",
+                "rootfs_origin": {
+                  "disk": {
+                    "sha256": "5d1783d46ff5d305e61ba3b2ece54894a340a2113921cc0e7ca178439a7c320e",
+                    "size_bytes": 1073741824
+                  },
+                  "kind": "configured"
+                },
+                "runtime": {
+                  "architecture": "x86_64",
+                  "firecracker_sha256": "b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba",
+                  "firecracker_version": "1.18.0",
+                  "host_compatibility_sha256": "effac42f59f718d1c68845acee24fc02c525851724852e48e7b8ca442da72701",
+                  "jailer_sha256": "ddadbaa15b5c942271a83b7040ca7259c8ccf92a9e08d44cce0b86fa407ba460",
+                  "kernel_sha256": "a05918a04e7e6a62b09d7ba6a5cc5c192c6b6cf3bbc8a7278906dc93bf066ddc"
+                },
+                "sandbox": "697c2b27-217c-4ca2-a7e4-47fc9a599624"
+              },
+              "launch_intent": true,
+              "mutex": {
+                "birth_nanoseconds": 528244766,
+                "birth_seconds": 1796123937,
+                "device": 66305,
+                "inode": 9038089
+              },
+              "outcome": "activated",
+              "phase": "closed",
+              "producer": {
+                "context": {
+                  "boot": "33afea91-968e-4067-8f5b-22de9d78f2ca",
+                  "namespace_device": 5,
+                  "namespace_inode": 4026531836
+                },
+                "process": {
+                  "boot_id": "33afea91-968e-4067-8f5b-22de9d78f2ca",
+                  "executable_sha256": "1c6db2d7e930ea0de4e728ce05fd3c98fab287033526b82c60dfa120cf95fb29",
+                  "pid": 16607,
+                  "start_ticks": 141490,
+                  "uid": 0
+                }
+              },
+              "producer_settled": true,
+              "writer": {
+                "context": {
+                  "boot": "33afea91-968e-4067-8f5b-22de9d78f2ca",
+                  "namespace_device": 5,
+                  "namespace_inode": 4026531836
+                },
+                "process": {
+                  "boot_id": "33afea91-968e-4067-8f5b-22de9d78f2ca",
+                  "executable_sha256": "b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba",
+                  "pid": 16612,
+                  "start_ticks": 142661,
+                  "uid": 10000
+                }
+              }
+            },
+            "target_absent": true,
+            "target_reserved_bytes": 0
+          },
+          "checks": [
+            "fresh_jailed_target_loads_paused_then_transfers_frozen_guest_authority_before_explicit_thaw",
+            "original_captured_execution_finishes_without_Start_replay_and_emits_its_retained_random_RAM_token",
+            "old_source_generation_frame_is_refused_on_the_new_physical_target_without_a_drive_effect",
+            "target_guest_drive_changes_leave_original_checkpoint_objects_unchanged"
+          ],
+          "source_absence_confirmed": true,
+          "frozen_authority": {
+            "protocol": 3,
+            "transfer": {
+              "source_generation": "ac080beb-4190-49e4-928e-43943a032465",
+              "target_generation": "14cb4786-2dfe-4362-af67-6d51bfd7f2a1",
+              "barrier": "a84276dd-0422-468c-a836-4f53e6ad7174",
+              "restoration": "bc404fbe-51bd-4af1-8e59-6e558d9911a6"
+            },
+            "phase": "quiesced",
+            "workload_frozen": true
+          },
+          "thawed_barrier": {
+            "protocol": 3,
+            "generation": "14cb4786-2dfe-4362-af67-6d51bfd7f2a1",
+            "barrier": "a84276dd-0422-468c-a836-4f53e6ad7174",
+            "phase": "resumed",
+            "workload_frozen": false,
+            "rootfs_synced": false
+          },
+          "content_verified_after_target_collection": true,
+          "error": null
+        },
+        "protected_backing": [
+          {
+            "jail_uid": 0,
+            "jail_mode": 493,
+            "memory_uid": 0,
+            "memory_mode": 292,
+            "memory_device": 66305,
+            "memory_inode": 9038121,
+            "memory_length": 268435456,
+            "vmm_pid": 16612,
+            "vmm_start_ticks": 142661,
+            "vmm_uid": 10000
+          }
+        ],
+        "exact_retry": {
+          "result": "existing",
+          "cleanup": "not_applicable",
+          "target": null,
+          "original_restoration": {
+            "directory": {
+              "generation": "14cb4786-2dfe-4362-af67-6d51bfd7f2a1",
+              "inode": {
+                "birth_nanoseconds": 161234446,
+                "birth_seconds": 1796123940,
+                "device": 66305,
+                "inode": 9038096
+              },
+              "parent": {
+                "birth_nanoseconds": 643370060,
+                "birth_seconds": 1794270505,
+                "device": 66305,
+                "inode": 97960
+              },
+              "path": "/var/lib/ghv-14cb4786"
+            },
+            "error": null,
+            "intent": {
+              "destination": {
+                "generation": "14cb4786-2dfe-4362-af67-6d51bfd7f2a1",
+                "parent": {
+                  "birth_nanoseconds": 643370060,
+                  "birth_seconds": 1794270505,
+                  "device": 66305,
+                  "inode": 97960
+                },
+                "path": "/var/lib/ghv-14cb4786"
+              },
+              "generation": "14cb4786-2dfe-4362-af67-6d51bfd7f2a1",
+              "reference": {
+                "capture": "98085526-0b2e-4204-8172-3c5e36c94696",
+                "installation": "b949fb0e-e108-413a-8d4e-7f89ce1e038b",
+                "manifest_sha256": "f476a524519e055b96459c9191055598bf71e05462ee6d4b90c510670c8eb850"
+              },
+              "restoration": "bc404fbe-51bd-4af1-8e59-6e558d9911a6",
+              "rootfs_origin": {
+                "disk": {
+                  "sha256": "5d1783d46ff5d305e61ba3b2ece54894a340a2113921cc0e7ca178439a7c320e",
+                  "size_bytes": 1073741824
+                },
+                "kind": "configured"
+              },
+              "runtime": {
+                "architecture": "x86_64",
+                "firecracker_sha256": "b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba",
+                "firecracker_version": "1.18.0",
+                "host_compatibility_sha256": "effac42f59f718d1c68845acee24fc02c525851724852e48e7b8ca442da72701",
+                "jailer_sha256": "ddadbaa15b5c942271a83b7040ca7259c8ccf92a9e08d44cce0b86fa407ba460",
+                "kernel_sha256": "a05918a04e7e6a62b09d7ba6a5cc5c192c6b6cf3bbc8a7278906dc93bf066ddc"
+              },
+              "sandbox": "697c2b27-217c-4ca2-a7e4-47fc9a599624"
+            },
+            "launch_intent": true,
+            "mutex": {
+              "birth_nanoseconds": 528244766,
+              "birth_seconds": 1796123937,
+              "device": 66305,
+              "inode": 9038089
+            },
+            "outcome": "activated",
+            "phase": "closed",
+            "producer": {
+              "context": {
+                "boot": "33afea91-968e-4067-8f5b-22de9d78f2ca",
+                "namespace_device": 5,
+                "namespace_inode": 4026531836
+              },
+              "process": {
+                "boot_id": "33afea91-968e-4067-8f5b-22de9d78f2ca",
+                "executable_sha256": "1c6db2d7e930ea0de4e728ce05fd3c98fab287033526b82c60dfa120cf95fb29",
+                "pid": 16607,
+                "start_ticks": 141490,
+                "uid": 0
+              }
+            },
+            "producer_settled": true,
+            "writer": {
+              "context": {
+                "boot": "33afea91-968e-4067-8f5b-22de9d78f2ca",
+                "namespace_device": 5,
+                "namespace_inode": 4026531836
+              },
+              "process": {
+                "boot_id": "33afea91-968e-4067-8f5b-22de9d78f2ca",
+                "executable_sha256": "b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba",
+                "pid": 16612,
+                "start_ticks": 142661,
+                "uid": 10000
+              }
+            }
+          },
+          "restoration_collection": null,
+          "checks": [],
+          "source_absence_confirmed": false,
+          "frozen_authority": null,
+          "thawed_barrier": null,
+          "content_verified_after_target_collection": false,
+          "error": null
+        },
+        "changed_intent_refusal": {
+          "result": "failed",
+          "cleanup": "not_started",
+          "target": null,
+          "original_restoration": null,
+          "restoration_collection": null,
+          "checks": [],
+          "source_absence_confirmed": false,
+          "frozen_authority": null,
+          "thawed_barrier": null,
+          "content_verified_after_target_collection": false,
+          "error": "Conflict: checkpoint continuation already has a different immutable target"
+        }
+      },
+      "scope": "private same-host fresh-VMM continuation only; no native-manager/public restore or crash-reconnect acceptance"
+    }
+  }
+}
