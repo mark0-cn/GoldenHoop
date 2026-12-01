@@ -1,5 +1,17 @@
 # Progress
 
+The [installed Linux package and benchmark run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46633913057)
+passed on `03c8fc1`. The [functional receipt](evidence/m6-installed-gvisor-46633913057.json)
+matches 12 inputs and proves real gVisor command execution, API/worker
+restart with the original sandbox and artifact, denial of the disabled
+runtime, API Docker socket isolation and original resource collection.
+The [package check](evidence/m6-installed-gvisor-package-46633913057.json)
+independently verifies the archive and all eight installed file digests.
+The [raw benchmark](evidence/m6-installed-gvisor-benchmark-46633913057.json)
+records 20/20 serial and 20/20 four-client attempts, with every original
+container collected. On that runner, with the image preloaded, measured
+agent readiness p50 was 286.870 ms serial and 325.110 ms at four clients.
+
 The [installed KVM volume workflow](https://github.com/mark0-cn/GoldenHoop/actions/runs/46630393142)
 passed on `85761d5`. Its [receipt](evidence/m6-installed-native-volumes-46630393142.json)
 matches 630 source hashes. The installed manager recovered the original
@@ -25,8 +37,8 @@ The [installed lifecycle benchmark](lifecycle-benchmark.md) now records
 raw serial and concurrent attempts against the same candidate package.
 It measures API acknowledgement, verified guest I/O, command completion
 and original-container collection separately. The exact Docker metric
-readback and original container collection passed locally; installed
-gVisor timing and functional results still require the candidate run.
+readback and original container collection also passed in the local
+resource observer check.
 
 The Linux host candidate packages `goldenhoopd`, the CLI, and separate
 systemd units for the unprivileged API and the gVisor Docker worker.

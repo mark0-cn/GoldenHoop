@@ -47,3 +47,18 @@ p95 use the nearest rank of successful attempts; check the matching failure
 and unconfirmed collection counts before comparing them. The evidence
 describes this fresh-runner fixture and its preloaded image. It does not
 measure image pulls, sustainable throughput, or a Kubernetes or KVM profile.
+
+## Verified run
+
+The [raw report](evidence/m6-installed-gvisor-benchmark-46633913057.json)
+for `03c8fc1` covers Ubuntu 24.04.5, Linux `7.0.0-1018-aws`, Docker
+28.0.4, and runsc `release-20261123.2`. The x86-64 runner exposed four CPUs
+and 16.46 GB of memory. Both groups passed all 20 measured attempts; the
+two warmups passed as well. Every original container was collected.
+
+| Milliseconds | Serial p50 / p95 | 4 clients p50 / p95 |
+| --- | ---: | ---: |
+| Create acknowledgement | 1.953 / 2.309 | 3.025 / 4.645 |
+| Verified agent readiness | 286.870 / 290.664 | 325.110 / 358.866 |
+| Command completion | 370.729 / 493.542 | 384.177 / 500.106 |
+| Confirmed deletion | 261.896 / 263.186 | 148.045 / 271.589 |

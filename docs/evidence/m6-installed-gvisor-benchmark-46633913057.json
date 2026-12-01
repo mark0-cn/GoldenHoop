@@ -1,0 +1,1737 @@
+{
+  "agent_image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+  "candidate_files_sha256": {
+    "INSTALL.md": "74a0343e66f3ef77ea286eb22d40a68b858177daf9fcfc270fe4d3473985a486",
+    "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "SOURCE_REVISION": "d2b4a5faab450e1632b5a5acd71e9bfa361feab05c608bef2631097b4eef723d",
+    "bin/goldenhoop": "0eeb5e60d7921efc08e2124e47a874b7b93a69400f69fe45d36362442be131e9",
+    "bin/goldenhoopd": "a0da8d4f120964ae21303f172af40aa66b33d0f46d8ac0b22f2f1e220d0c536d",
+    "systemd/goldenhoop-api.service": "8df850157dbd9cea6e96822855cd7dfd175654e93d66a42642c52c6fb03acdcc",
+    "systemd/goldenhoop-worker.service": "973ec09ba6d8db194db9be595b7a634da8f6ebe047e62e8856bd239bc4a807b6",
+    "sysusers.d/goldenhoop.conf": "b0d265a92373109d41ddaad46209a055a8338816b0070aee0925de6e67f65820"
+  },
+  "cleanup": "complete",
+  "groups": [
+    {
+      "concurrency": 1,
+      "name": "warmup",
+      "samples": [
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.33%",
+            "MemPerc": "7.81%",
+            "MemUsage": "19.98MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "cd3284ca-cec1-4e84-a35b-3bd15f81f478",
+          "latency_ms": {
+            "collection_complete_ms": 140.614,
+            "command_complete_ms": 248.903,
+            "create_ack_ms": 3.141,
+            "create_operation_ms": 251.667,
+            "verified_agent_ready_ms": 288.08
+          },
+          "ordinal": 1,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "f9c9f87bfe268bc20fb6611bf47284882a2f7d08ff604c06944c6f8d66a912fa",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 6496,
+            "runtime": "runsc",
+            "start_ticks": 51204
+          },
+          "sandbox_id": "634aa804-8b7a-406e-8899-6fa3ee44697f"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.36%",
+            "MemPerc": "7.91%",
+            "MemUsage": "20.25MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "262880b7-c352-4c76-9fc5-170a120d52c7",
+          "latency_ms": {
+            "collection_complete_ms": 141.522,
+            "command_complete_ms": 248.769,
+            "create_ack_ms": 2.339,
+            "create_operation_ms": 251.002,
+            "verified_agent_ready_ms": 289.528
+          },
+          "ordinal": 2,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "fbb74652bc085aab0eb3c11659c1f20213d430d2ed10f00f5a2f0ad3559c6b1c",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 6724,
+            "runtime": "runsc",
+            "start_ticks": 51427
+          },
+          "sandbox_id": "4f4f445c-f7bb-496b-bc04-b3a06d6c1693"
+        }
+      ],
+      "summary": {
+        "attempts": 2,
+        "failures": 0,
+        "latency_ms": {
+          "collection_complete_ms": {
+            "max": 141.522,
+            "min": 140.614,
+            "p50": 140.614,
+            "p95": 141.522
+          },
+          "command_complete_ms": {
+            "max": 248.903,
+            "min": 248.769,
+            "p50": 248.769,
+            "p95": 248.903
+          },
+          "create_ack_ms": {
+            "max": 3.141,
+            "min": 2.339,
+            "p50": 2.339,
+            "p95": 3.141
+          },
+          "create_operation_ms": {
+            "max": 251.667,
+            "min": 251.002,
+            "p50": 251.002,
+            "p95": 251.667
+          },
+          "verified_agent_ready_ms": {
+            "max": 289.528,
+            "min": 288.08,
+            "p50": 288.08,
+            "p95": 289.528
+          }
+        },
+        "successes": 2,
+        "unconfirmed_collection": 0
+      },
+      "wall_ms": 4468.912
+    },
+    {
+      "concurrency": 1,
+      "name": "serial",
+      "samples": [
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.33%",
+            "MemPerc": "7.77%",
+            "MemUsage": "19.88MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "38"
+          },
+          "execution_id": "6e278468-a452-4b53-8116-8acadddc96df",
+          "latency_ms": {
+            "collection_complete_ms": 263.02,
+            "command_complete_ms": 495.0,
+            "create_ack_ms": 2.672,
+            "create_operation_ms": 251.475,
+            "verified_agent_ready_ms": 290.664
+          },
+          "ordinal": 1,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "84d3baad4e7e05ec9a3c3af35701f3728c823c9ccd201e2d107e634a08f7ada6",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 6955,
+            "runtime": "runsc",
+            "start_ticks": 51650
+          },
+          "sandbox_id": "91a89063-7482-4a13-ba04-a69c55b877c5"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.33%",
+            "MemPerc": "7.80%",
+            "MemUsage": "19.97MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "38"
+          },
+          "execution_id": "015ae276-18eb-42c8-aa95-5ca02422eeb3",
+          "latency_ms": {
+            "collection_complete_ms": 263.855,
+            "command_complete_ms": 371.342,
+            "create_ack_ms": 2.309,
+            "create_operation_ms": 251.322,
+            "verified_agent_ready_ms": 287.669
+          },
+          "ordinal": 2,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "75b8b520c823035fb6c6317336fcd4897015c7662186762040fe95392347c028",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 7187,
+            "runtime": "runsc",
+            "start_ticks": 51913
+          },
+          "sandbox_id": "8995bc89-c582-468d-9b3b-18659baf4950"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.32%",
+            "MemPerc": "10.92%",
+            "MemUsage": "27.96MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "3353d337-f1c4-4692-b822-53a8b8e1d33c",
+          "latency_ms": {
+            "collection_complete_ms": 138.817,
+            "command_complete_ms": 247.235,
+            "create_ack_ms": 1.953,
+            "create_operation_ms": 251.257,
+            "verified_agent_ready_ms": 287.878
+          },
+          "ordinal": 3,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "dc3ae8c88aeac4952ea2de2ade89e1ee6f64aec2c0d51ef084c9991c10892369",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 7419,
+            "runtime": "runsc",
+            "start_ticks": 52157
+          },
+          "sandbox_id": "a182046b-1470-4bc4-94db-5fc0d8411348"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.34%",
+            "MemPerc": "7.82%",
+            "MemUsage": "20.03MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "38"
+          },
+          "execution_id": "d49ece8e-0fad-4cc3-a1fc-551bb83cd667",
+          "latency_ms": {
+            "collection_complete_ms": 260.941,
+            "command_complete_ms": 492.657,
+            "create_ack_ms": 1.824,
+            "create_operation_ms": 250.055,
+            "verified_agent_ready_ms": 286.064
+          },
+          "ordinal": 4,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "19f232283e4b503ff988baf41d7d9249f871d895165dd82a0100d5de7858ebe0",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 7626,
+            "runtime": "runsc",
+            "start_ticks": 52379
+          },
+          "sandbox_id": "42cc172d-56e6-46b7-b740-329225686ae1"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.34%",
+            "MemPerc": "7.86%",
+            "MemUsage": "20.13MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "71f232a9-3470-4881-8ade-d2acce123254",
+          "latency_ms": {
+            "collection_complete_ms": 140.464,
+            "command_complete_ms": 251.671,
+            "create_ack_ms": 1.978,
+            "create_operation_ms": 250.289,
+            "verified_agent_ready_ms": 285.652
+          },
+          "ordinal": 5,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "2b8e139c9618f6cb95eca4395e9dd2d61402c2c8daee61fb7342c0cf4562d5f8",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 7856,
+            "runtime": "runsc",
+            "start_ticks": 52642
+          },
+          "sandbox_id": "bad63cbe-385e-47f0-9e17-f8193e07ab9f"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.32%",
+            "MemPerc": "7.80%",
+            "MemUsage": "19.96MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "ea38c3a9-0c54-4f86-a9b0-944d3ee5aef5",
+          "latency_ms": {
+            "collection_complete_ms": 260.814,
+            "command_complete_ms": 493.159,
+            "create_ack_ms": 2.058,
+            "create_operation_ms": 250.21,
+            "verified_agent_ready_ms": 286.845
+          },
+          "ordinal": 6,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "f286226de04218d2c48c778deb4c9e4099e21d3a47027b29350d268e35ce1012",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 8086,
+            "runtime": "runsc",
+            "start_ticks": 52865
+          },
+          "sandbox_id": "85a4331b-f7fb-47a8-981f-e89808ceff4b"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.32%",
+            "MemPerc": "7.91%",
+            "MemUsage": "20.24MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "b7831c64-0161-49bb-960a-1040b9dde126",
+          "latency_ms": {
+            "collection_complete_ms": 261.896,
+            "command_complete_ms": 370.144,
+            "create_ack_ms": 1.888,
+            "create_operation_ms": 249.405,
+            "verified_agent_ready_ms": 286.87
+          },
+          "ordinal": 7,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "1753291b83057540cf59f5d6a33bc7e53b00a523679318347198136893f7e3a1",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 8320,
+            "runtime": "runsc",
+            "start_ticks": 53129
+          },
+          "sandbox_id": "afbbb624-97bf-444a-8776-1f6e962fa00d"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.31%",
+            "MemPerc": "7.87%",
+            "MemUsage": "20.15MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "38"
+          },
+          "execution_id": "4374980d-ff5c-4d2c-9f65-ed669818660a",
+          "latency_ms": {
+            "collection_complete_ms": 260.476,
+            "command_complete_ms": 493.542,
+            "create_ack_ms": 1.824,
+            "create_operation_ms": 249.691,
+            "verified_agent_ready_ms": 290.119
+          },
+          "ordinal": 8,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "94ff3d200032f5bff9cd6e5ecddaec35394b058d3762c312ac4cd32cfb83b97a",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 8551,
+            "runtime": "runsc",
+            "start_ticks": 53372
+          },
+          "sandbox_id": "ed03b908-d956-43f8-9982-4ebd3f12fb79"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.29%",
+            "MemPerc": "7.90%",
+            "MemUsage": "20.22MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "38"
+          },
+          "execution_id": "c6fd02b5-43a3-4cb6-9eac-cd7ff29e426f",
+          "latency_ms": {
+            "collection_complete_ms": 260.338,
+            "command_complete_ms": 126.152,
+            "create_ack_ms": 1.892,
+            "create_operation_ms": 249.697,
+            "verified_agent_ready_ms": 283.091
+          },
+          "ordinal": 9,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "b9717e5a6be55192fe9b3d2eefd9fd9d31975e81c0199d6e1bb1374419cba7df",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 8780,
+            "runtime": "runsc",
+            "start_ticks": 53636
+          },
+          "sandbox_id": "3c3fe333-de5e-42b2-a0b9-baac6135dc74"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.34%",
+            "MemPerc": "10.96%",
+            "MemUsage": "28.05MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "e45ad671-f51c-43f3-9db0-05273d6c496a",
+          "latency_ms": {
+            "collection_complete_ms": 261.957,
+            "command_complete_ms": 368.927,
+            "create_ack_ms": 1.728,
+            "create_operation_ms": 248.834,
+            "verified_agent_ready_ms": 286.136
+          },
+          "ordinal": 10,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "4285a4046679319ea24ed3a4dc4f409222aa6ab1090f922eaeddae31956e7a9b",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 8985,
+            "runtime": "runsc",
+            "start_ticks": 53858
+          },
+          "sandbox_id": "6b99e241-c03c-4cab-bf6f-47d79a1aa9c3"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.34%",
+            "MemPerc": "7.88%",
+            "MemUsage": "20.16MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "e3f34dda-472e-4ac2-97fc-8ea2ee7bf7a8",
+          "latency_ms": {
+            "collection_complete_ms": 261.869,
+            "command_complete_ms": 492.954,
+            "create_ack_ms": 1.79,
+            "create_operation_ms": 249.675,
+            "verified_agent_ready_ms": 286.984
+          },
+          "ordinal": 11,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "71be295a12e556774cc5ba2223dce99050dbfad384e65cac12f80044aa5a4564",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 9215,
+            "runtime": "runsc",
+            "start_ticks": 54101
+          },
+          "sandbox_id": "56e01727-3bd6-494a-a34f-a6a6d8cea456"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.30%",
+            "MemPerc": "7.82%",
+            "MemUsage": "20.01MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "2e01a25e-7914-45e6-ad60-288a0ee16524",
+          "latency_ms": {
+            "collection_complete_ms": 263.186,
+            "command_complete_ms": 369.825,
+            "create_ack_ms": 1.971,
+            "create_operation_ms": 251.114,
+            "verified_agent_ready_ms": 290.301
+          },
+          "ordinal": 12,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "e15e28145af8e557928a08aaa844c3c27c48db82715c78c89c272b91259530b7",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 9447,
+            "runtime": "runsc",
+            "start_ticks": 54365
+          },
+          "sandbox_id": "af2d239c-0718-41c5-b920-71798bdb4ddf"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.37%",
+            "MemPerc": "7.91%",
+            "MemUsage": "20.26MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "7a0c250d-0377-4a0c-8a3f-7bae24ab4c5f",
+          "latency_ms": {
+            "collection_complete_ms": 262.647,
+            "command_complete_ms": 491.965,
+            "create_ack_ms": 1.914,
+            "create_operation_ms": 249.875,
+            "verified_agent_ready_ms": 286.134
+          },
+          "ordinal": 13,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "aa054f6919588d98981ef0f39a240ab7afac63e8a4af8393db07850a61fc8576",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 9678,
+            "runtime": "runsc",
+            "start_ticks": 54609
+          },
+          "sandbox_id": "8a36cecc-2c3a-46e9-bb7a-2a1786272f51"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.31%",
+            "MemPerc": "10.85%",
+            "MemUsage": "27.79MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "38"
+          },
+          "execution_id": "0b2ab2dc-3179-429b-998c-e780cc13ae92",
+          "latency_ms": {
+            "collection_complete_ms": 139.039,
+            "command_complete_ms": 247.704,
+            "create_ack_ms": 2.001,
+            "create_operation_ms": 248.835,
+            "verified_agent_ready_ms": 291.985
+          },
+          "ordinal": 14,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "8f32c76c9524da66a2afe2cc422ffc8f31d16853265fd3afaa7b6b27a486ed7d",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 9910,
+            "runtime": "runsc",
+            "start_ticks": 54873
+          },
+          "sandbox_id": "8cf5e673-fa60-4c46-a4b2-ee7ad9f32259"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.31%",
+            "MemPerc": "7.79%",
+            "MemUsage": "19.94MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "0f15a299-110e-447c-8398-6747322d2ce9",
+          "latency_ms": {
+            "collection_complete_ms": 260.755,
+            "command_complete_ms": 492.357,
+            "create_ack_ms": 2.005,
+            "create_operation_ms": 250.615,
+            "verified_agent_ready_ms": 289.751
+          },
+          "ordinal": 15,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "3a0299c019096dc3f1d47361270b853db8f7adc4115d9d1ed783f4b196894d02",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 10139,
+            "runtime": "runsc",
+            "start_ticks": 55095
+          },
+          "sandbox_id": "9957e426-c2bc-4f3b-aa62-602d33a2565f"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.36%",
+            "MemPerc": "7.70%",
+            "MemUsage": "19.72MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "38"
+          },
+          "execution_id": "8425675e-346f-4edc-977f-e0c0f04632a7",
+          "latency_ms": {
+            "collection_complete_ms": 262.421,
+            "command_complete_ms": 369.668,
+            "create_ack_ms": 1.876,
+            "create_operation_ms": 249.068,
+            "verified_agent_ready_ms": 286.862
+          },
+          "ordinal": 16,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "eb0fce2ab094e7feacc4e67f0b5e6c0052b33722ae2e77b435f1e142dc1c7550",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 10371,
+            "runtime": "runsc",
+            "start_ticks": 55358
+          },
+          "sandbox_id": "edda4ff2-8b9f-4cca-84fb-907b6b08c571"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.29%",
+            "MemPerc": "7.78%",
+            "MemUsage": "19.91MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "38"
+          },
+          "execution_id": "197258e9-da1e-41b7-9b73-a9eed708a521",
+          "latency_ms": {
+            "collection_complete_ms": 262.521,
+            "command_complete_ms": 492.279,
+            "create_ack_ms": 1.915,
+            "create_operation_ms": 249.565,
+            "verified_agent_ready_ms": 288.863
+          },
+          "ordinal": 17,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "706257b73284a3d2b2adb6cc9731a7fd32f03f920028dd000f3a8016aecb4598",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 10604,
+            "runtime": "runsc",
+            "start_ticks": 55601
+          },
+          "sandbox_id": "67030c6e-7b56-45a5-8b3f-baafd97b4ead"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.35%",
+            "MemPerc": "7.88%",
+            "MemUsage": "20.18MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "b472b2fe-9908-4912-b03c-0db4065554b2",
+          "latency_ms": {
+            "collection_complete_ms": 262.379,
+            "command_complete_ms": 370.729,
+            "create_ack_ms": 2.059,
+            "create_operation_ms": 249.246,
+            "verified_agent_ready_ms": 283.909
+          },
+          "ordinal": 18,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "c455e95e0e2e021ae8f1622c00ec9e585b2e7cb5f99f405a103a0711c4e74226",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 10833,
+            "runtime": "runsc",
+            "start_ticks": 55865
+          },
+          "sandbox_id": "46736873-168e-4232-b771-1847c7c9ad06"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.28%",
+            "MemPerc": "7.82%",
+            "MemUsage": "20.02MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "38"
+          },
+          "execution_id": "dfb2c561-1b26-461d-8e98-b7dc039bf6f0",
+          "latency_ms": {
+            "collection_complete_ms": 262.416,
+            "command_complete_ms": 492.825,
+            "create_ack_ms": 2.295,
+            "create_operation_ms": 250.629,
+            "verified_agent_ready_ms": 289.732
+          },
+          "ordinal": 19,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "09903299e7e34985707a6a26e6e86b079bd7524edf19bbde969e796df77dc2a4",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 11065,
+            "runtime": "runsc",
+            "start_ticks": 56108
+          },
+          "sandbox_id": "8b8fb2d2-a07a-4ab7-b354-846342326298"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.30%",
+            "MemPerc": "7.79%",
+            "MemUsage": "19.95MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "4a79c7df-ffa6-4c66-9665-5f6f906d29c1",
+          "latency_ms": {
+            "collection_complete_ms": 262.375,
+            "command_complete_ms": 370.231,
+            "create_ack_ms": 2.075,
+            "create_operation_ms": 250.371,
+            "verified_agent_ready_ms": 286.303
+          },
+          "ordinal": 20,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "8821c282d363ebfde67a6fedd16b47e3f27dd5220bd86550b04607a9954279ee",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 11295,
+            "runtime": "runsc",
+            "start_ticks": 56372
+          },
+          "sandbox_id": "564e8b98-eac8-4ab3-b06a-ba9017ec7676"
+        }
+      ],
+      "summary": {
+        "attempts": 20,
+        "failures": 0,
+        "latency_ms": {
+          "collection_complete_ms": {
+            "max": 263.855,
+            "min": 138.817,
+            "p50": 261.896,
+            "p95": 263.186
+          },
+          "command_complete_ms": {
+            "max": 495.0,
+            "min": 126.152,
+            "p50": 370.729,
+            "p95": 493.542
+          },
+          "create_ack_ms": {
+            "max": 2.672,
+            "min": 1.728,
+            "p50": 1.953,
+            "p95": 2.309
+          },
+          "create_operation_ms": {
+            "max": 251.475,
+            "min": 248.834,
+            "p50": 249.875,
+            "p95": 251.322
+          },
+          "verified_agent_ready_ms": {
+            "max": 291.985,
+            "min": 283.091,
+            "p50": 286.87,
+            "p95": 290.664
+          }
+        },
+        "successes": 20,
+        "unconfirmed_collection": 0
+      },
+      "wall_ms": 49666.713
+    },
+    {
+      "concurrency": 4,
+      "name": "concurrent",
+      "samples": [
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.32%",
+            "MemPerc": "19.60%",
+            "MemUsage": "50.19MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "38"
+          },
+          "execution_id": "e35f13c9-f6b2-4dc0-84d9-189cb9c373c1",
+          "latency_ms": {
+            "collection_complete_ms": 262.364,
+            "command_complete_ms": 250.393,
+            "create_ack_ms": 4.229,
+            "create_operation_ms": 265.345,
+            "verified_agent_ready_ms": 358.866
+          },
+          "ordinal": 1,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "175c5912905b32e1c9e5ad5d468c9199e4b781b464740468d0e257441022ddaf",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 11623,
+            "runtime": "runsc",
+            "start_ticks": 56616
+          },
+          "sandbox_id": "f1d29474-83df-4504-8246-deb8cd781bbd"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.04%",
+            "MemPerc": "19.63%",
+            "MemUsage": "50.26MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "41"
+          },
+          "execution_id": "df36d6d9-6ba8-4c8a-83ec-d5101052a0fc",
+          "latency_ms": {
+            "collection_complete_ms": 271.589,
+            "command_complete_ms": 367.683,
+            "create_ack_ms": 4.298,
+            "create_operation_ms": 267.109,
+            "verified_agent_ready_ms": 358.213
+          },
+          "ordinal": 2,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "6c7730b88d0af973a5fa3673d4aeb243c6347e595ef4050650691ff7e8520b2b",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 11631,
+            "runtime": "runsc",
+            "start_ticks": 56617
+          },
+          "sandbox_id": "781cba34-2926-427a-b9cb-05f0c7161e43"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.06%",
+            "MemPerc": "7.63%",
+            "MemUsage": "19.53MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "41"
+          },
+          "execution_id": "78b9ca53-89a6-4b81-bc38-830eacdae97d",
+          "latency_ms": {
+            "collection_complete_ms": 270.299,
+            "command_complete_ms": 368.974,
+            "create_ack_ms": 4.664,
+            "create_operation_ms": 268.994,
+            "verified_agent_ready_ms": 365.804
+          },
+          "ordinal": 3,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "7cc9041f206ace2a47285e949b0db58f95adf9dcf32af0c1ca34a8ef04dcc407",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 11613,
+            "runtime": "runsc",
+            "start_ticks": 56616
+          },
+          "sandbox_id": "4b7b6ac7-fc4c-4380-a77c-2b9d8cd006b7"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.04%",
+            "MemPerc": "19.23%",
+            "MemUsage": "49.23MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "40"
+          },
+          "execution_id": "a988117f-f97d-471a-88c7-33489d5dfcb4",
+          "latency_ms": {
+            "collection_complete_ms": 271.448,
+            "command_complete_ms": 369.276,
+            "create_ack_ms": 4.645,
+            "create_operation_ms": 265.349,
+            "verified_agent_ready_ms": 351.074
+          },
+          "ordinal": 4,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "7bb84d9fe0c9f52cdca017f91e0573652922f1836b861a1400828b8896713d18",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 11622,
+            "runtime": "runsc",
+            "start_ticks": 56616
+          },
+          "sandbox_id": "8985528a-30ff-4402-bd4f-5ee6a6a7ca9d"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.08%",
+            "MemPerc": "7.62%",
+            "MemUsage": "19.5MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "38"
+          },
+          "execution_id": "827c1ec1-21e4-4268-af74-eebeab86769d",
+          "latency_ms": {
+            "collection_complete_ms": 259.874,
+            "command_complete_ms": 492.712,
+            "create_ack_ms": 2.187,
+            "create_operation_ms": 251.499,
+            "verified_agent_ready_ms": 297.852
+          },
+          "ordinal": 5,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "b1401477a06cedf1ed918b8b4b89efd6c9bbee9d90f02dc6cf624823d92f9fb3",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 12309,
+            "runtime": "runsc",
+            "start_ticks": 56859
+          },
+          "sandbox_id": "3fd19213-6bc3-46d9-90b1-f1620dbc05d2"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.05%",
+            "MemPerc": "19.62%",
+            "MemUsage": "50.23MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "24fe78b5-b071-477d-ae65-c964f8e8abe0",
+          "latency_ms": {
+            "collection_complete_ms": 273.046,
+            "command_complete_ms": 384.288,
+            "create_ack_ms": 3.429,
+            "create_operation_ms": 257.967,
+            "verified_agent_ready_ms": 322.47
+          },
+          "ordinal": 6,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "da36d7b729990f72de33299bdc271e2ae10dc951ecd9616f429af07089774c11",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 12665,
+            "runtime": "runsc",
+            "start_ticks": 56962
+          },
+          "sandbox_id": "4e3fd246-9be9-4e61-9ac3-59c47093cd41"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.05%",
+            "MemPerc": "7.64%",
+            "MemUsage": "19.57MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "64b2e9d7-4948-44f7-a35e-590954d53dbf",
+          "latency_ms": {
+            "collection_complete_ms": 271.405,
+            "command_complete_ms": 386.506,
+            "create_ack_ms": 3.809,
+            "create_operation_ms": 257.308,
+            "verified_agent_ready_ms": 319.602
+          },
+          "ordinal": 7,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "34c26feeb927d8a67959de36679413c5329cee0254a7ca175c27b2fe0a1b12ee",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 12655,
+            "runtime": "runsc",
+            "start_ticks": 56962
+          },
+          "sandbox_id": "1a4d9fff-9bcf-4ffd-af04-c6a30ef35269"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.04%",
+            "MemPerc": "19.44%",
+            "MemUsage": "49.76MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "40"
+          },
+          "execution_id": "3d63ba3a-4002-4eb8-a027-87e1b456b37c",
+          "latency_ms": {
+            "collection_complete_ms": 270.668,
+            "command_complete_ms": 384.177,
+            "create_ack_ms": 3.25,
+            "create_operation_ms": 256.694,
+            "verified_agent_ready_ms": 320.698
+          },
+          "ordinal": 8,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "73d9e91383a8c56770565b3d870fde62dcc68f418a1ce3837de58542005982f8",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 12659,
+            "runtime": "runsc",
+            "start_ticks": 56962
+          },
+          "sandbox_id": "38881888-e5a4-4df1-b8cd-477ad1d42932"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.05%",
+            "MemPerc": "13.44%",
+            "MemUsage": "34.41MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "38"
+          },
+          "execution_id": "2808ec1f-2323-4ee1-ae55-609ca99e13cb",
+          "latency_ms": {
+            "collection_complete_ms": 259.986,
+            "command_complete_ms": 494.919,
+            "create_ack_ms": 1.897,
+            "create_operation_ms": 249.361,
+            "verified_agent_ready_ms": 287.048
+          },
+          "ordinal": 9,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "72266b08a6cc59a236eee6226f7d8c0f8f6bbd6e328a223cc81852a4a6717a07",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 13232,
+            "runtime": "runsc",
+            "start_ticks": 57164
+          },
+          "sandbox_id": "a06f0cc1-d8dd-4c14-8f9a-66a18051017d"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.05%",
+            "MemPerc": "7.62%",
+            "MemUsage": "19.52MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "6d6ead87-14ca-43bc-8e62-f3cf875e5f51",
+          "latency_ms": {
+            "collection_complete_ms": 144.044,
+            "command_complete_ms": 500.106,
+            "create_ack_ms": 3.336,
+            "create_operation_ms": 257.202,
+            "verified_agent_ready_ms": 325.663
+          },
+          "ordinal": 10,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "e1863168f090ec26d7229bd7b9e24aedb18fd231bba0f8b3e7ebc1b86ce70462",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 13592,
+            "runtime": "runsc",
+            "start_ticks": 57266
+          },
+          "sandbox_id": "247cccb1-cb15-478e-882b-e534f034c04a"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.05%",
+            "MemPerc": "19.54%",
+            "MemUsage": "50.01MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "907062b3-7ffc-4acd-9fd9-a1bac7d8152a",
+          "latency_ms": {
+            "collection_complete_ms": 143.549,
+            "command_complete_ms": 500.38,
+            "create_ack_ms": 3.317,
+            "create_operation_ms": 256.551,
+            "verified_agent_ready_ms": 322.337
+          },
+          "ordinal": 11,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "d1429a5bf308cdf73b6dbc1f3147e61ce450f3061ba6decf8f2188d17512fdff",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 13590,
+            "runtime": "runsc",
+            "start_ticks": 57266
+          },
+          "sandbox_id": "4732cc89-a000-4261-838e-72b0593f6c72"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.05%",
+            "MemPerc": "19.27%",
+            "MemUsage": "49.33MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "40"
+          },
+          "execution_id": "94335c47-b075-4d4e-8a2c-a32f8a899bb8",
+          "latency_ms": {
+            "collection_complete_ms": 149.468,
+            "command_complete_ms": 492.877,
+            "create_ack_ms": 3.667,
+            "create_operation_ms": 256.431,
+            "verified_agent_ready_ms": 331.18
+          },
+          "ordinal": 12,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "9b2fd7253d8446ca3454be15b5974b3da7872888c9e3a1f54564218b1410b347",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 13584,
+            "runtime": "runsc",
+            "start_ticks": 57266
+          },
+          "sandbox_id": "a87350ec-1462-4bc6-83a0-6f11ef238c93"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.05%",
+            "MemPerc": "7.64%",
+            "MemUsage": "19.55MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "38"
+          },
+          "execution_id": "e045d21a-b804-47ac-b964-509fb819bf65",
+          "latency_ms": {
+            "collection_complete_ms": 139.206,
+            "command_complete_ms": 370.281,
+            "create_ack_ms": 1.968,
+            "create_operation_ms": 249.312,
+            "verified_agent_ready_ms": 286.479
+          },
+          "ordinal": 13,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "feba6e1f54fcc817e1d3017f07649a623f4a86527c65441d92e10df3a2d1455d",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 14166,
+            "runtime": "runsc",
+            "start_ticks": 57468
+          },
+          "sandbox_id": "9cdc21b7-4ec9-452b-a9db-53903c7d95d0"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.04%",
+            "MemPerc": "19.54%",
+            "MemUsage": "50.03MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "66a41d66-dab6-48a3-813b-bfd6e027b93b",
+          "latency_ms": {
+            "collection_complete_ms": 144.71,
+            "command_complete_ms": 367.19,
+            "create_ack_ms": 2.825,
+            "create_operation_ms": 262.977,
+            "verified_agent_ready_ms": 348.81
+          },
+          "ordinal": 14,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "9e4a810c7655d198880809d15ae290c095b029c685c2654d7ce30c8bdb91e317",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 14532,
+            "runtime": "runsc",
+            "start_ticks": 57550
+          },
+          "sandbox_id": "393291cd-b7b1-4d29-8a8a-24fc7c02781a"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.07%",
+            "MemPerc": "7.66%",
+            "MemUsage": "19.6MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "1dffcde0-1cce-47a8-80a0-eefd8916334c",
+          "latency_ms": {
+            "collection_complete_ms": 148.045,
+            "command_complete_ms": 367.981,
+            "create_ack_ms": 2.215,
+            "create_operation_ms": 262.296,
+            "verified_agent_ready_ms": 349.35
+          },
+          "ordinal": 15,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "a167a90ddd6bdbc9645c9b4b3963400b9a1c7e1694fb381bdf0f449087b7551f",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 14513,
+            "runtime": "runsc",
+            "start_ticks": 57549
+          },
+          "sandbox_id": "1cf24b3d-9420-411a-9e4a-21cb2faf55cc"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.04%",
+            "MemPerc": "19.34%",
+            "MemUsage": "49.51MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "40"
+          },
+          "execution_id": "86d0e8fe-0032-4cf0-85e9-aea446573f81",
+          "latency_ms": {
+            "collection_complete_ms": 146.875,
+            "command_complete_ms": 370.901,
+            "create_ack_ms": 2.692,
+            "create_operation_ms": 259.419,
+            "verified_agent_ready_ms": 326.503
+          },
+          "ordinal": 16,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "7c8f083f3161fff8bf330b7b00ceb16fca9423b2f6dfc9aecc3ba2fab3bd48c3",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 14531,
+            "runtime": "runsc",
+            "start_ticks": 57550
+          },
+          "sandbox_id": "741c8118-ef5f-4d78-a62c-970672120eb7"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.06%",
+            "MemPerc": "7.72%",
+            "MemUsage": "19.77MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "070ceb5c-683a-4308-a5a6-ecc0021c6181",
+          "latency_ms": {
+            "collection_complete_ms": 138.598,
+            "command_complete_ms": 491.772,
+            "create_ack_ms": 1.977,
+            "create_operation_ms": 252.419,
+            "verified_agent_ready_ms": 292.433
+          },
+          "ordinal": 17,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "41b69ce4aa9ad9387e1058fd0bc8ea228c1827866d9aeb8b75956619d7554fb9",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 15097,
+            "runtime": "runsc",
+            "start_ticks": 57752
+          },
+          "sandbox_id": "86c2d2f9-9b1c-4abf-b11e-bd7458ca7acc"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.08%",
+            "MemPerc": "19.38%",
+            "MemUsage": "49.62MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "41"
+          },
+          "execution_id": "a511b6c5-2a96-4a3c-ab7d-f4af45ba4401",
+          "latency_ms": {
+            "collection_complete_ms": 145.34,
+            "command_complete_ms": 375.079,
+            "create_ack_ms": 3.025,
+            "create_operation_ms": 257.101,
+            "verified_agent_ready_ms": 337.81
+          },
+          "ordinal": 18,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "a16384c0839b7b4f0594aa475cd540e8627845afebc3afe07d19a75756f15ec9",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 15455,
+            "runtime": "runsc",
+            "start_ticks": 57853
+          },
+          "sandbox_id": "b62e683e-d37e-4e57-96f4-f0b6fe87f7b4"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.04%",
+            "MemPerc": "7.59%",
+            "MemUsage": "19.42MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "5322f609-438c-4a95-b5c7-e58c306b50c3",
+          "latency_ms": {
+            "collection_complete_ms": 144.84,
+            "command_complete_ms": 498.773,
+            "create_ack_ms": 2.351,
+            "create_operation_ms": 254.992,
+            "verified_agent_ready_ms": 325.11
+          },
+          "ordinal": 19,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "9c27d7a1463eec7bee69c6c6cb766d7624eb13ce042282b4ecfa1deb4e001092",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 15449,
+            "runtime": "runsc",
+            "start_ticks": 57853
+          },
+          "sandbox_id": "e6d22fae-3844-43dc-b7fc-b19d0f845d0a"
+        },
+        {
+          "cleanup": "complete",
+          "engine_stats_after_command": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.05%",
+            "MemPerc": "19.14%",
+            "MemUsage": "48.99MiB / 256MiB",
+            "NetIO": "0B / 0B",
+            "PIDs": "39"
+          },
+          "execution_id": "2c4c6e0c-0ece-4a44-ab81-916b193fc9eb",
+          "latency_ms": {
+            "collection_complete_ms": 142.944,
+            "command_complete_ms": 384.811,
+            "create_ack_ms": 2.45,
+            "create_operation_ms": 254.203,
+            "verified_agent_ready_ms": 321.591
+          },
+          "ordinal": 20,
+          "phase": "complete",
+          "result": "passed",
+          "runtime_identity": {
+            "container_id": "af9a32d549836af3f192d4a2c87591bec8419e37b4f205a260bafd092dd8d6eb",
+            "host_limits": {
+              "cpu_nanocpus": 1000000000,
+              "memory_bytes": 268435456,
+              "pids": 128
+            },
+            "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+            "pid": 15450,
+            "runtime": "runsc",
+            "start_ticks": 57853
+          },
+          "sandbox_id": "bccc23cd-d084-41d8-9e37-6ce7ee05a325"
+        }
+      ],
+      "summary": {
+        "attempts": 20,
+        "failures": 0,
+        "latency_ms": {
+          "collection_complete_ms": {
+            "max": 273.046,
+            "min": 138.598,
+            "p50": 148.045,
+            "p95": 271.589
+          },
+          "command_complete_ms": {
+            "max": 500.38,
+            "min": 250.393,
+            "p50": 384.177,
+            "p95": 500.106
+          },
+          "create_ack_ms": {
+            "max": 4.664,
+            "min": 1.897,
+            "p50": 3.025,
+            "p95": 4.645
+          },
+          "create_operation_ms": {
+            "max": 268.994,
+            "min": 249.312,
+            "p50": 257.101,
+            "p95": 267.109
+          },
+          "verified_agent_ready_ms": {
+            "max": 365.804,
+            "min": 286.479,
+            "p50": 325.11,
+            "p95": 358.866
+          }
+        },
+        "successes": 20,
+        "unconfirmed_collection": 0
+      },
+      "wall_ms": 15391.898
+    }
+  ],
+  "installation": "50fe918c-63ca-47f0-b3db-090d63b53fe1",
+  "machine": {
+    "architecture": "x86_64",
+    "available_logical_cpus": 4,
+    "cpu_model": "Intel(R) Xeon(R) 6975P-C",
+    "distribution": "Ubuntu 24.04.5 LTS",
+    "kernel": "7.0.0-1018-aws",
+    "physical_memory_bytes": 16464277504,
+    "runner_image": "ubuntu24",
+    "runner_image_version": "20261122.23.1",
+    "system": "Linux"
+  },
+  "measurement": {
+    "clock": "client monotonic_ns",
+    "host_stats": "single Docker CLI sample after command and before collection",
+    "latency_percentile": "nearest-rank over successful attempts only",
+    "operation_poll_interval_ms": 120
+  },
+  "profile": "local-gvisor",
+  "remaining_original_engine_ids": [],
+  "result": "passed",
+  "source_commit": "03c8fc191cc3d7d3dbf6538c76b0ad8192796f22",
+  "source_files_sha256": {
+    ".github/workflows/single-host-install.yml": "fe23713838b5765c168bef60122b60f700937a89777ae09a064c1fbe61db786f",
+    "Cargo.lock": "2faa45feb96f39d5b62241fc5537ef4ff13cf59235983c7ea36cee34bdfbfb65",
+    "Cargo.toml": "9422d850e73a79720733800f70abad69447975c239af923a8720f5e4dd2f54b0",
+    "crates/control/src/main.rs": "4f5771501988177bf8018de9023d8edf45ca3e4e617d4b7ef8256c72d77a1854",
+    "crates/control/src/service.rs": "527504ecdde9fce5d2815a9e46255fbbd4f4254f95e5ebffe5046d5077df395d",
+    "docs/lifecycle-benchmark.md": "0a821aa477d192f6da2ee500d0acee2866952ea7f6caa44b0ca44731e8cc23fb",
+    "docs/single-host-installation.md": "74a0343e66f3ef77ea286eb22d40a68b858177daf9fcfc270fe4d3473985a486",
+    "packaging/systemd/goldenhoop-api.service": "8df850157dbd9cea6e96822855cd7dfd175654e93d66a42642c52c6fb03acdcc",
+    "packaging/systemd/goldenhoop-worker.service": "973ec09ba6d8db194db9be595b7a634da8f6ebe047e62e8856bd239bc4a807b6",
+    "packaging/sysusers.d/goldenhoop.conf": "b0d265a92373109d41ddaad46209a055a8338816b0070aee0925de6e67f65820",
+    "tests/single_host_benchmark_contract.py": "17e82bfedd3d3608d458c70a3405364cf4fd4efbaef991dfd17641e4117f29a1",
+    "tests/single_host_install_contract.py": "575d4f0edafc893228898b1fe1816a088eb5b9927e6d5dcd8c7ac8aeae910799"
+  },
+  "started_at": "2026-12-01T11:15:37.014830+00:00",
+  "suite": "installed_host_lifecycle_benchmark",
+  "versions": {
+    "docker": {
+      "ApiVersion": "1.48",
+      "Arch": "amd64",
+      "BuildTime": "2025-03-25T15:07:16.000000000+00:00",
+      "Components": [
+        {
+          "Details": {
+            "ApiVersion": "1.48",
+            "Arch": "amd64",
+            "BuildTime": "Tue Mar 25 15:07:16 2025",
+            "Experimental": "false",
+            "GitCommit": "6430e49",
+            "GoVersion": "go1.23.7",
+            "KernelVersion": "7.0.0-1018-aws",
+            "MinAPIVersion": "1.24",
+            "Os": "linux"
+          },
+          "Name": "Engine",
+          "Version": "28.0.4"
+        },
+        {
+          "Details": {
+            "GitCommit": "b7a25261e029d68978bbf290df0a62fc819b3c51"
+          },
+          "Name": "containerd",
+          "Version": "v2.4.2"
+        },
+        {
+          "Details": {
+            "GitCommit": "v1.5.3-0-g46365c62"
+          },
+          "Name": "runc",
+          "Version": "1.5.3"
+        },
+        {
+          "Details": {
+            "GitCommit": "de40ad0"
+          },
+          "Name": "docker-init",
+          "Version": "0.19.0"
+        }
+      ],
+      "GitCommit": "6430e49",
+      "GoVersion": "go1.23.7",
+      "KernelVersion": "7.0.0-1018-aws",
+      "MinAPIVersion": "1.24",
+      "Os": "linux",
+      "Platform": {
+        "Name": "Docker Engine - Community"
+      },
+      "Version": "28.0.4"
+    },
+    "gvisor": "runsc version release-20261123.2\nspec: 1.2.1",
+    "python": "3.12.3",
+    "systemd": "systemd 255 (255.4-1ubuntu8.19)"
+  },
+  "workload": {
+    "cache": "preloaded local image; services already exercised; new sandbox per attempt",
+    "command_timeout_seconds": 12,
+    "executable": "python3",
+    "input_bytes": 16,
+    "limits": {
+      "cpu_millis": 1000,
+      "memory_bytes": 268435456,
+      "pids": 128
+    },
+    "program": "from pathlib import Path; import sys; p=Path(\"/workspace/benchmark.bin\"); assert p.read_bytes() == bytes.fromhex(sys.argv[1]); p.write_bytes(b\"complete:\" + p.read_bytes())",
+    "result_bytes": 25,
+    "ttl_seconds": 300
+  },
+  "cloud_receipt": {
+    "run_id": 46633913057,
+    "artifact_id": 15479918340,
+    "archive_sha256": "93546b52df9c8db7dcd882a98ac285519d86aeb35327f592dba332b9fdcf7655",
+    "uncompressed_member_sha256": "295ae3fb87b41f8cdd093c1ea7fe91d4a1df357b85953e3a91c8f3620be6f194",
+    "matching_source_hashes": 12
+  }
+}
