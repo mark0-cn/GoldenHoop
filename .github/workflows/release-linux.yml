@@ -1,0 +1,130 @@
+name: GoldenHoop Linux release
+on:
+  workflow_dispatch:
+    inputs:
+      stage_run:
+        description: Successful M6 Stage acceptance run for the current main commit
+        type: string
+        required: true
+      publish:
+        description: Publish the verified GitHub release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: goldenhoop-linux-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      manifest_sha256: ${{ steps.prepare.outputs.manifest_sha256 }}
+    steps:
+      - name: Allocate an owned release directory on main
+        id: directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          root=$(mktemp -d "$RUNNER_TEMP/gh-m6-release.XXXXXXXX")
+          echo "path=$root" >> "$GITHUB_OUTPUT"
+          echo "GH_RELEASE_ROOT=$root" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Require the successful run and identify its exact release archives
+        id: inspect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_STAGE_RUN: ${{ inputs.stage_run }}
+        run: |
+          python3 -B tests/m6_release.py inspect --stage-run "$RELEASE_STAGE_RUN" \
+            --incoming "$GH_RELEASE_ROOT/incoming" --index "$GH_RELEASE_ROOT/index.json" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ steps.inspect.outputs.download_ids }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.stage_run }}
+          path: ${{ steps.directory.outputs.path }}/incoming
+      - name: Verify the report, archive members, benchmark and release notes
+        id: prepare
+        run: |
+          python3 -B tests/m6_release.py prepare --incoming "$GH_RELEASE_ROOT/incoming" \
+            --index "$GH_RELEASE_ROOT/index.json" --output "$GH_RELEASE_ROOT/verified" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: goldenhoop-linux-release-verified
+          path: ${{ steps.directory.outputs.path }}/verified/*
+          if-no-files-found: error
+          retention-days: 7
+      - name: Collect the owned release verification directory
+        if: always() && env.GH_RELEASE_ROOT != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=$(realpath -- "$RUNNER_TEMP")
+          root=$(realpath -- "$GH_RELEASE_ROOT")
+          [[ "$root" == "$base"/gh-m6-release.???????? && ! -L "$GH_RELEASE_ROOT" ]]
+          rm -rf -- "$root"
+          test ! -e "$root"
+
+  publish:
+    if: inputs.publish
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Allocate an owned publication directory on main
+        id: directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          root=$(mktemp -d "$RUNNER_TEMP/gh-m6-publish.XXXXXXXX")
+          echo "path=$root" >> "$GITHUB_OUTPUT"
+          echo "GH_PUBLISH_ROOT=$root" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: goldenhoop-linux-release-verified
+          path: ${{ steps.directory.outputs.path }}/verified
+      - name: Publish only after readback confirms each draft asset and the exact tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MANIFEST_SHA256: ${{ needs.verify.outputs.manifest_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B tests/m6_release.py publish --payload "$GH_PUBLISH_ROOT/verified" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Collect the owned publication directory
+        if: always() && env.GH_PUBLISH_ROOT != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=$(realpath -- "$RUNNER_TEMP")
+          root=$(realpath -- "$GH_PUBLISH_ROOT")
+          [[ "$root" == "$base"/gh-m6-publish.???????? && ! -L "$GH_PUBLISH_ROOT" ]]
+          rm -rf -- "$root"
+          test ! -e "$root"

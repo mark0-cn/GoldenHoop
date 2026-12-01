@@ -1,5 +1,25 @@
 # Progress
 
+All six focused jobs on `807ca63` passed. The
+[actual KVM upgrade receipt](evidence/m6-kvm-upgrade-46670765393-verified.json)
+binds 634 Git inputs and seven public volume cases to the original
+artifact. It confirms pre-activation rollback, the original backing and
+writer journal, readback from a new read-only KVM guest, delayed-request
+refusal and complete retirement and fixture cleanup. The targeted job
+used source-built programs; M6 still requires the same checks against
+the exact packaged archive in the combined stage.
+
+The [Linux release workflow](m6-release-gate.md) now gates publication on
+the exact accepted commit on `main`. It obtains the report's original
+artifact by ID, rehashes both archives and their Git inputs, and includes
+the accepted benchmark and committed notes. Publication uses those files
+without rebuilding. Every server asset must match the verified manifest
+before the draft becomes public. Local tests exercised the complete
+promotion path with fixture archives, rejected crossed attempts and
+corrupted attachments, and confirmed exact repeats leave a published
+release unchanged. A read-only live check also refused a passing M5 run
+which lacked the M6 release assets. No release or tag was created.
+
 The [optimized namespace retest](evidence/m6-release-namespace-462fe7b-kind.json)
 passed on `462fe7b`, with 121 source inputs checked against Git. It
 observed the same original mount after SIGKILL and stop/start, refused
@@ -20,7 +40,7 @@ requires the current pin. The [two-version software retest](evidence/m6-installe
 used the real programs and a physically absent terminal fixture. It
 kept the original journal, rejected a changed copy at startup, recovered
 after restoring the exact journal and released the original descriptor.
-Its fixture cleanup was complete. The actual KVM retest remains required.
+Its fixture cleanup was complete. The later actual KVM retest is linked above.
 
 The [runtime capability matrix](runtime-capabilities.md) covers all 19
 public capabilities and the six tested Linux runtime profiles, with
