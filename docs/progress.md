@@ -1,5 +1,13 @@
 # Progress
 
+The [M5 stage acceptance run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46636319506)
+passed on `eb8588d` and that exact commit was fast-forwarded to `main`.
+The [independent archive](evidence/m5-stage-46636319506-verified.json)
+rechecks 38 original artifact ZIPs, 91 retained reports and the five
+Kubernetes reports from the same run and attempt. The two conditional
+workflow variants skipped by design are not required evidence. M6 now
+builds on this tested baseline and retains its own installation gates.
+
 The [Kubernetes installation foundation](kubernetes-installation.md)
 now renders one scoped manifest from a verified live cluster context.
 It pins the original namespace, RuntimeClasses and optional CSI
@@ -206,6 +214,115 @@ passed, as did formatting and strict portable Clippy.
 This verifies namespace ownership only. The installed volume-bearing
 KVM contract, retirement and the [remaining M6 gate](m6-release-gate.md)
 are still open.
+
+The [focused Firecracker continuation run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46631413679)
+passed 70 cases on `45b9182`. Its [receipt](evidence/m5-firecracker-continuation-46631413679.json)
+verifies 668 source hashes, retained disk and RAM, continuation in a new
+VMM of the same captured execution, and confirmed collection. The cloud
+disk read passed directly; the journal-only branch was verified separately
+on an actual ext4 filesystem. Every failed leaf from the prior combined
+gate now has a passing focused recheck. The combined M5 gate is still
+required on the candidate commit.
+
+The [focused Jupyter run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46631420224)
+passed on `45b9182` with real runc and gVisor kernels. Both
+[receipts](evidence/m5-jupyter-kernel-focused-46631420224.json) match 11
+source hashes, verify authenticated replies, stateful output and the
+expected exception, and confirm process, file and fixture collection.
+The [focused Firecracker task run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46631408499)
+passed 18 cases on the same commit. Its [receipt](evidence/m5-firecracker-agent-tasks-46631408499.json)
+matches 651 inputs. It records independent cancellation and timeout,
+continued operation of the original guest/task across manager recovery,
+and collection of all original tasks and their descendants.
+
+The [Kata public rerun](https://github.com/mark0-cn/GoldenHoop/actions/runs/46627875871)
+passed on `d8a39e9`. Its [receipt](evidence/m5-kubernetes-kata-public-46627875871.json)
+matches 622 source hashes and includes same-VM takeover, original VM and
+network collection, and absence of the original databases and Kind resources.
+
+The [retained runtime failure receipts](evidence/m5-retained-runtime-46624219506-failures.json)
+separate three more failures from that stage. The task fixture allowed only
+three seconds to start both processes and read their identities. It now
+allows twelve seconds for those observations, still requires an actual
+timeout, and checks the original process and group collection. The
+checkpoint fixture had already verified three published objects; the
+remaining offline file check was ambiguous. A local ext4 experiment
+confirmed that a directly invisible committed file became readable after
+journal-only replay. The fixture now permits that read on an independent
+copy, verifies the original digest, removes the copy, and still restores
+from the untouched original. The runc Jupyter report gave only an elapsed
+error; the real-kernel fixture now identifies the exact failed phase and
+can run alone across runc and gVisor. No required stage gate was waived.
+
+The [third combined M5 run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46624219506)
+reached the Kata public fixture's teardown. The engine still listed the
+PostgreSQL container immediately after its stop acknowledgement. The
+[failure receipt](evidence/m5-kubernetes-kata-public-46624219506-failed.json)
+matches 622 source fingerprints and confirms the original Kata VM and
+owned Kind resources were collected; PostgreSQL absence was unconfirmed.
+The fixture now binds the full ID returned on creation and waits for
+engine readback that the exact container has disappeared. A different
+container or a timed out removal still fails. Both running and already
+stopped paths passed with real PostgreSQL containers. Kata also keeps
+public workload observations if a later teardown check fails.
+
+The [focused template allocation run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46621536718)
+passed 19 real KVM cases on `7b96e76`. Its [receipt](evidence/m5-template-allocation-46621536718.json)
+matches 667 source fingerprints, confirms the guest and its verified
+runtime capabilities, and records complete collection. The combined M5
+gate is still required on the candidate before merge.
+
+The [second combined M5 run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46615982028)
+hit an expired GitHub release-asset redirect in the retained template
+allocation job. Its [failure receipt](evidence/m5-template-allocation-46615982028-expired-asset.json)
+matches 667 source fingerprints on `978751a`, confirms that no guest was
+started, and records complete fixture cleanup. The pinned asset helper
+now requests revalidation and resolves the original public release URL
+once more on the exact stale-signature response. It keeps the pinned
+digest and size checks. Both focused downloader regressions passed, and
+an actual fetch of the pinned Firecracker archive matched its digest.
+Targeted template allocation runs before the next combined gate.
+
+The [focused CSI recheck](https://github.com/mark0-cn/GoldenHoop/actions/runs/46613141131)
+passed on `eaee5db`. The [verified receipt](evidence/m5-kubernetes-gvisor-volumes-46613141131.json)
+matched all 619 source fingerprints. With a real gVisor worker, upstream
+CSI driver and PostgreSQL, it kept the original volume across worker loss,
+read the original bytes through a read-only mount, rejected guest and API
+writes, and withheld deletion while the original holder was present.
+It then confirmed removal of the original claim, backing and owned
+fixtures. The real PostgreSQL store regression passed, as did the SQLite
+volume admission regression and ordinary CI. The first combined run had
+no other failed prerequisite. The same-revision M5 stage remains required
+before merge.
+
+The [focused gVisor volume run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46609047324)
+verified driver registration and reached the public case. The stored
+[failure receipt](evidence/m5-kubernetes-gvisor-volumes-46609047324-failed.json)
+matches all 619 source fingerprints at `1b84304` and confirms fixture
+cleanup. PostgreSQL reproduced the first mounted sandbox's SQL error:
+the attachment conflict query expected five parameters and supplied
+four. That query now binds the target once and checks both the original
+backing and the target mount name. The dedicated volume job will repeat
+the actual PVC lifecycle on the fix before the combined stage is rerun.
+
+The [first combined M5 run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46605279950)
+reached CSI driver startup, but the kubelet briefly reported a null
+`CSINode.spec.drivers` list. The fixture raised before its receipt could
+be written, so that run does not establish CSI volume acceptance.
+The fixture now keeps waiting for the exact driver and original node ID
+and saves a report on unexpected setup errors. A change to the CSI
+fixture triggers its focused job; rerun the combined gate only after its
+remaining failures are understood.
+
+The same run's
+[gVisor lifecycle report](evidence/m5-kubernetes-gvisor-lifecycle-46605279950.json)
+passed on `7e5254d`, including PostgreSQL worker takeover, event
+resumption and exact workload collection through the public batch and
+warm-pool APIs. Its
+[public Kata report](evidence/m5-kubernetes-kata-public-46605279950.json)
+passed on the same revision. The downloaded receipts matched all 619
+and 622 source fingerprints respectively. Neither result substitutes
+for the separate CSI case or the final same-revision gate.
 
 All four targeted jobs passed on exact source `bd3a8bf`: ordinary CI,
 [public Kata](evidence/m5-kubernetes-kata-public-46600572969.json),

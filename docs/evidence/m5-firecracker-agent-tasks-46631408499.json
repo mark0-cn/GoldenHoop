@@ -1,0 +1,633 @@
+{
+  "run_id": 46631408499,
+  "artifact_id": 15481336201,
+  "archive_sha256": "ace2adcdaba14a6932e640d8f960d34e372d46c4c9c164219c1b1c621bb69e64",
+  "evidence_member": "firecracker-agent-tasks.json",
+  "evidence_member_sha256": "c87a484119f48ad94b45ee1926e1bdb3db89bb1112377c0f628e6d311b7dc14c",
+  "matching_source_hashes": 651,
+  "source_commit": "45b9182688269600c958996df6feea2bc15394bc",
+  "result": "passed",
+  "cleanup": "complete",
+  "guest_started": true,
+  "runtime_capabilities_verified": true,
+  "fixture_absent": true,
+  "cases": [
+    "corrupt_kernel_digest_refused_before_launch_with_confirmed_collection",
+    "bounded_digest_verified_artifact_copies",
+    "actual_guest_ping_over_authenticated_vsock",
+    "jailed_uid_pid_namespace_cgroup_seccomp_observed",
+    "guest_file_write_read_remove_nonce",
+    "actual_uid1000_command_nnp_caps_pids_no_nic_and_no_host_authority",
+    "public:native_only_worker_probes_real_KVM_with_no_Docker_profiles_or_connection",
+    "public:public_admission_refuses_unverified_features_and_network_without_runtime_fallback",
+    "public:Python_SDK_idempotent_create_actual_file_and_command_stdout",
+    "public:Rust_CLI_and_Rust_client_observe_same_generation_and_actual_stdout",
+    "public:public_pause_resume_preserves_guest_file",
+    "public:root_owned_task_membership_precedes_UID1000_exec_with_CLOEXEC_no_migration_authority_and_shared_0600_file_access",
+    "public:one_long_same_UID_task_survives_concurrent_command_exit_timeout_and_scoped_setsid_descendant_cancellation",
+    "public:original_task_group_and_guest_processes_survive_pause_worker_and_manager_SIGKILL_without_execution_replay",
+    "public:every_original_task_group_and_root_and_setsid_descendant_PID_start_identity_has_positive_collection",
+    "public:public_worker_SIGKILL_recovers_same_VM_and_execution_without_replay",
+    "public:native_file_artifact_survives_VM_collection_then_confirms_storage_collection",
+    "public:paused_VM_expires_with_worker_dead_and_public_recovery_confirms_physical_collection"
+  ],
+  "observations": {
+    "original_tasks": [
+      {
+        "role": "independent-resident",
+        "id": "9ae42151-2b6a-4df6-9b3c-07fe2ba9c3c5",
+        "key": "9bfd3c16-26c3-46e8-80e1-fa3f7195af44",
+        "timeout_seconds": 180,
+        "root": {
+          "pid": 613,
+          "start_ticks": 533,
+          "state": "R",
+          "uid": 1000,
+          "ppid": 610,
+          "group": "/sys/fs/cgroup/goldenhoop/workloads/task-9ae421512b6a4df69b3c07fe2ba9c3c5",
+          "device": 26,
+          "inode": 126,
+          "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+        },
+        "descendant": {
+          "pid": 614,
+          "start_ticks": 538,
+          "state": "R",
+          "uid": 1000,
+          "ppid": 613,
+          "group": "/sys/fs/cgroup/goldenhoop/workloads/task-9ae421512b6a4df69b3c07fe2ba9c3c5",
+          "device": 26,
+          "inode": 126,
+          "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+        },
+        "root_path": "task-bfc6671424c34f9481908316a4077d01-root",
+        "child_path": "task-bfc6671424c34f9481908316a4077d01-child",
+        "release": "task-bfc6671424c34f9481908316a4077d01-release"
+      },
+      {
+        "role": "cancelled-independent",
+        "id": "6dab70bb-3fe3-434a-97c4-feb1d3d29434",
+        "key": "7ea0053d-ac57-4bef-8c2b-1361d8c92903",
+        "timeout_seconds": 180,
+        "root": {
+          "pid": 616,
+          "start_ticks": 932,
+          "state": "R",
+          "uid": 1000,
+          "ppid": 610,
+          "group": "/sys/fs/cgroup/goldenhoop/workloads/task-6dab70bb3fe3434a97c4feb1d3d29434",
+          "device": 26,
+          "inode": 156,
+          "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+        },
+        "descendant": {
+          "pid": 617,
+          "start_ticks": 935,
+          "state": "R",
+          "uid": 1000,
+          "ppid": 616,
+          "group": "/sys/fs/cgroup/goldenhoop/workloads/task-6dab70bb3fe3434a97c4feb1d3d29434",
+          "device": 26,
+          "inode": 156,
+          "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+        },
+        "root_path": "task-42ec1f7604074435b1816b212fd437e8-root",
+        "child_path": "task-42ec1f7604074435b1816b212fd437e8-child",
+        "release": "task-42ec1f7604074435b1816b212fd437e8-release"
+      },
+      {
+        "role": "timed-out-independent",
+        "id": "53896db6-de58-4876-a2df-a1318f292e1e",
+        "key": "bba70e25-0297-4b18-bb35-63a4b7f69710",
+        "timeout_seconds": 12,
+        "root": {
+          "pid": 619,
+          "start_ticks": 1533,
+          "state": "R",
+          "uid": 1000,
+          "ppid": 610,
+          "group": "/sys/fs/cgroup/goldenhoop/workloads/task-53896db6de584876a2dfa1318f292e1e",
+          "device": 26,
+          "inode": 186,
+          "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+        },
+        "descendant": {
+          "pid": 620,
+          "start_ticks": 1535,
+          "state": "R",
+          "uid": 1000,
+          "ppid": 619,
+          "group": "/sys/fs/cgroup/goldenhoop/workloads/task-53896db6de584876a2dfa1318f292e1e",
+          "device": 26,
+          "inode": 186,
+          "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+        },
+        "root_path": "task-badb143b5351420d84ad0cfd8800b9ab-root",
+        "child_path": "task-badb143b5351420d84ad0cfd8800b9ab-child",
+        "release": "task-badb143b5351420d84ad0cfd8800b9ab-release"
+      }
+    ],
+    "cancel_and_timeout": {
+      "cancelled": {
+        "id": "6dab70bb-3fe3-434a-97c4-feb1d3d29434",
+        "sandbox_id": "a250b685-d8e5-4905-a2fc-7b930fe5a7b6",
+        "state": "cancelled",
+        "exit_code": null,
+        "created_at": "2026-12-01T11:07:05.222798217Z",
+        "started_at": "2026-12-01T11:07:05.601222950Z",
+        "finished_at": "2026-12-01T11:07:09.913550257Z",
+        "output_truncated": false,
+        "cleanup": "complete",
+        "reason": null
+      },
+      "timed_out": {
+        "id": "53896db6-de58-4876-a2df-a1318f292e1e",
+        "sandbox_id": "a250b685-d8e5-4905-a2fc-7b930fe5a7b6",
+        "state": "timed_out",
+        "exit_code": null,
+        "created_at": "2026-12-01T11:07:10.823800907Z",
+        "started_at": "2026-12-01T11:07:11.601297837Z",
+        "finished_at": "2026-12-01T11:07:23.614095616Z",
+        "output_truncated": false,
+        "cleanup": "complete",
+        "reason": "command deadline exceeded"
+      },
+      "observation": {
+        "observer": {
+          "pid": 621,
+          "start_ticks": 2907,
+          "state": "R",
+          "uid": 1000,
+          "ppid": 610,
+          "group": "/sys/fs/cgroup/goldenhoop/workloads/task-f137b181ffed44699e678a27b45e54c2",
+          "device": 26,
+          "inode": 201,
+          "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+        },
+        "live": [
+          {
+            "id": "9ae42151-2b6a-4df6-9b3c-07fe2ba9c3c5",
+            "root": {
+              "pid": 613,
+              "start_ticks": 533,
+              "state": "R",
+              "uid": 1000,
+              "ppid": 610,
+              "group": "/sys/fs/cgroup/goldenhoop/workloads/task-9ae421512b6a4df69b3c07fe2ba9c3c5",
+              "device": 26,
+              "inode": 126,
+              "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+            },
+            "descendant": {
+              "pid": 614,
+              "start_ticks": 538,
+              "state": "R",
+              "uid": 1000,
+              "ppid": 613,
+              "group": "/sys/fs/cgroup/goldenhoop/workloads/task-9ae421512b6a4df69b3c07fe2ba9c3c5",
+              "device": 26,
+              "inode": 126,
+              "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+            }
+          }
+        ],
+        "gone": [
+          {
+            "id": "6dab70bb-3fe3-434a-97c4-feb1d3d29434",
+            "root": {
+              "pid": 616,
+              "start_ticks": 932,
+              "state": "R",
+              "uid": 1000,
+              "ppid": 610,
+              "group": "/sys/fs/cgroup/goldenhoop/workloads/task-6dab70bb3fe3434a97c4feb1d3d29434",
+              "device": 26,
+              "inode": 156,
+              "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+            },
+            "descendant": {
+              "pid": 617,
+              "start_ticks": 935,
+              "state": "R",
+              "uid": 1000,
+              "ppid": 616,
+              "group": "/sys/fs/cgroup/goldenhoop/workloads/task-6dab70bb3fe3434a97c4feb1d3d29434",
+              "device": 26,
+              "inode": 156,
+              "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+            }
+          },
+          {
+            "id": "53896db6-de58-4876-a2df-a1318f292e1e",
+            "root": {
+              "pid": 619,
+              "start_ticks": 1533,
+              "state": "R",
+              "uid": 1000,
+              "ppid": 610,
+              "group": "/sys/fs/cgroup/goldenhoop/workloads/task-53896db6de584876a2dfa1318f292e1e",
+              "device": 26,
+              "inode": 186,
+              "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+            },
+            "descendant": {
+              "pid": 620,
+              "start_ticks": 1535,
+              "state": "R",
+              "uid": 1000,
+              "ppid": 619,
+              "group": "/sys/fs/cgroup/goldenhoop/workloads/task-53896db6de584876a2dfa1318f292e1e",
+              "device": 26,
+              "inode": 186,
+              "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+            }
+          }
+        ],
+        "groups": [
+          "task-9ae421512b6a4df69b3c07fe2ba9c3c5",
+          "task-f137b181ffed44699e678a27b45e54c2"
+        ]
+      }
+    },
+    "original_task_collection": {
+      "completed": {
+        "id": "9ae42151-2b6a-4df6-9b3c-07fe2ba9c3c5",
+        "sandbox_id": "a250b685-d8e5-4905-a2fc-7b930fe5a7b6",
+        "state": "succeeded",
+        "exit_code": 0,
+        "created_at": "2026-12-01T11:07:01.487852974Z",
+        "started_at": "2026-12-01T11:07:01.601372700Z",
+        "finished_at": "2026-12-01T11:07:34.318828632Z",
+        "output_truncated": false,
+        "cleanup": "complete",
+        "reason": null
+      },
+      "final": {
+        "observer": {
+          "pid": 623,
+          "start_ticks": 3940,
+          "state": "R",
+          "uid": 1000,
+          "ppid": 610,
+          "group": "/sys/fs/cgroup/goldenhoop/workloads/task-26a33e5bdab743959b462c8881240f88",
+          "device": 26,
+          "inode": 231,
+          "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+        },
+        "live": [],
+        "gone": [
+          {
+            "id": "9ae42151-2b6a-4df6-9b3c-07fe2ba9c3c5",
+            "root": {
+              "pid": 613,
+              "start_ticks": 533,
+              "state": "R",
+              "uid": 1000,
+              "ppid": 610,
+              "group": "/sys/fs/cgroup/goldenhoop/workloads/task-9ae421512b6a4df69b3c07fe2ba9c3c5",
+              "device": 26,
+              "inode": 126,
+              "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+            },
+            "descendant": {
+              "pid": 614,
+              "start_ticks": 538,
+              "state": "R",
+              "uid": 1000,
+              "ppid": 613,
+              "group": "/sys/fs/cgroup/goldenhoop/workloads/task-9ae421512b6a4df69b3c07fe2ba9c3c5",
+              "device": 26,
+              "inode": 126,
+              "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+            }
+          },
+          {
+            "id": "6dab70bb-3fe3-434a-97c4-feb1d3d29434",
+            "root": {
+              "pid": 616,
+              "start_ticks": 932,
+              "state": "R",
+              "uid": 1000,
+              "ppid": 610,
+              "group": "/sys/fs/cgroup/goldenhoop/workloads/task-6dab70bb3fe3434a97c4feb1d3d29434",
+              "device": 26,
+              "inode": 156,
+              "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+            },
+            "descendant": {
+              "pid": 617,
+              "start_ticks": 935,
+              "state": "R",
+              "uid": 1000,
+              "ppid": 616,
+              "group": "/sys/fs/cgroup/goldenhoop/workloads/task-6dab70bb3fe3434a97c4feb1d3d29434",
+              "device": 26,
+              "inode": 156,
+              "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+            }
+          },
+          {
+            "id": "53896db6-de58-4876-a2df-a1318f292e1e",
+            "root": {
+              "pid": 619,
+              "start_ticks": 1533,
+              "state": "R",
+              "uid": 1000,
+              "ppid": 610,
+              "group": "/sys/fs/cgroup/goldenhoop/workloads/task-53896db6de584876a2dfa1318f292e1e",
+              "device": 26,
+              "inode": 186,
+              "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+            },
+            "descendant": {
+              "pid": 620,
+              "start_ticks": 1535,
+              "state": "R",
+              "uid": 1000,
+              "ppid": 619,
+              "group": "/sys/fs/cgroup/goldenhoop/workloads/task-53896db6de584876a2dfa1318f292e1e",
+              "device": 26,
+              "inode": 186,
+              "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+            }
+          }
+        ],
+        "groups": [
+          "task-26a33e5bdab743959b462c8881240f88"
+        ]
+      }
+    },
+    "execution_collection": {
+      "result": "complete",
+      "errors": [],
+      "original_executions": [
+        "9ae42151-2b6a-4df6-9b3c-07fe2ba9c3c5",
+        "a8fc5506-4368-4c40-a721-43dd0d68dcd4",
+        "6dab70bb-3fe3-434a-97c4-feb1d3d29434",
+        "580434c3-462e-480e-ba52-8f373d3d6b05",
+        "53896db6-de58-4876-a2df-a1318f292e1e",
+        "f137b181-ffed-4469-9e67-8a27b45e54c2",
+        "e26dff4f-ecd0-4e26-af7a-8aa3481b9302",
+        "26a33e5b-dab7-4395-9b46-2c8881240f88"
+      ],
+      "receipts": [
+        {
+          "id": "9ae42151-2b6a-4df6-9b3c-07fe2ba9c3c5",
+          "sandbox_id": "a250b685-d8e5-4905-a2fc-7b930fe5a7b6",
+          "state": "succeeded",
+          "exit_code": 0,
+          "created_at": "2026-12-01T11:07:01.487852974Z",
+          "started_at": "2026-12-01T11:07:01.601372700Z",
+          "finished_at": "2026-12-01T11:07:34.318828632Z",
+          "output_truncated": false,
+          "cleanup": "complete",
+          "reason": null
+        },
+        {
+          "id": "a8fc5506-4368-4c40-a721-43dd0d68dcd4",
+          "sandbox_id": "a250b685-d8e5-4905-a2fc-7b930fe5a7b6",
+          "state": "succeeded",
+          "exit_code": 0,
+          "created_at": "2026-12-01T11:07:03.611738573Z",
+          "started_at": "2026-12-01T11:07:04.069287112Z",
+          "finished_at": "2026-12-01T11:07:04.111414456Z",
+          "output_truncated": false,
+          "cleanup": "complete",
+          "reason": null
+        },
+        {
+          "id": "6dab70bb-3fe3-434a-97c4-feb1d3d29434",
+          "sandbox_id": "a250b685-d8e5-4905-a2fc-7b930fe5a7b6",
+          "state": "cancelled",
+          "exit_code": null,
+          "created_at": "2026-12-01T11:07:05.222798217Z",
+          "started_at": "2026-12-01T11:07:05.601222950Z",
+          "finished_at": "2026-12-01T11:07:09.913550257Z",
+          "output_truncated": false,
+          "cleanup": "complete",
+          "reason": null
+        },
+        {
+          "id": "580434c3-462e-480e-ba52-8f373d3d6b05",
+          "sandbox_id": "a250b685-d8e5-4905-a2fc-7b930fe5a7b6",
+          "state": "succeeded",
+          "exit_code": 0,
+          "created_at": "2026-12-01T11:07:08.085164143Z",
+          "started_at": "2026-12-01T11:07:08.833127861Z",
+          "finished_at": "2026-12-01T11:07:08.870429014Z",
+          "output_truncated": false,
+          "cleanup": "complete",
+          "reason": null
+        },
+        {
+          "id": "53896db6-de58-4876-a2df-a1318f292e1e",
+          "sandbox_id": "a250b685-d8e5-4905-a2fc-7b930fe5a7b6",
+          "state": "timed_out",
+          "exit_code": null,
+          "created_at": "2026-12-01T11:07:10.823800907Z",
+          "started_at": "2026-12-01T11:07:11.601297837Z",
+          "finished_at": "2026-12-01T11:07:23.614095616Z",
+          "output_truncated": false,
+          "cleanup": "complete",
+          "reason": "command deadline exceeded"
+        },
+        {
+          "id": "f137b181-ffed-4469-9e67-8a27b45e54c2",
+          "sandbox_id": "a250b685-d8e5-4905-a2fc-7b930fe5a7b6",
+          "state": "succeeded",
+          "exit_code": 0,
+          "created_at": "2026-12-01T11:07:24.968455147Z",
+          "started_at": "2026-12-01T11:07:25.353107293Z",
+          "finished_at": "2026-12-01T11:07:25.370978766Z",
+          "output_truncated": false,
+          "cleanup": "complete",
+          "reason": null
+        },
+        {
+          "id": "e26dff4f-ecd0-4e26-af7a-8aa3481b9302",
+          "sandbox_id": "a250b685-d8e5-4905-a2fc-7b930fe5a7b6",
+          "state": "succeeded",
+          "exit_code": 0,
+          "created_at": "2026-12-01T11:07:32.869430995Z",
+          "started_at": "2026-12-01T11:07:33.125213729Z",
+          "finished_at": "2026-12-01T11:07:33.147128551Z",
+          "output_truncated": false,
+          "cleanup": "complete",
+          "reason": null
+        },
+        {
+          "id": "26a33e5b-dab7-4395-9b46-2c8881240f88",
+          "sandbox_id": "a250b685-d8e5-4905-a2fc-7b930fe5a7b6",
+          "state": "succeeded",
+          "exit_code": 0,
+          "created_at": "2026-12-01T11:07:35.683229051Z",
+          "started_at": "2026-12-01T11:07:35.689119969Z",
+          "finished_at": "2026-12-01T11:07:35.707133143Z",
+          "output_truncated": false,
+          "cleanup": "complete",
+          "reason": null
+        }
+      ]
+    }
+  },
+  "recovery": {
+    "manager_death": {
+      "owner": {
+        "format": 1,
+        "installation_id": "a8aded97-aea1-4aed-9b9b-8433edb54831",
+        "epoch": "3cc62cd0-8f3d-4742-a9aa-9fe8f192b5e2",
+        "config_sha256": "7c80d26ef570466a9a0f14733af160336a4771887e81c78bec721f1b7d4b23b1",
+        "process": {
+          "pid": 12056,
+          "start_ticks": 102626,
+          "boot_id": "b5008961-72ef-4fd3-a325-e34c828b1684",
+          "executable_sha256": "1c6db2d7e930ea0de4e728ce05fd3c98fab287033526b82c60dfa120cf95fb29",
+          "uid": 0
+        },
+        "cgroup": "/sys/fs/cgroup/ghm-a8aded97aea14aed9b9b8433edb54831-3cc62cd08f3d4742a9aa9fe8f192b5e2",
+        "original_cgroup": "/sys/fs/cgroup/system.slice/hosted-compute-agent.service",
+        "ready": true,
+        "socket_identity": {
+          "device": 64512,
+          "inode": 8822315
+        },
+        "cgroup_identity": {
+          "device": 30,
+          "inode": 9976
+        },
+        "recovery": null,
+        "metadata_recovery": {
+          "completed": [],
+          "unconfirmed": []
+        }
+      },
+      "exit_status": -9,
+      "actual_process_absent": true,
+      "marker_retained": true,
+      "socket_retained": true,
+      "cgroup_retained": true
+    },
+    "physical": {
+      "paths": {
+        "/var/lib/ghf-bfcc6da8/p/vm/88b2ce74d141": true,
+        "/sys/fs/cgroup/ghv-a8aded97aea14aed9b9b8433edb54831-88b2ce74d1414fd5bb192e52f11e579f": true,
+        "/sys/fs/cgroup/ghs-a8aded97aea14aed9b9b8433edb54831-88b2ce74d1414fd5bb192e52f11e579f": true
+      },
+      "processes": {
+        "process": {
+          "present": true,
+          "identity_start_matches": true,
+          "state": "S",
+          "parent_pid": 12079,
+          "cgroup": "0::/ghv-a8aded97aea14aed9b9b8433edb54831-88b2ce74d1414fd5bb192e52f11e579f\n",
+          "wchan": "ep_poll"
+        },
+        "supervisor": {
+          "present": true,
+          "identity_start_matches": true,
+          "state": "S",
+          "parent_pid": 1,
+          "cgroup": "0::/ghs-a8aded97aea14aed9b9b8433edb54831-88b2ce74d1414fd5bb192e52f11e579f\n",
+          "wchan": "ep_poll"
+        }
+      },
+      "supervisor_stderr_tail": ""
+    },
+    "task_observation": {
+      "observer": {
+        "pid": 622,
+        "start_ticks": 3684,
+        "state": "R",
+        "uid": 1000,
+        "ppid": 610,
+        "group": "/sys/fs/cgroup/goldenhoop/workloads/task-e26dff4fecd04e26af7a8aa3481b9302",
+        "device": 26,
+        "inode": 216,
+        "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+      },
+      "live": [
+        {
+          "id": "9ae42151-2b6a-4df6-9b3c-07fe2ba9c3c5",
+          "root": {
+            "pid": 613,
+            "start_ticks": 533,
+            "state": "R",
+            "uid": 1000,
+            "ppid": 610,
+            "group": "/sys/fs/cgroup/goldenhoop/workloads/task-9ae421512b6a4df69b3c07fe2ba9c3c5",
+            "device": 26,
+            "inode": 126,
+            "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+          },
+          "descendant": {
+            "pid": 614,
+            "start_ticks": 538,
+            "state": "R",
+            "uid": 1000,
+            "ppid": 613,
+            "group": "/sys/fs/cgroup/goldenhoop/workloads/task-9ae421512b6a4df69b3c07fe2ba9c3c5",
+            "device": 26,
+            "inode": 126,
+            "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+          }
+        }
+      ],
+      "gone": [
+        {
+          "id": "6dab70bb-3fe3-434a-97c4-feb1d3d29434",
+          "root": {
+            "pid": 616,
+            "start_ticks": 932,
+            "state": "R",
+            "uid": 1000,
+            "ppid": 610,
+            "group": "/sys/fs/cgroup/goldenhoop/workloads/task-6dab70bb3fe3434a97c4feb1d3d29434",
+            "device": 26,
+            "inode": 156,
+            "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+          },
+          "descendant": {
+            "pid": 617,
+            "start_ticks": 935,
+            "state": "R",
+            "uid": 1000,
+            "ppid": 616,
+            "group": "/sys/fs/cgroup/goldenhoop/workloads/task-6dab70bb3fe3434a97c4feb1d3d29434",
+            "device": 26,
+            "inode": 156,
+            "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+          }
+        },
+        {
+          "id": "53896db6-de58-4876-a2df-a1318f292e1e",
+          "root": {
+            "pid": 619,
+            "start_ticks": 1533,
+            "state": "R",
+            "uid": 1000,
+            "ppid": 610,
+            "group": "/sys/fs/cgroup/goldenhoop/workloads/task-53896db6de584876a2dfa1318f292e1e",
+            "device": 26,
+            "inode": 186,
+            "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+          },
+          "descendant": {
+            "pid": 620,
+            "start_ticks": 1535,
+            "state": "R",
+            "uid": 1000,
+            "ppid": 619,
+            "group": "/sys/fs/cgroup/goldenhoop/workloads/task-53896db6de584876a2dfa1318f292e1e",
+            "device": 26,
+            "inode": 186,
+            "boot_id": "cf27f80d-8ede-42fa-930c-b02f860ab27d"
+          }
+        }
+      ],
+      "groups": [
+        "task-9ae421512b6a4df69b3c07fe2ba9c3c5",
+        "task-e26dff4fecd04e26af7a8aa3481b9302"
+      ]
+    }
+  }
+}

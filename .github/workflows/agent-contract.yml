@@ -1,6 +1,11 @@
 name: Agent runtime contract
 on:
   workflow_dispatch:
+    inputs:
+      kernel_only:
+        description: Exercise only the real Rust Jupyter IPC fixture on both runtimes
+        type: boolean
+        default: false
   workflow_call:
 permissions:
   contents: read
@@ -34,13 +39,17 @@ jobs:
           runsc --version
       - name: Build the agent and validate the workspace in one Linux container
         env:
-          VALIDATE_WORKSPACE: ${{ matrix.runtime == 'runc' && '1' || '0' }}
+          VALIDATE_WORKSPACE: ${{ !inputs.kernel_only && matrix.runtime == 'runc' && '1' || '0' }}
         run: docker build --build-arg VALIDATE_WORKSPACE --label dev.goldenhoop.build=ci-agent -f images/agent/Dockerfile -t goldenhoop-agent:test .
       - name: Exercise the actual runtime
+        if: ${{ !inputs.kernel_only }}
         run: python3 -B tests/agent_contract.py --runtime ${{ matrix.runtime }} --output evidence/agent-${{ matrix.runtime }}.json
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !inputs.kernel_only }}
       - uses: Swatinem/rust-cache@v2
+        if: ${{ !inputs.kernel_only }}
       - name: Exercise the Rust Docker driver and worker recovery
+        if: ${{ !inputs.kernel_only }}
         env:
           GOLDENHOOP_TEST_RUNTIME: ${{ matrix.runtime }}
           GOLDENHOOP_EVIDENCE: evidence/driver-${{ matrix.runtime }}.json
@@ -51,11 +60,13 @@ jobs:
           docker build -f tests/fixtures/image-policy.Dockerfile -t goldenhoop-image-policy:test .
           cargo run --locked --quiet -p goldenhoop-docker --example contract
       - name: Build independent API and worker services
+        if: ${{ !inputs.kernel_only }}
         run: |
           cargo build --locked -p goldenhoop-control --bin goldenhoopd
           cargo build --locked -p goldenhoop-cli
           cargo build --locked -p goldenhoop-client --example sdk_contract
       - name: Verify actual separate-runtime isolation without advertising native hierarchy
+        if: ${{ !inputs.kernel_only }}
         env:
           GOLDENHOOP_TEST_RUNTIME: ${{ matrix.runtime }}
           GOLDENHOOP_EVIDENCE: evidence/isolated-probe-${{ matrix.runtime }}.json
@@ -65,21 +76,26 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install httpx==0.28.1
+        if: ${{ !inputs.kernel_only }}
       - name: Build the disposable actual-kernel fixture
         run: docker build --build-arg VALIDATE_WORKSPACE=0 -f images/kernel/Dockerfile -t goldenhoop-kernel-fixture:test .
       - name: Verify the driver's explicit optional kernel capability probe
+        if: ${{ !inputs.kernel_only }}
         env:
           GOLDENHOOP_TEST_RUNTIME: ${{ matrix.runtime }}
           GOLDENHOOP_EVIDENCE: evidence/context-probe-${{ matrix.runtime }}.json
           GOLDENHOOP_TEST_BACKEND_DIAGNOSTICS: '1'
         run: cargo run --locked --quiet -p goldenhoop-docker --example context_probe
       - name: Refuse missing kernel dependencies without fallback
+        if: ${{ !inputs.kernel_only }}
         run: python -B tests/context_contract.py --image goldenhoop-agent:test --missing-kernel --runtime ${{ matrix.runtime }} --output evidence/contexts-missing-${{ matrix.runtime }}.json
       - name: Exercise actual agent code contexts and scoped collection
+        if: ${{ !inputs.kernel_only }}
         run: python -B tests/context_contract.py --runtime ${{ matrix.runtime }} --output evidence/contexts-${{ matrix.runtime }}.json
       - name: Exercise Rust IPC against an actual Jupyter kernel
         run: python -B tests/kernel_contract.py --runtime ${{ matrix.runtime }} --remove-image --output evidence/kernel-${{ matrix.runtime }}.json
       - name: Restore public Maven fixture dependencies
+        if: ${{ !inputs.kernel_only }}
         id: maven-cache
         uses: actions/cache/restore@v4
         with:
@@ -87,6 +103,7 @@ jobs:
           key: ${{ runner.os }}-goldenhoop-fixture-maven-v1-${{ hashFiles('images/languages/Dockerfile') }}
           restore-keys: ${{ runner.os }}-goldenhoop-fixture-maven-v1-
       - name: Build the disposable six-language fixture
+        if: ${{ !inputs.kernel_only }}
         shell: bash
         env:
           MAVEN_CACHE_HIT: ${{ steps.maven-cache.outputs.cache-hit }}
@@ -103,14 +120,16 @@ jobs:
           mv .test-work/maven-cache-export/cache.tar .test-work/maven-cache/cache.tar
           rmdir .test-work/maven-cache-export
       - name: Save public Maven dependencies before runtime tests
-        if: steps.maven-cache.outputs.cache-hit != 'true'
+        if: ${{ !inputs.kernel_only && steps.maven-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: .test-work/maven-cache
           key: ${{ steps.maven-cache.outputs.cache-primary-key }}
       - name: Verify each language's state, failure and descendant collection
+        if: ${{ !inputs.kernel_only }}
         run: python -B tests/language_contract.py --runtime ${{ matrix.runtime }} --startup-observations --output evidence/languages-${{ matrix.runtime }}.json
       - name: Verify the explicit six-language capability probe
+        if: ${{ !inputs.kernel_only }}
         env:
           GOLDENHOOP_TEST_RUNTIME: ${{ matrix.runtime }}
           GOLDENHOOP_KERNEL_IMAGE: goldenhoop-languages-fixture:test
@@ -119,6 +138,7 @@ jobs:
           GOLDENHOOP_TEST_BACKEND_DIAGNOSTICS: '1'
         run: cargo run --locked --quiet -p goldenhoop-docker --example context_probe
       - name: Exercise API recovery, all language bindings and cleanup
+        if: ${{ !inputs.kernel_only }}
         timeout-minutes: 25
         env:
           GOLDENHOOP_TEST_BACKEND_DIAGNOSTICS: '1'

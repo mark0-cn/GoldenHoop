@@ -1,0 +1,248 @@
+[
+  {
+    "run_id": 46624219506,
+    "artifact_id": 15476680392,
+    "archive_sha256": "f3cd30a9e98aebc349d90c386d9804904f3abc2688119e701ac4d52ec6ea0c2b",
+    "source_commit": "2dad686838ac92b23e94f4c4bc10a308c489a111",
+    "evidence_member": "kernel-runc.json",
+    "evidence_member_sha256": "5bcbceaa4532ceb6c55420a99001add237d14228e8b28a9ea6ff44d353633fad",
+    "matching_source_hashes": 11,
+    "timestamp": "2026-12-01T10:32:42.057472+00:00",
+    "suite": "kernel-ipc-contract",
+    "result": "failed",
+    "cleanup": "complete",
+    "error": "kernel experiment failed: exit=1, records=0",
+    "fixture_image_removed": true,
+    "logs": "Error: Elapsed(())\n",
+    "effective_limits": {
+      "memory_bytes": 1073741824,
+      "pids": 256,
+      "cpu_nanos": 1000000000,
+      "network": "none",
+      "user": "1000:1000",
+      "readonly_rootfs": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_options": [
+        "no-new-privileges"
+      ]
+    },
+    "runtime_state": {
+      "Status": "exited",
+      "Running": false,
+      "Paused": false,
+      "Restarting": false,
+      "OOMKilled": false,
+      "Dead": false,
+      "Pid": 0,
+      "ExitCode": 1,
+      "Error": "",
+      "StartedAt": "2026-12-01T10:32:42.109795437Z",
+      "FinishedAt": "2026-12-01T10:32:47.545430567Z"
+    }
+  },
+  {
+    "run_id": 46624219506,
+    "artifact_id": 15475293495,
+    "archive_sha256": "1f141422c8cfbb3fb4a41a3f77362730a0811d2e8a5a118ee2ac68f13fa29fcf",
+    "source_commit": "2dad686838ac92b23e94f4c4bc10a308c489a111",
+    "evidence_member": "firecracker-agent-tasks.json",
+    "evidence_member_sha256": "c7fa7642f26ec657400b9fd8811f9e790adc58d38b07569706f75f69f37fdece",
+    "matching_source_hashes": 651,
+    "timestamp": "2026-12-01T10:31:37.202205+00:00",
+    "suite": "actual jailed Firecracker guest bootstrap",
+    "result": "failed",
+    "cleanup": "complete",
+    "guest_started": true,
+    "runtime_capabilities_verified": false,
+    "error": "AssertionError: {'id': '93a2469a-6ce9-4519-9e53-da1361e30ae6', 'sandbox_id': 'd3b36305-ac81-4741-a993-6849b7196974', 'state': 'timed_out', 'exit_code': None, 'created_at': '2026-12-01T10:32:28.016171265Z', 'started_at': '2026-12-01T10:32:30.834364467Z', 'finished_at': '2026-12-01T10:32:33.892444440Z', 'output_truncated': False, 'cleanup': 'complete', 'reason': 'command deadline exceeded'}",
+    "fixture_absent": true,
+    "export_container_absent": true,
+    "cases": [
+      "corrupt_kernel_digest_refused_before_launch_with_confirmed_collection",
+      "bounded_digest_verified_artifact_copies",
+      "actual_guest_ping_over_authenticated_vsock",
+      "jailed_uid_pid_namespace_cgroup_seccomp_observed",
+      "guest_file_write_read_remove_nonce",
+      "actual_uid1000_command_nnp_caps_pids_no_nic_and_no_host_authority",
+      "public:native_only_worker_probes_real_KVM_with_no_Docker_profiles_or_connection",
+      "public:public_admission_refuses_unverified_features_and_network_without_runtime_fallback",
+      "public:Python_SDK_idempotent_create_actual_file_and_command_stdout",
+      "public:Rust_CLI_and_Rust_client_observe_same_generation_and_actual_stdout",
+      "public:public_pause_resume_preserves_guest_file",
+      "public:root_owned_task_membership_precedes_UID1000_exec_with_CLOEXEC_no_migration_authority_and_shared_0600_file_access"
+    ],
+    "failure_site": [
+      {
+        "file": "firecracker_public_contract.py",
+        "line": 221,
+        "function": "suite"
+      },
+      {
+        "file": "firecracker_agent_task_contract.py",
+        "line": 228,
+        "function": "exercise"
+      },
+      {
+        "file": "firecracker_agent_task_contract.py",
+        "line": 170,
+        "function": "exercise"
+      },
+      {
+        "file": "firecracker_agent_task_contract.py",
+        "line": 103,
+        "function": "long_task"
+      },
+      {
+        "file": "firecracker_agent_task_contract.py",
+        "line": 66,
+        "function": "read_json"
+      }
+    ]
+  },
+  {
+    "run_id": 46624219506,
+    "artifact_id": 15479481113,
+    "archive_sha256": "d82919667d034d7712697466e67bdd34fe241ee86a746c387a0c458af6f64ef4",
+    "source_commit": "2dad686838ac92b23e94f4c4bc10a308c489a111",
+    "evidence_member": "firecracker-continuation.json",
+    "evidence_member_sha256": "726bcf4367625a10b576368d87b47a1e9811e9f7aa14c886765393529f942851",
+    "matching_source_hashes": 668,
+    "timestamp": "2026-12-01T10:31:19.609860+00:00",
+    "suite": "actual jailed Firecracker guest bootstrap",
+    "result": "failed",
+    "cleanup": "complete",
+    "guest_started": true,
+    "runtime_capabilities_verified": true,
+    "error": "AssertionError: ",
+    "fixture_absent": true,
+    "export_container_absent": true,
+    "cases": [
+      "corrupt_kernel_digest_refused_before_launch_with_confirmed_collection",
+      "bounded_digest_verified_artifact_copies",
+      "actual_guest_ping_over_authenticated_vsock",
+      "jailed_uid_pid_namespace_cgroup_seccomp_observed",
+      "guest_file_write_read_remove_nonce",
+      "actual_uid1000_command_nnp_caps_pids_no_nic_and_no_host_authority",
+      "root:actual_bind_mount_crossing_refused_and_source_sentinel_preserved",
+      "root:actual_unmounted_original_root_inode_collected",
+      "root:actual_unacknowledged_root_refusal_retains_reservation_allows_independent_progress_and_scoped_fixture_rollback",
+      "root:actual_release_pending_receipt_recovers_original_root_without_replaying_create",
+      "root:actual_release_partial_delete_recovers_original_root_without_replaying_create",
+      "root:actual_same_marker_and_copied_receipt_replacement_refused_then_original_root_collected",
+      "cgroup:actual_missing_changed_and_old_boot_receipts_refuse_with_child_alive",
+      "cgroup:actual_acknowledged_group_kill_parent_reap_and_removal_observed",
+      "cgroup:actual_replacement_group_refuses_stale_open_read_kill_remove",
+      "cgroup:actual_machine_drop_preserves_replacement_group_and_process",
+      "metadata:actual_release_manager_SIGKILL_at_rename_1_recovers_installation.lock_and_drains_scoped_control",
+      "metadata:actual_release_manager_SIGKILL_at_rename_2_recovers_installation.json_and_drains_scoped_control",
+      "metadata:actual_release_manager_SIGKILL_at_rename_3_recovers_config.json_and_drains_scoped_control",
+      "metadata:actual_release_manager_SIGKILL_at_rename_5_recovers_manager.json_and_drains_scoped_control",
+      "metadata:actual_release_manager_SIGKILL_at_rename_6_recovers_manager.json_and_drains_scoped_control",
+      "driver:actual_trait_probe_requires_command_file_pause_resume_and_collection",
+      "driver:durable_same_intent_reconnects_the_same_generation_without_relaunch",
+      "driver:actual_per_sandbox_cpu_memory_pids_uid_and_clean_supervisor_environment",
+      "driver:actual_pause_resume_and_file_absence_after_remove",
+      "driver:guest_control_and_workloads_are_distinct_children_under_the_actual_aggregate_task_ceiling",
+      "driver:wrong_generation_and_nil_barrier_close_without_acknowledgement_and_preserve_original_guest_health",
+      "driver:actual_concurrent_host_write_finishes_before_ack_or_is_refused_with_matching_physical_disk_observation",
+      "driver:actual_running_command_stops_mutating_synced_disk_while_PID1_remains_reachable_and_new_dispatch_is_refused",
+      "driver:same_barrier_survives_real_VMM_pause_resume_and_explicit_thaw_resumes_the_original_command_without_reusing_spent_authority",
+      "driver:foreign_generation_and_foreign_process_cannot_authorize_collection",
+      "driver:independent_disks_and_dynamic_guest_limits_with_reserved_installation_capacity",
+      "driver:caller_SIGKILL_during_creation_recovers_same_live_supervisor_and_generation",
+      "driver:independent_absolute_expiry_collects_paused_VM_after_callers_and_caller_service_group_disappear",
+      "driver:actual_guest_refuses_unbound_agent_frames_while_generation_bound_source_RPC_remains_usable",
+      "driver:actual_frozen_authority_transition_is_idempotent_keeps_workloads_closed_and_refuses_changed_intent_or_old_generation_thaw",
+      "driver:actual_delayed_old_frame_and_new_old_generation_RPC_have_no_file_effect_after_thaw_while_target_scoped_RPC_works",
+      "driver:idempotent_generation_collection_and_empty_owned_discovery",
+      "driver:managed_capture_completes_after_submitting_client_disconnect_with_independent_VM_operation",
+      "driver:managed_capture_exact_retry_conflict_source_hold_and_early_collection_refusal",
+      "driver:managed_capture_Ready_content_and_same_source_hold_survive_actual_manager_SIGKILL_reconnect",
+      "driver:managed_capture_persists_independent_drive_after_source_collection_and_observes_exact_object_GC",
+      "public:native_only_worker_probes_real_KVM_with_no_Docker_profiles_or_connection",
+      "public:public_admission_refuses_unverified_features_and_network_without_runtime_fallback",
+      "public:Python_SDK_idempotent_create_actual_file_and_command_stdout",
+      "public:Rust_CLI_and_Rust_client_observe_same_generation_and_actual_stdout",
+      "public:public_pause_resume_preserves_guest_file",
+      "public:public_worker_SIGKILL_recovers_same_VM_and_execution_without_replay",
+      "public:manager_recovery:actual_live_manager_excludes_duplicate_owner_before_control_or_configuration_mutation",
+      "public:manager_recovery:killed_manager_rejects_changed_configuration_without_mutating_original_inventory_or_guest",
+      "public:manager_recovery:replacement_socket_inode_is_refused_and_preserved_before_owned_endpoint_restoration",
+      "public:manager_recovery:replacement_empty_cgroup_inode_is_refused_and_preserved_without_signalling_processes",
+      "public:manager_recovery:changed_supervisor_identity_stays_unconfirmed_without_VM_restart_or_installation_wide_shutdown",
+      "public:manager_recovery:actual_manager_SIGKILL_recovers_same_VM_and_running_public_execution_once_with_nonchild_supervisor",
+      "public:manager_recovery:stale_manager_epoch_cannot_shutdown_the_replacement_service",
+      "public:manager_recovery:paused_VM_survives_second_manager_SIGKILL_without_automatic_resume_or_identity_change",
+      "public:native_file_artifact_survives_VM_collection_then_confirms_storage_collection",
+      "public:paused_VM_expires_with_worker_and_manager_dead_before_fenced_restart_and_collection",
+      "public:paused_VM_expires_with_worker_dead_and_public_recovery_confirms_physical_collection",
+      "capture:actual_quiesced_paused_full_snapshot_publishes_three_verified_objects_outside_source_jail"
+    ],
+    "checkpoint_capture": {
+      "error": "AssertionError: ",
+      "result": "failed",
+      "cleanup": "complete",
+      "cases": [
+        "actual_quiesced_paused_full_snapshot_publishes_three_verified_objects_outside_source_jail"
+      ],
+      "scope": "actual private full capture and retained content; no target load or public snapshot capability",
+      "checkpoint_observed_after_original_source_absence": {
+        "manifest": {
+          "barrier": {
+            "barrier": "e189ea2c-ffe0-4cd9-8c09-18b9b4787772",
+            "generation": "ac9a5d30-3a12-4f47-a1ed-d77e5b3de480",
+            "phase": "quiesced",
+            "protocol": 3,
+            "rootfs_synced": true,
+            "workload_frozen": true
+          },
+          "disk": {
+            "id": "b6a650de-2798-48f5-b118-886581f18fd0",
+            "sha256": "a82ed1cf57fbab59c0f6b408c97f128bf205b3d3bcb31b58eff75fedf61856f2",
+            "size_bytes": 1073741824
+          },
+          "format": 1,
+          "memory": {
+            "id": "8281b6f3-4b04-4ea3-a7ab-4b43dff7f8ec",
+            "sha256": "872951571df2d3fe6da29313c847b47494b31dbf6bc39df4b5ca4a9d0186ee0c",
+            "size_bytes": 268435456
+          },
+          "resources": {
+            "cpu_millis": 1000,
+            "memory_bytes": 268435456,
+            "pids": 256
+          },
+          "rootfs_origin": {
+            "disk": {
+              "sha256": "c65a6c9bdcd29d0f271d87a0efed9452eaafaf296c01955237ee04c439ead9d0",
+              "size_bytes": 1073741824
+            },
+            "kind": "configured"
+          },
+          "runtime": {
+            "architecture": "x86_64",
+            "firecracker_sha256": "b33f46cd6d88834cf6a4f8d184f08f219809c636236bffd286d233a60602a2ba",
+            "firecracker_version": "1.18.0",
+            "host_compatibility_sha256": "8372d713b9aa9261721d70ba0b25115ba1569031a9a7fa3cff050987ab1b8496",
+            "jailer_sha256": "ddadbaa15b5c942271a83b7040ca7259c8ccf92a9e08d44cce0b86fa407ba460",
+            "kernel_sha256": "a05918a04e7e6a62b09d7ba6a5cc5c192c6b6cf3bbc8a7278906dc93bf066ddc"
+          },
+          "source": {
+            "capture": "ea12688e-17da-48e4-a566-66f36af70f8f",
+            "installation": "ee1bf2f7-d8c5-4a51-a433-ecc5e54213a6",
+            "request_sha256": "62d1361ba7dd99cb2a81bfe46ec2721936a5a66408588d2816134eae08e81dbb",
+            "sandbox": "ac9a5d30-3a12-4f47-a1ed-d77e5b3de480",
+            "source_generation": "ac9a5d30-3a12-4f47-a1ed-d77e5b3de480"
+          },
+          "state": {
+            "id": "93cd628e-e935-4aad-b935-fff771a711b9",
+            "sha256": "03abf0ff0d341b897e1c5aee0c2ab6ca4fe4c9e5d8a6e0b7d54e1762cba435d4",
+            "size_bytes": 14130
+          }
+        }
+      }
+    }
+  }
+]

@@ -1,5 +1,5 @@
-//! Actual SQLite fencing/concurrency/migration; all native provider ACKs below
-//! are deliberately synthetic and establish no mounted disk or cleanup proof.
+//! Relational volume fencing and migration. Synthetic provider ACKs establish
+//! no mounted disk or native cleanup proof.
 use super::*;
 use futures_util::FutureExt;
 use std::{collections::BTreeSet, future::Future, panic::AssertUnwindSafe, path::PathBuf};
@@ -115,6 +115,74 @@ async fn ready(store: &Store, key: &str) -> StoredManagedVolume {
         .await
         .unwrap();
     store.managed_volume(value.request.volume).await.unwrap()
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[ignore = "requires a fresh disposable PostgreSQL database owned by a non-superuser"]
+async fn postgres_volume_mount_admission_reserves_original_target_and_name() {
+    let url = std::env::var("GOLDENHOOP_TEST_CONTROL_POSTGRES_VOLUMES_URL").unwrap();
+    let inspection = sqlx::PgPool::connect(&url).await.unwrap();
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT NOT rolsuper AND pg_catalog.to_regnamespace('goldenhoop_control') IS NULL
+         FROM pg_catalog.pg_roles WHERE rolname=current_user",
+        )
+        .fetch_one(&inspection)
+        .await
+        .unwrap()
+    );
+    inspection.close().await;
+
+    let store = Store::open_postgres(&url).await.unwrap();
+    let first = ready(&store, "first-volume").await.request.volume;
+    let second = ready(&store, "second-volume").await.request.volume;
+    let profile = profile();
+    let mut request = CreateSandbox::new(&profile.id, "synthetic-volume-image");
+    request.volumes.push(VolumeMount {
+        volume_id: first,
+        mount_name: "data".into(),
+        read_only: false,
+    });
+    let created = store
+        .create_sandbox(&profile, &request, "root")
+        .await
+        .unwrap();
+    let original = created.sandbox.id;
+    assert_eq!(
+        store
+            .create_sandbox(&profile, &request, "root")
+            .await
+            .unwrap()
+            .sandbox
+            .id,
+        original
+    );
+    assert_eq!(
+        store
+            .create_managed_volume_attachment(second, original, "data", true, "same-mount")
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    request.volumes[0].read_only = true;
+    assert_eq!(
+        store
+            .create_sandbox(&profile, &request, "reader")
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    assert_eq!(store.list_sandboxes(None, 10).await.unwrap().items.len(), 1);
+    let attachments = store.sandbox_volume_attachments(original).await.unwrap();
+    let [attachment] = attachments.as_slice() else {
+        panic!("only the original lease may commit")
+    };
+    assert_eq!(attachment.request.volume.volume, first);
+    assert!(!attachment.request.read_only);
+    store.close().await;
 }
 
 #[tokio::test]
