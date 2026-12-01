@@ -34,9 +34,15 @@ fn row(value: &crate::MetadataRow) -> Result<StoredRestoration, ApiError> {
         snapshot_id: uuid(value, "snapshot_id")?,
         target,
         operation_id: uuid(value, "operation_id")?,
-        dispatched: value.try_get("dispatched").map_err(db)?,
-        active: value.try_get("active").map_err(db)?,
-        collected: value.try_get("collected").map_err(db)?,
+        dispatched: value
+            .try_get::<crate::DbFlag, _>("dispatched")
+            .map_err(db)?
+            .0,
+        active: value.try_get::<crate::DbFlag, _>("active").map_err(db)?.0,
+        collected: value
+            .try_get::<crate::DbFlag, _>("collected")
+            .map_err(db)?
+            .0,
         handle: value
             .try_get::<Option<&str>, _>("runtime_handle")
             .map_err(db)?
@@ -107,7 +113,7 @@ pub(super) async fn require_unreferenced(
 ) -> Result<(), ApiError> {
     super::rootfs_restorations::require_unreferenced(tx, snapshot).await?;
     super::templates::require_unreferenced(tx, snapshot).await?;
-    let retained: bool = sqlx::query_scalar(
+    let crate::DbFlag(retained) = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM snapshot_restorations WHERE snapshot_id=$1 AND collected=0)
           OR EXISTS(SELECT 1 FROM volume_snapshot_restorations WHERE snapshot_id=$2 AND phase NOT IN('active','discarded'))",
     )
@@ -266,7 +272,7 @@ impl Store {
                 "memory restoration requires Ready content and positive original source collection",
             ));
         }
-        let exists: bool = sqlx::query_scalar(
+        let crate::DbFlag(exists) = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM snapshot_restorations WHERE snapshot_id=$1)",
         )
         .bind(snapshot.to_string())

@@ -32,7 +32,7 @@ pub(super) async fn require_unreferenced(
     tx: &mut crate::MetadataTx<'_>,
     snapshot: Uuid,
 ) -> Result<(), ApiError> {
-    let retained: bool = sqlx::query_scalar(
+    let crate::DbFlag(retained) = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM template_versions WHERE snapshot_id=$1 AND source_reserved=1)",
     )
     .bind(snapshot.to_string())

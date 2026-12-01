@@ -43,9 +43,18 @@ fn row(value: &crate::MetadataRow) -> Result<StoredSnapshot, ApiError> {
         source_handle: decode(value.try_get("source_handle").map_err(db)?)?,
         create_operation: Uuid::parse_str(value.try_get("create_operation").map_err(db)?)
             .map_err(|_| internal())?,
-        dispatched: value.try_get("dispatched").map_err(db)?,
-        source_fenced: value.try_get("source_fenced").map_err(db)?,
-        source_collected: value.try_get("source_collected").map_err(db)?,
+        dispatched: value
+            .try_get::<crate::DbFlag, _>("dispatched")
+            .map_err(db)?
+            .0,
+        source_fenced: value
+            .try_get::<crate::DbFlag, _>("source_fenced")
+            .map_err(db)?
+            .0,
+        source_collected: value
+            .try_get::<crate::DbFlag, _>("source_collected")
+            .map_err(db)?
+            .0,
         runtime_reference: value
             .try_get::<Option<&str>, _>("runtime_reference")
             .map_err(db)?
@@ -77,7 +86,7 @@ pub(super) async fn load(
 }
 async fn save(tx: &mut crate::MetadataTx<'_>, record: &StoredSnapshot) -> Result<(), ApiError> {
     sqlx::query("UPDATE snapshots SET state=$1,payload=$2,dispatched=$3,source_fenced=$4,runtime_reference=$5,capture_refusal=$6,collect_operation=$7 WHERE id=$8")
-        .bind(tag(&record.snapshot.state)?).bind(encode(&record.snapshot)?).bind(record.dispatched).bind(record.source_fenced)
+        .bind(tag(&record.snapshot.state)?).bind(encode(&record.snapshot)?).bind(i64::from(record.dispatched)).bind(i64::from(record.source_fenced))
         .bind(record.runtime_reference.as_ref().map(encode).transpose()?).bind(record.capture_refusal.as_ref().map(encode).transpose()?).bind(record.collect_operation.map(|id|id.to_string())).bind(record.snapshot.id.to_string()).execute(&mut **tx).await.map_err(db)?;
     Ok(())
 }
@@ -222,7 +231,7 @@ pub(super) async fn require_dispatch(
     tx: &mut crate::MetadataTx<'_>,
     sandbox: Uuid,
 ) -> Result<(), ApiError> {
-    let fenced: bool = sqlx::query_scalar(
+    let crate::DbFlag(fenced) = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM snapshots WHERE source_sandbox_id=$1 AND source_fenced=1)",
     )
     .bind(sandbox.to_string())
@@ -328,12 +337,13 @@ impl Store {
         })
     }
     pub async fn snapshot_source_fenced(&self, sandbox: Uuid) -> Result<bool, ApiError> {
-        sqlx::query_scalar(
+        sqlx::query_scalar::<_, crate::DbFlag>(
             "SELECT EXISTS(SELECT 1 FROM snapshots WHERE source_sandbox_id=$1 AND source_fenced=1)",
         )
         .bind(sandbox.to_string())
         .fetch_one(&self.pool)
         .await
+        .map(|flag| flag.0)
         .map_err(db)
     }
     pub async fn require_snapshot_dispatch(&self, sandbox: Uuid) -> Result<(), ApiError> {
@@ -405,20 +415,19 @@ impl Store {
         // Initial native memory capture supports commands. Native PTY/context/
         // child profiles remain unavailable and cannot silently lose their state.
         let scope = super::isolated::scope(&mut tx, source).await?;
-        let children: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sandbox_scopes s JOIN sandboxes b ON b.id=s.sandbox_id WHERE s.parent_id=$1 AND b.cleanup!='complete')")
+        let crate::DbFlag(children) = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sandbox_scopes s JOIN sandboxes b ON b.id=s.sandbox_id WHERE s.parent_id=$1 AND b.cleanup!='complete')")
                 .bind(source.to_string())
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(db)?;
-        let contexts: bool = sqlx::query_scalar(
+        let crate::DbFlag(contexts) = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM code_contexts WHERE sandbox_id=$1 AND cleanup!='complete')",
         )
         .bind(source.to_string())
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-        let sessions:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions s JOIN executions e ON e.id=s.execution_id WHERE e.sandbox_id=$1 AND e.state NOT IN('succeeded','failed','cancelled','timed_out'))").bind(source.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
+        let crate::DbFlag(sessions) = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions s JOIN executions e ON e.id=s.execution_id WHERE e.sandbox_id=$1 AND e.state NOT IN('succeeded','failed','cancelled','timed_out'))").bind(source.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
         if scope.parent_id.is_some()
             || scope.child_budget.is_some()
             || children
@@ -430,7 +439,7 @@ impl Store {
                 "snapshot source has state whose continuation is not implemented by this capture path",
             ));
         }
-        let unsettled:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM executions WHERE sandbox_id=$1 AND (state IN('pending','unknown') OR (state='running' AND (json_extract(payload,'$.started_at') IS NULL OR cancel_requested=1))))").bind(source.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
+        let crate::DbFlag(unsettled) = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM executions WHERE sandbox_id=$1 AND (state IN('pending','unknown') OR (state='running' AND (json_extract(payload,'$.started_at') IS NULL OR cancel_requested=1))))").bind(source.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
         if unsettled {
             return Err(ApiError::new(
                 ErrorCode::InvalidState,

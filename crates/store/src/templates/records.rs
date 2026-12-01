@@ -39,7 +39,7 @@ pub(super) fn template_row(row: &crate::MetadataRow) -> Result<StoredTemplate, A
             .map_err(|_| internal())?,
         create_operation: id(row, "create_operation")?,
         current_version: optional_id(row, "current_version")?,
-        retired: row.try_get("retired").map_err(db)?,
+        retired: row.try_get::<crate::DbFlag, _>("retired").map_err(db)?.0,
         retire_operation: optional_id(row, "retire_operation")?,
     };
     if name(&value.name)? != value.name
@@ -61,8 +61,11 @@ pub(super) fn version_row(row: &crate::MetadataRow) -> Result<StoredTemplateVers
             "\"{}\"",
             row.try_get::<&str, _>("phase").map_err(db)?
         ))?,
-        dispatched: row.try_get("dispatched").map_err(db)?,
-        source_reserved: row.try_get("source_reserved").map_err(db)?,
+        dispatched: row.try_get::<crate::DbFlag, _>("dispatched").map_err(db)?.0,
+        source_reserved: row
+            .try_get::<crate::DbFlag, _>("source_reserved")
+            .map_err(db)?
+            .0,
         created_at: row
             .try_get::<&str, _>("created_at")
             .map_err(db)?
@@ -141,7 +144,7 @@ pub(super) async fn load_template(
             .ok_or_else(|| not_found("template"))?,
     )?;
     if let Some(current) = value.current_version {
-        let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM template_versions WHERE id=$1 AND template_id=$2 AND phase='ready' AND dispatched=1 AND source_reserved=1)")
+        let crate::DbFlag(valid) = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM template_versions WHERE id=$1 AND template_id=$2 AND phase='ready' AND dispatched=1 AND source_reserved=1)")
             .bind(current.to_string()).bind(template.to_string()).fetch_one(&mut **tx).await.map_err(db)?;
         if !valid {
             return Err(conflict(
@@ -164,7 +167,7 @@ pub(super) async fn load_version(
             .ok_or_else(|| not_found("template version"))?,
     )?;
     if let Some(previous) = value.expected_current {
-        let valid: bool = sqlx::query_scalar(
+        let crate::DbFlag(valid) = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM template_versions WHERE id=$1 AND template_id=$2)",
         )
         .bind(previous.to_string())
@@ -204,7 +207,7 @@ pub(super) async fn save_version(
     value: &StoredTemplateVersion,
 ) -> Result<(), ApiError> {
     let changed = sqlx::query("UPDATE template_versions SET phase=$1,dispatched=$2,source_reserved=$3,retire_operation=$4,error=$5,close_receipt=$6 WHERE id=$7")
-        .bind(tag(&value.phase)?).bind(value.dispatched).bind(value.source_reserved)
+        .bind(tag(&value.phase)?).bind(i64::from(value.dispatched)).bind(i64::from(value.source_reserved))
         .bind(value.retire_operation.map(|id| id.to_string())).bind(value.error.as_ref().map(encode).transpose()?)
         .bind(value.close_receipt.as_ref().map(encode).transpose()?).bind(value.pin.version.to_string())
         .execute(&mut **tx).await.map_err(db)?;

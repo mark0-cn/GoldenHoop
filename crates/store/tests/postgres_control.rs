@@ -10,6 +10,8 @@ use uuid::Uuid;
 
 #[path = "postgres_control/schema.rs"]
 mod schema;
+#[path = "postgres_control/shared.rs"]
+mod shared;
 use schema::check_shared_guards;
 
 #[tokio::test]

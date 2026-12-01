@@ -10,6 +10,12 @@ impl Store {
     /// Private local dispatcher metadata; not a public API field. An in-memory
     /// store cannot coordinate durable image writers across processes.
     pub async fn image_job_database_path(&self) -> Result<std::path::PathBuf, ApiError> {
+        if self.backend != MetadataBackend::Sqlite {
+            return Err(ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "the local image dispatcher requires a SQLite database path",
+            ));
+        }
         let rows = sqlx::query("PRAGMA database_list")
             .fetch_all(&self.pool)
             .await

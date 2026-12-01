@@ -346,7 +346,7 @@ impl Store {
         .bind(tag(&stored.sandbox.cleanup)?)
         .bind(encode(&stored.sandbox)?)
         .bind(stored.handle.as_ref().map(encode).transpose()?)
-        .bind(ever_running)
+        .bind(i64::from(ever_running))
         .bind(stored.sandbox.id.to_string())
         .execute(&mut *tx)
         .await

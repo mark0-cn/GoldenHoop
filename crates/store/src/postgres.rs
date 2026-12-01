@@ -22,7 +22,8 @@ const SCHEMA: &str = include_str!("postgres/schema.sql");
 const SCHEMA_LIFECYCLE: &str = include_str!("postgres/schema-v2.sql");
 const SCHEMA_RELATIONAL: &str = include_str!("postgres/schema-v3.sql");
 const SCHEMA_VERSION: i16 = 3;
-const CONTROL_WRITE_LOCK: i64 = 0x4748_4354_524c_0001;
+pub(super) const CONTROL_WRITE_LOCK: i64 = 0x4748_4354_524c_0001;
+pub(super) const SHARED_MODE: &str = "shared-v1";
 const ROOT_CREATE: &str = "sandboxes:create";
 
 /// A PostgreSQL database's installation and root sandbox creation records.
@@ -37,6 +38,10 @@ impl PostgresControl {
     /// Open a database dedicated to one control installation, using a trusted
     /// operator connection string. Remote connections require verified TLS.
     pub async fn open(url: &str) -> Result<Self, ApiError> {
+        Self::open_catalog(url, false).await
+    }
+
+    async fn open_catalog(url: &str, allow_shared: bool) -> Result<Self, ApiError> {
         let options = options(url)?;
         let pool = PgPoolOptions::new()
             .max_connections(8)
@@ -55,7 +60,7 @@ impl PostgresControl {
             .connect_with(options)
             .await
             .map_err(db)?;
-        let mut tx = write(&pool).await?;
+        let mut tx = begin_locked(&pool).await?;
         let (version, installation_id) = match private_schema(&mut tx).await? {
             None => {
                 sqlx::raw_sql(SCHEMA).execute(&mut *tx).await.map_err(db)?;
@@ -108,6 +113,13 @@ impl PostgresControl {
         .map_err(db)?;
         if pg_uuid(&shared_id)? != installation_id {
             return Err(internal());
+        }
+        let mode = store_mode(&mut tx).await?;
+        if mode
+            .as_deref()
+            .is_some_and(|mode| mode != SHARED_MODE || !allow_shared)
+        {
+            return Err(shared_lane_conflict());
         }
         tx.commit().await.map_err(db)?;
         Ok(Self {
@@ -214,6 +226,27 @@ impl PostgresControl {
     }
 }
 
+pub(super) async fn prepare_shared(url: &str) -> Result<Uuid, ApiError> {
+    let adapter = PostgresControl::open_catalog(url, true).await?;
+    let id = adapter.installation_id;
+    adapter.pool.close().await;
+    Ok(id)
+}
+
+fn shared_lane_conflict() -> ApiError {
+    ApiError::new(
+        ErrorCode::Conflict,
+        "PostgreSQL control store already has a different writer protocol",
+    )
+}
+
+async fn store_mode(connection: &mut PgConnection) -> Result<Option<String>, ApiError> {
+    sqlx::query_scalar("SELECT value FROM goldenhoop_control.meta WHERE key='store_protocol'")
+        .fetch_optional(connection)
+        .await
+        .map_err(db)
+}
+
 async fn reserve_key(
     connection: &mut PgConnection,
     scope: &str,
@@ -307,6 +340,14 @@ fn options(url: &str) -> Result<PgConnectOptions, ApiError> {
 }
 
 async fn write(pool: &PgPool) -> Result<Transaction<'_, Postgres>, ApiError> {
+    let mut tx = begin_locked(pool).await?;
+    if store_mode(&mut tx).await?.is_some() {
+        return Err(shared_lane_conflict());
+    }
+    Ok(tx)
+}
+
+async fn begin_locked(pool: &PgPool) -> Result<Transaction<'_, Postgres>, ApiError> {
     // Each statement sees commits made by the previous holder of the lock,
     // even when the server or connection default isolation differs.
     let mut tx = pool

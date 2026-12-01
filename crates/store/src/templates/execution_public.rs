@@ -9,11 +9,14 @@ pub(super) fn redact(value: &mut Execution) {
 
 impl Store {
     async fn is_template_startup_execution(&self, id: Uuid) -> Result<bool, ApiError> {
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sandbox_startups WHERE execution_id=$1)")
-            .bind(id.to_string())
-            .fetch_one(&self.pool)
-            .await
-            .map_err(db)
+        sqlx::query_scalar::<_, crate::DbFlag>(
+            "SELECT EXISTS(SELECT 1 FROM sandbox_startups WHERE execution_id=$1)",
+        )
+        .bind(id.to_string())
+        .fetch_one(&self.pool)
+        .await
+        .map(|flag| flag.0)
+        .map_err(db)
     }
 
     pub async fn redact_template_execution(&self, value: &mut Execution) -> Result<(), ApiError> {

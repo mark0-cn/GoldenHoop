@@ -47,30 +47,42 @@ pub use volumes::{
     ManagedVolumePhase, ManagedVolumeQuota, StoredManagedVolume, StoredVolumeAttachment,
 };
 
-use std::{path::Path, time::Duration};
+use std::path::Path;
+#[cfg(any(test, feature = "postgres"))]
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use goldenhoop_protocol::*;
 use goldenhoop_runtime::RuntimeHandle;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
+#[cfg(test)]
+use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{
     Row,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
+    any::{AnyConnectOptions, AnyPoolOptions},
 };
 use uuid::Uuid;
 
 // API-facing store methods share this database boundary. SQLite connection
 // configuration and migrations remain specific to the local backend.
-type MetadataDb = sqlx::Sqlite;
+type MetadataDb = sqlx::Any;
 type MetadataPool = sqlx::Pool<MetadataDb>;
-type MetadataRow = sqlx::sqlite::SqliteRow;
+type MetadataRow = sqlx::any::AnyRow;
 type MetadataTx<'c> = sqlx::Transaction<'c, MetadataDb>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MetadataBackend {
+    Sqlite,
+    #[cfg(feature = "postgres")]
+    Postgres,
+}
 
 #[derive(Clone)]
 pub struct Store {
     pub(crate) pool: MetadataPool,
     installation_id: Uuid,
+    backend: MetadataBackend,
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +153,35 @@ fn db(_error: sqlx::Error) -> ApiError {
         "persistent store operation failed",
     )
 }
+
+/// Relational flags are integer bits in both schemas. A server expression
+/// such as EXISTS can also return a native PostgreSQL boolean.
+struct DbFlag(bool);
+
+impl sqlx::Type<MetadataDb> for DbFlag {
+    fn type_info() -> sqlx::any::AnyTypeInfo {
+        <i64 as sqlx::Type<MetadataDb>>::type_info()
+    }
+
+    fn compatible(ty: &sqlx::any::AnyTypeInfo) -> bool {
+        <i64 as sqlx::Type<MetadataDb>>::compatible(ty)
+            || <bool as sqlx::Type<MetadataDb>>::compatible(ty)
+    }
+}
+
+impl<'r> sqlx::Decode<'r, MetadataDb> for DbFlag {
+    fn decode(value: sqlx::any::AnyValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
+        use sqlx::ValueRef;
+        if <bool as sqlx::Type<MetadataDb>>::compatible(&value.type_info()) {
+            return <bool as sqlx::Decode<MetadataDb>>::decode(value).map(Self);
+        }
+        match <i64 as sqlx::Decode<MetadataDb>>::decode(value)? {
+            0 => Ok(Self(false)),
+            1 => Ok(Self(true)),
+            _ => Err("relational flag is not a bit".into()),
+        }
+    }
+}
 fn encode(value: &impl Serialize) -> Result<String, ApiError> {
     serde_json::to_string(value).map_err(|_| internal())
 }
@@ -174,7 +215,10 @@ fn sandbox_row(row: &crate::MetadataRow) -> Result<StoredSandbox, ApiError> {
             .map_err(db)?
             .map(decode)
             .transpose()?,
-        ever_running: row.try_get("ever_running").map_err(db)?,
+        ever_running: row
+            .try_get::<crate::DbFlag, _>("ever_running")
+            .map_err(db)?
+            .0,
         create_operation: Uuid::parse_str(row.try_get("create_operation").map_err(db)?)
             .map_err(|_| internal())?,
     })
@@ -253,30 +297,52 @@ impl Store {
                 ));
             }
         }
-        let options = SqliteConnectOptions::new()
-            .filename(path)
-            .create_if_missing(false)
-            .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Full)
-            .foreign_keys(true)
-            .busy_timeout(Duration::from_secs(5));
-        Self::connect(options, false).await
+        let path = std::path::absolute(path).map_err(|_| internal())?;
+        let escaped = percent_encoding::utf8_percent_encode(
+            path.to_str().ok_or_else(internal)?,
+            percent_encoding::NON_ALPHANUMERIC,
+        );
+        // A path containing %, ?, #, or a Windows drive separator is data.
+        // An opaque URL avoids interpreting any part of it as the authority.
+        let url = format!("sqlite:{escaped}?mode=rw&cache=private");
+        Self::connect_sqlite(&url, false).await
     }
 
     pub async fn memory() -> Result<Self, ApiError> {
-        Self::connect(
-            SqliteConnectOptions::new()
-                .in_memory(true)
-                .foreign_keys(true),
-            true,
-        )
-        .await
+        Self::connect_sqlite("sqlite::memory:?cache=private", true).await
     }
 
-    async fn connect(options: SqliteConnectOptions, in_memory: bool) -> Result<Self, ApiError> {
+    async fn connect_sqlite(url: &str, in_memory: bool) -> Result<Self, ApiError> {
+        sqlx::any::install_default_drivers();
         // One connection per process keeps transactions predictable. SQLite WAL permits
         // the separate API and worker processes to read while the other writes.
-        let mut pool = SqlitePoolOptions::new().max_connections(1);
+        let mut pool =
+            AnyPoolOptions::new()
+                .max_connections(1)
+                .after_connect(move |connection, _| {
+                    Box::pin(async move {
+                        sqlx::query("PRAGMA foreign_keys=ON")
+                            .execute(&mut *connection)
+                            .await?;
+                        sqlx::query("PRAGMA busy_timeout=5000")
+                            .execute(&mut *connection)
+                            .await?;
+                        if !in_memory {
+                            let journal: String = sqlx::query_scalar("PRAGMA journal_mode=WAL")
+                                .fetch_one(&mut *connection)
+                                .await?;
+                            if journal.as_str() != "wal" {
+                                return Err(sqlx::Error::Protocol(
+                                    "SQLite did not enable WAL".into(),
+                                ));
+                            }
+                            sqlx::query("PRAGMA synchronous=FULL")
+                                .execute(&mut *connection)
+                                .await?;
+                        }
+                        Ok(())
+                    })
+                });
         if in_memory {
             // Cancelling an acquire during its health-check await can drop
             // the sole connection and destroy an in-memory database. SQLx
@@ -287,6 +353,7 @@ impl Store {
                 .idle_timeout(None)
                 .max_lifetime(None);
         }
+        let options: AnyConnectOptions = url.parse().map_err(db)?;
         let pool = pool.connect_with(options).await.map_err(db)?;
         let installation_id = match Self::initialize(&pool).await {
             Ok(id) => id,
@@ -301,7 +368,93 @@ impl Store {
         Ok(Self {
             pool,
             installation_id,
+            backend: MetadataBackend::Sqlite,
         })
+    }
+
+    /// Open the shared metadata store on an explicitly selected PostgreSQL
+    /// database. No SQLite connection is attempted if setup or migration fails.
+    #[cfg(feature = "postgres")]
+    pub async fn open_postgres(url: &str) -> Result<Self, ApiError> {
+        let installation_id = postgres::prepare_shared(url).await?;
+        sqlx::any::install_default_drivers();
+        let pool = AnyPoolOptions::new()
+            .max_connections(8)
+            .acquire_timeout(Duration::from_secs(10))
+            .after_connect(|connection, _| {
+                Box::pin(async {
+                    for statement in [
+                        "SET search_path TO pg_catalog, goldenhoop_control, pg_temp",
+                        "SET lock_timeout TO '10s'",
+                        "SET default_transaction_isolation TO 'repeatable read'",
+                    ] {
+                        sqlx::query(statement).execute(&mut *connection).await?;
+                    }
+                    Ok(())
+                })
+            })
+            .connect(url)
+            .await
+            .map_err(db)?;
+        let actual = sqlx::query_scalar::<_, String>(
+            "SELECT value FROM goldenhoop_control.meta WHERE key='installation_id'",
+        )
+        .fetch_one(&pool)
+        .await
+        .map_err(db)
+        .and_then(|id| Uuid::parse_str(&id).map_err(|_| internal()));
+        if actual.as_ref().ok() != Some(&installation_id) {
+            pool.close().await;
+            return Err(actual.err().unwrap_or_else(internal));
+        }
+        let store = Self {
+            pool,
+            installation_id,
+            backend: MetadataBackend::Postgres,
+        };
+        if let Err(error) = store.claim_shared_postgres().await {
+            store.close().await;
+            return Err(error);
+        }
+        Ok(store)
+    }
+
+    #[cfg(feature = "postgres")]
+    async fn claim_shared_postgres(&self) -> Result<(), ApiError> {
+        let mut tx = self.begin_write().await?;
+        let mode: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM goldenhoop_control.meta WHERE key='store_protocol'",
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        match mode.as_deref() {
+            Some(postgres::SHARED_MODE) => {}
+            Some(_) => return Err(internal()),
+            None => {
+                let open_native_boot: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM goldenhoop_control.sandboxes
+                     WHERE start_dispatch_id IS NOT NULL AND cleanup <> 'complete'",
+                )
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db)?;
+                if open_native_boot != 0 {
+                    return Err(ApiError::new(
+                        ErrorCode::Conflict,
+                        "an original native startup must be collected before switching writers",
+                    ));
+                }
+                sqlx::query(
+                    "INSERT INTO goldenhoop_control.meta(key,value) VALUES('store_protocol',$1)",
+                )
+                .bind(postgres::SHARED_MODE)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+            }
+        }
+        tx.commit().await.map_err(db)
     }
 
     async fn initialize(pool: &MetadataPool) -> Result<Uuid, ApiError> {
@@ -393,7 +546,23 @@ impl Store {
     }
 
     async fn begin_write(&self) -> Result<crate::MetadataTx<'_>, ApiError> {
-        self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)
+        match self.backend {
+            MetadataBackend::Sqlite => self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db),
+            #[cfg(feature = "postgres")]
+            MetadataBackend::Postgres => {
+                let mut tx = self
+                    .pool
+                    .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+                    .await
+                    .map_err(db)?;
+                sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1) IS NULL")
+                    .bind(postgres::CONTROL_WRITE_LOCK)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db)?;
+                Ok(tx)
+            }
+        }
     }
 
     pub async fn register_worker(&self, worker: &WorkerRegistration) -> Result<(), ApiError> {

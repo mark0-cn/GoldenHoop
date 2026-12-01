@@ -21,7 +21,8 @@ sha2.workspace = true
 subtle.workspace = true
 zeroize.workspace = true
 async-trait.workspace = true
-sqlx.workspace = true
+sqlx = { workspace = true, features = ["any"] }
+percent-encoding = "2.3"
 tokio.workspace = true
 uuid.workspace = true
 

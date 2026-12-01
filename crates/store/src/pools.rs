@@ -1,7 +1,6 @@
 //! Idle sandboxes have their original lifecycle and key, but are private
 //! until a single transaction assigns them to a public claim.
 use goldenhoop_core::{require_capability, validate_create};
-use sqlx::{Sqlite, Transaction};
 
 use super::*;
 use lifecycle::{check_quota, insert_sandbox};
@@ -11,7 +10,7 @@ const MAX_ACTIVE_POOLS: i64 = 16;
 const READY_WINDOW_MS: i64 = 5_000;
 const REFILL_INTERVAL_MS: i64 = 3_000;
 const MAX_PAGE: u32 = 50;
-type Tx<'a> = Transaction<'a, Sqlite>;
+type Tx<'a> = crate::MetadataTx<'a>;
 
 struct PoolRecord {
     spec: CreateSandboxPool,
@@ -301,7 +300,7 @@ impl Store {
     }
 
     pub async fn require_public_sandbox(&self, id: Uuid) -> Result<(), ApiError> {
-        let hidden: bool = sqlx::query_scalar(
+        let crate::DbFlag(hidden) = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM sandbox_pool_slots WHERE sandbox_id=$1 AND claimed_at IS NULL)",
         )
         .bind(id.to_string())
@@ -315,7 +314,7 @@ impl Store {
     }
 
     pub async fn require_public_pool_operation(&self, id: Uuid) -> Result<(), ApiError> {
-        let hidden: bool = sqlx::query_scalar(
+        let crate::DbFlag(hidden) = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM operations o JOIN sandbox_pool_slots p
              ON p.sandbox_id=o.resource_id WHERE o.id=$1 AND p.claimed_at IS NULL)",
         )
@@ -458,9 +457,15 @@ async fn pool_status(
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
-    let idle: u32 = row.try_get("idle").map_err(db)?;
-    let ready: u32 = row.try_get("ready").map_err(db)?;
-    let collecting: u32 = row.try_get("collecting").map_err(db)?;
+    let count = |name| -> Result<u32, ApiError> {
+        row.try_get::<i64, _>(name)
+            .map_err(db)?
+            .try_into()
+            .map_err(|_| internal())
+    };
+    let idle = count("idle")?;
+    let ready = count("ready")?;
+    let collecting = count("collecting")?;
     Ok(SandboxPool {
         id,
         spec: record.spec,

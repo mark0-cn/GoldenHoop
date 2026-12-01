@@ -23,10 +23,19 @@ fn row(value: &crate::MetadataRow) -> Result<StoredRootfsRestoration, ApiError> 
     request.validate_identity()?;
     let r = StoredRootfsRestoration {
         request,
-        dispatched: value.try_get("dispatched").map_err(db)?,
-        materialized: value.try_get("materialized").map_err(db)?,
-        active: value.try_get("active").map_err(db)?,
-        collected: value.try_get("collected").map_err(db)?,
+        dispatched: value
+            .try_get::<crate::DbFlag, _>("dispatched")
+            .map_err(db)?
+            .0,
+        materialized: value
+            .try_get::<crate::DbFlag, _>("materialized")
+            .map_err(db)?
+            .0,
+        active: value.try_get::<crate::DbFlag, _>("active").map_err(db)?.0,
+        collected: value
+            .try_get::<crate::DbFlag, _>("collected")
+            .map_err(db)?
+            .0,
         handle: value
             .try_get::<Option<&str>, _>("runtime_handle")
             .map_err(db)?
@@ -110,7 +119,7 @@ pub(super) async fn require_unreferenced(
     tx: &mut crate::MetadataTx<'_>,
     snapshot: Uuid,
 ) -> Result<(), ApiError> {
-    let retained:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM rootfs_snapshot_restorations WHERE snapshot_id=$1 AND collected=0 AND materialized=0)")
+    let crate::DbFlag(retained) = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM rootfs_snapshot_restorations WHERE snapshot_id=$1 AND collected=0 AND materialized=0)")
         .bind(snapshot.to_string()).fetch_one(&mut **tx).await.map_err(db)?;
     if retained {
         return Err(ApiError::new(

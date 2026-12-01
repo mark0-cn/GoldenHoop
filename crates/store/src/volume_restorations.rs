@@ -13,7 +13,7 @@ use volumes::{
     read_volume, require_new_volume_capacity,
 };
 
-type Transaction<'a> = sqlx::Transaction<'a, sqlx::Sqlite>;
+type Transaction<'a> = crate::MetadataTx<'a>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -96,7 +96,7 @@ async fn load(
             "volume restoration target differs from its immutable plan",
         ));
     }
-    let slots: Vec<(String, String, i64, String, bool)> = sqlx::query_as(
+    let slots: Vec<(String, String, i64, String, i64)> = sqlx::query_as(
         "SELECT volume_id,attachment_id,ordinal,mount_name,read_only FROM volume_snapshot_restore_slots WHERE target_id=$1 ORDER BY ordinal LIMIT 9",
     )
     .bind(target.to_string())
@@ -112,7 +112,7 @@ async fn load(
                     slot.attachment.to_string(),
                     ordinal as i64,
                     mount.mount_name,
-                    mount.read_only,
+                    i64::from(mount.read_only),
                 )
             },
         ))
@@ -126,7 +126,7 @@ async fn load(
             "\"{}\"",
             row.try_get::<&str, _>("phase").map_err(db)?
         ))?,
-        dispatched: row.try_get("dispatched").map_err(db)?,
+        dispatched: row.try_get::<crate::DbFlag, _>("dispatched").map_err(db)?.0,
         binding,
     }))
 }
@@ -214,9 +214,9 @@ pub(super) async fn require_attachment_owner(
     request: &ManagedVolumeAttachment,
 ) -> Result<(), ApiError> {
     let target = request.target.to_string();
-    let allowed: bool = sqlx::query_scalar("SELECT CASE WHEN EXISTS(SELECT 1 FROM volume_snapshot_restorations WHERE target_id=$1) THEN EXISTS(SELECT 1 FROM volume_snapshot_restore_slots s JOIN volume_snapshot_restorations r USING(target_id) WHERE s.target_id=$2 AND s.volume_id=$3 AND s.attachment_id=$4 AND s.mount_name=$5 AND s.read_only=$6 AND r.phase='materialized') ELSE NOT EXISTS(SELECT 1 FROM volume_snapshot_restore_slots s JOIN volume_snapshot_restorations r USING(target_id) WHERE s.volume_id=$7 AND r.phase<>'active') END")
+    let crate::DbFlag(allowed) = sqlx::query_scalar("SELECT CASE WHEN EXISTS(SELECT 1 FROM volume_snapshot_restorations WHERE target_id=$1) THEN EXISTS(SELECT 1 FROM volume_snapshot_restore_slots s JOIN volume_snapshot_restorations r USING(target_id) WHERE s.target_id=$2 AND s.volume_id=$3 AND s.attachment_id=$4 AND s.mount_name=$5 AND s.read_only=$6 AND r.phase='materialized') ELSE NOT EXISTS(SELECT 1 FROM volume_snapshot_restore_slots s JOIN volume_snapshot_restorations r USING(target_id) WHERE s.volume_id=$7 AND r.phase<>'active') END")
         .bind(&target).bind(&target).bind(request.volume.volume.to_string()).bind(request.attachment.to_string())
-        .bind(&request.mount_name).bind(request.read_only).bind(request.volume.volume.to_string())
+        .bind(&request.mount_name).bind(i64::from(request.read_only)).bind(request.volume.volume.to_string())
         .fetch_one(&mut **tx).await.map_err(db)?;
     if !allowed {
         return Err(invalid(
@@ -239,8 +239,8 @@ pub(super) async fn discarded_before_mounts(
     tx: &mut Transaction<'_>,
     target: Uuid,
 ) -> Result<bool, ApiError> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM volume_snapshot_restorations WHERE target_id=$1 AND phase='discarded')")
-        .bind(target.to_string()).fetch_one(&mut **tx).await.map_err(db)
+    sqlx::query_scalar::<_, crate::DbFlag>("SELECT EXISTS(SELECT 1 FROM volume_snapshot_restorations WHERE target_id=$1 AND phase='discarded')")
+        .bind(target.to_string()).fetch_one(&mut **tx).await.map(|flag| flag.0).map_err(db)
 }
 
 impl Store {
@@ -409,7 +409,7 @@ impl Store {
             insert_volume_reservation(&mut tx, &slot.volume).await?;
             sqlx::query("INSERT INTO volume_snapshot_restore_slots(volume_id,target_id,attachment_id,ordinal,mount_name,read_only) VALUES($1,$2,$3,$4,$5,$6)")
                 .bind(mount.volume_id.to_string()).bind(target.to_string()).bind(slot.attachment.to_string())
-                .bind(index as i64).bind(&mount.mount_name).bind(mount.read_only).execute(&mut *tx).await.map_err(db)?;
+                .bind(index as i64).bind(&mount.mount_name).bind(i64::from(mount.read_only)).execute(&mut *tx).await.map_err(db)?;
         }
         tx.commit().await.map_err(db)?;
         Ok(SnapshotRestored {
@@ -523,7 +523,7 @@ impl Store {
                 )
                 .bind(encode(receipt.reference())?)
                 .bind(if boot { "ready" } else { "deleting" })
-                .bind(!boot)
+                .bind(i64::from(!boot))
                 .bind(slot.volume.volume.to_string())
                 .execute(&mut *tx)
                 .await
@@ -682,7 +682,7 @@ impl Store {
                 .await?;
             }
             Phase::Materialized => {
-                let mounts_open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM managed_volume_attachments WHERE target_id=$1 AND closed=0)")
+                let crate::DbFlag(mounts_open) = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM managed_volume_attachments WHERE target_id=$1 AND closed=0)")
                     .bind(target.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
                 if mounts_open {
                     return Err(invalid(

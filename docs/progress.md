@@ -63,8 +63,33 @@ also verified the volume writer, original pool claim, append-only audit
 and credential collection guards. Use
 `GOLDENHOOP_TEST_CONTROL_POSTGRES_LEGACY_URL` for the dedicated v2 fixture
 and run `schema::postgres_control_upgrade_from_v2` with `--ignored --exact`.
-The SQL prepares verify statement compatibility; the public store's
-connection and row handling still need to select and verify PostgreSQL.
+These SQL prepares verify statement compatibility independently of
+connection selection and row decoding.
+
+The shared `Store` now opens either engine. SQLite keeps its existing
+private file, WAL, foreign keys and immediate write transaction. The
+PostgreSQL connection uses the same advisory write lock as the migration
+and native control adapter. PostgreSQL reads inside a transaction keep
+one snapshot. A database cannot switch protocols while it has an
+uncollected native startup ticket, and a native adapter already open at
+cutover cannot write after the new protocol owns the database.
+
+The same store contract exercised worker registration, concurrent
+idempotent creation, quota rollback, state observations, batch creation,
+termination and audit on SQLite and PostgreSQL. The SQLite case also
+reopened a path with spaces, percent signs, a hash and Unicode. After a
+PostgreSQL process kill, a new connection read the original completed
+operation by its idempotency key and the former writer was still refused.
+The 140 storage regression tests, all five explicit PostgreSQL fixture
+tests, strict store lint and the default control build passed. Test-owned
+database containers and volumes were removed.
+The PostgreSQL contract and recovery cases use a third disposable
+database via `GOLDENHOOP_TEST_CONTROL_POSTGRES_SHARED_URL`, with tests
+`shared::postgres_shared_contract` and `shared::postgres_shared_recovery`
+run separately around the database restart using `--ignored --exact`.
+The `goldenhoopd` API and worker launch configuration still selects
+SQLite. The worker's process ownership and cluster artifact configuration
+must be connected and verified before exposing PostgreSQL deployments.
 
 The public store now uses numbered bind parameters in its 405
 parameterized queries and one entry point for its 136 write transactions.

@@ -10,8 +10,8 @@ fn context_row(row: &crate::MetadataRow) -> Result<StoredCodeContext, ApiError> 
     ))?;
     Ok(StoredCodeContext {
         context,
-        dispatched: row.try_get("dispatched").map_err(db)?,
-        ever_ready: row.try_get("ever_ready").map_err(db)?,
+        dispatched: row.try_get::<crate::DbFlag, _>("dispatched").map_err(db)?.0,
+        ever_ready: row.try_get::<crate::DbFlag, _>("ever_ready").map_err(db)?.0,
         cursor: row
             .try_get::<i64, _>("cursor")
             .map_err(db)?
@@ -28,8 +28,11 @@ fn run_row(row: &crate::MetadataRow) -> Result<StoredCodeRun, ApiError> {
     Ok(StoredCodeRun {
         run: decode(row.try_get("payload").map_err(db)?)?,
         spec: decode(row.try_get("spec").map_err(db)?)?,
-        dispatched: row.try_get("dispatched").map_err(db)?,
-        cancel_requested: row.try_get("cancel_requested").map_err(db)?,
+        dispatched: row.try_get::<crate::DbFlag, _>("dispatched").map_err(db)?.0,
+        cancel_requested: row
+            .try_get::<crate::DbFlag, _>("cancel_requested")
+            .map_err(db)?
+            .0,
     })
 }
 async fn load(tx: &mut crate::MetadataTx<'_>, id: Uuid) -> Result<StoredCodeContext, ApiError> {
@@ -299,7 +302,7 @@ impl Store {
             .map_err(db)?
             .ok_or_else(|| not_found("code run"))?;
         let run = run_row(&row)?;
-        if !row.try_get::<bool, _>("settled").map_err(db)? {
+        if !row.try_get::<crate::DbFlag, _>("settled").map_err(db)?.0 {
             let mut context = load(&mut tx, run.run.context_id).await?.context;
             close_intent(&mut tx, &mut context).await?;
         }

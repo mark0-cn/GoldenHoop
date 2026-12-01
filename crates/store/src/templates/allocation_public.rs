@@ -4,7 +4,7 @@ use super::*;
 impl Store {
     pub async fn redact_template_sandbox(&self, value: &mut Sandbox) -> Result<(), ApiError> {
         if value.reason.is_some() {
-            let allocated: bool = sqlx::query_scalar(
+            let crate::DbFlag(allocated) = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM template_allocations WHERE target_id=$1 UNION ALL SELECT 1 FROM sandbox_startups WHERE target_id=$2)",
             )
             .bind(value.id.to_string())
@@ -55,7 +55,7 @@ impl Store {
         target: Uuid,
     ) -> Result<Option<StoredTemplateAllocation>, ApiError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
-        let present: bool = sqlx::query_scalar(
+        let crate::DbFlag(present) = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM template_allocations WHERE target_id=$1)",
         )
         .bind(target.to_string())

@@ -1,5 +1,5 @@
 use super::*;
-type Transaction<'a> = sqlx::Transaction<'a, sqlx::Sqlite>;
+type Transaction<'a> = crate::MetadataTx<'a>;
 
 fn optional_json(
     row: &crate::MetadataRow,
@@ -61,11 +61,17 @@ pub(crate) async fn load_volume(
             "\"{}\"",
             row.try_get::<&str, _>("phase").map_err(db)?
         ))?,
-        dispatched: row.try_get("dispatched").map_err(db)?,
+        dispatched: row.try_get::<crate::DbFlag, _>("dispatched").map_err(db)?.0,
         reference: optional_json(&row, "reference")?,
-        delete_requested: row.try_get("delete_requested").map_err(db)?,
-        delete_dispatched: row.try_get("delete_dispatched").map_err(db)?,
-        reserved: row.try_get("reserved").map_err(db)?,
+        delete_requested: row
+            .try_get::<crate::DbFlag, _>("delete_requested")
+            .map_err(db)?
+            .0,
+        delete_dispatched: row
+            .try_get::<crate::DbFlag, _>("delete_dispatched")
+            .map_err(db)?
+            .0,
+        reserved: row.try_get::<crate::DbFlag, _>("reserved").map_err(db)?.0,
         collection: optional_json(&row, "collection")?,
         created_at: row
             .try_get::<&str, _>("created_at")
@@ -137,10 +143,10 @@ pub(super) async fn load_attachment(
         .ok_or_else(|| conflict("attachment has no original backing"))?;
     let value = StoredVolumeAttachment {
         request,
-        dispatched: row.try_get("dispatched").map_err(db)?,
-        attached: row.try_get("attached").map_err(db)?,
-        closing: row.try_get("closing").map_err(db)?,
-        closed: row.try_get("closed").map_err(db)?,
+        dispatched: row.try_get::<crate::DbFlag, _>("dispatched").map_err(db)?.0,
+        attached: row.try_get::<crate::DbFlag, _>("attached").map_err(db)?.0,
+        closing: row.try_get::<crate::DbFlag, _>("closing").map_err(db)?.0,
+        closed: row.try_get::<crate::DbFlag, _>("closed").map_err(db)?.0,
         receipt: optional_json(&row, "receipt")?,
         collection: optional_json(&row, "collection")?,
         created_at: row
@@ -156,7 +162,7 @@ pub(super) async fn load_attachment(
         || request.volume.volume.to_string() != row.try_get::<&str, _>("volume_id").map_err(db)?
         || request.target.to_string() != row.try_get::<&str, _>("target_id").map_err(db)?
         || request.mount_name != row.try_get::<&str, _>("mount_name").map_err(db)?
-        || request.read_only != row.try_get::<bool, _>("read_only").map_err(db)?
+        || request.read_only != row.try_get::<crate::DbFlag, _>("read_only").map_err(db)?.0
         || sha != row.try_get::<&str, _>("request_sha256").map_err(db)?
         || value.attached && !value.dispatched
         || value.attached != value.receipt.is_some()
@@ -181,7 +187,7 @@ pub(super) async fn require_closed_attachments(
     id: Uuid,
     installation: Uuid,
 ) -> Result<(), ApiError> {
-    let open: bool = sqlx::query_scalar(
+    let crate::DbFlag(open) = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM managed_volume_attachments WHERE volume_id=$1 AND closed=0)",
     )
     .bind(id.to_string())

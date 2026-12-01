@@ -38,7 +38,7 @@ async fn save_run(
     sqlx::query("UPDATE code_runs SET state=$1,payload=$2,settled=$3 WHERE id=$4")
         .bind(tag(&run.state)?)
         .bind(encode(run)?)
-        .bind(settled)
+        .bind(i64::from(settled))
         .bind(run.id.to_string())
         .execute(&mut **tx)
         .await
@@ -195,7 +195,7 @@ impl Store {
             .map_err(db)?
             .ok_or_else(|| not_found("code run"))?;
         let mut run = run_row(&row)?.run;
-        if row.try_get::<bool, _>("settled").map_err(db)? {
+        if row.try_get::<crate::DbFlag, _>("settled").map_err(db)?.0 {
             tx.commit().await.map_err(db)?;
             return Ok(());
         }
@@ -377,7 +377,7 @@ impl Store {
                     if !stored.ever_ready
                         || !previous.dispatched
                         || previous.run.state != CodeRunState::Pending
-                        || row.try_get::<bool, _>("settled").map_err(db)?
+                        || row.try_get::<crate::DbFlag, _>("settled").map_err(db)?.0
                         || run.id != run_id
                         || run.context_id != id
                         || run.state != CodeRunState::Running
@@ -407,7 +407,7 @@ impl Store {
                         .ok_or_else(|| invalid("run completion lacks run identity"))?;
                     let row = run_record(&mut tx, id, run_id).await?;
                     let previous = run_row(&row)?;
-                    if row.try_get::<bool, _>("settled").map_err(db)?
+                    if row.try_get::<crate::DbFlag, _>("settled").map_err(db)?.0
                         || row
                             .try_get::<Option<String>, _>("pending_result")
                             .map_err(db)?
@@ -558,7 +558,7 @@ impl Store {
                             let run = run_row(row)?;
                             let used: i64 = row.try_get("output_bytes").map_err(db)?;
                             if run.run.started_at.is_none()
-                                || row.try_get::<bool, _>("settled").map_err(db)?
+                                || row.try_get::<crate::DbFlag, _>("settled").map_err(db)?.0
                                 || row
                                     .try_get::<Option<String>, _>("pending_result")
                                     .map_err(db)?
@@ -600,7 +600,7 @@ impl Store {
                             .as_ref()
                             .ok_or_else(|| invalid("run truncation lacks run identity"))?;
                         let mut run = run_row(row)?.run;
-                        if row.try_get::<bool, _>("settled").map_err(db)? {
+                        if row.try_get::<crate::DbFlag, _>("settled").map_err(db)?.0 {
                             return Err(invalid("settled run output is immutable"));
                         }
                         run.output_truncated = true;
@@ -633,7 +633,7 @@ impl Store {
         sqlx::query("UPDATE code_contexts SET cursor=$1,event_cursor=$2,ever_ready=$3 WHERE id=$4")
             .bind(stored.cursor as i64)
             .bind(cursor as i64)
-            .bind(stored.ever_ready)
+            .bind(i64::from(stored.ever_ready))
             .bind(id.to_string())
             .execute(&mut *tx)
             .await

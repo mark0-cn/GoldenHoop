@@ -39,8 +39,8 @@ async fn insert_attachment(
             "volume attachment quota exceeded",
         ));
     }
-    let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM managed_volume_attachments WHERE closed=0 AND ((volume_id=$1 AND (read_only=0 OR $2=0 OR target_id=$3)) OR (target_id=$4 AND mount_name=$5)))")
-        .bind(request.volume.volume.to_string()).bind(request.read_only).bind(target.to_string())
+    let crate::DbFlag(busy) = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM managed_volume_attachments WHERE closed=0 AND ((volume_id=$1 AND (read_only=0 OR $2=0 OR target_id=$3)) OR (target_id=$4 AND mount_name=$5)))")
+        .bind(request.volume.volume.to_string()).bind(i64::from(request.read_only)).bind(target.to_string())
         .bind(&request.mount_name).fetch_one(&mut **tx).await.map_err(db)?;
     if busy {
         return Err(conflict(
@@ -48,7 +48,7 @@ async fn insert_attachment(
         ));
     }
     sqlx::query("INSERT INTO managed_volume_attachments(id,volume_id,target_id,mount_name,read_only,request_sha256,request,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-        .bind(id.to_string()).bind(request.volume.volume.to_string()).bind(target.to_string()).bind(&request.mount_name).bind(request.read_only)
+        .bind(id.to_string()).bind(request.volume.volume.to_string()).bind(target.to_string()).bind(&request.mount_name).bind(i64::from(request.read_only))
         .bind(request.fingerprint()?).bind(encode(&request)?).bind(Utc::now().to_rfc3339()).execute(&mut **tx).await.map_err(db)?;
     load_attachment(tx, id, installation).await
 }
