@@ -37,6 +37,7 @@ mod execution;
 mod kata_lifecycle;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use kata_lifecycle::KataNodeKey;
+pub(crate) mod nvidia_admission;
 mod termination;
 #[cfg(test)]
 mod tests;

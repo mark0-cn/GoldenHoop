@@ -5,15 +5,17 @@ import json
 from pathlib import Path
 import platform
 import re
+import subprocess
 from types import SimpleNamespace
 
 from kubernetes_bundle import Bundle
 from kubernetes_nvidia_public_contract import Api, Contract, read_bounded, require, source_files
 from kubernetes_nvidia_recovery_contract import OwnedWorker, RecoveryContract
-from nvidia_stage_report import BASE_SOURCE, CHECKER, RECOVERY_SOURCE, RUN_SOURCE, verify_report
+from nvidia_stage_report import BASE_SOURCE, CHECKER, OPERATOR, RECOVERY_SOURCE, RUN_SOURCE, verify_report
 
 
-PATHS = {"archive", "bundle", "runtime_config", "token_file", "postgres_url_file", "observer_kubeconfig"}
+PATHS = {"archive", "bundle", "runtime_config", "token_file", "postgres_url_file",
+         "observer_kubeconfig", "operator_kubeconfig"}
 STRINGS = {"installation", "node", "api_url", "image", "kube_context"}
 
 
@@ -46,6 +48,22 @@ def run(args, bundle, api):
             worker.health(False, 50)
 
 
+def admission(args, bundle):
+    runtime = json.loads(read_bounded(args.runtime_config, 1024 * 1024))
+    scope = Path(runtime["scope"])
+    writer = Path(runtime["writerKubeconfig"])
+    require(scope.is_absolute() and writer.is_absolute(), "NVIDIA admission requires the candidate's absolute runtime paths")
+    program = bundle.file(OPERATOR)
+    result = subprocess.run(
+        [str(program), "verify-nvidia-admission", "--scope", str(scope), "--writer-kubeconfig", str(writer),
+         "--operator-kubeconfig", str(args.operator_kubeconfig)],
+        capture_output=True, timeout=95, check=False,
+    )
+    require(result.returncode == 0 and 0 < len(result.stdout) <= 32 * 1024,
+            "the candidate operator did not confirm server-side NVIDIA admission")
+    return {"operator_sha256": bundle.file_hashes[OPERATOR], "receipt": json.loads(result.stdout)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
@@ -68,6 +86,7 @@ def main():
     extra = tuple(sorted(RUN_SOURCE - BASE_SOURCE))
     fingerprints = source_files(revision, extra)
     api = Api(args.api_url, read_bounded(args.token_file, 1024).decode("ascii").strip())
+    admission_proof = admission(args, bundle)
     lifecycle, recovery = run(args, bundle, api)
     require(source_files(bundle.revision, extra) == fingerprints, "NVIDIA acceptance source files changed")
     lifecycle["source_files_sha256"] = {path: fingerprints[path] for path in BASE_SOURCE}
@@ -76,7 +95,7 @@ def main():
               "source_commit": revision, "m6_stage_run": options.stage_run,
               "m6_stage_attempt": options.stage_attempt, "source_files_sha256": fingerprints,
               "candidate_archive_sha256": bundle.archive_sha256, "checker_sha256": bundle.file_hashes[CHECKER],
-              "image": args.image, "lifecycle": lifecycle, "recovery": recovery}
+              "image": args.image, "admission": admission_proof, "lifecycle": lifecycle, "recovery": recovery}
     raw = (json.dumps(report, indent=2, sort_keys=True) + "\n").encode()
     verify_report(raw, repo=Path(__file__).resolve().parents[1], revision=revision, repository=repository,
                   stage_run_id=options.stage_run,

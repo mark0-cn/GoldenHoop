@@ -470,6 +470,10 @@ pub(crate) async fn prove_admission(
     Ok(pods.create(&params, gated).await?)
 }
 
+pub(crate) fn nvidia_shape_denied(scope: &Scope, response: &kube::core::Status) -> bool {
+    denied_by(scope, response, GPU_SHAPE_REQUIRED)
+}
+
 pub(crate) fn gate_denied(scope: &Scope, response: &kube::core::Status) -> bool {
     denied_by(scope, response, GATE_REQUIRED)
 }

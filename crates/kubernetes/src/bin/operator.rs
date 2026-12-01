@@ -5,7 +5,7 @@ use goldenhoop_kubernetes::{
     KubernetesVolumeScope, NodeVmScope, Scope, allocation_crd, control_admission, control_rbac,
     firecracker_installation_manifests, kata_detached_cni, node_reader_rbac, operator_admission,
     operator_network_policy, operator_rbac, pod_installation_manifests, run_operator,
-    volume_admission, volume_writer_rbac,
+    verify_nvidia_admission, volume_admission, volume_writer_rbac,
 };
 use kube::{
     Client, Config,
@@ -75,6 +75,19 @@ enum Command {
         #[arg(long)]
         scope: PathBuf,
     },
+    /// Check the installed NVIDIA writer and operator policies with server dry-runs.
+    VerifyNvidiaAdmission {
+        #[arg(long)]
+        scope: PathBuf,
+        #[arg(long)]
+        writer_kubeconfig: PathBuf,
+        #[arg(long)]
+        operator_kubeconfig: PathBuf,
+        #[arg(long)]
+        writer_context: Option<String>,
+        #[arg(long)]
+        operator_context: Option<String>,
+    },
     /// Print the dedicated workload namespace's default-deny NetworkPolicy.
     NetworkPolicy {
         #[arg(long)]
@@ -108,6 +121,17 @@ struct ExitRoutes {
     key: PathBuf,
 }
 
+async fn explicit_config(path: PathBuf, context: Option<String>) -> Result<Config, Box<dyn Error>> {
+    Ok(Config::from_custom_kubeconfig(
+        Kubeconfig::read_from(path)?,
+        &KubeConfigOptions {
+            context,
+            ..KubeConfigOptions::default()
+        },
+    )
+    .await?)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     // A multi-package build can enable both rustls providers. Choose the
@@ -123,14 +147,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             kubeconfig,
             context,
         } => {
-            let config = Config::from_custom_kubeconfig(
-                Kubeconfig::read_from(kubeconfig)?,
-                &KubeConfigOptions {
-                    context: Some(context),
-                    ..KubeConfigOptions::default()
-                },
-            )
-            .await?;
+            let config = explicit_config(kubeconfig, Some(context)).await?;
             if config.cluster_url.scheme_str() != Some("https") || config.accept_invalid_certs {
                 return Err(
                     "installation requires a certificate-verified Kubernetes context".into(),
@@ -174,6 +191,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Command::ControlRbac { scope } => {
             let scope: Scope = serde_json::from_slice(&fs::read(scope)?)?;
             println!("{}", serde_json::to_string_pretty(&control_rbac(&scope)?)?);
+        }
+        Command::VerifyNvidiaAdmission {
+            scope,
+            writer_kubeconfig,
+            operator_kubeconfig,
+            writer_context,
+            operator_context,
+        } => {
+            let scope = serde_json::from_slice::<Scope>(&fs::read(scope)?)?;
+            let writer = explicit_config(writer_kubeconfig, writer_context).await?;
+            let operator = explicit_config(operator_kubeconfig, operator_context).await?;
+            let receipt = Box::pin(verify_nvidia_admission(scope, writer, operator)).await?;
+            println!("{}", serde_json::to_string_pretty(&receipt)?);
         }
         Command::VolumeWriterRbac { scope } => {
             let scope: KubernetesVolumeScope = serde_json::from_slice(&fs::read(scope)?)?;

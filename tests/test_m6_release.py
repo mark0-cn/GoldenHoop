@@ -212,6 +212,12 @@ class ReleasePromotion(unittest.TestCase):
             packet = nvidia.pack_evidence(bad, sign(root / "empty-device", bad, root / "lab"))
             with self.assertRaisesRegex(ValueError, "no positive CUDA allocation"):
                 release.prepare(repo, incoming, index, root / "no-device", packet, lab)
+            wrong_guard = json.loads(raw)
+            wrong_guard["admission"]["receipt"]["outcomes"]["gpu_on_guard"] = "accepted"
+            bad = json.dumps(wrong_guard).encode()
+            packet = nvidia.pack_evidence(bad, sign(root / "wrong-guard", bad, root / "lab"))
+            with self.assertRaisesRegex(ValueError, "server admission or original device-binding"):
+                release.prepare(repo, incoming, index, root / "unverified-admission", packet, lab)
 
             output = root / "stable"
             digest = release.prepare(repo, incoming, index, output, nvidia.pack_evidence(raw, signature), lab)
@@ -312,8 +318,18 @@ def synthetic_nvidia_report(repo, index, candidate):
                 "original_execution": before["execution"], "original_cuda": before["cuda"],
                 "recovered_execution": after["execution"], "recovered_cuda": after["cuda"],
                 "new_gpu_disabled_on_recovery": True}
+    verified_scope = lifecycle["private"]
+    admission = {key: verified_scope[key] for key in (
+        "installationId", "namespace", "namespaceUid", "runtimeClass", "runtimeClassUid", "image",
+    )}
+    admission.update(protocol=1, maxDevices=1, kubernetesVersion="v1.36.4",
+                     outcomes={"original_gpu_pod": "accepted_with_gate", "cpu_only_pod": "accepted_without_devices",
+                               "allocation_above_limit": "admission_denied", "pod_above_limit": "admission_denied",
+                               "gpu_on_guard": "admission_denied", "missing_gpu_binding": "denied_before_scheduling",
+                               "dry_run_objects_absent": "confirmed"})
     return {**binding, "contract": "goldenhoop-nvidia-stage", "repository": index["repository"],
             "source_files_sha256": sources, "m6_stage_run": "71", "m6_stage_attempt": 2, "image": image,
+            "admission": {"operator_sha256": candidate["files_sha256"][nvidia.OPERATOR], "receipt": admission},
             "lifecycle": lifecycle, "recovery": recovery}
 
 
