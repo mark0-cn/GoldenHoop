@@ -171,7 +171,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         /// Verify deletion on this node, using the original trusted witness from stdin.
         ConfirmKataCollection(KataRoute),
         /// Send one typed agent RPC supplied on stdin to its original Pod.
-        AgentRpc(WorkloadRoute),
+        AgentRpc {
+            #[command(flatten)]
+            route: WorkloadRoute,
+            #[cfg(target_arch = "x86_64")]
+            /// Require the released Kata VM and its registered node.
+            #[arg(long)]
+            kata: bool,
+        },
     }
 
     let args = Args::parse();
@@ -302,7 +309,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
             println!("{}", serde_json::to_string(&collected)?);
         }
-        Action::AgentRpc(route) => {
+        Action::AgentRpc {
+            route,
+            #[cfg(target_arch = "x86_64")]
+            kata,
+        } => {
             let mut bytes = Vec::new();
             std::io::stdin()
                 .lock()
@@ -312,10 +323,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("agent request exceeds supported size".into());
             }
             let request = serde_json::from_slice(&bytes)?;
-            let reply = route
-                .router(reader)?
-                .agent_rpc(&route.allocation, route.pod_uid, &request)
-                .await?;
+            let router = route.router(reader)?;
+            let normal = || router.agent_rpc(&route.allocation, route.pod_uid, &request);
+            #[cfg(target_arch = "x86_64")]
+            let reply = if kata {
+                router
+                    .kata_agent_rpc(&route.allocation, route.pod_uid, &request)
+                    .await?
+            } else {
+                normal().await?
+            };
+            #[cfg(not(target_arch = "x86_64"))]
+            let reply = normal().await?;
             println!("{}", serde_json::to_string(&reply)?);
         }
     }

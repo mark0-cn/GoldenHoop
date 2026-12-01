@@ -45,6 +45,8 @@ struct WorkerConfig {
     active_agents: Semaphore,
     #[cfg(target_arch = "x86_64")]
     kata: Option<KataNodeConfiguration>,
+    #[cfg(target_arch = "x86_64")]
+    certificate_sha256: std::sync::OnceLock<[u8; 32]>,
 }
 
 impl NodeWorker {
@@ -74,6 +76,8 @@ impl NodeWorker {
             active_agents: Semaphore::new(2),
             #[cfg(target_arch = "x86_64")]
             kata: None,
+            #[cfg(target_arch = "x86_64")]
+            certificate_sha256: std::sync::OnceLock::new(),
         })))
     }
 
@@ -111,6 +115,10 @@ impl NodeWorker {
         node_key_pem: &[u8],
         stop: impl Future<Output = ()>,
     ) -> Result<(), tonic::transport::Error> {
+        #[cfg(target_arch = "x86_64")]
+        if let Ok(certificate) = CertificateDer::from_pem_slice(node_certificate_pem) {
+            let _ = self.0.certificate_sha256.set(thumbprint(&certificate));
+        }
         // Tonic's TLS listener uses the process provider. Select ring when the
         // binary has not already selected one, including workspace builds
         // where another crate also enables the AWS-LC feature.
@@ -608,16 +616,29 @@ impl NodeWorker {
             || input.payload.is_empty()
             || input.payload.len() >= AGENT_FRAME_LIMIT
             || input.payload.contains(&b'\n')
-            || serde_json::from_slice::<AgentRequest>(&input.payload).is_err()
         {
             return Err(Status::invalid_argument("invalid agent request"));
         }
+        let typed: AgentRequest = serde_json::from_slice(&input.payload)
+            .map_err(|_| Status::invalid_argument("invalid agent request"))?;
+        if input.require_kata && !kata_agent_request(&typed) {
+            return Err(Status::permission_denied(
+                "unsupported Kata supervisor request",
+            ));
+        }
+        drop(typed);
         let config = &self.0;
         let _slot = config
             .active_agents
             .try_acquire()
             .map_err(|_| Status::resource_exhausted("agent request limit in use"))?;
         let endpoint = timeout(PLACEMENT_BUDGET, async {
+            if input.require_kata {
+                #[cfg(target_arch = "x86_64")]
+                return self.kata_agent_endpoint(&input).await;
+                #[cfg(not(target_arch = "x86_64"))]
+                return Err(NodeExecError::OriginalUnavailable);
+            }
             let target = config
                 .reader
                 .agent_target(&input.allocation, &input.pod_uid)
@@ -635,7 +656,7 @@ impl NodeWorker {
             }
             let mut cri = Cri::connect(&config.socket).await?;
             cri.check_agent_target(&target).await?;
-            let endpoint = cri.agent_endpoint(&target).await?;
+            let endpoint = cri.agent_endpoint(&target.container_id).await?;
             // Obtaining the token did not dispatch. Recheck before using it.
             let current = config
                 .reader
@@ -680,6 +701,83 @@ impl NodeWorker {
             allocation_uid: input.allocation_uid,
         }))
     }
+
+    #[cfg(target_arch = "x86_64")]
+    async fn kata_agent_endpoint(&self, input: &AgentCall) -> Result<String, NodeExecError> {
+        use crate::kata::{KataQemuWorkload, confirm_kata_started};
+
+        let unavailable = || NodeExecError::OriginalUnavailable;
+        let config = &self.0;
+        let paths = config.kata.as_ref().ok_or_else(unavailable)?;
+        let uid = workload_uid(&input.pod_uid).ok_or_else(unavailable)?;
+        let target = config
+            .reader
+            .kata_agent_target(&input.allocation, uid)
+            .await?;
+        if target.key.node != config.node
+            || target.key.allocation_uid != input.allocation_uid
+            || target.container_id != input.container_id
+            || config
+                .certificate_sha256
+                .get()
+                .is_none_or(|pin| target.binding.certificate_sha256 != hex::encode(pin))
+        {
+            return Err(unavailable());
+        }
+        let workload = || KataQemuWorkload {
+            node: config.node.clone(),
+            pod: input.allocation.clone(),
+            pod_uid: uid,
+            runtime_class: target.runtime_class.clone(),
+            qemu_binary: paths.qemu_binary.clone(),
+            shim_binary: paths.shim_binary.clone(),
+        };
+        let prove_vm = async || {
+            let observed = confirm_kata_started(
+                &config.reader,
+                &config.socket,
+                workload(),
+                &target.binding.vm,
+            )
+            .await
+            .map_err(|_| unavailable())?;
+            if observed != target.container_id {
+                return Err(unavailable());
+            }
+            Ok(())
+        };
+        prove_vm().await?;
+        let mut cri = Cri::connect(&config.socket).await?;
+        let endpoint = cri.agent_endpoint(&target.container_id).await?;
+        // The stream has not been consumed. Verify the same original VM and
+        // exact allocation again before using the one-use CRI endpoint.
+        prove_vm().await?;
+        if config
+            .reader
+            .kata_agent_target(&input.allocation, uid)
+            .await?
+            != target
+            || Utc::now() + TimeDelta::seconds(16) >= target.expires_at
+        {
+            return Err(unavailable());
+        }
+        Ok(endpoint)
+    }
+}
+
+fn kata_agent_request(request: &AgentRequest) -> bool {
+    matches!(
+        request,
+        AgentRequest::Ping
+            | AgentRequest::Start { .. }
+            | AgentRequest::Inspect { .. }
+            | AgentRequest::Events { .. }
+            | AgentRequest::Cancel { .. }
+            | AgentRequest::WriteFile { .. }
+            | AgentRequest::ReadFile { .. }
+            | AgentRequest::ListFiles { .. }
+            | AgentRequest::RemoveFile { .. }
+    )
 }
 
 /// A worker process can restart without changing this identity. A different

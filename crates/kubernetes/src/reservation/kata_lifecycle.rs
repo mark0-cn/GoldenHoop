@@ -1,6 +1,6 @@
 //! Lifecycle of the one original Pod and its witnessed Kata runtime epoch.
 use crate::node_route::{KataReply, KataStep};
-use chrono::TimeDelta;
+use chrono::{DateTime, TimeDelta};
 
 use super::*;
 
@@ -12,6 +12,15 @@ pub(crate) struct KataNodeKey {
     pub(crate) generation: u64,
     pub(crate) pod_uid: Uuid,
     pub(crate) node: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct KataAgentTarget {
+    pub(crate) key: KataNodeKey,
+    pub(crate) binding: KataVmBinding,
+    pub(crate) runtime_class: String,
+    pub(crate) container_id: String,
+    pub(crate) expires_at: DateTime<Utc>,
 }
 
 impl KataNodeKey {
@@ -36,6 +45,77 @@ impl KataNodeKey {
 }
 
 impl Reconciler {
+    /// Read the operator's released supervisor identity. The node must still
+    /// corroborate it with the actual CRI and VM before dispatch.
+    pub(crate) async fn kata_agent_target(
+        &self,
+        name: &str,
+        uid: Uuid,
+    ) -> Result<KataAgentTarget, ReconcileError> {
+        if !dns_name(name) || uid.is_nil() {
+            return Err(ReconcileError::Intent);
+        }
+        let namespace = self.bound_namespace().await?;
+        let allocation =
+            Api::<PodAllocation>::namespaced(self.client.clone(), &self.scope.namespace)
+                .get(name)
+                .await?;
+        let intent = Intent::new(&allocation, &self.scope, name)?;
+        let status = allocation.status.as_ref().ok_or(ReconcileError::Intent)?;
+        let key = KataNodeKey::read(&allocation).ok_or(ReconcileError::Ownership)?;
+        let binding = status
+            .kata_binding
+            .as_ref()
+            .ok_or(ReconcileError::Ownership)?;
+        let container_id = status
+            .kata_workload_id
+            .as_deref()
+            .filter(|id| native_id(id))
+            .ok_or(ReconcileError::Ownership)?;
+        if !allocation.spec.managed_kata()
+            || !allocation.spec.supervised_agent
+            || !allocation.finalizers().iter().any(|f| f == FINALIZER)
+            || status.phase != AllocationPhase::Released
+            || status.kata_collection.is_some()
+            || status.native_binding.is_some()
+            || status.termination.is_some()
+            || namespace.metadata.deletion_timestamp.is_some()
+            || allocation.metadata.deletion_timestamp.is_some()
+            || Utc::now() >= allocation.spec.expires_at
+            || key.pod_uid != uid
+            || binding.vm.pod_uid != uid
+            || binding.vm.installation_id != self.scope.installation_id
+            || binding.vm.namespace_uid != self.scope.namespace_uid
+            || binding.vm.node != key.node
+            || binding.vm.pod != name
+            || binding.vm.runtime_class != allocation.spec.runtime_class
+            || binding.vm.runtime_class_uid != allocation.spec.runtime_class_uid
+            || binding.vm.init_container_id == container_id
+            || !native_id(&binding.certificate_sha256)
+        {
+            return Err(ReconcileError::Ownership);
+        }
+        self.verify_class(&allocation.spec).await?;
+        let pod = Api::<Pod>::namespaced(self.client.clone(), &self.scope.namespace)
+            .get(name)
+            .await?;
+        if intent.owned_uid(&pod)? != uid.to_string()
+            || pod.metadata.deletion_timestamp.is_some()
+            || pod.spec.as_ref().and_then(|spec| spec.node_name.as_deref())
+                != Some(key.node.as_str())
+        {
+            return Err(ReconcileError::Ownership);
+        }
+        intent.require_released(&pod, &allocation.spec)?;
+        Ok(KataAgentTarget {
+            key,
+            binding: binding.clone(),
+            runtime_class: allocation.spec.runtime_class,
+            container_id: container_id.to_owned(),
+            expires_at: allocation.spec.expires_at,
+        })
+    }
+
     /// The node independently reads the original allocation. An RPC request
     /// is a selector; it does not provide a VM, executable or image.
     pub(crate) async fn kata_node_target(

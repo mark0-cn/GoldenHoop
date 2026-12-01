@@ -682,7 +682,7 @@ def verify(cluster, binary, qemu, guest_image, operator, dummy, probe, start_gua
     workload_image = import_agent(cluster, copy_to_node, agent, probe)
     report["supervisedAgentImage"] = workload_image
     report["operatorRoutedKata"] = verify_routed_lifecycle(
-        cluster, operator, OBSERVER, copy_to_node, RUNTIME_CLASS, class_uid, qemu, SHIM,
+        cluster, operator, binary, OBSERVER, copy_to_node, RUNTIME_CLASS, class_uid, qemu, SHIM,
         guest_image, guard_image, workload_image, run, until,
     )
     restore_shm()

@@ -1,4 +1,5 @@
 """Exercise the real Kata lifecycle with a restricted Operator and pinned node."""
+from base64 import b64decode, b64encode
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -30,6 +31,53 @@ def verify_guest_supervisor(kubectl, name, workload):
     assert limits == f"{TASK_LIMIT} {TASK_LIMIT}", limits
     return {"kubeletReadinessConfirmed": True, "softGuestTaskLimit": TASK_LIMIT,
             "hardGuestTaskLimit": TASK_LIMIT, "noNewPrivileges": True}
+
+
+def verify_agent_exchange(route, uid, until):
+    def reply(request, kind):
+        response = route(uid, request)
+        assert response["status"] == "success" and response["data"]["kind"] == kind, response
+        return response["data"].get("value")
+
+    route(str(uuid4()), {"method": "ping"}, rejected="Placement")
+    route(uid, {"method": "ping"}, wrong_controller=True, rejected="Denied")
+    route(uid, {"method": "ping"}, kata=False, rejected="Placement")
+    route(uid, {"method": "task_ownership"}, rejected="Denied")
+    assert reply({"method": "ping"}, "pong")["version"]
+    path = "routed-kata.bin"
+    payload = bytes(range(256)) * 512
+    reply({"method": "write_file", "path": path, "data_base64": b64encode(payload).decode()}, "ok")
+    restored = reply({"method": "read_file", "path": path, "max_bytes": len(payload)}, "file")
+    assert b64decode(restored["data_base64"], validate=True) == payload
+    reply({"method": "remove_file", "path": path}, "ok")
+
+    identity = str(uuid4())
+    started = reply({"method": "start", "id": identity, "command": {
+        "argv": ["/usr/local/bin/kata-fixture-probe", "workload-limits"],
+        "timeout_seconds": 10,
+    }}, "execution")
+    assert started["id"] == identity
+
+    def completed():
+        execution = reply({"method": "inspect", "id": identity}, "execution")
+        if execution["state"] in ("pending", "running"):
+            return False
+        assert execution["id"] == identity and execution["state"] == "succeeded", execution
+        assert execution["exit_code"] == 0 and execution["cleanup"] == "complete", execution
+        return True
+
+    until(completed, 25, "routed Kata command did not complete")
+    events = reply({"method": "events", "id": identity, "after": 0}, "events")
+    output = b"".join(b64decode(event["data"]["data"], validate=True)
+                      for event in events if event["kind"] == "stdout")
+    assert output.strip() == f"{TASK_LIMIT} {TASK_LIMIT}".encode(), events
+    assert sum(event["kind"] == "completed" for event in events) == 1
+    return {"binaryFileBytes": len(payload), "originalCommandId": identity, "exitCode": 0,
+            "guestTaskLimitFromRoutedCommand": TASK_LIMIT, "workloadIdentityVerified": True,
+            "differentPodUidRefused": True,
+            "unregisteredControllerRefused": True, "gvisorRouteRefused": True,
+            "unsupportedMethodRefused": True}
+
 
 
 def certificate(root, name, purpose, run):
@@ -78,7 +126,7 @@ def operator_process(operator, profile, credentials, routing, logs):
                         process.wait(timeout=6)
 
 
-def verify_routed_lifecycle(cluster, operator, node_binary, copy_to_node, runtime_class, class_uid,
+def verify_routed_lifecycle(cluster, operator, client_binary, node_binary, copy_to_node, runtime_class, class_uid,
                             qemu, shim, guest_image, guard_image, workload_image, run, until):
     k, node = cluster.kubectl, cluster.node
     created = cluster.create({
@@ -148,6 +196,13 @@ def verify_routed_lifecycle(cluster, operator, node_binary, copy_to_node, runtim
 
         registered = routes("registered", controller_cert, controller_key)
         unregistered = routes("unregistered", wrong_cert, wrong_key)
+        client_credentials = root / "route-client.json"
+        client_credentials.write_text(json.dumps(credential(
+            cluster, f"goldenhoop-node-reader-{installation.hex}", kube_cluster,
+        )), encoding="utf-8")
+        client_routes = root / "route-destinations.json"
+        client_routes.write_text(json.dumps(json.loads(registered.read_text(encoding="utf-8"))["routes"]),
+                                 encoding="utf-8")
         command = [
             node_binary, "--scope", f"{device}/{profile.name}", "--kubeconfig", f"{device}/{node_creds.name}",
             "serve", "--node", cluster.node_name, "--listen", f"{address}:{PORT}",
@@ -174,6 +229,23 @@ def verify_routed_lifecycle(cluster, operator, node_binary, copy_to_node, runtim
                 sandbox = uuid4()
                 name = f"ghp-{sandbox.hex}"
 
+                def request(uid, payload, *, wrong_controller=False, kata=True, rejected=None):
+                    cert, key = (wrong_cert, wrong_key) if wrong_controller else (controller_cert, controller_key)
+                    command = [str(client_binary), "--scope", str(profile), "--kubeconfig", str(client_credentials),
+                               "agent-rpc", "--routes", str(client_routes), "--node-ca", str(ca),
+                               "--certificate", str(cert), "--key", str(key),
+                               "--allocation", name, "--pod-uid", uid]
+                    if kata:
+                        command.append("--kata")
+                    result = subprocess.run(command, input=json.dumps(payload), capture_output=True, text=True,
+                                            encoding="utf-8", timeout=55, check=False)
+                    if rejected:
+                        assert result.returncode and not result.stdout and (
+                            result.stderr.strip() == f"Error: {rejected}"), result.stderr
+                        return None
+                    assert not result.returncode, result.stderr
+                    return json.loads(result.stdout)
+
                 def get(kind):
                     result = k("-n", NAMESPACE, "get", kind, name, "-o", "json", "--ignore-not-found")
                     return json.loads(result) if result else {}
@@ -187,7 +259,7 @@ def verify_routed_lifecycle(cluster, operator, node_binary, copy_to_node, runtim
                         "metadata": {"namespace": NAMESPACE, "name": name},
                         "spec": {
                             "installationId": str(installation), "sandboxId": str(sandbox), "generation": 1,
-                            "expiresAt": (datetime.now(timezone.utc) + timedelta(seconds=155)).isoformat(),
+                            "expiresAt": (datetime.now(timezone.utc) + timedelta(seconds=240)).isoformat(),
                             "runtimeClass": runtime_class, "runtimeClassUid": class_uid,
                             "isolation": "kata", "activate": True, "confirmNativeExit": True,
                             "supervisedAgent": True, "guestTaskLimit": TASK_LIMIT,
@@ -210,6 +282,7 @@ def verify_routed_lifecycle(cluster, operator, node_binary, copy_to_node, runtim
                     assert original["metadata"]["ownerReferences"][0]["uid"] == allocation["metadata"]["uid"]
                     assert all(not row.get("containerID") for row in original["status"].get("containerStatuses", []))
                     assert "kataBinding" not in get("podallocation")["status"]
+                    request(uid, {"method": "ping"}, rejected="Placement")
 
                 with operator_process(operator, profile, operator_creds, registered, logs) as controller:
                     until(lambda: controller.poll() is None and phase("released"), 50,
@@ -231,6 +304,7 @@ def verify_routed_lifecycle(cluster, operator, node_binary, copy_to_node, runtim
                     vm_memory = WORKLOAD_MEMORY_MIB + VM_MEMORY_OVERHEAD_MIB
                     assert qemu_args[qemu_args.index("-m") + 1] == f"{vm_memory}M"
                     agent_evidence = verify_guest_supervisor(k, name, workload)
+                    routed_agent = verify_agent_exchange(request, uid, until)
 
                 # Stop the Operator before deletion. Its replacement must use
                 # the durable VM witness and remove only the original Pod.
@@ -251,6 +325,7 @@ def verify_routed_lifecycle(cluster, operator, node_binary, copy_to_node, runtim
                         "originalWorkloadConfirmed": True, "collectedAfterOperatorRestart": True,
                         "workloadMemoryLimitMiB": WORKLOAD_MEMORY_MIB, "qemuGuestMemoryMiB": vm_memory,
                         "supervisedAgent": agent_evidence,
+                        "nodeAgentRoute": {**routed_agent, "heldInitRefused": True},
                         "runtimeId": witness["runtimeId"], "sandboxId": witness["sandboxId"],
                     }
             except Exception:

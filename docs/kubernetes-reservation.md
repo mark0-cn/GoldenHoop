@@ -351,11 +351,19 @@ goldenhoop-kube-node-route --scope scope.json --kubeconfig reader.conf agent-rpc
   --pod-uid <original-Pod-UID> < request.json
 ```
 
+For a released supervised Kata allocation on Linux x86-64, add `--kata`.
+The controller and node match the original certificate pin, Pod UID and
+recorded workload container. Before using the one-time stream, the node
+also rechecks the original QEMU and shim process identities. The route
+accepts ping, ordinary commands and their events, and workspace files.
+Sessions and code contexts are outside this Kata contract. This private
+route has a native hardware gate and does not publish a public Kata profile.
+
 The architecture uses the same split as
 [OpenSandbox's in-sandbox execution daemon](https://github.com/opensandbox-group/OpenSandbox/blob/main/docs/architecture/data-plane/execd.md):
 lifecycle remains with the controller and execution state stays with the
 agent. This route uses CRI stdin instead of an HTTP port on the Pod. It is
-private; it does not register a Kubernetes driver in the public Gateway.
+private; public Gateway registration is a separate step.
 
 The operator records the scheduled node of the original released Pod in
 allocation status and retains it in the API collection receipt. You can

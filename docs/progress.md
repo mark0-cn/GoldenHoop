@@ -1,5 +1,21 @@
 # Progress
 
+The private Kubernetes node route accepts an explicit Kata agent request
+for a released supervised allocation. The client pins the original node
+certificate; the node re-reads the Pod, allocation and runtime class and
+checks the original QEMU, shim and container before opening the one-use
+CRI stream and again before consuming it. Only ordinary command, event
+and file operations can use this route. A missing reply remains
+unconfirmed and the route never tries a different runtime.
+
+Linux all-targets checking and the 11 non-fixture Kubernetes tests passed.
+The Kata hardware fixture now checks a routed binary file round trip,
+a completed guest command, the held init, a different Pod UID, an
+unregistered caller certificate, and refusal of the gVisor route. This
+change does not publish a Kata profile; the native route and public gateway
+have separate acceptance checks.
+
+
 The [public gVisor PostgreSQL contract](evidence/m5-kubernetes-postgres-control-kind.json)
 passed on Kubernetes v1.36.4 in kind with real runsc and RustFS. The API,
 worker and Kubernetes reservation journal shared one PostgreSQL database.

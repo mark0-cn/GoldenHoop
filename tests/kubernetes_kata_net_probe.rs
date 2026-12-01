@@ -93,6 +93,7 @@ fn main() -> io::Result<()> {
         }
         [action] if action == "interfaces" => interfaces(),
         [action] if action == "supervisor-limits" => supervisor_limits(),
+        [action] if action == "workload-limits" => workload_limits(),
         _ => Err(io::Error::other("invalid fixture action")),
     }
 }
@@ -113,7 +114,34 @@ fn supervisor_limits() -> io::Result<()> {
             "supervisor does not enforce no new privileges",
         ));
     }
-    let limits = fs::read_to_string("/proc/1/limits")?;
+    print_task_limit("/proc/1/limits")
+}
+
+fn workload_limits() -> io::Result<()> {
+    let status = fs::read_to_string("/proc/self/status")?;
+    for identity in ["Uid:", "Gid:"] {
+        if !status.lines().any(|line| {
+            line.strip_prefix(identity)
+                .is_some_and(|value| value.split_whitespace().eq(["1000"; 4]))
+        }) {
+            return Err(io::Error::other(
+                "the routed command did not use the workload identity",
+            ));
+        }
+    }
+    if !status.lines().any(|line| {
+        line.strip_prefix("NoNewPrivs:")
+            .is_some_and(|value| value.trim() == "1")
+    }) {
+        return Err(io::Error::other(
+            "the routed command permits new privileges",
+        ));
+    }
+    print_task_limit("/proc/self/limits")
+}
+
+fn print_task_limit(path: &str) -> io::Result<()> {
+    let limits = fs::read_to_string(path)?;
     let process_limit = limits
         .lines()
         .find_map(|line| line.strip_prefix("Max processes"))
