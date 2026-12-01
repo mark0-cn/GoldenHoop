@@ -1,5 +1,24 @@
 # Progress
 
+The [Kata public rerun](https://github.com/mark0-cn/GoldenHoop/actions/runs/46627875871)
+passed on `d8a39e9`. Its [receipt](evidence/m5-kubernetes-kata-public-46627875871.json)
+matches 622 source hashes and includes same-VM takeover, original VM and
+network collection, and absence of the original databases and Kind resources.
+
+The [retained runtime failure receipts](evidence/m5-retained-runtime-46624219506-failures.json)
+separate three more failures from that stage. The task fixture allowed only
+three seconds to start both processes and read their identities. It now
+allows twelve seconds for those observations, still requires an actual
+timeout, and checks the original process and group collection. The
+checkpoint fixture had already verified three published objects; the
+remaining offline file check was ambiguous. A local ext4 experiment
+confirmed that a directly invisible committed file became readable after
+journal-only replay. The fixture now permits that read on an independent
+copy, verifies the original digest, removes the copy, and still restores
+from the untouched original. The runc Jupyter report gave only an elapsed
+error; the real-kernel fixture now identifies the exact failed phase and
+can run alone across runc and gVisor. No required stage gate was waived.
+
 The [third combined M5 run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46624219506)
 reached the Kata public fixture's teardown. The engine still listed the
 PostgreSQL container immediately after its stop acknowledgement. The

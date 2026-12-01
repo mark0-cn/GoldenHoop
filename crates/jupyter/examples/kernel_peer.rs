@@ -16,11 +16,27 @@ mod linux {
     use goldenhoop_jupyter::ipc::{Role, Socket};
     use goldenhoop_jupyter::{Codec, Message};
     use serde_json::{Value, json};
-    use std::{process::Stdio, time::Duration};
+    use std::{path::Path, process::Stdio, time::Duration};
     use tokio::time::Instant;
     use uuid::Uuid;
 
     type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+    fn phase<T>(label: &str, result: Result<T>) -> Result<T> {
+        result.map_err(|error| format!("{label}: {error}").into())
+    }
+
+    async fn connect(prefix: &Path, port: u16, role: Role, channel: &str) -> Result<Socket> {
+        let path = format!("{}-{port}", prefix.display());
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            Socket::connect(Path::new(&path), role, 1000),
+        )
+        .await
+        .map_err(|_| format!("kernel {channel} IPC handshake timed out"))?
+        .map_err(|error| format!("kernel {channel} IPC handshake: {error}").into())
+    }
+
     struct Peer {
         codec: Codec,
         shell: Socket,
@@ -188,40 +204,24 @@ mod linux {
             }
             let mut peer = Peer {
                 codec: Codec::new(key.as_bytes().to_vec(), Uuid::new_v4())?,
-                publish: tokio::time::timeout(
-                    Duration::from_secs(5),
-                    Socket::connect(
-                        std::path::Path::new(&format!("{}-2", prefix.display())),
-                        Role::Subscriber,
-                        1000,
-                    ),
-                )
-                .await??,
-                shell: tokio::time::timeout(
-                    Duration::from_secs(5),
-                    Socket::connect(
-                        std::path::Path::new(&format!("{}-1", prefix.display())),
-                        Role::Dealer,
-                        1000,
-                    ),
-                )
-                .await??,
-                control: tokio::time::timeout(
-                    Duration::from_secs(5),
-                    Socket::connect(
-                        std::path::Path::new(&format!("{}-4", prefix.display())),
-                        Role::Dealer,
-                        1000,
-                    ),
-                )
-                .await??,
+                publish: connect(&prefix, 2, Role::Subscriber, "output").await?,
+                shell: connect(&prefix, 1, Role::Dealer, "shell").await?,
+                control: connect(&prefix, 4, Role::Dealer, "control").await?,
             };
-            let info = peer.ready().await?;
-            let first = peer.execute("value = 40\nprint('first')").await?;
-            let second = peer.execute("print(value + 2)\nvalue + 2").await?;
-            let third = peer
-                .execute("raise ValueError('goldenhoop expected')")
-                .await?;
+            let info = phase("kernel readiness", peer.ready().await)?;
+            let first = phase(
+                "initial execution reply and output",
+                peer.execute("value = 40\nprint('first')").await,
+            )?;
+            let second = phase(
+                "stateful execution reply and output",
+                peer.execute("print(value + 2)\nvalue + 2").await,
+            )?;
+            let third = phase(
+                "exception execution reply and output",
+                peer.execute("raise ValueError('goldenhoop expected')")
+                    .await,
+            )?;
             if first["reply"]["status"] != "ok"
                 || second["reply"]["status"] != "ok"
                 || second["stream"] != "42\n"
@@ -231,9 +231,11 @@ mod linux {
             {
                 return Err("actual interpreter state/result/error contract failed".into());
             }
-            peer.shutdown().await?;
+            phase("authenticated shutdown reply", peer.shutdown().await)?;
             drop(peer);
-            let status = tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
+            let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+                .await
+                .map_err(|_| "original kernel process did not exit after its shutdown reply")??;
             if !status.success() {
                 return Err("kernel did not exit successfully after shutdown".into());
             }
@@ -250,7 +252,7 @@ mod linux {
         if directory.exists() {
             return Err("private kernel files remain".into());
         }
-        let mut result = result??;
+        let mut result = result.map_err(|_| "complete kernel experiment timed out")??;
         result["private_files_removed"] = json!(true);
         println!("{result}");
         Ok(())
