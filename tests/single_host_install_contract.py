@@ -11,12 +11,15 @@ import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import time
+import traceback
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 from uuid import UUID, uuid4
 
 from firecracker_guest_contract import digest, run
+import single_host_benchmark_contract as benchmark
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -188,19 +191,49 @@ class Install:
         [identifier] = self.docker_ids(sandbox)
         [item] = json.loads(text("docker", "inspect", identifier))
         assert item["Id"] == identifier and item["State"]["Running"] and item["State"]["Pid"] > 1
-        assert item["HostConfig"]["Runtime"] == "runsc" and item["HostConfig"]["NetworkMode"] == "none"
+        host = item["HostConfig"]
+        assert item["Image"] == self.image_id and host["Runtime"] == "runsc" and host["NetworkMode"] == "none"
         assert self.token not in json.dumps(item["Config"])
         assert not any(mount["Source"].endswith("docker.sock") for mount in item["Mounts"])
-        return {"container_id": identifier, "pid": item["State"]["Pid"], "runtime": "runsc"}
+        return {"container_id": identifier, "pid": item["State"]["Pid"], "runtime": "runsc", "image_id": item["Image"],
+                "host_limits": {"cpu_nanocpus": host["NanoCpus"], "memory_bytes": host["Memory"], "pids": host["PidsLimit"]}}
+
+    def api_docker_socket_boundary(self, pid):
+        engine = Path("/run/docker.sock")
+        host = engine.stat()
+        masked = (Path(f"/proc/{pid}/root") / engine.relative_to("/")).stat()
+        assert stat.S_ISSOCK(host.st_mode), "the fixture host has no original Docker socket"
+        assert (host.st_dev, host.st_ino) != (masked.st_dev, masked.st_ino), "API sees the original Docker socket inode"
+        assert masked.st_mode & 0o777 == 0, "the masked socket path is accessible"
+        # systemd can bind an inaccessible socket over an original socket. The
+        # inode and an actual connect as the service owner prove the boundary.
+        probe = '''import errno, json, os, socket, sys
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as handle:
+    handle.settimeout(2)
+    try:
+        handle.connect(sys.argv[1])
+    except OSError as error:
+        if error.errno not in (errno.EACCES, errno.EPERM, errno.ENOENT, errno.ECONNREFUSED):
+            raise
+        print(json.dumps({'uid': os.geteuid(), 'connect_errno': error.errno}))
+    else:
+        raise RuntimeError('the unprivileged API user connected to the runtime socket')
+'''
+        observed = json.loads(text("nsenter", f"--mount=/proc/{pid}/ns/mnt", "--", "setpriv",
+                                   "--reuid", self.uid, "--regid", pwd.getpwnam(USER).pw_gid,
+                                   "--clear-groups", "/usr/bin/python3", "-IB", "-c", probe, engine))
+        assert observed["uid"] == self.uid, "socket probe ran under a different UID"
+        return {**observed, "host_socket_inode": [host.st_dev, host.st_ino],
+                "masked_inode": [masked.st_dev, masked.st_ino], "masked_is_socket": stat.S_ISSOCK(masked.st_mode)}
 
     def exercise(self):
         self.prepare()
         api, worker = self.ready(API, "api"), self.ready(WORKER, "worker")
         uid = lambda pid: int(re.search(r"^Uid:\s+(\d+)", Path(f"/proc/{pid}/status").read_text(), re.M)[1])
-        assert uid(api) == self.uid and uid(worker) == 0
-        assert not (Path(f"/proc/{api}/root/run/docker.sock").is_socket())
+        assert uid(api) == self.uid and uid(worker) == 0, "API or worker service identity differs"
+        self.report["api_docker_socket_boundary"] = self.api_docker_socket_boundary(api)
         db = STATE / "control.db"
-        assert db.stat().st_uid == self.uid and db.stat().st_mode & 0o777 == 0o600
+        assert db.stat().st_uid == self.uid and db.stat().st_mode & 0o777 == 0o600, "SQLite file ownership or access differs"
         assert self.request("GET", "/v1/profiles", status=401, auth=False)["code"] == "unauthorized"
         profiles = self.poll("/v1/profiles", lambda x: any(p["id"] == "local-gvisor" and p["availability"] == "available" for p in x),
                              "installed gVisor profile unavailable")
@@ -314,7 +347,18 @@ def main():
         parser.add_argument("--" + key, required=True, type=Path)
     for key in ("source-commit", "image", "owner"):
         parser.add_argument("--" + key, required=True)
+    parser.add_argument("--benchmark-output", type=Path)
+    parser.add_argument("--runsc-bin", type=Path)
+    parser.add_argument("--benchmark-samples", default=20, type=int)
+    parser.add_argument("--benchmark-concurrency", default=4, type=int)
+    parser.add_argument("--runner-image")
+    parser.add_argument("--runner-image-version")
     args = parser.parse_args()
+    if bool(args.benchmark_output) != bool(args.runsc_bin) or args.benchmark_output == args.output:
+        parser.error("provide a distinct benchmark output and the runsc binary together")
+    if args.benchmark_output and not (2 <= args.benchmark_samples <= 48
+                                     and 2 <= args.benchmark_concurrency <= min(8, args.benchmark_samples)):
+        parser.error("benchmark requires 2–48 samples per group and concurrent clients between 2 and min(8, samples)")
     assert __debug__ and os.geteuid() == 0
     assert re.fullmatch(r"[a-f0-9]{40}", args.source_commit) and re.fullmatch(r"[0-9]+-[0-9]+", args.owner)
     assert text("git", "-c", f"safe.directory={REPO}", "-C", REPO, "rev-parse", "HEAD") == args.source_commit
@@ -323,26 +367,54 @@ def main():
     tracked = ("Cargo.lock", "Cargo.toml", "crates/control/src/main.rs", "crates/control/src/service.rs",
                "packaging/systemd/goldenhoop-api.service", "packaging/systemd/goldenhoop-worker.service",
                "packaging/sysusers.d/goldenhoop.conf", "tests/single_host_install_contract.py",
-               ".github/workflows/single-host-install.yml", "docs/single-host-installation.md")
+               "tests/single_host_benchmark_contract.py", ".github/workflows/single-host-install.yml",
+               "docs/single-host-installation.md", "docs/lifecycle-benchmark.md")
     report["source_files_sha256"] = {name: digest(REPO / name) for name in tracked}
+    benchmark_report = None
+    if args.benchmark_output:
+        benchmark_report = dict(suite="installed_host_lifecycle_benchmark", result="failed", cleanup="unknown",
+                                source_commit=args.source_commit, source_files_sha256=report["source_files_sha256"])
     fixture = Install(args, report)
     try:
         fixture.exercise()
         report["result"] = "passed"
+        if benchmark_report is not None:
+            try:
+                if benchmark.exercise(fixture, args, benchmark_report):
+                    benchmark_report["result"] = "passed"
+                else:
+                    benchmark_report["error"] = "at least one benchmark attempt failed"
+            except Exception as error:
+                benchmark_report["error"] = f"{type(error).__name__}: {error}".replace(fixture.token, "[redacted]")
     except Exception as error:
         report["error"] = f"{type(error).__name__}: {error}".replace(fixture.token, "[redacted]")
+        report["failure_site"] = [dict(file=Path(frame.filename).name, line=frame.lineno, function=frame.name)
+                                  for frame in traceback.extract_tb(error.__traceback__)[-6:]]
+        if benchmark_report is not None:
+            benchmark_report["error"] = "the installed workload failed before the benchmark started"
     finally:
         try:
             fixture.cleanup()
             report["cleanup"] = "complete"
         except Exception as error:
             report.update(result="failed", cleanup_error=str(error).replace(fixture.token, "[redacted]"))
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with args.output.open("x", encoding="utf-8") as file:
-        json.dump(report, file, indent=2, sort_keys=True)
-        file.write("\n")
+    def write_receipt(path, value):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("x", encoding="utf-8") as file:
+            json.dump(value, file, indent=2, sort_keys=True)
+            file.write("\n")
+
+    write_receipt(args.output, report)
     print(json.dumps(report))
-    return 0 if report["result"] == "passed" and report["cleanup"] == "complete" else 1
+    if benchmark_report is not None:
+        benchmark_report["cleanup"] = report["cleanup"]
+        if report["cleanup"] != "complete":
+            benchmark_report.update(result="failed", cleanup_error=report["cleanup_error"])
+        write_receipt(args.benchmark_output, benchmark_report)
+        groups = [{"name": group["name"], **group.get("summary", {})} for group in benchmark_report.get("groups", [])]
+        print(json.dumps({"suite": benchmark_report["suite"], "result": benchmark_report["result"], "groups": groups}))
+    return int(report["result"] != "passed" or
+               (benchmark_report is not None and benchmark_report["result"] != "passed"))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,15 @@
 name: Installed Linux API and gVisor worker
 on:
   workflow_dispatch:
+    inputs:
+      benchmark_samples:
+        description: Measured attempts per serial and concurrent group
+        type: number
+        default: 20
+      benchmark_concurrency:
+        description: Concurrent clients in the concurrent group
+        type: number
+        default: 4
   workflow_call:
   push:
     branches:
@@ -11,6 +20,7 @@ on:
       - 'packaging/systemd/goldenhoop-api.service'
       - 'packaging/systemd/goldenhoop-worker.service'
       - 'tests/single_host_install_contract.py'
+      - 'tests/single_host_benchmark_contract.py'
 permissions:
   contents: read
 env:
@@ -64,7 +74,7 @@ jobs:
           tar -xjf "$archive" --no-same-owner -C "$GH_HOST_SCRATCH/runsc-release"
           runsc="$GH_HOST_SCRATCH/runsc-release/runsc"
           test -x "$runsc"
-          docker info --format '{{json .Runtimes}}' | jq -e 'has("runsc") | not'
+          docker info --format '{{json .Runtimes}}' | jq -cSe 'select(has("runsc") | not) | keys' > "$GH_HOST_SCRATCH/docker-original-runtimes.json"
           config=/etc/docker/daemon.json
           sudo -n test ! -L "$config"
           if sudo -n test -e "$config"; then
@@ -76,6 +86,15 @@ jobs:
           sudo -n jq -e --arg runtime "$runsc" '.runtimes.runsc.path == $runtime' "$config"
           sudo -n sha256sum "$config" > "$GH_HOST_SCRATCH/docker-installed.sha256"
           sudo -n systemctl reload docker
+          registered=0
+          for i in {1..30}; do
+            if docker info --format '{{json .Runtimes}}' | jq -e 'has("runsc")' >/dev/null; then
+              registered=1
+              break
+            fi
+            sleep .2
+          done
+          test "$registered" = 1
           "$runsc" --version
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build the trusted workload fixture
@@ -93,10 +112,16 @@ jobs:
       - name: Require actual installation, authentication, recovery and collection
         id: exercise
         shell: bash
+        env:
+          GH_HOST_BENCH_SAMPLES: ${{ inputs.benchmark_samples || 20 }}
+          GH_HOST_BENCH_CONCURRENCY: ${{ inputs.benchmark_concurrency || 4 }}
         run: |
           set -euo pipefail
           sudo -n python3 -B tests/single_host_install_contract.py --bundle "$GH_HOST_SCRATCH/verified" \
             --source-commit "$GITHUB_SHA" --image "$GH_HOST_IMAGE" --owner "$GH_HOST_OWNER" \
+            --benchmark-output "$PWD/evidence/single-host-benchmark.json" --runsc-bin "$GH_HOST_SCRATCH/runsc-release/runsc" \
+            --benchmark-samples "$GH_HOST_BENCH_SAMPLES" --benchmark-concurrency "$GH_HOST_BENCH_CONCURRENCY" \
+            --runner-image "${ImageOS:-}" --runner-image-version "${ImageVersion:-}" \
             --output "$PWD/evidence/single-host-install.json"
       - name: Restore the original engine config and remove owned staging and image
         if: always() && env.GH_HOST_SCRATCH != ''
@@ -121,6 +146,25 @@ jobs:
               sudo -n cmp -s "$root/docker-original.json" "$config" || \
                 sudo -n jq -e --arg runtime "$root/runsc-release/runsc" '.runtimes.runsc.path == $runtime' "$config"
             fi
+            # Moby replaces registered runtimes only when the reload includes
+            # a runtimes key. Removing the key alone leaves runsc in memory.
+            if sudo -n test -f "$root/docker-original.json"; then
+              sudo -n jq -e '.runtimes = (.runtimes // {})' "$root/docker-original.json" > "$root/docker-restore-effective.json"
+            else
+              printf '%s\n' '{"runtimes":{}}' > "$root/docker-restore-effective.json"
+            fi
+            sudo -n cp -- "$root/docker-restore-effective.json" "$config"
+            restored=0
+            if sudo -n systemctl reload docker; then
+              for i in {1..30}; do
+                if docker info --format '{{json .Runtimes}}' | jq -cSe 'keys' > "$root/docker-observed-runtimes.json" && \
+                   cmp -s "$root/docker-original-runtimes.json" "$root/docker-observed-runtimes.json"; then
+                  restored=1
+                  break
+                fi
+                sleep .2
+              done
+            fi
             if sudo -n test -f "$root/docker-original.json"; then
               sudo -n cp --preserve=mode,ownership "$root/docker-original.json" "$config"
               sudo -n cmp -s "$root/docker-original.json" "$config"
@@ -128,8 +172,8 @@ jobs:
               sudo -n rm -f -- "$config"
               sudo -n test ! -e "$config"
             fi
-            sudo -n systemctl reload docker
-            docker info --format '{{json .Runtimes}}' | jq -e 'has("runsc") | not'
+            test "$restored" = 1
+            echo 'Original Docker runtimes and exact daemon configuration restored'
           fi
           sudo -n rm -rf -- "$root"
           test ! -e "$root"
@@ -138,6 +182,12 @@ jobs:
         with:
           name: single-host-install
           path: evidence/single-host-install.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.exercise.outcome != 'skipped'
+        with:
+          name: single-host-benchmark
+          path: evidence/single-host-benchmark.json
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: success()

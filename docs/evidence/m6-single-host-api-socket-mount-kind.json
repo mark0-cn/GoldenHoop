@@ -1,0 +1,26 @@
+{
+  "api_nonroot_uid": 992,
+  "authenticated_empty_sandbox_list": true,
+  "binary_sha256": "11367b4c71555c2fec755b81290e18c9410e7b31de693a1f3b3aab75a2377e5c",
+  "cleanup": "complete",
+  "cluster": "gh-m5-res-pg-c19d47e9e0bd",
+  "credential_file_authentication": true,
+  "inaccessible_inode": "103:11:0:socket",
+  "original_inode": "103:739:666:socket",
+  "owned_cluster_network_and_volumes_absent": true,
+  "owned_listener_socket_absent": true,
+  "result": "passed",
+  "same_sqlite_installation_after_restart": true,
+  "same_uid_masked_connection_refused": true,
+  "scope": "actual installed API and systemd mask; owned Unix listener only, no Docker engine or workload",
+  "source_files_sha256": {
+    "crates/control/src/main.rs": "4f5771501988177bf8018de9023d8edf45ca3e4e617d4b7ef8256c72d77a1854",
+    "crates/control/src/service.rs": "527504ecdde9fce5d2815a9e46255fbbd4f4254f95e5ebffe5046d5077df395d",
+    "packaging/systemd/goldenhoop-api.service": "8df850157dbd9cea6e96822855cd7dfd175654e93d66a42642c52c6fb03acdcc",
+    "packaging/sysusers.d/goldenhoop.conf": "b0d265a92373109d41ddaad46209a055a8338816b0070aee0925de6e67f65820"
+  },
+  "systemd": "systemd 257 (257.13-1~deb13u1)",
+  "systemd_preserves_socket_type": true,
+  "temporary_directory_absent": true,
+  "unprivileged_host_socket_connected": true
+}

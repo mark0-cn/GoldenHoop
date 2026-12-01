@@ -62,5 +62,6 @@ The first check is an authenticated `local-gvisor` profile with
 proof that the configured runtime works. The `single-host-install` gate
 installs the built archive into a fresh runner, executes a command and
 captures a file on gVisor, restarts both services, and requires collection
-of the original runtime and artifact. Full upgrade, Kubernetes
+of the original runtime and artifact. It also records [lifecycle timings](lifecycle-benchmark.md)
+in a separate artifact. Full upgrade, Kubernetes
 installation and release verification are separate gates.

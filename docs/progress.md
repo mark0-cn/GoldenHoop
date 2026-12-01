@@ -1,5 +1,33 @@
 # Progress
 
+The [installed KVM volume workflow](https://github.com/mark0-cn/GoldenHoop/actions/runs/46630393142)
+passed on `85761d5`. Its [receipt](evidence/m6-installed-native-volumes-46630393142.json)
+matches 630 source hashes. The installed manager recovered the original
+VM and unchanged mount identities, continued guest I/O, and refused
+retirement while a volume workload was live. The run verifies original
+mount and lease closure, descriptor absence, service removal and complete
+fixture cleanup. This is the installed volume scope, separate from the
+full release and upgrade gates.
+
+The [first Linux package workload run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46629445432)
+returned an unlabelled assertion failure. The [receipt](evidence/m6-installed-gvisor-46629445432-failed.json)
+verifies ten input hashes and service-fixture cleanup, but the separate
+runner teardown did not confirm Docker's original runtime list. A local
+[installed socket preflight](evidence/m6-single-host-api-socket-mount-kind.json)
+showed that systemd preserves the socket type on an inaccessible inode.
+The same unprivileged user could connect outside the service namespace
+and was denied inside it. The fixture now checks inode identity and
+actual connection refusal and records assertion locations. The runner
+reloads Docker with an explicit copy of its original runtime mapping,
+waits for engine readback, and restores the original config bytes.
+
+The [installed lifecycle benchmark](lifecycle-benchmark.md) now records
+raw serial and concurrent attempts against the same candidate package.
+It measures API acknowledgement, verified guest I/O, command completion
+and original-container collection separately. The exact Docker metric
+readback and original container collection passed locally; installed
+gVisor timing and functional results still require the candidate run.
+
 The Linux host candidate packages `goldenhoopd`, the CLI, and separate
 systemd units for the unprivileged API and the gVisor Docker worker.
 The [local installed API receipt](evidence/m6-single-host-systemd-api-kind.json)

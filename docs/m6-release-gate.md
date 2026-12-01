@@ -20,6 +20,8 @@ The [single-host installation](single-host-installation.md) documents the
 SQLite and gVisor package. The `single-host-install` workflow checks an
 installed copy of the checksummed candidate archive. An API-only smoke
 result does not satisfy the workload or upgrade requirements.
+The [installed gVisor benchmark](lifecycle-benchmark.md) records the
+separate create, readiness, command and collection timings on that copy.
 
 The [Firecracker installation service](firecracker-installation.md)
 provides the mount namespace ownership and explicit retirement path. Its
