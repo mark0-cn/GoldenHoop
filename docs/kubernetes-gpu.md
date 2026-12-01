@@ -74,14 +74,18 @@ The negative and count-change cases ran in an isolated Linux container
 without GPU devices. The positive hardware path still needs a live gate.
 
 Run the private check from a Linux x86-64 machine with the dedicated
-installation's runtime configuration and credentials:
+installation's runtime configuration and credentials. At stage
+acceptance, use the checker from the candidate Kubernetes package
+after verifying the archive and its member checksums:
 
 ```sh
-cargo build --locked -p goldenhoop-kubernetes --features runtime --bin goldenhoop-kube-nvidia-check
-target/debug/goldenhoop-kube-nvidia-check \
+"$GOLDENHOOP_KUBE_BUNDLE/bin/goldenhoop-kube-nvidia-check" \
   --config /path/to/acceptance-runtime.json \
   --installation "$GOLDENHOOP_INSTALLATION_ID" --node "$GOLDENHOOP_GPU_NODE"
 ```
+
+For development, build the same program with
+`cargo build --locked -p goldenhoop-kubernetes --features runtime --bin goldenhoop-kube-nvidia-check`.
 
 Use one approved node on an otherwise idle pool. Set `maxDevices` to the
 number of full GPUs the device plugin offers on that node, and make the
@@ -134,5 +138,7 @@ allocation, Pod, container and runtime identities:
 
 Before releasing GPU support, run the gate on the exact candidate and
 verify the public profile and authenticated sandbox lifecycle on that
-deployment too. Metadata tests, image checks without devices, and
+deployment too. Keep the candidate archive SHA-256, checker SHA-256,
+candidate source revision, pinned probe image digest and hardware
+report together. Metadata tests, image checks without devices, and
 server-side dry runs cannot satisfy the hardware gate.

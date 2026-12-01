@@ -37,6 +37,7 @@ jobs:
           cargo build --locked --release -p goldenhoop-control -p goldenhoop-kubernetes -p goldenhoop-cli -p goldenhoop-firecracker -p goldenhoop-images \
             --features goldenhoop-control/kubernetes,goldenhoop-kubernetes/node-firecracker \
             --bin goldenhoopd --bin goldenhoop --bin goldenhoop-kube-operator --bin goldenhoop-kube-node-route \
+            --bin goldenhoop-kube-nvidia-check \
             --bin goldenhoop-kube-node-exec --bin goldenhoop-kube-firecracker-node --bin goldenhoop-firecracker --bin goldenhoop-images
           CC_x86_64_unknown_linux_musl=musl-gcc \
             CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS='-C linker=rust-lld -C linker-flavor=ld.lld -C link-self-contained=yes -C strip=symbols' \
@@ -45,7 +46,7 @@ jobs:
           scratch=$(mktemp -d "$RUNNER_TEMP/gh-m6-kube.XXXXXXXX")
           echo "GH_KUBE_SCRATCH=$scratch" >> "$GITHUB_ENV"
           install -d "$scratch/pack/bin" "$scratch/pack/config" "$scratch/pack/docs" "$scratch/pack/sql" "$scratch/verified" evidence
-          install -m 0755 target/release/{goldenhoopd,goldenhoop,goldenhoop-kube-{operator,node-route,node-exec,firecracker-node},goldenhoop-firecracker,goldenhoop-images} \
+          install -m 0755 target/release/{goldenhoopd,goldenhoop,goldenhoop-kube-{operator,node-route,node-exec,firecracker-node,nvidia-check},goldenhoop-firecracker,goldenhoop-images} \
             "$scratch/pack/bin/"
           install -m 0755 target/x86_64-unknown-linux-musl/release/{goldenhoop-agent,goldenhoop-init} "$scratch/pack/bin/"
           rustc --edition=2024 --target x86_64-unknown-linux-musl -D warnings \
@@ -70,7 +71,7 @@ jobs:
           install -m 0644 images/microvm/guest.json "$scratch/pack/config/microvm-guest.json"
           install -m 0644 packaging/systemd/goldenhoop-firecracker@.service "$scratch/pack/config/firecracker-instance.service"
           install -m 0644 docs/firecracker-installation.md "$scratch/pack/docs/"
-          install -m 0644 docs/kubernetes-{installation,reservation,firecracker,managed-volumes}.md "$scratch/pack/docs/"
+          install -m 0644 docs/kubernetes-{installation,reservation,firecracker,managed-volumes,gpu}.md "$scratch/pack/docs/"
           install -m 0644 crates/kubernetes/src/allocation-journal-v1.sql "$scratch/pack/sql/allocation-journal-v1.sql"
           install -m 0644 crates/kubernetes/src/node_vm/native/journal-v1.sql "$scratch/pack/sql/node-vm-journal-v1.sql"
           install -m 0644 crates/kubernetes/src/volume/journal-v1.sql "$scratch/pack/sql/volume-journal-v1.sql"
@@ -84,6 +85,7 @@ jobs:
           (cd evidence; sha256sum "$archive" > "$archive.sha256"; sha256sum --check "$archive.sha256")
           tar --no-same-owner -xzf "evidence/$archive" -C "$scratch/verified"
           (cd "$scratch/verified"; test "$(cat SOURCE_REVISION)" = "$GITHUB_SHA"; sha256sum --strict --check SHA256SUMS)
+          "$scratch/verified/bin/goldenhoop-kube-nvidia-check" --help > /dev/null
       - name: Remove the owned staging directory
         if: always()
         shell: bash
