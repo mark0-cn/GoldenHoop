@@ -38,6 +38,8 @@ class ApiFailure(RuntimeError):
 
 
 class Contract(ContextCases, IsolatedCases):
+    operation_wait_seconds = 25
+
     def __init__(self, args):
         self.args = args
         self.work = Path(args.work_dir).resolve()
@@ -136,7 +138,7 @@ class Contract(ContextCases, IsolatedCases):
         raise AssertionError(f"request unexpectedly succeeded: {path}")
 
     def wait_operation(self, identity, expected="succeeded"):
-        deadline = time.monotonic() + 25
+        deadline = time.monotonic() + self.operation_wait_seconds
         record = None
         while time.monotonic() < deadline:
             record = self.request("GET", f"/v1/operations/{identity}")
@@ -222,12 +224,15 @@ class Contract(ContextCases, IsolatedCases):
         return b"".join(base64.b64decode(value["data"]["data"]) for _, value in events
                         if value["kind"] == kind)
 
+    def container_ids(self, sandbox):
+        return docker("ps", "-a", "--no-trunc", "--filter",
+                      f"label=dev.goldenhoop.installation={self.installation}", "--filter",
+                      f"label=dev.goldenhoop.sandbox={sandbox}", "--format", "{{.ID}}").splitlines()
+
     def container(self, sandbox):
-        ids = docker("ps", "-a", "--no-trunc", "--filter",
-                     f"label=dev.goldenhoop.installation={self.installation}", "--filter",
-                     f"label=dev.goldenhoop.sandbox={sandbox}", "--format", "{{.ID}}")
-        assert len(ids.splitlines()) == 1, ids
-        return ids
+        ids = self.container_ids(sandbox)
+        assert len(ids) == 1, ids
+        return ids[0]
 
     def check(self, name, function):
         started = time.monotonic()
@@ -991,6 +996,7 @@ assert not alive,alive
             evidence["code_contexts"] = getattr(self, "context_observations", [])
             evidence["context_startup_observations"] = getattr(self, "context_startup_observations", [])
             evidence["runtime_loss_cleanup_observations"] = getattr(self, "runtime_loss_cleanup_observations", None)
+            evidence["isolated_expiry_observation"] = getattr(self, "isolated_expiry_observation", None)
             evidence["operation_wait_failures"] = getattr(self, "operation_wait_failures", [])
             evidence["contexts_only"] = self.args.contexts_only
             evidence["expected_code_languages"] = self.args.code_languages

@@ -59,6 +59,23 @@ including the enabled Kubernetes runtime and node Firecracker targets.
 Owned test containers were removed. Actual KVM startup and upgrade
 remain part of combined acceptance.
 
+The [installed supervisor upgrade on 71a66bf](https://github.com/mark0-cn/GoldenHoop/actions/runs/46756651252/job/143046894594)
+passed with the same run's Kubernetes archive and previous supervisor.
+The report ties the packaged binary and guest assets to KVM readback
+from the original volume, rejection of the old manager, and collection
+of the original mounts and attachment leases.
+
+The [runsc API job](https://github.com/mark0-cn/GoldenHoop/actions/runs/46756651252/job/143033934645)
+reached its 25-second create limit after the parent fixture's 15-second
+lease expired, before it could set up a paused tree. The case now budgets
+time for both creates and the pause, then uses the server's shared expiry
+to observe the two original containers while the API is down. This keeps
+the operation limit and requires physical collection and durable cleanup.
+The [focused runc recheck](evidence/m6-isolated-expiry-fixture-46756651252-runc-recheck.json)
+observed both paused containers before expiry and confirmed their absence
+less than a second after expiry. The test containers, volumes, and scratch
+were absent afterward. The corrected runsc case still needs its stage run.
+
 The Kubernetes operator now includes a server-side NVIDIA admission
 check. [Kind v1.36.4](evidence/kubernetes-nvidia-admission-kind.json)
 verified all eight outcomes, including rejection of device changes
