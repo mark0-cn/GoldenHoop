@@ -7,6 +7,17 @@ stage report. GitHub readback confirmed the tag, all nine asset digests,
 and the original report from stage run 46698099497. See the release
 manifest and coverage notes for the tested profiles.
 
+An administrator can now run the private
+[Kubernetes NVIDIA check](kubernetes-gpu.md) from Linux x86-64. It uses
+the authenticated original agent, checks zero devices and the full
+requested device set, confirms original Pod removal and workload
+termination, and requires a fresh allocation of the same GPU UUIDs on
+the same node. Linux tests validated execution receipts and identity
+comparisons. A disposable PostgreSQL test terminated the original
+session, confirmed it could not commit another reservation, and verified
+that the successor found the original intent. The physical NVIDIA
+sequence still needs a dedicated hardware run.
+
 The optional Linux NVIDIA guest probe checks device exposure and CUDA
 enumeration, writes a sentinel on each requested device, runs a fixed
 challenge kernel, checks memory readback and closes the original CUDA
@@ -14,8 +25,8 @@ objects before returning a typed receipt. The receipt rejects a different
 challenge, count or duplicate device. In an isolated Linux container
 without GPUs, the built probe emitted exactly the zero-device receipt;
 it refused a one-device request, an out-of-range count and a CUDA device
-filter. The build container and scratch were removed. This does not prove
-positive CUDA execution or integration of the probe with the worker.
+filter. The build container and scratch were removed. No positive CUDA
+computation or live Kubernetes guest run was observed in this check.
 
 The Kubernetes controller now keeps the device count in the immutable
 PodAllocation and compares it during durable replay. The guarded gVisor

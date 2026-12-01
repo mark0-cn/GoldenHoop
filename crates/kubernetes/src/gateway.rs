@@ -37,11 +37,15 @@ use crate::{
 mod config;
 #[cfg(all(target_arch = "x86_64", feature = "node-firecracker"))]
 mod firecracker;
+#[cfg(target_arch = "x86_64")]
+mod nvidia;
 mod volumes;
 
 pub use config::kubernetes_config_uses_firecracker;
 #[cfg(all(target_arch = "x86_64", feature = "node-firecracker"))]
 pub use firecracker::{KUBERNETES_FIRECRACKER, KubernetesFirecrackerDriver};
+#[cfg(target_arch = "x86_64")]
+pub use nvidia::NvidiaCheckReport;
 
 pub const KUBERNETES_GVISOR: &str = "kubernetes-gvisor";
 pub const KUBERNETES_KATA: &str = "kubernetes-kata";
@@ -166,6 +170,19 @@ impl KubernetesDriver {
                 .await
                 .map_err(journal_error)?,
         );
+        #[cfg(target_arch = "x86_64")]
+        if self.isolation == AllocationIsolation::Gvisor {
+            keys.extend(
+                self.journal
+                    .pending_supervised(
+                        crate::durable::nvidia::NVIDIA_PROBE_GENERATION,
+                        true,
+                        self.isolation,
+                    )
+                    .await
+                    .map_err(journal_error)?,
+            );
+        }
         if keys.is_empty() {
             return Ok(Vec::new());
         }

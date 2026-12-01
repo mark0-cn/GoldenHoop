@@ -4,7 +4,10 @@
 use std::{future::Future, time::Duration};
 
 use chrono::Utc;
-use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgArguments, query::Query, types::Json};
+use sqlx::{
+    Acquire, PgConnection, PgPool, Postgres, Row, Transaction, postgres::PgArguments, query::Query,
+    types::Json,
+};
 use thiserror::Error;
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -13,6 +16,9 @@ use crate::{
     AllocationIntent, AllocationObservation, AllocationReceipt, ControlError, ControlReservations,
     Isolation, ReservationRequest,
 };
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "runtime"))]
+pub(crate) mod nvidia;
 
 pub const ALLOCATION_JOURNAL_SCHEMA: &str = include_str!("allocation-journal-v1.sql");
 const DB_BUDGET: Duration = Duration::from_secs(10);
@@ -260,7 +266,11 @@ impl DurableReservations {
         &self,
         request: ReservationRequest,
     ) -> Result<DurableReservation, JournalError> {
-        self.prepare_for(request, Isolation::Gvisor).await
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "runtime"))]
+        if request.generation == nvidia::NVIDIA_PROBE_GENERATION {
+            return Err(JournalError::Intent);
+        }
+        self.prepare_for(request, Isolation::Gvisor, None).await
     }
 
     /// Use the same durable dispatch or collection fence for a configured,
@@ -269,13 +279,14 @@ impl DurableReservations {
         &self,
         request: ReservationRequest,
     ) -> Result<DurableReservation, JournalError> {
-        self.prepare_for(request, Isolation::Kata).await
+        self.prepare_for(request, Isolation::Kata, None).await
     }
 
     async fn prepare_for(
         &self,
         request: ReservationRequest,
         isolation: Isolation,
+        connection: Option<&mut PgConnection>,
     ) -> Result<DurableReservation, JournalError> {
         let key = ReservationKey {
             sandbox_id: request.sandbox_id,
@@ -295,7 +306,10 @@ impl DurableReservations {
             .bind(Json(intent));
         let generation = key.verify()?;
         let closed = database(async {
-            let mut transaction = self.pool.begin().await?;
+            let mut transaction = match connection {
+                Some(owned) => owned.begin().await?,
+                None => self.pool.begin().await?,
+            };
             synchronous(&mut transaction).await?;
             let closed = self
                 .lock_gate(&mut transaction, key, generation, false)
