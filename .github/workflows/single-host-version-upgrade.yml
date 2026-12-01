@@ -1,0 +1,18 @@
+name: Installed Linux gVisor version upgrade
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'codex/m6-installation-*'
+    paths:
+      - '.github/workflows/single-host-version-upgrade.yml'
+      - '.github/workflows/single-host-install.yml'
+      - 'tests/single_host_version_upgrade_contract.py'
+      - 'crates/control/src/upgrade.rs'
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    uses: ./.github/workflows/single-host-install.yml
+    with:
+      installed_upgrade: true

@@ -54,3 +54,32 @@ rerun. Verify `upgrade.json` and both hashes before relying on an existing
 result. Do not use an older binary against a migrated database, or use the
 backup to roll back after admitting new writes without a reconciliation
 procedure.
+
+## Version change acceptance
+
+The `single-host-version-upgrade` workflow tests the exact M4 source
+revision against the candidate Linux package. It builds both binaries
+separately and checks their digests. The pinned older binary uses a
+fixture-only systemd launcher compatible with its bootstrap interface;
+the candidate starts with the actual packaged units. These are two
+source versions of a prerelease, not an upgrade between tagged releases.
+
+The old service creates a real gVisor sandbox and artifact. The fixture
+collects the sandbox but keeps its metadata and original blob before
+stopping both services. It verifies that the old binary refuses the new
+schema on a separate copy, then exercises a rollback to the exact backup
+before the candidate serves requests. On the final switch it verifies the
+unchanged installation and configuration, original on-disk artifact and
+served bytes, and an old create request that returns its original identity
+without allocating a runtime. A new command for the collected sandbox
+must be refused. A fresh sandbox must run and collect on the candidate.
+
+Run this case independently while developing the install:
+
+```sh
+gh workflow run single-host-version-upgrade.yml --ref <candidate>
+```
+
+The receipt covers the SQLite/local artifact installation. Actual volume
+backing preservation through a native version change and Kubernetes
+installation remain distinct gates.

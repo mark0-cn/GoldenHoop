@@ -24,7 +24,11 @@ The [installed gVisor benchmark](lifecycle-benchmark.md) records the
 separate create, readiness, command and collection timings on that copy.
 The [offline upgrade preparation](single-host-upgrade.md) checks the
 SQLite copy and original identity before a live upgrade. It is separate
-from the installed upgrade and actual data preservation gate.
+from the installed upgrade and actual data preservation gate. The
+`single-host-version-upgrade` workflow exercises the populated SQLite and
+gVisor package with a pinned earlier binary and a bounded rollback before
+new API admissions. Native backing bytes and release-version provenance
+require their own observations.
 
 The [Firecracker installation service](firecracker-installation.md)
 provides the mount namespace ownership and explicit retirement path. Its
