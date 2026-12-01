@@ -143,7 +143,7 @@ class Contract:
                     'managedVolumes':{**scope['managedVolumes'],'namespaceUid':different_namespace_uid}},
                     refused='namespace gh-install-pods UID')
         self.render('pod',{**scope,'runtimeClasses':{**scope['runtimeClasses'],'gh-installed-kata':str(uuid4())}},
-                    refused='RuntimeClass gh-installed-kata UID or handler')
+                    refused='RuntimeClass gh-installed-kata UID')
         self.render('pod',{**scope,'managedVolumes':{**scope['managedVolumes'],'mountDriverUid':str(uuid4())}},
                     refused='storage class/CSI identity')
         manifest=self.render('pod',scope)
