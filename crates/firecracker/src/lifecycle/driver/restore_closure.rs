@@ -1,4 +1,4 @@
-//! Closing the pre-journal restore window must fence a late manager request.
+//! Closing the pre-journal launch window must fence a late manager request.
 use super::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,6 +29,51 @@ impl ClosedRestore {
     }
 }
 impl NativeEngine {
+    /// Called under the per-target mutex. The fixed boot digest uses its own
+    /// domain and shares the fence checked by all subsequent native creates.
+    pub(super) async fn fence_unstarted_fixed_boot(
+        &self,
+        target: Uuid,
+        digest: String,
+    ) -> Result<()> {
+        let cfg = &self.inner.cfg;
+        if let Some(closed) = self.restore_closure(target)? {
+            if closed.restoration != target || closed.request_sha256 != digest {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "native target fence belongs to another intent",
+                )
+                .into());
+            }
+            return Ok(());
+        }
+        if cfg.record_path(target).try_exists()? {
+            return Err(invalid("an original journal exists for the native target").into());
+        }
+        let _admission = self.inner.operations.lock().await;
+        let directory = cfg.data_root.join("restore-closures");
+        let count =
+            std::fs::read_dir(&directory)?.try_fold(0usize, |n, item| -> io::Result<usize> {
+                Ok(n + usize::from(item?.file_name().to_string_lossy().ends_with(".json")))
+            })?;
+        if count >= 2048 {
+            return Err(ApiError::new(
+                ErrorCode::QuotaExceeded,
+                "native target closure history limit reached",
+            )
+            .into());
+        }
+        let closed = ClosedRestore {
+            format: 1,
+            installation: cfg.installation_id,
+            target,
+            restoration: target,
+            request_sha256: digest,
+        };
+        closed.validate(cfg, target)?;
+        metadata::initial_json(&directory.join(format!("{target}.json")), &closed)
+    }
+
     /// All launch kinds share the same per-target creation guard. The digest's
     /// domain separates rootfs cold boots from memory continuations.
     pub(super) fn rootfs_target_already_closed(&self, request: &RootfsBootRequest) -> Result<bool> {

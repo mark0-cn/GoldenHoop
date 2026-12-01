@@ -91,7 +91,14 @@ def main():
     parser.add_argument('--builder-owner')
     parser.add_argument('--control', type=Path)
     parser.add_argument('--cli', type=Path)
+    parser.add_argument('--kubernetes-node-worker-test', type=Path)
+    parser.add_argument('--kind', type=Path)
     args = parser.parse_args()
+    if bool(args.kubernetes_node_worker_test) != bool(args.kind):
+        parser.error('Kubernetes node worker evidence requires both --kubernetes-node-worker-test and --kind')
+    if args.kubernetes_node_worker_test and any(value for name, value in vars(args).items()
+                                                if name.endswith('_contract') or name == 'prepared_image_placement'):
+        parser.error('Kubernetes Firecracker node verification is a separate hardware gate')
     if args.rootfs_inspector_parent_contract and not args.rootfs_producer_contract:
         parser.error('Rust inspector parent requires the original Rust producer contract')
     if args.rootfs_coldboot_contract and not args.rootfs_inspector_parent_contract:
@@ -189,6 +196,12 @@ def main():
                root / '.github/workflows/firecracker-guest.yml', root / 'images/agent/Dockerfile']
     if args.driver_contract:
         sources += [root / 'tests/firecracker_driver_contract.py', root / 'tests/firecracker_manager_fixture.py', root / '.github/workflows/firecracker-driver.yml']
+    if args.kubernetes_node_worker_test:
+        sources += [root / 'tests' / name for name in [
+            'kubernetes_firecracker_node_contract.py', 'firecracker_manager_fixture.py',
+            'postgres_metadata_contract.py', 'artifact_contract.py', 'api_contract.py']]
+        sources.append(root / '.github/workflows/kubernetes-firecracker-native.yml')
+        sources += sorted(p for p in (root / 'crates/kubernetes').rglob('*') if p.is_file())
     for crate in ['firecracker', 'guest-init', 'agent', 'protocol', 'runtime']:
         sources += sorted((root / f'crates/{crate}').rglob('*.rs'))
         sources.append(root / f'crates/{crate}/Cargo.toml')
@@ -391,6 +404,14 @@ def main():
                                       'kernel_command_line': boot_lines[0]}
         report['cases'] = ['corrupt_kernel_digest_refused_before_launch_with_confirmed_collection'] + probe['checks']
         report['result'] = 'passed'
+        if args.kubernetes_node_worker_test:
+            from kubernetes_firecracker_node_contract import suite as node_suite
+            guest_collected = False
+            details = node_suite(binary, boot, fixture, args.kind.resolve(strict=True),
+                                 args.kubernetes_node_worker_test.resolve(strict=True), args.source_commit)
+            report['kubernetes_node_worker'] = details
+            guest_collected = details.get('native_manager_collected', False)
+            assert details['result'] == 'passed' and details['cleanup'] == 'complete', details.get('error')
         if args.root_recovery_contract:
             from firecracker_root_contract import suite as root_suite
             guest_collected=False

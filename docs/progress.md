@@ -1,5 +1,22 @@
 # Progress
 
+The private Firecracker node worker now reads a durable original
+placement from PostgreSQL. It matches the namespace, Pod and Node
+identities and the local boot ID, confirms KVM and pins the original
+manager configuration and state directory before native dispatch. The
+fixed-image boot uses the Kubernetes submission UUID as its native
+identity. After worker reconnect, an exact lookup can recover the same
+running VM, including an original start whose reply did not reach the
+journal. Stop requires either verified collection of the original
+native journal or a durable fence against a late, unstarted create.
+
+Linux all-targets checking with the Firecracker node and Kubernetes
+runtime features passed. The dedicated hardware test uses kind, real
+PostgreSQL and KVM to check original command continuation, wrong-node and
+replacement-Pod refusal, the late-create fence and original resource
+collection. Its evidence, the authenticated public path and combined
+M5 acceptance remain open.
+
 Firecracker has a private Kubernetes placement reader. An inert Pod holds
 the host CPU and memory charge; required affinity restricts scheduling to
 registered nodes in the administrator's pool. The receipt pins the

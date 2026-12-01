@@ -1,0 +1,158 @@
+"""Linux hardware fixture for the Rust Firecracker worker and Kubernetes scheduler."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from uuid import uuid4
+
+from firecracker_manager_fixture import Manager
+from postgres_metadata_contract import PostgresFixture
+
+NODE_IMAGE = "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"
+TEST = "node_vm::native::tests::real_kind_firecracker_node_boot"
+
+
+def run(argv, *, timeout=20, env=None):
+    proc = subprocess.run(argv, timeout=timeout, env=env, capture_output=True, text=True)
+    if proc.returncode:
+        raise RuntimeError(f"{argv[0]} failed ({proc.returncode}): {proc.stdout[-3600:]}\n{proc.stderr[-3000:]}")
+    return proc.stdout.strip()
+
+
+def private_file(path, value):
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        out.write(value)
+
+
+def digest(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def suite(binary, boot, fixture, kind, test_binary, source):
+    assert run(["git", "rev-parse", "HEAD"]) == source
+    cluster = "gh-m5-vm-" + uuid4().hex[:12]
+    label = f"dev.goldenhoop.fixture={cluster}"
+    env = {**os.environ, "KIND_EXPERIMENTAL_DOCKER_NETWORK": cluster}
+    kubeconfig = fixture / "node-worker.kubeconfig"
+    kind_config = fixture / "kind.yaml"
+    config = fixture / "node-worker.json"
+    credential = fixture / "node-worker-postgres"
+    cfg = {"installation_id": str(uuid4()), "data_root": str(fixture / "n"),
+           "artifacts": boot, "image": "sha256:" + boot["rootfs"]["sha256"],
+           "supervisor": {"path": str(binary), "sha256": digest(binary), "size": binary.stat().st_size},
+           "max_resources": {"cpu_millis": 1000, "memory_bytes": 384 * 1024**2, "pids": 128},
+           "capacity": {"cpu_millis": 2000, "memory_bytes": 2 * 1024**3, "max_vms": 2},
+           "max_ttl_seconds": 240}
+    private_file(config, json.dumps(cfg))
+    private_file(kind_config, "kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n"
+                              "- role: control-plane\n- role: worker\n")
+    manager = Manager(binary, config, cfg)
+    pg = PostgresFixture()
+    record = {"sourceCommit": source, "result": "failed", "cleanup": "unknown", "cluster": cluster,
+              "testBinarySha256": digest(test_binary), "nodeImage": NODE_IMAGE}
+    owned_network = None
+    create_attempted = False
+    volumes = set()
+
+    def nodes():
+        return run(["docker", "ps", "-aq", "--filter", f"label=io.x-k8s.kind.cluster={cluster}"]).splitlines()
+
+    def remember_volumes():
+        members = nodes()
+        if members:
+            inspected = json.loads(run(["docker", "inspect", *members]))
+            assert all(item["Config"]["Labels"]["io.x-k8s.kind.cluster"] == cluster for item in inspected)
+            volumes.update(mount["Name"] for node in inspected for mount in node["Mounts"]
+                           if mount["Type"] == "volume")
+
+    def verified_holder(node):
+        command = ["docker", "exec", node]
+        images = json.loads(run([*command, "crictl", "images", "-o", "json"]))["images"]
+        (tag,) = [tag for image in images for tag in image.get("repoTags", [])
+                  if re.fullmatch(r"registry\.k8s\.io/pause:[0-9.]+", tag)]
+        ctr = [*command, "ctr", "--namespace", "k8s.io", "images"]
+        (target,) = [fields[2] for line in run([*ctr, "list"]).splitlines()
+                     if (fields := line.split()) and fields[0] == tag]
+        assert re.fullmatch(r"sha256:[0-9a-f]{64}", target)
+        pin = "registry.k8s.io/pause@" + target
+        assert run([*ctr, "tag", tag, pin]) == pin
+        cri = [*command, "crictl", "inspecti"]
+        assert json.loads(run([*cri, pin]))["status"]["id"] == json.loads(run([*cri, tag]))["status"]["id"]
+        return pin
+
+    def redact(message):
+        return message.replace(pg.password, "[redacted]").replace(pg.admin, "[redacted]")
+
+    try:
+        assert not nodes()
+        owned_network = run(["docker", "network", "create", "--label", label, cluster])
+        assert re.fullmatch(r"[0-9a-f]{64}", owned_network)
+        create_attempted = True
+        run([str(kind), "create", "cluster", "--name", cluster, "--image", NODE_IMAGE,
+             "--config", str(kind_config), "--kubeconfig", str(kubeconfig), "--wait", "95s"],
+            timeout=180, env=env)
+        assert len(nodes()) == 2
+        remember_volumes()
+        holder = verified_holder(cluster + "-worker")
+        record["holderImage"] = holder
+        pg.start()
+        pg.query("CREATE DATABASE goldenhoop_fixture OWNER gh_control", "postgres", "postgres")
+        private_file(credential, pg.url.replace("/gh_control?", "/goldenhoop_fixture?"))
+        manager.start()
+        out = run([str(test_binary), "--exact", TEST, "--ignored", "--nocapture"], timeout=210,
+                  env={**env, "GH_VM_FIXTURE_CONTEXT": "kind-" + cluster,
+                       "GH_VM_FIXTURE_KUBECONFIG": str(kubeconfig), "GH_VM_FIXTURE_HOLDER_IMAGE": holder,
+                       "GH_VM_FIXTURE_NATIVE_CONFIG": str(config), "GH_VM_FIXTURE_DATABASE_FILE": str(credential)})
+        (data,) = [json.loads(line.removeprefix("FIRECRACKER_NODE_EVIDENCE ")) for line in out.splitlines()
+                   if line.startswith("FIRECRACKER_NODE_EVIDENCE ")]
+        record.update(result="passed", node=data)
+    except Exception as error:
+        record["error"] = redact(str(error))
+    finally:
+        cleanup_errors = []
+        try:
+            assert not manager.close(), manager.diagnostics()
+            native = Path(cfg["data_root"])
+            if native.exists():
+                assert not list((native / "vm").iterdir())
+                assert all(json.loads(path.read_bytes())["phase"] == "collected"
+                           for path in (native / "records").glob("*.json"))
+            record["native_manager_collected"] = True
+        except Exception as error:
+            cleanup_errors.append(redact(str(error)))
+            record["manager"] = manager.diagnostics()
+        try:
+            pg.clean()
+            assert not run(["docker", "ps", "-aq", "--filter", f"name=^/{pg.name}$"])
+            record["postgresAbsent"] = True
+        except Exception as error:
+            cleanup_errors.append(redact(str(error)))
+        if create_attempted:
+            try:
+                remember_volumes()
+                run([str(kind), "delete", "cluster", "--name", cluster, "--kubeconfig", str(kubeconfig)],
+                    timeout=90, env=env)
+                assert not nodes()
+                live = set(run(["docker", "volume", "ls", "-q"]).splitlines())
+                assert not volumes.intersection(live)
+                record.update(nodeContainersAbsent=True, nodeVolumesAbsent=True)
+            except Exception as error:
+                cleanup_errors.append(redact(str(error)))
+        if owned_network:
+            try:
+                actual = json.loads(run(["docker", "network", "inspect", owned_network]))[0]
+                assert actual["Name"] == cluster and actual["Labels"]["dev.goldenhoop.fixture"] == cluster
+                run(["docker", "network", "rm", owned_network])
+                assert not run(["docker", "network", "ls", "-q", "--filter", f"id={owned_network}"])
+                record["networkAbsent"] = True
+            except Exception as error:
+                cleanup_errors.append(redact(str(error)))
+        if cleanup_errors:
+            record.update(result="failed", cleanup_errors=cleanup_errors)
+        else:
+            record["cleanup"] = "complete"
+    return record
