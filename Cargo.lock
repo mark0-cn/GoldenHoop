@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-agent"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "cap-std",
@@ -1242,7 +1242,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-artifacts"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "axum",
  "bytes",
@@ -1260,7 +1260,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-cli"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -1276,7 +1276,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-client"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "async-stream",
  "axum",
@@ -1295,7 +1295,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-control"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1333,7 +1333,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-core"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1346,7 +1346,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-credentials"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1380,7 +1380,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-docker"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1403,7 +1403,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-egress"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1425,7 +1425,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-firecracker"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1452,7 +1452,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-image-builder"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "cap-std",
  "chrono",
@@ -1469,7 +1469,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-images"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "bollard",
  "clap",
@@ -1492,7 +1492,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-init"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "goldenhoop-firecracker",
  "goldenhoop-protocol",
@@ -1505,7 +1505,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-jupyter"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -1523,7 +1523,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-kubernetes"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1562,7 +1562,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-policy"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "goldenhoop-protocol",
  "idna",
@@ -1571,7 +1571,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-protocol"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "serde",
@@ -1582,7 +1582,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-runtime"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1595,7 +1595,7 @@ dependencies = [
 
 [[package]]
 name = "goldenhoop-store"
-version = "0.1.0-alpha.1"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

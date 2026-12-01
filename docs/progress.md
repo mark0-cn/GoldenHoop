@@ -7,6 +7,15 @@ stage report. GitHub readback confirmed the tag, all nine asset digests,
 and the original report from stage run 46698099497. See the release
 manifest and coverage notes for the tested profiles.
 
+The `1.0.0` candidate aligns the Rust workspace, Python client and API
+schema versions. Its candidate gate requires a new exact-source M6
+attempt, then an independent signed NVIDIA run against that attempt's
+Kubernetes archive. Candidate packaging alone does not authorize a
+merge or a release. The published alpha remains at its accepted source.
+Before dispatch, 25 Rust protocol and core tests, 50 Python SDK tests
+and six release verifier tests passed. The generated OpenAPI matched
+the checked-in schema, and registry dependency entries were unchanged.
+
 The Kubernetes operator now includes a server-side NVIDIA admission
 check. [Kind v1.36.4](evidence/kubernetes-nvidia-admission-kind.json)
 verified all eight outcomes, including rejection of device changes
