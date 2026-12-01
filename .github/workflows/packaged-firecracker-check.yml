@@ -1,0 +1,27 @@
+name: Packaged Firecracker checks
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'codex/m6-firecracker-*'
+    paths:
+      - '.github/workflows/packaged-firecracker-check.yml'
+      - 'crates/control/src/worker/lifecycle.rs'
+      - 'tests/firecracker_installed_volume_manager.py'
+permissions:
+  contents: read
+jobs:
+  package:
+    uses: ./.github/workflows/kubernetes-package.yml
+  native_upgrade:
+    needs: package
+    uses: ./.github/workflows/firecracker-native-volumes.yml
+    with:
+      scope: installed-upgrade
+      installation_bundle: true
+  kubernetes_firecracker:
+    needs: package
+    uses: ./.github/workflows/kubernetes-firecracker-native.yml
+    with:
+      installation_bundle: true
+      public_gateway: true

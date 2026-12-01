@@ -24,6 +24,20 @@ inputs. If a candidate changes or an attempt has mixed evidence, start a
 fresh stage run for the candidate. A successful individual job is not a
 combined result.
 
+While developing an installation or expiry fix for either Firecracker
+path, use the focused packaged check. It builds one exact archive and
+runs only the native supervisor upgrade and Kubernetes Firecracker gates.
+Push a candidate under `codex/m6-firecracker-*` to trigger it, or dispatch
+it after the workflow is present on the default branch:
+
+```sh
+gh workflow run packaged-firecracker-check.yml --ref <candidate-branch>
+```
+
+The focused run deliberately emits no combined stage report. A repaired
+candidate still needs the full M6 stage before it can be merged and
+released.
+
 Use the report's version, revision and exact archive digests in the
 release notes and asset manifest. Publish the two tested archive files and
 their checksum files, not a rebuild for the tag. Check the capability

@@ -74,9 +74,12 @@ only starts this verification, and does not confirm retirement.
 
 A refused recheck preserves the original descriptor. Inspect that unit's
 journal and reconcile the original resource before restarting the unit to
-retry the same request. Do not clear the descriptor store to bypass the
-check. A retired installation cannot reopen its native data root for
-work. Its ownership record and retained data stay in place.
+retry the same request. If systemd reports `start-limit-hit` during planned
+maintenance, wait for the interval or [reset this unit's start counter](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html#reset-failed%20%5BPATTERN%E2%80%A6%5D).
+Before retrying, confirm that the unit has no main process and still holds
+the original descriptor. Keep the descriptor store intact. A retired
+installation cannot reopen its native data root for work. Its ownership
+record and retained data stay in place.
 
 Use the native manager's readiness and cleanup observations for the
 worker and for maintenance. The systemd unit's active state alone does
