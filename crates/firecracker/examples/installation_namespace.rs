@@ -19,7 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match acquire(installation, &root)? {
         NamespaceStart::RestartRequired => std::process::exit(RESTART_FOR_NAMESPACE),
         NamespaceStart::Retirement(_) => {
-            return Err("the namespace fixture cannot retire a native installation".into());
+            Err("the namespace fixture cannot retire a native installation".into())
         }
         NamespaceStart::Joined(_owner) => loop {
             std::thread::park();
