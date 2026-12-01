@@ -14,7 +14,7 @@ use tokio::{
 };
 mod checkpoints;
 mod drain;
-pub(super) use drain::observe_drained;
+pub(super) use drain::{observe_drained, observe_drained_journals};
 mod fixed_boot;
 mod initial_boot;
 pub(super) mod managed_volumes;
@@ -80,7 +80,7 @@ fn inventory(cfg: &DriverConfig) -> Result<Vec<VmJournal>> {
             return Err(invalid("noncanonical native record filename").into());
         }
         let record: VmJournal = read_json(&cfg.record_path(id))?;
-        record.validate(cfg, id)?;
+        installation::validate_collected_record(cfg, id, &record)?;
         records.push(record);
     }
     Ok(records)
@@ -100,8 +100,7 @@ fn recover_records(cfg: &DriverConfig, allow_unconfirmed: bool) -> Result<metada
                 return Err(invalid("pending journal id is not canonical").into());
             }
             let record: VmJournal = serde_json::from_slice(bytes)?;
-            record.validate(cfg, parsed)?;
-            cfg.validate_journal_image(&record)
+            installation::validate_collected_record(cfg, parsed, &record)
         },
     )
 }
@@ -539,7 +538,7 @@ impl NativeEngine {
 
     fn load(&self, id: Uuid) -> Result<VmJournal> {
         let record: VmJournal = read_json(&self.inner.cfg.record_path(id))?;
-        record.validate(&self.inner.cfg, id)?;
+        installation::validate_collected_record(&self.inner.cfg, id, &record)?;
         Ok(record)
     }
     fn child_state(&self, id: Uuid, expected: Option<&ProcessIdentity>) -> Result<ChildState> {

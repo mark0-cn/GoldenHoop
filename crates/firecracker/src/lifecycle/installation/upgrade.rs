@@ -7,6 +7,7 @@ use crate::lifecycle::{Artifact, digest, driver, recovery::absent, trusted_file}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SupervisorUpgrade {
+    pub(super) authorization: Uuid,
     previous: Artifact,
     replacement: Artifact,
     pub(super) replacement_config_sha256: String,
@@ -25,7 +26,8 @@ impl SupervisorUpgrade {
                     )
                 })
         };
-        valid_artifact(&self.previous)
+        !self.authorization.is_nil()
+            && valid_artifact(&self.previous)
             && valid_artifact(&self.replacement)
             && self.previous.path != self.replacement.path
             && self.previous.sha256 != self.replacement.sha256
@@ -126,6 +128,11 @@ pub fn prepare_supervisor_upgrade(previous: &DriverConfig, next: &DriverConfig) 
     next.validate()?;
     let (_lease, mut record) = stopped_record(previous)?;
     let plan = SupervisorUpgrade {
+        authorization: record
+            .supervisor_upgrade
+            .as_ref()
+            .map(|item| item.authorization)
+            .unwrap_or_else(Uuid::new_v4),
         previous: previous.supervisor.clone(),
         replacement: next.supervisor.clone(),
         replacement_config_sha256: config_sha(next)?,
@@ -195,7 +202,7 @@ pub(super) fn activate(
     record: &NamespaceRecord,
     plan: &SupervisorUpgrade,
     service: &ServiceOwner,
-) -> Result<()> {
+) -> Result<bool> {
     let drain = record
         .drain
         .as_ref()
@@ -214,13 +221,15 @@ pub(super) fn activate(
         .into());
     }
     let saved = saved_before_admission(cfg, &drain.config_sha256, &plan.replacement_config_sha256)?;
-    if driver::observe_drained(&previous)? != drain.inventory {
+    let (inventory, journals) = driver::observe_drained_journals(&previous)?;
+    if inventory != drain.inventory {
         return Err(
             invalid("original native drain inventory changed before supervisor upgrade").into(),
         );
     }
+    let sealed = history::seal(&previous, record, plan.authorization, journals)?;
     if saved != plan.replacement_config_sha256 {
         metadata::atomic_json(&cfg.data_root.join("config.json"), cfg)?;
     }
-    Ok(())
+    Ok(sealed)
 }

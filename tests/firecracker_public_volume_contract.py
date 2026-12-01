@@ -478,6 +478,8 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
             assert manager.owner['process']['executable_sha256'] == evidence['candidate_binary_sha256']
             assert manager._receipt()['configuration_sha256'] == manager.owner['config_sha256']
             assert 'supervisor_upgrade' not in manager._receipt()
+            assert len(manager._receipt()['closed_journal_upgrades']) == 1
+            assert journal(original) == report['observations']['writer_collected_journal']
             assert (disk(volume).stat().st_dev, disk(volume).stat().st_ino) == (original_state.st_dev, original_state.st_ino)
             assert digest(disk(volume)) == original_disk_sha
             assert volume_root_binding(store, installation) == store_identity
@@ -500,7 +502,8 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
                                               'size': original_state.st_size, 'sha256': original_disk_sha},
                             original_manager_epoch=original_owner['epoch'], candidate_manager_epoch=manager.owner['epoch'],
                             original_drain=drained['drain'], original_api_installation=installation,
-                            late_previous_command_refused=old_command, fresh_candidate_volume_probe=True)
+                            late_previous_command_refused=old_command, fresh_candidate_volume_probe=True,
+                            collected_writer_journal_unchanged=True)
             report['cases'].append('actual_installed_supervisor_replaced_after_drain_on_original_backing')
 
         reader, _ = boot(boot_request(volume, True), 'reader')

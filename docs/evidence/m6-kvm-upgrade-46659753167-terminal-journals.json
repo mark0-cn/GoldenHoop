@@ -1,0 +1,13 @@
+{
+  "actual_writer_journal_phase": "collected",
+  "artifact_id": 15496403024,
+  "artifact_sha256": "6aa1b5d71de57beabe10d77caab22b0f27cf5bfa7964c2d70efb38d4aed27da6",
+  "candidate_startup_diagnosis": "native generation image or executable artifacts differ",
+  "capability_acceptance": "no upgrade or cleanup pass recorded",
+  "cleanup": "unknown",
+  "original_backing_closed_cleanly": true,
+  "result": "failed",
+  "run_id": 46659753167,
+  "source_commit": "1bff0a1ed75cd8bd45cdd6c77a0143903c4e53c8",
+  "verified_source_inputs": 633
+}

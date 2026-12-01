@@ -4,7 +4,7 @@ A Rust agent sandbox platform with explicit runtime capabilities, independent AP
 
 ## Project status
 
-**M0–M4 have passed the [stage gates](docs/roadmap.md) for the tested Linux configurations.** The gates cover the protected runc-development and gVisor paths, retained S3 artifact behavior, and local Firecracker on KVM. The [M5 Kubernetes stage](docs/m5-stage-acceptance.md) and M6 deployment and release remain open.
+**M0–M5 have passed the [stage gates](docs/roadmap.md) for the tested Linux configurations.** This covers the local Docker profiles, standalone Firecracker/KVM, and actual Kubernetes gVisor, Kata and Firecracker. See the [runtime capability matrix](docs/runtime-capabilities.md) for what each profile supports and [M6](docs/m6-release-gate.md) for the remaining installation, upgrade and release gate.
 
 Code contexts have durable public APIs and Rust/Python/CLI bindings. Python's existing runc/gVisor and S3-compatible loops pass, including restart recovery and cleanup. New Python, Java, Go, TypeScript, Bash and JavaScript adapters use [explicitly probed language support](docs/code-languages.md) from a cached kernel image; support is disabled by default. [Isolated child sandboxes](docs/isolated-sessions.md) add reserved resources, inherited lifecycle and immutable feature ceilings, behind a separate actual runtime probe. See [current verification](docs/progress.md).
 
@@ -16,14 +16,14 @@ The full target includes local containers, Firecracker microVMs, and Kubernetes;
 
 Runtime support is declared per profile and checked against the host. Missing isolation must fail closed. A successful unit test is not evidence of a working isolation boundary.
 
-The opt-in [basic local Firecracker profile](docs/m4-delivery.md) passes actual jailed bootstrap and the shared API/Python SDK/Rust CLI contract, including worker SIGKILL recovery and independent expiry. Basic commands, files, pause, no-NIC isolation and retained artifacts are published after actual probes. [The trusted image parent](docs/image-preparation.md) connects immutable source acquisition, host resource checks, isolated offline conversion and private disk storage. Each image, snapshot and template component retains its own evidence; combined M4 acceptance remains required.
+The opt-in [basic local Firecracker profile](docs/m4-delivery.md) passes actual jailed bootstrap and the shared API/Python SDK/Rust CLI contract, including worker SIGKILL recovery and independent expiry. Basic commands, files, pause, no-NIC isolation and retained artifacts are published after actual probes. [The trusted image parent](docs/image-preparation.md) connects immutable source acquisition, host resource checks, isolated offline conversion and private disk storage. The combined M4 report links the individual image, snapshot and template evidence.
 
 The [public rootfs lifecycle](docs/rootfs-public.md) passes14 configured-image
 and15 prepared-origin actual KVM groups. Prepared captures retain original image
 identity after image GC through independent boots, content GC, recapture and
 manager/worker recovery, with Complete collection. Each installation publishes
-RootfsSnapshot only after its actual pinned-inspector probe. Volume support and
-combined M4 acceptance remain required.
+RootfsSnapshot only after its actual pinned-inspector probe. Managed volume
+support uses [separate store and runtime proofs](docs/managed-volumes.md).
 
 [Public snapshot interfaces](docs/public-snapshot-api.md) now include gateway
 capture admission, stored reads, pagination and durable deletion, with source

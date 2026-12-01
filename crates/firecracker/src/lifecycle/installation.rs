@@ -2,6 +2,7 @@
 //! A systemd unit holds the namespace descriptor independently of the manager.
 
 use std::{
+    collections::BTreeSet,
     env, fs,
     os::{
         fd::{AsFd, FromRawFd},
@@ -19,9 +20,11 @@ use std::{
 };
 use uuid::Uuid;
 
+mod history;
 mod notify;
 mod retirement;
 mod upgrade;
+pub(super) use history::validate_collected_record;
 use retirement::ServiceOwner;
 pub use retirement::{InstalledRetirement, RetirementExit, request_retirement};
 pub use upgrade::{cancel_supervisor_upgrade, prepare_supervisor_upgrade};
@@ -142,6 +145,8 @@ struct NamespaceRecord {
     configuration_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     supervisor_upgrade: Option<upgrade::SupervisorUpgrade>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    closed_journal_upgrades: BTreeSet<Uuid>,
 }
 
 fn sha256_shape(hash: &str) -> bool {
@@ -162,8 +167,19 @@ impl NamespaceRecord {
                 .as_deref()
                 .is_none_or(sha256_shape)
             && self.supervisor_upgrade.as_ref().is_none_or(|upgrade| {
-                self.phase == Phase::Drained && self.service.is_some() && upgrade.valid()
+                self.phase == Phase::Drained
+                    && self.service.is_some()
+                    && upgrade.valid()
+                    && !self
+                        .closed_journal_upgrades
+                        .contains(&upgrade.authorization)
             })
+            && self.closed_journal_upgrades.len() <= history::MAX_UPGRADES
+            && (self.closed_journal_upgrades.is_empty()
+                || self.phase != Phase::Prepared
+                    && self.service.is_some()
+                    && self.configuration_sha256.is_some()
+                    && self.closed_journal_upgrades.iter().all(|id| !id.is_nil()))
             && match (&self.phase, &self.drain) {
                 (Phase::Prepared | Phase::Active, None) => true,
                 (
@@ -391,7 +407,7 @@ fn acquire_inner(
         if receipt.phase == Phase::Prepared {
             metadata::namespace_preparation_inventory(data_root, RECORD_NAME)?;
         }
-        verify_configuration(&receipt, cfg, configuration.as_deref(), &service)?;
+        verify_configuration(&mut receipt, cfg, configuration.as_deref(), &service)?;
         if receipt.phase != Phase::Active
             || receipt.service.is_none()
             || receipt.configuration_sha256 != configuration
@@ -468,6 +484,7 @@ fn acquire_inner(
         drain: None,
         configuration_sha256: configuration,
         supervisor_upgrade: None,
+        closed_journal_upgrades: BTreeSet::new(),
     };
     if existing.is_some() {
         metadata::atomic_json(&path, &record)?;
@@ -479,7 +496,7 @@ fn acquire_inner(
 }
 
 fn verify_configuration(
-    receipt: &NamespaceRecord,
+    receipt: &mut NamespaceRecord,
     cfg: Option<&DriverConfig>,
     configuration: Option<&str>,
     service: &ServiceOwner,
@@ -487,7 +504,9 @@ fn verify_configuration(
     if let Some(plan) = &receipt.supervisor_upgrade {
         let cfg =
             cfg.ok_or_else(|| invalid("prepared supervisor upgrade needs the configured service"))?;
-        upgrade::activate(cfg, receipt, plan, service)?;
+        if upgrade::activate(cfg, receipt, plan, service)? {
+            receipt.closed_journal_upgrades.insert(plan.authorization);
+        }
         return Ok(());
     }
     if let Some(pinned) = receipt.configuration_sha256.as_deref()

@@ -119,6 +119,14 @@ the `active` ownership record, its original root and namespace IDs and
 new `configuration_sha256`, and the replacement manager's readiness and
 executable digest before restarting workers.
 
+The upgrade preserves old collected VM journals. Each history receipt
+records the installation, sandbox, generation and exact journal digest
+that passed the drain recheck. The replacement can read those original
+closed records after committing the upgrade and after restart. A changed
+record or a still active generation with a previous supervisor pin does
+not qualify. Neither a history receipt nor an uncommitted preparation
+permits workload admission.
+
 If activation stops while `supervisor_upgrade` is still recorded and
 the phase is `drained`, reconcile the reported cause and restart with
 the same candidate and configuration. To abandon the change at that
