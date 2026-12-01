@@ -1,5 +1,18 @@
 # Progress
 
+The [public Kata hardware gate](https://github.com/mark0-cn/GoldenHoop/actions/runs/46579946163)
+passed on exact source `951b0e0`. At 35 seconds after requesting deletion,
+the original Pod was already absent from the API, but one original CRI
+sandbox remained and the journal was still collecting. The fixture waited
+for original Pod, allocation, CRI sandbox, QEMU epoch and runtime directory
+absence and the acknowledged native receipt. Explicit deletion and TTL
+collection both passed. The [source-verified report](evidence/m5-kubernetes-kata-public-46579946163.json)
+records takeover of the original VM without command replay, API restart
+replay, 32 KiB of retained and collected artifact bytes, no SQLite state,
+and successful disposal of the owned backends, node, network and volumes.
+This accepts the tested public Kata configuration. Kubernetes Firecracker
+VM operation and the combined M5 acceptance remain open.
+
 The public Kubernetes worker accepts an explicit Kata isolation profile.
 It uses the same journal and scopes discovery, probes and expiry to the
 configured isolation. The original submission, Pod, workload container
