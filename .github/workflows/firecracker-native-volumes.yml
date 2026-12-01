@@ -5,6 +5,7 @@ on:
       - 'codex/m6-installation-*'
     paths:
       - 'tests/firecracker_installed_volume_manager.py'
+      - '.github/workflows/firecracker-native-volumes.yml'
   workflow_dispatch:
     inputs:
       scope:
@@ -46,6 +47,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Verify the installed fixture can see its checkout from systemd's namespace
+        if: env.M4_TEST_SCOPE == 'installed'
+        shell: bash
+        run: |
+          set -euo pipefail
+          checkout=$(pwd -P)
+          sudo -n nsenter --mount=/proc/1/ns/mnt --wdns="$checkout" -- /bin/sh -ec '
+            test "$(pwd -P)" = "$1"
+            test -r "$1/tests/firecracker_native_volume_contract.py"
+            test -r "$1/packaging/systemd/goldenhoop-firecracker@.service"
+          ' fixture "$checkout"
       - name: Install the actual isolated volume formatter runtime
         run: |
           set -euo pipefail
@@ -119,9 +131,9 @@ jobs:
           runner=(sudo -n unshare --mount --propagation private)
           if [[ "$M4_TEST_SCOPE" == installed ]]; then
             original_namespace=$(sudo -n readlink /proc/1/ns/mnt)
-            runner=(sudo -n nsenter --mount=/proc/1/ns/mnt --)
+            runner=(sudo -n nsenter --mount=/proc/1/ns/mnt --wdns="$PWD" --)
           fi
-          "${runner[@]}" "$pythonLocation/bin/python3" -B tests/firecracker_native_volume_contract.py \
+          "${runner[@]}" "$pythonLocation/bin/python3" -B "$PWD/tests/firecracker_native_volume_contract.py" \
             --binary "$PWD/target/release/goldenhoop-firecracker" \
             --volumes-binary "$PWD/target/release/examples/native_volumes" \
             --volume-barrier-binary "$PWD/target/release/examples/native_volume_barrier" \

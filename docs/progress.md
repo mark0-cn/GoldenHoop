@@ -1,5 +1,12 @@
 # Progress
 
+The [second installed KVM attempt](https://github.com/mark0-cn/GoldenHoop/actions/runs/46625519172)
+failed before launching the Python fixture because `nsenter` had reset
+its working directory to `/`. The runner now selects the checkout inside
+the system manager's mount namespace and supplies the fixture's absolute
+path. An early check verifies both before the expensive KVM builds. This
+attempt produced no runtime or collection receipt.
+
 The [first installed KVM attempt](https://github.com/mark0-cn/GoldenHoop/actions/runs/46620735444)
 stopped before a VM boot. The [failure receipt](evidence/m6-installed-native-volumes-46620735444-failed.json)
 matches 629 source hashes and reports unconfirmed cleanup. Its temporary
