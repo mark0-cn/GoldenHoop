@@ -1,0 +1,76 @@
+{
+  "actual_command_succeeded": true,
+  "agent_image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+  "api_docker_socket_boundary": {
+    "connect_errno": 13,
+    "host_socket_inode": [
+      28,
+      1506
+    ],
+    "masked_inode": [
+      28,
+      604
+    ],
+    "masked_is_socket": true,
+    "uid": 986
+  },
+  "api_pids": [
+    4144,
+    6365
+  ],
+  "api_uid": 986,
+  "candidate_files_sha256": {
+    "INSTALL.md": "74a0343e66f3ef77ea286eb22d40a68b858177daf9fcfc270fe4d3473985a486",
+    "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "SOURCE_REVISION": "d2b4a5faab450e1632b5a5acd71e9bfa361feab05c608bef2631097b4eef723d",
+    "bin/goldenhoop": "0eeb5e60d7921efc08e2124e47a874b7b93a69400f69fe45d36362442be131e9",
+    "bin/goldenhoopd": "a0da8d4f120964ae21303f172af40aa66b33d0f46d8ac0b22f2f1e220d0c536d",
+    "systemd/goldenhoop-api.service": "8df850157dbd9cea6e96822855cd7dfd175654e93d66a42642c52c6fb03acdcc",
+    "systemd/goldenhoop-worker.service": "973ec09ba6d8db194db9be595b7a634da8f6ebe047e62e8856bd239bc4a807b6",
+    "sysusers.d/goldenhoop.conf": "b0d265a92373109d41ddaad46209a055a8338816b0070aee0925de6e67f65820"
+  },
+  "cleanup": "complete",
+  "disabled_runtime_refused": true,
+  "file_and_artifact_retained_after_restart": true,
+  "installation": "50fe918c-63ca-47f0-b3db-090d63b53fe1",
+  "original_container_and_artifact_collected": true,
+  "original_runtime": {
+    "container_id": "4efe464a311c43f4cc7df32f7a5be4c9cff312cc9671ac7e6d6f1b91bcb3ea95",
+    "host_limits": {
+      "cpu_nanocpus": 1000000000,
+      "memory_bytes": 268435456,
+      "pids": 128
+    },
+    "image_id": "sha256:141a76223f735bed9641a63a722beb6bd6682ac38aca39a70812c72752c63a68",
+    "pid": 5198,
+    "runtime": "runsc"
+  },
+  "result": "passed",
+  "scope": "installed single host SQLite, local artifacts, actual Docker gVisor",
+  "source_commit": "03c8fc191cc3d7d3dbf6538c76b0ad8192796f22",
+  "source_files_sha256": {
+    ".github/workflows/single-host-install.yml": "fe23713838b5765c168bef60122b60f700937a89777ae09a064c1fbe61db786f",
+    "Cargo.lock": "2faa45feb96f39d5b62241fc5537ef4ff13cf59235983c7ea36cee34bdfbfb65",
+    "Cargo.toml": "9422d850e73a79720733800f70abad69447975c239af923a8720f5e4dd2f54b0",
+    "crates/control/src/main.rs": "4f5771501988177bf8018de9023d8edf45ca3e4e617d4b7ef8256c72d77a1854",
+    "crates/control/src/service.rs": "527504ecdde9fce5d2815a9e46255fbbd4f4254f95e5ebffe5046d5077df395d",
+    "docs/lifecycle-benchmark.md": "0a821aa477d192f6da2ee500d0acee2866952ea7f6caa44b0ca44731e8cc23fb",
+    "docs/single-host-installation.md": "74a0343e66f3ef77ea286eb22d40a68b858177daf9fcfc270fe4d3473985a486",
+    "packaging/systemd/goldenhoop-api.service": "8df850157dbd9cea6e96822855cd7dfd175654e93d66a42642c52c6fb03acdcc",
+    "packaging/systemd/goldenhoop-worker.service": "973ec09ba6d8db194db9be595b7a634da8f6ebe047e62e8856bd239bc4a807b6",
+    "packaging/sysusers.d/goldenhoop.conf": "b0d265a92373109d41ddaad46209a055a8338816b0070aee0925de6e67f65820",
+    "tests/single_host_benchmark_contract.py": "17e82bfedd3d3608d458c70a3405364cf4fd4efbaef991dfd17641e4117f29a1",
+    "tests/single_host_install_contract.py": "575d4f0edafc893228898b1fe1816a088eb5b9927e6d5dcd8c7ac8aeae910799"
+  },
+  "worker_pids": [
+    4155,
+    5360
+  ],
+  "cloud_receipt": {
+    "run_id": 46633913057,
+    "artifact_id": 15479823224,
+    "archive_sha256": "d7f7f639cbed31b046d87164dd6c520ce51515369fcfbc615b50ea7a13d9ab9b",
+    "uncompressed_member_sha256": "9204b4d41fb797884b87b05688056b83b2a2ac65dbf24a1b88203c3c8a1f28d0",
+    "matching_source_hashes": 12
+  }
+}
