@@ -247,7 +247,7 @@ def verify(args):
             fixture.confirm_workloads_gone(args.cases)
             report["owned_workloads_absent_before_cluster_removal"] = True
             report["result"] = "passed"
-        except (AssertionError, OSError, KeyError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        except Exception as error:
             report["error"] = f"{type(error).__name__}: {str(error)[-8000:]}"
         finally:
             try:
@@ -255,7 +255,7 @@ def verify(args):
                 report["owned_cluster_absent"] = True
                 report["owned_volumes_absent"] = True
                 report["owned_network_absent"] = True
-            except (AssertionError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            except Exception as error:
                 report.update(result="failed", cleanup_error=f"{type(error).__name__}: {error}")
     report["temporary_directory_absent"] = not root.exists()
     if all(report.get(field) is True for field in ("owned_cluster_absent", "owned_volumes_absent",

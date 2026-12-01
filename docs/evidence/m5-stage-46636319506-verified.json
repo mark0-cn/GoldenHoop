@@ -1,0 +1,1089 @@
+{
+  "artifacts": {
+    "agent-runc": {
+      "files": {
+        "agent-runc.json": "2d01bdc35576dbdea859ebf39d6635fe9ff852bf467522e57400ac08f88ec13e",
+        "api-runc.json": "ee0616015723542cb8e70b219d289b4f7ae040651cc155603532c23212151c5f",
+        "context-probe-runc.json": "156e61d1b2cee01623edc223d9eb7e66fe2d723cb8053e483ce02c1084bddeef",
+        "contexts-missing-runc.json": "f9b8f5502922c57899449c1a15e67ae2f351d1f6365231107b46a010c6d4f6a0",
+        "contexts-runc.json": "b9d4f59b0a1fb3fd3371ecfab3469a57062d38a1775cde7bbe648b9b1a8057a9",
+        "driver-runc.json": "cbcfbd1f4b1d665090c777b2a370c03cedf1ed956717578c327733e6b145acb4",
+        "isolated-probe-runc.json": "271a68f6d73d67d5b417e9f85a08e84e4260486d129e6fa1ba8a4c0e0157fbff",
+        "kernel-runc.json": "f08b088bfed4ca43e63b7a9d48c5c3d8e51a74c724508e41625e0b83b64b03d1",
+        "language-probe-runc.json": "161f0b5664e0fcf22f9662937a2aa93c73fccfa2c34fc7370fe16ff93782ac41",
+        "languages-runc.json": "9cc02767284cdb5729d91ebf2559a1ae114e399bae21658ef2a120d310f5ae15"
+      },
+      "id": 15487730055,
+      "zip_sha256": "a5956a09106ef5fb5475c6a600d156d9f3e55e21cd0026588af95efb6cdf0575"
+    },
+    "agent-runsc": {
+      "files": {
+        "agent-runsc.json": "55eda2166c0eb8406c1baad227a0f0896d07594f7468387327ab7d25efa81e2d",
+        "api-runsc.json": "227613215ed94a07ae68da8e8966036de35a1934b545f24489ebd5239f8d83ef",
+        "context-probe-runsc.json": "fff16b8bc8b80d1349c731188ff01d9c4c4f3ac75712eed845dab66b4b561735",
+        "contexts-missing-runsc.json": "da6cc2698a41cd001fe0f8baca63e96bd322c011aa766ed69ad1a0060dee68d1",
+        "contexts-runsc.json": "79755873edd1aa09ef178e475ff606819ac545d4a86f5595b232d218fe579e24",
+        "driver-runsc.json": "a8b6cb640f4f65d8afa3abe87c7d681e76ffb7e21fff0360cb0fd59489330aff",
+        "isolated-probe-runsc.json": "af7e3ed517039dbc36a7aca5bafddaf12b4ff73eacea92c16080aec1ce291a24",
+        "kernel-runsc.json": "46e44d07d4c1fcac14401fd1858e13402b2a623a24abca87bd58c81e5803bef3",
+        "language-probe-runsc.json": "97d11f71b5d1775273816e4731d37b6a16b8759794272f388e399b75c9a74c36",
+        "languages-runsc.json": "9bb045cbcba03683c9178ffca0277451fa6e667deb1bc85ae4165f30a82e1137"
+      },
+      "id": 15484806384,
+      "zip_sha256": "a296adc8925de57f501fe17bd6c08a10874c55fc2d4fd1afa7b9db863425f602"
+    },
+    "api-s3": {
+      "files": {
+        "api-s3.json": "fba2f874d9465ca2547980659af1975e6a1b9f6bdf87b57a48ad47302bb92c15"
+      },
+      "id": 15485831330,
+      "zip_sha256": "da2ca77607bb6ef5f24fe80f009fb16ea8bd46002788ae20337b259cc13816b1"
+    },
+    "artifact-s3": {
+      "files": {
+        "artifact-s3.json": "f310d70a8547a6b606b4e803fbdd50b65586a90b211382a69ca07b2759ef0578"
+      },
+      "id": 15481801882,
+      "zip_sha256": "a638d4a740da40c17c73d6aa35c85c08fb0fa85b8318e256c54cabb3c0a9c153"
+    },
+    "firecracker-agent-tasks": {
+      "files": {
+        "firecracker-agent-tasks.json": "550661f2b8de1bf54a035f5d07b42d4c184c2c598658087d702ba0d0aa3597a3"
+      },
+      "id": 15481662627,
+      "zip_sha256": "0647898efbd846d826b84188c39f81e67fc3a820eb4410172ee872505fd53f6c"
+    },
+    "firecracker-continuation": {
+      "files": {
+        "firecracker-cgroup-build.json": "8333147f2e15a226c9b238c771c2a942f04d2f766e2e39ec749263513b852ec1",
+        "firecracker-continuation.json": "9f21b5e823c8731078b56784801d9f0a1b8bf7501974aebdcc529de5dd69cde4"
+      },
+      "id": 15484706619,
+      "zip_sha256": "db86bb8a65b2d0da2dffbd383867339d79834f685b70c23d538e11926ca69126"
+    },
+    "firecracker-image-placement": {
+      "files": {
+        "firecracker-cgroup-build.json": "e80811aa126b4b96b7cd49e3971a148d62475ac90c0bb4b67ce8a9ffd35cf243",
+        "firecracker-image-placement.json": "76b0b37c4535d5364b9311d50fd4000950d75993102488d3ef2347cc06a711ff"
+      },
+      "id": 15486905179,
+      "zip_sha256": "b0828e1fc3c79f681694274a1195d95d3a6bf3e44e6ec84d7cc4e8f1f57e9018"
+    },
+    "firecracker-managed-restore": {
+      "files": {
+        "firecracker-managed-restore.json": "e77b41cfef7fe633b50ff3f0aa6afee225d38ba15e2a9b46bfcb4193c3999ba8"
+      },
+      "id": 15483227316,
+      "zip_sha256": "344b05a05c932771b8e06cd524059c18cda7c71f72749cd984f0f85b78476b60"
+    },
+    "firecracker-memory-prepared": {
+      "files": {
+        "firecracker-memory-prepared.json": "ec6db292ed6ba5ea325937fb1a9fa4c2d7519c2a2c5b8f682328e1d5d79e31ad"
+      },
+      "id": 15484195640,
+      "zip_sha256": "dba3fce3d5ed1452c39b01463d27b146dbdd49ab54b14b1d6007889e415bbdec"
+    },
+    "firecracker-memory-public": {
+      "files": {
+        "firecracker-memory-public.json": "f556d3869dc7ec05b141fb2bc8ef784d269c1b230c71ce6b6871b2af42860a3a"
+      },
+      "id": 15484457855,
+      "zip_sha256": "1c66566aade15415691e5c083677b662482817eade00fc086ec3f218c3076ded"
+    },
+    "firecracker-native-volumes": {
+      "files": {
+        "firecracker-native-volumes.json": "669bdc2c31c3a1ac58f5a05a4876b08c5e6e899d4e20ecb18218e6af0a4e7bb9"
+      },
+      "id": 15486095217,
+      "zip_sha256": "545f6eb92fda30b7021f0b8a9259beb2aa2079ca1ce83d5afe0a0c571b39bcf6"
+    },
+    "firecracker-prerequisites": {
+      "files": {
+        "firecracker-prerequisites.json": "975e3682fc371cfa64873d53db6ad5278f0e4fa3cdacf7cf93954503049e60b7"
+      },
+      "id": 15482812280,
+      "zip_sha256": "0ba9666cf690fc2244a3fa382af39ce192984a081335ba9ba5ee5f8f5023e754"
+    },
+    "firecracker-restore-cut": {
+      "files": {
+        "firecracker-restore-cut.json": "5c943097cb02e0366ff16e006e8a11ebb36985b8e7e0117ad3f25107a275cabb"
+      },
+      "id": 15484232333,
+      "zip_sha256": "f8a12515497a6ac99a670001b2a2e0873888cfcaf5f6bfd6ed9090abe0ba5e1c"
+    },
+    "firecracker-rootfs-barrier": {
+      "files": {
+        "firecracker-rootfs-barrier.json": "19e1f17b6052f96d156680b55bbe77f5ae5dcd7a7f2b391d89f656e19ae8ceac"
+      },
+      "id": 15483911583,
+      "zip_sha256": "2bae6f64ab01584ac63ec63e30fc116badb506e19174dbcc3bb74b275de250da"
+    },
+    "firecracker-rootfs-coldboot": {
+      "files": {
+        "firecracker-rootfs-coldboot.json": "ebaead3e364e448660f860b763cc18c9792a036f22685098682f8f595f261cb1"
+      },
+      "id": 15483909595,
+      "zip_sha256": "0c88c4ef4d5b887447583746f1db9ae6820ddd4237f1a8c164be05220e0e686c"
+    },
+    "firecracker-rootfs-prepared": {
+      "files": {
+        "firecracker-rootfs-prepared.json": "b641bd462ac1c86f4cc64d3b6409bc255b984c3d5e43a3eeb1f035b1a0773b45"
+      },
+      "id": 15484981102,
+      "zip_sha256": "fe72c307aaa1d475bfffcb597c4dbf2ba2fe14f4322f6345def1d2026fec4564"
+    },
+    "firecracker-rootfs-public": {
+      "files": {
+        "firecracker-rootfs-public.json": "fef0721e3e70f5b68ac4dff39809a5543c6142373a4a141a57c2f3ee726c8fac"
+      },
+      "id": 15484721397,
+      "zip_sha256": "67182c475a8a83f960b36c0a3094bf140582652bd86534eabc640e082a78bd1b"
+    },
+    "firecracker-template-allocation": {
+      "files": {
+        "firecracker-template-allocation.json": "5611c4ce09e53a779120b451bf0aec3eaf32b472edd5fccb6cdd0470a4eeb02d"
+      },
+      "id": 15483991935,
+      "zip_sha256": "3da91762b69dee18482b9000eef7529e3e2dd939eb565b5977b8e907d62a5e62"
+    },
+    "firecracker-template-catalog": {
+      "files": {
+        "firecracker-template-catalog.json": "32f17b9f2c5d0c648f2182368e5b10a1c52176ef04dd74afa2de8bfa8131bf2b"
+      },
+      "id": 15483786792,
+      "zip_sha256": "a68a805af123c5b1d715680a4dde2272c666bee11876b79db43ea3ee7e6df84f"
+    },
+    "firecracker-template-pins": {
+      "files": {
+        "firecracker-template-pins.json": "ee26b1b85aa4eb8f142994325dc1b252f1cbbb6b2a9e7b7dd3fa7c85cfccafc9"
+      },
+      "id": 15484485359,
+      "zip_sha256": "84f6aba83b742e12ae35bfb9379d369ad7363114506b3be43cf50c0470209371"
+    },
+    "firecracker-template-startup": {
+      "files": {
+        "firecracker-template-startup.json": "6e0673f11c6bc5bb3afee2ddd09ccbbae29db9074b00c6f882412ccb0003d22a"
+      },
+      "id": 15484323071,
+      "zip_sha256": "f6b6124168c03a23f29a806a19c72a376169d29653743af2da3c531bd9dd4b53"
+    },
+    "image-prepare-runsc": {
+      "files": {
+        "image-prepare-runsc-trace.json": "60e6c5822d53beb553f658fe5ecd5abc5d9cfb1eb82cd4f2269953414846a08e",
+        "image-prepare-runsc.json": "42044ef39421df12e2ced07b716e0784f10a596124485bf88aac83ce14f9f3f4"
+      },
+      "id": 15484040207,
+      "zip_sha256": "219dd740fb06d755dd59c32824c377088ef818cf0de4a85c96644e130f1be2ab"
+    },
+    "image-prepared-guest": {
+      "files": {
+        "image-prepared-guest.json": "2d975c91391382d9d48184439f1d3c4b49d57e4a9e1d5448830a247120469905"
+      },
+      "id": 15484763500,
+      "zip_sha256": "175af2134f497141bd3d72e7f43c46792ff9824ff62a6ed7f0db8994663a4071"
+    },
+    "image-recovery-runsc": {
+      "files": {
+        "image-recovery-runsc.json": "61ccdf7571cbd3deea395ee183dfe974881af0424f4b0e48749dc53ead7fbfa3"
+      },
+      "id": 15484118978,
+      "zip_sha256": "bd711dc59297856ab8942776bbd49e1798b6f3d6e37aadb611f421ddd4a41c71"
+    },
+    "kubernetes-firecracker-native": {
+      "files": {
+        "kubernetes-firecracker-native.json": "da46f99d0709fe756eac5fe5e18794eb11db458d39facc37940a0552d56c971d"
+      },
+      "id": 15485940430,
+      "zip_sha256": "f3be0629d842c6c3f5c9b0ecb14cadfefeaf50cba0c4479e845299cc5887315a"
+    },
+    "kubernetes-firecracker-public": {
+      "files": {
+        "kubernetes-firecracker-native.json": "9c1a92714a909398a3525ec426383db809fe07c4d94a068091043319e1fdb482"
+      },
+      "id": 15486142884,
+      "zip_sha256": "5ecd8119eb4a70c96dc024066b0dd8c84d5472e6d899e1c38354705b34642a77"
+    },
+    "kubernetes-gvisor-lifecycle": {
+      "files": {
+        "gvisor-lifecycle.json": "93389eaebcdfa090e35a06348cfe29a1ab3f42637c2209ecfe9e03efecc5021c"
+      },
+      "id": 15485621991,
+      "zip_sha256": "1bc1f6a0966d1947de312a3aeccca16c235ede9c41ece2ba327285dfd9a9c47b"
+    },
+    "kubernetes-gvisor-volumes": {
+      "files": {
+        "gvisor-volumes.json": "e61d0af3c5f914eecf495c9777cd9a5b503738acccce8d3f612f70a10cfac6b9"
+      },
+      "id": 15485356867,
+      "zip_sha256": "d3974d7be5fec48a89cfe9db6bbaa0dd879756c9320f8923e224e08324d9070d"
+    },
+    "kubernetes-kata-public": {
+      "files": {
+        "kubernetes-kata-native.json": "6a044ed7b3167c661460a8cfea3f7890835449dd2c8e657efa48dcb0bb8346c6"
+      },
+      "id": 15484277058,
+      "zip_sha256": "1b0d08f2b4b63fc3c799ed1d782344ca88fbc32c9942d3668bfe8d3a1e033764"
+    },
+    "m4-stage-report": {
+      "files": {
+        "m4-stage-report.json": "460f36331233d05c1b6f6646a004ca94955e953ac628caef9d8d366431d6034b"
+      },
+      "id": 15485798663,
+      "zip_sha256": "2bff2f4c5ecde094d318f5edc9902a44523d9825af046279d93ad5589ed76dff"
+    },
+    "m5-stage-report": {
+      "files": {
+        "m5-stage-report.json": "ec6e25ebd289b7a222fd5a29ccffb284d28c2b1ee5d32acce11a765fcb53a567"
+      },
+      "id": 15487685278,
+      "zip_sha256": "b209bee84e9c85262d74d68496a3da3d56952dc8c1ed33fbd64d7888b3444e62"
+    },
+    "native-volume-prepared-mounts": {
+      "files": {
+        "native-volume-runsc.json": "854111999bce035fcf9c80df6bcce15a27e310a7e1b7e0916c425e88568397f7"
+      },
+      "id": 15485377707,
+      "zip_sha256": "2ca922164b3ff21974a97743539ea8673c73d2ad7c12f1fae832e68e163e48c4"
+    },
+    "native-volume-runsc": {
+      "files": {
+        "native-volume-runsc.json": "0fc7ba90a88ac60fcccee074acca62736854602fefcae12e6a3d1bbb7466d11a"
+      },
+      "id": 15485691864,
+      "zip_sha256": "e005acc5440f32143ee0d1522410ef1614c4ed8f23868f9c1942423b2496e402"
+    },
+    "network-ipv4-runc": {
+      "files": {
+        "credential-broker-runc.json": "5433d46832c1db4e20cbe049655b38cb6c82fdc33c64b07b042ec07efa753047",
+        "destination-runc.json": "c391f8f6b0cf016fb1714c47f79dcb4fef1789ae60b2c9f4cd483426b0e8cdd5",
+        "dns-recovery-runc.json": "ce79ba7cd3295ccafa2864b54365554dfddedf0d4e06d83524c62b8c3a9d7d6e",
+        "effective-policy-runc.json": "ac379894c41c472977efa06eb360d304a3e4d36bb9a5107d3e23dcd8f5acd76b",
+        "egress-embedded-runc.json": "e51765a2c4ddcddb8ee57a25141d3c246043b8d37effd2340e3fdd7c28e5bb92",
+        "egress-runc.json": "d77fd30423f2baa398d6fd98d7147258dc9967191d173dbb9195df04cb8630cf",
+        "ethernet-runc.json": "ef39c566a92f4a8f77cda6a4e8dae9820ac9696b585c9ecb8bd51f8f308b9854",
+        "guarded-bootstrap-runc.json": "54710d6dad91a5524b5ee8bf4e3609885ce259567764d39e8fb3e79874328d4d",
+        "guarded-prepared-exit-runc.json": "3d1a421b81fd6dc149432c86aadd159d700ccb8f99efde65ca44b146c2d92149",
+        "ipv6-runc.json": "76f8322e347dd52aacffcc2a8828e20728e08167f58ba5af987edd46faa795ec",
+        "network-ipv4-runc.json": "4a3bfb393b6bb3935f345e84762c815e11a6c1843dbbcb2c86dbc193cb1e8f9a",
+        "public-network-create-runc.json": "6d7c53953a10d2f75da1011f7cc72fc1bf6efef1bc6399cda93936c9aaeb4f43",
+        "public-network-policy-runc.json": "ecfee7cc772e63a96c63f8c5e2a0af2ffbf7c0c1ff546417fb5499d8d3cdcda7",
+        "source-runc.json": "40a7cdce53dea017a75a1ecbd31c7b88845bc5a22e85a9e3687759701ca81a4f",
+        "worker-network-policy-runc.json": "23e95f1b857b9930f6491a705a74d1c3a95f13d61e042ef2698ee22b8cf6f0c9"
+      },
+      "id": 15486795140,
+      "zip_sha256": "f05992e9275e6836034dabde6cdc0fca902b0d5eee1af6fa31cfb1dc7e5f8e5f"
+    },
+    "network-ipv4-runsc": {
+      "files": {
+        "credential-broker-runsc.json": "c145c1c254191bde043a7554f2eb7145d752d97544b46a25cdc1237b3d179514",
+        "destination-runsc.json": "d23382a62a13854ae3b6404f8640b393a5120b6fca9f629283214ad310246719",
+        "dns-recovery-runsc.json": "9cedf0feb885bdd32af979c33fb1d7cf37789b84d118da3b12432b117f62b4bc",
+        "effective-policy-runsc.json": "9c06f9d8b4aa6529fc1c3545022b96883aaa579c5e6eecc1e431a584ce0cc3e5",
+        "egress-runsc.json": "4b688b2b0952a3caff3b2cbff3f8116cd858fed12bfd9aaacea7f0ca17b0ca2b",
+        "ethernet-runsc.json": "b297743cb82f755910d76df24ed5cd7593cd86715880779ef3f458850ef9a71b",
+        "guarded-bootstrap-runsc.json": "bded3bb00c1d3eedb75aeb3f9d1febf13f7751bed1a9dc964fb7851ecfbb5c82",
+        "guarded-prepared-exit-runsc.json": "433403864acc9ae994c700b6e5d2757574df980f75c1fc5ad3f47536567fc9f5",
+        "ipv6-runsc.json": "727f315e0bd68c514ca05d7618265df3040acd0f8c3712b7942fe82fa0a931c8",
+        "network-ipv4-runsc.json": "a962564464c0bb706512ba56271157b724b5febe1525ed6d3d7bbedb28e1e45f",
+        "public-network-create-runsc.json": "6e14242ef653aaed74862dd3910fb73c4ba35b274d26bb49656b3929f3c26d82",
+        "public-network-policy-runsc.json": "311f161aa413981070d4d7afc47dff58a40cef0a1ea8e917832a33b293cc93d0",
+        "source-runsc.json": "e1092a1b3b6ac8bb7d280cdbad0cfea92022d2adaddb9e6476fe3b169e2c6e3e",
+        "worker-network-policy-runsc.json": "a5d7fabd3286863db5db2931c68300234e0fcec654f72bd9600963e04a81238c"
+      },
+      "id": 15485577689,
+      "zip_sha256": "695cacb3a7ed9a98a77e84adb75a98aed2f01fd4623fda5d7716e2647a006e92"
+    },
+    "network-prerequisites": {
+      "files": {
+        "credential-packet-path.json": "a2c481b3795457df5d8dd31ec0ca0177b262ee6fd3114dc84e4b47fb56949650",
+        "credential-redirect-readback.json": "7cde0197e7cb5f4908bf6f512bf8265562b85c7a04303c839973cc6430dd08d5",
+        "dns-set-staging.json": "ecb668d88d21c415ff85481abf5613626beb8b4c03f1e2fb135b6392ddc55003",
+        "native-probe-create-loss.json": "8892a40953aa48666f50dc791bfa9c00a8f4a848b99c26adfbf99723d37776fa",
+        "native-probe-reserve.json": "53352856b3da469cd957ffa055562da37931c07290ae4a5ec267853132540501",
+        "native-probe-start-loss.json": "200e3e06ed458e49291bb2131e2efb9635a0a2ed9a471361bd9f91a03d968bb3",
+        "native-probe-table-blocked.json": "0f4d64d7b22439c81aee599780062647f27a42f8b724874003e000a0da254aa4",
+        "network-prerequisites.json": "04ddab03a733fed84552bb0314f20ca596a1622750d6634c3da757d4edc36a01",
+        "network-provider.json": "4246d613f673a14f84811c42678dbbd5f81c0d2de1b6735856f5515592b61162",
+        "policy-readback.json": "3dad584cc3698986b40476536b5d1885d37f7fbd48f867646978993562cbbb47",
+        "quarantine-readback.json": "2809600682f278a0074f5ae3fc5dfaca1d350e7ac4269b69f953769eff93678d",
+        "worker-network-recovery.json": "63c2d8ff0f3e15332034b0c8129634f8b15e3456714eb1e563621f229c38eacf"
+      },
+      "id": 15482861975,
+      "zip_sha256": "d9860c79a94e39b0c608130426e994078ba8c5de151fe774555ab13641166d7c"
+    },
+    "rootfs-inspection-runsc": {
+      "files": {
+        "rootfs-inspection-preflight.json": "3ba9af9b5baecf5ac2fa9af8570c4cd8e3602cabca7938f82b9c721486b89947",
+        "rootfs-inspection-runsc.json": "08c9a32003eaa61813c9eab19e485439c75219e110c5aa6dd0a58490aa28755d"
+      },
+      "id": 15483366077,
+      "zip_sha256": "44857e1b95d6293728956c57a6ec6f07005e047aa0591ebb117756145b6f84a8"
+    },
+    "volume-format-parent-runsc": {
+      "files": {
+        "volume-format-parent-runsc.json": "f7f032dae09e70b083e0e487e476c04a10c6321df9523292a98e2755452a8480"
+      },
+      "id": 15482326103,
+      "zip_sha256": "535daa3c232e3c4d844f5cf172253a2fc7774b851f4ba88aaa30192109e2a67c"
+    }
+  },
+  "independent_archive_cleanup": "complete",
+  "kubernetes": {
+    "failures": [],
+    "jobs": {
+      "firecracker_node": "success",
+      "firecracker_public": "success",
+      "gvisor": "success",
+      "kata": "success",
+      "m4_evidence": "success"
+    },
+    "reports": {
+      "firecracker-node": {
+        "sha256": "da46f99d0709fe756eac5fe5e18794eb11db458d39facc37940a0552d56c971d",
+        "verified_source_inputs": 244
+      },
+      "firecracker-public": {
+        "sha256": "9c1a92714a909398a3525ec426383db809fe07c4d94a068091043319e1fdb482",
+        "verified_source_inputs": 433
+      },
+      "gvisor-lifecycle": {
+        "sha256": "93389eaebcdfa090e35a06348cfe29a1ab3f42637c2209ecfe9e03efecc5021c",
+        "verified_source_inputs": 619
+      },
+      "gvisor-volumes": {
+        "sha256": "e61d0af3c5f914eecf495c9777cd9a5b503738acccce8d3f612f70a10cfac6b9",
+        "verified_source_inputs": 619
+      },
+      "kata": {
+        "sha256": "6a044ed7b3167c661460a8cfea3f7890835449dd2c8e657efa48dcb0bb8346c6",
+        "verified_source_inputs": 622
+      },
+      "retained": {
+        "sha256": "460f36331233d05c1b6f6646a004ca94955e953ac628caef9d8d366431d6034b",
+        "verified_reports": 91
+      }
+    },
+    "result": "passed",
+    "run_attempt": "1",
+    "run_id": "46636319506",
+    "source_commit": "eb8588d8057a8794b6d2870215bed37206475062"
+  },
+  "repository": "mark0-cn/GoldenHoop",
+  "result": "passed",
+  "retained": {
+    "expected_reports": 91,
+    "failures": [],
+    "jobs": {
+      "artifacts": "success",
+      "image_boot": "success",
+      "image_placement": "success",
+      "image_prepare": "success",
+      "image_recovery": "success",
+      "kvm_agent": "success",
+      "kvm_core": "success",
+      "kvm_prerequisites": "success",
+      "memory_cut": "success",
+      "memory_prepared": "success",
+      "memory_public": "success",
+      "memory_restore": "success",
+      "network": "success",
+      "rootfs_barrier": "success",
+      "rootfs_coldboot": "success",
+      "rootfs_inspection": "success",
+      "rootfs_prepared": "success",
+      "rootfs_public": "success",
+      "runtime": "success",
+      "software": "success",
+      "template_allocation": "success",
+      "template_catalog": "success",
+      "template_pins": "success",
+      "template_startup": "success",
+      "volume_aliases": "success",
+      "volume_backing": "success",
+      "volume_formatter": "success",
+      "volume_kvm": "success"
+    },
+    "reports": {
+      "agent-runc/agent-runc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "2d01bdc35576dbdea859ebf39d6635fe9ff852bf467522e57400ac08f88ec13e",
+        "verified_source_inputs": 564
+      },
+      "agent-runc/api-runc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "ee0616015723542cb8e70b219d289b4f7ae040651cc155603532c23212151c5f",
+        "verified_source_inputs": 645
+      },
+      "agent-runc/context-probe-runc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "156e61d1b2cee01623edc223d9eb7e66fe2d723cb8053e483ce02c1084bddeef",
+        "verified_source_inputs": 608
+      },
+      "agent-runc/contexts-missing-runc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "f9b8f5502922c57899449c1a15e67ae2f351d1f6365231107b46a010c6d4f6a0",
+        "verified_source_inputs": 566
+      },
+      "agent-runc/contexts-runc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "b9d4f59b0a1fb3fd3371ecfab3469a57062d38a1775cde7bbe648b9b1a8057a9",
+        "verified_source_inputs": 566
+      },
+      "agent-runc/driver-runc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "cbcfbd1f4b1d665090c777b2a370c03cedf1ed956717578c327733e6b145acb4",
+        "verified_source_inputs": 563
+      },
+      "agent-runc/isolated-probe-runc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "271a68f6d73d67d5b417e9f85a08e84e4260486d129e6fa1ba8a4c0e0157fbff",
+        "verified_source_inputs": 602
+      },
+      "agent-runc/kernel-runc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "f08b088bfed4ca43e63b7a9d48c5c3d8e51a74c724508e41625e0b83b64b03d1",
+        "verified_source_inputs": 11
+      },
+      "agent-runc/language-probe-runc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "161f0b5664e0fcf22f9662937a2aa93c73fccfa2c34fc7370fe16ff93782ac41",
+        "verified_source_inputs": 608
+      },
+      "agent-runc/languages-runc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "9cc02767284cdb5729d91ebf2559a1ae114e399bae21658ef2a120d310f5ae15",
+        "verified_source_inputs": 576
+      },
+      "agent-runsc/agent-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "55eda2166c0eb8406c1baad227a0f0896d07594f7468387327ab7d25efa81e2d",
+        "verified_source_inputs": 564
+      },
+      "agent-runsc/api-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "227613215ed94a07ae68da8e8966036de35a1934b545f24489ebd5239f8d83ef",
+        "verified_source_inputs": 645
+      },
+      "agent-runsc/context-probe-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "fff16b8bc8b80d1349c731188ff01d9c4c4f3ac75712eed845dab66b4b561735",
+        "verified_source_inputs": 608
+      },
+      "agent-runsc/contexts-missing-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "da6cc2698a41cd001fe0f8baca63e96bd322c011aa766ed69ad1a0060dee68d1",
+        "verified_source_inputs": 566
+      },
+      "agent-runsc/contexts-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "79755873edd1aa09ef178e475ff606819ac545d4a86f5595b232d218fe579e24",
+        "verified_source_inputs": 566
+      },
+      "agent-runsc/driver-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "a8b6cb640f4f65d8afa3abe87c7d681e76ffb7e21fff0360cb0fd59489330aff",
+        "verified_source_inputs": 563
+      },
+      "agent-runsc/isolated-probe-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "af7e3ed517039dbc36a7aca5bafddaf12b4ff73eacea92c16080aec1ce291a24",
+        "verified_source_inputs": 602
+      },
+      "agent-runsc/kernel-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "46e44d07d4c1fcac14401fd1858e13402b2a623a24abca87bd58c81e5803bef3",
+        "verified_source_inputs": 11
+      },
+      "agent-runsc/language-probe-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "97d11f71b5d1775273816e4731d37b6a16b8759794272f388e399b75c9a74c36",
+        "verified_source_inputs": 608
+      },
+      "agent-runsc/languages-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "runtime",
+        "result": "passed",
+        "sha256": "9bb045cbcba03683c9178ffca0277451fa6e667deb1bc85ae4165f30a82e1137",
+        "verified_source_inputs": 576
+      },
+      "api-s3/api-s3.json": {
+        "expected_outcome": "passed",
+        "job": "artifacts",
+        "result": "passed",
+        "sha256": "fba2f874d9465ca2547980659af1975e6a1b9f6bdf87b57a48ad47302bb92c15",
+        "verified_source_inputs": 645
+      },
+      "artifact-s3/artifact-s3.json": {
+        "expected_outcome": "passed",
+        "job": "artifacts",
+        "result": "passed",
+        "sha256": "f310d70a8547a6b606b4e803fbdd50b65586a90b211382a69ca07b2759ef0578",
+        "verified_source_inputs": 10
+      },
+      "firecracker-agent-tasks/firecracker-agent-tasks.json": {
+        "expected_outcome": "passed",
+        "job": "kvm_agent",
+        "result": "passed",
+        "sha256": "550661f2b8de1bf54a035f5d07b42d4c184c2c598658087d702ba0d0aa3597a3",
+        "verified_source_inputs": 651
+      },
+      "firecracker-continuation/firecracker-cgroup-build.json": {
+        "expected_outcome": "passed",
+        "job": "kvm_core",
+        "result": "passed",
+        "sha256": "8333147f2e15a226c9b238c771c2a942f04d2f766e2e39ec749263513b852ec1",
+        "verified_source_inputs": 615
+      },
+      "firecracker-continuation/firecracker-continuation.json": {
+        "expected_outcome": "passed",
+        "job": "kvm_core",
+        "result": "passed",
+        "sha256": "9f21b5e823c8731078b56784801d9f0a1b8bf7501974aebdcc529de5dd69cde4",
+        "verified_source_inputs": 668
+      },
+      "firecracker-image-placement/firecracker-cgroup-build.json": {
+        "expected_outcome": "passed",
+        "job": "image_placement",
+        "result": "passed",
+        "sha256": "e80811aa126b4b96b7cd49e3971a148d62475ac90c0bb4b67ce8a9ffd35cf243",
+        "verified_source_inputs": 615
+      },
+      "firecracker-image-placement/firecracker-image-placement.json": {
+        "expected_outcome": "passed",
+        "job": "image_placement",
+        "result": "passed",
+        "sha256": "76b0b37c4535d5364b9311d50fd4000950d75993102488d3ef2347cc06a711ff",
+        "verified_source_inputs": 661
+      },
+      "firecracker-managed-restore/firecracker-managed-restore.json": {
+        "expected_outcome": "passed",
+        "job": "memory_restore",
+        "result": "passed",
+        "sha256": "e77b41cfef7fe633b50ff3f0aa6afee225d38ba15e2a9b46bfcb4193c3999ba8",
+        "verified_source_inputs": 165
+      },
+      "firecracker-memory-prepared/firecracker-memory-prepared.json": {
+        "expected_outcome": "passed",
+        "job": "memory_prepared",
+        "result": "passed",
+        "sha256": "ec6db292ed6ba5ea325937fb1a9fa4c2d7519c2a2c5b8f682328e1d5d79e31ad",
+        "verified_source_inputs": 667
+      },
+      "firecracker-memory-public/firecracker-memory-public.json": {
+        "expected_outcome": "passed",
+        "job": "memory_public",
+        "result": "passed",
+        "sha256": "f556d3869dc7ec05b141fb2bc8ef784d269c1b230c71ce6b6871b2af42860a3a",
+        "verified_source_inputs": 650
+      },
+      "firecracker-native-volumes/firecracker-native-volumes.json": {
+        "expected_outcome": "passed",
+        "job": "volume_kvm",
+        "result": "passed",
+        "sha256": "669bdc2c31c3a1ac58f5a05a4876b08c5e6e899d4e20ecb18218e6af0a4e7bb9",
+        "verified_source_inputs": 622
+      },
+      "firecracker-prerequisites/firecracker-prerequisites.json": {
+        "expected_outcome": "passed",
+        "job": "kvm_prerequisites",
+        "result": "passed",
+        "sha256": "975e3682fc371cfa64873d53db6ad5278f0e4fa3cdacf7cf93954503049e60b7",
+        "verified_source_inputs": 126
+      },
+      "firecracker-restore-cut/firecracker-restore-cut.json": {
+        "expected_outcome": "passed",
+        "job": "memory_cut",
+        "result": "passed",
+        "sha256": "5c943097cb02e0366ff16e006e8a11ebb36985b8e7e0117ad3f25107a275cabb",
+        "verified_source_inputs": 165
+      },
+      "firecracker-rootfs-barrier/firecracker-rootfs-barrier.json": {
+        "expected_outcome": "passed",
+        "job": "rootfs_barrier",
+        "result": "passed",
+        "sha256": "19e1f17b6052f96d156680b55bbe77f5ae5dcd7a7f2b391d89f656e19ae8ceac",
+        "verified_source_inputs": 628
+      },
+      "firecracker-rootfs-coldboot/firecracker-rootfs-coldboot.json": {
+        "expected_outcome": "passed",
+        "job": "rootfs_coldboot",
+        "result": "passed",
+        "sha256": "ebaead3e364e448660f860b763cc18c9792a036f22685098682f8f595f261cb1",
+        "verified_source_inputs": 636
+      },
+      "firecracker-rootfs-prepared/firecracker-rootfs-prepared.json": {
+        "expected_outcome": "passed",
+        "job": "rootfs_prepared",
+        "result": "passed",
+        "sha256": "b641bd462ac1c86f4cc64d3b6409bc255b984c3d5e43a3eeb1f035b1a0773b45",
+        "verified_source_inputs": 664
+      },
+      "firecracker-rootfs-public/firecracker-rootfs-public.json": {
+        "expected_outcome": "passed",
+        "job": "rootfs_public",
+        "result": "passed",
+        "sha256": "fef0721e3e70f5b68ac4dff39809a5543c6142373a4a141a57c2f3ee726c8fac",
+        "verified_source_inputs": 660
+      },
+      "firecracker-template-allocation/firecracker-template-allocation.json": {
+        "expected_outcome": "passed",
+        "job": "template_allocation",
+        "result": "passed",
+        "sha256": "5611c4ce09e53a779120b451bf0aec3eaf32b472edd5fccb6cdd0470a4eeb02d",
+        "verified_source_inputs": 667
+      },
+      "firecracker-template-catalog/firecracker-template-catalog.json": {
+        "expected_outcome": "passed",
+        "job": "template_catalog",
+        "result": "passed",
+        "sha256": "32f17b9f2c5d0c648f2182368e5b10a1c52176ef04dd74afa2de8bfa8131bf2b",
+        "verified_source_inputs": 666
+      },
+      "firecracker-template-pins/firecracker-template-pins.json": {
+        "expected_outcome": "passed",
+        "job": "template_pins",
+        "result": "passed",
+        "sha256": "ee26b1b85aa4eb8f142994325dc1b252f1cbbb6b2a9e7b7dd3fa7c85cfccafc9",
+        "verified_source_inputs": 666
+      },
+      "firecracker-template-startup/firecracker-template-startup.json": {
+        "expected_outcome": "passed",
+        "job": "template_startup",
+        "result": "passed",
+        "sha256": "6e0673f11c6bc5bb3afee2ddd09ccbbae29db9074b00c6f882412ccb0003d22a",
+        "verified_source_inputs": 671
+      },
+      "image-prepare-runsc/image-prepare-runsc-trace.json": {
+        "expected_outcome": "diagnostic",
+        "job": "image_prepare",
+        "result": "passed",
+        "sha256": "60e6c5822d53beb553f658fe5ecd5abc5d9cfb1eb82cd4f2269953414846a08e",
+        "verified_source_inputs": 2
+      },
+      "image-prepare-runsc/image-prepare-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "image_prepare",
+        "result": "passed",
+        "sha256": "42044ef39421df12e2ced07b716e0784f10a596124485bf88aac83ce14f9f3f4",
+        "verified_source_inputs": 616
+      },
+      "image-prepared-guest/image-prepared-guest.json": {
+        "expected_outcome": "passed",
+        "job": "image_boot",
+        "result": "passed",
+        "sha256": "2d975c91391382d9d48184439f1d3c4b49d57e4a9e1d5448830a247120469905",
+        "verified_source_inputs": 620
+      },
+      "image-recovery-runsc/image-recovery-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "image_recovery",
+        "result": "passed",
+        "sha256": "61ccdf7571cbd3deea395ee183dfe974881af0424f4b0e48749dc53ead7fbfa3",
+        "verified_source_inputs": 617
+      },
+      "native-volume-prepared-mounts/native-volume-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "volume_aliases",
+        "result": "passed",
+        "sha256": "854111999bce035fcf9c80df6bcce15a27e310a7e1b7e0916c425e88568397f7",
+        "verified_source_inputs": 618
+      },
+      "native-volume-runsc/native-volume-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "volume_backing",
+        "result": "passed",
+        "sha256": "0fc7ba90a88ac60fcccee074acca62736854602fefcae12e6a3d1bbb7466d11a",
+        "verified_source_inputs": 618
+      },
+      "network-ipv4-runc/credential-broker-runc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "5433d46832c1db4e20cbe049655b38cb6c82fdc33c64b07b042ec07efa753047",
+        "verified_source_inputs": 607
+      },
+      "network-ipv4-runc/destination-runc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "c391f8f6b0cf016fb1714c47f79dcb4fef1789ae60b2c9f4cd483426b0e8cdd5",
+        "verified_source_inputs": 87
+      },
+      "network-ipv4-runc/dns-recovery-runc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "ce79ba7cd3295ccafa2864b54365554dfddedf0d4e06d83524c62b8c3a9d7d6e",
+        "verified_source_inputs": 308
+      },
+      "network-ipv4-runc/effective-policy-runc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "ac379894c41c472977efa06eb360d304a3e4d36bb9a5107d3e23dcd8f5acd76b",
+        "verified_source_inputs": 309
+      },
+      "network-ipv4-runc/egress-embedded-runc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "e51765a2c4ddcddb8ee57a25141d3c246043b8d37effd2340e3fdd7c28e5bb92",
+        "verified_source_inputs": 79
+      },
+      "network-ipv4-runc/egress-runc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "d77fd30423f2baa398d6fd98d7147258dc9967191d173dbb9195df04cb8630cf",
+        "verified_source_inputs": 79
+      },
+      "network-ipv4-runc/ethernet-runc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "ef39c566a92f4a8f77cda6a4e8dae9820ac9696b585c9ecb8bd51f8f308b9854",
+        "verified_source_inputs": 81
+      },
+      "network-ipv4-runc/guarded-bootstrap-runc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "54710d6dad91a5524b5ee8bf4e3609885ce259567764d39e8fb3e79874328d4d",
+        "verified_source_inputs": 306
+      },
+      "network-ipv4-runc/guarded-prepared-exit-runc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "3d1a421b81fd6dc149432c86aadd159d700ccb8f99efde65ca44b146c2d92149",
+        "verified_source_inputs": 306
+      },
+      "network-ipv4-runc/ipv6-runc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "76f8322e347dd52aacffcc2a8828e20728e08167f58ba5af987edd46faa795ec",
+        "verified_source_inputs": 83
+      },
+      "network-ipv4-runc/network-ipv4-runc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "4a3bfb393b6bb3935f345e84762c815e11a6c1843dbbcb2c86dbc193cb1e8f9a",
+        "verified_source_inputs": 3
+      },
+      "network-ipv4-runc/public-network-create-runc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "6d7c53953a10d2f75da1011f7cc72fc1bf6efef1bc6399cda93936c9aaeb4f43",
+        "verified_source_inputs": 604
+      },
+      "network-ipv4-runc/public-network-policy-runc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "ecfee7cc772e63a96c63f8c5e2a0af2ffbf7c0c1ff546417fb5499d8d3cdcda7",
+        "verified_source_inputs": 338
+      },
+      "network-ipv4-runc/source-runc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "40a7cdce53dea017a75a1ecbd31c7b88845bc5a22e85a9e3687759701ca81a4f",
+        "verified_source_inputs": 85
+      },
+      "network-ipv4-runc/worker-network-policy-runc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "23e95f1b857b9930f6491a705a74d1c3a95f13d61e042ef2698ee22b8cf6f0c9",
+        "verified_source_inputs": 307
+      },
+      "network-ipv4-runsc/credential-broker-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "c145c1c254191bde043a7554f2eb7145d752d97544b46a25cdc1237b3d179514",
+        "verified_source_inputs": 607
+      },
+      "network-ipv4-runsc/destination-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "d23382a62a13854ae3b6404f8640b393a5120b6fca9f629283214ad310246719",
+        "verified_source_inputs": 87
+      },
+      "network-ipv4-runsc/dns-recovery-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "9cedf0feb885bdd32af979c33fb1d7cf37789b84d118da3b12432b117f62b4bc",
+        "verified_source_inputs": 308
+      },
+      "network-ipv4-runsc/effective-policy-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "9c06f9d8b4aa6529fc1c3545022b96883aaa579c5e6eecc1e431a584ce0cc3e5",
+        "verified_source_inputs": 309
+      },
+      "network-ipv4-runsc/egress-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "4b688b2b0952a3caff3b2cbff3f8116cd858fed12bfd9aaacea7f0ca17b0ca2b",
+        "verified_source_inputs": 79
+      },
+      "network-ipv4-runsc/ethernet-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "b297743cb82f755910d76df24ed5cd7593cd86715880779ef3f458850ef9a71b",
+        "verified_source_inputs": 81
+      },
+      "network-ipv4-runsc/guarded-bootstrap-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "bded3bb00c1d3eedb75aeb3f9d1febf13f7751bed1a9dc964fb7851ecfbb5c82",
+        "verified_source_inputs": 306
+      },
+      "network-ipv4-runsc/guarded-prepared-exit-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "433403864acc9ae994c700b6e5d2757574df980f75c1fc5ad3f47536567fc9f5",
+        "verified_source_inputs": 306
+      },
+      "network-ipv4-runsc/ipv6-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "727f315e0bd68c514ca05d7618265df3040acd0f8c3712b7942fe82fa0a931c8",
+        "verified_source_inputs": 83
+      },
+      "network-ipv4-runsc/network-ipv4-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "a962564464c0bb706512ba56271157b724b5febe1525ed6d3d7bbedb28e1e45f",
+        "verified_source_inputs": 3
+      },
+      "network-ipv4-runsc/public-network-create-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "6e14242ef653aaed74862dd3910fb73c4ba35b274d26bb49656b3929f3c26d82",
+        "verified_source_inputs": 604
+      },
+      "network-ipv4-runsc/public-network-policy-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "311f161aa413981070d4d7afc47dff58a40cef0a1ea8e917832a33b293cc93d0",
+        "verified_source_inputs": 338
+      },
+      "network-ipv4-runsc/source-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "e1092a1b3b6ac8bb7d280cdbad0cfea92022d2adaddb9e6476fe3b169e2c6e3e",
+        "verified_source_inputs": 85
+      },
+      "network-ipv4-runsc/worker-network-policy-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "a5d7fabd3286863db5db2931c68300234e0fcec654f72bd9600963e04a81238c",
+        "verified_source_inputs": 307
+      },
+      "network-prerequisites/credential-packet-path.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "a2c481b3795457df5d8dd31ec0ca0177b262ee6fd3114dc84e4b47fb56949650",
+        "verified_source_inputs": 69
+      },
+      "network-prerequisites/credential-redirect-readback.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "7cde0197e7cb5f4908bf6f512bf8265562b85c7a04303c839973cc6430dd08d5",
+        "verified_source_inputs": 48
+      },
+      "network-prerequisites/dns-set-staging.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "ecb668d88d21c415ff85481abf5613626beb8b4c03f1e2fb135b6392ddc55003",
+        "verified_source_inputs": 70
+      },
+      "network-prerequisites/native-probe-create-loss.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "8892a40953aa48666f50dc791bfa9c00a8f4a848b99c26adfbf99723d37776fa",
+        "verified_source_inputs": 307
+      },
+      "network-prerequisites/native-probe-reserve.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "53352856b3da469cd957ffa055562da37931c07290ae4a5ec267853132540501",
+        "verified_source_inputs": 307
+      },
+      "network-prerequisites/native-probe-start-loss.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "200e3e06ed458e49291bb2131e2efb9635a0a2ed9a471361bd9f91a03d968bb3",
+        "verified_source_inputs": 307
+      },
+      "network-prerequisites/native-probe-table-blocked.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "0f4d64d7b22439c81aee599780062647f27a42f8b724874003e000a0da254aa4",
+        "verified_source_inputs": 307
+      },
+      "network-prerequisites/network-prerequisites.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "04ddab03a733fed84552bb0314f20ca596a1622750d6634c3da757d4edc36a01",
+        "verified_source_inputs": 2
+      },
+      "network-prerequisites/network-provider.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "4246d613f673a14f84811c42678dbbd5f81c0d2de1b6735856f5515592b61162",
+        "verified_source_inputs": 305
+      },
+      "network-prerequisites/policy-readback.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "3dad584cc3698986b40476536b5d1885d37f7fbd48f867646978993562cbbb47",
+        "verified_source_inputs": 71
+      },
+      "network-prerequisites/quarantine-readback.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "2809600682f278a0074f5ae3fc5dfaca1d350e7ac4269b69f953769eff93678d",
+        "verified_source_inputs": 304
+      },
+      "network-prerequisites/worker-network-recovery.json": {
+        "expected_outcome": "passed",
+        "job": "network",
+        "result": "passed",
+        "sha256": "63c2d8ff0f3e15332034b0c8129634f8b15e3456714eb1e563621f229c38eacf",
+        "verified_source_inputs": 304
+      },
+      "rootfs-inspection-runsc/rootfs-inspection-preflight.json": {
+        "expected_outcome": "passed",
+        "job": "rootfs_inspection",
+        "result": "passed",
+        "sha256": "3ba9af9b5baecf5ac2fa9af8570c4cd8e3602cabca7938f82b9c721486b89947",
+        "verified_source_inputs": 616
+      },
+      "rootfs-inspection-runsc/rootfs-inspection-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "rootfs_inspection",
+        "result": "passed",
+        "sha256": "08c9a32003eaa61813c9eab19e485439c75219e110c5aa6dd0a58490aa28755d",
+        "verified_source_inputs": 616
+      },
+      "volume-format-parent-runsc/volume-format-parent-runsc.json": {
+        "expected_outcome": "passed",
+        "job": "volume_formatter",
+        "result": "passed",
+        "sha256": "f7f032dae09e70b083e0e487e476c04a10c6321df9523292a98e2755452a8480",
+        "verified_source_inputs": 618
+      }
+    },
+    "required_jobs": [
+      "artifacts",
+      "image_boot",
+      "image_placement",
+      "image_prepare",
+      "image_recovery",
+      "kvm_agent",
+      "kvm_core",
+      "kvm_prerequisites",
+      "memory_cut",
+      "memory_prepared",
+      "memory_public",
+      "memory_restore",
+      "network",
+      "rootfs_barrier",
+      "rootfs_coldboot",
+      "rootfs_inspection",
+      "rootfs_prepared",
+      "rootfs_public",
+      "runtime",
+      "software",
+      "template_allocation",
+      "template_catalog",
+      "template_pins",
+      "template_startup",
+      "volume_aliases",
+      "volume_backing",
+      "volume_formatter",
+      "volume_kvm"
+    ],
+    "result": "passed",
+    "run_attempt": "1",
+    "run_id": "46636319506",
+    "source_commit": "eb8588d8057a8794b6d2870215bed37206475062",
+    "verified_reports": 91
+  },
+  "run_attempt": "1",
+  "run_id": "46636319506",
+  "source_commit": "eb8588d8057a8794b6d2870215bed37206475062",
+  "workflow": ".github/workflows/stage-acceptance.yml",
+  "workflow_jobs": {
+    "skipped": 2,
+    "success": 40
+  }
+}

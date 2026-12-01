@@ -1,10 +1,47 @@
 """Actual Rust capture/inspect/collect on owned KVM guests, never a restore test."""
 import base64
+import hashlib
 import json
 from pathlib import Path
 import stat
 import subprocess
+import tempfile
 import uuid
+
+
+def observe_disk_payload(disk, expected, expected_sha256, fixture, evidence):
+    def read(path, key):
+        result = subprocess.run(['debugfs', '-R', 'cat /workspace/checkpoint-payload', str(path)],
+                                capture_output=True, timeout=30)
+        evidence[key] = dict(returncode=result.returncode, bytes=len(result.stdout),
+                             stderr=result.stderr.decode(errors='replace')[-1000:])
+        return result.returncode == 0 and result.stdout == expected
+
+    if read(disk, 'direct_read'):
+        evidence['method'] = 'direct_read'
+        return
+
+    # A synced ext4 transaction may still be committed only to the journal.
+    # Replay it on an independent copy before doing the offline file lookup.
+    # The original disk, including its journal, is still used for continuation.
+    with tempfile.TemporaryDirectory(prefix='gh-checkpoint-journal-', dir=fixture) as work:
+        copy = Path(work) / 'recovered.ext4'
+        subprocess.run(['cp', '--reflink=auto', '--sparse=always', '--', str(disk), str(copy)],
+                       check=True, timeout=90)
+        original, copied = disk.stat(), copy.stat()
+        assert (original.st_dev, original.st_ino) != (copied.st_dev, copied.st_ino)
+        assert original.st_size == copied.st_size
+        copy.chmod(0o600)
+        replay = subprocess.run(['e2fsck', '-p', '-E', 'journal_only', str(copy)],
+                                capture_output=True, timeout=35)
+        evidence['journal_replay'] = dict(returncode=replay.returncode,
+                                          output=(replay.stdout + replay.stderr).decode(errors='replace')[-1500:])
+        assert replay.returncode in (0, 1), evidence
+        assert read(copy, 'replayed_read'), evidence
+        with disk.open('rb') as source:
+            assert hashlib.file_digest(source, 'sha256').hexdigest() == expected_sha256, 'replay changed the retained disk'
+    assert not Path(work).exists(), 'journal replay copy remains'
+    evidence.update(method='journal_replay_on_independent_copy', original_disk_unchanged=True, copy_absent=True)
 
 
 def suite(binary, boot, fixture, continuation=False):
@@ -66,16 +103,16 @@ def suite(binary, boot, fixture, continuation=False):
             assert stat.S_ISREG(metadata.st_mode) and metadata.st_uid == 0 and stat.S_IMODE(metadata.st_mode) == 0o400
             assert metadata.st_nlink == 1 and metadata.st_size == manifest[role]['size_bytes']
         report['cases'].append('actual_quiesced_paused_full_snapshot_publishes_three_verified_objects_outside_source_jail')
-        marker = bytes.fromhex(capture['memory_marker_hex']); assert len(marker) == 32
+        marker = bytes.fromhex(capture['memory_marker_hex'])
+        assert len(marker) == 32, 'source RAM cookie length differs'
         found, tail = False, b''
         with objects['memory'].open('rb') as stream:
             for block in iter(lambda: stream.read(65536), b''):
                 data = tail+block; found |= marker in data; tail = data[-31:]
         assert found, 'independent reader did not find the actual guest-only RAM cookie'
-        disk = subprocess.run(['debugfs', '-R', 'cat /workspace/checkpoint-payload', str(objects['disk'])],
-                              capture_output=True, timeout=30, check=True)
-        assert 'File not found' not in disk.stderr.decode(errors='replace')
-        assert disk.stdout == base64.b64decode(capture['disk_marker_base64'], validate=True)
+        evidence = report['observations']['offline_disk_read'] = {}
+        observe_disk_payload(objects['disk'], base64.b64decode(capture['disk_marker_base64'], validate=True),
+                             manifest['disk']['sha256'], fixture, evidence)
         report['observations']['independent_ram_cookie_and_drive_payload'] = {'ram_cookie_found': True,
             'disk_payload_base64': capture['disk_marker_base64'], 'source_already_collected': True}
         report['cases'].append('actual_guest_RAM_cookie_and_synced_copied_drive_nonce_survive_source_VMM_root_and_cgroup_collection')

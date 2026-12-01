@@ -1,5 +1,11 @@
 name: Firecracker public template allocation native lifecycle
 on:
+  push:
+    branches:
+      - 'codex/m5-kubernetes-lifecycle-*'
+    paths:
+      - 'tests/firecracker_guest_contract.py'
+      - 'tests/test_firecracker_fixture_download.py'
   workflow_dispatch:
     inputs:
       contract:
@@ -38,6 +44,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - run: python -B tests/test_firecracker_fixture_download.py -v
       - run: python -m pip install httpx==0.28.1
       - name: Install the actual isolated disk inspector runtime
         run: |

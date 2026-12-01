@@ -691,8 +691,12 @@ def verify(cluster, binary, qemu, guest_image, operator, dummy, probe, start_gua
             cluster, operator, binary, OBSERVER, copy_to_node, RUNTIME_CLASS, class_uid, qemu, SHIM,
             guest_image, guard_image, workload_image, run, until, gateway=public,
         )
+        if gateway:
+            # Keep the actual workload observations if backend cleanup fails;
+            # only the successful context exit can attest to backend absence.
+            report["publicGateway"] = {**routed.pop("publicGateway"), "ownedBackendsAbsent": False}
     if gateway:
-        report["publicGateway"] = {**routed.pop("publicGateway"), "ownedBackendsAbsent": True}
+        report["publicGateway"]["ownedBackendsAbsent"] = True
     report["operatorRoutedKata"] = routed
     restore_shm()
     report["originalDevShmRestored"] = True
@@ -731,6 +735,7 @@ def main():
     }
     if args.gateway:
         report["publicGatewayBinarySha256"] = sha256(args.gateway)
+    scratch = None
     try:
         with tempfile.TemporaryDirectory(prefix="fixture-", dir=args.archive.resolve().parent) as name:
             scratch = Path(name)
@@ -752,10 +757,11 @@ def main():
                 raise
             finally:
                 report["fixtureCleanup"] = cluster.close()
-        report["fixtureCleanup"]["fixtureDirectoryAbsent"] = not scratch.exists()
-        assert report["fixtureCleanup"]["fixtureDirectoryAbsent"]
+        assert scratch is not None and not scratch.exists()
         report["result"] = "passed"
     finally:
+        if scratch is not None and "fixtureCleanup" in report:
+            report["fixtureCleanup"]["fixtureDirectoryAbsent"] = not scratch.exists()
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
