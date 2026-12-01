@@ -111,11 +111,17 @@ def install(cluster, folder):
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         registration = json.loads(cluster.kubectl("get", "csinode", cluster.node, "-o", "json"))
-        if any(item["name"] == DRIVER for item in registration.get("spec", {}).get("drivers", [])):
+        drivers = registration["spec"].get("drivers")
+        if drivers is None:
+            drivers = []
+        assert isinstance(drivers, list), "unexpected CSI node registration shape"
+        if any(item["name"] == DRIVER and item["nodeID"] == cluster.node for item in drivers):
             break
         time.sleep(.4)
     else:
-        raise RuntimeError("the CSI driver did not register on the owned kubelet")
+        logs = cluster.kubectl("-n", NAMESPACE, "logs", f"statefulset/{STATEFULSET}",
+                              "-c", "node-driver-registrar", "--tail=18")
+        raise RuntimeError("the original CSI driver did not register on its owned kubelet: " + logs[-2400:])
     original = json.loads(cluster.kubectl("get", "csidriver", DRIVER, "-o", "json"))
     assert original["metadata"]["uid"] and original["spec"]["attachRequired"] is False
     return {"driver": DRIVER, "registered_uid": original["metadata"]["uid"],
