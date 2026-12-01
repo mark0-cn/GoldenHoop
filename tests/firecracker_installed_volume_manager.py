@@ -284,6 +284,12 @@ class InstalledVolumeManager(Manager):
             assert inventory['volumes']['attachment_leases'] > 0
         request = run([str(self.binary), 'request-retirement', '--config', str(self.config)], timeout=15)
         assert json.loads(request) == {'retirement': 'requested', 'requires_service_start': True}
+        # This owned fixture deliberately exercises several administrative
+        # restarts inside one systemd start-limit interval. Make the planned
+        # maintenance start explicit without weakening the shipped unit.
+        self._owner_file()
+        self._systemctl('reset-failed', self.unit)
+        assert self._status() == stopped and len(self._saved_descriptors()) == 1
         self._systemctl('start', '--no-block', self.unit)
         final = self._wait(lambda state: state['ExecMainStartTimestampMonotonic']
                            != stopped['ExecMainStartTimestampMonotonic'] and state['MainPID'] == '0'
