@@ -129,7 +129,9 @@ async fn run_fixture() {
     .await
     .unwrap();
     assert_eq!(config.cluster_url.host(), Some("127.0.0.1"));
-    let seconds = if env::var_os("GH_KIND_GATEWAY_BINARY").is_some()
+    let seconds = if env::var_os("GH_KIND_WARM_POOL").is_some() {
+        380
+    } else if env::var_os("GH_KIND_GATEWAY_BINARY").is_some()
         || env::var_os("GH_KIND_CSI_MOUNT").is_some()
     {
         240

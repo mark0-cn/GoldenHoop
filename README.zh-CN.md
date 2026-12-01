@@ -2,9 +2,9 @@
 
 使用 Rust 实现的 Agent 沙箱平台：统一运行时接口、显式能力声明、独立 API，以及可审查的执行证据。
 
-当前 M0-M3 已在实测 Linux runc-development 与 gVisor 配置下完成验收。[完整阶段验收](https://github.com/mark0-cn/GoldenHoop/actions/runs/45839996451)在 24e313aeacb646d067f61a993794f588d02796c3 上通过全部 7 个任务和 63 份[源码指纹核验报告](docs/evidence/m3-native-45839996451-archive.json)，全部确认资源回收完成。范围包括六种语言的持久化代码上下文、隔离子沙箱、默认拒绝出网、五层策略继承与恢复、透明 HTTP/TLS 凭证代理、凭证轮换与撤销、受限 API 密钥及持久化脱敏审计；S3 兼容后端的公开接口、客户端与恢复回归同时通过。M4-M6 仍未整体验收，Kubernetes 等完整目标继续保留，详见路线图。
+M0–M4 已在实测 Linux 配置下通过[阶段验收](docs/roadmap.md)。范围包括 runc-development 与 gVisor 隔离、默认拒绝出网、凭证代理和脱敏审计、S3 制品恢复，以及本地 Firecracker/KVM。[M5 Kubernetes 阶段](docs/m5-stage-acceptance.md)和 M6 的部署、升级及发布仍待完成。
 
-[Firecracker 基础本地运行时](docs/m4-delivery.md)已通过实际 KVM 的 23 组验证，包括 jailer/来宾执行、公开 API/Python SDK/Rust CLI、worker 强杀恢复、暂停/恢复、制品保留和独立过期回收。须显式启用并通过真实部署探测，只发布已验证的能力。[Rust 镜像任务](docs/image-preparation.md)已连接源导出、宿主资源核验、隔离转换和私有磁盘存储；各镜像、快照和模板组件保留各自的源码绑定证据，M4 综合阶段仍未验收。
+[Firecracker 本地运行时](docs/m4-delivery.md)须显式启用，并在真实部署探测通过后才发布相应能力。[M4 验收报告](docs/evidence/m4-stage-46451195398-report.json)记录了本地 KVM、来宾执行、恢复、镜像、快照、模板及原资源回收的验证范围。
 
 [公开原生模板启动](docs/template-startup.md)已在 a2ce7f7 通过 19 组实际 KVM 验收及 1079 项 Rust、86 项 SDK CI 检查，并合入主分支。覆盖原执行身份、失败／取消／绝对过期、普通任务并行、未确认启动恢复、源数据与 pin 回收后的独立实例，以及保留原内存状态的延续、强杀恢复和失败回收；16 个 VM 代际及相关引用、磁盘和检查点全部确认回收。每次部署仍须通过当前独立任务和完整启动配置探测，才能声明 TemplateStartup。卷功能、M4 综合阶段及完整 M5-M6 目标继续保留。
 

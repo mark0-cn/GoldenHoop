@@ -633,8 +633,8 @@ The Kubernetes reservation journal still has its own configuration.
 The gVisor profile supports [batches](sandbox-batches.md) and
 [warm pools](sandbox-pools.md). The
 [Firecracker worker configuration](kubernetes-firecracker.md#public-worker)
-uses separate node VM placement and journal identities. Its public
-hardware gate and combined M5 cluster acceptance are tracked separately.
+uses separate node VM placement and journal identities. The
+[combined M5 cluster gate](m5-stage-acceptance.md) verifies both paths.
 
 The [Kubernetes volume provider](kubernetes-managed-volumes.md) manages
 the original CSI claim and backing separately from Pod allocation.
@@ -673,14 +673,10 @@ that the next worker recovers the original Pod and execution history, and
 verifies removal of the retained S3 artifact and native objects. Delete the
 dedicated cluster, its network and test access files after the runner exits.
 
-To exercise [the batch API](sandbox-batches.md) in the same fixture, also
-install the Linux CLI as `/usr/local/bin/goldenhoop` and set
-`GH_KIND_BATCH_CLI` to that path. The tests send concurrent API and SDK
-requests to the same Gateway, restart the Worker after native submission,
-and verify original membership, isolated files and exact collection.
-
-Set `GH_KIND_WARM_POOL=1` to exercise the warm pool in this fixture.
-It observes the initial native Pod before claim, waits for the lease to
-go stale while the Worker is stopped, and then confirms it can claim the
-same Pod after restart. It verifies concurrent claims, workspaces, and
-retirement against the native objects.
+To include [batches](sandbox-batches.md) and [warm pools](sandbox-pools.md),
+put the Linux CLI beside the other binaries and add `--cases lifecycle`.
+The batch test submits concurrent API requests, exercises the CLI,
+restarts the worker after native submission, and checks original
+membership, separate workspaces and exact collection. The pool test
+waits for the worker lease to go stale and then claims the same original
+Pod after restart, checking concurrent claims and retirement.

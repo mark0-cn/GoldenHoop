@@ -165,5 +165,8 @@ store. It currently does not provide network policy changes, warm
 pools, VM snapshots or managed volumes. The
 [public hardware workflow](https://github.com/mark0-cn/GoldenHoop/actions/workflows/kubernetes-firecracker-public.yml)
 exercises this configuration with API and worker restarts, object
-retention, the guest's network boundary, and real cleanup. Public
-hardware and combined M5 acceptance remain open.
+retention, the guest's network boundary, and real cleanup. Its
+[source-verified run](evidence/m5-kubernetes-firecracker-public-46600573336.json)
+passed on `bd3a8bf`, including original VM recovery without command replay,
+artifact retention, and explicit and TTL cleanup. The
+[combined M5 gate](m5-stage-acceptance.md) must also pass before merging.

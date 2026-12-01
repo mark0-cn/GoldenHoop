@@ -4,7 +4,7 @@ A Rust agent sandbox platform with explicit runtime capabilities, independent AP
 
 ## Project status
 
-**M0-M3 are accepted for the tested Linux runc-development and gVisor configurations. The combined Stage also preserves the S3-compatible API/artifact baseline. M3 includes protected five-level sandboxes, default-deny egress, live policy recovery, transparent bound HTTP/TLS credentials, scoped/revocable keys and durable redacted audit. Basic local Firecracker lifecycle now has actual KVM evidence; the overall M4-M6 release gates remain unaccepted.**
+**M0–M4 have passed the [stage gates](docs/roadmap.md) for the tested Linux configurations.** The gates cover the protected runc-development and gVisor paths, retained S3 artifact behavior, and local Firecracker on KVM. The [M5 Kubernetes stage](docs/m5-stage-acceptance.md) and M6 deployment and release remain open.
 
 Code contexts have durable public APIs and Rust/Python/CLI bindings. Python's existing runc/gVisor and S3-compatible loops pass, including restart recovery and cleanup. New Python, Java, Go, TypeScript, Bash and JavaScript adapters use [explicitly probed language support](docs/code-languages.md) from a cached kernel image; support is disabled by default. [Isolated child sandboxes](docs/isolated-sessions.md) add reserved resources, inherited lifecycle and immutable feature ceilings, behind a separate actual runtime probe. See [current verification](docs/progress.md).
 
@@ -43,7 +43,7 @@ independent residents after source/content/pin GC, and captured RAM continuation
 recovery/failure without replay. All16 VM generations and their retained objects
 are positively collected. TemplateStartup is advertised only after each
 installation's current independent-task/full-boot probe passes and is collected.
-This accepts the startup component; volumes and complete M4-M6 remain required.
+See the [milestone evidence](docs/roadmap.md) for the scope of the accepted local Firecracker checks.
 
 ## Development
 
