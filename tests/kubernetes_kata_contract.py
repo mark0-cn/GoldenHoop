@@ -321,7 +321,7 @@ def probe_pod(name, image):
     }
 
 
-def verify_guarded_reservation(cluster, operator, scope, guard_image):
+def verify_guarded_reservation(cluster, operator, scope, guard_image, bundle=None):
     """Use the production controller identity and the real Kubernetes admission API."""
     k = cluster.kubectl
     namespace = "goldenhoop-kata-reservations"
@@ -346,10 +346,16 @@ def verify_guarded_reservation(cluster, operator, scope, guard_image):
         "gvisorLoopback": {"runtimeClass": gvisor["name"], "guardImage": guard_image},
     }
     scope_path.write_text(json.dumps(scope), encoding="utf-8")
-    k("create", "-f", "-", stdin=run(str(operator), "crd"))
+    crd_op = ["apply", "--server-side"] if bundle else ["create"]
+    k(*crd_op, "-f", "-", stdin=run(str(operator), "crd"))
     k("wait", "--for=condition=Established", "--timeout=30s", "crd/podallocations.goldenhoop.io")
-    for command in ("rbac", "admission", "network-policy"):
-        k("create", "-f", "-", stdin=run(str(operator), command, "--scope", str(scope_path)))
+    installed = {}
+    if bundle:
+        installed["bundleInstallation"] = bundle.apply_scope("pod", scope_path, cluster.kubeconfig,
+                                                              f"kind-{cluster.owner}")
+    else:
+        for command in ("rbac", "admission", "network-policy"):
+            k("create", "-f", "-", stdin=run(str(operator), command, "--scope", str(scope_path)))
     wait_for_reservation_admission(k, scope, RUNTIME_CLASS, until)
     original_context = json.loads(k("config", "view", "--minify", "--raw", "-o", "json"))
     cluster_record, = original_context["clusters"]
@@ -419,7 +425,7 @@ def verify_guarded_reservation(cluster, operator, scope, guard_image):
             assert receipt["podUid"] == uid and "nodeName" not in receipt and not read("pod")
             k("-n", namespace, "delete", "podallocation", name, "--timeout=20s")
             return {"originalPodUid": uid, "admissionReadyBeforeAllocation": True,
-                    "earlySchedulingDenied": True, "expiredPodCollected": True}
+                    "earlySchedulingDenied": True, "expiredPodCollected": True, **installed}
         finally:
             if controller.poll() is None:
                 controller.terminate()
@@ -434,7 +440,7 @@ def verify_guarded_reservation(cluster, operator, scope, guard_image):
                 print(errors[-3000:], flush=True)
 
 
-def verify(cluster, binary, qemu, guest_image, operator, dummy, probe, start_guard, agent, report, gateway=None):
+def verify(cluster, binary, qemu, guest_image, operator, dummy, probe, start_guard, agent, report, gateway=None, bundle=None):
     node = cluster.node
     k = cluster.kubectl
 
@@ -562,7 +568,7 @@ def verify(cluster, binary, qemu, guest_image, operator, dummy, probe, start_gua
     })
     guard_image = import_guard(cluster, copy_to_node, start_guard)
     report["startupGuardImage"] = guard_image
-    report["operatorGuardedReservation"] = verify_guarded_reservation(cluster, operator, scope, guard_image)
+    report["operatorGuardedReservation"] = verify_guarded_reservation(cluster, operator, scope, guard_image, bundle)
 
     # Same real handler, VM and trusted init; the node still refuses to
     # authorize if containerd attaches the ordinary CNI instead of the dummy.
@@ -685,16 +691,19 @@ def verify(cluster, binary, qemu, guest_image, operator, dummy, probe, start_gua
     context = nullcontext()
     if gateway:
         from kubernetes_kata_gateway import KataGateway
-        context = KataGateway(gateway, cluster.scratch)
+        context = KataGateway(gateway, cluster.scratch, bundle=bundle)
     with context as public:
         routed = verify_routed_lifecycle(
             cluster, operator, binary, OBSERVER, copy_to_node, RUNTIME_CLASS, class_uid, qemu, SHIM,
-            guest_image, guard_image, workload_image, run, until, gateway=public,
+            guest_image, guard_image, workload_image, run, until, gateway=public, bundle=bundle,
         )
         if gateway:
             # Keep the actual workload observations if backend cleanup fails;
             # only the successful context exit can attest to backend absence.
             report["publicGateway"] = {**routed.pop("publicGateway"), "ownedBackendsAbsent": False}
+            if bundle:
+                assert public.applied_journal_sha256 == bundle.file_hashes["sql/allocation-journal-v1.sql"]
+                report["publicGateway"]["appliedJournalSha256"] = public.applied_journal_sha256
     if gateway:
         report["publicGateway"]["ownedBackendsAbsent"] = True
     report["operatorRoutedKata"] = routed
@@ -716,13 +725,15 @@ def main():
     parser.add_argument("--start-guard", required=True, type=Path)
     parser.add_argument("--agent", required=True, type=Path)
     parser.add_argument("--gateway", type=Path)
+    parser.add_argument("--bundle-archive", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     assert args.source_commit == run("git", "rev-parse", "HEAD")
     paths = run(
         "git", "ls-files", "-z", "--", "Cargo.toml", "Cargo.lock", "crates", "tests/kubernetes_kata_*.py",
         "tests/kubernetes_kata_net_probe.rs", "tests/artifact_contract.py", "tests/api_contract.py",
-        "tests/postgres_metadata_contract.py", ".github/workflows/kubernetes-kata-native.yml",
+        "tests/postgres_metadata_contract.py", "tests/kubernetes_bundle.py",
+        ".github/workflows/kubernetes-kata-native.yml", ".github/workflows/kubernetes-installation.yml",
     ).split("\0")
     report = {
         "sourceCommit": args.source_commit, "binarySha256": sha256(args.binary),
@@ -737,6 +748,13 @@ def main():
         report["publicGatewayBinarySha256"] = sha256(args.gateway)
     scratch = None
     try:
+        bundle = None
+        if args.bundle_archive:
+            from kubernetes_bundle import Bundle
+            bundle = Bundle.verify(args.bundle_archive, args.operator.parent.parent, args.source_commit)
+            bundle.require_paths(goldenhoop_kube_operator=args.operator, goldenhoop_kube_node_route=args.binary,
+                                 goldenhoopd=args.gateway, goldenhoop_kube_guard=args.start_guard, goldenhoop_agent=args.agent)
+            report["bundle"] = bundle.receipt()
         with tempfile.TemporaryDirectory(prefix="fixture-", dir=args.archive.resolve().parent) as name:
             scratch = Path(name)
             cluster = Cluster(args.kind.resolve(strict=True), scratch)
@@ -747,7 +765,7 @@ def main():
                     cluster, args.binary.resolve(strict=True), qemu, guest_image, args.operator.resolve(strict=True),
                     args.cni_dummy.resolve(strict=True), args.net_probe.resolve(strict=True),
                     args.start_guard.resolve(strict=True), args.agent.resolve(strict=True), report,
-                    gateway=args.gateway.resolve(strict=True) if args.gateway else None,
+                    gateway=args.gateway.resolve(strict=True) if args.gateway else None, bundle=bundle,
                 )
             except Exception:
                 try:

@@ -100,8 +100,14 @@ jobs:
           set -euo pipefail
           agent="goldenhoop-m5-agent:$OWNER"
           guard="goldenhoop-m5-guard:$OWNER"
-          docker build --build-arg VALIDATE_WORKSPACE=0 --target agent --label "dev.goldenhoop.fixture=$OWNER" \
-            --file images/agent/Dockerfile --tag "$agent" .
+          if [[ "$INSTALLATION_BUNDLE" == true ]]; then
+            docker build --target packaged-agent --build-context "goldenhoop_bundle=$GH_GVISOR_ASSETS/verified" \
+              --label "dev.goldenhoop.fixture=$OWNER" --file "$GH_GVISOR_ASSETS/verified/config/agent.dockerfile" \
+              --tag "$agent" "$GH_GVISOR_ASSETS/verified"
+          else
+            docker build --build-arg VALIDATE_WORKSPACE=0 --target agent --label "dev.goldenhoop.fixture=$OWNER" \
+              --file images/agent/Dockerfile --tag "$agent" .
+          fi
           mkdir "$GH_GVISOR_ASSETS/guard"
           guard_binary="$GH_GVISOR_ASSETS/guard/goldenhoop-kube-guard"
           if [[ "$INSTALLATION_BUNDLE" == true ]]; then

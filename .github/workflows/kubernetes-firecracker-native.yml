@@ -10,7 +10,12 @@ on:
       public_gateway:
         type: boolean
         default: false
+      installation_bundle:
+        type: boolean
+        default: false
   push:
+    branches-ignore:
+      - 'codex/m6-installation-*'
     paths:
       - '.github/workflows/kubernetes-firecracker-native.yml'
       - 'tests/kubernetes_firecracker_node_contract.py'
@@ -32,6 +37,8 @@ env:
   CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
   NODE_IMAGE: goldenhoop-m5-node-rootfs:${{ github.run_id }}-${{ github.run_attempt }}
   NODE_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
+  INSTALLATION_BUNDLE: ${{ inputs.installation_bundle || false }}
+  PUBLIC_GATEWAY: ${{ inputs.public_gateway || false }}
 jobs:
   node-vm:
     runs-on: ubuntu-24.04
@@ -39,15 +46,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ !inputs.installation_bundle }}
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        if: ${{ !inputs.installation_bundle }}
         with:
           cache-on-failure: true
-      - name: Build the real manager and the selected Kubernetes entry point
+      - name: Require virtualization devices and choose the entry points
         shell: bash
-        env:
-          PUBLIC_GATEWAY: ${{ inputs.public_gateway || false }}
         run: |
           set -euo pipefail
           sudo -n test -c /dev/kvm
@@ -55,6 +62,10 @@ jobs:
             sudo -n modprobe vhost_vsock
           fi
           sudo -n test -c /dev/vhost-vsock
+          if [[ "$INSTALLATION_BUNDLE" == true ]]; then
+            test "$PUBLIC_GATEWAY" = true
+            exit 0
+          fi
           cargo build --locked --release -p goldenhoop-firecracker
           if [[ "$PUBLIC_GATEWAY" == true ]]; then
             cargo clippy --locked -p goldenhoop-control --features kubernetes --all-targets -- -D warnings
@@ -68,11 +79,43 @@ jobs:
             test -x "$binary"
             echo "GH_NODE_TEST_BINARY=$binary" >> "$GITHUB_ENV"
           fi
-      - name: Build trusted guest assets and prepare PostgreSQL
+      - name: Allocate owned Firecracker assets
+        id: assets
+        shell: bash
         run: |
-          docker build --build-arg VALIDATE_WORKSPACE=0 --target microvm-rootfs \
-            --label dev.goldenhoop.task=m4-guest --label dev.goldenhoop.run="$NODE_OWNER" \
-            --tag "$NODE_IMAGE" --file images/agent/Dockerfile .
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/gh-node-vm.XXXXXXXX")
+          echo "NODE_SCRATCH=$scratch" >> "$GITHUB_ENV"
+          echo "path=$scratch" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        if: inputs.installation_bundle
+        with:
+          name: goldenhoop-kubernetes-linux-amd64-candidate
+          path: ${{ steps.assets.outputs.path }}/candidate
+      - name: Unpack the exact same-run installation
+        if: inputs.installation_bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive=goldenhoop-kubernetes-linux-amd64.tar.gz
+          (cd "$NODE_SCRATCH/candidate"; sha256sum --strict --check "$archive.sha256")
+          mkdir "$NODE_SCRATCH/verified"
+          tar --no-same-owner -xzf "$NODE_SCRATCH/candidate/$archive" -C "$NODE_SCRATCH/verified"
+          (cd "$NODE_SCRATCH/verified"; test "$(cat SOURCE_REVISION)" = "$GITHUB_SHA"; sha256sum --strict --check SHA256SUMS)
+      - name: Build trusted guest assets and prepare PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$INSTALLATION_BUNDLE" == true ]]; then
+            context="$NODE_SCRATCH/verified"
+            assets=(--target packaged-microvm-rootfs --build-context "goldenhoop_bundle=$context" \
+                    --file "$context/config/agent.dockerfile")
+          else
+            context=.
+            assets=(--target microvm-rootfs --build-arg VALIDATE_WORKSPACE=0 --file images/agent/Dockerfile)
+          fi
+          docker build "${assets[@]}" --label dev.goldenhoop.task=m4-guest --label dev.goldenhoop.run="$NODE_OWNER" \
+            --tag "$NODE_IMAGE" "$context"
           docker pull postgres:17-bookworm
       - name: Prepare the public artifact fixture backend
         if: ${{ inputs.public_gateway }}
@@ -80,26 +123,28 @@ jobs:
       - name: Require scheduling, native boot, reconnect, fencing and physical collection
         id: hardware
         shell: bash
-        env:
-          PUBLIC_GATEWAY: ${{ inputs.public_gateway || false }}
         run: |
           set -euo pipefail
-          scratch=$(mktemp -d "$RUNNER_TEMP/gh-node-vm.XXXXXXXX")
-          trap 'rm -rf -- "$scratch"' EXIT
+          scratch="$NODE_SCRATCH"
           curl -fL --retry 2 --max-time 90 -o "$scratch/kind" \
             https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
           (cd "$scratch"; echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c -)
           chmod 0755 "$scratch/kind"
+          bin="$PWD/target/release"
+          package=()
+          if [[ "$INSTALLATION_BUNDLE" == true ]]; then
+            bin="$scratch/verified/bin"
+            package=(--kubernetes-bundle-archive "$scratch/candidate/goldenhoop-kubernetes-linux-amd64.tar.gz")
+          fi
           if [[ "$PUBLIC_GATEWAY" == true ]]; then
-            mode=(--control "$PWD/target/release/goldenhoopd"
-                  --kubernetes-public-node "$PWD/target/release/goldenhoop-kube-firecracker-node")
+            mode=(--control "$bin/goldenhoopd" --kubernetes-public-node "$bin/goldenhoop-kube-firecracker-node")
           else
             mode=(--kubernetes-node-worker-test "$GH_NODE_TEST_BINARY")
           fi
           sudo -n python3 -B tests/firecracker_guest_contract.py \
-            --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" \
+            --source-commit "$GITHUB_SHA" --binary "$bin/goldenhoop-firecracker" \
             --image "$NODE_IMAGE" --owner "$NODE_OWNER" --kind "$scratch/kind" \
-            "${mode[@]}" \
+            "${mode[@]}" "${package[@]}" \
             --output "$PWD/evidence/kubernetes-firecracker-native.json"
       - name: Verify removal of the exact fixture image
         if: always()
@@ -114,9 +159,21 @@ jobs:
               assert labels["dev.goldenhoop.run"] == os.environ["NODE_OWNER"] and labels["dev.goldenhoop.task"] == "m4-guest"
               subprocess.run(["docker", "image", "rm", image], check=True)
           assert not listed()
+      - name: Remove the exact owned Firecracker staging directory
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${NODE_SCRATCH:-}" ]]; then
+            scratch=$(realpath -- "$NODE_SCRATCH")
+            root=$(realpath -- "$RUNNER_TEMP")
+            [[ "$scratch" == "$root"/gh-node-vm.???????? && ! -L "$NODE_SCRATCH" ]]
+            rm -rf -- "$scratch"
+            test ! -e "$scratch"
+          fi
       - uses: actions/upload-artifact@v4
         if: always() && steps.hardware.outcome != 'skipped'
         with:
-          name: ${{ inputs.public_gateway && 'kubernetes-firecracker-public' || 'kubernetes-firecracker-native' }}
+          name: ${{ inputs.installation_bundle && 'kubernetes-installed-firecracker' || inputs.public_gateway && 'kubernetes-firecracker-public' || 'kubernetes-firecracker-native' }}
           path: evidence/kubernetes-firecracker-native.json
           if-no-files-found: error

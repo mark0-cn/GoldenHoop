@@ -1,5 +1,30 @@
 # Progress
 
+On `2873838`, the cloud [package and administrative Kind jobs](https://github.com/mark0-cn/GoldenHoop/actions/runs/46648672065)
+passed. The [independent receipt](evidence/m6-packaged-foundation-46648672065.json)
+rechecks 18 archive files, 12 source inputs, the actual installed
+operator digest and complete cleanup. That receipt covers the
+administrative foundation; gVisor workload and CSI have separate jobs.
+
+The installed Kata and Firecracker jobs now use the same candidate
+archive as gVisor. It carries the static agent, init, guard, and the
+guest image recipe and config. Kata installs its CRD and scoped
+namespace with the unpacked Operator and applies the packed allocation
+schema. Firecracker uses the packed manager, node service and journal,
+the scoped roles from the unpacked Operator, and an image built from the
+packed guest assets. Its hardware test also reads those asset digests
+inside the running VM. No candidate job rebuilds the installed programs.
+
+The [local identity receipt](evidence/m6-packaged-native-identities-kind.json)
+records 20 Kata and 11 Firecracker objects applied in real Kind
+through the package helper, including the restricted node reader.
+The [local guest asset receipt](evidence/m6-packaged-guest-assets-local.json)
+confirms two static Linux executables and checks agent, init and
+configuration bytes read back from an image assembled with only the
+development bundle. Both fixtures were collected. These two checks
+prove administrative installation and image assembly. Actual
+Kubernetes workload and KVM acceptance remain separate.
+
 In [the first packaged installation run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46643917326),
 the combined build produced its archive, but the installed operator
 panicked when it built the Kubernetes TLS client. The

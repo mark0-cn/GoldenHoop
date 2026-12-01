@@ -1,5 +1,6 @@
 """Exercise Kata through the real public API, PostgreSQL, and a native kind node."""
 from base64 import b64decode, b64encode
+from hashlib import sha256
 import json
 from pathlib import Path
 import time
@@ -18,14 +19,17 @@ SCHEMA = Path(__file__).resolve().parents[1] / "crates/kubernetes/src/allocation
 
 
 class KataGateway(PostgresContract):
-    def __init__(self, binary, work):
+    def __init__(self, binary, work, bundle=None):
         super().__init__(SimpleNamespace(binary=binary, work_dir=work))
         self.kubernetes_config = self.root / "kata-gateway.json"
+        self.schema = bundle.file("sql/allocation-journal-v1.sql") if bundle else SCHEMA
 
     def __enter__(self):
         try:
             self.start_backends()
-            self.pg.query(SCHEMA.read_text(encoding="utf-8"))
+            journal = self.schema.read_bytes()
+            self.pg.query(journal.decode("utf-8"))
+            self.applied_journal_sha256 = sha256(journal).hexdigest()
             self.launch_pg("api")
             return self
         except BaseException:

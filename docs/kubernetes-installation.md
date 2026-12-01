@@ -2,7 +2,8 @@
 
 Use a fresh, dedicated workload namespace for each installation. A
 trusted administrator supplies the namespace, profile, runtime or node
-pool, and approved images. The bundle supplies the Linux x86-64 programs,
+pool, and approved images. The bundle supplies the Linux x86-64 control
+and guest programs, the guest image recipe and default init config,
 SQL schemas and this guide. It contains no kubeconfigs, database
 credentials, workload images or runtime downloads.
 
@@ -49,6 +50,18 @@ guard and supervisor shape. Keep other workloads out of this namespace.
    namespace and Node UIDs, isolated journal and inert reservation
    image from [Firecracker placement](kubernetes-firecracker.md). This
    profile does not use PodAllocation or a RuntimeClass.
+   To assemble the trusted gVisor agent image or Firecracker guest
+   root filesystem with Docker BuildKit, select `packaged-agent` or
+   `packaged-microvm-rootfs` and use the verified archive as the input:
+
+   ```sh
+   docker build --target "$target" --build-context "goldenhoop_bundle=$install" \
+     --file "$install/config/agent.dockerfile" --tag "$trusted_image" "$install"
+   ```
+
+   Approve and pin the resulting image or guest disk with the runtime
+   guide. For Kata, use the supplied static agent and guard in trusted
+   digest-pinned images selected by the scope.
 3. Generate the scoped Kubernetes declarations from the administrator's
    certificate-verified kubeconfig. Set `profile` to `pod` or
    `firecracker` and use the matching scope file.
@@ -96,12 +109,14 @@ builds one archive. The administrative fixture unpacks it in a fresh
 Kind cluster, reapplies both profiles, and checks stable UIDs,
 scoped authorization, and refusal of unexpected writers, ungated
 previews, incompatible Pod Security levels and resource identity drift.
-A separate job installs the same archive's control programs, guard and
-journals on fresh gVisor clusters with PostgreSQL and RustFS. It checks
-the original workload and artifact after worker takeover, and uses a
-separate CSI case for data and backing collection. Both paths have
-their own receipts. The [M6 gate](m6-release-gate.md) also requires
-actual installation receipts from Kata and Firecracker.
+Independent jobs install the same archive on fresh clusters with
+PostgreSQL and RustFS. gVisor checks the original workload and artifact
+after worker takeover and uses a separate CSI case for data and backing
+collection. Kata checks the packaged Operator, guard and agent with
+detached QEMU. Firecracker checks the generated scoped roles, packaged
+node manager and journal, and guest programs and config from the booted
+VM. These jobs keep separate receipts under the
+[M6 release gate](m6-release-gate.md).
 
 This ordering follows the separation between cluster prerequisites,
 controller and lifecycle service in the
