@@ -457,13 +457,16 @@ impl Cri {
     /// command available on this channel is the trusted agent's stdio bridge.
     pub(crate) async fn agent_endpoint(
         &mut self,
-        target: &ExecutionTarget,
+        container_id: &str,
     ) -> Result<String, NodeExecError> {
+        if !native_id(container_id) {
+            return Err(NodeExecError::RuntimeIdentity);
+        }
         let reply: ExecResponse = self
             .call(
                 "/runtime.v1.RuntimeService/Exec",
                 ExecRequest {
-                    container_id: target.container_id.clone(),
+                    container_id: container_id.to_owned(),
                     cmd: vec![crate::supervisor::AGENT_BINARY.into(), "rpc".into()],
                     tty: false,
                     stdin: true,
