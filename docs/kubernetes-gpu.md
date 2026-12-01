@@ -34,11 +34,14 @@ the original scope before changing the runtime class or its GPU policy.
 The generated Pod and allocation policies must be installed with the
 matching PodAllocation CRD before admission.
 
-A real Kind API server accepted the original two-device allocation and
-Pod in dry runs. It refused an over-limit allocation and assigning a
-device to the init guard. The operator's readback rejects a Pod whose
-device request was removed. No allocated Pods or fixtures remained. This
-exercise used no GPU-enabled kubelet.
+The [Kind API receipt](evidence/kubernetes-nvidia-admission-kind.json)
+records the packaged operator check's shared verifier against v1.36.4.
+It admits the exact gated GPU Pod and the zero-device Pod. The API
+rejects counts above scope and a device assigned to the init guard.
+If Kubernetes accepts a Pod with fewer devices as a valid Pod shape,
+the operator refuses to remove the scheduling gate for that changed
+allocation. Neither the Pods nor their allocation records are stored
+by the server-side dry-run.
 
 The opt-in `nvidia-agent` target in the agent Dockerfile installs
 `/usr/local/libexec/goldenhoop-nvidia-probe` from this source on Linux
@@ -178,8 +181,7 @@ feature ceiling excludes GPU. A failure attempts to collect only the
 sandboxes marked for its run, and writes no passing report.
 
 This receipt covers the public lifecycle on that installation. Gather
-separate evidence for recovery, device unavailability and admission
-mutation before the GPU release.
+the recovery and admission receipts too before the GPU release.
 
 ### Device exhaustion and worker recovery receipt
 
@@ -218,6 +220,26 @@ device reuse through a fresh public allocation. The contract stops its
 own worker at the end and writes a passing receipt only if collection
 and process exit are confirmed.
 
+### Installed admission receipt
+
+Use the writer identity from the candidate runtime configuration
+and the operator service account's kubeconfig for the same dedicated
+namespace. The command requires a certificate-verified server and
+runs the real admission chain through server-side dry-runs:
+
+```sh
+"$GOLDENHOOP_KUBE_BUNDLE/bin/goldenhoop-kube-operator" verify-nvidia-admission \
+  --scope "$GOLDENHOOP_KUBE_SCOPE" \
+  --writer-kubeconfig "$GOLDENHOOP_WRITER_KUBECONFIG" \
+  --operator-kubeconfig "$GOLDENHOOP_OPERATOR_KUBECONFIG"
+```
+
+The verifier checks the approved scope, pinned image and node pool,
+checks rejection of GPU limits above scope and devices on the init
+guard, and confirms that missing or lowered device counts cannot pass
+the original scheduling gate. It checks the two temporary object names
+afterward and records that no object was persisted.
+
 ### Signed evidence for release
 
 Use a dedicated Linux x86-64 GPU installation with the exact verified
@@ -228,13 +250,15 @@ base64 key, without the trailing comment). GitHub needs the public key
 and report; it does not need Kubernetes or artifact-store credentials.
 
 The lab stage configuration is a JSON object containing the same inputs
-as the recovery contract: `archive`, `bundle`, `runtime_config`,
-`token_file`, `postgres_url_file`, `observer_kubeconfig` (absolute paths),
+as the recovery and admission contracts: `archive`, `bundle`,
+`runtime_config`, `token_file`, `postgres_url_file`, `observer_kubeconfig`,
+`operator_kubeconfig` (absolute paths),
 `installation`, `node`, `api_url`, `image`, `kube_context` (strings) and
 `api_pid` (the running candidate API's PID). Leave the worker stopped
 before running the stage. The script starts and collects its own
-workers across both contracts. Provide artifact settings via the
-worker's environment.
+workers across both runtime contracts. It runs the packaged operator's
+admission check first, using the scope and writer kubeconfig passed to
+the worker. Provide artifact settings via the worker's environment.
 
 ```sh
 python3 -B tests/run_nvidia_stage.py --config "$GOLDENHOOP_NVIDIA_STAGE_CONFIG" \
@@ -248,7 +272,7 @@ python3 -B tests/nvidia_stage_report.py --report "$GOLDENHOOP_GPU_REPORT" \
 ```
 
 Sign only a report from a completed hardware run. The stage records
-the private and public GPU lifecycles, scheduler shortage, original
+server-side admission, the private and public GPU lifecycles, scheduler shortage, original
 worker recovery and device reuse. It links those observations to
 the candidate checkout, archive, checker, pinned image and M6 attempt.
 The pack command defaults to a verification-only dispatch:

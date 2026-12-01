@@ -125,7 +125,7 @@ impl AllocationIntent {
         Ok(())
     }
 
-    fn allocation(&self, scope: &Scope) -> PodAllocation {
+    pub(crate) fn allocation(&self, scope: &Scope) -> PodAllocation {
         let mut value = PodAllocation::new(&self.name(), self.spec.clone());
         value.metadata.namespace = Some(scope.namespace.clone());
         value.metadata.finalizers = Some(vec![FINALIZER.into(), RECEIPT_HOLD.into()]);

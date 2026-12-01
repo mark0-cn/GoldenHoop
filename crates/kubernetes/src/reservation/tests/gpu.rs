@@ -239,10 +239,15 @@ async fn api_gate(admin: Config) {
         ..Default::default()
     };
     let controller = ControlReservations::new(writer.clone(), scope.clone()).unwrap();
-    let allocation_client =
-        Api::<PodAllocation>::namespaced(Client::try_from(writer).unwrap(), &scope.namespace);
+    let allocation_client = Api::<PodAllocation>::namespaced(
+        Client::try_from(writer.clone()).unwrap(),
+        &scope.namespace,
+    );
     let operator = operator::service_account_config(admin, &scope).await;
-    let pods = Api::<Pod>::namespaced(Client::try_from(operator).unwrap(), &scope.namespace);
+    let pods = Api::<Pod>::namespaced(
+        Client::try_from(operator.clone()).unwrap(),
+        &scope.namespace,
+    );
 
     let prepared = controller.prepare(request(&scope, Some(2))).unwrap();
     let original = allocation(&scope, &prepared);
@@ -335,6 +340,24 @@ async fn api_gate(admin: Config) {
             if status.code == 403 && status.message.contains(crate::admission::GPU_SHAPE_REQUIRED))
         );
     }
+    let receipt = Box::pin(crate::verify_nvidia_admission(
+        scope.clone(),
+        writer,
+        operator,
+    ))
+    .await
+    .unwrap();
+    let receipt = serde_json::to_value(receipt).unwrap();
+    assert_eq!(
+        receipt["outcomes"]["missing_gpu_binding"],
+        "denied_before_scheduling"
+    );
+    assert_eq!(
+        receipt["outcomes"]["changed_gpu_binding"],
+        "denied_before_scheduling"
+    );
+    assert_eq!(receipt["outcomes"]["dry_run_objects_absent"], "confirmed");
+    println!("NVIDIA live admission receipt: {receipt}");
     assert!(
         Api::<Pod>::namespaced(client.clone(), &scope.namespace)
             .list(&Default::default())

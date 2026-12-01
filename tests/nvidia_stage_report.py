@@ -19,6 +19,7 @@ REPORT = "nvidia-stage-report.json"
 SIGNATURE = REPORT + ".sig"
 CHECKER = "bin/goldenhoop-kube-nvidia-check"
 CONTROL = "bin/goldenhoopd"
+OPERATOR = "bin/goldenhoop-kube-operator"
 PRINCIPAL = "goldenhoop-nvidia-lab"
 NAMESPACE = "goldenhoop-nvidia-stage-v1"
 MAX_PACKET = 64_000
@@ -137,6 +138,28 @@ def public_binding(trial, scope, count):
     return original
 
 
+def verify_admission(observed, scope, count, archive):
+    receipt = observed["receipt"]
+    require(observed["operator_sha256"] == archive.files[OPERATOR]
+            and receipt["protocol"] == 1 and receipt["maxDevices"] == count
+            and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+-]*", receipt["kubernetesVersion"])
+            and all(receipt[key] == scope[key] for key in (
+                "installationId", "namespace", "namespaceUid", "runtimeClass", "runtimeClassUid", "image",
+            )),
+            "NVIDIA admission did not use the exact candidate operator and verified scope")
+    exact = {"original_gpu_pod": "accepted_with_gate", "cpu_only_pod": "accepted_without_devices",
+             "pod_above_limit": "admission_denied", "gpu_on_guard": "admission_denied",
+             "dry_run_objects_absent": "confirmed"}
+    outcomes = dict(receipt["outcomes"])
+    limit = outcomes.pop("allocation_above_limit")
+    require(limit == "admission_denied" or (count == 16 and limit == "schema_denied"),
+            "NVIDIA allocation above the configured limit was not denied")
+    changes = ["missing_gpu_binding"] + (["changed_gpu_binding"] if count > 1 else [])
+    require(all(outcomes.pop(case) in ("admission_denied", "denied_before_scheduling") for case in changes)
+            and outcomes == exact,
+            "NVIDIA server admission or original device-binding guards were not confirmed")
+
+
 def verify_report(raw, *, repo, revision, repository, stage_run_id, stage_run_attempt, archive):
     """Rehash report inputs; the release job also verifies the trusted lab signature."""
     try:
@@ -162,6 +185,7 @@ def verify_report(raw, *, repo, revision, repository, stage_run_id, stage_run_at
         )) and doc["image"] == scope["image"], "NVIDIA receipts disagree on the tested pool or image")
         count, devices = private_pool(scope)
         require(private_pool(recovered_scope) == (count, devices), "NVIDIA recovery private allocation changed devices")
+        verify_admission(doc["admission"], scope, count, archive)
 
         profile = lifecycle["profile"]
         require((profile["id"], profile["placement"], profile["isolation"], profile["availability"])

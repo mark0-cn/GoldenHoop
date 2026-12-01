@@ -81,9 +81,10 @@ a support or performance claim.
 Stable v1 and later also require the [signed NVIDIA lab evidence](kubernetes-gpu.md#signed-evidence-for-release)
 for the same candidate archive and the same M6 run and attempt. Pass the
 packed receipt as `nvidia_evidence` to the Linux release workflow. The
-verifier checks the lab signature, both hardware reports, their source
-fingerprints, the running binary hashes, and the original device and
-collection identities. The publish job rechecks the signature and the
+verifier checks the lab signature, both hardware reports and the exact
+packaged operator's live admission receipt. It also checks their source
+fingerprints, running binary hashes, and original device and collection
+identities. The publish job rechecks the signature and the
 sealed payload before making a release public. The verified report and
 signature become checksummed release assets. Pre-v1 and prerelease
 payloads retain their original asset set.
