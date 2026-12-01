@@ -16,6 +16,15 @@ Before dispatch, 25 Rust protocol and core tests, 50 Python SDK tests
 and six release verifier tests passed. The generated OpenAPI matched
 the checked-in schema, and registry dependency entries were unchanged.
 
+The [v1 Kubernetes foundation job](https://github.com/mark0-cn/GoldenHoop/actions/runs/46740334347/job/142995132103)
+correctly refused a stale Kata RuntimeClass UID, but its fixture expected
+the complete pre-GPU diagnostic. The refusal check now matches the
+RuntimeClass and UID context while still requiring a failed invocation
+with no rendered manifests. The [focused Kind recheck](evidence/m6-kubernetes-foundation-46740334347-assertion-recheck.json)
+used the same packaged operator and passed the installation, stale
+identity, scoped authorization, and admission checks with complete
+fixture cleanup. Combined M6 acceptance remains required.
+
 The Kubernetes operator now includes a server-side NVIDIA admission
 check. [Kind v1.36.4](evidence/kubernetes-nvidia-admission-kind.json)
 verified all eight outcomes, including rejection of device changes
