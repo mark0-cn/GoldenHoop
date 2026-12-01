@@ -26,7 +26,10 @@ use crate::{
         GROUP, INSTALLATION_LABEL, KATA_DETACHED_MODE, KATA_EXIT_MODE, LOOPBACK_MODE,
         RELEASE_UID_ANNOTATION, SANDBOX_LABEL,
     },
-    supervisor::{AGENT_ANNOTATION, AGENT_BINARY, AGENT_CAPS, AGENT_ENV, AGENT_MODE},
+    supervisor::{
+        AGENT_ANNOTATION, AGENT_BINARY, AGENT_CAPS, AGENT_ENV, AGENT_MODE, AGENT_READY,
+        GUEST_TASK_FLAG,
+    },
 };
 
 const GATE_REQUIRED: &str = "GoldenHoop reservation must remain unbound with its scheduling gate";
@@ -157,13 +160,10 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
     };
     let agent = agent_marker("object");
     let old_agent = agent_marker("oldObject");
-    let agent_template = scope.agent_image.as_ref().map_or_else(
-        || "false".into(),
-        |image| {
-            let image = json!(image);
-            let caps = json!(AGENT_CAPS);
-            format!("({marker}) && ({exit}) && ({held}) && ({required_guard}) &&
-                      has(object.spec.securityContext) && has(object.spec.securityContext.runAsUser) &&
+    let agent_shape = |image: &str, args: Value| {
+        let image = json!(image);
+        let caps = json!(AGENT_CAPS);
+        format!("has(object.spec.securityContext) && has(object.spec.securityContext.runAsUser) &&
                       object.spec.securityContext.runAsUser == 0 &&
                       (!has(object.spec.hostNetwork) || !object.spec.hostNetwork) &&
                       (!has(object.spec.hostPID) || !object.spec.hostPID) &&
@@ -171,7 +171,7 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
                       size(object.spec.containers) == 1 && object.spec.containers.all(c,
                         c.name == 'workload' && c.image == {image} &&
                         has(c.command) && c.command == ['{AGENT_BINARY}'] &&
-                        has(c.args) && c.args == ['serve'] &&
+                        has(c.args) && c.args == {args} &&
                         has(c.env) && size(c.env) == 1 &&
                         c.env[0].name == '{AGENT_ENV}' && c.env[0].value == '1' &&
                         has(c.securityContext) &&
@@ -180,8 +180,44 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
                         has(c.securityContext.capabilities) &&
                         c.securityContext.capabilities.add == {caps} &&
                         c.securityContext.capabilities.drop == ['ALL'])")
+    };
+    let gvisor_agent = scope.agent_image.as_ref().map_or_else(
+        || "false".into(),
+        |image| {
+            format!(
+                "({marker}) && ({exit}) && ({held}) && ({required_guard}) && ({})",
+                agent_shape(image, json!(["serve"]))
+            )
         },
     );
+    let kata_agent = scope
+        .kata_detached
+        .as_ref()
+        .and_then(|profile| profile.agent.as_ref())
+        .map_or_else(
+            || "false".into(),
+            |agent| {
+                format!(
+                    "({kata}) && ({kata_exit}) && ({held}) && ({kata_guard}) && ({}) &&
+            has(object.spec.initContainers[0].securityContext.runAsNonRoot) &&
+            object.spec.initContainers[0].securityContext.runAsNonRoot &&
+            has(object.spec.initContainers[0].securityContext.runAsUser) &&
+            object.spec.initContainers[0].securityContext.runAsUser == {} &&
+            has(object.spec.initContainers[0].securityContext.runAsGroup) &&
+            object.spec.initContainers[0].securityContext.runAsGroup == {} &&
+            object.spec.containers.all(c, has(c.readinessProbe) && has(c.readinessProbe.exec) &&
+              c.readinessProbe.exec.command == ['{AGENT_BINARY}', '{AGENT_READY}'] &&
+              !has(c.livenessProbe) && !has(c.startupProbe) && !has(c.lifecycle))",
+                    agent_shape(
+                        &agent.image,
+                        json!(["serve", GUEST_TASK_FLAG, agent.guest_task_limit.to_string()])
+                    ),
+                    crate::reservation::USER,
+                    crate::reservation::USER,
+                )
+            },
+        );
+    let agent_template = format!("({gvisor_agent}) || ({kata_agent})");
     let mut gate_rule = format!("(({unbound}) && ({}) && !({received}))", gate("object"));
     if scope.gvisor_loopback.is_some() {
         gate_rule.push_str(&format!(

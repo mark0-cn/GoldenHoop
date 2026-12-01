@@ -16,6 +16,7 @@ on:
       - 'crates/kubernetes/src/kata/**'
       - 'crates/kubernetes/src/kata_cni.rs'
       - 'crates/kubernetes/src/kata_receipt.rs'
+      - 'crates/agent/**'
       - 'crates/kubernetes/src/cri.rs'
       - 'crates/kubernetes/src/cri/**'
       - 'crates/kubernetes/src/bin/node_route.rs'
@@ -24,6 +25,7 @@ on:
       - 'crates/kubernetes/src/node_route.rs'
       - 'crates/kubernetes/src/node_route/**'
       - 'crates/kubernetes/src/guard.rs'
+      - 'crates/kubernetes/src/supervisor.rs'
       - 'crates/kubernetes/src/reservation.rs'
       - 'crates/kubernetes/src/reservation/kata_lifecycle.rs'
       - 'crates/kubernetes/src/admission.rs'
@@ -51,10 +53,12 @@ jobs:
           cache-on-failure: true
       - name: Build and check the node observer
         run: |
-          cargo clippy --locked -p goldenhoop-kubernetes --features runtime --all-targets -- -D warnings
-          cargo test --locked -p goldenhoop-kubernetes --features runtime --lib
+          cargo clippy --locked -p goldenhoop-kubernetes -p goldenhoop-agent --features goldenhoop-kubernetes/runtime --all-targets -- -D warnings
+          cargo test --locked -p goldenhoop-kubernetes -p goldenhoop-agent --features goldenhoop-kubernetes/runtime --lib
           cargo build --locked -p goldenhoop-kubernetes --features runtime \
             --bin goldenhoop-kube-node-route --bin goldenhoop-kube-operator
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS='-C linker=rust-lld -C linker-flavor=ld.lld -C link-self-contained=yes -C strip=symbols' \
+            cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-agent
       - name: Verify identity, network isolation and deletion on a real Kata QEMU Pod
         shell: bash
         run: |
@@ -89,11 +93,17 @@ jobs:
             echo 'the fixture probe requires a shared loader' >&2
             exit 1
           fi
+          agent=target/x86_64-unknown-linux-musl/release/goldenhoop-agent
+          headers=$(readelf -Wl "$agent")
+          if grep -q INTERP <<<"$headers"; then
+            echo 'the supervised fixture agent requires a shared loader' >&2
+            exit 1
+          fi
           python3 -B tests/kubernetes_kata_contract.py \
             --source-commit "$GITHUB_SHA" --kind "$scratch/kind" --archive "$scratch/kata.tar.zst" \
             --binary target/debug/goldenhoop-kube-node-route --operator target/debug/goldenhoop-kube-operator \
             --cni-dummy "$scratch/dummy" --start-guard "$scratch/start-guard" \
-            --net-probe "$scratch/net-probe" --output evidence/kubernetes-kata-native.json
+            --net-probe "$scratch/net-probe" --agent "$agent" --output evidence/kubernetes-kata-native.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
