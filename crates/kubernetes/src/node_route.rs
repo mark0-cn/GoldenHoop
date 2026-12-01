@@ -213,6 +213,7 @@ impl NodeRouter {
         self.reader.scope.installation_id == scope.installation_id
             && self.reader.scope.namespace_uid == scope.namespace_uid
             && self.reader.scope.namespace == scope.namespace
+            && self.reader.scope.gvisor_nvidia == scope.gvisor_nvidia
     }
 
     async fn observed_target(

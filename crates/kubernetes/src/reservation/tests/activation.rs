@@ -271,6 +271,7 @@ async fn allocation(fixture: &Fixture, scope: &Scope, image: &str, ttl: i64) -> 
             host_task_limit: None,
             guest_task_limit: None,
             volume_mounts: Vec::new(),
+            gpu_count: None,
             image: image.into(),
             cpu_millis: 200,
             memory_mib: 128,

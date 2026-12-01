@@ -221,6 +221,7 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
                 .ok()
                 .map(|limit| limit.parse().unwrap()),
             volume_mounts: Vec::new(),
+            gpu_count: None,
         })
         .unwrap();
     let name = intent.name();

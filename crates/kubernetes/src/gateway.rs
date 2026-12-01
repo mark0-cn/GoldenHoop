@@ -223,6 +223,25 @@ impl KubernetesDriver {
 
     pub fn validate_launch_request(&self, request: &CreateSandbox) -> Result<(), ApiError> {
         goldenhoop_core::validate_create(&self.snapshot(), request)?;
+        if let Some(count) = request.gpu_count {
+            let scope = self.journal.scope();
+            if self.isolation != AllocationIsolation::Gvisor || scope.gvisor_nvidia.is_none() {
+                return Err(ApiError::new(
+                    ErrorCode::UnsupportedCapability,
+                    "this Kubernetes profile has no approved NVIDIA device pool",
+                ));
+            }
+            if !scope
+                .gvisor_nvidia
+                .as_ref()
+                .is_some_and(|gpu| gpu.allows(count))
+            {
+                return Err(ApiError::new(
+                    ErrorCode::QuotaExceeded,
+                    "GPU count exceeds this installation's maximum",
+                ));
+            }
+        }
         if request.image != self.image
             || request.resources.pids != self.pid_limit
             || request.resources.cpu_millis < 50
@@ -526,6 +545,7 @@ impl KubernetesDriver {
                 supervised_agent: true,
                 host_task_limit: self.host_task_limit(),
                 volume_mounts: Vec::new(),
+                gpu_count: None,
             }))
             .await?;
             loop {
@@ -575,6 +595,7 @@ impl KubernetesDriver {
             supervised_agent: true,
             host_task_limit: self.host_task_limit(),
             volume_mounts,
+            gpu_count: request.gpu_count,
         }))
         .await?;
         self.handle(&row)

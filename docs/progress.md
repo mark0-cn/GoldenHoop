@@ -1,5 +1,19 @@
 # Progress
 
+The Kubernetes controller now keeps the device count in the immutable
+PodAllocation and compares it during durable replay. The guarded gVisor
+Pod projects the exact NVIDIA request and limit onto its workload
+container, confirms the pinned runtime class and approved node selector,
+and refuses a changed resource shape before releasing the scheduling gate.
+The init guard never receives devices. On a real Kind API server, a
+two-device dry run passed; an over-limit allocation or Pod and a device on
+the guard were denied. A CPU-only dry run retained the same pool selector
+without requesting devices, and a readback missing the requested devices
+failed verification. The dedicated fixture and temporary directories
+were collected. The Kubernetes unit tests, Windows workspace Clippy and
+the Linux runtime/Firecracker feature build passed. Physical allocation
+and compute are still unverified; no profile advertises GPU support.
+
 The independent Kubernetes GPU work adds an optional device count to
 sandbox requests and durable sandbox records. Without an advertised GPU
 profile, admission refuses the request before allocating a sandbox.

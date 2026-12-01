@@ -80,6 +80,7 @@ impl KubernetesDriver {
                 supervised_agent: true,
                 host_task_limit: Some(self.pid_limit),
                 volume_mounts: vec![mount],
+                gpu_count: None,
             }))
             .await?;
             loop {

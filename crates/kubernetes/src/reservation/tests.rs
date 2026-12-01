@@ -10,6 +10,7 @@ use super::*;
 mod activation;
 mod admission;
 mod control;
+mod gpu;
 mod network;
 mod node_exec;
 mod node_route;
@@ -74,6 +75,7 @@ async fn create_allocation(
             host_task_limit: None,
             guest_task_limit: None,
             volume_mounts: Vec::new(),
+            gpu_count: None,
             // No image has to exist: a real scheduler must leave it unbound.
             image: format!("example.invalid/unused@sha256:{}", "01".repeat(32)),
             cpu_millis: 1000,
@@ -230,6 +232,7 @@ async fn verify_fixture(config: Config) {
             Uuid::new_v4()
         },
         runtime_classes: BTreeMap::from([(class.name_any(), class.uid().unwrap())]),
+        gvisor_nvidia: None,
         gvisor_loopback: guard_image.map(|guard_image| GvisorLoopback {
             runtime_class: class.name_any(),
             guard_image,

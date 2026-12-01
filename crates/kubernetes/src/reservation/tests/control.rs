@@ -102,6 +102,7 @@ pub(super) async fn verify(admin: Config, fixture: &Fixture, image: &str) -> Con
             supervised_agent: false,
             host_task_limit: None,
             volume_mounts: Vec::new(),
+            gpu_count: None,
         })
         .unwrap();
     let name = intent.name();
