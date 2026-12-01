@@ -143,6 +143,20 @@ The raw and supervised Kata scopes passed these checks on Kubernetes
 v1.36.4 without creating a Pod. The local node, network, volume and
 temporary access files were verified absent after the fixture.
 
+The [next hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46544777010)
+passed the admission preflight and collected the original standalone VM,
+CRI objects, network namespace and IPAM allocation. Its [failed report](evidence/m5-kubernetes-kata-supervisor-46544777010-failed.json)
+confirms the cluster was collected. The routed Pod's QEMU did not reach
+the Kata guest agent over vsock; the GoldenHoop supervisor had not
+started. The failing job recorded a routed QEMU boot with 160 MiB.
+Following [Kata 4.4's runtime sizing guidance](https://github.com/kata-containers/kata-containers/blob/4.4.0/docs/how-to/how-to-size-sandbox-overhead-runtime-rs.md),
+the fixture now budgets 256 MiB for the guest separately from the
+unchanged 128 MiB workload limit and accounts for 320 MiB of total Pod
+overhead. Local validation confirmed the TOML override and fixture syntax.
+The hardware assertion reads the original QEMU memory argument and Pod
+limit; the previous failure does not establish that memory caused the
+vsock error.
+
 The [first hardware run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46517102624)
 passed the same-handler runc refusal and collected its disposable cluster,
 as recorded in the [failed native report](evidence/m5-kubernetes-kata-native-first-46517102624.json).

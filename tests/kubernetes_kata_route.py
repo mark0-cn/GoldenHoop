@@ -10,13 +10,14 @@ import subprocess
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from kubernetes_kata_startup import wait_for_reservation_admission
+from kubernetes_kata_startup import POD_MEMORY_OVERHEAD_MIB, VM_MEMORY_OVERHEAD_MIB, wait_for_reservation_admission
 
 
 NAMESPACE = "goldenhoop-kata-routed"
 TLS_NAME = "kata-worker.fixture"
 PORT = 57443
 TASK_LIMIT = 96
+WORKLOAD_MEMORY_MIB = 128
 
 
 def verify_guest_supervisor(kubectl, name, workload):
@@ -191,7 +192,7 @@ def verify_routed_lifecycle(cluster, operator, node_binary, copy_to_node, runtim
                             "isolation": "kata", "activate": True, "confirmNativeExit": True,
                             "supervisedAgent": True, "guestTaskLimit": TASK_LIMIT,
                             "loopbackGuardImage": guard_image, "image": workload_image,
-                            "cpuMillis": 250, "memoryMib": 128,
+                            "cpuMillis": 250, "memoryMib": WORKLOAD_MEMORY_MIB,
                         },
                     })
 
@@ -221,8 +222,14 @@ def verify_routed_lifecycle(cluster, operator, node_binary, copy_to_node, runtim
                     assert witness["initContainerId"] == guard_id and bound["certificateSha256"] == worker_pin
                     main, = workload["status"]["containerStatuses"]
                     assert main["ready"] and main["containerID"] == f'containerd://{released["kataWorkloadId"]}'
+                    assert workload["spec"]["overhead"]["memory"] == f"{POD_MEMORY_OVERHEAD_MIB}Mi"
+                    container, = workload["spec"]["containers"]
+                    assert container["resources"]["limits"]["memory"] == f"{WORKLOAD_MEMORY_MIB}Mi"
                     node("test", "-d", f'/run/kata/{witness["sandboxId"]}')
                     node("test", "-e", f'/proc/{witness["qemuPid"]}/stat')
+                    qemu_args = node("cat", f'/proc/{witness["qemuPid"]}/cmdline').split("\0")
+                    vm_memory = WORKLOAD_MEMORY_MIB + VM_MEMORY_OVERHEAD_MIB
+                    assert qemu_args[qemu_args.index("-m") + 1] == f"{vm_memory}M"
                     agent_evidence = verify_guest_supervisor(k, name, workload)
 
                 # Stop the Operator before deletion. Its replacement must use
@@ -242,6 +249,7 @@ def verify_routed_lifecycle(cluster, operator, node_binary, copy_to_node, runtim
                         "originalPodUid": uid, "admissionReadyBeforeAllocation": True,
                         "unregisteredControllerHeld": True,
                         "originalWorkloadConfirmed": True, "collectedAfterOperatorRestart": True,
+                        "workloadMemoryLimitMiB": WORKLOAD_MEMORY_MIB, "qemuGuestMemoryMiB": vm_memory,
                         "supervisedAgent": agent_evidence,
                         "runtimeId": witness["runtimeId"], "sandboxId": witness["sandboxId"],
                     }

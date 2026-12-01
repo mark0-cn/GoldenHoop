@@ -12,6 +12,9 @@ GUARD = "goldenhoop-kata-start-guard"
 GUARD_COMMAND = "/goldenhoop-kube-guard"
 REPOSITORY = "localhost/goldenhoop/kata-start-guard"
 MEDIA_PREFIX = "application/vnd.oci"
+# Separate the guest kernel and Kata agent from the workload's memory limit.
+VM_MEMORY_OVERHEAD_MIB = 256
+POD_MEMORY_OVERHEAD_MIB = 320
 
 
 def wait_for_reservation_admission(kubectl, scope, runtime_class, until):
