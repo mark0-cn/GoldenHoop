@@ -1,5 +1,15 @@
 # Progress
 
+The Linux host candidate packages `goldenhoopd`, the CLI, and separate
+systemd units for the unprivileged API and the gVisor Docker worker.
+The [local installed API receipt](evidence/m6-single-host-systemd-api-kind.json)
+confirms systemd readiness, non-root execution, private credential
+authentication, SQLite reuse after restart, and complete fixture cleanup.
+The dedicated [installation workflow](../.github/workflows/single-host-install.yml)
+checks the packaged worker on a fresh Linux runner, including original
+sandbox and artifact recovery and collection. That workload check is
+separate from the local API result.
+
 The [second installed KVM attempt](https://github.com/mark0-cn/GoldenHoop/actions/runs/46625519172)
 failed before launching the Python fixture because `nsenter` had reset
 its working directory to `/`. The runner now selects the checkout inside

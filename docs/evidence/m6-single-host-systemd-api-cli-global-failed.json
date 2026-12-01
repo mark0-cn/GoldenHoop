@@ -1,0 +1,16 @@
+{
+  "binary_sha256": "422f8ad53bb70868c2c5d7f543b6b41ff2391c5c2c7821c81b0db78b6289ae56",
+  "cleanup": "complete",
+  "cluster": "gh-m5-res-pg-d147af7e17e1",
+  "error": "no readiness: es-pg-d147af7e17e1-control-plane goldenhoopd[3299]: For more information, try '--help'.\nDec 01 10:34:17 gh-m5-res-pg-d147af7e17e1-control-plane systemd[1]: goldenhoop-api.service: Main process exited, code=exited, status=2/INVALIDARGUMENT\nDec 01 10:34:17 gh-m5-res-pg-d147af7e17e1-control-plane systemd[1]: goldenhoop-api.service: Failed with result 'exit-code'.\nDec 01 10:34:17 gh-m5-res-pg-d147af7e17e1-control-plane systemd[1]: Failed to start goldenhoop-api.service - GoldenHoop local control API.\nDec 01 10:34:19 gh-m5-res-pg-d147af7e17e1-control-plane systemd[1]: goldenhoop-api.service: Scheduled restart job, restart counter is at 10.\nDec 01 10:34:19 gh-m5-res-pg-d147af7e17e1-control-plane systemd[1]: Starting goldenhoop-api.service - GoldenHoop local control API...\nDec 01 10:34:19 gh-m5-res-pg-d147af7e17e1-control-plane goldenhoopd[3365]: error: the following required arguments were not provided:\nDec 01 10:34:19 gh-m5-res-pg-d147af7e17e1-control-plane goldenhoopd[3365]:   --systemd-notify\nDec 01 10:34:19 gh-m5-res-pg-d147af7e17e1-control-plane goldenhoopd[3365]: Usage: goldenhoopd api --systemd-notify --bind <BIND> --systemd-credential <SYSTEMD_CREDENTIAL>\nDec 01 10:34:19 gh-m5-res-pg-d147af7e17e1-control-plane goldenhoopd[3365]: For more information, try '--help'.\nDec 01 10:34:19 gh-m5-res-pg-d147af7e17e1-control-plane systemd[1]: goldenhoop-api.service: Main process exited, code=exited, status=2/INVALIDARGUMENT\nDec 01 10:34:19 gh-m5-res-pg-d147af7e17e1-control-plane systemd[1]: goldenhoop-api.service: Failed with result 'exit-code'.\nDec 01 10:34:19 gh-m5-res-pg-d147af7e17e1-control-plane systemd[1]: Failed to start goldenhoop-api.service - GoldenHoop local control API.",
+  "owned_cluster_network_and_volumes_absent": true,
+  "result": "failed",
+  "scope": "actual installed API, private credential and SQLite; no Docker workload",
+  "source_files_sha256": {
+    "crates/control/src/main.rs": "02b44f65ee21e39cc64f42db9da387c6bfbf03d8aba1cced5402b6d91d7c3954",
+    "crates/control/src/service.rs": "527504ecdde9fce5d2815a9e46255fbbd4f4254f95e5ebffe5046d5077df395d",
+    "packaging/systemd/goldenhoop-api.service": "49e22d697c442997a372af0fcdd11a79442ce89b7dcbf51bdf6efe1baf8aaae7",
+    "packaging/sysusers.d/goldenhoop.conf": "b0d265a92373109d41ddaad46209a055a8338816b0070aee0925de6e67f65820"
+  },
+  "temporary_directory_absent": true
+}

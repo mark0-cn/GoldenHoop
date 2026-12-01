@@ -10,6 +10,7 @@ use goldenhoop_control::{
 use std::io::Read;
 
 mod metadata;
+mod service;
 use metadata::{Metadata, MetadataOptions};
 
 #[derive(Clone, clap::ValueEnum)]
@@ -102,6 +103,9 @@ struct Args {
     metadata: MetadataOptions,
     #[arg(long, global = true, env = "GOLDENHOOP_CREDENTIAL_KEY_FILE")]
     credential_key_file: Option<PathBuf>,
+    /// Tell the Linux systemd manager when the configured service is ready.
+    #[arg(long, global = true)]
+    systemd_notify: bool,
     #[command(subcommand)]
     command: Role,
 }
@@ -113,8 +117,20 @@ enum Role {
     Api {
         #[arg(long, default_value = "127.0.0.1:8080")]
         bind: SocketAddr,
-        #[arg(long, env = "GOLDENHOOP_API_TOKEN", hide_env_values = true)]
-        token: String,
+        #[arg(
+            long,
+            env = "GOLDENHOOP_API_TOKEN",
+            hide_env_values = true,
+            required_unless_present_any = ["token_file", "systemd_credential"],
+            conflicts_with_all = ["token_file", "systemd_credential"]
+        )]
+        token: Option<String>,
+        /// Bootstrap bearer token from a private file owned by this process's user.
+        #[arg(long, conflicts_with = "systemd_credential")]
+        token_file: Option<PathBuf>,
+        /// Named bootstrap token supplied in the unit's private credential mount.
+        #[arg(long)]
+        systemd_credential: Option<String>,
     },
     Worker {
         #[arg(long, value_enum, default_value = "docker")]
@@ -153,8 +169,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let metadata = args.metadata.select();
     match args.command {
-        Role::VaultInit { path } => goldenhoop_credentials::VaultKey::create(&path)?,
-        Role::Api { bind, token } => {
+        Role::VaultInit { path } => {
+            if args.systemd_notify {
+                return Err(
+                    "systemd readiness is only available for API and worker services".into(),
+                );
+            }
+            goldenhoop_credentials::VaultKey::create(&path)?;
+        }
+        Role::Api {
+            bind,
+            token,
+            token_file,
+            systemd_credential,
+        } => {
+            if systemd_credential.is_some() && !args.systemd_notify {
+                return Err("named systemd credentials require --systemd-notify".into());
+            }
+            let readiness = service::Readiness::open(args.systemd_notify)?;
+            let token = service::bootstrap_token(
+                token,
+                token_file.as_deref(),
+                systemd_credential.as_deref(),
+            )?;
             BearerAuth::new(&token)?;
             if !bind.ip().is_loopback() {
                 return Err(
@@ -173,6 +210,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 store.verify_vault_key(key).await?;
             }
             let router = api::router_with_vault(store.clone(), &token, vault)?;
+            drop(token);
+            readiness.publish()?;
             println!(
                 "{}",
                 serde_json::json!({"event":"api_started","address":listener.local_addr()?,"installation_id":store.installation_id(),"metadata_backend":metadata.name()})
@@ -197,6 +236,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             allow_runc_development,
             artifacts,
         } => {
+            let readiness = service::Readiness::open(args.systemd_notify)?;
             let native = matches!(
                 runtime,
                 RuntimeSelection::Firecracker | RuntimeSelection::Both
@@ -267,6 +307,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .await?;
             let router = worker.router()?;
+            readiness.publish()?;
             let (shutdown, receive) = tokio::sync::watch::channel(false);
             let reconcile = tokio::spawn(worker.clone().run(receive.clone()));
             let heartbeat = tokio::spawn(worker.clone().heartbeat(receive.clone()));
