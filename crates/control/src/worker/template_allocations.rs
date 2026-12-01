@@ -101,6 +101,7 @@ impl Worker {
             restoration: Uuid::new_v4(),
             source: value.pin.source.clone(),
             target: Sandbox {
+                gpu_count: request.gpu_count,
                 id: Uuid::new_v4(),
                 profile: request.profile.clone(),
                 image: request.image.clone(),

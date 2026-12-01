@@ -62,6 +62,7 @@ impl DockerDriver {
         request.ttl_seconds = 60;
         let created = Utc::now();
         let sandbox = Sandbox {
+            gpu_count: None,
             id: Uuid::new_v4(),
             profile: profile.id.clone(),
             image: image.into(),

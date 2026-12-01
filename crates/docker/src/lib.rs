@@ -802,6 +802,7 @@ impl DockerDriver {
         }))
         .map_err(|_| unavailable("invalid internal runtime probe"))?;
         let sandbox = Sandbox {
+            gpu_count: None,
             id: Uuid::new_v4(),
             profile: request.profile.clone(),
             image: request.image.clone(),
@@ -1035,6 +1036,7 @@ impl RuntimeDriver for DockerDriver {
         if sandbox.profile != request.profile
             || sandbox.image != request.image
             || sandbox.resources != request.resources
+            || sandbox.gpu_count != request.gpu_count
             || expired(sandbox, Utc::now())
             || !valid_deadline(sandbox.created_at, sandbox.expires_at, request.ttl_seconds)
         {

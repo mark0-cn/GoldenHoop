@@ -398,6 +398,7 @@ impl NativeEngine {
         }];
         let now = Utc::now();
         let sandbox = Sandbox {
+            gpu_count: None,
             id: Uuid::new_v4(),
             profile: PROFILE.into(),
             image: request.image.clone(),

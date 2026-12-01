@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import httpx
 
-from goldenhoop import AsyncClient, Client, Command, ObservationError, ProtocolError, WaitTimeout
+from goldenhoop import AsyncClient, Client, Command, CreateSandbox, ObservationError, ProtocolError, WaitTimeout
 from goldenhoop._protocol import SseDecoder, TransportError
 from goldenhoop import SessionControl, SessionSpec
 from goldenhoop._protocol import body, check_session, check_session_receipt
@@ -24,6 +24,31 @@ def frame(eid, sequence, kind, data):
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_gpu_create_refuses_cpu_only_or_mismatched_receipts(self):
+        sid = str(uuid4())
+        seen = []
+        response_count = iter((None, True, 2, 1))
+
+        def handler(request):
+            payload = json.loads(request.content)
+            seen.append(payload["gpu_count"])
+            sandbox = {"id": sid, "profile": payload["profile"], "image": payload["image"]}
+            count = next(response_count)
+            if count is not None:
+                sandbox["gpu_count"] = count
+            return httpx.Response(202, json={"sandbox": sandbox, "operation": {"resource_id": sid}})
+
+        self.assertNotIn("gpu_count", body(CreateSandbox("gvisor", "pinned")))
+        with Client("http://127.0.0.1", TOKEN) as client:
+            client._http.close()
+            client._http = httpx.Client(base_url="http://127.0.0.1/", transport=httpx.MockTransport(handler))
+            requested = CreateSandbox("gvisor", "pinned", gpu_count=1)
+            for _ in range(3):
+                with self.assertRaisesRegex(ProtocolError, "GPU count mismatch"):
+                    client.create(requested, "gpu-check")
+            self.assertEqual(client.create(requested, "gpu-check")["sandbox"]["gpu_count"], 1)
+        self.assertEqual(seen, [1] * 4)
+
     def test_session_receipts_and_nested_spec_identity_are_validated(self):
         sid, eid = str(uuid4()), str(uuid4())
         spec = body(SessionSpec())

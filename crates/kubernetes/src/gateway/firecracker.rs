@@ -390,6 +390,7 @@ impl RuntimeDriver for KubernetesFirecrackerDriver {
             || sandbox.image != request.image
             || request.image != self.image
             || sandbox.resources != request.resources
+            || sandbox.gpu_count != request.gpu_count
             || !valid_resources(&request.resources)
             || (sandbox.expires_at - sandbox.created_at).to_std().ok()
                 != Some(Duration::from_secs(request.ttl_seconds))

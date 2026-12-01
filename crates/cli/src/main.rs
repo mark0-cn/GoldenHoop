@@ -339,6 +339,8 @@ enum SandboxCommand {
         cpu_millis: u32,
         #[arg(long, default_value_t = 256)]
         pids: u32,
+        #[arg(long)]
+        gpu_count: Option<u32>,
         #[command(flatten)]
         scope: ScopeArgs,
         #[arg(long)]
@@ -1116,6 +1118,7 @@ async fn run(args: Args) -> CliResult<u8> {
             memory_bytes,
             cpu_millis,
             pids,
+            gpu_count,
             scope,
             network_policy,
             idempotency_key,
@@ -1127,6 +1130,7 @@ async fn run(args: Args) -> CliResult<u8> {
                 memory_bytes,
                 pids,
             };
+            request.gpu_count = gpu_count;
             request.child_budget = scope.budget();
             request.feature_limit = scope.features();
             request.required_capabilities = scope.required_capabilities.into_iter().collect();

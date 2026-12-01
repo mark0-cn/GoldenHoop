@@ -143,6 +143,7 @@ async fn postgres_control_upgrade_from_v2() {
     let now = Utc::now();
     let request = CreateSandbox::new("fixture", "legacy-pin");
     let sandbox = Sandbox {
+        gpu_count: None,
         id,
         profile: request.profile.clone(),
         image: request.image.clone(),

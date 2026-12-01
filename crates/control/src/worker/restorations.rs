@@ -104,6 +104,7 @@ impl Worker {
             .await?;
         let now = Utc::now();
         let provisional = Sandbox {
+            gpu_count: request.target.gpu_count,
             id: Uuid::new_v4(),
             profile: request.target.profile.clone(),
             image: request.target.image.clone(),

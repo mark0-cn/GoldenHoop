@@ -170,7 +170,13 @@ pub struct CreateSandbox {
     /// Original explicit volume set for a fresh sandbox.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<crate::VolumeMount>,
+    /// Request this many devices from the selected profile's verified GPU pool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(minimum = 1, maximum = 16)]
+    pub gpu_count: Option<u32>,
 }
+
+pub const MAX_SANDBOX_GPUS: u32 = 16;
 
 impl CreateSandbox {
     pub fn new(profile: impl Into<String>, image: impl Into<String>) -> Self {
@@ -185,6 +191,7 @@ impl CreateSandbox {
             child_budget: None,
             feature_limit: None,
             volumes: Vec::new(),
+            gpu_count: None,
         }
     }
 }
@@ -226,6 +233,10 @@ pub struct Sandbox {
     pub expires_at: DateTime<Utc>,
     pub observed_at: Option<DateTime<Utc>>,
     pub resources: ResourceLimits,
+    /// The requested device count; the runtime still has to confirm allocation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(minimum = 1, maximum = 16)]
+    pub gpu_count: Option<u32>,
     pub metadata: BTreeMap<String, String>,
     pub reason: Option<String>,
 }

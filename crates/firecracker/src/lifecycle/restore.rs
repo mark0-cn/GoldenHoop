@@ -348,6 +348,7 @@ mod tests {
             request.resources = resources.clone();
             request.ttl_seconds = 60;
             let sandbox = Sandbox {
+                gpu_count: None,
                 id: Uuid::new_v4(),
                 profile: PROFILE.into(),
                 image: cfg.image.clone(),

@@ -141,6 +141,48 @@ fn absent_child_controls_preserve_existing_create_fingerprints() {
 }
 
 #[test]
+fn gpu_count_cannot_bypass_capability_or_scope_checks() {
+    let mut p = profile();
+    let mut r = request();
+    r.gpu_count = Some(1);
+    assert_eq!(
+        validate_create(&p, &r).unwrap_err().code,
+        ErrorCode::UnsupportedCapability
+    );
+    // This only exercises request validation with a test profile. Real
+    // runtime discovery must prove allocation before adding the capability.
+    p.capabilities.insert(Capability::Gpu);
+    validate_create(&p, &r).unwrap();
+    r.feature_limit = Some(BTreeSet::new());
+    assert_eq!(
+        validate_create(&p, &r).unwrap_err().code,
+        ErrorCode::Forbidden
+    );
+    r.feature_limit = None;
+    for count in [0, MAX_SANDBOX_GPUS + 1] {
+        r.gpu_count = Some(count);
+        assert_eq!(
+            validate_create(&p, &r).unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+    }
+    r.gpu_count = None;
+    r.required_capabilities.insert(Capability::Gpu);
+    assert_eq!(
+        validate_create(&p, &r).unwrap_err().code,
+        ErrorCode::InvalidRequest
+    );
+    r.gpu_count = Some(1);
+    r.child_budget = Some(ResourceLimits::default());
+    p.max_resources = allocation_envelope(&r.resources, r.child_budget.as_ref()).unwrap();
+    p.capabilities.insert(Capability::IsolatedSessions);
+    assert_eq!(
+        validate_create(&p, &r).unwrap_err().code,
+        ErrorCode::InvalidRequest
+    );
+}
+
+#[test]
 fn child_reservations_require_capability_and_charge_the_complete_envelope() {
     let mut p = profile();
     p.max_resources = ResourceLimits {
@@ -320,6 +362,7 @@ fn paused_and_unknown_sandboxes_still_expire_at_absolute_deadline() {
     let now = Utc::now();
     for state in [SandboxState::Paused, SandboxState::Unknown] {
         let s = Sandbox {
+            gpu_count: None,
             id: uuid_placeholder(),
             profile: "docker-gvisor".into(),
             image: "image".into(),

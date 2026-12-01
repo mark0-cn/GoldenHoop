@@ -66,6 +66,22 @@ pub fn validate_create(profile: &RuntimeProfile, request: &CreateSandbox) -> Res
     for required in &request.required_capabilities {
         require_feature(profile, request.feature_limit.as_ref(), *required)?;
     }
+    if let Some(count) = request.gpu_count {
+        if !(1..=MAX_SANDBOX_GPUS).contains(&count) || request.child_budget.is_some() {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                format!(
+                    "GPU count must be 1..={MAX_SANDBOX_GPUS} and cannot reserve child resources"
+                ),
+            ));
+        }
+        require_feature(profile, request.feature_limit.as_ref(), Capability::Gpu)?;
+    } else if request.required_capabilities.contains(&Capability::Gpu) {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "a GPU capability request must include a device count",
+        ));
+    }
     validate_volume_mounts(&request.volumes)?;
     if !request.volumes.is_empty() {
         require_feature(

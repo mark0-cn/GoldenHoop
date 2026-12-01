@@ -331,6 +331,12 @@ impl Store {
 
 fn validate_pool(profile: &RuntimeProfile, spec: &CreateSandboxPool) -> Result<(), ApiError> {
     require_capability(profile, Capability::WarmPool)?;
+    if spec.template.gpu_count.is_some() {
+        return Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "prewarmed reservations do not hold GPU devices",
+        ));
+    }
     validate_create(profile, &spec.template)?;
     if !(1..=MAX_SANDBOX_POOL_IDLE).contains(&spec.idle_replicas)
         || spec.min_remaining_seconds < 15

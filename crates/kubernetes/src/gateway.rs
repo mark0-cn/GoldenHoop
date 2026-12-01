@@ -556,6 +556,7 @@ impl KubernetesDriver {
         if sandbox.profile != self.isolation.profile_id()
             || sandbox.image != request.image
             || sandbox.resources != request.resources
+            || sandbox.gpu_count != request.gpu_count
         {
             return Err(invalid(
                 "Kubernetes sandbox differs from its original request",
