@@ -1,5 +1,26 @@
 # Progress
 
+The first PostgreSQL control storage increment records one installation
+identity and ordinary root sandbox creation in a dedicated schema. The
+idempotency key, quota charge, pending sandbox and operation, root scope
+and append-only audit rows commit together. It shares allocation validation
+and installation quota checks with SQLite. Remote database connections
+require certificate and hostname verification. The API and worker still
+use SQLite for public control state.
+
+Two independent pools connected to PostgreSQL 17.12 as the database owner
+without superuser privileges. Concurrent bootstrap kept one installation
+identity; a duplicate request returned the original IDs, a changed request
+conflicted, invalid input left its key reusable, and only one request fit
+the last CPU quota. Database access was refused when the schema was
+granted to another principal. A direct audit truncate was refused. The
+committed records matched before and after a database process kill and
+restart, and the owned test container and volume were verified absent.
+The store's 139 existing tests and targeted Clippy checks passed. To run
+the separate database test, set `GOLDENHOOP_TEST_CONTROL_POSTGRES_URL` to
+a fresh disposable database and run
+`cargo test -p goldenhoop-store --features postgres --test postgres_control -- --ignored`.
+
 The Kubernetes node reader has a private Kata runtime-rs QEMU observer.
 It checks the original Pod, pinned RuntimeClass, containerd sandbox, Kata
 state and QEMU's original shim. A live VM must hold a KVM VM descriptor;

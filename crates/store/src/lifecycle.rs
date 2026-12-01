@@ -13,18 +13,34 @@ pub(super) async fn check_quota_many(
     extra: &ResourceLimits,
     replicas: u32,
 ) -> Result<(), ApiError> {
+    let used = sqlx::query_as(
+        "SELECT COUNT(*),COALESCE(SUM(cpu_millis),0),COALESCE(SUM(memory_bytes),0),COALESCE(SUM(pids),0) FROM sandboxes WHERE cleanup<>'complete'",
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    enforce_quota(used, extra, replicas)
+}
+
+pub(super) fn enforce_quota(
+    (live, cpu, memory, pids): (i64, i64, i64, i64),
+    extra: &ResourceLimits,
+    replicas: u32,
+) -> Result<(), ApiError> {
     if !(1..=MAX_SANDBOX_BATCH_REPLICAS).contains(&replicas) {
         return Err(internal());
     }
-    let used=sqlx::query("SELECT COUNT(*) AS count,COALESCE(SUM(cpu_millis),0) AS cpu,COALESCE(SUM(memory_bytes),0) AS memory,COALESCE(SUM(pids),0) AS pids FROM sandboxes WHERE cleanup<>'complete'").fetch_one(&mut **tx).await.map_err(db)?;
-    let count = i64::from(replicas);
-    let memory = extra.memory_bytes.checked_mul(u64::from(replicas));
-    if memory.is_none_or(|value| value > 32 * 1024 * 1024 * 1024)
-        || used.try_get::<i64, _>("count").map_err(db)? + count > 16
-        || used.try_get::<i64, _>("cpu").map_err(db)? + i64::from(extra.cpu_millis) * count > 16000
-        || used.try_get::<i64, _>("memory").map_err(db)? + memory.unwrap_or_default() as i64
-            > 32 * 1024 * 1024 * 1024
-        || used.try_get::<i64, _>("pids").map_err(db)? + i64::from(extra.pids) * count > 4096
+    let n = i64::from(replicas);
+    let within = |used: i64, extra: i64, max: i64| {
+        used >= 0 && used.checked_add(extra).is_some_and(|sum| sum <= max)
+    };
+    if !within(live, n, 16)
+        || !within(cpu, i64::from(extra.cpu_millis) * n, 16000)
+        || !i64::try_from(extra.memory_bytes)
+            .ok()
+            .and_then(|bytes| bytes.checked_mul(n))
+            .is_some_and(|bytes| within(memory, bytes, 32 * 1024 * 1024 * 1024))
+        || !within(pids, i64::from(extra.pids) * n, 4096)
     {
         return Err(ApiError::new(
             ErrorCode::QuotaExceeded,
@@ -32,6 +48,20 @@ pub(super) async fn check_quota_many(
         ));
     }
     Ok(())
+}
+
+pub(super) fn root_envelope(
+    profile: &RuntimeProfile,
+    request: &CreateSandbox,
+) -> Result<ResourceLimits, ApiError> {
+    validate_create(profile, request)?;
+    if request.ttl_seconds > 86400 {
+        return Err(ApiError::new(
+            ErrorCode::QuotaExceeded,
+            "installation lifetime quota exceeded",
+        ));
+    }
+    goldenhoop_core::allocation_envelope(&request.resources, request.child_budget.as_ref())
 }
 
 pub(super) async fn insert_sandbox(
@@ -59,6 +89,23 @@ pub(super) async fn insert_sandbox_record(
     expires_at: DateTime<Utc>,
     charge: &ResourceLimits,
 ) -> Result<SandboxCreated, ApiError> {
+    let created = pending_sandbox(id, request, now, expires_at);
+    let SandboxCreated { sandbox, operation } = &created;
+    sqlx::query("INSERT INTO sandboxes(id,desired,state,cleanup,payload,request,cpu_millis,memory_bytes,pids,create_operation) VALUES(?,'running','pending','pending',?,?,?,?,?,?)")
+        .bind(id.to_string()).bind(encode(sandbox)?).bind(encode(request)?)
+        .bind(i64::from(charge.cpu_millis)).bind(charge.memory_bytes as i64).bind(i64::from(charge.pids)).bind(operation.id.to_string())
+        .execute(&mut **tx).await.map_err(db)?;
+    sqlx::query("INSERT INTO operations(id,resource_id,kind,state,payload) VALUES(?,?,'create','pending',?)")
+        .bind(operation.id.to_string()).bind(id.to_string()).bind(encode(operation)?).execute(&mut **tx).await.map_err(db)?;
+    Ok(created)
+}
+
+pub(super) fn pending_sandbox(
+    id: Uuid,
+    request: &CreateSandbox,
+    now: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+) -> SandboxCreated {
     let sandbox = Sandbox {
         id,
         profile: request.profile.clone(),
@@ -81,13 +128,7 @@ pub(super) async fn insert_sandbox_record(
         finished_at: None,
         error: None,
     };
-    sqlx::query("INSERT INTO sandboxes(id,desired,state,cleanup,payload,request,cpu_millis,memory_bytes,pids,create_operation) VALUES(?,'running','pending','pending',?,?,?,?,?,?)")
-        .bind(id.to_string()).bind(encode(&sandbox)?).bind(encode(request)?)
-        .bind(i64::from(charge.cpu_millis)).bind(charge.memory_bytes as i64).bind(i64::from(charge.pids)).bind(operation.id.to_string())
-        .execute(&mut **tx).await.map_err(db)?;
-    sqlx::query("INSERT INTO operations(id,resource_id,kind,state,payload) VALUES(?,?,'create','pending',?)")
-        .bind(operation.id.to_string()).bind(id.to_string()).bind(encode(&operation)?).execute(&mut **tx).await.map_err(db)?;
-    Ok(SandboxCreated { sandbox, operation })
+    SandboxCreated { sandbox, operation }
 }
 
 impl Store {
@@ -164,17 +205,7 @@ impl Store {
             tx.commit().await.map_err(db)?;
             return self.created(existing).await;
         }
-        validate_create(profile, request)?;
-        if request.ttl_seconds > 86400 {
-            return Err(ApiError::new(
-                ErrorCode::QuotaExceeded,
-                "installation lifetime quota exceeded",
-            ));
-        }
-        let envelope = goldenhoop_core::allocation_envelope(
-            &request.resources,
-            request.child_budget.as_ref(),
-        )?;
+        let envelope = root_envelope(profile, request)?;
         check_quota(&mut tx, &envelope).await?;
         let now = Utc::now();
         let expiry = now + chrono::Duration::seconds(request.ttl_seconds as i64);
