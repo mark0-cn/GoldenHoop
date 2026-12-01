@@ -7,6 +7,16 @@ stage report. GitHub readback confirmed the tag, all nine asset digests,
 and the original report from stage run 46698099497. See the release
 manifest and coverage notes for the tested profiles.
 
+Stable v1 and later now require signed NVIDIA lab evidence for the
+exact M6 candidate archive and attempt. The lab can run both hardware
+contracts on a dedicated Linux installation without a GitHub self-hosted
+runner. The release workflow verifies the original reports against
+the candidate and the trusted lab public key, then seals the report
+and signature alongside the archive. Six focused release verifier
+tests passed using disposable signing keys and software fixtures,
+including rejection of missing, modified, stale, no-device and
+wrong-key evidence. No physical GPU report has been issued.
+
 Kubernetes startup now consults the journal before attempting the
 full NVIDIA check. A public GPU reservation that has not settled
 defers new GPU admission while the worker recovers the original

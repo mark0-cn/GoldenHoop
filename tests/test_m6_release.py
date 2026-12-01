@@ -8,6 +8,9 @@ import tarfile
 import tempfile
 import unittest
 import zipfile
+from uuid import UUID
+
+import nvidia_stage_report as nvidia
 
 import m6_release as release
 
@@ -69,15 +72,16 @@ class GitHubFixture:
 
 
 class ReleasePromotion(unittest.TestCase):
-    def prepare_fixture(self, root):
+    def prepare_fixture(self, root, version="0.1.0-alpha.1"):
         repo, incoming = root / "checkout", root / "incoming"
         for folder in (repo, incoming):
             folder.mkdir()
-        version = "0.1.0-alpha.1"
-        files = {"Cargo.toml": b'[workspace.package]\nversion = "0.1.0-alpha.1"\n',
+        files = {"Cargo.toml": f'[workspace.package]\nversion = "{version}"\n'.encode(),
                  f"docs/releases/{version}.md": b"# Release notes for fixture\n"}
         for assets, _ in release.PACKAGE_SPECS.values():
             files.update({path: (path + "\n").encode() for path in assets.values()})
+        if nvidia.needs_nvidia(version):
+            files.update({path: (path + "\n").encode() for path in nvidia.RUN_SOURCE})
         for name, contents in files.items():
             path = repo / name
             path.parent.mkdir(exist_ok=True, parents=True)
@@ -179,6 +183,138 @@ class ReleasePromotion(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "benchmark differs"):
                 release.prepare(repo, incoming, index, root / "wrong-payload")
             self.assertFalse((root / "wrong-payload").exists())
+
+    def test_stable_promotion_requires_the_signed_exact_hardware_reports(self):
+        with tempfile.TemporaryDirectory(prefix="gh-nvidia-release-contract-") as folder:
+            root = Path(folder)
+            repo, incoming, index = self.prepare_fixture(root, "1.0.0")
+            revision = index["source_commit"]
+            with self.assertRaisesRegex(ValueError, "require signed physical NVIDIA"):
+                release.prepare(repo, incoming, index, root / "no-hardware")
+            self.assertFalse((root / "no-hardware").exists())
+            with zipfile.ZipFile(incoming / "m6-stage-report.zip") as archive:
+                candidate = json.loads(archive.read(release.STAGE_REPORT))["archives"][release.KUBE]
+            report = synthetic_nvidia_report(repo, index, candidate)
+            lab = signing_key(root / "lab")
+            stranger = signing_key(root / "other")
+            raw = json.dumps(report).encode()
+            signature = sign(root / "report", raw, root / "lab")
+            changed = nvidia.pack_evidence(raw + b"\n", signature)
+            with self.assertRaisesRegex(ValueError, "signature did not match"):
+                release.prepare(repo, incoming, index, root / "changed", changed, lab)
+            old = json.dumps({**report, "m6_stage_attempt": 1}).encode()
+            packet = nvidia.pack_evidence(old, sign(root / "old", old, root / "lab"))
+            with self.assertRaisesRegex(ValueError, "exact source, run attempts or package"):
+                release.prepare(repo, incoming, index, root / "old-attempt", packet, lab)
+            no_device = json.loads(raw)
+            no_device["lifecycle"]["private"]["allocated"]["cuda"]["devices"] = []
+            bad = json.dumps(no_device).encode()
+            packet = nvidia.pack_evidence(bad, sign(root / "empty-device", bad, root / "lab"))
+            with self.assertRaisesRegex(ValueError, "no positive CUDA allocation"):
+                release.prepare(repo, incoming, index, root / "no-device", packet, lab)
+
+            output = root / "stable"
+            digest = release.prepare(repo, incoming, index, output, nvidia.pack_evidence(raw, signature), lab)
+            manifest, assets = release.load_payload(output, revision, index["repository"], digest)
+            self.assertEqual(manifest["nvidia_pool"]["devices"], 1)
+            self.assertEqual(set(assets), release.SEAL_NAMES | {nvidia.REPORT, nvidia.SIGNATURE})
+            self.assertEqual((output / nvidia.REPORT).read_bytes(), raw)
+            self.assertEqual((output / nvidia.SIGNATURE).read_bytes(), signature)
+            api = GitHubFixture(revision)
+            with self.assertRaisesRegex(ValueError, "signature did not match"):
+                release.publish(api, output, revision, digest, stranger)
+            self.assertEqual(api.writes, [])
+            url = release.publish(api, output, revision, digest, lab)
+            self.assertTrue(url.endswith("/v1.0.0"))
+            self.assertFalse(api.record["prerelease"])
+            self.assertEqual(api.writes, ["POST git/refs", "POST releases", "upload", "PATCH releases/113"])
+
+
+def signing_key(path):
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(path)],
+                   check=True, capture_output=True, timeout=15)
+    return " ".join(path.with_suffix(".pub").read_text(encoding="ascii").split()[:2])
+
+
+def sign(path, raw, key):
+    path.write_bytes(raw)
+    subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(key), "-n", nvidia.NAMESPACE, str(path)],
+                   check=True, capture_output=True, timeout=15)
+    return path.with_suffix(".sig").read_bytes()
+
+
+def synthetic_nvidia_report(repo, index, candidate):
+    """Software shapes for testing promotion, deliberately no hardware attestation."""
+    number = iter(range(1, 250))
+    def identity():
+        return str(UUID(int=next(number)))
+    installation, namespace, runtime_class, device = (identity() for _ in range(4))
+    node, image, date = "fixture-gpu", "example.invalid/goldenhoop@sha256:" + "f" * 64, "2026-12-02T00:00:00Z"
+
+    def work(count, sandbox):
+        challenge = identity()
+        seed = UUID(challenge).int
+        output = (seed * 1664525 + 1013904223) & ((1 << 32) - 1)
+        execution = {"id": identity(), "sandbox_id": sandbox, "state": "succeeded", "exit_code": 0,
+                     "cleanup": "complete", "output_truncated": False, "started_at": date, "finished_at": date}
+        return {"execution": execution, "cuda": {"protocol": 1, "challenge": challenge,
+                "devices": [{"id": device, "result": output}] if count else []}}
+
+    def trial(count, public):
+        sandbox = identity()
+        alloc = {"installationId": installation, "namespaceUid": namespace,
+                 "allocationUid": identity(), "submissionId": identity()}
+        native = {"nodeName": node, "podUid": identity(), "containerId": f"{next(number):064x}",
+                  "runtimeId": f"{next(number):064x}", "certificateSha256": "1" * 64}
+        exit_receipt = {"podUid": native["podUid"], "exit": {"nodeName": node,
+                        "containerId": native["containerId"], "finishedAt": date}}
+        observed = {"sandboxId": sandbox, "allocation": alloc, "native": native, "podTermination": exit_receipt}
+        if not public:
+            return {**observed, **work(count, str(UUID(int=0)))}
+        observed["gpuCount"] = count or None
+        return {"original": {**observed, "podTermination": None}, "collected": observed,
+                "createOperation": identity(), "terminationOperation": identity(), "delayedCreateKeptOriginal": True,
+                **work(count, sandbox)}
+
+    def private():
+        return {"protocol": 1, "finishedAt": date, "image": image, "node": node, "installationId": installation,
+                "namespace": "gpu-fixture", "namespaceUid": namespace, "runtimeClass": "fixture-runsc",
+                "runtimeClassUid": runtime_class, "zero": trial(0, False), "allocated": trial(1, False),
+                "reallocated": trial(1, False)}
+
+    revision = index["source_commit"]
+    sources = release.git_hashes(repo, revision, nvidia.RUN_SOURCE)
+    binding = {"result": "passed", "source_commit": revision, "candidate_archive_sha256": candidate["sha256"],
+               "checker_sha256": candidate["files_sha256"][nvidia.CHECKER]}
+    ctl = candidate["files_sha256"][nvidia.CONTROL]
+    def processes(pid):
+        return {"api": {"pid": 10, "start_ticks": 100, "sha256": ctl},
+                "worker": {"pid": pid, "start_ticks": 100 + pid, "sha256": ctl}}
+    lifecycle = {**binding, "contract": "kubernetes-nvidia-public-lifecycle",
+                 "source_files_sha256": {path: sources[path] for path in nvidia.BASE_SOURCE},
+                 "private": private(), "processes": processes(11),
+                 "profile": {"id": "kubernetes-gvisor", "placement": "kubernetes", "isolation": "gvisor",
+                             "availability": "available", "capabilities": ["commands", "gpu"]},
+                 "invalid_counts_refused": [0, 17], "gpu_denied_by_feature_ceiling": True,
+                 "zero": trial(0, True), "allocated": trial(1, True), "reallocated": trial(1, True)}
+    holder = trial(1, True)
+    allocation = holder["original"]["sandboxId"]
+    before, after = work(1, allocation), work(1, allocation)
+    recovery = {**binding, "contract": "kubernetes-nvidia-recovery",
+                "source_files_sha256": {path: sources[path] for path in nvidia.RECOVERY_SOURCE},
+                "private": private(), "initial": processes(12), "recovered": processes(13), "after_drain": processes(14),
+                "exhaustion": {"scheduler": {"runtimeClass": "fixture-runsc", "gpuRequest": 1, "phase": "Pending",
+                               "condition": "Unschedulable", "shortage": "nvidia.com/gpu",
+                               "allocationUid": identity(), "podUid": identity()},
+                               "pod_and_allocation_absent": True, "sandbox_id": identity(),
+                               "create_operation": identity(), "termination_operation": identity()},
+                "holder": holder, "fresh_after_drain": trial(1, True), "worker_crash_exit_status": -9,
+                "original_execution": before["execution"], "original_cuda": before["cuda"],
+                "recovered_execution": after["execution"], "recovered_cuda": after["cuda"],
+                "new_gpu_disabled_on_recovery": True}
+    return {**binding, "contract": "goldenhoop-nvidia-stage", "repository": index["repository"],
+            "source_files_sha256": sources, "m6_stage_run": "71", "m6_stage_attempt": 2, "image": image,
+            "lifecycle": lifecycle, "recovery": recovery}
 
 
 if __name__ == "__main__":

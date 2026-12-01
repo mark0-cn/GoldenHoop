@@ -16,6 +16,8 @@ from m4_stage_report import GIT_SHA, SHA256, file_sha, git_hashes, require
 from m5_stage_report import RECEIPTS as M5_RECEIPTS, loaded
 from m6_stage_report import HOST, HOST_BIN, HOST_FILES, JOBS, KUBE, KUBE_BIN, KUBE_FILES, REPORTS
 from m6_stage_report import disk_sha, read_archive, verify_host
+from nvidia_stage_report import REPORT as NVIDIA_REPORT, SIGNATURE as NVIDIA_SIGNATURE, needs_nvidia
+from nvidia_stage_report import unpack_evidence, verify_signature, verify_report as verify_nvidia_report
 
 
 STAGE = ".github/workflows/stage-acceptance.yml"
@@ -137,11 +139,18 @@ def checksum_text(entries):
     return "".join(f'{item["sha256"]}  {name}\n' for name, item in sorted(entries.items())).encode()
 
 
-def prepare(repo, incoming, index, output):
+def required_assets(version):
+    content = CONTENT_NAMES | ({NVIDIA_REPORT, NVIDIA_SIGNATURE} if needs_nvidia(version) else set())
+    return content, content | {MANIFEST, SUMS}
+
+
+def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
     repository, revision = index["repository"], index["source_commit"]
     run_id, attempt = index["stage_run_id"], index["stage_run_attempt"]
     identity(repository, revision, run_id)
     version = checkout_version(repo, revision)
+    require(bool(nvidia_packet) == needs_nvidia(version),
+            "stable v1 and later require signed physical NVIDIA evidence")
     require(type(attempt) is int and attempt > 0, "invalid stage attempt")
     require(set(index["artifacts"]) == ACKNOWLEDGED
             and all(type(row["id"]) is int and row["id"] > 0 and valid_digest(row["sha256"])
@@ -169,6 +178,15 @@ def prepare(repo, incoming, index, output):
             and bench["result"] == "passed" and bench["cleanup"] == "complete",
             "benchmark differs from the tested host archive or M6 report")
     verify_host("host-benchmark", bench, archives[HOST])
+    nvidia_raw, nvidia_sig, nvidia_summary = None, None, None
+    if nvidia_packet:
+        nvidia_raw, nvidia_sig = unpack_evidence(nvidia_packet)
+        signer_sha256 = verify_signature(nvidia_raw, nvidia_sig, nvidia_key)
+        nvidia_summary = verify_nvidia_report(
+            nvidia_raw, repo=repo, revision=revision, repository=repository, stage_run_id=run_id,
+            stage_run_attempt=attempt, archive=archives[KUBE],
+        )
+        nvidia_summary["signer_key_sha256"] = signer_sha256
 
     notes = subprocess.check_output(["git", "show", f"{revision}:docs/releases/{version}.md"], cwd=repo, timeout=15)
     require(0 < len(notes) <= 64 * 1024 and notes.strip(), "release notes missing from the accepted revision")
@@ -184,9 +202,16 @@ def prepare(repo, incoming, index, output):
     trailer = (f"\n\nSource: `{revision}`. [M6 acceptance, attempt {attempt}]({stage_url}).\n\n"
                f"[Runtime capabilities]({source_url}/runtime-capabilities.md) · "
                f"[Installation and upgrade]({source_url}/m6-release-gate.md).\n")
+    if nvidia_raw is not None:
+        write(output / NVIDIA_REPORT, nvidia_raw)
+        write(output / NVIDIA_SIGNATURE, nvidia_sig)
+        trailer += (f"\n[NVIDIA hardware acceptance](https://github.com/{repository}/releases/download/"
+                    f"v{version}/{NVIDIA_REPORT}) and its lab signature are included.\n")
     write(output / NOTES, notes.rstrip() + trailer.encode())
     manifest = {**index, "format": 1, "version": version, "tag": "v" + version,
-                "stage_url": stage_url, "files": digest_files(output, CONTENT_NAMES)}
+                "stage_url": stage_url, "files": digest_files(output, required_assets(version)[0])}
+    if nvidia_summary is not None:
+        manifest["nvidia_pool"] = nvidia_summary
     write_json(output / MANIFEST, manifest)
     require(all(manifest["files"][archive.filename]["sha256"] == archive.sha256 for archive in archives.values())
             and manifest["files"][BENCHMARK]["sha256"] == digest,
@@ -197,8 +222,7 @@ def prepare(repo, incoming, index, output):
 
 
 def load_payload(root, revision, repository, manifest_sha):
-    require(valid_digest(manifest_sha) and {path.name for path in root.iterdir()} == SEAL_NAMES,
-            "unexpected release payload")
+    require(valid_digest(manifest_sha), "invalid release manifest digest")
     file = root / MANIFEST
     require(file.is_file() and not file.is_symlink() and file.stat().st_size <= 64 * 1024
             and disk_sha(file) == manifest_sha, "release manifest changed after verification")
@@ -206,9 +230,15 @@ def load_payload(root, revision, repository, manifest_sha):
     version = data["version"]
     require(data["format"] == 1 and data["source_commit"] == revision and data["repository"] == repository
             and VERSION.fullmatch(version) and data["tag"] == "v" + version, "release identity mismatch")
-    assets = digest_files(root, SEAL_NAMES)
-    require(data["files"] == {name: assets[name] for name in CONTENT_NAMES}
-            and (root / SUMS).read_bytes() == checksum_text({name: assets[name] for name in SEAL_NAMES - {SUMS}}),
+    pool = data.get("nvidia_pool")
+    require((pool is not None) == needs_nvidia(version), "missing or unexpected NVIDIA acceptance identity")
+    if pool is not None:
+        require(valid_digest(pool["signer_key_sha256"]), "invalid NVIDIA acceptance signer identity")
+    content, expected = required_assets(version)
+    require({path.name for path in root.iterdir()} == expected, "unexpected release payload")
+    assets = digest_files(root, expected)
+    require(data["files"] == {name: assets[name] for name in content}
+            and (root / SUMS).read_bytes() == checksum_text({name: assets[name] for name in expected - {SUMS}}),
             "release payload changed after verification")
     return data, assets
 
@@ -259,8 +289,9 @@ def inspect(api, revision, run_id, incoming, index_path):
     report_from_zip(blob, report["sha256"])
     incoming.mkdir()
     write(incoming / "m6-stage-report.zip", blob)
-    write_json(index_path, {"repository": api.repository, "source_commit": revision, "stage_run_id": run_id,
-                            "stage_run_attempt": attempt, "artifacts": bindings})
+    index = {"repository": api.repository, "source_commit": revision, "stage_run_id": run_id,
+             "stage_run_attempt": attempt, "artifacts": bindings}
+    write_json(index_path, index)
     return ",".join(str(bindings[name]["id"]) for name in sorted(DOWNLOADED))
 
 
@@ -287,11 +318,14 @@ def release_assets(release, expected, notes, tag, prerelease):
     return missing
 
 
-def publish(api, root, revision, manifest_sha):
+def publish(api, root, revision, manifest_sha, nvidia_key=None):
     data, assets = load_payload(root, revision, api.repository, manifest_sha)
     run_id, attempt = data["stage_run_id"], data["stage_run_attempt"]
     require(stage_identity(api.request(f"actions/runs/{run_id}"), api.repository, revision, run_id) == attempt,
             "stage run attempt changed after release preparation")
+    if needs_nvidia(data["version"]):
+        signer = verify_signature((root / NVIDIA_REPORT).read_bytes(), (root / NVIDIA_SIGNATURE).read_bytes(), nvidia_key)
+        require(signer == data["nvidia_pool"]["signer_key_sha256"], "NVIDIA lab key changed after release preparation")
     require_ref(api.request("git/ref/heads/main"), "refs/heads/main", revision)
 
     tag = data["tag"]
@@ -363,11 +397,13 @@ def main():
             require(args.index.stat().st_size <= 64 * 1024, "stage index too large")
             index = json.loads(args.index.read_bytes())
             require(index["repository"] == repo and index["source_commit"] == revision, "stage index identity differs")
-            digest = prepare(Path.cwd().resolve(), args.incoming, index, args.output)
+            digest = prepare(Path.cwd().resolve(), args.incoming, index, args.output,
+                             os.environ.get("RELEASE_NVIDIA_EVIDENCE", ""), os.environ.get("RELEASE_NVIDIA_PUBLIC_KEY"))
             print(f"manifest_sha256={digest}")
         else:
             require(os.environ.get("GITHUB_ACTIONS") == "true", "publication requires the GitHub Actions release job")
-            print(publish(GitHub(repo), args.payload, revision, os.environ["RELEASE_MANIFEST_SHA256"]))
+            print(publish(GitHub(repo), args.payload, revision, os.environ["RELEASE_MANIFEST_SHA256"],
+                          os.environ.get("RELEASE_NVIDIA_PUBLIC_KEY")))
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, EOFError, subprocess.SubprocessError,
             tarfile.TarError, zipfile.BadZipFile) as error:
         print(f"Release refused: {error}", file=sys.stderr)

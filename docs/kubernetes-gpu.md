@@ -217,3 +217,47 @@ confirms original collection, it starts a clean worker and checks
 device reuse through a fresh public allocation. The contract stops its
 own worker at the end and writes a passing receipt only if collection
 and process exit are confirmed.
+
+### Signed evidence for release
+
+Use a dedicated Linux x86-64 GPU installation with the exact verified
+M6 Kubernetes archive. Keep the lab's private Ed25519 signing key in
+the lab. Configure the corresponding public key as the repository
+variable `GOLDENHOOP_NVIDIA_LAB_PUBLIC_KEY` (the `ssh-ed25519` type and
+base64 key, without the trailing comment). GitHub needs the public key
+and report; it does not need Kubernetes or artifact-store credentials.
+
+The lab stage configuration is a JSON object containing the same inputs
+as the recovery contract: `archive`, `bundle`, `runtime_config`,
+`token_file`, `postgres_url_file`, `observer_kubeconfig` (absolute paths),
+`installation`, `node`, `api_url`, `image`, `kube_context` (strings) and
+`api_pid` (the running candidate API's PID). Leave the worker stopped
+before running the stage. The script starts and collects its own
+workers across both contracts. Provide artifact settings via the
+worker's environment.
+
+```sh
+python3 -B tests/run_nvidia_stage.py --config "$GOLDENHOOP_NVIDIA_STAGE_CONFIG" \
+  --repository "$GOLDENHOOP_REPOSITORY" --revision "$GOLDENHOOP_CANDIDATE_REVISION" \
+  --stage-run "$GOLDENHOOP_M6_RUN" --stage-attempt "$GOLDENHOOP_M6_ATTEMPT" \
+  --output "$GOLDENHOOP_GPU_REPORT"
+ssh-keygen -Y sign -f "$GOLDENHOOP_NVIDIA_LAB_KEY" \
+  -n goldenhoop-nvidia-stage-v1 "$GOLDENHOOP_GPU_REPORT"
+python3 -B tests/nvidia_stage_report.py --report "$GOLDENHOOP_GPU_REPORT" \
+  --signature "$GOLDENHOOP_GPU_REPORT.sig" > "$GOLDENHOOP_RELEASE_INPUTS"
+```
+
+Sign only a report from a completed hardware run. The stage records
+the private and public GPU lifecycles, scheduler shortage, original
+worker recovery and device reuse. It links those observations to
+the candidate checkout, archive, checker, pinned image and M6 attempt.
+The pack command defaults to a verification-only dispatch:
+
+```sh
+gh workflow run release-linux.yml --ref main --json < "$GOLDENHOOP_RELEASE_INPUTS"
+```
+
+To publish an accepted stable candidate, set `publish` to `true` in the
+verified dispatch input. A replacement archive, stale attempt, unsigned
+or changed report, different lab key, or missing positive CUDA result
+does not satisfy the release verification.
