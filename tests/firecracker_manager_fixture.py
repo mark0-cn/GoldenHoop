@@ -61,7 +61,10 @@ class Manager:
                     break
             assert self.process.poll() is None and time.monotonic() < until, 'native manager did not become ready'
             time.sleep(.05)
-        assert self.owner['process']['pid'] == self.process.pid
+        return self.verify_start(self.process.pid)
+
+    def verify_start(self, pid):
+        assert self.owner['process']['pid'] == pid
         assert self.owner['installation_id'] == self.cfg['installation_id']
         suffix = uuid.UUID(self.cfg['installation_id']).hex + '-' + uuid.UUID(self.owner['epoch']).hex
         assert self.owner['cgroup'] == '/sys/fs/cgroup/ghm-' + suffix

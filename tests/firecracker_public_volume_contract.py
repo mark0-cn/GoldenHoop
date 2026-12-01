@@ -27,7 +27,7 @@ def volume_root_binding(store, installation):
 
 
 def suite(control, native, volume_binary, source_config, fixture, data, images, base, builder, inventory,
-          snapshot_support=False):
+          snapshot_support=False, installed_service=False):
     public = fixture / 'p'
     assert data.parent == fixture and not os.path.lexists(data)
     public.mkdir(mode=0o700)
@@ -333,7 +333,12 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
                    volume_snapshots=source_config['volume_snapshots'] if snapshot_support else None,
                    prepared_images=images_policy)
         write(config, cfg)
-        manager = Manager(native, config, cfg); manager.start()
+        if installed_service:
+            from firecracker_installed_volume_manager import InstalledVolumeManager
+            manager = InstalledVolumeManager(native, config, cfg)
+        else:
+            manager = Manager(native, config, cfg)
+        manager.start()
         start('worker')
         profiles = http('GET', '/v1/profiles')
         assert len(profiles) == 1 and profiles[0]['id'] == 'local-firecracker', profiles
@@ -440,6 +445,10 @@ else:
         deleting = http('DELETE', '/v1/volumes/' + volume, expected=202)
         assert deleting['state'] == 'deleting' and deleting['cleanup'] == 'pending'
         http('POST', '/v1/sandboxes', boot_request(volume, True), 'closed-admission', 409)
+        if installed_service:
+            report['observations']['original_installed_volume_mounts'] = manager.observe_mounts(reader_record)
+            manager.expect_live_retirement_refused()
+            report['cases'].append('installed_namespace_retirement_refused_live_volume_workload')
         stop('worker', kill=True); manager.hard_kill(); manager.start(); start('worker')
         assert list((data / 'volume-probes').glob('*.json')) == probes, 'worker restart must reuse a settled probe'
         assert 'managed_volumes' in http('GET', '/v1/profiles')[0]['capabilities']
@@ -453,6 +462,9 @@ else:
         assert disk(volume).stat().st_ino == backing.st_ino
         assert http('GET', '/v1/volumes/' + volume)['state'] == 'deleting'
         command(reader, read_only)
+        if installed_service:
+            report['observations']['recovered_installed_volume_mounts'] = manager.observe_mounts(recovered)
+            report['cases'].append('installed_service_recovered_original_kvm_vm_volume_mounts_and_guest_io')
         second_absence = terminate(reader)
         settled = wait('/v1/volumes/' + volume, 'collected')
         assert settled['cleanup'] == 'complete' and not disk(volume).exists()
@@ -552,6 +564,12 @@ else:
                 except Exception as error:
                     errors.append(f'manager collection: {error}')
                 report['observations']['manager'] = manager.diagnostics()
+                if installed_service and report['result'] == 'passed':
+                    installed = report['observations']['manager']
+                    ended = installed['retirement']
+                    if (not installed['unit_collected'] or not ended or not ended['actual_stored_descriptor_absent']
+                            or not ended['original_mounts_and_leases']):
+                        errors.append('original installed native volume retirement remains unconfirmed')
         try:
             job = image_job()
         except Exception as error:
