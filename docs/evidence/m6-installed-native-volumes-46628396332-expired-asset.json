@@ -1,0 +1,21 @@
+{
+  "run_id": 46628396332,
+  "artifact_id": 15477118169,
+  "archive_sha256": "9121bfe6512234b3d54eeb9b03dba8e04a88f322b802f12f70e63818e31e8237",
+  "source_commit": "fd8ecc2ba76bd2ee3d3f1aa4cf8b6dfe295687fb",
+  "evidence_member": "firecracker-native-volumes.json",
+  "evidence_member_sha256": "063428e55518184a18549f2f0e1f7fb68c2775ef42c2f63786982627d58c2b31",
+  "matching_source_hashes": 629,
+  "timestamp": "2026-12-01T10:45:03.249991+00:00",
+  "result": "failed",
+  "cleanup": "complete",
+  "error": "HTTPError: HTTP Error 618: jwt:expired",
+  "fixture_directory_absent": true,
+  "mount_scope": {
+    "original_namespace": "mnt:[4026531832]",
+    "actual_namespace": "mnt:[4026531832]",
+    "boundary": "owned bounded staging mount in the systemd host; installed kernel mount namespace for native effects"
+  },
+  "gate_scope": "installed",
+  "cases": []
+}
