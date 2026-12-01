@@ -74,21 +74,6 @@ fn scoped_rbac(
     mut local_rules: Vec<PolicyRule>,
 ) -> Result<Value, ReconcileError> {
     scope.validate()?;
-    let local_meta = ObjectMeta {
-        name: Some(name.clone()),
-        namespace: Some(scope.namespace.clone()),
-        ..ObjectMeta::default()
-    };
-    let global_meta = ObjectMeta {
-        name: Some(name.clone()),
-        ..ObjectMeta::default()
-    };
-    let subject = Subject {
-        kind: "ServiceAccount".into(),
-        name: name.clone(),
-        namespace: Some(scope.namespace.clone()),
-        ..Subject::default()
-    };
     let mut read_namespace = rule("", "namespaces", &["get"]);
     read_namespace.resource_names = Some(vec![scope.namespace.clone()]);
     let mut read_runtime_classes = rule("node.k8s.io", "runtimeclasses", &["get"]);
@@ -106,6 +91,37 @@ fn scoped_rbac(
         csi.resource_names = Some(vec![volumes.provisioner.clone()]);
         cluster_rules.push(csi);
     }
+    Ok(identity_rbac(
+        &scope.namespace,
+        name,
+        local_rules,
+        cluster_rules,
+        None,
+    ))
+}
+
+pub(crate) fn identity_rbac(
+    namespace: &str,
+    name: String,
+    local_rules: Vec<PolicyRule>,
+    cluster_rules: Vec<PolicyRule>,
+    automount: Option<bool>,
+) -> Value {
+    let local_meta = ObjectMeta {
+        name: Some(name.clone()),
+        namespace: Some(namespace.into()),
+        ..ObjectMeta::default()
+    };
+    let global_meta = ObjectMeta {
+        name: Some(name.clone()),
+        ..ObjectMeta::default()
+    };
+    let subject = Subject {
+        kind: "ServiceAccount".into(),
+        name: name.clone(),
+        namespace: Some(namespace.into()),
+        ..Subject::default()
+    };
     let namespace_role = Role {
         metadata: local_meta.clone(),
         rules: Some(local_rules),
@@ -135,16 +151,17 @@ fn scoped_rbac(
     };
     let service_account = ServiceAccount {
         metadata: local_meta,
+        automount_service_account_token: automount,
         ..ServiceAccount::default()
     };
-    Ok(json!({
+    json!({
         "apiVersion": "v1",
         "kind": "List",
         "items": [service_account, namespace_role, cluster_role, local_binding, cluster_binding]
-    }))
+    })
 }
 
-fn rule(group: &str, resource: &str, verbs: &[&str]) -> PolicyRule {
+pub(crate) fn rule(group: &str, resource: &str, verbs: &[&str]) -> PolicyRule {
     PolicyRule {
         api_groups: Some(vec![group.into()]),
         resources: Some(vec![resource.into()]),

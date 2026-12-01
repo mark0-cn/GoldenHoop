@@ -21,7 +21,7 @@ use crate::reservation::{
     restricted_container,
 };
 
-const POOL_LABEL: &str = "goldenhoop.io.node-restriction.kubernetes.io/firecracker-pool";
+pub(crate) const POOL_LABEL: &str = "goldenhoop.io.node-restriction.kubernetes.io/firecracker-pool";
 const SUBMISSION_LABEL: &str = "goldenhoop.io/vm-submission";
 const HOLDER: &str = "reservation";
 const RESERVATION_HOLD: &str = "goldenhoop.io/firecracker-reservation";
@@ -104,7 +104,7 @@ impl NodeVmScope {
         self.reservation_shape(intent)
     }
 
-    fn reservation_shape(&self, intent: &NodeVmIntent) -> Result<Pod, NodeVmPlacementError> {
+    pub(crate) fn validate(&self) -> Result<(), NodeVmPlacementError> {
         if !dns_name(&self.namespace)
             || self.namespace.len() > 63
             || self.namespace.contains('.')
@@ -122,7 +122,15 @@ impl NodeVmScope {
                 .any(|(name, uid)| !dns_name(name) || !nonnil(*uid))
             || self.eligible_nodes.values().collect::<BTreeSet<_>>().len()
                 != self.eligible_nodes.len()
-            || !nonnil(intent.sandbox)
+        {
+            return Err(NodeVmPlacementError::Intent);
+        }
+        Ok(())
+    }
+
+    fn reservation_shape(&self, intent: &NodeVmIntent) -> Result<Pod, NodeVmPlacementError> {
+        self.validate()?;
+        if !nonnil(intent.sandbox)
             || !nonnil(intent.submission)
             || intent.generation == 0
             || !(1..=8000).contains(&intent.host_cpu_millis)

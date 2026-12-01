@@ -15,10 +15,14 @@ const POLICY_NAME: &str = "goldenhoop-default-deny";
 /// sandbox Pods and admits no other NetworkPolicy. Policies are additive.
 pub fn operator_network_policy(scope: &Scope) -> Result<NetworkPolicy, ReconcileError> {
     scope.validate()?;
-    Ok(NetworkPolicy {
+    Ok(default_deny_policy(&scope.namespace))
+}
+
+pub(crate) fn default_deny_policy(namespace: &str) -> NetworkPolicy {
+    NetworkPolicy {
         metadata: ObjectMeta {
             name: Some(POLICY_NAME.into()),
-            namespace: Some(scope.namespace.clone()),
+            namespace: Some(namespace.into()),
             ..ObjectMeta::default()
         },
         spec: Some(NetworkPolicySpec {
@@ -26,7 +30,7 @@ pub fn operator_network_policy(scope: &Scope) -> Result<NetworkPolicy, Reconcile
             policy_types: Some(vec!["Ingress".into(), "Egress".into()]),
             ..NetworkPolicySpec::default()
         }),
-    })
+    }
 }
 
 /// Verify the API baseline before creating a gated reservation. Standard
@@ -44,7 +48,7 @@ pub(crate) async fn prove_default_deny(
         .continue_
         .as_deref()
         .is_none_or(str::is_empty)
-        && matches!(policies.items.as_slice(), [policy] if is_default_deny(scope, policy))
+        && matches!(policies.items.as_slice(), [policy] if is_default_deny(&scope.namespace, policy))
     {
         Ok(())
     } else {
@@ -52,8 +56,8 @@ pub(crate) async fn prove_default_deny(
     }
 }
 
-fn is_default_deny(scope: &Scope, policy: &NetworkPolicy) -> bool {
-    policy.metadata.namespace.as_deref() == Some(&scope.namespace)
+pub(crate) fn is_default_deny(namespace: &str, policy: &NetworkPolicy) -> bool {
+    policy.metadata.namespace.as_deref() == Some(namespace)
         && policy.metadata.name.as_deref() == Some(POLICY_NAME)
         && policy
             .metadata

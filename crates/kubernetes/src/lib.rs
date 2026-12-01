@@ -10,6 +10,7 @@ mod durable;
 #[cfg(all(target_os = "linux", feature = "runtime"))]
 mod gateway;
 mod guard;
+mod install;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod kata;
 mod kata_cni;
@@ -49,6 +50,7 @@ pub use gateway::{
     KUBERNETES_GVISOR, KUBERNETES_KATA, KubernetesDriver, kubernetes_config_uses_firecracker,
 };
 pub use guard::{GvisorLoopback, KataAgent, KataDetached};
+pub use install::{InstallError, firecracker_installation_manifests, pod_installation_manifests};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use kata::{
     KataCollectionReceipt, KataObservationError, KataQemuObservation, KataQemuWorkload,

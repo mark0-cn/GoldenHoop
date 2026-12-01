@@ -1,0 +1,145 @@
+{
+  "candidate_archive_artifact": {
+    "id": 15485517397,
+    "tar_gz_sha256": "682bfdc04a4ef48ce5606f8a162bc8f150b1697b9244ee57662bfd9e147fc681",
+    "verified_files": 8,
+    "zip_sha256": "c6bc4525c91df4555e22b9f65c9d917bb592ea65b83c966514bebb69fffeff54"
+  },
+  "github_head_sha": "07e80e7f88c30058ff0edd079faa6144d4398d28",
+  "github_run": 46639697702,
+  "raw_receipt_artifact": {
+    "id": 15484947529,
+    "zip_sha256": "0fbda883c00f2e057d6170f5aaa3b3c0d0063e2a21a059b05f7ad65a8d6264bd"
+  },
+  "raw_report": {
+    "agent_image_id": "sha256:73a56fd07dd598719183183465739f466b9069c91dd3d0a1faf712a6dc5ac64f",
+    "baseline_binary_sha256": "8ac48f4b198e410b59c50f6095af4fc775f0d85bddad55a0d0bdc157132b0ee8",
+    "baseline_source": "dc4a263a4be00a7456a02911f14e927c36972f9a",
+    "before_rollback_preflight": {
+      "backup_sha256": "df101c4b318227b841749a14b8edabafbf9793097067abcdeded3b7373643614",
+      "format": 1,
+      "from_schema": 29,
+      "installation": "f0aaf52c-1a58-48f6-9fb1-6f2df78b4f01",
+      "migrated_sha256": "4c5ca92472824cf4d6139e540cf38d914df18d0ce4371a18048de1236240c5bf",
+      "prepared_by_version": "0.1.0-alpha.1",
+      "retained_rows": {
+        "artifacts": 1,
+        "executions": 1,
+        "idempotency_keys": 4,
+        "operations": 3,
+        "sandboxes": 1,
+        "volume_attachments": 0,
+        "volumes": 0
+      },
+      "source_sha256": "df101c4b318227b841749a14b8edabafbf9793097067abcdeded3b7373643614",
+      "to_schema": 31
+    },
+    "candidate_docker_socket_boundary": {
+      "connect_errno": 13,
+      "host_socket_inode": [
+        28,
+        1497
+      ],
+      "masked_inode": [
+        28,
+        603
+      ],
+      "masked_is_socket": true,
+      "uid": 986
+    },
+    "candidate_files_sha256": {
+      "INSTALL.md": "be47f95d500de3f7cc9fc86a66ac93343d927a679f8843cad1abbc3edb833873",
+      "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "SOURCE_REVISION": "9488a77e33dafff84cfba92f407ac7ff55ddb611af24f800ade9e30db677d457",
+      "bin/goldenhoop": "0eeb5e60d7921efc08e2124e47a874b7b93a69400f69fe45d36362442be131e9",
+      "bin/goldenhoopd": "89ce1dbaf93e8eb68312792f0bd23c09827c8f445b2af089cd7fdc731ace3243",
+      "systemd/goldenhoop-api.service": "8df850157dbd9cea6e96822855cd7dfd175654e93d66a42642c52c6fb03acdcc",
+      "systemd/goldenhoop-worker.service": "973ec09ba6d8db194db9be595b7a634da8f6ebe047e62e8856bd239bc4a807b6",
+      "sysusers.d/goldenhoop.conf": "b0d265a92373109d41ddaad46209a055a8338816b0070aee0925de6e67f65820"
+    },
+    "candidate_services": {
+      "api": 18182,
+      "binary_sha256": "89ce1dbaf93e8eb68312792f0bd23c09827c8f445b2af089cd7fdc731ace3243",
+      "schema": 31,
+      "worker": 18191
+    },
+    "cleanup": "complete",
+    "delayed_command_refused": true,
+    "exact_old_create_replayed_without_allocation": true,
+    "final_preflight": {
+      "backup_sha256": "1f3600f487d29f1c3a265feafac894b0d68d919253e28a4d941c769010eb786e",
+      "format": 1,
+      "from_schema": 29,
+      "installation": "f0aaf52c-1a58-48f6-9fb1-6f2df78b4f01",
+      "migrated_sha256": "e9806cc35ab6e0dc5482f0eb51a2395fa2f1ba9adeb4878fd246f85ad5578cd0",
+      "prepared_by_version": "0.1.0-alpha.1",
+      "retained_rows": {
+        "artifacts": 1,
+        "executions": 1,
+        "idempotency_keys": 4,
+        "operations": 3,
+        "sandboxes": 1,
+        "volume_attachments": 0,
+        "volumes": 0
+      },
+      "source_sha256": "1f3600f487d29f1c3a265feafac894b0d68d919253e28a4d941c769010eb786e",
+      "to_schema": 31
+    },
+    "installation": "f0aaf52c-1a58-48f6-9fb1-6f2df78b4f01",
+    "new_candidate_sandbox_collected": true,
+    "old_binary_refused_candidate_database_copy": true,
+    "original_artifact": "a3f9d338-3166-4443-93bc-2c5de9f6b978",
+    "original_artifact_collected": true,
+    "original_artifact_same_host_file_after_upgrade": true,
+    "original_artifact_sha256": "081618f4fdf5602c731f9419262266c36943475f09d3570e6881892bb5241b49",
+    "original_configuration_unchanged": true,
+    "original_execution": "c252dc24-fac5-40c9-9e07-8ac8440d57e7",
+    "original_runtime": {
+      "container_id": "b2a8e6c1368417df3c7190f391e2a82d4ccfede6a7f4af6141e1d2d5e2e74993",
+      "host_limits": {
+        "cpu_nanocpus": 1000000000,
+        "memory_bytes": 268435456,
+        "pids": 128
+      },
+      "image_id": "sha256:73a56fd07dd598719183183465739f466b9069c91dd3d0a1faf712a6dc5ac64f",
+      "pid": 16779,
+      "runtime": "runsc",
+      "start_ticks": 89808
+    },
+    "original_sandbox": "eeaeb16d-8707-47c2-bfba-7c8d6db3c4d3",
+    "original_sandbox_collected": true,
+    "original_services": {
+      "api": 15724,
+      "binary_sha256": "8ac48f4b198e410b59c50f6095af4fc775f0d85bddad55a0d0bdc157132b0ee8",
+      "schema": 29,
+      "worker": 15741
+    },
+    "phase": "complete",
+    "pre_admission_rollback_restored_original_artifact": true,
+    "pre_admission_rollback_services": {
+      "api": 17058,
+      "binary_sha256": "8ac48f4b198e410b59c50f6095af4fc775f0d85bddad55a0d0bdc157132b0ee8",
+      "schema": 29,
+      "worker": 17072
+    },
+    "result": "passed",
+    "scope": "real installed gVisor versioned-source upgrade; local artifacts",
+    "source_commit": "07e80e7f88c30058ff0edd079faa6144d4398d28",
+    "source_files_sha256": {
+      ".github/workflows/single-host-install.yml": "9dfb6de56669117360bb4253cd48c78fa0fcbd61effc6a8e1a0d40beb071477f",
+      ".github/workflows/single-host-version-upgrade.yml": "ee805179f0ce84b63e651f0618eab06578adf1b7017558f2bdbfde41ca553df0",
+      "Cargo.lock": "2faa45feb96f39d5b62241fc5537ef4ff13cf59235983c7ea36cee34bdfbfb65",
+      "crates/control/src/main.rs": "ebfa373c80e304e2a8d39f2f81cbbe4617791c2ac6a2abfa9acadeebf61b92c3",
+      "crates/control/src/upgrade.rs": "607a6d33abacb11265d5caa2923f4e6658381165774dad8795520b84990e41ab",
+      "crates/store/src/lib.rs": "8b3708da888113c1ecd7d3a301e7f1ecfeb5a715c2712666789460413694aa0b",
+      "packaging/systemd/goldenhoop-api.service": "8df850157dbd9cea6e96822855cd7dfd175654e93d66a42642c52c6fb03acdcc",
+      "packaging/systemd/goldenhoop-worker.service": "973ec09ba6d8db194db9be595b7a634da8f6ebe047e62e8856bd239bc4a807b6",
+      "tests/single_host_install_contract.py": "2058aade102c71d318e99ff7ffc37edc561147a036e8cb48a3d253f561ba0a6a",
+      "tests/single_host_version_upgrade_contract.py": "a8a6690c5dca20e45e206d67e5a7a9018e92db881ab418261a8bf33e6e079fa6"
+    },
+    "staging_absent": true
+  },
+  "run_attempt": 1,
+  "verified_candidate_source_files": 10,
+  "workflow": ".github/workflows/single-host-version-upgrade.yml"
+}
