@@ -1,0 +1,53 @@
+name: Firecracker installed mount namespace
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    paths:
+      - '.github/workflows/firecracker-install-namespace.yml'
+      - 'crates/firecracker/src/lifecycle/installation.rs'
+      - 'crates/firecracker/src/lifecycle/installation/**'
+      - 'crates/firecracker/examples/installation_namespace.rs'
+      - 'packaging/systemd/goldenhoop-firecracker@.service'
+      - 'tests/firecracker_install_mount_namespace.py'
+permissions:
+  contents: read
+jobs:
+  namespace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Build and lint the installed manager and namespace fixture
+        run: |
+          cargo clippy --locked -p goldenhoop-firecracker --all-targets -- -D warnings
+          cargo build --locked -p goldenhoop-firecracker --bin goldenhoop-firecracker --example installation_namespace
+      - name: Require systemd and mount identity recovery after manager-process death
+        id: actual
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/gh-m6-namespace.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          curl --fail --location --retry 2 --max-time 100 -o "$scratch/kind" \
+            https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          (cd "$scratch"; echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c -)
+          chmod 0755 "$scratch/kind"
+          python3 -B tests/firecracker_install_mount_namespace.py --kind "$scratch/kind" \
+            --work-dir "$scratch" --source-commit "$GITHUB_SHA" \
+            --binary target/debug/examples/installation_namespace \
+            --output evidence/firecracker-install-namespace.json
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.actual.outcome != 'skipped'
+        with:
+          name: firecracker-install-namespace
+          path: evidence/firecracker-install-namespace.json
+          if-no-files-found: error

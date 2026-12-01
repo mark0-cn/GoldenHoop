@@ -1,0 +1,22 @@
+# M6 installation and release gate
+
+The release candidate must satisfy the [project design](design.md), the
+[reference coverage](reference-coverage.md), and the retained
+[M5 cluster stage](m5-stage-acceptance.md) on the exact candidate revision.
+Run the retained stage only for acceptance; use the affected fixture
+while developing individual features.
+
+| Required outcome | Evidence for acceptance |
+| --- | --- |
+| Repeatable single-host installation | Install verified release artifacts into a fresh supported Linux host. Start the control service, worker and configured runtime. Authenticate the first request, run a command, retain a file and collect the original sandbox after restart. Verify unsupported profiles stay unavailable. |
+| Repeatable Kubernetes installation | Install the bindings, admission, operator and scoped worker identities on a real cluster with PostgreSQL and S3. Verify gVisor, Kata and Firecracker according to their profile-specific prerequisites and documented capabilities. |
+| Durable private volume namespace | Boot a real volume-bearing VM using the installed service. Kill the original manager, recover the original VM, namespace and mount identities, and continue original guest I/O. Positively verify all original VM, alias mount and attachment lease collection before releasing the namespace. Exercise a failed retirement without releasing the descriptor. |
+| Versioned upgrade and recovery | Upgrade a populated supported install using documented compatible versions. Preserve configuration/metadata identities, retained artifacts and volume bytes; verify delayed requests are fenced and the recovery procedure works when a migration is interrupted. Record which upgrades require a drain and which rollback combinations are supported. |
+| Reproducible benchmarks | Publish commands, machine/kernel/runtime versions, workload, cache state, concurrency and sample sizes. Measure create acknowledgement separately from verified agent readiness, command completion and confirmed deletion. Include failures, cleanup and resource usage in the result. |
+| Capability and platform matrix | For every advertised capability, list tested profiles, required versions and opt-in settings, and link a passing actual-runtime report. Keep unsupported, skipped and unverified cases distinct. |
+| Release provenance | Publish versioned artifacts, their digests, source revision, release notes and the successful gate report. Verify clean installation and the documented upgrade against those exact artifacts. |
+
+The [Firecracker installation service](firecracker-installation.md)
+provides the mount namespace ownership path. Its independent systemd
+fixture exercises the Linux kernel and service-manager boundary;
+the native KVM and retirement evidence above is separate.

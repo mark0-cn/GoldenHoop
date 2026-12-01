@@ -711,21 +711,7 @@ pub(super) fn unmarked_inventory(root: &Path, installation: Uuid) -> Result<()> 
         if name == "installation.lock" {
             continue;
         }
-        let mut coordination = false;
-        for target in ["installation.lock", "installation.json"] {
-            if name == mutex_name(target) {
-                let file = parent
-                    .open_file(&name, false)?
-                    .ok_or_else(|| invalid("metadata mutex disappeared"))?;
-                let binding: Binding =
-                    serde_json::from_slice(&parent.bytes(&file, RECEIPT_LIMIT, true)?)?;
-                if binding != parent.binding(target)? {
-                    return Err(invalid("unmarked mutex binding differs").into());
-                }
-                coordination = true;
-            }
-        }
-        if coordination {
+        if coordination_file(&parent, &name, &["installation.lock", "installation.json"])? {
             continue;
         }
         if pending_id(&name).is_some() {
@@ -746,6 +732,40 @@ pub(super) fn unmarked_inventory(root: &Path, installation: Uuid) -> Result<()> 
             continue;
         }
         return Err(invalid("unmarked native root is occupied; refusing adoption").into());
+    }
+    Ok(())
+}
+
+fn coordination_file(parent: &Parent, name: &str, targets: &[&str]) -> Result<bool> {
+    if let Some(target) = targets.iter().find(|target| mutex_name(target) == name) {
+        let file = parent
+            .open_file(name, false)?
+            .ok_or_else(|| invalid("metadata mutex disappeared"))?;
+        let binding: Binding =
+            serde_json::from_slice(&parent.bytes(&file, RECEIPT_LIMIT, true)?)?;
+        if binding != parent.binding(target)? {
+            return Err(invalid("metadata mutex binding differs").into());
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Namespace preparation owns the ordinary initial root claim, but no
+/// native workload can have written its config, journal or VM directories.
+pub(super) fn namespace_preparation_inventory(root: &Path, record: &str) -> Result<()> {
+    let parent = Parent::open(root)?;
+    let targets = ["installation.lock", "installation.json", record];
+    for entry in std::fs::read_dir(root)? {
+        let name = entry?
+            .file_name()
+            .into_string()
+            .map_err(|_| invalid("invalid root inventory name"))?;
+        if !targets.contains(&name.as_str()) && !coordination_file(&parent, &name, &targets)? {
+            return Err(
+                invalid("new mount namespace requires an unused native installation root").into(),
+            );
+        }
     }
     Ok(())
 }

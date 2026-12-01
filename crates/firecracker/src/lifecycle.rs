@@ -4,6 +4,7 @@ pub(crate) mod cgroup;
 mod descriptor;
 mod driver;
 mod image;
+pub mod installation;
 mod memory_images;
 mod restore;
 mod rootfs_boot;
@@ -26,7 +27,7 @@ pub(crate) mod root;
 mod supervisor;
 #[cfg(test)]
 mod tests;
-pub use manager::{FirecrackerDriver, run_manager};
+pub use manager::{FirecrackerDriver, run_installed_manager, run_manager};
 pub use supervisor::{run_supervisor, run_supervisor_with_input};
 
 use crate::machine::{Artifact, BootInput, ProcessObservation, digest, trusted_file};

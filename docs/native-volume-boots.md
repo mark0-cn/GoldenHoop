@@ -30,9 +30,12 @@ mounts, producers and leases have been collected. The hardware fixture uses
 the namespace differs from the original runner, and tests manager recovery and
 supervisor death inside it. A synthetic shared destination is tested separately
 and must leave no alias or lease and prove physical VM/fixture collection.
-This fixture is not a production installation service. Durable namespace
-ownership/recovery across installation service failure remains an M6 deployment
-requirement; a namespace change never authorizes collection of an old context.
+This fixture is not a production installation service. The
+[installed service](firecracker-installation.md) separately verifies
+same-namespace recovery across service-process failure and restart.
+Actual volume-bearing KVM recovery with that service and positive
+retirement remain M6 requirements. A namespace change never authorizes
+collection of an old context.
 
 The root-only `FirecrackerDriver::create_with_volumes` / driver-call operation
 accepts existing managed attachment identities. The private manager binds their

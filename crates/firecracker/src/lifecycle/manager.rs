@@ -1713,7 +1713,22 @@ fn remove_socket(path: &Path, recorded: Option<&PathIdentity>) -> Result<()> {
 /// Foreground installation service. Its service supervisor owns this process;
 /// it retains and reaps all per-VM supervisors across worker/client failures.
 pub async fn run_manager(config: PathBuf) -> Result<()> {
-    let cfg = DriverConfig::read(&config)?;
+    run_manager_inner(DriverConfig::read(&config)?, None).await
+}
+
+/// The synchronous installation entry must prove its reissued namespace
+/// before creating the Tokio runtime. Consume its original native lock.
+pub async fn run_installed_manager(
+    cfg: DriverConfig,
+    namespace: installation::InstalledMountNamespace,
+) -> Result<()> {
+    run_manager_inner(cfg, Some(namespace)).await
+}
+
+async fn run_manager_inner(
+    cfg: DriverConfig,
+    namespace: Option<installation::InstalledMountNamespace>,
+) -> Result<()> {
     if unsafe { libc::geteuid() } != 0 {
         return Err(invalid("native manager requires root").into());
     }
@@ -1721,7 +1736,13 @@ pub async fn run_manager(config: PathBuf) -> Result<()> {
     if process.executable_sha256 != cfg.supervisor.sha256 {
         return Err(invalid("native manager executable mismatch").into());
     }
-    let lease = metadata::claim_installation(&cfg.data_root, cfg.installation_id)?;
+    let lease = if let Some(namespace) = namespace {
+        namespace.into_native_lock(cfg.installation_id, &cfg.data_root)?
+    } else {
+        let lock = metadata::claim_installation(&cfg.data_root, cfg.installation_id)?;
+        installation::require_manual_scope(&cfg.data_root, cfg.installation_id)?;
+        lock
+    };
     let mut metadata_recovery = metadata::recover_entries(
         &cfg.data_root,
         &["config.json", "manager.json"],
