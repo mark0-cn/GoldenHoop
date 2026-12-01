@@ -66,16 +66,18 @@ class Contract:
         with self.client.open(request, timeout=20) as response:
             return response.read(1024 * 1024)
 
-    def start(self):
+    def start(self, *, network_node=None):
         self.image_id = docker("image", "inspect", IMAGE, "--format", "{{.Id}}")
         environment = dict(os.environ, RUSTFS_ACCESS_KEY=self.access, RUSTFS_SECRET_KEY=self.secret)
+        transport = (["--network", f"container:{network_node}"] if network_node
+                     else ["--publish", "127.0.0.1::9000"])
         command = ["docker", "run", "--detach", "--name", self.name,
                    "--label", "dev.goldenhoop.test=artifact-contract",
                    "--label", f"dev.goldenhoop.installation={self.installation}",
                    "--label", "dev.goldenhoop.role=artifact-backend",
                    "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
                    "--memory", "1g", "--cpus", "2", "--pids-limit", "256", "--read-only",
-                   "--publish", "127.0.0.1::9000",
+                   *transport,
                    "--tmpfs", "/data:rw,nosuid,nodev,size=256m,uid=10001,gid=10001",
                    "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=32m,uid=10001,gid=10001",
                    "--tmpfs", "/logs:rw,nosuid,nodev,noexec,size=16m,uid=10001,gid=10001",
@@ -85,9 +87,10 @@ class Contract:
         self.container = subprocess.run(command, env=environment, capture_output=True, text=True, check=True, timeout=30).stdout.strip()
         mounts = json.loads(docker("inspect", "--format", "{{json .Mounts}}", self.container))
         self.volumes = [mount["Name"] for mount in mounts if mount["Type"] == "volume"]
-        port = json.loads(docker("inspect", "--format", "{{json .NetworkSettings.Ports}}", self.container))["9000/tcp"][0]
-        assert port["HostIp"] == "127.0.0.1"
-        self.endpoint = "http://127.0.0.1:" + port["HostPort"]
+        address = docker("port", network_node or self.container, "9000/tcp")
+        host, port = address.split(":")
+        assert host == "127.0.0.1" and port.isdigit()
+        self.endpoint = "http://" + address
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
             try:

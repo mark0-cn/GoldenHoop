@@ -1,5 +1,23 @@
 # Progress
 
+The [public gVisor PostgreSQL contract](evidence/m5-kubernetes-postgres-control-kind.json)
+passed on Kubernetes v1.36.4 in kind with real runsc and RustFS. The API,
+worker and Kubernetes reservation journal shared one PostgreSQL database.
+After terminating the exact worker's database session during a command,
+the successor recovered the original Pod and allocation UIDs. The
+command had one result, its original output and resumable events. A
+retained artifact kept its original bytes after source deletion and was
+then explicitly collected from RustFS. Requested deletion and absolute
+expiry removed the original Pods and allocation objects. The local runc
+PostgreSQL contract also passed with the shared fixture helpers.
+
+The runner installs the journal schema in a disposable PostgreSQL
+database before starting the API. It transfers secret files as bytes and
+checks that the Linux binaries copied into kind match their inputs. The
+owned Pods, allocations, database and artifact containers, node volumes,
+cluster network and task images were verified absent. Public Kata,
+Kubernetes placement of node VMs and the full M5 acceptance are still open.
+
 The API and worker can now share PostgreSQL metadata. Build
 `goldenhoopd` with `postgres-metadata` and select the same database in
 both processes using `--postgres-url-file`. Worker startup requires an

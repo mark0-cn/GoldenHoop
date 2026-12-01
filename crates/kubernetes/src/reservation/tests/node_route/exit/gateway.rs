@@ -6,9 +6,11 @@ use super::*;
 
 mod batch;
 mod pool;
+mod postgres;
 mod volumes;
 
 const HTTP: &str = "http://127.0.0.1:38182";
+const PUBLIC_ROOT: &str = "/run/goldenhoop-gateway-contract";
 const STORE: &str = "/run/goldenhoop-gateway-contract/public.sqlite";
 const TOKEN: &str = "/run/goldenhoop-gateway-contract/token";
 const DATABASE_URL: &str = "/run/goldenhoop-gateway-contract/journal-url";
@@ -161,6 +163,11 @@ pub(super) async fn verify(
     );
     assert_eq!(api.request("DELETE", &path, "", None, true).await.0, 204);
 
+    let retained = if postgres::enabled() {
+        Some(postgres::capture(&api, &sandbox).await)
+    } else {
+        None
+    };
     let command = api
         .json(
             "POST",
@@ -172,8 +179,12 @@ pub(super) async fn verify(
     let execution = command["id"].as_str().unwrap();
     let route = format!("/v1/executions/{execution}");
     api.wait_field(&route, "state", "running", 20).await;
-    let stopped = stop_worker(node, executable, "-KILL").await;
-    assert_eq!(stopped, first_worker);
+    if postgres::enabled() {
+        postgres::stop_session(node, executable, &first_worker).await;
+    } else {
+        let stopped = stop_worker(node, executable, "-KILL").await;
+        assert_eq!(stopped, first_worker);
+    }
     let restarted = start_worker(node, &api, executable).await;
     assert_ne!(first_worker, restarted);
     let result = api.wait_field(&route, "state", "failed", 35).await;
@@ -238,6 +249,10 @@ pub(super) async fn verify(
     assert_eq!(api.get(&sandbox).await["cleanup"], "complete");
     assert!(fixture.pods.get_opt(&name).await.unwrap().is_none());
     assert!(fixture.allocations.get_opt(&name).await.unwrap().is_none());
+    if let Some(artifact) = &retained {
+        postgres::verify_and_collect(&api, artifact).await;
+        postgres::no_sqlite(node).await;
+    }
 
     let expiry = api.create(image, 256, 35).await;
     let (expiring, expiry_id, expiry_op) = identifiers(&expiry);
@@ -280,7 +295,10 @@ pub(super) async fn verify(
             "stdout_base64":STANDARD.encode(output("stdout")), "stderr_base64":STANDARD.encode(output("stderr")),
             "worker_restart_kept_original_and_no_command_replay":true, "execution_id":execution,
             "event_resume_matches_original_history":true, "public_delete_collected_original":true,
-            "ttl_sandbox_id":expiry_id, "ttl_pod_uid":expired_uid, "ttl_collected_original":true
+            "ttl_sandbox_id":expiry_id, "ttl_pod_uid":expired_uid, "ttl_collected_original":true,
+            "metadata_backend":if postgres::enabled() {"postgres"} else {"sqlite"},
+            "postgres_session_loss":retained.is_some(),
+            "s3_artifact_recovered_and_collected":retained.is_some()
         })
     );
 }
@@ -288,34 +306,93 @@ pub(super) async fn verify(
 async fn start_worker(node: &FixtureNode<'_>, api: &Gateway<'_>, executable: &str) -> String {
     let pid = format!("{ROOT}/gateway-worker.pid");
     let log = format!("{ROOT}/gateway-worker.log");
-    let output = tokio::process::Command::new("docker").args([
-        "exec", "-d", node.node, "sh", "-ec",
-        "umask 077; pid=$1; log=$2; shift 2; echo \"$$\" > \"$pid\"; exec \"$@\" > \"$log\" 2>&1",
-        "fixture", &pid, &log,
-        executable, "--database", STORE, "worker", "--runtime", "kubernetes",
-        "--kubernetes-config", &format!("{ROOT}/gateway.json"),
-    ]).output().await.unwrap();
+    let (flag, path) = postgres::options();
+    let output = tokio::process::Command::new("docker")
+        .args([
+            "exec",
+            "-d",
+            node.node,
+            "sh",
+            "-ec",
+            r#"umask 077; pid=$1; log=$2; pg=$3; shift 3
+if test -n "$pg"; then
+    cd "$pg"
+    export GOLDENHOOP_ARTIFACT_BACKEND=s3 GOLDENHOOP_ARTIFACT_ENDPOINT=http://127.0.0.1:9000
+    export GOLDENHOOP_ARTIFACT_BUCKET="$(cat artifact-bucket)"
+    export GOLDENHOOP_ARTIFACT_ACCESS_KEY="$(cat artifact-access)"
+    export GOLDENHOOP_ARTIFACT_SECRET_KEY="$(cat artifact-secret)"
+fi
+echo "$$" > "$pid"
+exec "$@" > "$log" 2>&1"#,
+            "fixture",
+            &pid,
+            &log,
+            if postgres::enabled() { PUBLIC_ROOT } else { "" },
+            executable,
+            flag,
+            path,
+            "worker",
+            "--runtime",
+            "kubernetes",
+            "--kubernetes-config",
+            &format!("{ROOT}/gateway.json"),
+        ])
+        .output()
+        .await
+        .unwrap();
     assert!(output.status.success());
     let started = timeout(Duration::from_secs(75), async {
         loop {
-            let owned = node_output(node.node, &["sh","-ec",
-                "pid=$(cat \"$1\"); test \"$(readlink /proc/$pid/exe)\" = \"$2\"; if test -f \"$3\"; then grep -q 'worker_started' \"$3\"; else exit 1; fi; printf '%s' \"$pid\"",
-                "fixture", &pid, executable, &log], None).await;
+            let owned = node_output(
+                node.node,
+                &[
+                    "sh",
+                    "-ec",
+                    r#"pid=$(cat "$1")
+if test ! -d "/proc/$pid" && test -f "$3"; then tail -n 20 "$3" >&2; exit 2; fi
+test "$(readlink "/proc/$pid/exe")" = "$2"
+grep -q 'worker_started' "$3"
+printf '%s' "$pid""#,
+                    "fixture",
+                    &pid,
+                    executable,
+                    &log,
+                ],
+                None,
+            )
+            .await;
+            assert_ne!(
+                owned.status.code(),
+                Some(2),
+                "gateway worker exited during startup: {}",
+                String::from_utf8_lossy(&owned.stderr)
+            );
             let (status, profiles) = api.request("GET", "/v1/profiles", "", None, true).await;
-            if owned.status.success() && status == 200
-                && let Ok(profiles) = serde_json::from_str::<Vec<Value>>(&profiles) {
+            if owned.status.success()
+                && status == 200
+                && let Ok(profiles) = serde_json::from_str::<Vec<Value>>(&profiles)
+            {
                 assert_eq!(profiles.len(), 1);
                 assert_eq!(profiles[0]["id"], PROFILE);
                 assert_eq!(profiles[0]["placement"], "kubernetes");
                 if profiles[0]["availability"] == "available" {
                     let caps = profiles[0]["capabilities"].as_array().unwrap();
                     assert!(caps.contains(&json!("commands")) && caps.contains(&json!("files")));
+                    if postgres::enabled() {
+                        assert!(caps.contains(&json!("artifacts")));
+                        node.run(
+                            &["grep", "-Fq", r#""metadata_backend":"postgres""#, &log],
+                            None,
+                        )
+                        .await;
+                    }
                     return String::from_utf8(owned.stdout).unwrap();
                 }
             }
             sleep(Duration::from_millis(300)).await;
         }
-    }).await;
+    })
+    .await;
     match started {
         Ok(pid) => pid,
         Err(_) => {
