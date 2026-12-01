@@ -1,0 +1,105 @@
+name: Linux Kubernetes and native installation package
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Prepare the native compiler for static guest dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v musl-gcc >/dev/null; then
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends musl-tools
+          fi
+          command -v musl-gcc
+      - name: Build the exact release binaries and static guest programs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy --locked -p goldenhoop-kubernetes --all-targets --features runtime,node-firecracker -- -D warnings
+          cargo build --locked --release -p goldenhoop-control -p goldenhoop-kubernetes -p goldenhoop-cli -p goldenhoop-firecracker -p goldenhoop-images \
+            --features goldenhoop-control/kubernetes,goldenhoop-kubernetes/node-firecracker \
+            --bin goldenhoopd --bin goldenhoop --bin goldenhoop-kube-operator --bin goldenhoop-kube-node-route \
+            --bin goldenhoop-kube-node-exec --bin goldenhoop-kube-firecracker-node --bin goldenhoop-firecracker --bin goldenhoop-images
+          CC_x86_64_unknown_linux_musl=musl-gcc \
+            CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS='-C linker=rust-lld -C linker-flavor=ld.lld -C link-self-contained=yes -C strip=symbols' \
+            cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-agent -p goldenhoop-init
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          scratch=$(mktemp -d "$RUNNER_TEMP/gh-m6-kube.XXXXXXXX")
+          echo "GH_KUBE_SCRATCH=$scratch" >> "$GITHUB_ENV"
+          install -d "$scratch/pack/bin" "$scratch/pack/config" "$scratch/pack/docs" "$scratch/pack/sql" "$scratch/verified" evidence
+          install -m 0755 target/release/{goldenhoopd,goldenhoop,goldenhoop-kube-{operator,node-route,node-exec,firecracker-node},goldenhoop-firecracker,goldenhoop-images} \
+            "$scratch/pack/bin/"
+          install -m 0755 target/x86_64-unknown-linux-musl/release/{goldenhoop-agent,goldenhoop-init} "$scratch/pack/bin/"
+          rustc --edition=2024 --target x86_64-unknown-linux-musl -D warnings \
+            -C linker=rust-lld -C linker-flavor=ld.lld -C link-self-contained=yes -C opt-level=s \
+            -C panic=abort -C strip=symbols crates/kubernetes/src/bin/runtime_guard.rs \
+            -o "$scratch/pack/bin/goldenhoop-kube-guard"
+          for program in goldenhoop-agent goldenhoop-init goldenhoop-kube-guard; do
+            headers=$(readelf -Wl "$scratch/pack/bin/$program")
+            if grep -q INTERP <<<"$headers"; then
+              echo "$program requires a shared loader" >&2
+              exit 1
+            fi
+          done
+      - name: Verify the checksummed candidate archive and unpacked contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 022
+          scratch="$GH_KUBE_SCRATCH"
+          install -m 0644 LICENSE "$scratch/pack/LICENSE"
+          install -m 0644 images/agent/Dockerfile "$scratch/pack/config/agent.dockerfile"
+          install -m 0644 images/microvm/guest.json "$scratch/pack/config/microvm-guest.json"
+          install -m 0644 packaging/systemd/goldenhoop-firecracker@.service "$scratch/pack/config/firecracker-instance.service"
+          install -m 0644 docs/firecracker-installation.md "$scratch/pack/docs/"
+          install -m 0644 docs/kubernetes-{installation,reservation,firecracker,managed-volumes}.md "$scratch/pack/docs/"
+          install -m 0644 crates/kubernetes/src/allocation-journal-v1.sql "$scratch/pack/sql/allocation-journal-v1.sql"
+          install -m 0644 crates/kubernetes/src/node_vm/native/journal-v1.sql "$scratch/pack/sql/node-vm-journal-v1.sql"
+          install -m 0644 crates/kubernetes/src/volume/journal-v1.sql "$scratch/pack/sql/volume-journal-v1.sql"
+          install -m 0644 crates/kubernetes/src/volume/leases-v1.sql "$scratch/pack/sql/volume-leases-v1.sql"
+          printf '%s\n' "$GITHUB_SHA" > "$scratch/pack/SOURCE_REVISION"
+          export LC_ALL=C
+          (cd "$scratch/pack"; sha256sum SOURCE_REVISION LICENSE bin/* config/* docs/* sql/* > SHA256SUMS)
+          archive=goldenhoop-kubernetes-linux-amd64.tar.gz
+          tar --sort=name --mtime="@$(git show -s --format=%ct HEAD)" --owner=0 --group=0 --numeric-owner \
+            -C "$scratch/pack" -cf - . | gzip -n > "evidence/$archive"
+          (cd evidence; sha256sum "$archive" > "$archive.sha256"; sha256sum --check "$archive.sha256")
+          tar --no-same-owner -xzf "evidence/$archive" -C "$scratch/verified"
+          (cd "$scratch/verified"; test "$(cat SOURCE_REVISION)" = "$GITHUB_SHA"; sha256sum --strict --check SHA256SUMS)
+      - name: Remove the owned staging directory
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${GH_KUBE_SCRATCH:-}" ]]; then
+            scratch=$(realpath -- "$GH_KUBE_SCRATCH")
+            runner=$(realpath -- "$RUNNER_TEMP")
+            [[ "$scratch" == "$runner"/gh-m6-kube.???????? && ! -L "$GH_KUBE_SCRATCH" ]]
+            rm -rf -- "$scratch"
+            test ! -e "$scratch"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: goldenhoop-kubernetes-linux-amd64-candidate
+          path: |
+            evidence/goldenhoop-kubernetes-linux-amd64.tar.gz
+            evidence/goldenhoop-kubernetes-linux-amd64.tar.gz.sha256
+          if-no-files-found: error

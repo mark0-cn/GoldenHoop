@@ -1,7 +1,13 @@
 # Native Firecracker installation
 
 Manage the native supervisor with the template
-`packaging/systemd/goldenhoop-firecracker@.service`. The instance name is
+`packaging/systemd/goldenhoop-firecracker@.service`. In the verified Linux
+archive, use `bin/goldenhoop-firecracker` and
+`config/firecracker-instance.service`; install the latter as
+`/etc/systemd/system/goldenhoop-firecracker@.service`. Verify the archive
+and contents as in the [installation guide](kubernetes-installation.md).
+The package also supplies the image tool and the static microVM agent,
+init and guest configuration. The instance name is
 the installation UUID in the native configuration. Use a root-owned
 `/etc/goldenhoop/<uuid>/firecracker.json`, the pinned Firecracker manager
 binary at `/usr/local/libexec/goldenhoop-firecracker`, and a new private

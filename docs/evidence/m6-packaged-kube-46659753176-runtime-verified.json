@@ -1,0 +1,47 @@
+{
+  "archive_sha256": "da5f2e16c1f7e2a15475d7d3dd5478c3d2fc117f9805cbf60a35acc5beaa3e26",
+  "job_count": 6,
+  "result": "passed",
+  "run_attempt": 1,
+  "run_id": 46659753176,
+  "scope": "runtime receipts; archive identity cross-checked, binary archive not independently redownloaded",
+  "source_commit": "1bff0a1ed75cd8bd45cdd6c77a0143903c4e53c8",
+  "verified_git_inputs_across_first_four_receipts": 640,
+  "verified_receipts": {
+    "firecracker-node": {
+      "artifact_id": 15496185924,
+      "artifact_sha256": "73beadc701981f7c96fc7a61cea2343105b599971d03863b6cee16dde9075711",
+      "job": 142693613280,
+      "scratch_cleanup_confirmed": true,
+      "verified_source_inputs": 444
+    },
+    "foundation": {
+      "artifact_id": 15495875537,
+      "artifact_sha256": "8d9bd53dde63dafbf7e8f3501bb81b531527ec14a064152ac8898256bb19a974",
+      "job": 142693613036,
+      "scratch_cleanup_confirmed": true,
+      "verified_source_inputs": 12
+    },
+    "gvisor-lifecycle": {
+      "artifact_id": 15495151699,
+      "artifact_sha256": "714316d067b96cb9fb36d7305a77ed6aceab0e4291c4d927e5c3fb1c2058c9b8",
+      "job": 142693613381,
+      "scratch_cleanup_confirmed": true,
+      "verified_source_inputs": 630
+    },
+    "gvisor-volumes": {
+      "artifact_id": 15496146049,
+      "artifact_sha256": "2c73b19cdb1528086ccc68a35993e5dc992a6831f43bb23a8d3219279080d3e7",
+      "job": 142693613372,
+      "scratch_cleanup_confirmed": true,
+      "verified_source_inputs": 630
+    },
+    "kata": {
+      "artifact_id": 15496940342,
+      "artifact_sha256": "55027d6e559a911a21a441bb6661c3efab7f7fb8a960ad80406c799b95294b4b",
+      "job": 142693613271,
+      "scratch_cleanup_confirmed": true,
+      "verified_source_inputs": 633
+    }
+  }
+}

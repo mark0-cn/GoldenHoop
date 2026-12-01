@@ -53,10 +53,16 @@ fn verify_artifact(artifact: &Artifact) -> Result<()> {
 }
 
 pub(super) fn verify_running_supervisor(cfg: &DriverConfig) -> Result<()> {
-    verify_artifact(&cfg.supervisor)?;
-    if digest(File::open("/proc/self/exe")?)?
-        != (cfg.supervisor.sha256.clone(), cfg.supervisor.size)
-    {
+    let pinned = trusted_file(&cfg.supervisor.path)?;
+    let running = File::open("/proc/self/exe")?;
+    let expected = (cfg.supervisor.sha256.clone(), cfg.supervisor.size);
+    // Both descriptors refer to the same bytes when they identify the same
+    // inode. Distinct identities, including remapped filesystems, still
+    // require a digest for each descriptor.
+    if Identity::of(&pinned)? != Identity::of(&running)? && digest(pinned)? != expected {
+        return Err(invalid("installed supervisor artifact differs from its pin").into());
+    }
+    if digest(running)? != expected {
         return Err(invalid("running installed executable differs from its supervisor pin").into());
     }
     Ok(())

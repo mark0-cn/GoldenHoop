@@ -48,3 +48,5 @@ jobs:
         run: python -B tests/test_m4_stage_report.py -v
       - name: Kubernetes stage report evidence contract
         run: python -B tests/test_m5_stage_report.py -v
+      - name: Installation and release evidence contract
+        run: python -B tests/test_m6_stage_report.py -v

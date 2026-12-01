@@ -28,8 +28,9 @@ def volume_root_binding(store, installation):
 
 
 def suite(control, native, volume_binary, source_config, fixture, data, images, base, builder, inventory,
-          snapshot_support=False, installed_service=False, supervisor_upgrade=None):
+          snapshot_support=False, installed_service=False, supervisor_upgrade=None, unit_template=None):
     assert supervisor_upgrade is None or (installed_service and not snapshot_support)
+    assert unit_template is None or installed_service
     public = fixture / 'p'
     assert data.parent == fixture and not os.path.lexists(data)
     public.mkdir(mode=0o700)
@@ -351,7 +352,7 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
         write(config, before_config)
         if installed_service:
             from firecracker_installed_volume_manager import InstalledVolumeManager
-            manager = InstalledVolumeManager(before_binary, config, before_config)
+            manager = InstalledVolumeManager(before_binary, config, before_config, unit_template=unit_template)
         else:
             manager = Manager(native, config, cfg)
         manager.start()
@@ -451,9 +452,23 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
             original_disk_sha = digest(disk(volume))
             assert original_state.st_nlink == 1 and original_state.st_ino == backing.st_ino
             candidate_config = write(public / 'candidate-driver.json', cfg)
-            prepared_upgrade = json.loads(run([str(native), 'prepare-installed-upgrade', '--config', str(config),
-                                               '--candidate-config', str(candidate_config)], timeout=20))
-            assert prepared_upgrade == {'upgrade': 'prepared', 'requires_service_start': True}
+            prepare_upgrade = [str(native), 'prepare-installed-upgrade', '--config', str(config),
+                               '--candidate-config', str(candidate_config)]
+            expected_prepared = {'upgrade': 'prepared', 'requires_service_start': True}
+            assert json.loads(run(prepare_upgrade, timeout=20)) == expected_prepared
+            assert manager._receipt()['drain'] == drained['drain']
+            cancelled = run([str(native), 'cancel-installed-upgrade', '--config', str(config)], timeout=20)
+            assert json.loads(cancelled) == {'upgrade': 'cancelled'} and manager._receipt() == drained
+            manager.start()
+            assert manager.namespace_inode == same_namespace and manager.owner['epoch'] != original_owner['epoch']
+            assert manager.owner['process']['executable_sha256'] == evidence['baseline_binary_sha256']
+            cancelled_disk = disk(volume).stat()
+            assert (cancelled_disk.st_dev, cancelled_disk.st_ino) == (original_state.st_dev, original_state.st_ino)
+            assert digest(disk(volume)) == original_disk_sha and volume_root_binding(store, installation) == store_identity
+            _, repeated_drain = manager.stop_drained()
+            assert repeated_drain['drain'] == drained['drain']
+            evidence['pre_activation_rollback_preserved_original_backing'] = True
+            assert json.loads(run(prepare_upgrade, timeout=20)) == expected_prepared
             assert manager._receipt()['drain'] == drained['drain']
             manager.install_replacement(native, candidate_config, cfg)
             # The native driver client reads the candidate config after the switch.

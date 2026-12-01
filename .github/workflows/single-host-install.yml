@@ -15,6 +15,10 @@ on:
       installed_upgrade:
         type: boolean
         default: false
+      release_acceptance:
+        description: Run both clean install and populated upgrade against the same package
+        type: boolean
+        default: false
   push:
     branches:
       - 'codex/m6-installation-*'
@@ -35,7 +39,7 @@ env:
 jobs:
   installed:
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.installed_upgrade && 75 || 55 }}
+    timeout-minutes: ${{ inputs.release_acceptance && 95 || inputs.installed_upgrade && 75 || 55 }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -48,6 +52,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          umask 022
           cargo clippy --locked -p goldenhoop-control --all-targets -- -D warnings
           cargo build --locked --release -p goldenhoop-control --bin goldenhoopd -p goldenhoop-cli --bin goldenhoop
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -68,7 +73,7 @@ jobs:
           (cd evidence; sha256sum --check goldenhoop-host-linux-amd64.tar.gz.sha256)
           tar -xzf "$archive" -C "$scratch/verified" --no-same-owner
       - name: Build the exact accepted M4 binary before touching the runner configuration
-        if: inputs.installed_upgrade
+        if: inputs.installed_upgrade || inputs.release_acceptance
         shell: bash
         run: |
           set -euo pipefail
@@ -130,7 +135,7 @@ jobs:
           cache-from: type=gha,scope=goldenhoop-m6-host-agent
           cache-to: type=gha,scope=goldenhoop-m6-host-agent,mode=max,timeout=2m,ignore-error=true
       - name: Require actual installation, authentication, recovery and collection
-        if: ${{ !inputs.installed_upgrade }}
+        if: ${{ !inputs.installed_upgrade || inputs.release_acceptance }}
         id: exercise
         shell: bash
         env:
@@ -146,7 +151,7 @@ jobs:
             --output "$PWD/evidence/single-host-install.json"
       - name: Upgrade the populated installation and prove rollback and original data retention
         id: upgrade
-        if: inputs.installed_upgrade
+        if: inputs.installed_upgrade || inputs.release_acceptance
         shell: bash
         run: |
           set -euo pipefail
