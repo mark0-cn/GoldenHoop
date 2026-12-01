@@ -1,0 +1,19 @@
+{
+  "result": "passed",
+  "cluster": "gh-m5-vm-013b98952e91",
+  "nodeImage": "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed",
+  "postgresImageId": "sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7",
+  "latePostCollectedWithoutBoot": true,
+  "noSecondPostGrant": true,
+  "originalHeldPodRemovedAfterStop": true,
+  "originalPodUidRecovered": "6e4aff36-9563-4060-a106-73f6e0ad2c8c",
+  "postReplyNotRecorded": true,
+  "withdrawnBeforeGrant": true,
+  "fixtureCleanup": {
+    "nodeContainersAbsent": true,
+    "nodeVolumesAbsent": true,
+    "postgresAbsent": true,
+    "testContainerAbsent": true,
+    "temporaryDirectoryAbsent": true
+  }
+}

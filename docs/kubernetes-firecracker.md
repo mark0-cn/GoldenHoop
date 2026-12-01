@@ -44,6 +44,36 @@ local Linux boot ID and actual KVM before forwarding the fixed-image
 request. The existing jailer manager applies its host quotas and owns the
 guest's absolute lifetime.
 
+The controller commits the requested image, resources and absolute
+deadline before claiming one Kubernetes Pod create. A retry observes the
+deterministic submission name and validates its held Pod shape. After
+the original UID is recorded, a Pod with the same name and a different
+UID cannot bind. This uses the distinction between names and object
+instances in [Kubernetes object identity](https://kubernetes.io/docs/concepts/overview/working-with-objects/names/).
+The stable request ID and unchanged absolute expiry follow the same
+lifecycle principle as the
+[OpenSandbox Fast Sandbox integration](https://github.com/opensandbox-group/fast-sandbox/blob/master/docs/guides/opensandbox-integration.md).
+Use a dedicated namespace where only the trusted, scoped writer can
+create these reservations.
+
+Cancellation and initial native binding share the same database lock.
+Cancellation before the create grant withdraws the request. After a
+grant, an unobserved Pod remains unsettled. If the granted create arrives
+after cancellation, reconciliation releases the exact held Pod without
+creating a native boot record. If binding committed first, the controller
+requires the native collection receipt before releasing that Pod.
+
+The [real reservation recovery fixture](evidence/m5-kubernetes-firecracker-create-kind.json)
+runs against the same two-node kind setup and a disposable PostgreSQL
+database named `goldenhoop_fixture` on loopback. Set
+`GH_VM_FIXTURE_DATABASE_FILE` to a private file containing that fixture's
+URL, in addition to the cluster variables above, then run:
+
+    cargo test -p goldenhoop-kubernetes --features node-firecracker --lib real_kind_firecracker_reservation_recovers_lost_post -- --ignored --nocapture
+
+This fixture verifies actual Kubernetes placement records and journal
+recovery without starting a VM.
+
 The original node can recover a boot whose reply was lost using that same
 submission. The approach preserves native ownership by UID, as
 [KubeVirt's node reconciliation](https://github.com/kubevirt/kubevirt/blob/main/pkg/virt-handler/vm.go)
@@ -78,7 +108,6 @@ is gone. A same-name replacement is left untouched.
 The [private hardware workflow](https://github.com/mark0-cn/GoldenHoop/actions/workflows/kubernetes-firecracker-native.yml)
 exercises the scheduler, PostgreSQL journal, local KVM, guest command and
 files, original native process recovery and explicit/TTL collection.
-The scoped controller still needs to record reservation creation before
-the Kubernetes POST and connect this node lifecycle to the public
-Gateway. Only a verified public lifecycle can publish the runtime
-profile.
+The scoped controller prepares, observes and closes reservations for the
+node service. The public Gateway still needs to use this controller and
+pass its public lifecycle gate before publishing the runtime profile.

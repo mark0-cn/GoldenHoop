@@ -36,7 +36,118 @@ async fn fixture_pool(url_file: &Path) -> sqlx::PgPool {
         .unwrap()
 }
 
-async fn fixture_config(client: &Client, cfg: &DriverConfig) -> (NodeVmScope, String, Uuid) {
+#[tokio::test]
+#[ignore = "requires the disposable loopback PostgreSQL fixture"]
+async fn real_postgres_serializes_create_and_stop() {
+    use super::request::ReservationUpdate;
+
+    let url = PathBuf::from(env::var_os("GH_VM_FIXTURE_DATABASE_FILE").unwrap());
+    let a = fixture_pool(&url).await;
+    let b = fixture_pool(&url).await;
+    sqlx::raw_sql(NODE_VM_JOURNAL_SCHEMA)
+        .execute(&a)
+        .await
+        .unwrap();
+    let install = Uuid::new_v4();
+    let left = NodeVmJournal::new(a.clone(), install).await.unwrap();
+    let right = NodeVmJournal::new(b.clone(), install).await.unwrap();
+    let scope = "d".repeat(64);
+    let created = Utc::now();
+    let request = NodeVmLaunchRequest {
+        sandbox: Uuid::new_v4(),
+        generation: 1,
+        image: format!("sha256:{}", "a".repeat(64)),
+        created_at: created,
+        expires_at: created + chrono::TimeDelta::seconds(180),
+        resources: ResourceLimits {
+            cpu_millis: 500,
+            memory_bytes: 256 * MIB,
+            pids: 64,
+        },
+    };
+    let id = request.sandbox;
+    let (first, next) = tokio::join!(
+        left.prepare_reservation(&scope, &request),
+        right.prepare_reservation(&scope, &request),
+    );
+    let intent = first.unwrap().intent;
+    assert_eq!(next.unwrap().intent, intent);
+    let (first, next) = tokio::join!(
+        left.claim_reservation(&scope, id),
+        right.claim_reservation(&scope, id),
+    );
+    assert_ne!(first.unwrap(), next.unwrap());
+    let pod_uid = Uuid::new_v4();
+    right
+        .update_reservation(&scope, id, ReservationUpdate::Record(pod_uid))
+        .await
+        .unwrap();
+    assert!(matches!(
+        left.update_reservation(&scope, id, ReservationUpdate::Record(Uuid::new_v4()))
+            .await,
+        Err(NodeVmWorkerError::Conflict)
+    ));
+    let placement = NodeVmPlacement {
+        installation: install,
+        sandbox: id,
+        submission: intent.submission,
+        generation: intent.generation,
+        namespace_uid: Uuid::new_v4(),
+        pod_uid,
+        pod_resource_version: "5".into(),
+        node: "fixture-worker".into(),
+        node_uid: Uuid::new_v4(),
+        node_boot_id: Uuid::new_v4(),
+    };
+    let (stopped, bound) = tokio::join!(
+        left.update_reservation(&scope, id, ReservationUpdate::Stop),
+        right.bind_reservation(&scope, id, placement.clone()),
+    );
+    assert!(stopped.unwrap().stop_requested);
+    let boot_inserted = match bound {
+        Ok(_) => {
+            assert_eq!(left.read(id).await.unwrap().phase, NodeVmPhase::Collecting);
+            true
+        }
+        Err(NodeVmWorkerError::Phase) => {
+            assert!(matches!(
+                left.read(id).await,
+                Err(NodeVmWorkerError::Missing)
+            ));
+            false
+        }
+        Err(other) => panic!("unexpected bind result: {other}"),
+    };
+    assert!(matches!(
+        right.bind_reservation(&scope, id, placement).await,
+        Err(NodeVmWorkerError::Phase)
+    ));
+    assert!(!right.claim_reservation(&scope, id).await.unwrap());
+    assert_eq!(
+        right
+            .prepare_reservation(&scope, &request)
+            .await
+            .unwrap()
+            .intent,
+        intent
+    );
+    assert!(matches!(
+        left.read_reservation(&"e".repeat(64), id).await,
+        Err(NodeVmWorkerError::Conflict)
+    ));
+    println!(
+        "FIRECRACKER_POSTGRES_EVIDENCE {}",
+        json!({
+            "submissionId": intent.submission, "podUid": pod_uid, "oneCommittedGrant": true,
+            "replacementUidRefused": true, "bindAndStopSerialized": true, "bootInsertedDuringRace": boot_inserted,
+            "changedScopeRefused": true, "lateBindAndGrantRefused": true,
+        })
+    );
+    a.close().await;
+    b.close().await;
+}
+
+async fn fixture_config(client: &Client, installation: Uuid) -> (NodeVmScope, String, Uuid) {
     let nodes = Api::<Node>::all(client.clone());
     let mut all = nodes.list(&ListParams::default()).await.unwrap().items;
     assert_eq!(all.len(), 2);
@@ -78,7 +189,7 @@ async fn fixture_config(client: &Client, cfg: &DriverConfig) -> (NodeVmScope, St
     let scope = NodeVmScope {
         namespace: namespace.name_any(),
         namespace_uid: namespace.uid().unwrap().parse().unwrap(),
-        installation: cfg.installation_id,
+        installation,
         pool: "hardware".into(),
         reservation_image: env::var("GH_VM_FIXTURE_HOLDER_IMAGE").unwrap(),
         eligible_nodes: BTreeMap::from([
@@ -93,41 +204,36 @@ async fn fixture_config(client: &Client, cfg: &DriverConfig) -> (NodeVmScope, St
     )
 }
 
-async fn place(
-    client: &Client,
-    scope: &NodeVmScope,
-    cfg: &DriverConfig,
-    ttl: i64,
-    same: Option<&NodeVmBoot>,
-) -> NodeVmBoot {
+fn launch(image: &str, ttl: i64) -> NodeVmLaunchRequest {
     let created_at = Utc::now();
-    let resources = ResourceLimits {
-        cpu_millis: 500,
-        memory_bytes: 256 * MIB,
-        pids: 64,
-    };
-    let intent = same
-        .map(|boot| boot.intent.clone())
-        .unwrap_or_else(|| NodeVmIntent {
-            sandbox: Uuid::new_v4(),
-            submission: Uuid::new_v4(),
-            generation: 1,
-            expires_at: created_at + chrono::TimeDelta::seconds(ttl),
-            host_cpu_millis: 500,
-            host_memory_mib: 544,
-        });
+    NodeVmLaunchRequest {
+        sandbox: Uuid::new_v4(),
+        generation: 1,
+        image: image.to_owned(),
+        created_at,
+        expires_at: created_at + chrono::TimeDelta::seconds(ttl),
+        resources: ResourceLimits {
+            cpu_millis: 500,
+            memory_bytes: 256 * MIB,
+            pids: 64,
+        },
+    }
+}
+
+async fn replace_holder(client: &Client, scope: &NodeVmScope, original: &NodeVmBoot) -> NodeVmBoot {
+    let intent = &original.intent;
     let pods = Api::<Pod>::namespaced(client.clone(), &scope.namespace);
     let pod = pods
         .create(
             &PostParams::default(),
-            &scope.reservation_pod(&intent).unwrap(),
+            &scope.reservation_pod(intent).unwrap(),
         )
         .await
         .unwrap();
     let uid = pod.uid().unwrap().parse().unwrap();
     let placement = tokio::time::timeout(Duration::from_secs(35), async {
         loop {
-            if let Some(receipt) = scope.observe(client, &intent, uid).await.unwrap() {
+            if let Some(receipt) = scope.observe(client, intent, uid).await.unwrap() {
                 break receipt;
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
@@ -136,12 +242,175 @@ async fn place(
     .await
     .unwrap();
     NodeVmBoot {
-        intent,
         placement,
-        image: cfg.image.clone(),
-        created_at: same.map_or(created_at, |boot| boot.created_at),
-        resources,
+        ..original.clone()
     }
+}
+
+async fn wait_boot(controller: &NodeVmController, sandbox: Uuid) -> NodeVmBoot {
+    tokio::time::timeout(Duration::from_secs(38), async {
+        loop {
+            let observed = controller.reconcile(sandbox).await.unwrap();
+            if let Some(boot) = observed.boot {
+                break boot.boot;
+            }
+            tokio::time::sleep(Duration::from_millis(140)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+async fn prebind_stop_cases(
+    controller: &NodeVmController,
+    journal: &NodeVmJournal,
+    pods: &Api<Pod>,
+    scope: &NodeVmScope,
+    image: &str,
+) {
+    let stopped = launch(image, 120);
+    let prepared = controller.prepare(&stopped).await.unwrap();
+    let withdrawn = controller.request_stop(stopped.sandbox).await.unwrap();
+    assert_eq!(withdrawn.phase, NodeVmReservationPhase::Withdrawn);
+    assert!(
+        controller
+            .reconcile(stopped.sandbox)
+            .await
+            .unwrap()
+            .boot
+            .is_none()
+    );
+    assert!(
+        !journal
+            .claim_reservation(&controller.scope_digest, stopped.sandbox)
+            .await
+            .unwrap()
+    );
+    assert!(
+        pods.get_opt(&reservation_name(prepared.intent.submission))
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let pending = launch(image, 120);
+    let prepared = controller.prepare(&pending).await.unwrap();
+    assert!(
+        journal
+            .claim_reservation(&controller.scope_digest, pending.sandbox)
+            .await
+            .unwrap()
+    );
+    controller.request_stop(pending.sandbox).await.unwrap();
+    let unknown = controller.reconcile(pending.sandbox).await.unwrap();
+    assert_eq!(
+        unknown.reservation.phase,
+        NodeVmReservationPhase::Submitting
+    );
+    assert!(unknown.reservation.stop_requested && unknown.boot.is_none());
+    // The authorized API write arrives after cancellation. The committed
+    // stop admits collection of the exact held Pod and forbids native boot.
+    let late = pods
+        .create(
+            &PostParams::default(),
+            &scope.reservation_pod(&prepared.intent).unwrap(),
+        )
+        .await
+        .unwrap();
+    release(controller, pending.sandbox).await;
+    assert!(pods.get_opt(&late.name_any()).await.unwrap().is_none());
+    assert!(matches!(
+        journal.read(pending.sandbox).await,
+        Err(NodeVmWorkerError::Missing)
+    ));
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable two-node kind cluster and loopback PostgreSQL"]
+async fn real_kind_firecracker_reservation_recovers_lost_post() {
+    let kube = crate::node_vm::tests::fixture_kube_config().await;
+    let client = Client::try_from(kube.clone()).unwrap();
+    let (scope, _, _) = fixture_config(&client, Uuid::new_v4()).await;
+    let node = scope
+        .eligible_nodes
+        .keys()
+        .find(|name| name.ends_with("-worker"))
+        .unwrap();
+    Api::<Node>::all(client.clone())
+        .patch(
+            node,
+            &PatchParams::default(),
+            &Patch::Merge(json!({"spec":{"unschedulable":true}})),
+        )
+        .await
+        .unwrap();
+    let url = PathBuf::from(env::var_os("GH_VM_FIXTURE_DATABASE_FILE").unwrap());
+    let first = fixture_pool(&url).await;
+    sqlx::raw_sql(NODE_VM_JOURNAL_SCHEMA)
+        .execute(&first)
+        .await
+        .unwrap();
+    let journal = NodeVmJournal::new(first.clone(), scope.installation)
+        .await
+        .unwrap();
+    let build = |journal| {
+        NodeVmController::new(journal, kube.clone(), kube.clone(), scope.clone()).unwrap()
+    };
+    let control = build(journal.clone());
+    let pods = Api::<Pod>::namespaced(client.clone(), &scope.namespace);
+    let image = format!("sha256:{}", "a".repeat(64));
+    prebind_stop_cases(&control, &journal, &pods, &scope, &image).await;
+    let input = launch(&image, 120);
+    let prepared = control.prepare(&input).await.unwrap();
+    let id = input.sandbox;
+    assert!(
+        journal
+            .claim_reservation(&control.scope_digest, id)
+            .await
+            .unwrap()
+    );
+    let lost = pods
+        .create(
+            &PostParams::default(),
+            &scope.reservation_pod(&prepared.intent).unwrap(),
+        )
+        .await
+        .unwrap();
+    let pod_uid: Uuid = lost.uid().unwrap().parse().unwrap();
+    assert!(control.reservation(id).await.unwrap().pod_uid.is_none());
+    drop((control, journal));
+    first.close().await;
+    let second = fixture_pool(&url).await;
+    let journal = NodeVmJournal::new(second.clone(), scope.installation)
+        .await
+        .unwrap();
+    let control = build(journal.clone());
+    let original = control.reconcile(id).await.unwrap();
+    assert_eq!(original.reservation.pod_uid, Some(pod_uid));
+    assert_eq!(original.reservation.phase, NodeVmReservationPhase::Recorded);
+    assert!(original.boot.is_none());
+    assert!(
+        !journal
+            .claim_reservation(&control.scope_digest, id)
+            .await
+            .unwrap()
+    );
+    control.request_stop(id).await.unwrap();
+    release(&control, id).await;
+    assert!(pods.get_opt(&lost.name_any()).await.unwrap().is_none());
+    assert!(matches!(
+        journal.read(id).await,
+        Err(NodeVmWorkerError::Missing)
+    ));
+    println!(
+        "FIRECRACKER_RESERVATION_EVIDENCE {}",
+        json!({
+            "postReplyNotRecorded": true, "originalPodUidRecovered": pod_uid, "noSecondPostGrant": true,
+            "withdrawnBeforeGrant": true, "latePostCollectedWithoutBoot": true,
+            "originalHeldPodRemovedAfterStop": true
+        })
+    );
+    second.close().await;
 }
 
 async fn request_holder_deletion(client: &Client, scope: &NodeVmScope, boot: &NodeVmBoot) -> Pod {
@@ -185,12 +454,15 @@ async fn clean_unbound_fixture(client: &Client, scope: &NodeVmScope, boot: &Node
     .unwrap();
 }
 
-async fn release(journal: &NodeVmJournal, client: &Client, scope: &NodeVmScope, boot: &NodeVmBoot) {
+async fn release(controller: &NodeVmController, sandbox: Uuid) {
     tokio::time::timeout(Duration::from_secs(20), async {
-        while !journal
-            .release_reservation(client, scope, boot.intent.sandbox)
+        while controller
+            .reconcile(sandbox)
             .await
             .unwrap()
+            .reservation
+            .phase
+            != NodeVmReservationPhase::Released
         {
             tokio::time::sleep(Duration::from_millis(120)).await;
         }
@@ -338,10 +610,20 @@ impl Tls {
 }
 
 async fn rpc(worker: &FirecrackerNodeRouter, boot: &NodeVmBoot, request: Value) -> Value {
+    let operation = request["method"].as_str().unwrap_or("unknown").to_owned();
     let request: AgentRequest = serde_json::from_value(request).unwrap();
-    let reply =
-        serde_json::to_value(worker.rpc(boot.intent.sandbox, &request).await.unwrap()).unwrap();
-    assert_eq!(reply["status"], "success", "{reply:?}");
+    let started = std::time::Instant::now();
+    let reply = worker
+        .rpc(boot.intent.sandbox, &request)
+        .await
+        .unwrap_or_else(|error| {
+            panic!(
+                "guest {operation} unconfirmed after {:?}: {error}",
+                started.elapsed()
+            )
+        });
+    let reply = serde_json::to_value(reply).unwrap();
+    assert_eq!(reply["status"], "success", "guest {operation}: {reply:?}");
     reply["data"].clone()
 }
 
@@ -396,7 +678,8 @@ fn verify_host_collection(cfg: &DriverConfig, boot: &NodeVmBoot, original: &Valu
 #[tokio::test]
 #[ignore = "requires a fresh two-node kind cluster, PostgreSQL and actual host-root KVM"]
 async fn real_kind_firecracker_node_boot() {
-    let client = crate::node_vm::tests::fixture_client().await;
+    let kube = crate::node_vm::tests::fixture_kube_config().await;
+    let client = Client::try_from(kube.clone()).unwrap();
     let cfg = DriverConfig::read(&PathBuf::from(
         env::var_os("GH_VM_FIXTURE_NATIVE_CONFIG").unwrap(),
     ))
@@ -407,13 +690,54 @@ async fn real_kind_firecracker_node_boot() {
         .execute(&pool)
         .await
         .unwrap();
-    let (scope, wrong_node, wrong_uid) = fixture_config(&client, &cfg).await;
+    let (scope, wrong_node, wrong_uid) = fixture_config(&client, cfg.installation_id).await;
     let journal = NodeVmJournal::new(pool.clone(), cfg.installation_id)
         .await
         .unwrap();
-    let boot = place(&client, &scope, &cfg, 240, None).await;
-    let id = boot.intent.sandbox;
-    journal.bind(&client, &scope, &boot).await.unwrap();
+    let control = |journal| {
+        NodeVmController::new(journal, kube.clone(), kube.clone(), scope.clone()).unwrap()
+    };
+    let controller = control(journal.clone());
+    let pods = Api::<Pod>::namespaced(client.clone(), &scope.namespace);
+    prebind_stop_cases(&controller, &journal, &pods, &scope, &cfg.image).await;
+
+    let original_request = launch(&cfg.image, 240);
+    let id = original_request.sandbox;
+    let takeover_pool = fixture_pool(&url).await;
+    let takeover = NodeVmJournal::new(takeover_pool.clone(), cfg.installation_id)
+        .await
+        .unwrap();
+    let peer = control(takeover.clone());
+    let (a, b) = tokio::join!(
+        controller.prepare(&original_request),
+        peer.prepare(&original_request)
+    );
+    let prepared = a.unwrap();
+    assert_eq!(b.unwrap().intent, prepared.intent);
+    let mut changed = original_request.clone();
+    changed.resources.cpu_millis += 1;
+    assert!(matches!(
+        peer.prepare(&changed).await,
+        Err(NodeVmWorkerError::Conflict)
+    ));
+    let (a, b) = tokio::join!(
+        journal.claim_reservation(&controller.scope_digest, id),
+        takeover.claim_reservation(&peer.scope_digest, id),
+    );
+    assert_ne!(a.unwrap(), b.unwrap());
+    let lost = pods
+        .create(
+            &PostParams::default(),
+            &scope.reservation_pod(&prepared.intent).unwrap(),
+        )
+        .await
+        .unwrap();
+    let old_uid: Uuid = lost.uid().unwrap().parse().unwrap();
+    assert!(peer.reservation(id).await.unwrap().pod_uid.is_none());
+    let boot = wait_boot(&peer, id).await;
+    assert_eq!(boot.placement.pod_uid, old_uid);
+    drop((peer, takeover));
+    takeover_pool.close().await;
     let wrong = NodeVmWorker::new(
         journal.clone(),
         client.clone(),
@@ -469,6 +793,7 @@ async fn real_kind_firecracker_node_boot() {
         &tls.node.pin,
     );
     let original = first.start(id).await.unwrap();
+    println!("node firecracker: original manager start confirmed");
     let original_native = record(&cfg, &boot);
     let execution = Uuid::new_v4();
     let script = "from pathlib import Path\nfrom time import sleep\nroot = Path('/workspace')\n\
@@ -499,11 +824,13 @@ async fn real_kind_firecracker_node_boot() {
     })
     .await
     .unwrap();
+    println!("node firecracker: guest command entered");
     listener.close().await;
-    drop((first, journal, wrong, rogue, wrong_pin));
+    drop((first, journal, controller, wrong, rogue, wrong_pin));
     pool.close().await;
     let pool = fixture_pool(&url).await;
     let journal = NodeVmJournal::new(pool, cfg.installation_id).await.unwrap();
+    let controller = control(journal.clone());
     let local = Arc::new(worker(journal.clone()));
     let listener = tls.listen(local.clone()).await;
     let second = tls.route(
@@ -515,6 +842,7 @@ async fn real_kind_firecracker_node_boot() {
     );
     assert_eq!(second.start(id).await.unwrap(), original);
     assert_eq!(record(&cfg, &boot)["process"], original_native["process"]);
+    println!("node firecracker: original VM confirmed after reconnect");
     assert_eq!(
         second.inspect(id).await.unwrap().state,
         ObservedState::Running
@@ -534,6 +862,7 @@ async fn real_kind_firecracker_node_boot() {
     )
     .await;
     assert_eq!(released["value"]["data_base64"], "MQ==");
+    println!("node firecracker: command release file verified");
     let mut last = Value::Null;
     let wait = tokio::time::timeout(Duration::from_secs(40), async {
         loop {
@@ -590,7 +919,7 @@ async fn real_kind_firecracker_node_boot() {
     ));
     assert!(matches!(second.collect(id).await, Err(RouteError::Denied)));
     assert!(second.start(id).await.is_err());
-    journal.request_stop(id).await.unwrap();
+    controller.request_stop(id).await.unwrap();
     let receipt = second.collect(id).await.unwrap();
     assert_eq!(
         receipt,
@@ -602,14 +931,17 @@ async fn real_kind_firecracker_node_boot() {
         }
     );
     verify_host_collection(&cfg, &boot, &original_native);
+    println!("node firecracker: original VMM and host resources verified absent");
     assert_eq!(second.collect(id).await.unwrap(), receipt);
-    release(&journal, &client, &scope, &boot).await;
-    let replacement = place(&client, &scope, &cfg, 240, Some(&boot)).await;
+    release(&controller, id).await;
+    let replacement = replace_holder(&client, &scope, &boot).await;
     assert_ne!(replacement.placement.pod_uid, boot.placement.pod_uid);
-    assert!(matches!(
-        journal.bind(&client, &scope, &replacement).await,
-        Err(NodeVmWorkerError::Conflict)
-    ));
+    let retained = controller.reconcile(id).await.unwrap();
+    assert_eq!(retained.reservation.phase, NodeVmReservationPhase::Released);
+    assert_eq!(
+        retained.boot.unwrap().boot.placement.pod_uid,
+        boot.placement.pod_uid
+    );
     assert!(
         journal
             .release_reservation(&client, &scope, id)
@@ -627,15 +959,19 @@ async fn real_kind_firecracker_node_boot() {
     );
     clean_unbound_fixture(&client, &scope, &replacement).await;
 
-    let unused = place(&client, &scope, &cfg, 120, None).await;
-    journal.bind(&client, &scope, &unused).await.unwrap();
+    let unused = launch(&cfg.image, 120);
+    controller.prepare(&unused).await.unwrap();
+    let unused = wait_boot(&controller, unused.sandbox).await;
     let pin = local.local_scope(&unused).unwrap();
     let prepared = journal
         .mutate(unused.intent.sandbox, Mutation::Start(&pin))
         .await
         .unwrap();
     let late = prepared.boot.native().unwrap();
-    journal.request_stop(unused.intent.sandbox).await.unwrap();
+    controller
+        .request_stop(unused.intent.sandbox)
+        .await
+        .unwrap();
     assert_eq!(
         second.collect(unused.intent.sandbox).await.unwrap(),
         FixedBootClosure::UnstartedFenced
@@ -649,10 +985,11 @@ async fn real_kind_firecracker_node_boot() {
             .unwrap()
             .is_none()
     );
-    release(&journal, &client, &scope, &unused).await;
+    release(&controller, unused.intent.sandbox).await;
 
-    let expiring = place(&client, &scope, &cfg, 120, None).await;
-    journal.bind(&client, &scope, &expiring).await.unwrap();
+    let expiring = launch(&cfg.image, 120);
+    controller.prepare(&expiring).await.unwrap();
+    let expiring = wait_boot(&controller, expiring.sandbox).await;
     let ttl = expiring.intent.sandbox;
     let pin = local.local_scope(&expiring).unwrap();
     let pending = journal.mutate(ttl, Mutation::Start(&pin)).await.unwrap();
@@ -671,12 +1008,15 @@ async fn real_kind_firecracker_node_boot() {
         .to_std()
         .unwrap_or_default();
     tokio::time::sleep(remaining + Duration::from_millis(150)).await;
+    let stopped = controller.reconcile(ttl).await.unwrap();
+    assert!(stopped.reservation.stop_requested);
+    assert_eq!(stopped.reservation.phase, NodeVmReservationPhase::Recorded);
     assert!(matches!(
         local.collect_expired(ttl).await.unwrap(),
         FixedBootClosure::NativeCollected { .. }
     ));
     verify_host_collection(&cfg, &expiring, &original_ttl);
-    release(&journal, &client, &scope, &expiring).await;
+    release(&controller, ttl).await;
     listener.close().await;
     assert_eq!(second.collect(id).await.unwrap(), receipt);
 
@@ -698,6 +1038,8 @@ async fn real_kind_firecracker_node_boot() {
             "unregisteredControllerRefused": true, "wrongNodeCertificateRefused": true,
             "reservationHeldUntilNativeReceipt": true, "replacementReservationUntouched": true,
             "receiptRecoveredWithNodeOffline": true,
+            "singleKubernetesPostGrant": true, "originalReservationAfterLostReply": true,
+            "unsubmittedWithdrawn": true, "lateReservationReleasedWithoutNativeBoot": true,
             "originalCollected": true, "ttlCollected": true,
         })
     );
