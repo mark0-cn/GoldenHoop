@@ -98,6 +98,13 @@ impl NodeVmScope {
     /// Builds an unbound, inert Pod for the trusted placement writer. A durable
     /// caller must pin the UID returned by Kubernetes before dispatching a VM.
     pub fn reservation_pod(&self, intent: &NodeVmIntent) -> Result<Pod, NodeVmPlacementError> {
+        if intent.expires_at <= Utc::now() {
+            return Err(NodeVmPlacementError::Intent);
+        }
+        self.reservation_shape(intent)
+    }
+
+    fn reservation_shape(&self, intent: &NodeVmIntent) -> Result<Pod, NodeVmPlacementError> {
         if !dns_name(&self.namespace)
             || self.namespace.len() > 63
             || self.namespace.contains('.')
@@ -118,7 +125,6 @@ impl NodeVmScope {
             || !nonnil(intent.sandbox)
             || !nonnil(intent.submission)
             || intent.generation == 0
-            || intent.expires_at <= Utc::now()
             || !(1..=8000).contains(&intent.host_cpu_millis)
             || !(128..=32768).contains(&intent.host_memory_mib)
         {
@@ -241,53 +247,11 @@ impl NodeVmScope {
             .as_deref()
             .ok_or(NodeVmPlacementError::Intent)?;
         let pod = pods.get(name).await?;
-        let Some(spec) = pod.spec.as_ref() else {
-            return Err(wrong);
-        };
-        let Some(required) = expected.spec.as_ref() else {
-            return Err(wrong);
-        };
-        let spec_matches = expected
-            .metadata
-            .labels
-            .iter()
-            .flatten()
-            .all(|(key, value)| {
-                pod.metadata
-                    .labels
-                    .as_ref()
-                    .and_then(|labels| labels.get(key))
-                    == Some(value)
-            })
-            && spec.node_selector == required.node_selector
-            && spec.affinity == required.affinity
-            && spec.scheduler_name == required.scheduler_name
-            && spec.security_context == required.security_context
-            && spec.restart_policy == required.restart_policy
-            && spec.automount_service_account_token == Some(false)
-            && spec.enable_service_links == Some(false)
-            && !spec.host_network.unwrap_or(false)
-            && !spec.host_pid.unwrap_or(false)
-            && !spec.host_ipc.unwrap_or(false)
-            && spec.runtime_class_name.is_none()
-            && spec.resources.is_none()
-            && spec.overhead.as_ref().is_none_or(BTreeMap::is_empty)
-            && spec.volumes.as_ref().is_none_or(Vec::is_empty)
-            && spec.init_containers.as_ref().is_none_or(Vec::is_empty)
-            && spec.ephemeral_containers.as_ref().is_none_or(Vec::is_empty)
-            && spec.containers == required.containers;
-        if object_uid(pod.metadata.uid.as_deref()) != Some(pod_uid)
-            || pod.metadata.deletion_timestamp.is_some()
-            || !pod
-                .metadata
-                .finalizers
-                .iter()
-                .flatten()
-                .any(|f| f == RESERVATION_HOLD)
-            || !spec_matches
+        if reservation_uid(&pod, &expected)? != pod_uid || pod.metadata.deletion_timestamp.is_some()
         {
             return Err(wrong);
         }
+        let spec = pod.spec.as_ref().ok_or(NodeVmPlacementError::Ownership)?;
         let Some(node) = spec.node_name.as_ref().filter(|value| !value.is_empty()) else {
             return Ok(None);
         };
@@ -309,6 +273,21 @@ impl NodeVmScope {
         if !confirmed {
             return Ok(None);
         }
+        self.node_placement(read_client, intent, pod_uid, &pod, node, *node_uid)
+            .await
+            .map(Some)
+    }
+
+    async fn node_placement(
+        &self,
+        read_client: &Client,
+        intent: &NodeVmIntent,
+        pod_uid: Uuid,
+        pod: &Pod,
+        node: &str,
+        node_uid: Uuid,
+    ) -> Result<NodeVmPlacement, NodeVmPlacementError> {
+        let wrong = NodeVmPlacementError::Ownership;
         let original = Api::<Node>::all(read_client.clone()).get(node).await?;
         let labels = original
             .metadata
@@ -319,7 +298,7 @@ impl NodeVmScope {
             .status
             .as_ref()
             .ok_or(NodeVmPlacementError::Ownership)?;
-        if object_uid(original.metadata.uid.as_deref()) != Some(*node_uid)
+        if object_uid(original.metadata.uid.as_deref()) != Some(node_uid)
             || original.metadata.deletion_timestamp.is_some()
             || labels.get(POOL_LABEL) != Some(&self.pool)
             || original
@@ -344,12 +323,13 @@ impl NodeVmScope {
         let version = pod
             .metadata
             .resource_version
+            .clone()
             .filter(|v| !v.is_empty())
             .ok_or(NodeVmPlacementError::Ownership)?;
         if intent.expires_at <= Utc::now() {
             return Err(NodeVmPlacementError::Intent);
         }
-        Ok(Some(NodeVmPlacement {
+        Ok(NodeVmPlacement {
             installation: self.installation,
             sandbox: intent.sandbox,
             submission: intent.submission,
@@ -357,11 +337,58 @@ impl NodeVmScope {
             namespace_uid: self.namespace_uid,
             pod_uid,
             pod_resource_version: version,
-            node: node.clone(),
-            node_uid: *node_uid,
+            node: node.to_owned(),
+            node_uid,
             node_boot_id,
-        }))
+        })
     }
+}
+
+fn reservation_uid(pod: &Pod, expected: &Pod) -> Result<Uuid, NodeVmPlacementError> {
+    let spec = pod.spec.as_ref().ok_or(NodeVmPlacementError::Ownership)?;
+    let required = expected.spec.as_ref().ok_or(NodeVmPlacementError::Intent)?;
+    let spec_matches = expected
+        .metadata
+        .labels
+        .iter()
+        .flatten()
+        .all(|(key, value)| {
+            pod.metadata
+                .labels
+                .as_ref()
+                .and_then(|labels| labels.get(key))
+                == Some(value)
+        })
+        && spec.node_selector == required.node_selector
+        && spec.affinity == required.affinity
+        && spec.scheduler_name == required.scheduler_name
+        && spec.security_context == required.security_context
+        && spec.restart_policy == required.restart_policy
+        && spec.automount_service_account_token == Some(false)
+        && spec.enable_service_links == Some(false)
+        && !spec.host_network.unwrap_or(false)
+        && !spec.host_pid.unwrap_or(false)
+        && !spec.host_ipc.unwrap_or(false)
+        && spec.runtime_class_name.is_none()
+        && spec.resources.is_none()
+        && spec.overhead.as_ref().is_none_or(BTreeMap::is_empty)
+        && spec.volumes.as_ref().is_none_or(Vec::is_empty)
+        && spec.init_containers.as_ref().is_none_or(Vec::is_empty)
+        && spec.ephemeral_containers.as_ref().is_none_or(Vec::is_empty)
+        && spec.containers == required.containers;
+    if pod.metadata.name != expected.metadata.name
+        || pod.metadata.namespace != expected.metadata.namespace
+        || !pod
+            .metadata
+            .finalizers
+            .iter()
+            .flatten()
+            .any(|f| f == RESERVATION_HOLD)
+        || !spec_matches
+    {
+        return Err(NodeVmPlacementError::Ownership);
+    }
+    object_uid(pod.metadata.uid.as_deref()).ok_or(NodeVmPlacementError::Ownership)
 }
 
 fn reservation_name(submission: Uuid) -> String {

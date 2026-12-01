@@ -19,6 +19,10 @@ async fn real_kind_places_only_on_the_registered_node() {
 }
 
 pub(super) async fn fixture_client() -> Client {
+    Client::try_from(fixture_kube_config().await).unwrap()
+}
+
+pub(super) async fn fixture_kube_config() -> Config {
     let context = env::var("GH_VM_FIXTURE_CONTEXT").unwrap();
     assert!(context.starts_with("kind-gh-m5-vm-"));
     let kubeconfig = Kubeconfig::read_from(env::var("GH_VM_FIXTURE_KUBECONFIG").unwrap()).unwrap();
@@ -32,7 +36,7 @@ pub(super) async fn fixture_client() -> Client {
         .unwrap();
     assert_eq!(config.cluster_url.host(), Some("127.0.0.1"));
     crate::reservation::configure_kube_tls();
-    Client::try_from(config).unwrap()
+    config
 }
 
 async fn verify(client: Client) {

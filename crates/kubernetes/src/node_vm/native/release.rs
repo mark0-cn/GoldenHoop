@@ -24,72 +24,80 @@ impl NodeVmJournal {
         {
             return Err(NodeVmWorkerError::Ownership);
         }
-        tokio::time::timeout(KUBERNETES_BUDGET, async {
-            let namespace = Api::<Namespace>::all(writer.clone())
-                .get(&scope.namespace)
-                .await
-                .map_err(NodeVmPlacementError::from)?;
-            if object_uid(namespace.metadata.uid.as_deref()) != Some(placement.namespace_uid) {
-                return Err(NodeVmWorkerError::Ownership);
-            }
-            let pods = Api::<Pod>::namespaced(writer.clone(), &scope.namespace);
-            let name = reservation_name(placement.submission);
-            let Some(pod) = pods
-                .get_opt(&name)
-                .await
-                .map_err(NodeVmPlacementError::from)?
-            else {
-                return Ok(true);
-            };
-            let uid =
-                object_uid(pod.metadata.uid.as_deref()).ok_or(NodeVmWorkerError::Ownership)?;
-            if uid != placement.pod_uid {
-                return Ok(true);
-            }
-            let version = pod
-                .metadata
-                .resource_version
-                .filter(|value| !value.is_empty())
-                .ok_or(NodeVmWorkerError::Ownership)?;
-            if pod.metadata.deletion_timestamp.is_none() {
-                original_write(
-                    pods.delete(
-                        &name,
-                        &DeleteParams {
-                            preconditions: Some(Preconditions {
-                                uid: Some(placement.pod_uid.to_string()),
-                                resource_version: Some(version),
-                            }),
-                            ..Default::default()
-                        },
-                    )
-                    .await,
-                )?;
-                return Ok(false);
-            }
-            let mut finalizers = pod.metadata.finalizers.unwrap_or_default();
-            if finalizers.iter().any(|f| f == RESERVATION_HOLD) {
-                finalizers.retain(|f| f != RESERVATION_HOLD);
-                original_write(
-                    pods.patch(
-                        &name,
-                        &PatchParams::default(),
-                        &Patch::Merge(json!({
-                            "metadata": {
-                                "uid":placement.pod_uid,
-                                "resourceVersion": version,
-                                "finalizers": finalizers
-                            }
-                        })),
-                    )
-                    .await,
-                )?;
-            }
-            Ok(false)
-        })
-        .await
-        .map_err(|_| NodeVmWorkerError::Unconfirmed)?
+        release_original_pod(writer, scope, placement.submission, placement.pod_uid).await
     }
+}
+
+pub(super) async fn release_original_pod(
+    writer: &Client,
+    scope: &NodeVmScope,
+    submission: Uuid,
+    expected_uid: Uuid,
+) -> Result<bool, NodeVmWorkerError> {
+    tokio::time::timeout(KUBERNETES_BUDGET, async {
+        let namespace = Api::<Namespace>::all(writer.clone())
+            .get(&scope.namespace)
+            .await
+            .map_err(NodeVmPlacementError::from)?;
+        if object_uid(namespace.metadata.uid.as_deref()) != Some(scope.namespace_uid) {
+            return Err(NodeVmWorkerError::Ownership);
+        }
+        let pods = Api::<Pod>::namespaced(writer.clone(), &scope.namespace);
+        let name = reservation_name(submission);
+        let Some(pod) = pods
+            .get_opt(&name)
+            .await
+            .map_err(NodeVmPlacementError::from)?
+        else {
+            return Ok(true);
+        };
+        let uid = object_uid(pod.metadata.uid.as_deref()).ok_or(NodeVmWorkerError::Ownership)?;
+        if uid != expected_uid {
+            return Ok(true);
+        }
+        let version = pod
+            .metadata
+            .resource_version
+            .filter(|value| !value.is_empty())
+            .ok_or(NodeVmWorkerError::Ownership)?;
+        if pod.metadata.deletion_timestamp.is_none() {
+            original_write(
+                pods.delete(
+                    &name,
+                    &DeleteParams {
+                        preconditions: Some(Preconditions {
+                            uid: Some(expected_uid.to_string()),
+                            resource_version: Some(version),
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .await,
+            )?;
+            return Ok(false);
+        }
+        let mut finalizers = pod.metadata.finalizers.unwrap_or_default();
+        if finalizers.iter().any(|f| f == RESERVATION_HOLD) {
+            finalizers.retain(|f| f != RESERVATION_HOLD);
+            original_write(
+                pods.patch(
+                    &name,
+                    &PatchParams::default(),
+                    &Patch::Merge(json!({
+                        "metadata": {
+                            "uid":expected_uid,
+                            "resourceVersion": version,
+                            "finalizers": finalizers
+                        }
+                    })),
+                )
+                .await,
+            )?;
+        }
+        Ok(false)
+    })
+    .await
+    .map_err(|_| NodeVmWorkerError::Unconfirmed)?
 }
 
 fn original_write<T>(result: Result<T, kube::Error>) -> Result<(), NodeVmWorkerError> {

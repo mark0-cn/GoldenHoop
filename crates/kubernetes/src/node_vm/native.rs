@@ -21,13 +21,17 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 
+mod controller;
 mod journal;
 mod release;
+mod request;
 #[cfg(test)]
 mod tests;
 
+pub use controller::{NodeVmController, NodeVmProgress};
 use journal::Mutation;
 pub use journal::{NODE_VM_JOURNAL_SCHEMA, NodeVmJournal, NodeVmPhase, NodeVmRecord};
+pub use request::{NodeVmLaunchRequest, NodeVmReservation, NodeVmReservationPhase};
 
 const MIB: u64 = 1024 * 1024;
 const HOLDER_MEMORY_MIB: u32 = 16;

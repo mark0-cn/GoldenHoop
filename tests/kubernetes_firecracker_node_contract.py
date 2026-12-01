@@ -12,6 +12,7 @@ from postgres_metadata_contract import PostgresFixture
 
 NODE_IMAGE = "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"
 TEST = "node_vm::native::tests::real_kind_firecracker_node_boot"
+POSTGRES_TEST = "node_vm::native::tests::real_postgres_serializes_create_and_stop"
 
 
 def run(argv, *, timeout=20, env=None):
@@ -102,11 +103,16 @@ def suite(binary, boot, fixture, kind, test_binary, source):
         pg.start()
         pg.query("CREATE DATABASE goldenhoop_fixture OWNER gh_control", "postgres", "postgres")
         private_file(credential, pg.url.replace("/gh_control?", "/goldenhoop_fixture?"))
+        test_env = {**env, "GH_VM_FIXTURE_CONTEXT": "kind-" + cluster,
+                    "GH_VM_FIXTURE_KUBECONFIG": str(kubeconfig), "GH_VM_FIXTURE_HOLDER_IMAGE": holder,
+                    "GH_VM_FIXTURE_NATIVE_CONFIG": str(config), "GH_VM_FIXTURE_DATABASE_FILE": str(credential)}
+        postgres_out = run([str(test_binary), "--exact", POSTGRES_TEST, "--ignored", "--nocapture"],
+                           timeout=40, env=test_env)
+        (serialized,) = [json.loads(line.removeprefix("FIRECRACKER_POSTGRES_EVIDENCE "))
+                         for line in postgres_out.splitlines() if line.startswith("FIRECRACKER_POSTGRES_EVIDENCE ")]
+        record["postgresJournal"] = serialized
         manager.start()
-        out = run([str(test_binary), "--exact", TEST, "--ignored", "--nocapture"], timeout=420,
-                  env={**env, "GH_VM_FIXTURE_CONTEXT": "kind-" + cluster,
-                       "GH_VM_FIXTURE_KUBECONFIG": str(kubeconfig), "GH_VM_FIXTURE_HOLDER_IMAGE": holder,
-                       "GH_VM_FIXTURE_NATIVE_CONFIG": str(config), "GH_VM_FIXTURE_DATABASE_FILE": str(credential)})
+        out = run([str(test_binary), "--exact", TEST, "--ignored", "--nocapture"], timeout=420, env=test_env)
         (data,) = [json.loads(line.removeprefix("FIRECRACKER_NODE_EVIDENCE ")) for line in out.splitlines()
                    if line.startswith("FIRECRACKER_NODE_EVIDENCE ")]
         record.update(result="passed", node=data)
@@ -115,12 +121,22 @@ def suite(binary, boot, fixture, kind, test_binary, source):
     finally:
         cleanup_errors = []
         try:
-            assert not manager.close(), manager.diagnostics()
             native = Path(cfg["data_root"])
+            def current_records():
+                return [json.loads(path.read_bytes()) for path in (native / "records").glob("*.json")]
+            original = current_records()
+            stop_warning = manager.close()
+            if stop_warning:
+                record["nativeManagerStopWarning"] = redact(stop_warning)
             if native.exists():
                 assert not list((native / "vm").iterdir())
-                assert all(json.loads(path.read_bytes())["phase"] == "collected"
-                           for path in (native / "records").glob("*.json"))
+                current = current_records()
+                assert all(item["phase"] == "collected" for item in current)
+                for item in [*original, *current]:
+                    observation = manager.observe(item)
+                    assert not any(observation["paths"].values()), observation
+                    assert all(not actor.get("identity_start_matches", actor["present"])
+                               for actor in observation["processes"].values()), observation
             record["native_manager_collected"] = True
         except Exception as error:
             cleanup_errors.append(redact(str(error)))

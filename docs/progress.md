@@ -1,5 +1,41 @@
 # Progress
 
+The Firecracker controller now writes the stable submission, image,
+resources and absolute deadline before granting the Kubernetes create.
+A replacement controller can observe the held Pod by deterministic name
+and record its original UID. It cannot obtain a second grant or bind a
+different UID. A cancellation before the grant withdraws the request;
+after a grant, a late original Pod is released without binding if stop
+won the database lock. The same transaction requests native collection
+if binding won first. An uncertain create with an unobserved Pod remains
+pending.
+
+The [real PostgreSQL test](evidence/m5-kubernetes-firecracker-create-postgres.json)
+used independent connection pools. It granted exactly one submit,
+rejected a different Pod UID and scope, and moved an original boot into
+collection when binding won the race with cancellation. A late bind and
+another grant both failed. The owned database and test containers and
+their temporary credential directory were collected.
+
+The [real kind and PostgreSQL test](evidence/m5-kubernetes-firecracker-create-kind.json)
+sent the original Kubernetes POST without recording its reply. A new
+database connection recovered the same Pod UID and could not obtain
+another create grant. It also collected a held Pod that arrived after
+cancellation and verified the native boot row never existed. The owned
+nodes, volumes, backends and temporary access files were absent afterward.
+
+The [authenticated node run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46593651795)
+refused an unregistered controller and a mismatched node certificate,
+then started a real VM over the registered route. It failed on a native
+manager exchange deadline during a guest operation.
+The [exact report](evidence/m5-kubernetes-firecracker-46593651795-failed.json)
+confirms the node cluster and PostgreSQL were removed, but did not
+establish complete native cleanup. The next run uses the optimized builds
+already used by the local Firecracker acceptance and logs the precise
+guest operation and elapsed time. If the manager stop reply is missing,
+the fixture verifies each original process epoch, jail and cgroup after
+the signal fallback before removing its files.
+
 The Firecracker worker has a private mutual TLS route. The controller
 reads the exact node from the journal and verifies its TLS name and leaf
 certificate. The node verifies the controller pin and exact placement.

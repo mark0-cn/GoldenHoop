@@ -55,8 +55,8 @@ pub struct NodeVmRecord {
 
 #[derive(Clone)]
 pub struct NodeVmJournal {
-    pool: PgPool,
-    installation: Uuid,
+    pub(super) pool: PgPool,
+    pub(super) installation: Uuid,
 }
 
 pub(super) enum Mutation<'a> {
@@ -88,6 +88,9 @@ impl NodeVmJournal {
                 .bind(Uuid::nil())
                 .execute(&pool)
                 .await?;
+            sqlx::query("SELECT phase FROM goldenhoop_kube_firecracker_requests_v1 LIMIT 0")
+                .execute(&pool)
+                .await?;
             Ok(Self { pool, installation })
         })
         .await
@@ -97,47 +100,46 @@ impl NodeVmJournal {
         self.installation
     }
 
-    /// Record the original live placement. The first binding wins, including
-    /// when another control process tries to bind a same-name replacement.
-    pub async fn bind(
+    /// Call only with the prepared reservation row locked. No boot may be
+    /// recorded after that row has committed a stop request.
+    pub(super) async fn insert_boot(
         &self,
-        reader: &Client,
-        scope: &NodeVmScope,
+        tx: &mut Transaction<'_, Postgres>,
         boot: &NodeVmBoot,
     ) -> Result<NodeVmRecord, NodeVmWorkerError> {
         boot.validate()?;
         if boot.placement.installation != self.installation {
             return Err(NodeVmWorkerError::Ownership);
         }
-        boot.verify_live(reader, scope).await?;
         let sandbox = boot.intent.sandbox;
-        db(async {
-            let mut tx = self.synchronous().await?;
-            sqlx::query(
-                "INSERT INTO goldenhoop_kube_firecracker_boots_v1
+        sqlx::query(
+            "INSERT INTO goldenhoop_kube_firecracker_boots_v1
                             (installation_id, sandbox_id, submission_id, boot)
                          VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
-            )
-            .bind(self.installation)
-            .bind(sandbox)
-            .bind(boot.intent.submission)
-            .bind(Json(boot))
-            .execute(&mut *tx)
-            .await?;
-            let row = self.lock(&mut tx, sandbox).await.map_err(|error| {
-                if matches!(error, NodeVmWorkerError::Missing) {
-                    NodeVmWorkerError::Conflict
-                } else {
-                    error
-                }
-            })?;
-            if &row.boot != boot {
-                return Err(NodeVmWorkerError::Conflict);
+        )
+        .bind(self.installation)
+        .bind(sandbox)
+        .bind(boot.intent.submission)
+        .bind(Json(boot))
+        .execute(&mut **tx)
+        .await?;
+        let row = self.lock(tx, sandbox).await.map_err(|error| {
+            if matches!(error, NodeVmWorkerError::Missing) {
+                NodeVmWorkerError::Conflict
+            } else {
+                error
             }
-            tx.commit().await?;
-            Ok(row)
-        })
-        .await
+        })?;
+        if row.boot.intent != boot.intent
+            || row.boot.image != boot.image
+            || row.boot.resources != boot.resources
+            || row.boot.created_at != boot.created_at
+            || row.boot.placement.pod_uid != boot.placement.pod_uid
+            || row.boot.placement.namespace_uid != boot.placement.namespace_uid
+        {
+            return Err(NodeVmWorkerError::Conflict);
+        }
+        Ok(row)
     }
 
     pub async fn read(&self, sandbox: Uuid) -> Result<NodeVmRecord, NodeVmWorkerError> {
@@ -157,7 +159,7 @@ impl NodeVmJournal {
         self.mutate(sandbox, Mutation::Stop).await
     }
 
-    async fn synchronous(&self) -> Result<Transaction<'_, Postgres>, NodeVmWorkerError> {
+    pub(super) async fn synchronous(&self) -> Result<Transaction<'_, Postgres>, NodeVmWorkerError> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("SET LOCAL synchronous_commit = 'on'")
             .execute(&mut *tx)
@@ -311,7 +313,7 @@ fn valid_collection(
     }
 }
 
-async fn db<T>(
+pub(super) async fn db<T>(
     operation: impl Future<Output = Result<T, NodeVmWorkerError>>,
 ) -> Result<T, NodeVmWorkerError> {
     tokio::time::timeout(Duration::from_secs(10), operation)

@@ -20,6 +20,8 @@ permissions:
   contents: read
 env:
   CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+  CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
   NODE_IMAGE: goldenhoop-m5-node-rootfs:${{ github.run_id }}-${{ github.run_attempt }}
   NODE_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
 jobs:
@@ -44,8 +46,8 @@ jobs:
           fi
           sudo -n test -c /dev/vhost-vsock
           cargo clippy --locked -p goldenhoop-kubernetes --features node-firecracker --all-targets -- -D warnings
-          cargo build --locked -p goldenhoop-firecracker
-          binary=$(cargo test --locked -p goldenhoop-kubernetes --features node-firecracker --lib --no-run --message-format=json |
+          cargo build --locked --release -p goldenhoop-firecracker
+          binary=$(cargo test --locked --release -p goldenhoop-kubernetes --features node-firecracker --lib --no-run --message-format=json |
             jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "goldenhoop_kubernetes" and .executable != null) | .executable')
           test -x "$binary"
           echo "GH_NODE_TEST_BINARY=$binary" >> "$GITHUB_ENV"
@@ -67,7 +69,7 @@ jobs:
           (cd "$scratch"; echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c -)
           chmod 0755 "$scratch/kind"
           sudo -n python3 -B tests/firecracker_guest_contract.py \
-            --source-commit "$GITHUB_SHA" --binary "$PWD/target/debug/goldenhoop-firecracker" \
+            --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" \
             --image "$NODE_IMAGE" --owner "$NODE_OWNER" --kind "$scratch/kind" \
             --kubernetes-node-worker-test "$GH_NODE_TEST_BINARY" \
             --output "$PWD/evidence/kubernetes-firecracker-native.json"

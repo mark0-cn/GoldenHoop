@@ -67,8 +67,9 @@ pub use node_route::{NodeInventory, NodeRoute, NodeRouter, NodeWorker, RouteErro
     feature = "node-firecracker"
 ))]
 pub use node_vm::native::{
-    NODE_VM_JOURNAL_SCHEMA, NodeVmBoot, NodeVmJournal, NodeVmPhase, NodeVmRecord, NodeVmWorker,
-    NodeVmWorkerError,
+    NODE_VM_JOURNAL_SCHEMA, NodeVmBoot, NodeVmController, NodeVmJournal, NodeVmLaunchRequest,
+    NodeVmPhase, NodeVmProgress, NodeVmRecord, NodeVmReservation, NodeVmReservationPhase,
+    NodeVmWorker, NodeVmWorkerError,
 };
 pub use node_vm::{NodeVmIntent, NodeVmPlacement, NodeVmPlacementError, NodeVmScope};
 #[cfg(target_os = "linux")]
