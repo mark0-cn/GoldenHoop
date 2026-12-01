@@ -378,7 +378,7 @@ async fn wait_agent(child: &mut Child) -> io::Result<()> {
             let reply = read_frame(&mut stream, MAX_AGENT_FRAME).await?;
             match serde_json::from_slice::<AgentReply>(&reply)? {
                 AgentReply::Success(AgentResponse::Pong { version })
-                    if version == env!("CARGO_PKG_VERSION") =>
+                    if version == goldenhoop_protocol::AGENT_WIRE_ID =>
                 {
                     Ok(())
                 }
@@ -465,7 +465,7 @@ async fn proxy(
             agent_pid: pid,
             host_cid: 2,
             no_new_privileges: unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) } == 1,
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: goldenhoop_firecracker::control::GUEST_CONTROL_WIRE_ID.into(),
             volumes: volumes
                 .as_ref()
                 .map(|mounted| mounted.observe())

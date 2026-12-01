@@ -96,6 +96,11 @@ and VM artifacts, policy, and systemd unit. It does not move live guests
 or Firecracker snapshots; Firecracker tracks
 [guest disk consistency separately from VM snapshot compatibility](https://github.com/firecracker-microvm/firecracker/blob/main/docs/snapshotting/versioning.md).
 
+The old and replacement managers still require the exact private agent
+and guest-init compatibility identifiers for the pinned guest. A product
+version change keeps those identifiers when the contracts are unchanged.
+`goldenhoop-agent --version` still reports the agent's release version.
+
 Keep both checksummed versions at separate root-owned executable paths.
 Keep the old configuration available and create a root-owned copy that
 changes only `supervisor.path`, `supervisor.size` and

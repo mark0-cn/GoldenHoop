@@ -343,7 +343,7 @@ impl KubernetesFirecrackerDriver {
                 .await
             {
                 Ok(AgentReply::Success(AgentResponse::Pong { version }))
-                    if version == env!("CARGO_PKG_VERSION") =>
+                    if version == goldenhoop_protocol::AGENT_WIRE_ID =>
                 {
                     Ok(())
                 }

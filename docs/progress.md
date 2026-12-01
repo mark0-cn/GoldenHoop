@@ -47,6 +47,18 @@ and 33 Windows tests, including the 17 previously failing Firecracker
 cases. Two dedicated hardware tests remained ignored locally. The
 temporary Linux test container was removed.
 
+The installed upgrade keeps the guest and its artifact pins while it
+replaces the supervisor. The pinned previous supervisor expects the
+original versions in the private agent Ping and guest-init Info
+messages. Keep those exact compatibility identifiers separate from
+the product version while both wire contracts are unchanged. A built
+Linux agent reported `1.0.0` from its CLI and returned the exact original
+Ping response over its private Unix socket. Seven protocol tests and
+the Linux guest-init, Firecracker, and Kubernetes build checks passed,
+including the enabled Kubernetes runtime and node Firecracker targets.
+Owned test containers were removed. Actual KVM startup and upgrade
+remain part of combined acceptance.
+
 The Kubernetes operator now includes a server-side NVIDIA admission
 check. [Kind v1.36.4](evidence/kubernetes-nvidia-admission-kind.json)
 verified all eight outcomes, including rejection of device changes

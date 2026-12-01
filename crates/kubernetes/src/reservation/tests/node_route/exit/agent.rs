@@ -36,7 +36,7 @@ pub(super) async fn verify(
         AgentResponse::Pong { version } => version,
         other => panic!("expected the actual agent protocol: {other:?}"),
     };
-    assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(version, goldenhoop_protocol::AGENT_WIRE_ID);
     if let Some(tasks) = task_limit {
         let pid = native["info"]["pid"].as_u64().unwrap().to_string();
         let sandbox = native["info"]["sandboxID"].as_str().unwrap();
