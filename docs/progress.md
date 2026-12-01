@@ -1,5 +1,17 @@
 # Progress
 
+Firecracker has a private Kubernetes placement reader. An inert Pod holds
+the host CPU and memory charge; required affinity restricts scheduling to
+registered nodes in the administrator's pool. The receipt pins the
+original namespace, Pod, Node and observed boot IDs. In a real two-node
+[kind run](evidence/m5-kubernetes-firecracker-placement-kind.json), the
+scheduler left the reservation unbound while the registered node was
+cordoned even though the other available node shared its pool label. It
+placed the reservation after uncordon. The reader refused a different
+Node UID, a same-name replacement Pod, and an altered Pod resource budget.
+Both owned nodes and their volumes and kubeconfig were removed. The
+placement reader does not yet dispatch or collect Firecracker VMs.
+
 The [public Kata hardware gate](https://github.com/mark0-cn/GoldenHoop/actions/runs/46579946163)
 passed on exact source `951b0e0`. At 35 seconds after requesting deletion,
 the original Pod was already absent from the API, but one original CRI

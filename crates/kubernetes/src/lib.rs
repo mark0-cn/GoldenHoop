@@ -19,6 +19,7 @@ mod network;
 mod node_exec;
 #[cfg(target_os = "linux")]
 mod node_route;
+mod node_vm;
 mod operator;
 mod rbac;
 mod reservation;
@@ -54,6 +55,7 @@ pub use node_exec::{NodeCommand, NodeExecError, NodeExit, execute_on_node};
 pub use node_route::KataNodeConfiguration;
 #[cfg(target_os = "linux")]
 pub use node_route::{NodeInventory, NodeRoute, NodeRouter, NodeWorker, RouteError};
+pub use node_vm::{NodeVmIntent, NodeVmPlacement, NodeVmPlacementError, NodeVmScope};
 #[cfg(target_os = "linux")]
 pub use operator::run_operator_with_node_router;
 pub use operator::{OperatorError, run_operator};
