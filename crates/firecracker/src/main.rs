@@ -31,6 +31,18 @@ enum Action {
         #[arg(long)]
         config: std::path::PathBuf,
     },
+    /// Stage a drained installation's compatible supervisor replacement.
+    PrepareInstalledUpgrade {
+        #[arg(long)]
+        config: std::path::PathBuf,
+        #[arg(long)]
+        candidate_config: std::path::PathBuf,
+    },
+    /// Cancel a prepared replacement before the new service has activated.
+    CancelInstalledUpgrade {
+        #[arg(long)]
+        config: std::path::PathBuf,
+    },
     /// Observe actual KVM access; does not establish a usable runtime profile.
     ProbeKvm,
     /// Private actual jailed boot/guest/collection gate; no profile publication.
@@ -118,7 +130,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             if cfg.installation_id != *installation {
                 return Err("systemd instance and native installation identities differ".into());
             }
-            let namespace = match native_installation::acquire(*installation, &cfg.data_root)? {
+            let namespace = match native_installation::acquire_manager(&cfg)? {
                 NamespaceStart::RestartRequired => std::process::exit(RESTART_FOR_NAMESPACE),
                 NamespaceStart::Joined(namespace) => namespace,
                 NamespaceStart::Retirement(retirement) => match retirement.finish(&cfg) {
@@ -162,6 +174,41 @@ async fn run(action: Action) -> Result<(), Box<dyn std::error::Error + Send + Sy
             }
         }
         Action::ManageInstalled { .. } => unreachable!("namespace entry must precede Tokio"),
+        Action::PrepareInstalledUpgrade {
+            config,
+            candidate_config,
+        } => {
+            #[cfg(target_os = "linux")]
+            {
+                use goldenhoop_firecracker::lifecycle::{DriverConfig, installation};
+                installation::prepare_supervisor_upgrade(
+                    &DriverConfig::read(&config)?,
+                    &DriverConfig::read(&candidate_config)?,
+                )?;
+                println!(
+                    "{}",
+                    serde_json::json!({"upgrade":"prepared","requires_service_start":true})
+                );
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (config, candidate_config);
+                return Err("installed supervisor upgrades require Linux root and systemd".into());
+            }
+        }
+        Action::CancelInstalledUpgrade { config } => {
+            #[cfg(target_os = "linux")]
+            {
+                use goldenhoop_firecracker::lifecycle::{DriverConfig, installation};
+                installation::cancel_supervisor_upgrade(&DriverConfig::read(&config)?)?;
+                println!("{}", serde_json::json!({"upgrade":"cancelled"}));
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = config;
+                return Err("installed supervisor upgrades require Linux root and systemd".into());
+            }
+        }
         Action::RequestRetirement { config } => {
             #[cfg(target_os = "linux")]
             {

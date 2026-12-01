@@ -79,6 +79,49 @@ service stops keep the original namespace held. Do not empty the
 systemd descriptor store, migrate an existing data root, or switch
 profiles while original native ownership is unsettled.
 
+## Upgrade the installed supervisor
+
+This procedure replaces the manager executable after a confirmed drain
+on the same host and boot. It keeps the data root, volume store, image
+and VM artifacts, policy, and systemd unit. It does not move live guests
+or Firecracker snapshots; Firecracker tracks
+[guest disk consistency separately from VM snapshot compatibility](https://github.com/firecracker-microvm/firecracker/blob/main/docs/snapshotting/versioning.md).
+
+Keep both checksummed versions at separate root-owned executable paths.
+Keep the old configuration available and create a root-owned copy that
+changes only `supervisor.path`, `supervisor.size` and
+`supervisor.sha256` to the verified replacement. Stop worker admissions,
+then stop the original enabled unit; the old manager must finish draining
+and systemd must retain its one namespace descriptor. With `old_config`,
+`candidate_config`, `candidate` and `installation` set to those paths and
+the original UUID:
+
+```sh
+unit="goldenhoop-firecracker@${installation}.service"
+sudo systemctl stop "$unit"
+sudo "$candidate" prepare-installed-upgrade --config "$old_config" --candidate-config "$candidate_config"
+sudo systemctl show "$unit" -p MainPID -p NFileDescriptorStore
+```
+
+Use a systemd drop-in on that same unit to reset `ExecStart` and set it
+to the candidate's absolute path, `manage-installed --installation`
+with the original UUID, and `--config` with the candidate config path.
+Reload systemd and start that unit. It joins the original namespace,
+rechecks the VM, mount and lease inventory from the drain, then commits
+the candidate configuration and starts with a new manager epoch. Check
+the `active` ownership record, its original root and namespace IDs and
+new `configuration_sha256`, and the replacement manager's readiness and
+executable digest before restarting workers.
+
+If activation stops while `supervisor_upgrade` is still recorded and
+the phase is `drained`, reconcile the reported cause and restart with
+the same candidate and configuration. To abandon the change at that
+point, stop the unit, run `sudo "$candidate" cancel-installed-upgrade
+--config "$old_config"`, restore the old `ExecStart` on the original unit
+and restart it. Once activation commits, backward startup is refused;
+replacing the program and changing the configuration alone is not a
+supported rollback.
+
 The [dedicated Linux fixture](evidence/m6-installed-mount-namespace-recovery-kind.json)
 passed with systemd 257 and an original private kernel mount. It
 confirmed the exact mount ID and data after both a hard process kill
@@ -90,5 +133,8 @@ exercises refusal with an actual private mount and durable drain after
 that mount is gone. The [explicit retirement fixture](evidence/m6-explicit-namespace-retirement-kind.json)
 also exercises a mount that appears after drain and observes actual
 descriptor release after the same request is retried. These fixtures ran
-without KVM workloads. The installed volume-bearing KVM case, upgrade
-and the full M6 release gate remain required.
+without KVM workloads. The [two-version upgrade fixture](evidence/m6-installed-supervisor-upgrade-kind.json)
+also runs without KVM and checks the same descriptor, refusal, cancellation
+and restart from the intermediate configuration state. The
+[M6 gate](m6-release-gate.md) requires separate hardware evidence for
+installed runtime recovery and populated upgrades.

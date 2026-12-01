@@ -1,0 +1,39 @@
+{
+  "backwards_startup_refused": true,
+  "baseline_binary_sha256": "689e0d913b86fe8c8b50e962f26b19620ae0c6d059d181b83bd907513a198323",
+  "baseline_source": "85761d5e1ed5bcc7075ef0b823aa5f192eb52d70",
+  "candidate_binary_sha256": "0b88d8f89994f5191c3dbb54ed96276d9b56f84737e7d435866ea39c8e436cfe",
+  "candidate_epoch": "1fdf548f-7f93-4cbb-a46f-fe176cd73436",
+  "candidate_namespace": {
+    "device": 4,
+    "inode": 4026532381
+  },
+  "checkout_base_commit": "dc652932900ec2a6f4138395eccb19e4499223d4",
+  "cleanup": "complete",
+  "cluster_cleanup": "complete",
+  "final_descriptor_count": 0,
+  "late_mount_refused_before_admission": true,
+  "original_epoch": "f3d2fa7f-b9aa-4cc6-b8ee-5548433c9132",
+  "original_namespace": {
+    "device": 4,
+    "inode": 4026532381
+  },
+  "owned_unit_absent": true,
+  "refused_unprepared_configuration": true,
+  "result": "passed",
+  "resumed_after_config_write_before_activation": true,
+  "resumed_prepared_upgrade": true,
+  "rollback_after_config_write_before_activation": true,
+  "rollback_before_activation": true,
+  "scope": "real systemd and two manager binaries; no KVM guest",
+  "source_files_sha256": {
+    "Cargo.lock": "2faa45feb96f39d5b62241fc5537ef4ff13cf59235983c7ea36cee34bdfbfb65",
+    "crates/firecracker/src/lifecycle/installation.rs": "4191be86bd0e4f8c5dfee32bd41159ae580ac335315fc855cc817ab41e013e73",
+    "crates/firecracker/src/lifecycle/installation/retirement.rs": "e4c721978b1d4f8a0cc5e70ec1d8659ecd92fb136733a8ec08275017b38fb01b",
+    "crates/firecracker/src/lifecycle/installation/upgrade.rs": "eb8e38d7b92b0b2ca3af486c3d3b146c03b0a1d5f582a7738d07a369f37bb9e3",
+    "crates/firecracker/src/lifecycle/manager.rs": "fb912b362f6cbfab524066d0e5632b1b8f3481d8fc6902466a4722463b63188a",
+    "crates/firecracker/src/main.rs": "8add0462e2993cf709ef18322a2168f3311a39702d4836b8f142e82e2f4b80a7",
+    "packaging/systemd/goldenhoop-firecracker@.service": "48bb22c90ebc6dde7cb32beb1860b51e69096baf8b287ea5162f4784248363db",
+    "tests/firecracker_installed_upgrade_contract.py": "2069cd86a688a45130be3cc241603a3a5da9657e6f176d8e862990bd89f651e7"
+  }
+}

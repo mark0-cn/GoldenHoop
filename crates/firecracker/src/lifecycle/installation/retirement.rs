@@ -77,7 +77,7 @@ impl ServiceOwner {
         Ok(())
     }
 
-    fn manager_holds(&self, namespace: Identity) -> Result<bool> {
+    pub(super) fn manager_holds(&self, namespace: Identity) -> Result<bool> {
         if *self != Self::current()? {
             return Err(invalid("original systemd service identity changed").into());
         }
@@ -111,7 +111,7 @@ impl ServiceOwner {
     }
 }
 
-fn require_stopped(cfg: &DriverConfig, record: &NamespaceRecord) -> Result<()> {
+pub(super) fn require_stopped(cfg: &DriverConfig, record: &NamespaceRecord) -> Result<()> {
     let root = &cfg.data_root;
     record.validate(
         cfg.installation_id,
@@ -151,6 +151,7 @@ pub fn request_retirement(cfg: &DriverConfig) -> Result<()> {
     reconcile_marker(&cfg.data_root, cfg.installation_id, root, boot_id()?)?;
     let mut record: NamespaceRecord = read_json(&path)?;
     if record.service.is_none()
+        || record.supervisor_upgrade.is_some()
         || !matches!(record.phase, Phase::Drained | Phase::RetirementRequested)
     {
         return Err(invalid(

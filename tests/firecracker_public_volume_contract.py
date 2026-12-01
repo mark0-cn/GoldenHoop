@@ -4,6 +4,7 @@ import json
 import os
 import re
 import signal
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -27,7 +28,8 @@ def volume_root_binding(store, installation):
 
 
 def suite(control, native, volume_binary, source_config, fixture, data, images, base, builder, inventory,
-          snapshot_support=False, installed_service=False):
+          snapshot_support=False, installed_service=False, supervisor_upgrade=None):
+    assert supervisor_upgrade is None or (installed_service and not snapshot_support)
     public = fixture / 'p'
     assert data.parent == fixture and not os.path.lexists(data)
     public.mkdir(mode=0o700)
@@ -333,10 +335,23 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
                    native_volumes=dict(path=str(store), policy=policy),
                    volume_snapshots=source_config['volume_snapshots'] if snapshot_support else None,
                    prepared_images=images_policy)
-        write(config, cfg)
+        before_binary, before_config = native, cfg
+        if supervisor_upgrade:
+            previous, baseline_revision = supervisor_upgrade
+            before_binary = public / 'previous-manager'
+            shutil.copyfile(previous, before_binary)
+            before_binary.chmod(0o500)
+            previous_sha = digest(before_binary)
+            assert previous_sha == digest(previous) and previous_sha != digest(native)
+            before_config = {**cfg, 'supervisor': {
+                'path': str(before_binary), 'size': before_binary.stat().st_size, 'sha256': previous_sha}}
+            report['observations']['supervisor_upgrade'] = {
+                'baseline_source': baseline_revision, 'baseline_binary_sha256': previous_sha,
+                'candidate_binary_sha256': digest(native)}
+        write(config, before_config)
         if installed_service:
             from firecracker_installed_volume_manager import InstalledVolumeManager
-            manager = InstalledVolumeManager(native, config, cfg)
+            manager = InstalledVolumeManager(before_binary, config, before_config)
         else:
             manager = Manager(native, config, cfg)
         manager.start()
@@ -393,7 +408,9 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
         nonce = str(uuid.uuid4())
         path = '/workspace/volumes/data/nonce'
         image_marker = f"assert Path('/prepared-volume-marker').read_text()=={prepared.owner!r}"
-        command(original, f"from pathlib import Path\n{image_marker}\np=Path({path!r}); p.write_text({nonce!r}); assert p.read_text()=={nonce!r}")
+        command(original, f"from pathlib import Path\nimport os\n{image_marker}\np=Path({path!r})\n"
+                          f"with p.open('w') as f:\n f.write({nonce!r}); f.flush(); os.fsync(f.fileno())\n"
+                          f"assert p.read_text()=={nonce!r}")
         if snapshot_support:
             report['observations']['volume_metadata_contention'] = observe_original_under_lock(original, binding)
             sid, restored, fresh, status = snapshot_restore(original, volume, False, 'rw')
@@ -419,6 +436,58 @@ def suite(control, native, volume_binary, source_config, fixture, data, images, 
                                       writer_collected_journal=journal(original))
         assert closed_ext4['clean'], 'original writer did not leave clean ext4 for read-only boot'
 
+        if supervisor_upgrade:
+            evidence = report['observations']['supervisor_upgrade']
+            original_owner = manager.owner
+            assert original_owner['process']['executable_sha256'] == evidence['baseline_binary_sha256']
+            same_namespace = manager.namespace_inode
+            store_identity = volume_root_binding(store, installation)
+            stop('worker')
+            stop('api')
+            _, drained = manager.stop_drained()
+            assert drained['drain']['inventory']['volumes']['store'] == binding['store']
+            assert drained['drain']['inventory']['volumes']['attachment_leases'] > 0
+            original_state = disk(volume).lstat()
+            original_disk_sha = digest(disk(volume))
+            assert original_state.st_nlink == 1 and original_state.st_ino == backing.st_ino
+            candidate_config = write(public / 'candidate-driver.json', cfg)
+            prepared_upgrade = json.loads(run([str(native), 'prepare-installed-upgrade', '--config', str(config),
+                                               '--candidate-config', str(candidate_config)], timeout=20))
+            assert prepared_upgrade == {'upgrade': 'prepared', 'requires_service_start': True}
+            assert manager._receipt()['drain'] == drained['drain']
+            manager.install_replacement(native, candidate_config, cfg)
+            # The native driver client reads the candidate config after the switch.
+            config = candidate_config
+            manager.start()
+            assert manager.namespace_inode == same_namespace and manager.owner['epoch'] != original_owner['epoch']
+            assert manager.owner['process']['executable_sha256'] == evidence['candidate_binary_sha256']
+            assert manager._receipt()['configuration_sha256'] == manager.owner['config_sha256']
+            assert 'supervisor_upgrade' not in manager._receipt()
+            assert (disk(volume).stat().st_dev, disk(volume).stat().st_ino) == (original_state.st_dev, original_state.st_ino)
+            assert digest(disk(volume)) == original_disk_sha
+            assert volume_root_binding(store, installation) == store_identity
+            ready = start('api')
+            assert ready['installation_id'] == installation
+            assert re.fullmatch(r'127\.0\.0\.1:[1-9][0-9]*', ready['address'])
+            endpoint = 'http://' + ready['address']
+            assert http('GET', '/v1/volumes/' + volume) == value
+            start('worker')
+            after_probes = set((data / 'volume-probes').glob('*.json'))
+            [replacement_probe] = after_probes - set(probes)
+            assert after_probes == {*probes, replacement_probe}
+            assert json.loads(replacement_probe.read_bytes())['checked'] is True
+            probes = list((data / 'volume-probes').glob('*.json'))
+            old_command = http('POST', f'/v1/sandboxes/{original}/commands',
+                               dict(argv=['python3', '-c', "raise SystemExit(1)"]),
+                               'late-previous-work', 409)
+            evidence.update(original_store=store_identity, namespace=same_namespace,
+                            original_backing={'device': original_state.st_dev, 'inode': original_state.st_ino,
+                                              'size': original_state.st_size, 'sha256': original_disk_sha},
+                            original_manager_epoch=original_owner['epoch'], candidate_manager_epoch=manager.owner['epoch'],
+                            original_drain=drained['drain'], original_api_installation=installation,
+                            late_previous_command_refused=old_command, fresh_candidate_volume_probe=True)
+            report['cases'].append('actual_installed_supervisor_replaced_after_drain_on_original_backing')
+
         reader, _ = boot(boot_request(volume, True), 'reader')
         assert reader != original
         reader_record = journal(reader)
@@ -438,6 +507,9 @@ else:
     raise AssertionError('read-only volume changed')
 """
         command(reader, read_only)
+        if supervisor_upgrade:
+            evidence['candidate_kvm_guest_read_original_volume_bytes'] = True
+            assert digest(disk(volume)) == evidence['original_backing']['sha256']
         restored_ro = None
         if snapshot_support:
             ro_snapshot, restored_ro, ro_volume, ro_status = snapshot_restore(reader, volume, True, 'ro')

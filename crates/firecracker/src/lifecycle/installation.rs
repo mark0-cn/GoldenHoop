@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use super::{Result, invalid, metadata, read_json};
+use super::{DriverConfig, Result, invalid, manager::config_sha, metadata, read_json};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
@@ -21,8 +21,10 @@ use uuid::Uuid;
 
 mod notify;
 mod retirement;
+mod upgrade;
 use retirement::ServiceOwner;
 pub use retirement::{InstalledRetirement, RetirementExit, request_retirement};
+pub use upgrade::{cancel_supervisor_upgrade, prepare_supervisor_upgrade};
 
 const RECORD_NAME: &str = "installation-mount-namespace.json";
 const FD_NAME: &str = "goldenhoop-mount-namespace";
@@ -136,6 +138,14 @@ struct NamespaceRecord {
     service: Option<ServiceOwner>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     drain: Option<DrainReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    configuration_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    supervisor_upgrade: Option<upgrade::SupervisorUpgrade>,
+}
+
+fn sha256_shape(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 impl NamespaceRecord {
@@ -147,6 +157,13 @@ impl NamespaceRecord {
             && self.namespace.inode != 0
             && self.service.as_ref().is_none_or(ServiceOwner::valid)
             && (!self.phase.is_retirement() || self.service.is_some())
+            && self
+                .configuration_sha256
+                .as_deref()
+                .is_none_or(sha256_shape)
+            && self.supervisor_upgrade.as_ref().is_none_or(|upgrade| {
+                self.phase == Phase::Drained && self.service.is_some() && upgrade.valid()
+            })
             && match (&self.phase, &self.drain) {
                 (Phase::Prepared | Phase::Active, None) => true,
                 (
@@ -156,11 +173,14 @@ impl NamespaceRecord {
                     | Phase::Retired,
                     Some(drain),
                 ) => {
-                    drain.config_sha256.len() == 64
-                        && drain
-                            .config_sha256
-                            .bytes()
-                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    sha256_shape(&drain.config_sha256)
+                        && self
+                            .configuration_sha256
+                            .as_ref()
+                            .is_none_or(|pinned| *pinned == drain.config_sha256)
+                        && self.supervisor_upgrade.as_ref().is_none_or(|upgrade| {
+                            upgrade.replacement_config_sha256 != drain.config_sha256
+                        })
                         && drain
                             .inventory
                             .volumes
@@ -302,6 +322,22 @@ fn boot_id() -> Result<Uuid> {
 /// Enter only the original mount namespace handed back by systemd. The
 /// process must call this before starting its runtime or opening descriptors.
 pub fn acquire(installation: Uuid, data_root: &Path) -> Result<NamespaceStart> {
+    acquire_inner(installation, data_root, None)
+}
+
+/// Installed native managers bind their executable and configuration before
+/// consuming the durable drain or admitting any work.
+pub fn acquire_manager(cfg: &DriverConfig) -> Result<NamespaceStart> {
+    cfg.validate()?;
+    upgrade::verify_running_supervisor(cfg)?;
+    acquire_inner(cfg.installation_id, &cfg.data_root, Some(cfg))
+}
+
+fn acquire_inner(
+    installation: Uuid,
+    data_root: &Path,
+    cfg: Option<&DriverConfig>,
+) -> Result<NamespaceStart> {
     if unsafe { libc::geteuid() } != 0 {
         return Err(invalid("native installation mount ownership requires root").into());
     }
@@ -313,6 +349,7 @@ pub fn acquire(installation: Uuid, data_root: &Path) -> Result<NamespaceStart> {
     let boot = boot_id()?;
     let ambient = current_namespace()?;
     let path = data_root.join(RECORD_NAME);
+    let configuration = cfg.map(config_sha).transpose()?;
     reconcile_marker(data_root, installation, root, boot)?;
     let existing = record_present(&path)?
         .then(|| read_json::<NamespaceRecord>(&path))
@@ -354,10 +391,16 @@ pub fn acquire(installation: Uuid, data_root: &Path) -> Result<NamespaceStart> {
         if receipt.phase == Phase::Prepared {
             metadata::namespace_preparation_inventory(data_root, RECORD_NAME)?;
         }
-        if receipt.phase != Phase::Active || receipt.service.is_none() {
+        verify_configuration(&receipt, cfg, configuration.as_deref(), &service)?;
+        if receipt.phase != Phase::Active
+            || receipt.service.is_none()
+            || receipt.configuration_sha256 != configuration
+        {
             // Clear the drain receipt before the manager can admit any new work.
             receipt.phase = Phase::Active;
             receipt.drain = None;
+            receipt.supervisor_upgrade = None;
+            receipt.configuration_sha256 = configuration;
             // Older records can be bound only after the exact descriptor is
             // handed back and the durable root and namespace are verified.
             receipt.service = Some(service);
@@ -423,6 +466,8 @@ pub fn acquire(installation: Uuid, data_root: &Path) -> Result<NamespaceStart> {
         phase: Phase::Prepared,
         service: Some(service),
         drain: None,
+        configuration_sha256: configuration,
+        supervisor_upgrade: None,
     };
     if existing.is_some() {
         metadata::atomic_json(&path, &record)?;
@@ -433,13 +478,59 @@ pub fn acquire(installation: Uuid, data_root: &Path) -> Result<NamespaceStart> {
     Ok(NamespaceStart::RestartRequired)
 }
 
+fn verify_configuration(
+    receipt: &NamespaceRecord,
+    cfg: Option<&DriverConfig>,
+    configuration: Option<&str>,
+    service: &ServiceOwner,
+) -> Result<()> {
+    if let Some(plan) = &receipt.supervisor_upgrade {
+        let cfg =
+            cfg.ok_or_else(|| invalid("prepared supervisor upgrade needs the configured service"))?;
+        upgrade::activate(cfg, receipt, plan, service)?;
+        return Ok(());
+    }
+    if let Some(pinned) = receipt.configuration_sha256.as_deref()
+        && configuration != Some(pinned)
+    {
+        return Err(invalid("installed configuration changed without a prepared upgrade").into());
+    }
+    if receipt.phase == Phase::Drained {
+        let cfg = cfg.ok_or_else(|| invalid("installed drain has no configured service"))?;
+        if receipt
+            .drain
+            .as_ref()
+            .map(|drain| drain.config_sha256.as_str())
+            != configuration
+        {
+            return Err(
+                invalid("installed configuration changed without a prepared upgrade").into(),
+            );
+        }
+        retirement::require_stopped(cfg, receipt)?;
+    } else if receipt.phase == Phase::Active
+        && receipt.configuration_sha256.is_none()
+        && let Some(cfg) = cfg
+    {
+        // Bind a legacy active installation only to the original persisted config.
+        let path = cfg.data_root.join("config.json");
+        if record_present(&path)?
+            && config_sha(&read_json::<DriverConfig>(&path)?)? != configuration.unwrap_or_default()
+        {
+            return Err(invalid("legacy active installation configuration differs").into());
+        }
+    }
+    Ok(())
+}
+
 impl InstalledMountNamespace {
-    pub(super) fn into_native_scope(
-        self,
-        installation: Uuid,
-        data_root: &Path,
-    ) -> Result<(File, JoinedScope)> {
-        self.scope.verify(installation, data_root)?;
+    pub(super) fn into_native_scope(self, cfg: &DriverConfig) -> Result<(File, JoinedScope)> {
+        self.scope.verify(cfg.installation_id, &cfg.data_root)?;
+        if self.scope.receipt.configuration_sha256.as_deref() != Some(config_sha(cfg)?.as_str()) {
+            return Err(
+                invalid("installation namespace did not bind the manager configuration").into(),
+            );
+        }
         Ok((self.lease, self.scope))
     }
 }
@@ -464,6 +555,10 @@ impl JoinedScope {
         inventory: DrainInventory,
     ) -> Result<()> {
         self.verify(cfg.installation_id, &cfg.data_root)?;
+        let configuration = config_sha(cfg)?;
+        if self.receipt.configuration_sha256.as_deref() != Some(configuration.as_str()) {
+            return Err(invalid("installed configuration differs during drain").into());
+        }
         let path = self.data_root.join(RECORD_NAME);
         if read_json::<NamespaceRecord>(&path)? != self.receipt {
             return Err(invalid("installed mount namespace owner changed during drain").into());
@@ -471,7 +566,7 @@ impl JoinedScope {
         private_propagation()?;
         self.receipt.phase = Phase::Drained;
         self.receipt.drain = Some(DrainReceipt {
-            config_sha256: super::manager::config_sha(cfg)?,
+            config_sha256: configuration,
             inventory,
         });
         self.receipt.validate(
