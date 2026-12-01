@@ -17,7 +17,8 @@ from uuid import uuid4
 from kubernetes_kata_network import CNI_DIR, SUBNET, install_dummy, net_pod, new_markers, verify_boundary
 from kubernetes_kata_route import verify_routed_lifecycle
 from kubernetes_kata_startup import (
-    GUARD, guard_pod, import_agent, import_guard, wait_for_reservation_admission,
+    GUARD, POD_MEMORY_OVERHEAD_MIB, VM_MEMORY_OVERHEAD_MIB, guard_pod, import_agent, import_guard,
+    wait_for_reservation_admission,
 )
 
 
@@ -163,7 +164,7 @@ def fixture_config(path):
     # Leave the guest debug shell disabled. The bounded connection budget
     # allows for slow guest startup under nested virtualization.
     changes = {
-        "hypervisor.qemu": {"enable_debug": "true"},
+        "hypervisor.qemu": {"enable_debug": "true", "overhead_memory": str(VM_MEMORY_OVERHEAD_MIB)},
         "agent.kata": {"reconnect_timeout_ms": "30000"},
         "runtime": {"enable_debug": "true", "log_level": '"debug"', "internetworking_model": '"none"'},
     }
@@ -183,6 +184,7 @@ def fixture_config(path):
     amended = "\n".join(output) + "\n"
     config = tomllib.loads(amended)
     assert config["hypervisor"]["qemu"]["enable_debug"] is True
+    assert config["hypervisor"]["qemu"]["overhead_memory"] == VM_MEMORY_OVERHEAD_MIB
     assert config["agent"]["kata"]["reconnect_timeout_ms"] == 30000
     assert not config["agent"]["kata"].get("debug_console_enabled", False)
     assert config["runtime"]["enable_debug"] is True and config["runtime"]["log_level"] == "debug"
@@ -447,8 +449,12 @@ def verify(cluster, binary, qemu, guest_image, operator, dummy, probe, start_gua
     runtime_class = cluster.create({
         "apiVersion": "node.k8s.io/v1", "kind": "RuntimeClass",
         "metadata": {"name": RUNTIME_CLASS}, "handler": HANDLER,
+        "overhead": {"podFixed": {"memory": f"{POD_MEMORY_OVERHEAD_MIB}Mi"}},
         "scheduling": {"nodeSelector": {"kubernetes.io/hostname": cluster.node_name}},
     })
+    assert runtime_class["overhead"]["podFixed"]["memory"] == f"{POD_MEMORY_OVERHEAD_MIB}Mi"
+    report["guestMemoryOverheadMiB"] = VM_MEMORY_OVERHEAD_MIB
+    report["podMemoryOverheadMiB"] = POD_MEMORY_OVERHEAD_MIB
     class_uid = runtime_class["metadata"]["uid"]
     scope = {
         "namespace": NAMESPACE, "namespaceUid": namespace["metadata"]["uid"],
