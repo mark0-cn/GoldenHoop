@@ -68,3 +68,8 @@ path = "src/bin/node_exec.rs"
 [[bin]]
 name = "goldenhoop-kube-node-route"
 path = "src/bin/node_route.rs"
+
+[[bin]]
+name = "goldenhoop-kube-firecracker-node"
+path = "src/bin/firecracker_node.rs"
+required-features = ["node-firecracker"]

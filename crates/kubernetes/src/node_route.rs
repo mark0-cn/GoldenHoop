@@ -36,10 +36,14 @@ use crate::{
 };
 
 mod agent;
+#[cfg(all(target_arch = "x86_64", feature = "node-firecracker"))]
+mod firecracker;
 #[cfg(target_arch = "x86_64")]
 mod kata;
 mod server;
 
+#[cfg(all(target_arch = "x86_64", feature = "node-firecracker"))]
+pub use firecracker::{FirecrackerNodeRouter, FirecrackerNodeServer};
 #[cfg(target_arch = "x86_64")]
 pub use kata::KataNodeConfiguration;
 #[cfg(target_arch = "x86_64")]
@@ -119,9 +123,13 @@ pub struct NodeRouter {
     tls: Arc<ClientConfig>,
 }
 
-impl NodeRouter {
-    pub fn new(
-        reader: Reconciler,
+struct PinnedRoutes {
+    nodes: BTreeMap<String, Destination>,
+    tls: Arc<ClientConfig>,
+}
+
+impl PinnedRoutes {
+    fn new(
         routes: Vec<NodeRoute>,
         server_ca_pem: &[u8],
         client_certificate_pem: &[u8],
@@ -178,10 +186,27 @@ impl NodeRouter {
                 .map_err(|_| RouteError::Configuration)?;
         tls.alpn_protocols = vec![b"h2".to_vec()];
         Ok(Self {
-            reader,
             nodes,
             tls: Arc::new(tls),
         })
+    }
+}
+
+impl NodeRouter {
+    pub fn new(
+        reader: Reconciler,
+        routes: Vec<NodeRoute>,
+        server_ca_pem: &[u8],
+        client_certificate_pem: &[u8],
+        client_key_pem: &[u8],
+    ) -> Result<Self, RouteError> {
+        let PinnedRoutes { nodes, tls } = PinnedRoutes::new(
+            routes,
+            server_ca_pem,
+            client_certificate_pem,
+            client_key_pem,
+        )?;
+        Ok(Self { reader, nodes, tls })
     }
 
     pub(crate) fn belongs_to(&self, scope: &Scope) -> bool {

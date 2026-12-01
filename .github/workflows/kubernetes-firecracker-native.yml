@@ -1,13 +1,21 @@
 name: Kubernetes Firecracker node worker
 on:
   workflow_dispatch:
+  workflow_call:
   push:
     paths:
       - '.github/workflows/kubernetes-firecracker-native.yml'
       - 'tests/kubernetes_firecracker_node_contract.py'
+      - 'tests/firecracker_guest_contract.py'
+      - 'crates/kubernetes/Cargo.toml'
       - 'crates/kubernetes/src/node_vm.rs'
       - 'crates/kubernetes/src/node_vm/**'
+      - 'crates/kubernetes/src/node_route.rs'
+      - 'crates/kubernetes/src/node_route/firecracker.rs'
+      - 'crates/kubernetes/src/bin/firecracker_node.rs'
       - 'crates/firecracker/src/lifecycle/driver/fixed_boot.rs'
+      - 'crates/firecracker/src/lifecycle/driver/restore_closure.rs'
+      - 'crates/firecracker/src/lifecycle/manager.rs'
 permissions:
   contents: read
 env:

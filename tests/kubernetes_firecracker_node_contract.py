@@ -103,7 +103,7 @@ def suite(binary, boot, fixture, kind, test_binary, source):
         pg.query("CREATE DATABASE goldenhoop_fixture OWNER gh_control", "postgres", "postgres")
         private_file(credential, pg.url.replace("/gh_control?", "/goldenhoop_fixture?"))
         manager.start()
-        out = run([str(test_binary), "--exact", TEST, "--ignored", "--nocapture"], timeout=210,
+        out = run([str(test_binary), "--exact", TEST, "--ignored", "--nocapture"], timeout=420,
                   env={**env, "GH_VM_FIXTURE_CONTEXT": "kind-" + cluster,
                        "GH_VM_FIXTURE_KUBECONFIG": str(kubeconfig), "GH_VM_FIXTURE_HOLDER_IMAGE": holder,
                        "GH_VM_FIXTURE_NATIVE_CONFIG": str(config), "GH_VM_FIXTURE_DATABASE_FILE": str(credential)})

@@ -53,6 +53,12 @@ pub use network::operator_network_policy;
 pub use node_exec::{NodeCommand, NodeExecError, NodeExit, execute_on_node};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use node_route::KataNodeConfiguration;
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    feature = "node-firecracker"
+))]
+pub use node_route::{FirecrackerNodeRouter, FirecrackerNodeServer};
 #[cfg(target_os = "linux")]
 pub use node_route::{NodeInventory, NodeRoute, NodeRouter, NodeWorker, RouteError};
 #[cfg(all(

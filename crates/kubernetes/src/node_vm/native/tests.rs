@@ -1,7 +1,9 @@
 use std::{
     env,
+    net::SocketAddr,
     path::{Path, PathBuf},
     str::FromStr,
+    sync::Arc,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -9,8 +11,15 @@ use kube::{
     ResourceExt,
     api::{DeleteParams, ListParams, Patch, PatchParams, PostParams, Preconditions},
 };
+use rcgen::{
+    BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose,
+};
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
+
+use crate::{FirecrackerNodeRouter, FirecrackerNodeServer, NodeRoute, RouteError};
 
 use super::*;
 
@@ -135,9 +144,9 @@ async fn place(
     }
 }
 
-async fn delete_holder(client: &Client, scope: &NodeVmScope, boot: &NodeVmBoot) {
+async fn request_holder_deletion(client: &Client, scope: &NodeVmScope, boot: &NodeVmBoot) -> Pod {
     let pods = Api::<Pod>::namespaced(client.clone(), &scope.namespace);
-    let name = format!("ghvm-{}", boot.intent.submission.simple());
+    let name = reservation_name(boot.intent.submission);
     pods.delete(
         &name,
         &DeleteParams {
@@ -150,6 +159,23 @@ async fn delete_holder(client: &Client, scope: &NodeVmScope, boot: &NodeVmBoot) 
     )
     .await
     .unwrap();
+    let deleting = pods.get(&name).await.unwrap();
+    assert_eq!(
+        deleting.uid().as_deref(),
+        Some(boot.placement.pod_uid.to_string().as_str())
+    );
+    assert!(deleting.metadata.deletion_timestamp.is_some());
+    assert_eq!(deleting.finalizers(), [RESERVATION_HOLD]);
+    deleting
+}
+
+async fn clean_unbound_fixture(client: &Client, scope: &NodeVmScope, boot: &NodeVmBoot) {
+    let deleting = request_holder_deletion(client, scope, boot).await;
+    let pods = Api::<Pod>::namespaced(client.clone(), &scope.namespace);
+    let name = deleting.name_any();
+    pods.patch(&name, &PatchParams::default(), &Patch::Merge(json!({
+        "metadata":{"uid":deleting.uid(), "resourceVersion":deleting.resource_version(), "finalizers":[]}
+    }))).await.unwrap();
     tokio::time::timeout(Duration::from_secs(15), async {
         while pods.get_opt(&name).await.unwrap().is_some() {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -159,7 +185,159 @@ async fn delete_holder(client: &Client, scope: &NodeVmScope, boot: &NodeVmBoot) 
     .unwrap();
 }
 
-async fn rpc(worker: &NodeVmWorker, boot: &NodeVmBoot, request: Value) -> Value {
+async fn release(journal: &NodeVmJournal, client: &Client, scope: &NodeVmScope, boot: &NodeVmBoot) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !journal
+            .release_reservation(client, scope, boot.intent.sandbox)
+            .await
+            .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+struct Leaf {
+    pem: String,
+    key: String,
+    pin: String,
+}
+
+fn authority(name: &str) -> (String, Issuer<'static, KeyPair>) {
+    let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, name);
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    let key = KeyPair::generate().unwrap();
+    (
+        params.self_signed(&key).unwrap().pem(),
+        Issuer::new(params, key),
+    )
+}
+
+fn leaf(issuer: &Issuer<'_, KeyPair>, name: &str, use_for: ExtendedKeyUsagePurpose) -> Leaf {
+    let key = KeyPair::generate().unwrap();
+    let mut params = CertificateParams::new(vec![name.into()]).unwrap();
+    params.extended_key_usages = vec![use_for];
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    let cert = params.signed_by(&key, issuer).unwrap();
+    Leaf {
+        pem: cert.pem(),
+        key: key.serialize_pem(),
+        pin: hex::encode(Sha256::digest(cert.der())),
+    }
+}
+
+struct Tls {
+    node_ca: String,
+    controller_ca: String,
+    node: Leaf,
+    controller: Leaf,
+    unregistered: Leaf,
+}
+
+struct Listening {
+    address: SocketAddr,
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<()>,
+}
+
+impl Listening {
+    async fn close(self) {
+        self.stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), self.task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
+impl Tls {
+    fn new() -> Self {
+        let (node_ca, node_issuer) = authority("fixture-firecracker-node");
+        let (controller_ca, controller_issuer) = authority("fixture-firecracker-controller");
+        Self {
+            node_ca,
+            controller_ca,
+            node: leaf(
+                &node_issuer,
+                "firecracker-node.test",
+                ExtendedKeyUsagePurpose::ServerAuth,
+            ),
+            controller: leaf(
+                &controller_issuer,
+                "controller.test",
+                ExtendedKeyUsagePurpose::ClientAuth,
+            ),
+            unregistered: leaf(
+                &controller_issuer,
+                "unregistered.test",
+                ExtendedKeyUsagePurpose::ClientAuth,
+            ),
+        }
+    }
+
+    async fn listen(&self, worker: Arc<NodeVmWorker>) -> Listening {
+        let server =
+            FirecrackerNodeServer::new(worker, std::slice::from_ref(&self.controller.pin)).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopping) = oneshot::channel();
+        let (ca, pem, key) = (
+            self.controller_ca.clone(),
+            self.node.pem.clone(),
+            self.node.key.clone(),
+        );
+        let task = tokio::spawn(async move {
+            server
+                .serve(
+                    listener,
+                    ca.as_bytes(),
+                    pem.as_bytes(),
+                    key.as_bytes(),
+                    async {
+                        let _ = stopping.await;
+                    },
+                )
+                .await
+                .unwrap();
+        });
+        Listening {
+            address,
+            stop,
+            task,
+        }
+    }
+
+    fn route(
+        &self,
+        journal: NodeVmJournal,
+        boot: &NodeVmBoot,
+        listening: &Listening,
+        identity: &Leaf,
+        pin: &str,
+    ) -> FirecrackerNodeRouter {
+        FirecrackerNodeRouter::new(
+            journal,
+            vec![NodeRoute {
+                node: boot.placement.node.clone(),
+                address: listening.address,
+                tls_name: "firecracker-node.test".into(),
+                certificate_sha256: pin.into(),
+            }],
+            self.node_ca.as_bytes(),
+            identity.pem.as_bytes(),
+            identity.key.as_bytes(),
+        )
+        .unwrap()
+    }
+}
+
+async fn rpc(worker: &FirecrackerNodeRouter, boot: &NodeVmBoot, request: Value) -> Value {
     let request: AgentRequest = serde_json::from_value(request).unwrap();
     let reply =
         serde_json::to_value(worker.rpc(boot.intent.sandbox, &request).await.unwrap()).unwrap();
@@ -233,7 +411,7 @@ async fn real_kind_firecracker_node_boot() {
     let journal = NodeVmJournal::new(pool.clone(), cfg.installation_id)
         .await
         .unwrap();
-    let boot = place(&client, &scope, &cfg, 180, None).await;
+    let boot = place(&client, &scope, &cfg, 240, None).await;
     let id = boot.intent.sandbox;
     journal.bind(&client, &scope, &boot).await.unwrap();
     let wrong = NodeVmWorker::new(
@@ -261,13 +439,43 @@ async fn real_kind_firecracker_node_boot() {
         )
         .unwrap()
     };
-    let first = worker(journal.clone());
+    let tls = Tls::new();
+    let listener = tls.listen(Arc::new(worker(journal.clone()))).await;
+    let rogue = tls.route(
+        journal.clone(),
+        &boot,
+        &listener,
+        &tls.unregistered,
+        &tls.node.pin,
+    );
+    assert!(matches!(rogue.start(id).await, Err(RouteError::Denied)));
+    let wrong_pin = tls.route(
+        journal.clone(),
+        &boot,
+        &listener,
+        &tls.controller,
+        &tls.unregistered.pin,
+    );
+    assert!(matches!(
+        wrong_pin.start(id).await,
+        Err(RouteError::Connection)
+    ));
+    assert_eq!(journal.read(id).await.unwrap().phase, NodeVmPhase::Placed);
+    let first = tls.route(
+        journal.clone(),
+        &boot,
+        &listener,
+        &tls.controller,
+        &tls.node.pin,
+    );
     let original = first.start(id).await.unwrap();
     let original_native = record(&cfg, &boot);
     let execution = Uuid::new_v4();
-    let command = json!({"argv":["/bin/sh","-c",
-        "printf entered > entered; while [ ! -f release ]; do sleep .05; done; printf 'once\\n' >> marker; printf node-boot"],
-        "timeout_seconds":45, "max_output_bytes":4096});
+    let script = "from pathlib import Path\nfrom time import sleep\nroot = Path('/workspace')\n\
+        (root/'entered').write_text('entered')\nwhile not (root/'release').is_file(): sleep(.05)\n\
+        with (root/'marker').open('a') as f: f.write('once\\n')\nprint('node-boot', end='')\n";
+    let command = json!({"argv":["python3","-c",script], "timeout_seconds":160,
+                        "max_output_bytes":4096});
     rpc(
         &first,
         &boot,
@@ -291,11 +499,20 @@ async fn real_kind_firecracker_node_boot() {
     })
     .await
     .unwrap();
-    drop((first, journal, wrong));
+    listener.close().await;
+    drop((first, journal, wrong, rogue, wrong_pin));
     pool.close().await;
     let pool = fixture_pool(&url).await;
     let journal = NodeVmJournal::new(pool, cfg.installation_id).await.unwrap();
-    let second = worker(journal.clone());
+    let local = Arc::new(worker(journal.clone()));
+    let listener = tls.listen(local.clone()).await;
+    let second = tls.route(
+        journal.clone(),
+        &boot,
+        &listener,
+        &tls.controller,
+        &tls.node.pin,
+    );
     assert_eq!(second.start(id).await.unwrap(), original);
     assert_eq!(record(&cfg, &boot)["process"], original_native["process"]);
     assert_eq!(
@@ -310,18 +527,49 @@ async fn real_kind_firecracker_node_boot() {
         json!({"method":"write_file","path":"release","data_base64":"MQ=="}),
     )
     .await;
-    let data = tokio::time::timeout(Duration::from_secs(25), async {
+    let released = rpc(
+        &second,
+        &boot,
+        json!({"method":"read_file","path":"release","max_bytes":64}),
+    )
+    .await;
+    assert_eq!(released["value"]["data_base64"], "MQ==");
+    let mut last = Value::Null;
+    let wait = tokio::time::timeout(Duration::from_secs(40), async {
         loop {
-            let data = rpc(&second, &boot, json!({"method":"inspect","id":execution})).await;
-            if data["value"]["state"] == "succeeded" {
-                break data;
+            last = rpc(&second, &boot, json!({"method":"inspect","id":execution})).await;
+            if matches!(
+                last["value"]["state"].as_str(),
+                Some("succeeded" | "failed" | "cancelled" | "timed_out")
+            ) {
+                break;
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
     })
-    .await
-    .unwrap();
-    assert_eq!(data["value"]["exit_code"], 0);
+    .await;
+    let events = rpc(
+        &second,
+        &boot,
+        json!({"method":"events","id":execution,"after":0}),
+    )
+    .await;
+    assert!(
+        wait.is_ok()
+            && last["value"]["state"] == "succeeded"
+            && last["value"]["exit_code"] == 0
+            && last["value"]["cleanup"] == "complete",
+        "original execution did not complete: state={last} events={events}"
+    );
+    assert_eq!(
+        events["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["kind"] == "completed")
+            .count(),
+        1
+    );
     let file = rpc(
         &second,
         &boot,
@@ -335,13 +583,12 @@ async fn real_kind_firecracker_node_boot() {
         b"once\n"
     );
 
-    delete_holder(&client, &scope, &boot).await;
-    let replacement = place(&client, &scope, &cfg, 180, Some(&boot)).await;
-    assert_ne!(replacement.placement.pod_uid, boot.placement.pod_uid);
+    request_holder_deletion(&client, &scope, &boot).await;
     assert!(matches!(
-        journal.bind(&client, &scope, &replacement).await,
-        Err(NodeVmWorkerError::Conflict)
+        journal.release_reservation(&client, &scope, id).await,
+        Err(NodeVmWorkerError::Phase)
     ));
+    assert!(matches!(second.collect(id).await, Err(RouteError::Denied)));
     assert!(second.start(id).await.is_err());
     journal.request_stop(id).await.unwrap();
     let receipt = second.collect(id).await.unwrap();
@@ -356,11 +603,33 @@ async fn real_kind_firecracker_node_boot() {
     );
     verify_host_collection(&cfg, &boot, &original_native);
     assert_eq!(second.collect(id).await.unwrap(), receipt);
-    delete_holder(&client, &scope, &replacement).await;
+    release(&journal, &client, &scope, &boot).await;
+    let replacement = place(&client, &scope, &cfg, 240, Some(&boot)).await;
+    assert_ne!(replacement.placement.pod_uid, boot.placement.pod_uid);
+    assert!(matches!(
+        journal.bind(&client, &scope, &replacement).await,
+        Err(NodeVmWorkerError::Conflict)
+    ));
+    assert!(
+        journal
+            .release_reservation(&client, &scope, id)
+            .await
+            .unwrap()
+    );
+    let pods = Api::<Pod>::namespaced(client.clone(), &scope.namespace);
+    assert_eq!(
+        pods.get(&reservation_name(boot.intent.submission))
+            .await
+            .unwrap()
+            .uid()
+            .unwrap(),
+        replacement.placement.pod_uid.to_string()
+    );
+    clean_unbound_fixture(&client, &scope, &replacement).await;
 
     let unused = place(&client, &scope, &cfg, 120, None).await;
     journal.bind(&client, &scope, &unused).await.unwrap();
-    let pin = second.local_scope(&unused).unwrap();
+    let pin = local.local_scope(&unused).unwrap();
     let prepared = journal
         .mutate(unused.intent.sandbox, Mutation::Start(&pin))
         .await
@@ -371,31 +640,31 @@ async fn real_kind_firecracker_node_boot() {
         second.collect(unused.intent.sandbox).await.unwrap(),
         FixedBootClosure::UnstartedFenced
     );
-    assert!(second.driver.create(&late.0, &late.1).await.is_err());
+    assert!(local.driver.create(&late.0, &late.1).await.is_err());
     assert!(
-        second
+        local
             .driver
             .fixed_boot_handle(&late.0, &late.1)
             .await
             .unwrap()
             .is_none()
     );
-    delete_holder(&client, &scope, &unused).await;
+    release(&journal, &client, &scope, &unused).await;
 
-    let expiring = place(&client, &scope, &cfg, 60, None).await;
+    let expiring = place(&client, &scope, &cfg, 120, None).await;
     journal.bind(&client, &scope, &expiring).await.unwrap();
     let ttl = expiring.intent.sandbox;
-    let pin = second.local_scope(&expiring).unwrap();
+    let pin = local.local_scope(&expiring).unwrap();
     let pending = journal.mutate(ttl, Mutation::Start(&pin)).await.unwrap();
     let (native, request) = pending.boot.native().unwrap();
     // The native reply has not been committed to the controller journal.
-    let acknowledged_by_manager = second.driver.create(&native, &request).await.unwrap();
+    let acknowledged_by_manager = local.driver.create(&native, &request).await.unwrap();
     let original_ttl = record(&cfg, &expiring);
     assert!(journal.read(ttl).await.unwrap().handle.is_none());
     assert_eq!(second.start(ttl).await.unwrap(), acknowledged_by_manager);
     assert_eq!(record(&cfg, &expiring)["process"], original_ttl["process"]);
     assert!(matches!(
-        second.collect_expired(ttl).await,
+        local.collect_expired(ttl).await,
         Err(NodeVmWorkerError::Phase)
     ));
     let remaining = (expiring.intent.expires_at - Utc::now())
@@ -403,11 +672,13 @@ async fn real_kind_firecracker_node_boot() {
         .unwrap_or_default();
     tokio::time::sleep(remaining + Duration::from_millis(150)).await;
     assert!(matches!(
-        second.collect_expired(ttl).await.unwrap(),
+        local.collect_expired(ttl).await.unwrap(),
         FixedBootClosure::NativeCollected { .. }
     ));
     verify_host_collection(&cfg, &expiring, &original_ttl);
-    delete_holder(&client, &scope, &expiring).await;
+    release(&journal, &client, &scope, &expiring).await;
+    listener.close().await;
+    assert_eq!(second.collect(id).await.unwrap(), receipt);
 
     assert_eq!(journal.read(id).await.unwrap().phase, NodeVmPhase::Closed);
     assert_eq!(
@@ -424,6 +695,9 @@ async fn real_kind_firecracker_node_boot() {
             "wrongNodeRefused": true, "originalGuestRecovered": true, "commandRanOnce": true,
             "inFlightExecutionRecovered": true, "unrecordedStartReplyRecovered": true,
             "replacementBindingRefused": true, "lateManagerCallFenced": true,
+            "unregisteredControllerRefused": true, "wrongNodeCertificateRefused": true,
+            "reservationHeldUntilNativeReceipt": true, "replacementReservationUntouched": true,
+            "receiptRecoveredWithNodeOffline": true,
             "originalCollected": true, "ttlCollected": true,
         })
     );

@@ -151,6 +151,14 @@ async fn verify(client: Client) {
         Err(NodeVmPlacementError::Ownership)
     ));
     pods.delete(&pod, &DeleteParams::default()).await.unwrap();
+    let deleting = pods.get(&pod).await.unwrap();
+    assert_eq!(deleting.uid(), original.uid());
+    assert!(deleting.metadata.deletion_timestamp.is_some());
+    assert_eq!(deleting.finalizers(), [RESERVATION_HOLD]);
+    // This placement-only fixture never calls a native manager.
+    pods.patch(&pod, &PatchParams::default(), &Patch::Merge(json!({
+        "metadata":{"uid":original.uid(), "resourceVersion":deleting.resource_version(), "finalizers":[]}
+    }))).await.unwrap();
     while pods.get_opt(&pod).await.unwrap().is_some() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -181,7 +189,7 @@ async fn verify(client: Client) {
             "originalPodUid": uid, "registeredNode": node, "registeredNodeUid": node_uid,
             "nodeBootId": receipt.node_boot_id, "replacementPodUid": replacement.uid(),
             "unregisteredSamePoolStayedUnscheduled": true, "wrongNodeUidRefused": true,
-            "replacedPodRefused": true, "changedPodBudgetRefused": true
+            "replacedPodRefused": true, "changedPodBudgetRefused": true, "reservationHeldBeforeRelease": true
         })
     );
 }
