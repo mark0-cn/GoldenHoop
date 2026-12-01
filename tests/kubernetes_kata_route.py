@@ -19,6 +19,8 @@ TLS_NAME = "kata-worker.fixture"
 PORT = 57443
 TASK_LIMIT = 96
 WORKLOAD_MEMORY_MIB = 128
+RECEIPT = "goldenhoop.io/control-collection-receipt"
+RESERVATION = "goldenhoop.io/pod-reservation"
 
 
 def verify_guest_supervisor(kubectl, name, workload):
@@ -158,9 +160,14 @@ def verify_routed_lifecycle(cluster, operator, client_binary, node_binary, copy_
         logs = root / "operator.log"
         profile = root / "scope.json"
         profile.write_text(json.dumps(scope), encoding="utf-8")
-        for command in ("rbac", "node-reader-rbac", "admission", "network-policy"):
+        for command in ("rbac", "node-reader-rbac", "admission", "network-policy",
+                        "control-admission", "control-rbac"):
             k("create", "-f", "-", stdin=run(str(operator), command, "--scope", str(profile)))
         wait_for_reservation_admission(k, scope, runtime_class, until)
+        writer = f"system:serviceaccount:{NAMESPACE}:goldenhoop-control-{installation.hex}"
+
+        def write(*args, **kwargs):
+            return k("-n", NAMESPACE, "--as", writer, *args, **kwargs)
         operator_creds = root / "operator.json"
         operator_creds.write_text(json.dumps(credential(
             cluster, f"goldenhoop-reservations-{installation.hex}", kube_cluster,
@@ -254,11 +261,13 @@ def verify_routed_lifecycle(cluster, operator, client_binary, node_binary, copy_
                     return get("podallocation").get("status", {}).get("phase") == phase_name
 
                 with operator_process(operator, profile, operator_creds, unregistered, logs) as controller:
-                    allocation = cluster.create({
+                    document = {
                         "apiVersion": "goldenhoop.io/v1alpha1", "kind": "PodAllocation",
-                        "metadata": {"namespace": NAMESPACE, "name": name},
+                        "metadata": {"namespace": NAMESPACE, "name": name,
+                                     "finalizers": [RESERVATION, RECEIPT]},
                         "spec": {
                             "installationId": str(installation), "sandboxId": str(sandbox), "generation": 1,
+                            "submissionId": str(uuid4()),
                             "expiresAt": (datetime.now(timezone.utc) + timedelta(seconds=240)).isoformat(),
                             "runtimeClass": runtime_class, "runtimeClassUid": class_uid,
                             "isolation": "kata", "activate": True, "confirmNativeExit": True,
@@ -266,7 +275,20 @@ def verify_routed_lifecycle(cluster, operator, client_binary, node_binary, copy_
                             "loopbackGuardImage": guard_image, "image": workload_image,
                             "cpuMillis": 250, "memoryMib": WORKLOAD_MEMORY_MIB,
                         },
-                    })
+                    }
+                    no_hold = {**document, "metadata": {**document["metadata"], "finalizers": [RESERVATION]}}
+
+                    def receipt_guard_active():
+                        try:
+                            write("create", "--dry-run=server", "-f", "-", stdin=json.dumps(no_hold))
+                        except RuntimeError as error:
+                            return (f"goldenhoop-control-receipt-{installation.hex}" in str(error)
+                                    and "requires its original receipt hold" in str(error))
+                        return False
+
+                    until(receipt_guard_active, 30, "Kata control receipt admission was not active")
+                    allocation = json.loads(write("create", "-f", "-", "-o", "json",
+                                                  stdin=json.dumps(document)))
 
                     def held():
                         assert controller.poll() is None, "Operator with unregistered certificate exited"
@@ -318,11 +340,21 @@ def verify_routed_lifecycle(cluster, operator, client_binary, node_binary, copy_
                     assert not json.loads(node("crictl", "pods", "--label",
                                                f"io.kubernetes.pod.uid={uid}", "-o", "json")).get("items")
                     node("test", "!", "-e", f'/run/kata/{witness["sandboxId"]}')
-                    k("-n", NAMESPACE, "delete", "podallocation", name, "--timeout=20s")
+                    until(lambda: get("podallocation").get("metadata", {}).get("finalizers") == [RECEIPT],
+                          20, "the original native receipt was not retained for the control writer")
+                    write("delete", "podallocation", name, "--wait=false")
+                    deleted = get("podallocation")["metadata"]
+                    assert deleted["deletionTimestamp"] and deleted["uid"] == allocation["metadata"]["uid"]
+                    write("patch", "podallocation", name, "--type=merge", "-p", json.dumps({
+                        "metadata": {"uid": deleted["uid"], "resourceVersion": deleted["resourceVersion"],
+                                     "finalizers": []},
+                    }))
+                    until(lambda: not get("podallocation"), 20, "acknowledged Kata allocation still exists")
                     return {
                         "originalPodUid": uid, "admissionReadyBeforeAllocation": True,
                         "unregisteredControllerHeld": True,
                         "originalWorkloadConfirmed": True, "collectedAfterOperatorRestart": True,
+                        "originalControlReceiptAcknowledged": True,
                         "workloadMemoryLimitMiB": WORKLOAD_MEMORY_MIB, "qemuGuestMemoryMiB": vm_memory,
                         "supervisedAgent": agent_evidence,
                         "nodeAgentRoute": {**routed_agent, "heldInitRefused": True},

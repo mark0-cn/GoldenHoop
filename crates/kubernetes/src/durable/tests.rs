@@ -358,18 +358,30 @@ async fn real_postgres_fences_unopened_generation() {
         .unwrap();
     let right_pool = pool(&options).await;
     let class = "gh-fence-fixture";
+    let kata_class = "gh-kata-fence-fixture";
     let image = format!("example.invalid/workload@sha256:{}", "42".repeat(32));
     let scope = Scope {
         namespace: "gh-disposable-fence".into(),
         namespace_uid: Uuid::new_v4().to_string(),
         installation_id: Uuid::new_v4(),
-        runtime_classes: [(class.into(), Uuid::new_v4().to_string())].into(),
+        runtime_classes: [
+            (class.into(), Uuid::new_v4().to_string()),
+            (kata_class.into(), Uuid::new_v4().to_string()),
+        ]
+        .into(),
         gvisor_loopback: Some(crate::GvisorLoopback {
             runtime_class: class.into(),
             guard_image: image.clone(),
         }),
-        kata_detached: None,
-        agent_image: None,
+        kata_detached: Some(crate::KataDetached {
+            runtime_class: kata_class.into(),
+            guard_image: format!("example.invalid/guard@sha256:{}", "73".repeat(32)),
+            agent: Some(crate::KataAgent {
+                image: image.clone(),
+                guest_task_limit: 96,
+            }),
+        }),
+        agent_image: Some(image.clone()),
         managed_volumes: None,
     };
     let writer = Config::new("https://127.0.0.1:1".parse().unwrap());
@@ -388,6 +400,37 @@ async fn real_postgres_fences_unopened_generation() {
         volume_mounts: Vec::new(),
     };
     let key = verify_preparation_fence(&left, &right, &request).await;
+    let kata = ReservationRequest {
+        sandbox_id: Uuid::new_v4(),
+        confirm_native_exit: true,
+        supervised_agent: true,
+        ..request.clone()
+    };
+    let (first, second) = tokio::join!(
+        left.prepare_kata(kata.clone()),
+        right.prepare_kata(kata.clone())
+    );
+    let original = first.unwrap();
+    assert_eq!(original.intent.spec, second.unwrap().intent.spec);
+    assert_eq!(original.intent.spec.runtime_class, kata_class);
+    assert_eq!(original.intent.spec.guest_task_limit, Some(96));
+    assert_eq!(original.intent.spec.host_task_limit, None);
+    assert!(matches!(
+        left.prepare(kata.clone()).await,
+        Err(JournalError::Conflict)
+    ));
+    assert!(matches!(
+        left.prepare_kata(ReservationRequest {
+            sandbox_id: Uuid::new_v4(),
+            host_task_limit: Some(96),
+            ..kata.clone()
+        })
+        .await,
+        Err(JournalError::Control(ControlError::Intent))
+    ));
+    let stopped = right.request_collection(original.key).await.unwrap();
+    assert_eq!(stopped.phase, DurablePhase::Withdrawn);
+    assert!(!left.claim_dispatch(original.key).await.unwrap());
     drop((left, right));
     left_pool.close().await;
     right_pool.close().await;
@@ -408,8 +451,16 @@ async fn real_postgres_fences_unopened_generation() {
             })
     ));
     assert!(!controller.claim_dispatch(key).await.unwrap());
+    let kata_replay = controller.prepare_kata(kata.clone()).await.unwrap();
+    assert_eq!(kata_replay.phase, DurablePhase::Withdrawn);
+    assert_eq!(kata_replay.intent.spec, original.intent.spec);
+    assert!(matches!(
+        controller.prepare(kata).await,
+        Err(JournalError::Conflict)
+    ));
+    assert!(!controller.claim_dispatch(kata_replay.key).await.unwrap());
     println!(
-        "goldenhoop-kube-preparation-reconnect={{\"late_prepare_denied_after_reconnect\":true}}"
+        "goldenhoop-kube-preparation-reconnect={{\"late_prepare_denied_after_reconnect\":true,\"original_kata_intent_and_runtime_fence_retained\":true}}"
     );
 }
 

@@ -593,6 +593,13 @@ server. Give the PostgreSQL role the journal permissions and use
 `sslmode=verify-full` for a remote server. Keep these files and TLS keys
 outside the workload.
 
+The control journal can also prepare a supervised Kata allocation from
+the configured `kataDetached.agent` scope. The Kubernetes admission
+policy checks the pinned RuntimeClass UID, guard, image and guest task
+limit. Only the control writer can submit the managed allocation and
+acknowledge its original collection receipt. The private route,
+the control journal and public Kata availability have separate gates.
+
 `GET /v1/profiles` reports `kubernetes-gvisor` as available only after
 startup verifies a real supervised Pod, its Agent protocol, and complete
 collection of the probe. The existing command, resumable event, and file
