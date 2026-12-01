@@ -76,10 +76,10 @@ fn stop_ids(batch: &SandboxBatch) -> Vec<Uuid> {
 #[tokio::test]
 async fn schema_upgrades_a_v29_database_and_reopens_with_batches_and_pools() {
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("previous.sqlite");
-    let options = SqliteConnectOptions::new()
-        .filename(&file)
-        .create_if_missing(true);
+    let file = tempfile::NamedTempFile::new_in(dir.path())
+        .unwrap()
+        .into_temp_path();
+    let options = SqliteConnectOptions::new().filename(&file);
     let legacy = SqlitePool::connect_with(options).await.unwrap();
     sqlx::raw_sql(include_str!("../../store/src/schema.sql"))
         .execute(&legacy)
@@ -153,6 +153,7 @@ async fn schema_upgrades_a_v29_database_and_reopens_with_batches_and_pools() {
         );
         store.close().await;
     }
+    file.close().unwrap();
     dir.close().unwrap();
 }
 
