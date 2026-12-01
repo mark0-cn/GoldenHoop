@@ -1,6 +1,7 @@
 """Run the real gVisor integration contracts in fresh, owned kind clusters."""
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -42,6 +43,26 @@ def call(args, *, timeout=30, env=None, data=None):
 def digest_file(path, algorithm="sha256"):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, algorithm).hexdigest()
+
+
+def installed_agent_sha(image, cluster):
+    # Read the fixture image's shipped binary without starting the container.
+    label = f"goldenhoop.check={cluster}"
+    container = call(["docker", "create", "--network", "none", "--label", label, image])
+    assert re.fullmatch(r"[a-f0-9]{64}", container)
+    try:
+        raw = subprocess.check_output(["docker", "cp", f"{container}:/usr/local/bin/goldenhoop-agent", "-"], timeout=40)
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+            member, = archive.getmembers()
+            assert member.isfile() and member.name == "goldenhoop-agent"
+            with archive.extractfile(member) as file:
+                return hashlib.file_digest(file, "sha256").hexdigest()
+    finally:
+        observed, = json.loads(call(["docker", "inspect", container]))
+        assert observed["Config"]["Labels"]["goldenhoop.check"] == cluster
+        assert observed["State"]["Status"] == "created"
+        call(["docker", "rm", container])
+        assert not call(["docker", "ps", "-aq", "--filter", f"id={container}"])
 
 
 def unpack_gvisor(archive, folder):
@@ -225,14 +246,17 @@ def verify(args):
         assert args.linux_bin_dir.resolve(strict=True) == bundle.root / "bin"
         guard = bundle.file("bin/goldenhoop-kube-guard")
         assert digest_file(guard) == digest_file(args.guard_staged_binary)
-        report["bundle"] = {"source_revision": bundle.revision, "archive_sha256": bundle.archive_sha256,
-                            "verified_files_sha256": bundle.file_hashes}
+        report["bundle"] = bundle.receipt()
     with tempfile.TemporaryDirectory(prefix="gh-m5-gvisor-", dir=args.work_dir) as temporary:
         root = Path(temporary).resolve()
         assert root.is_relative_to(args.work_dir.resolve(strict=True))
         fixture = KindFixture(root, args.kind.resolve(strict=True))
         report["cluster"] = fixture.name
         try:
+            if bundle:
+                assert installed_agent_sha(args.agent_image, fixture.name) == bundle.file_hashes["bin/goldenhoop-agent"]
+                report["bundle"]["image_agent_sha256"] = bundle.file_hashes["bin/goldenhoop-agent"]
+                report["bundle"]["image_export_container_absent"] = True
             report["phase"] = "kind"
             fixture.start()
             report["phase"] = "native runtime"

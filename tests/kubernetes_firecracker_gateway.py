@@ -23,7 +23,7 @@ SCHEMA = Path(__file__).resolve().parents[1] / "crates/kubernetes/src/node_vm/na
 MIB = 1024 * 1024
 
 
-def kubernetes_identities(k, root, node):
+def kubernetes_identities(k, root, node, installation, holder_image, bundle=None, kubeconfig=None, context=None):
     namespace = {
         "apiVersion": "v1", "kind": "Namespace",
         "metadata": {"name": NAMESPACE, "labels": {"pod-security.kubernetes.io/enforce": "restricted"}},
@@ -33,35 +33,47 @@ def kubernetes_identities(k, root, node):
     namespace_uid = json.loads(k("create", "-f", str(namespace_path), "-o", "json"))["metadata"]["uid"]
     node_uid = json.loads(k("get", "node", node, "-o", "json"))["metadata"]["uid"]
     k("label", "node", node, f"goldenhoop.io.node-restriction.kubernetes.io/firecracker-pool={POOL}")
+    scope = root / "scope.json"
+    scope.write_text(json.dumps({
+        "namespace": NAMESPACE, "namespaceUid": namespace_uid, "installation": installation,
+        "pool": POOL, "reservationImage": holder_image, "eligibleNodes": {node: node_uid},
+    }), encoding="utf-8")
+    installed = None
+    identities = [("node-reader", ["get"]), ("controller-writer", ["get", "create", "delete", "patch"])]
+    if bundle:
+        installed = bundle.apply_scope("firecracker", scope, kubeconfig, context)
+        compact = UUID(installation).hex
+        identities = [(f"goldenhoop-vm-reader-{compact}", None), (f"goldenhoop-vm-writer-{compact}", None)]
     (cluster,) = json.loads(k("config", "view", "--minify", "--raw", "-o", "json"))["clusters"]
     paths = []
-    for identity, pod_verbs in [("node-reader", ["get"]), ("controller-writer", ["get", "create", "delete", "patch"])]:
-        subject = {"kind": "ServiceAccount", "name": identity, "namespace": NAMESPACE}
-        role = {
-            "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role",
-            "metadata": {"name": identity, "namespace": NAMESPACE},
-            "rules": [{"apiGroups": [""], "resources": ["pods"], "verbs": pod_verbs}],
-        }
-        nodes = [{"apiGroups": [""], "resources": ["nodes"], "resourceNames": [node], "verbs": ["get"]}]
-        namespace_read = [{"apiGroups": [""], "resources": ["namespaces"], "resourceNames": [NAMESPACE],
-                           "verbs": ["get"]}]
-        cluster_role = {
-            **role, "kind": "ClusterRole", "metadata": {"name": identity},
-            "rules": namespace_read + (nodes if identity == "node-reader" else []),
-        }
+    for identity, pod_verbs in identities:
+        if pod_verbs is not None:
+            subject = {"kind": "ServiceAccount", "name": identity, "namespace": NAMESPACE}
+            role = {
+                "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role",
+                "metadata": {"name": identity, "namespace": NAMESPACE},
+                "rules": [{"apiGroups": [""], "resources": ["pods"], "verbs": pod_verbs}],
+            }
+            nodes = [{"apiGroups": [""], "resources": ["nodes"], "resourceNames": [node], "verbs": ["get"]}]
+            namespace_read = [{"apiGroups": [""], "resources": ["namespaces"], "resourceNames": [NAMESPACE],
+                               "verbs": ["get"]}]
+            cluster_role = {
+                **role, "kind": "ClusterRole", "metadata": {"name": identity},
+                "rules": namespace_read + (nodes if identity == "node-reader" else []),
+            }
 
-        bindings = [{"apiVersion": target["apiVersion"], "metadata": target["metadata"],
-                     "kind": kind, "subjects": [subject],
-                     "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": target["kind"], "name": identity}}
-                    for kind, target in [("RoleBinding", role), ("ClusterRoleBinding", cluster_role)]]
-        manifest = root / f"{identity}-rbac.json"
-        manifest.write_text(json.dumps({
-            "apiVersion": "v1", "kind": "List",
-            "items": [{"apiVersion": "v1", "kind": "ServiceAccount",
-                       "metadata": {"name": identity, "namespace": NAMESPACE}},
-                      role, cluster_role, *bindings],
-        }), encoding="utf-8")
-        k("create", "-f", str(manifest))
+            bindings = [{"apiVersion": target["apiVersion"], "metadata": target["metadata"],
+                         "kind": kind, "subjects": [subject],
+                         "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": target["kind"], "name": identity}}
+                        for kind, target in [("RoleBinding", role), ("ClusterRoleBinding", cluster_role)]]
+            manifest = root / f"{identity}-rbac.json"
+            manifest.write_text(json.dumps({
+                "apiVersion": "v1", "kind": "List",
+                "items": [{"apiVersion": "v1", "kind": "ServiceAccount",
+                           "metadata": {"name": identity, "namespace": NAMESPACE}},
+                          role, cluster_role, *bindings],
+            }), encoding="utf-8")
+            k("create", "-f", str(manifest))
         token = k("-n", NAMESPACE, "create", "token", identity, "--duration=30m")
         config = root / f"{identity}.kubeconfig"
         with open(config, "x", encoding="utf-8", opener=_private) as out:
@@ -71,7 +83,7 @@ def kubernetes_identities(k, root, node):
                 "current-context": "fixture", "users": [{"name": identity, "user": {"token": token}}],
             }, out)
         paths.append(config)
-    return (namespace_uid, node_uid, *paths)
+    return scope, node_uid, *paths, installed
 
 
 def _private(path, flags):
@@ -94,13 +106,17 @@ def certificate(root, name, purpose, run):
 
 
 class FirecrackerGateway(PostgresContract):
-    def __init__(self, binary, work):
+    def __init__(self, binary, work, bundle=None):
         super().__init__(SimpleNamespace(binary=binary, work_dir=work))
         self.kubernetes_config = self.root / "firecracker-gateway.json"
+        self.bundle = bundle
+        self.schema = bundle.file("sql/node-vm-journal-v1.sql") if bundle else SCHEMA
 
     def prepare(self):
         self.start_backends()
-        self.pg.query(SCHEMA.read_text(encoding="utf-8"))
+        journal = self.schema.read_bytes()
+        self.pg.query(journal.decode("utf-8"))
+        self.applied_journal_sha256 = sha256(journal).hexdigest()
         self.launch_pg("api")
 
     def worker_arguments(self):
@@ -123,13 +139,10 @@ class FirecrackerGateway(PostgresContract):
         assert len(raw) <= 1_048_576
         return [json.loads(line[6:]) for line in raw.splitlines() if line.startswith(b"data: ")]
 
-    def connect_node(self, k, run, node, node_binary, native, cfg, holder_image):
-        namespace_uid, node_uid, reader, writer = kubernetes_identities(k, self.root, node)
-        scope = self.root / "scope.json"
-        scope.write_text(json.dumps({
-            "namespace": NAMESPACE, "namespaceUid": namespace_uid, "installation": self.installation,
-            "pool": POOL, "reservationImage": holder_image, "eligibleNodes": {node: node_uid},
-        }), encoding="utf-8")
+    def connect_node(self, k, run, node, node_binary, native, cfg, holder_image, kubeconfig=None, context=None):
+        scope, node_uid, reader, writer, self.bundle_installation = kubernetes_identities(
+            k, self.root, node, self.installation, holder_image, self.bundle, kubeconfig, context,
+        )
         ca, ca_key = self.root / "ca.crt", self.root / "ca.key"
         run(["openssl", "req", "-new", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
              "-nodes", "-subj", "/CN=GoldenHoop Firecracker fixture", "-days", "1",
@@ -258,6 +271,17 @@ class FirecrackerGateway(PostgresContract):
             "with (root/'marker.txt').open('a') as marker: marker.write('once\\n')\n"
             "print('firecracker-api')\n"
         )
+        guest_assets = {}
+        if self.bundle:
+            guest_assets = {path: self.bundle.file_hashes[name] for path, name in (
+                ("/usr/local/bin/goldenhoop-agent", "bin/goldenhoop-agent"),
+                ("/sbin/goldenhoop-init", "bin/goldenhoop-init"),
+                ("/etc/goldenhoop/guest.json", "config/microvm-guest.json"),
+            )}
+            script = ("from hashlib import sha256\nfrom pathlib import Path\n"
+                      f"for path, expected in {guest_assets!r}.items():\n"
+                      "    assert sha256(Path(path).read_bytes()).hexdigest() == expected, path\n"
+                      + script)
         execution = self.request("POST", f"{sandbox}/commands",
                                  {"argv": ["python3", "-c", script], "timeout_seconds": 240}, uuid4().hex)
         run_path = f'/v1/executions/{execution["id"]}'
@@ -314,6 +338,7 @@ class FirecrackerGateway(PostgresContract):
         self.artifact_fixture.admin("DELETE")
         assert not self.database.exists() and not (self.root / "state").exists()
         return {
+            **({"runningGuestAssetSha256": guest_assets} if self.bundle else {}),
             "profile": PROFILE, "postgresControlAndJournal": True, "workerLostSession": True,
             "originalPodUid": original[1], "originalSubmission": original[2], "originalExecutionId": execution["id"],
             "originalNativeGeneration": original[3]["owner"]["generation"],

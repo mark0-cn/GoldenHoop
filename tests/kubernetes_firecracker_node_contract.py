@@ -33,7 +33,7 @@ def digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def suite(binary, boot, fixture, kind, test_binary, source, public=None):
+def suite(binary, boot, fixture, kind, test_binary, source, public=None, bundle=None):
     assert run(["git", "rev-parse", "HEAD"]) == source
     cluster = "gh-m5-vm-" + uuid4().hex[:12]
     label = f"dev.goldenhoop.fixture={cluster}"
@@ -115,7 +115,7 @@ def suite(binary, boot, fixture, kind, test_binary, source, public=None):
         record["holderImage"] = holder
         if public:
             from kubernetes_firecracker_gateway import FirecrackerGateway
-            gateway = FirecrackerGateway(control_binary, fixture)
+            gateway = FirecrackerGateway(control_binary, fixture, bundle=bundle)
             pg = gateway.pg
             gateway.prepare()
             cfg["installation_id"] = gateway.installation
@@ -135,9 +135,16 @@ def suite(binary, boot, fixture, kind, test_binary, source, public=None):
         manager = Manager(binary, config, cfg)
         manager.start()
         if gateway:
+            context = "kind-" + cluster
             def k(*argv):
-                return run(["kubectl", "--kubeconfig", str(kubeconfig), *argv])
-            gateway.connect_node(k, run, node, node_binary, config, cfg, holder)
+                return run(["kubectl", "--kubeconfig", str(kubeconfig), "--context", context, *argv])
+            gateway.connect_node(k, run, node, node_binary, config, cfg, holder, kubeconfig, context)
+            if bundle:
+                assert gateway.applied_journal_sha256 == bundle.file_hashes["sql/node-vm-journal-v1.sql"]
+                assert record["apiBinarySha256"] == bundle.file_hashes["bin/goldenhoopd"]
+                assert record["nodeBinarySha256"] == bundle.file_hashes["bin/goldenhoop-kube-firecracker-node"]
+                record["bundleInstallation"] = gateway.bundle_installation
+                record["appliedJournalSha256"] = gateway.applied_journal_sha256
             record["gateway"] = gateway.verify(k, run, node, cfg, manager)
         else:
             out = run([str(test_binary), "--exact", TEST, "--ignored", "--nocapture"], timeout=420, env=test_env)

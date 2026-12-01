@@ -24,12 +24,15 @@ The [installed gVisor benchmark](lifecycle-benchmark.md) records the
 separate create, readiness, command and collection timings on that copy.
 The [Kubernetes installation guide](kubernetes-installation.md) gives
 the order for applying verified, scoped components from a candidate
-archive. The package workflow verifies the administrative foundation
-and runs gVisor lifecycle and CSI cases from the same archive on separate
-fresh clusters with PostgreSQL and S3. Both cases must bind the active
-programs and schemas to the package and complete original resource
-collection. The Kata and Firecracker bundles require independent
-hardware installation observations.
+archive. The package workflow verifies the administrative foundation.
+It also installs the same archive on four fresh clusters with PostgreSQL
+and S3: gVisor lifecycle, gVisor CSI, Kata QEMU and native Firecracker.
+Require a same-run package digest, all four workload receipts, the
+administrative receipt, original resource collection and independently
+confirmed fixture cleanup. Each report binds the installed programs,
+manifest generation and applied schemas to the tested archive. The
+two VM reports additionally bind guest programs and require actual
+hardware use.
 The [offline upgrade preparation](single-host-upgrade.md) checks the
 SQLite copy and original identity before a live upgrade. It is separate
 from the installed upgrade and actual data preservation gate. The

@@ -1,0 +1,27 @@
+{
+  "checkout_base_commit": "2873838e0bc54c0ab2e3ed3f78c00c09ba6681b7",
+  "cleanup": "complete",
+  "guest_files_sha256": {
+    "/etc/goldenhoop/guest.json": "1ed197b0a4345bf6a215d8351e2886f68ff8f4b9d978fd406fe7fea4e43b85c7",
+    "/sbin/goldenhoop-init": "5d0c6f479c3aebdc73ec556551dd734293f6b8ba9bfc46242c9b082898d8bbaf",
+    "/usr/local/bin/goldenhoop-agent": "b3605294baac14bb9caee9ab58ce3dba59efc5578cfe245ee5447efa3fd59155"
+  },
+  "image_id": "sha256:38541b8b7f6871e1c99381c018fc1dc0a240b63ad59569eefe73ed009d08560c",
+  "local_archive_sha256": "4ad45b7d70e79489496863659d3ef9726c46ba9515cd0211b35b19bc80845f6b",
+  "owned_export_container_absent": true,
+  "owned_fixture_image_absent": true,
+  "owned_stage_directory_absent": true,
+  "result": "passed",
+  "scope": "actual Linux musl binaries and Docker rootfs assembly from a local guest-assets-only bundle; no guest boot",
+  "source_files_sha256": {
+    ".github/workflows/kubernetes-installation.yml": "bb1171db4f0227738d6dcbae0ccf6ad41b8dd3d95ef11344d11fb8dfb9417491",
+    "Cargo.lock": "2faa45feb96f39d5b62241fc5537ef4ff13cf59235983c7ea36cee34bdfbfb65",
+    "images/agent/Dockerfile": "bd3bfd731764f95675da5d8faa80ef901cb5edf64e4585439fef5ba71e969a7f",
+    "images/microvm/guest.json": "1ed197b0a4345bf6a215d8351e2886f68ff8f4b9d978fd406fe7fea4e43b85c7",
+    "tests/kubernetes_bundle.py": "85e7be955950c50b936a54d96ad76a347add6bdd791d7b74edc2f12b0b21303b"
+  },
+  "static_executables": {
+    "bin/goldenhoop-agent": "b3605294baac14bb9caee9ab58ce3dba59efc5578cfe245ee5447efa3fd59155",
+    "bin/goldenhoop-init": "5d0c6f479c3aebdc73ec556551dd734293f6b8ba9bfc46242c9b082898d8bbaf"
+  }
+}

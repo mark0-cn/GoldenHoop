@@ -1,0 +1,63 @@
+{
+  "checkout_base_commit": "2873838e0bc54c0ab2e3ed3f78c00c09ba6681b7",
+  "cleanup": "complete",
+  "firecracker": {
+    "manifest_sha256": "1913f5b78eb22ec80ecd566301e046bfd18200bd08ed8e292ae5aa464094c454",
+    "objects": {
+      "ClusterRole/goldenhoop-vm-reader-842d0cf63cd141398d54127e00a68d17": "8a62d820-4f54-4a96-9235-6e6df8397159",
+      "ClusterRole/goldenhoop-vm-writer-842d0cf63cd141398d54127e00a68d17": "361225d1-501f-45e2-b982-7f53c40de998",
+      "ClusterRoleBinding/goldenhoop-vm-reader-842d0cf63cd141398d54127e00a68d17": "42a50d1b-5a4e-424e-b580-47eae1e7440d",
+      "ClusterRoleBinding/goldenhoop-vm-writer-842d0cf63cd141398d54127e00a68d17": "ad24c845-516f-40d7-9358-e86d42ac7793",
+      "NetworkPolicy/goldenhoop-default-deny": "7735b61f-8680-4ebd-8ccf-159b754eb03f",
+      "Role/goldenhoop-vm-reader-842d0cf63cd141398d54127e00a68d17": "6cc0762e-8fda-41fd-a8a4-5f2449ffd541",
+      "Role/goldenhoop-vm-writer-842d0cf63cd141398d54127e00a68d17": "3a6d017b-bb5e-440f-81fd-1c07ef5a89cf",
+      "RoleBinding/goldenhoop-vm-reader-842d0cf63cd141398d54127e00a68d17": "266bf12a-b802-4067-89e1-698dbf4fc253",
+      "RoleBinding/goldenhoop-vm-writer-842d0cf63cd141398d54127e00a68d17": "49a0c046-3485-484f-92bd-177f54c84ae6",
+      "ServiceAccount/goldenhoop-vm-reader-842d0cf63cd141398d54127e00a68d17": "aa757829-7af8-4251-a982-e54200acbe20",
+      "ServiceAccount/goldenhoop-vm-writer-842d0cf63cd141398d54127e00a68d17": "60441ecd-fcbf-41dd-b14b-674a18fbec63"
+    },
+    "operator_rendered_and_applied": true,
+    "operator_sha256": "38583ef4def42bb11b3d8afa74e84f9e15f26ffa2f6561bedafe2420e104a8ad",
+    "profile": "firecracker"
+  },
+  "installation_helper_sha256": "85e7be955950c50b936a54d96ad76a347add6bdd791d7b74edc2f12b0b21303b",
+  "kata": {
+    "manifest_sha256": "82d6ce6cb9ead198b530345965a19d9b85696fcf16d96f33cd6f51be4a14c75d",
+    "objects": {
+      "ClusterRole/goldenhoop-control-3baf629f898d443b86284fdd3e01534f": "55f3ecab-55df-472f-bee4-b5619b449683",
+      "ClusterRole/goldenhoop-node-reader-3baf629f898d443b86284fdd3e01534f": "dcbe9be9-c06f-4af1-8039-d35e193ebea4",
+      "ClusterRole/goldenhoop-reservations-3baf629f898d443b86284fdd3e01534f": "30d4b75c-49f0-454f-bbe2-c2014797c0ae",
+      "ClusterRoleBinding/goldenhoop-control-3baf629f898d443b86284fdd3e01534f": "86d0b94c-638a-4808-b70d-ae2fbc4779ba",
+      "ClusterRoleBinding/goldenhoop-node-reader-3baf629f898d443b86284fdd3e01534f": "501ec849-bc28-49ab-8478-b60728e43b9c",
+      "ClusterRoleBinding/goldenhoop-reservations-3baf629f898d443b86284fdd3e01534f": "6a6ce5cd-4276-4364-bb4d-73b005696360",
+      "NetworkPolicy/goldenhoop-default-deny": "d98d81ae-e696-435b-9e29-8e76a07e84d7",
+      "Role/goldenhoop-control-3baf629f898d443b86284fdd3e01534f": "1e271df3-5e94-4017-9d68-4767de738328",
+      "Role/goldenhoop-node-reader-3baf629f898d443b86284fdd3e01534f": "40e305a3-bcb6-41b3-9679-1b28a52d3a2f",
+      "Role/goldenhoop-reservations-3baf629f898d443b86284fdd3e01534f": "7e3454ef-6959-4843-bcc5-dbc6855b6ce5",
+      "RoleBinding/goldenhoop-control-3baf629f898d443b86284fdd3e01534f": "9f6cf71e-faf5-4359-83d2-8ccef197d4b9",
+      "RoleBinding/goldenhoop-node-reader-3baf629f898d443b86284fdd3e01534f": "ea63e455-6287-40fb-8d2a-608fc8f899de",
+      "RoleBinding/goldenhoop-reservations-3baf629f898d443b86284fdd3e01534f": "51e2054d-a355-459b-bf23-e26df12a1943",
+      "ServiceAccount/goldenhoop-control-3baf629f898d443b86284fdd3e01534f": "76593333-a808-4ab7-b7cd-bd7ed83829e5",
+      "ServiceAccount/goldenhoop-node-reader-3baf629f898d443b86284fdd3e01534f": "ed58c3d4-a848-4d49-aa62-34017f4b2157",
+      "ServiceAccount/goldenhoop-reservations-3baf629f898d443b86284fdd3e01534f": "faa9bba8-6295-4d1c-b549-4bf9d7449ec7",
+      "ValidatingAdmissionPolicy/goldenhoop-control-receipt-3baf629f898d443b86284fdd3e01534f": "738e5d77-f25f-41d8-9e95-ed7dbbabfe9d",
+      "ValidatingAdmissionPolicy/goldenhoop-reservation-gate-3baf629f898d443b86284fdd3e01534f": "13a6efe5-6368-4c49-bdfe-5031fe46b65b",
+      "ValidatingAdmissionPolicyBinding/goldenhoop-control-receipt-3baf629f898d443b86284fdd3e01534f-deny": "338df578-a8ec-4d3e-8e36-ac8db8be19e4",
+      "ValidatingAdmissionPolicyBinding/goldenhoop-reservation-gate-3baf629f898d443b86284fdd3e01534f-deny": "8e93cc51-e472-4f9e-a1ac-f150e3b84cb8"
+    },
+    "operator_rendered_and_applied": true,
+    "operator_sha256": "38583ef4def42bb11b3d8afa74e84f9e15f26ffa2f6561bedafe2420e104a8ad",
+    "profile": "pod"
+  },
+  "package": {
+    "archive_sha256": "5337740639fed03f3d703641fec4c7ff1f03fb799b05023768b7c9bb2c0e5f96",
+    "source_revision": "2873838e0bc54c0ab2e3ed3f78c00c09ba6681b7",
+    "verified_files_sha256": {
+      "SOURCE_REVISION": "98285d29833b8b8c4c0d7318416f7a4616382ccc39928595044b6b6620354923",
+      "bin/goldenhoop-kube-operator": "38583ef4def42bb11b3d8afa74e84f9e15f26ffa2f6561bedafe2420e104a8ad"
+    }
+  },
+  "result": "passed",
+  "role_restrictions_observed": true,
+  "scope": "real Kind; minimal local bundle with actual operator; no guest boot"
+}

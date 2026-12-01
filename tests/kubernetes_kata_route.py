@@ -129,7 +129,7 @@ def operator_process(operator, profile, credentials, routing, logs):
 
 
 def verify_routed_lifecycle(cluster, operator, client_binary, node_binary, copy_to_node, runtime_class, class_uid,
-                            qemu, shim, guest_image, guard_image, workload_image, run, until, gateway=None):
+                            qemu, shim, guest_image, guard_image, workload_image, run, until, gateway=None, bundle=None):
     k, node = cluster.kubectl, cluster.node
     created = cluster.create({
         "apiVersion": "v1", "kind": "Namespace",
@@ -160,9 +160,14 @@ def verify_routed_lifecycle(cluster, operator, client_binary, node_binary, copy_
         logs = root / "operator.log"
         profile = root / "scope.json"
         profile.write_text(json.dumps(scope), encoding="utf-8")
-        for command in ("rbac", "node-reader-rbac", "admission", "network-policy",
-                        "control-admission", "control-rbac"):
-            k("create", "-f", "-", stdin=run(str(operator), command, "--scope", str(profile)))
+        installed = {}
+        if bundle:
+            installed["bundleInstallation"] = bundle.apply_scope("pod", profile, cluster.kubeconfig,
+                                                                  f"kind-{cluster.owner}")
+        else:
+            for command in ("rbac", "node-reader-rbac", "admission", "network-policy",
+                            "control-admission", "control-rbac"):
+                k("create", "-f", "-", stdin=run(str(operator), command, "--scope", str(profile)))
         wait_for_reservation_admission(k, scope, runtime_class, until)
         writer = f"system:serviceaccount:{NAMESPACE}:goldenhoop-control-{installation.hex}"
 
@@ -372,6 +377,7 @@ def verify_routed_lifecycle(cluster, operator, client_binary, node_binary, copy_
                         "nodeAgentRoute": {**routed_agent, "heldInitRefused": True},
                         "runtimeId": witness["runtimeId"], "sandboxId": witness["sandboxId"],
                         **public,
+                        **installed,
                     }
             except Exception:
                 if logs.is_file():

@@ -35,22 +35,35 @@ RUN apt-get update && apt-get install -y --no-install-recommends nftables ca-cer
 COPY --from=build /goldenhoop-egress /usr/local/bin/goldenhoop-egress
 ENTRYPOINT ["/usr/local/bin/goldenhoop-egress"]
 
-FROM debian:bookworm-slim AS agent-base
+FROM debian:bookworm-slim AS agent-environment
 LABEL dev.goldenhoop.agent.libc="musl"
 RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 1000 workload && useradd --uid 1000 --gid 1000 --no-create-home workload \
     && mkdir -p /workspace /run/goldenhoop \
     && chown 1000:1000 /workspace && chmod 2770 /workspace
-COPY --from=build /goldenhoop-agent /usr/local/bin/goldenhoop-agent
 ENV GOLDENHOOP_ISOLATED_AGENT=1
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/goldenhoop-agent", "serve"]
+
+FROM agent-environment AS agent-base
+COPY --from=build /goldenhoop-agent /usr/local/bin/goldenhoop-agent
 
 FROM agent-base AS microvm-rootfs
 LABEL dev.goldenhoop.microvm="rootfs"
 COPY --from=build /goldenhoop-init /sbin/goldenhoop-init
 COPY images/microvm/guest.json /etc/goldenhoop/guest.json
+ENTRYPOINT ["/sbin/goldenhoop-init"]
+
+# An installed runtime takes its executables from the verified package context.
+# The ordinary agent and microvm-rootfs targets continue to build from source.
+FROM agent-environment AS packaged-agent
+COPY --from=goldenhoop_bundle /bin/goldenhoop-agent /usr/local/bin/goldenhoop-agent
+
+FROM packaged-agent AS packaged-microvm-rootfs
+LABEL dev.goldenhoop.microvm="rootfs"
+COPY --from=goldenhoop_bundle /bin/goldenhoop-init /sbin/goldenhoop-init
+COPY --from=goldenhoop_bundle /config/microvm-guest.json /etc/goldenhoop/guest.json
 ENTRYPOINT ["/sbin/goldenhoop-init"]
 
 FROM debian:bookworm-slim AS image-builder

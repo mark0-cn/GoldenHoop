@@ -5,6 +5,9 @@ on:
       public_gateway:
         type: boolean
         default: false
+      installation_bundle:
+        type: boolean
+        default: false
   workflow_dispatch:
   push:
     branches:
@@ -39,6 +42,9 @@ jobs:
   kata:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
+    env:
+      INSTALLATION_BUNDLE: ${{ inputs.installation_bundle || false }}
+      GOLDENHOOP_TEST_PUBLIC_KATA: ${{ inputs.public_gateway || false }}
     steps:
       - uses: actions/checkout@v4
       - name: Require native virtualization devices
@@ -53,9 +59,11 @@ jobs:
           components: clippy
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
+        if: ${{ !inputs.installation_bundle }}
         with:
           cache-on-failure: true
       - name: Build and check the node observer
+        if: ${{ !inputs.installation_bundle }}
         run: |
           cargo clippy --locked -p goldenhoop-kubernetes -p goldenhoop-agent --features goldenhoop-kubernetes/runtime --all-targets -- -D warnings
           cargo test --locked -p goldenhoop-kubernetes -p goldenhoop-agent --features goldenhoop-kubernetes/runtime --lib
@@ -66,17 +74,49 @@ jobs:
       - name: Build the public gateway and prepare its fixture services
         if: ${{ inputs.public_gateway }}
         run: |
-          cargo build --locked -p goldenhoop-control --features kubernetes --bin goldenhoopd
+          if [[ "$INSTALLATION_BUNDLE" != true ]]; then
+            cargo build --locked -p goldenhoop-control --features kubernetes --bin goldenhoopd
+          fi
           docker pull postgres:17-bookworm
           docker pull rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
-      - name: Verify identity, network isolation and deletion on a real Kata QEMU Pod
+      - name: Allocate owned Kata assets
+        id: assets
         shell: bash
-        env:
-          GOLDENHOOP_TEST_PUBLIC_KATA: ${{ inputs.public_gateway }}
         run: |
           set -euo pipefail
           scratch=$(mktemp -d "$RUNNER_TEMP/goldenhoop-kata.XXXXXXXX")
-          trap 'rm -rf -- "$scratch"' EXIT
+          echo "KATA_SCRATCH=$scratch" >> "$GITHUB_ENV"
+          echo "path=$scratch" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        if: inputs.installation_bundle
+        with:
+          name: goldenhoop-kubernetes-linux-amd64-candidate
+          path: ${{ steps.assets.outputs.path }}/candidate
+      - name: Verify identity, network isolation and deletion on a real Kata QEMU Pod
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$KATA_SCRATCH"
+          package=()
+          runtime_bin=target/debug
+          agent=target/x86_64-unknown-linux-musl/release/goldenhoop-agent
+          guard="$scratch/start-guard"
+          if [[ "$INSTALLATION_BUNDLE" == true ]]; then
+            test "$GOLDENHOOP_TEST_PUBLIC_KATA" = true
+            archive=goldenhoop-kubernetes-linux-amd64.tar.gz
+            (cd "$scratch/candidate"; sha256sum --strict --check "$archive.sha256")
+            mkdir "$scratch/verified"
+            tar --no-same-owner -xzf "$scratch/candidate/$archive" -C "$scratch/verified"
+            (cd "$scratch/verified"; test "$(cat SOURCE_REVISION)" = "$GITHUB_SHA"; sha256sum --strict --check SHA256SUMS)
+            runtime_bin="$scratch/verified/bin"
+            agent="$runtime_bin/goldenhoop-agent"
+            guard="$runtime_bin/goldenhoop-kube-guard"
+            package=(--bundle-archive "$scratch/candidate/$archive")
+          else
+            rustc --edition=2024 --target x86_64-unknown-linux-musl -D warnings \
+              -C linker=rust-lld -C linker-flavor=ld.lld -C link-self-contained=yes -C opt-level=s \
+              -C panic=abort -C strip=symbols crates/kubernetes/src/bin/runtime_guard.rs -o "$guard"
+          fi
           curl -fL --retry 2 --max-time 240 -o "$scratch/kata.tar.zst" \
             https://github.com/kata-containers/kata-containers/releases/download/4.4.0/kata-static-4.4.0-amd64.tar.zst
           curl -fL --retry 2 --max-time 90 -o "$scratch/kind" \
@@ -97,15 +137,11 @@ jobs:
           rustc --edition=2024 --target x86_64-unknown-linux-musl -D warnings \
             -C linker=rust-lld -C linker-flavor=ld.lld -C link-self-contained=yes -C opt-level=s \
             -C panic=abort -C strip=symbols tests/kubernetes_kata_net_probe.rs -o "$scratch/net-probe"
-          rustc --edition=2024 --target x86_64-unknown-linux-musl -D warnings \
-            -C linker=rust-lld -C linker-flavor=ld.lld -C link-self-contained=yes -C opt-level=s \
-            -C panic=abort -C strip=symbols crates/kubernetes/src/bin/runtime_guard.rs -o "$scratch/start-guard"
           headers=$(readelf -Wl "$scratch/net-probe")
           if grep -q INTERP <<<"$headers"; then
             echo 'the fixture probe requires a shared loader' >&2
             exit 1
           fi
-          agent=target/x86_64-unknown-linux-musl/release/goldenhoop-agent
           headers=$(readelf -Wl "$agent")
           if grep -q INTERP <<<"$headers"; then
             echo 'the supervised fixture agent requires a shared loader' >&2
@@ -113,16 +149,28 @@ jobs:
           fi
           gateway=()
           if [[ "$GOLDENHOOP_TEST_PUBLIC_KATA" == true ]]; then
-            gateway=(--gateway target/debug/goldenhoopd)
+            gateway=(--gateway "$runtime_bin/goldenhoopd")
           fi
           python3 -B tests/kubernetes_kata_contract.py \
             --source-commit "$GITHUB_SHA" --kind "$scratch/kind" --archive "$scratch/kata.tar.zst" \
-            --binary target/debug/goldenhoop-kube-node-route --operator target/debug/goldenhoop-kube-operator \
-            --cni-dummy "$scratch/dummy" --start-guard "$scratch/start-guard" \
-            --net-probe "$scratch/net-probe" --agent "$agent" "${gateway[@]}" --output evidence/kubernetes-kata-native.json
+            --binary "$runtime_bin/goldenhoop-kube-node-route" --operator "$runtime_bin/goldenhoop-kube-operator" \
+            --cni-dummy "$scratch/dummy" --start-guard "$guard" \
+            --net-probe "$scratch/net-probe" --agent "$agent" "${gateway[@]}" "${package[@]}" --output evidence/kubernetes-kata-native.json
+      - name: Remove the exact owned Kata staging directory
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${KATA_SCRATCH:-}" ]]; then
+            scratch=$(realpath -- "$KATA_SCRATCH")
+            root=$(realpath -- "$RUNNER_TEMP")
+            [[ "$scratch" == "$root"/goldenhoop-kata.???????? && ! -L "$KATA_SCRATCH" ]]
+            rm -rf -- "$scratch"
+            test ! -e "$scratch"
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ inputs.public_gateway && 'kubernetes-kata-public' || 'kubernetes-kata-native' }}
+          name: ${{ inputs.installation_bundle && 'kubernetes-installed-kata' || inputs.public_gateway && 'kubernetes-kata-public' || 'kubernetes-kata-native' }}
           path: evidence/kubernetes-kata-native.json
           if-no-files-found: warn

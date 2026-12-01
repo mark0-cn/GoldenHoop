@@ -117,6 +117,7 @@ def main():
     parser.add_argument('--cli', type=Path)
     parser.add_argument('--kubernetes-node-worker-test', type=Path)
     parser.add_argument('--kubernetes-public-node', type=Path)
+    parser.add_argument('--kubernetes-bundle-archive', type=Path)
     parser.add_argument('--kind', type=Path)
     args = parser.parse_args()
     kubernetes_firecracker = args.kubernetes_node_worker_test or args.kubernetes_public_node
@@ -124,6 +125,8 @@ def main():
             or (args.kubernetes_node_worker_test and args.kubernetes_public_node)
             or (args.kubernetes_public_node and not args.control)):
         parser.error('Kubernetes evidence needs --kind and exactly one of --kubernetes-node-worker-test or --kubernetes-public-node with --control')
+    if args.kubernetes_bundle_archive and not args.kubernetes_public_node:
+        parser.error('the packaged installation requires the Kubernetes public node gate')
     if kubernetes_firecracker and any(value for name, value in vars(args).items()
                                      if name.endswith('_contract') or name == 'prepared_image_placement'):
         parser.error('Kubernetes Firecracker node verification is a separate hardware gate')
@@ -235,6 +238,8 @@ def main():
             sources.append(root / 'tests/kubernetes_firecracker_gateway.py')
             for crate in ('control', 'core', 'store', 'artifacts'):
                 sources += sorted(p for p in (root / 'crates' / crate).rglob('*') if p.is_file())
+        if args.kubernetes_bundle_archive:
+            sources += [root / 'tests/kubernetes_bundle.py', root / '.github/workflows/kubernetes-installation.yml']
     for crate in ['firecracker', 'guest-init', 'agent', 'protocol', 'runtime']:
         sources += sorted((root / f'crates/{crate}').rglob('*.rs'))
         sources.append(root / f'crates/{crate}/Cargo.toml')
@@ -336,6 +341,13 @@ def main():
     guest_collected = True
     try:
         assert platform.system() == 'Linux' and platform.machine() == 'x86_64' and os.geteuid() == 0
+        bundle = None
+        if args.kubernetes_bundle_archive:
+            from kubernetes_bundle import Bundle
+            bundle = Bundle.verify(args.kubernetes_bundle_archive, args.binary.parent.parent, args.source_commit)
+            bundle.require_paths(goldenhoop_firecracker=args.binary, goldenhoopd=args.control,
+                                 goldenhoop_kube_firecracker_node=args.kubernetes_public_node)
+            report['bundle'] = bundle.receipt()
         fixture.mkdir(mode=0o700)
         owns_fixture = True
         upstream = json.loads((root / 'images/microvm/upstream.json').read_text())
@@ -369,6 +381,11 @@ def main():
         run(['tar', '-xf', str(exported), '-C', str(contents)])
         report['guest_binaries'] = {name: artifact(contents / path) for name, path in [
             ('agent', 'usr/local/bin/goldenhoop-agent'), ('init', 'sbin/goldenhoop-init')]}
+        if bundle:
+            for program, asset in [('agent', 'bin/goldenhoop-agent'), ('init', 'bin/goldenhoop-init')]:
+                assert report['guest_binaries'][program]['sha256'] == bundle.file_hashes[asset], program
+            report['bundle']['guest_config_sha256'] = digest(contents / 'etc/goldenhoop/guest.json')
+            assert report['bundle']['guest_config_sha256'] == bundle.file_hashes['config/microvm-guest.json']
         disk = fixture / 'rootfs.ext4'
         # Offline ext4 construction: no filesystem is mounted on the host.
         run(['mkfs.ext4', '-q', '-F', '-b', '4096', '-d', str(contents), str(disk), '262144'], timeout=120)
@@ -377,6 +394,8 @@ def main():
         shutil.copyfile(args.binary.resolve(strict=True), binary)
         binary.chmod(0o500)
         report['binary_sha256'] = digest(binary)
+        if bundle:
+            assert report['binary_sha256'] == bundle.file_hashes['bin/goldenhoop-firecracker']
         boot = {name: artifact(fixture / path) for name, path in [
             ('firecracker', 'firecracker'), ('jailer', 'jailer'), ('kernel', 'kernel'), ('rootfs', 'rootfs.ext4')]}
         report['artifacts'] = boot
@@ -444,7 +463,8 @@ def main():
                       ) if args.kubernetes_public_node else None
             node_test = args.kubernetes_node_worker_test
             details = node_suite(binary, boot, fixture, args.kind.resolve(strict=True),
-                                 node_test.resolve(strict=True) if node_test else None, args.source_commit, public)
+                                 node_test.resolve(strict=True) if node_test else None, args.source_commit, public,
+                                 bundle=bundle)
             report['kubernetes_node_worker'] = details
             guest_collected = details.get('native_manager_collected', False)
             assert details['result'] == 'passed' and details['cleanup'] == 'complete', details.get('error')
