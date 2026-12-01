@@ -1,5 +1,14 @@
 # Progress
 
+The [cloud retirement rerun](https://github.com/mark0-cn/GoldenHoop/actions/runs/46621955391)
+passed on `7bca190`. Its [receipt](evidence/m6-explicit-namespace-retirement-46621955391.json)
+matches 120 source hashes and confirms that the cloud copy carried UID
+and GID 1001 until the fixture installed it as root with mode 0500. A
+[local rerun on the same source](evidence/m6-explicit-namespace-retirement-fixture-owner-kind.json)
+also passed, including the late mount refusal, original descriptor
+release and complete cleanup. The installed KVM volume scope remains a
+separate hardware gate.
+
 The cloud namespace fixture reached the real manager after the ordinary
 namespace recovery checks, but its copied binary failed the Rust artifact
 ownership validation. The [source verified receipt](evidence/m6-explicit-namespace-retirement-ci-trusted-artifact-failed.json)
