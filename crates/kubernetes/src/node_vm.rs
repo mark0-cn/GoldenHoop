@@ -24,6 +24,7 @@ use crate::reservation::{
 const POOL_LABEL: &str = "goldenhoop.io.node-restriction.kubernetes.io/firecracker-pool";
 const SUBMISSION_LABEL: &str = "goldenhoop.io/vm-submission";
 const HOLDER: &str = "reservation";
+const RESERVATION_HOLD: &str = "goldenhoop.io/firecracker-reservation";
 
 #[cfg(all(
     target_os = "linux",
@@ -44,7 +45,8 @@ pub enum NodeVmPlacementError {
     Api(#[from] kube::Error),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeVmScope {
     pub namespace: String,
     pub namespace_uid: Uuid,
@@ -142,8 +144,9 @@ impl NodeVmScope {
         ]);
         Ok(Pod {
             metadata: ObjectMeta {
-                name: Some(format!("ghvm-{}", intent.submission.simple())),
+                name: Some(reservation_name(intent.submission)),
                 namespace: Some(self.namespace.clone()),
+                finalizers: Some(vec![RESERVATION_HOLD.into()]),
                 labels: Some(BTreeMap::from([
                     (INSTALLATION_LABEL.into(), self.installation.to_string()),
                     (SANDBOX_LABEL.into(), intent.sandbox.to_string()),
@@ -275,6 +278,12 @@ impl NodeVmScope {
             && spec.containers == required.containers;
         if object_uid(pod.metadata.uid.as_deref()) != Some(pod_uid)
             || pod.metadata.deletion_timestamp.is_some()
+            || !pod
+                .metadata
+                .finalizers
+                .iter()
+                .flatten()
+                .any(|f| f == RESERVATION_HOLD)
             || !spec_matches
         {
             return Err(wrong);
@@ -353,4 +362,8 @@ impl NodeVmScope {
             node_boot_id,
         }))
     }
+}
+
+fn reservation_name(submission: Uuid) -> String {
+    format!("ghvm-{}", submission.simple())
 }

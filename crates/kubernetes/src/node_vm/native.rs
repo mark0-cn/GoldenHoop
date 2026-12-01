@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use super::*;
 
 mod journal;
+mod release;
 #[cfg(test)]
 mod tests;
 
@@ -239,6 +240,17 @@ impl NodeVmWorker {
             cfg,
             driver,
         })
+    }
+
+    pub(crate) async fn authorize_route(
+        &self,
+        target: &NodeVmPlacement,
+    ) -> Result<(), NodeVmWorkerError> {
+        let record = self.journal.read(target.sandbox).await?;
+        if &record.boot.placement != target {
+            return Err(NodeVmWorkerError::Ownership);
+        }
+        self.local_scope(&record.boot).map(|_| ())
     }
 
     fn local_scope(&self, boot: &NodeVmBoot) -> Result<String, NodeVmWorkerError> {

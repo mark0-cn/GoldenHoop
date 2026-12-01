@@ -1,5 +1,28 @@
 # Progress
 
+The Firecracker worker has a private mutual TLS route. The controller
+reads the exact node from the journal and verifies its TLS name and leaf
+certificate. The node verifies the controller pin and exact placement.
+The Kubernetes reservation holds its finalizer until the native
+collection receipt is durable. Release uses the original UID and a
+fresh resource version, preserves unrelated finalizers and never writes
+to a replacement.
+The [two-node scheduling fixture](evidence/m5-kubernetes-firecracker-placement-hold-kind.json)
+verified the original Pod stayed in Kubernetes after a delete request
+until its finalizer was released. It refused a same-name replacement and
+confirmed cleanup of its owned cluster, node volumes and kubeconfig.
+Linux all-targets checking passed with both the node and Kubernetes runtime
+features, and the Windows Kubernetes package passed strict lint.
+
+The [first actual node VM run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46588608280)
+booted a real guest and recovered the original native process and
+running execution, then timed out waiting for the command to complete.
+The [source-verified failed report](evidence/m5-kubernetes-firecracker-46588608280-failed.json)
+confirms the owned test installation was cleaned. The next gate reads
+the release file back from the guest, records terminal or last command
+state and events, and exercises the TLS route and original Pod release.
+Hardware acceptance and the public Firecracker profile remain open.
+
 The private Firecracker node worker now reads a durable original
 placement from PostgreSQL. It matches the namespace, Pod and Node
 identities and the local boot ID, confirms KVM and pins the original

@@ -1,0 +1,22 @@
+{
+  "result": "passed",
+  "cluster": "gh-m5-vm-d27b5d5ceda1",
+  "kindVersion": "kind v0.33.0 go1.26.7 windows/amd64",
+  "nodeImage": "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed",
+  "holderImage": "registry.k8s.io/pause@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a",
+  "changedPodBudgetRefused": true,
+  "nodeBootId": "365fcba2-3a3b-4402-b061-6b9ab71e3fd4",
+  "originalPodUid": "b31d4c5a-5844-42db-9378-53ffcba28c33",
+  "registeredNode": "gh-m5-vm-d27b5d5ceda1-worker",
+  "registeredNodeUid": "a87c14ed-33c8-434b-a1d2-948ac86b07ed",
+  "replacedPodRefused": true,
+  "replacementPodUid": "6c1b1220-012f-47ee-8f9d-707160c740c6",
+  "reservationHeldBeforeRelease": true,
+  "unregisteredSamePoolStayedUnscheduled": true,
+  "wrongNodeUidRefused": true,
+  "fixtureCleanup": {
+    "nodesAbsent": true,
+    "nodeVolumesAbsent": true,
+    "temporaryDirectoryAbsent": true
+  }
+}
