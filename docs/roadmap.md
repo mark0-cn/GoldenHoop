@@ -11,7 +11,7 @@ M0-M3 have accepted evidence for the tested Linux runc-development/gVisor profil
 | M2 | Shell sessions, PTY, code contexts, isolated sessions, diagnostics, artifacts | Actual interaction, retained state and isolation tests |
 | M3 | Default-deny egress, dynamic policy, credential broker, audit | Actual filesystem/network/credential boundary and failure-path tests |
 | M4 | Firecracker driver, image preparation, disk/memory snapshots, templates | Real KVM driver suite and restore/identity tests |
-| M5 | Rust Kubernetes operator, Pod and node-VM workloads, pools, batches, volumes | Real cluster suite, allocation hygiene and recovery tests |
+| M5 | Rust Kubernetes operator, Pod and [node-VM workloads](kubernetes-firecracker.md), pools, batches, volumes | Real cluster suite, allocation hygiene and recovery tests |
 | M6 | Installation/upgrades, documentation, benchmarks, complete support matrix, release | Requirement-by-requirement audit of all supported capabilities |
 
 Volume-bearing Firecracker installations also require durable ownership and
