@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import tarfile
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -34,9 +36,31 @@ def run(command, timeout=60, **kwargs):
     return result.stdout
 
 
+def open_fixture(url):
+    origin = urllib.parse.urlsplit(url)
+    is_public_release = (origin.scheme == 'https' and origin.netloc == 'github.com'
+                         and '/releases/download/' in origin.path and not origin.query)
+    if not is_public_release:
+        return urllib.request.urlopen(url, timeout=30)
+    # GitHub redirects the stable release URL to a short-lived asset URL.
+    # A cache can serve an old redirect even when the pinned asset is intact.
+    headers = {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'}
+    try:
+        return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30)
+    except urllib.error.HTTPError as error:
+        target = urllib.parse.urlsplit(error.geturl())
+        if (error.code != 618 or str(error.reason).strip().lower() != 'jwt:expired'
+                or target.scheme != 'https' or target.netloc != 'release-assets.githubusercontent.com'):
+            raise
+        error.close()
+    # Resolve the original public URL once more, never replay the signed URL.
+    fresh = origin._replace(query='goldenhoop_fixture=' + uuid.uuid4().hex).geturl()
+    return urllib.request.urlopen(urllib.request.Request(fresh, headers=headers), timeout=30)
+
+
 def download(spec, destination):
     started = time.monotonic()
-    with urllib.request.urlopen(spec['url'], timeout=30) as response, destination.open('xb') as output:
+    with open_fixture(spec['url']) as response, destination.open('xb') as output:
         total = 0
         while block := response.read(65536):
             total += len(block)
