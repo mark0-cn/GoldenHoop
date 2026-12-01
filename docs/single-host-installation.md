@@ -55,7 +55,7 @@ database. The root worker reads the same database; its artifacts live in
 `/var/lib/goldenhoop-worker/artifacts`. Preserve both directories and the
 bootstrap credential on an application upgrade. Do not run the fresh
 installation steps over an existing installation without a documented
-backup and migration procedure.
+backup and [offline migration preflight](single-host-upgrade.md).
 
 The first check is an authenticated `local-gvisor` profile with
 `availability: available`. A service process starting by itself is not
