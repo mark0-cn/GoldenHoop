@@ -9,6 +9,16 @@ and saves a report on unexpected setup errors. A change to the CSI
 fixture triggers its focused job; rerun the combined gate only after its
 remaining failures are understood.
 
+The same run's
+[gVisor lifecycle report](evidence/m5-kubernetes-gvisor-lifecycle-46605279950.json)
+passed on `7e5254d`, including PostgreSQL worker takeover, event
+resumption and exact workload collection through the public batch and
+warm-pool APIs. Its
+[public Kata report](evidence/m5-kubernetes-kata-public-46605279950.json)
+passed on the same revision. The downloaded receipts matched all 619
+and 622 source fingerprints respectively. Neither result substitutes
+for the separate CSI case or the final same-revision gate.
+
 All four targeted jobs passed on exact source `bd3a8bf`: ordinary CI,
 [public Kata](evidence/m5-kubernetes-kata-public-46600572969.json),
 [private Firecracker](evidence/m5-kubernetes-firecracker-46600573182.json)
