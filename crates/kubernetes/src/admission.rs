@@ -52,6 +52,16 @@ fn binding_name(scope: &Scope) -> String {
 
 /// Guard reservations and permit release only for the selected loopback shape.
 pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
+    reservation_admission(scope, false)
+}
+
+/// The packaged installation owns a dedicated namespace. In particular,
+/// a namespace using Baseline for its supervisor cannot accept unrelated Pods.
+pub(crate) fn dedicated_operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
+    reservation_admission(scope, true)
+}
+
+fn reservation_admission(scope: &Scope, dedicated: bool) -> Result<Value, ReconcileError> {
     scope.validate()?;
     // The API's CEL namespace view does not expose metadata.uid. The
     // reconciler checks the namespace UID against the actual API object.
@@ -238,7 +248,12 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
             no_gate("object"), gate("oldObject"), no_gate("oldObject"),
         ));
     }
-    let exact_scope = ValidatingAdmissionPolicy {
+    let dedicated_creates = if dedicated {
+        "request.operation == 'CREATE' || "
+    } else {
+        ""
+    };
+    let mut exact_scope = ValidatingAdmissionPolicy {
         metadata: ObjectMeta { name: Some(policy_name(scope)), ..ObjectMeta::default() },
         spec: Some(ValidatingAdmissionPolicySpec {
             failure_policy: Some("Fail".into()),
@@ -264,7 +279,7 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
             match_conditions: Some(vec![MatchCondition {
                 name: "goldenhoop-reservation".into(),
                 expression: format!(
-                    "request.userInfo.username == {user} || ({}) || (oldObject != null && ({}))",
+                    "{dedicated_creates}request.userInfo.username == {user} || ({}) || (oldObject != null && ({}))",
                     installation("object"),
                     installation("oldObject"),
                 ),
@@ -341,6 +356,20 @@ pub fn operator_admission(scope: &Scope) -> Result<Value, ReconcileError> {
         }),
         ..ValidatingAdmissionPolicy::default()
     };
+    if dedicated {
+        exact_scope
+            .spec
+            .as_mut()
+            .and_then(|spec| spec.validations.as_mut())
+            .expect("reservation policy validations")
+            .insert(
+                0,
+                deny(
+                    format!("request.operation != 'CREATE' || request.userInfo.username == {user}"),
+                    "The dedicated GoldenHoop namespace accepts Pods only from its operator",
+                ),
+            );
+    }
     let binding = ValidatingAdmissionPolicyBinding {
         metadata: ObjectMeta {
             name: Some(binding_name(scope)),

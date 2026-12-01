@@ -1,24 +1,30 @@
-name: Packaged Kubernetes installation foundation
+name: Packaged Kubernetes installation
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     branches:
       - 'codex/m6-installation-*'
     paths:
       - '.github/workflows/kubernetes-installation.yml'
+      - '.github/workflows/kubernetes-gvisor-stage.yml'
       - 'Cargo.lock'
       - 'crates/kubernetes/**'
       - 'docs/kubernetes-installation.md'
+      - 'tests/kubernetes_bundle.py'
       - 'tests/kubernetes_gvisor_stage.py'
       - 'tests/kubernetes_installation_contract.py'
+      - 'tests/kubernetes_postgres_contract.py'
 permissions:
   contents: read
 jobs:
-  installation:
+  package:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -69,20 +75,63 @@ jobs:
           (cd evidence; sha256sum "$archive" > "$archive.sha256"; sha256sum --check "$archive.sha256")
           tar --no-same-owner -xzf "evidence/$archive" -C "$scratch/verified"
           (cd "$scratch/verified"; test "$(cat SOURCE_REVISION)" = "$GITHUB_SHA"; sha256sum --strict --check SHA256SUMS)
+      - name: Remove the owned staging directory
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${GH_KUBE_SCRATCH:-}" ]]; then
+            scratch=$(realpath -- "$GH_KUBE_SCRATCH")
+            runner=$(realpath -- "$RUNNER_TEMP")
+            [[ "$scratch" == "$runner"/gh-m6-kube.???????? && ! -L "$GH_KUBE_SCRATCH" ]]
+            rm -rf -- "$scratch"
+            test ! -e "$scratch"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: goldenhoop-kubernetes-linux-amd64-candidate
+          path: |
+            evidence/goldenhoop-kubernetes-linux-amd64.tar.gz
+            evidence/goldenhoop-kubernetes-linux-amd64.tar.gz.sha256
+          if-no-files-found: error
+  foundation:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Allocate an owned installation directory
+        id: directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/gh-m6-kube.XXXXXXXX")
+          echo "GH_KUBE_SCRATCH=$scratch" >> "$GITHUB_ENV"
+          echo "path=$scratch" >> "$GITHUB_OUTPUT"
+          mkdir "$scratch/verified"
+      - uses: actions/download-artifact@v4
+        with:
+          name: goldenhoop-kubernetes-linux-amd64-candidate
+          path: ${{ steps.directory.outputs.path }}/candidate
       - name: Verify the freshly installed scope on real Kubernetes
         id: actual
         shell: bash
         run: |
           set -euo pipefail
-          curl --fail --location --retry 2 --max-time 100 -o "$GH_KUBE_SCRATCH/kind" \
+          scratch="$GH_KUBE_SCRATCH"
+          archive=goldenhoop-kubernetes-linux-amd64.tar.gz
+          (cd "$scratch/candidate"; sha256sum --strict --check "$archive.sha256")
+          tar --no-same-owner -xzf "$scratch/candidate/$archive" -C "$scratch/verified"
+          (cd "$scratch/verified"; test "$(cat SOURCE_REVISION)" = "$GITHUB_SHA"; sha256sum --strict --check SHA256SUMS)
+          curl --fail --location --retry 2 --max-time 100 -o "$scratch/kind" \
             https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
-          (cd "$GH_KUBE_SCRATCH"; printf '%s\n' 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum --check -)
-          chmod 0755 "$GH_KUBE_SCRATCH/kind"
-          python3 -B tests/kubernetes_installation_contract.py --kind "$GH_KUBE_SCRATCH/kind" \
-            --operator "$GH_KUBE_SCRATCH/verified/bin/goldenhoop-kube-operator" \
-            --work-dir "$GH_KUBE_SCRATCH" --source-commit "$GITHUB_SHA" \
+          (cd "$scratch"; printf '%s\n' 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum --check -)
+          chmod 0755 "$scratch/kind"
+          python3 -B tests/kubernetes_installation_contract.py --kind "$scratch/kind" \
+            --operator "$scratch/verified/bin/goldenhoop-kube-operator" \
+            --work-dir "$scratch" --source-commit "$GITHUB_SHA" \
             --output evidence/kubernetes-installation-foundation.json
-      - name: Remove the owned staging directory
+      - name: Remove the owned installation directory
         if: always()
         shell: bash
         run: |
@@ -100,10 +149,8 @@ jobs:
           name: kubernetes-installation-foundation
           path: evidence/kubernetes-installation-foundation.json
           if-no-files-found: warn
-      - uses: actions/upload-artifact@v4
-        with:
-          name: goldenhoop-kubernetes-linux-amd64-candidate
-          path: |
-            evidence/goldenhoop-kubernetes-linux-amd64.tar.gz
-            evidence/goldenhoop-kubernetes-linux-amd64.tar.gz.sha256
-          if-no-files-found: error
+  installed_gvisor:
+    needs: package
+    uses: ./.github/workflows/kubernetes-gvisor-stage.yml
+    with:
+      installation_bundle: true

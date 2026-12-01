@@ -36,6 +36,9 @@ class Contract:
         self.root_created = False
         self.api_requested = False
         self.cases = args.cases
+        self.bundle = getattr(args, "bundle", None)
+        self.binary_digests = {}
+        self.journal_digests = {}
         observed = docker("inspect", "--format",
                           '{{index .Config.Labels "io.x-k8s.kind.cluster"}}', self.node)
         assert observed == args.cluster
@@ -64,23 +67,31 @@ class Contract:
         return value
 
     def install_binary(self, name):
-        source = self.args.linux_bin_dir / name
+        source = self.bundle.file(f"bin/{name}") if self.bundle else self.args.linux_bin_dir / name
         with source.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         path = f"/usr/local/bin/{name}"
         observed = self.exec("sh", "-ec", 'test ! -f "$1" || sha256sum "$1"', "fixture", path)
+        if self.bundle:
+            assert not observed, f"packaged service destination is not fresh: {name}"
         if not observed.startswith(digest + " "):
             subprocess.run(["docker", "cp", str(source), f"{self.node}:{path}"],
                            capture_output=True, timeout=120, check=True)
             assert self.exec("sha256sum", path).startswith(digest + " ")
         self.exec("chmod", "0755", path)
+        self.binary_digests[name] = digest
+
+    def load_journal(self, name, source):
+        path = self.bundle.file(f"sql/{name}") if self.bundle else SOURCE / source
+        data = path.read_bytes()
+        self.pg.query(data.decode("utf-8"))
+        self.journal_digests[name] = hashlib.sha256(data).hexdigest()
 
     def start(self):
         self.exec("mkdir", "-m", "700", PUBLIC)
         self.root_created = True
         self.pg.start()
-        journal = SOURCE / "crates/kubernetes/src/allocation-journal-v1.sql"
-        self.pg.query(journal.read_text(encoding="utf-8"))
+        self.load_journal("allocation-journal-v1.sql", "crates/kubernetes/src/allocation-journal-v1.sql")
         self.s3.start(network_node=self.node)
         for basename, value in {
             "public-postgres-url": self.pg.url,
@@ -96,9 +107,8 @@ class Contract:
         if self.cases == "lifecycle":
             self.install_binary("goldenhoop")
         if self.cases == "volumes":
-            sql_dir = SOURCE / "crates/kubernetes/src/volume"
-            for name in ("journal-v1.sql", "leases-v1.sql"):
-                self.pg.query((sql_dir / name).read_text(encoding="utf-8"))
+            for basename in ("journal-v1.sql", "leases-v1.sql"):
+                self.load_journal("volume-" + basename, f"crates/kubernetes/src/volume/{basename}")
         self.api_requested = True
         docker("exec", "-d", self.node, "sh", "-ec",
                'umask 077; cd "$1"; echo "$$" > api.pid; export GOLDENHOOP_API_TOKEN="$(cat token)"; '
@@ -139,6 +149,8 @@ class Contract:
             environment.update(GH_KIND_BATCH_CLI="/usr/local/bin/goldenhoop", GH_KIND_WARM_POOL="1")
         if self.cases == "volumes":
             environment["GH_KIND_CSI_MOUNT"] = "1"
+        if self.bundle:
+            environment["GH_KIND_INSTALLATION_BUNDLE"] = "1"
         command = [str(self.args.test_binary.resolve(strict=True))] if self.args.test_binary else [
             "cargo", "test", "--locked", "-p", "goldenhoop-kubernetes", "--features", "postgres", "--lib", "--",
         ]
@@ -165,6 +177,15 @@ class Contract:
             assert evidence["s3_artifact_recovered_and_collected"] is True
             if self.cases == "lifecycle":
                 evidence.update(batch=receipt("batch"), warm_pool=receipt("warm-pool"))
+        if self.bundle:
+            installation = receipt("installation")
+            assert installation["operator_rendered_and_applied"] is True
+            assert installation["applied_objects"] > 0 and re.fullmatch(r"[a-f0-9]{64}", installation["manifest_sha256"])
+            assert UUID(installation["namespace_uid"]).int
+            evidence["installed_bundle"] = {
+                **installation, "installed_binaries_sha256": self.binary_digests,
+                "applied_journals_sha256": self.journal_digests,
+            }
         contents = ET.fromstring(self.s3.admin("GET", query={"list-type": "2"}))
         assert not [item.text for item in contents.iter() if item.tag.split("}")[-1] == "Key"]
         self.s3.admin("DELETE")

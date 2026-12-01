@@ -15,10 +15,10 @@ use kube::{Api, Client, ResourceExt, api::ListParams};
 use serde_json::{Value, json};
 
 use crate::{
-    NodeVmPlacementError, NodeVmScope, ReconcileError, Scope, VolumeError, allocation_crd,
-    control_admission, control_rbac, guard::LOOPBACK_HANDLER, network, node_reader_rbac,
-    node_vm::POOL_LABEL, operator_admission, operator_rbac, rbac, reservation::KATA_QEMU_HANDLER,
-    volume_admission, volume_writer_rbac,
+    NodeVmPlacementError, NodeVmScope, ReconcileError, Scope, VolumeError,
+    admission::dedicated_operator_admission, allocation_crd, control_admission, control_rbac,
+    guard::LOOPBACK_HANDLER, network, node_reader_rbac, node_vm::POOL_LABEL, operator_rbac, rbac,
+    reservation::KATA_QEMU_HANDLER, volume_admission, volume_writer_rbac,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -47,7 +47,12 @@ fn original(meta: &ObjectMeta, uid: &str) -> bool {
     !uid.is_empty() && meta.uid.as_deref() == Some(uid) && meta.deletion_timestamp.is_none()
 }
 
-async fn namespace_boundary(client: &Client, name: &str, uid: &str) -> Result<(), InstallError> {
+async fn namespace_boundary(
+    client: &Client,
+    name: &str,
+    uid: &str,
+    enforcement: &str,
+) -> Result<(), InstallError> {
     if matches!(
         name,
         "default" | "kube-system" | "kube-public" | "kube-node-lease"
@@ -60,10 +65,10 @@ async fn namespace_boundary(client: &Client, name: &str, uid: &str) -> Result<()
             .labels()
             .get("pod-security.kubernetes.io/enforce")
             .map(String::as_str)
-            != Some("restricted")
+            != Some(enforcement)
     {
         return Err(prerequisite(format!(
-            "namespace {name} UID or restricted Pod Security label"
+            "namespace {name} UID or {enforcement} Pod Security label"
         )));
     }
     let policies = Api::<NetworkPolicy>::namespaced(client.clone(), name)
@@ -100,7 +105,7 @@ fn extend(items: &mut Vec<Value>, manifest: Value) -> Result<(), InstallError> {
 fn generate_pod_manifests(scope: &Scope) -> Result<Value, InstallError> {
     let mut items = vec![json!(network::default_deny_policy(&scope.namespace))];
     // The gate and its bindings precede any grant to its scoped writers.
-    extend(&mut items, operator_admission(scope)?)?;
+    extend(&mut items, dedicated_operator_admission(scope)?)?;
     extend(&mut items, control_admission(scope)?)?;
     if let Some(volume) = &scope.managed_volumes {
         extend(&mut items, volume_admission(volume)?)?;
@@ -121,7 +126,15 @@ pub async fn pod_installation_manifests(
 ) -> Result<Value, InstallError> {
     scope.validate()?;
     tokio::time::timeout(Duration::from_secs(35), async {
-        namespace_boundary(client, &scope.namespace, &scope.namespace_uid).await?;
+        // The pinned guest supervisor starts with the small capability set
+        // required to launch user commands under a separate workload UID.
+        let supervised = scope.agent_image.is_some()
+            || scope
+                .kata_detached
+                .as_ref()
+                .is_some_and(|profile| profile.agent.is_some());
+        let enforcement = if supervised { "baseline" } else { "restricted" };
+        namespace_boundary(client, &scope.namespace, &scope.namespace_uid, enforcement).await?;
         let expected = allocation_crd();
         let crd = Api::<CustomResourceDefinition>::all(client.clone())
             .get(&expected.name_any())
@@ -229,7 +242,13 @@ pub async fn firecracker_installation_manifests(
 ) -> Result<Value, InstallError> {
     scope.validate()?;
     tokio::time::timeout(Duration::from_secs(35), async {
-        namespace_boundary(client, &scope.namespace, &scope.namespace_uid.to_string()).await?;
+        namespace_boundary(
+            client,
+            &scope.namespace,
+            &scope.namespace_uid.to_string(),
+            "restricted",
+        )
+        .await?;
         let api = Api::<Node>::all(client.clone());
         for (name, expected) in &scope.eligible_nodes {
             let node = api.get(name).await?;

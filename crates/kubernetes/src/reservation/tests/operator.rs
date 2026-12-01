@@ -259,6 +259,10 @@ pub(super) async fn install_token(
             kind => panic!("unexpected administrative object: {kind}"),
         }
     }
+    request_token(&accounts, identity).await
+}
+
+pub(super) async fn request_token(accounts: &Api<ServiceAccount>, identity: &str) -> String {
     let credential: TokenRequest = accounts
         .create_subresource(
             "token",

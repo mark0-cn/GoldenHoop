@@ -19,9 +19,14 @@ Compare `SOURCE_REVISION` with the tested commit from the same workflow
 run. Start with the intended Kubernetes 1.36 context and a CNI that
 enforces ingress and egress NetworkPolicy. Enable Pod Security admission
 and, for the Firecracker pool, Node authorization and NodeRestriction.
-Use the `restricted` enforcement label on the dedicated namespace and
-keep unrelated objects and workloads out of it. The cluster operators
-remain responsible for preserving this boundary.
+Use a dedicated namespace with no other workload writers. Set its
+`pod-security.kubernetes.io/enforce` label to `baseline` for a scoped
+supervisor (`agentImage` or `kataDetached.agent`), and to `restricted`
+for ordinary Pod reservations and Firecracker. The supervisor starts
+with a fixed set of guest capabilities and launches user commands
+under a separate UID. The installed Pod admission accepts Pod creation
+only from that installation's operator and checks the approved image,
+guard and supervisor shape. Keep other workloads out of this namespace.
 
 1. For gVisor or Kata, configure and verify the RuntimeClass on the
    target nodes. Register the CRD before applying any scoped grants:
@@ -87,10 +92,17 @@ can read only the registered Nodes and scoped reservations; neither
 identity binds Pods, reads Secrets or lists the cluster's Nodes.
 
 The [package workflow](../.github/workflows/kubernetes-installation.yml)
-uses the unpacked operator in a disposable real Kind cluster. It applies
-both profiles twice, checks that their object UIDs remain stable, checks
-permissions using the actual scoped accounts, and verifies that the Pod
-gate rejects an ungated preview. It also tests refusal of drift in
-namespace, class, CSI and node identities and an unexpected NetworkPolicy.
-Use the runtime receipts linked in the [M6 gate](m6-release-gate.md)
-for actual workload, storage and deployment acceptance.
+builds one archive. The administrative fixture unpacks it in a fresh
+Kind cluster, reapplies both profiles, and checks stable UIDs,
+scoped authorization, and refusal of unexpected writers, ungated
+previews, incompatible Pod Security levels and resource identity drift.
+A separate job installs the same archive's control programs, guard and
+journals on fresh gVisor clusters with PostgreSQL and RustFS. It checks
+the original workload and artifact after worker takeover, and uses a
+separate CSI case for data and backing collection. Both paths have
+their own receipts. The [M6 gate](m6-release-gate.md) also requires
+actual installation receipts from Kata and Firecracker.
+
+This ordering follows the separation between cluster prerequisites,
+controller and lifecycle service in the
+[OpenSandbox deployment guide](https://github.com/opensandbox-group/OpenSandbox/blob/main/docs/deployment/index.md).

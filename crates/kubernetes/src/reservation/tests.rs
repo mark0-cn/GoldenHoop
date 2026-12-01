@@ -152,11 +152,14 @@ async fn verify_fixture(config: Config) {
     let agent_image = env::var("GH_KIND_SUPERVISED_AGENT_IMAGE").ok();
     let client = Client::try_from(config.clone()).unwrap();
     let crds: Api<CustomResourceDefinition> = Api::all(client.clone());
-    let created = crds
-        .create(&PostParams::default(), &allocation_crd())
-        .await
-        .unwrap();
-    let crd_name = created.name_any();
+    let crd_name = if let Some(name) = node_route::install_bundled_crd().await {
+        name
+    } else {
+        crds.create(&PostParams::default(), &allocation_crd())
+            .await
+            .unwrap()
+            .name_any()
+    };
     loop {
         if crds
             .get(&crd_name)

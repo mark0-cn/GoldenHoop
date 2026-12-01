@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from artifact_contract import IMAGE as RUSTFS_IMAGE
 from kubernetes_postgres_contract import Contract, PUBLIC, SOURCE
+from kubernetes_bundle import Bundle
 
 
 NODE_IMAGE = "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"
@@ -205,7 +206,8 @@ def tracked_sources():
     args = ["git", "ls-files", "-z", "--", "Cargo.toml", "Cargo.lock", "crates", "images/agent/Dockerfile",
             "tests/api_contract.py", "tests/artifact_contract.py", "tests/postgres_metadata_contract.py",
             "tests/kubernetes_postgres_contract.py", "tests/kubernetes_gvisor_stage.py",
-            "tests/kubernetes_stage_csi.py", ".github/workflows/kubernetes-gvisor-stage.yml"]
+            "tests/kubernetes_stage_csi.py", "tests/kubernetes_bundle.py",
+            ".github/workflows/kubernetes-gvisor-stage.yml", ".github/workflows/kubernetes-installation.yml"]
     names = call(args, timeout=60).split("\0")
     return {name: digest_file(SOURCE / name) for name in names if name}
 
@@ -217,6 +219,14 @@ def verify(args):
     report = {"source_commit": args.source_commit, "source_files_sha256": tracked_sources(),
               "suite": "kubernetes-gvisor-" + args.cases, "result": "failed", "cleanup": "unknown",
               "node_image": NODE_IMAGE, "phase": "preflight"}
+    bundle = None
+    if args.bundle_archive:
+        bundle = Bundle.verify(args.bundle_archive, args.linux_bin_dir.parent, args.source_commit)
+        assert args.linux_bin_dir.resolve(strict=True) == bundle.root / "bin"
+        guard = bundle.file("bin/goldenhoop-kube-guard")
+        assert digest_file(guard) == digest_file(args.guard_staged_binary)
+        report["bundle"] = {"source_revision": bundle.revision, "archive_sha256": bundle.archive_sha256,
+                            "verified_files_sha256": bundle.file_hashes}
     with tempfile.TemporaryDirectory(prefix="gh-m5-gvisor-", dir=args.work_dir) as temporary:
         root = Path(temporary).resolve()
         assert root.is_relative_to(args.work_dir.resolve(strict=True))
@@ -242,7 +252,7 @@ def verify(args):
             }
             report["public"] = Contract(SimpleNamespace(
                 cluster=fixture.name, kubeconfig=fixture.kubeconfig, linux_bin_dir=args.linux_bin_dir,
-                test_binary=args.test_binary, agent_image=agent, guard_image=guard, cases=args.cases,
+                test_binary=args.test_binary, agent_image=agent, guard_image=guard, cases=args.cases, bundle=bundle,
             )).run()
             fixture.confirm_workloads_gone(args.cases)
             report["owned_workloads_absent_before_cluster_removal"] = True
@@ -276,9 +286,13 @@ def main():
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--cases", choices=("lifecycle", "volumes"), required=True)
     parser.add_argument("--csi-assets", type=Path)
+    parser.add_argument("--bundle-archive", type=Path)
+    parser.add_argument("--guard-staged-binary", type=Path)
     args = parser.parse_args()
     if (args.cases == "volumes") != (args.csi_assets is not None):
         parser.error("only the volumes case requires --csi-assets")
+    if bool(args.bundle_archive) != bool(args.guard_staged_binary):
+        parser.error("the original bundle and the staged guard binary must be specified together")
     report = verify(args)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x", encoding="utf-8", newline="\n") as file:
