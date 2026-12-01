@@ -37,7 +37,7 @@ must not interpret either Base or Opt as a successful live probe.
 | `NetworkIsolation` | Base | Base | Base | Base | Base | Configured namespace and protocol restrictions: local default isolation, no NIC for native KVM, and verified scoped Kubernetes profile boundaries. See the profile gates above. |
 | `NetworkPolicy` | Opt | — | — | — | — | [Live application, recovery and cleanup](network-policy.md) with administrator configuration; Kubernetes uses the scoped default-deny deployment policy. |
 | `SecretInjection` | Opt | — | — | — | — | Private vault and [actual ordinary-UID HTTP/TLS receiver probe](m3-delivery.md). |
-| `Gpu` | — | — | — | — | — | API vocabulary only; no profile advertises it. |
+| `Gpu` | — | — | — | — | — | The published alpha offers no GPU profile. The candidate [gVisor NVIDIA path](kubernetes-gpu.md) requires a live hardware acceptance check; positive hardware evidence remains unverified. |
 | `Artifacts` | Opt | Opt | Opt | Opt | Opt | Configured storage must pass its probe. The [storage contract](artifacts.md) covers retained content and deletion. The cluster profile gates include PostgreSQL and an approved S3-compatible backend. |
 | `Diagnostics` | Opt | — | — | — | — | [Actual host CPU, memory and process identity observation](diagnostics.md) for the Docker profile. |
 | `TemplateStartup` | — | Opt | — | — | — | [Native independent boot or continuation probe](template-startup.md), with original inputs and confirmed collection. |

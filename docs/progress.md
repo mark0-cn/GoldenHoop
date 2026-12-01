@@ -7,6 +7,16 @@ stage report. GitHub readback confirmed the tag, all nine asset digests,
 and the original report from stage run 46698099497. See the release
 manifest and coverage notes for the tested profiles.
 
+The candidate gVisor worker now enables new public GPU allocations only
+after an administrator names an approved route and the startup NVIDIA
+check succeeds. It does not route commands for a GPU allocation to an
+agent bound on another node. Four focused Linux gateway tests passed, as
+did the runtime/Firecracker target checks, the Kubernetes-enabled
+`goldenhoopd` build check, and Windows Clippy for the Kubernetes crate.
+The actual [nvidia-agent image build and CPU packaging check](evidence/gpu-nvidia-image-cpu-validation.json)
+passed for `4c01196` and left no temporary image or container. The local
+CPU check is separate from positive NVIDIA acceptance.
+
 An administrator can now run the private
 [Kubernetes NVIDIA check](kubernetes-gpu.md) from Linux x86-64. It uses
 the authenticated original agent, checks zero devices and the full
@@ -40,7 +50,7 @@ without requesting devices, and a readback missing the requested devices
 failed verification. The dedicated fixture and temporary directories
 were collected. The Kubernetes unit tests, Windows workspace Clippy and
 the Linux runtime/Firecracker feature build passed. Physical allocation
-and compute are still unverified; no profile advertises GPU support.
+and compute are still unverified; the released alpha has no GPU profile.
 
 The independent Kubernetes GPU work adds an optional device count to
 sandbox requests and durable sandbox records. Without an advertised GPU

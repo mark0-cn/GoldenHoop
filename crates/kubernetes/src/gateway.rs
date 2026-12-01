@@ -107,6 +107,7 @@ pub struct KubernetesDriver {
     image: String,
     pid_limit: u32,
     volumes: Option<volumes::VolumeAccess>,
+    nvidia_acceptance_node: Option<String>,
     advertised: OnceCell<RuntimeProfile>,
     ready: Mutex<HashMap<Uuid, (ActiveAgent, Instant)>>,
     expiry_cursor: AtomicUsize,
@@ -120,6 +121,7 @@ impl KubernetesDriver {
         image: String,
         pid_limit: u32,
         volumes: Option<volumes::VolumeAccess>,
+        nvidia_acceptance_node: Option<String>,
     ) -> Result<Self, ApiError> {
         let scope = journal.scope();
         if !router.belongs_to(scope) || !(64..=32_768).contains(&pid_limit) {
@@ -132,6 +134,7 @@ impl KubernetesDriver {
             image,
             pid_limit,
             volumes,
+            nvidia_acceptance_node,
             advertised: OnceCell::new(),
             ready: Mutex::new(HashMap::new()),
             expiry_cursor: AtomicUsize::new(0),
@@ -142,7 +145,7 @@ impl KubernetesDriver {
         self.advertised
             .get()
             .cloned()
-            .unwrap_or_else(|| self.profile(false, false))
+            .unwrap_or_else(|| self.profile(false, false, false))
     }
 
     pub async fn recover(&self, id: Uuid) -> Result<Option<RuntimeHandle>, ApiError> {
@@ -199,7 +202,7 @@ impl KubernetesDriver {
         Ok(removed)
     }
 
-    fn profile(&self, available: bool, volumes_ready: bool) -> RuntimeProfile {
+    fn profile(&self, available: bool, volumes_ready: bool, gpu_ready: bool) -> RuntimeProfile {
         let mut profile = RuntimeProfile {
             id: self.isolation.profile_id().into(),
             placement: Placement::Kubernetes,
@@ -231,6 +234,9 @@ impl KubernetesDriver {
         };
         if available && self.isolation == AllocationIsolation::Gvisor {
             profile.capabilities.insert(Capability::WarmPool);
+            if gpu_ready && self.nvidia_acceptance_node.is_some() {
+                profile.capabilities.insert(Capability::Gpu);
+            }
         }
         if available && volumes_ready {
             profile.capabilities.insert(Capability::ManagedVolumes);
@@ -413,7 +419,7 @@ impl KubernetesDriver {
                     .and_then(|r| r.exit.as_ref())
                     .map(|e| i64::from(e.exit_code));
                 ObservedState::Exited
-            } else if let Some(agent) = self.active_agent(&live) {
+            } else if let Some(agent) = self.active_agent(row, &live) {
                 let cached = self
                     .ready
                     .lock()
@@ -474,10 +480,20 @@ impl KubernetesDriver {
             Ok(AgentReply::Success(AgentResponse::Pong { version })) if version == env!("CARGO_PKG_VERSION"))
     }
 
-    fn active_agent(&self, live: &AllocationObservation) -> Option<ActiveAgent> {
+    fn active_agent(
+        &self,
+        row: &DurableReservation,
+        live: &AllocationObservation,
+    ) -> Option<ActiveAgent> {
         match self.isolation {
             AllocationIsolation::Gvisor => {
-                active(live).map(|(uid, native)| ActiveAgent::Gvisor(uid, native.clone()))
+                let (uid, native) = active(live)?;
+                if row.requests_gpu()
+                    && self.nvidia_acceptance_node.as_deref() != Some(native.node_name.as_str())
+                {
+                    return None;
+                }
+                Some(ActiveAgent::Gvisor(uid, native.clone()))
             }
             AllocationIsolation::Kata => {
                 #[cfg(target_arch = "x86_64")]
@@ -628,7 +644,17 @@ impl RuntimeDriver for KubernetesDriver {
                 let volumes_ready = available
                     && self.volumes.is_some()
                     && Box::pin(self.run_volume_probe()).await.is_ok();
-                self.profile(available, volumes_ready)
+                #[cfg(target_arch = "x86_64")]
+                let gpu_ready = if let Some(node) =
+                    self.nvidia_acceptance_node.as_deref().filter(|_| available)
+                {
+                    Box::pin(self.check_nvidia_hardware(node)).await.is_ok()
+                } else {
+                    false
+                };
+                #[cfg(not(target_arch = "x86_64"))]
+                let gpu_ready = false;
+                self.profile(available, volumes_ready, gpu_ready)
             })
             .await
             .clone()
@@ -731,7 +757,7 @@ impl AgentTransport for KubernetesDriver {
             return Err(unavailable());
         }
         let live = self.journal.observe(row.key).await.map_err(journal_error)?;
-        let agent = self.active_agent(&live).ok_or_else(unavailable)?;
+        let agent = self.active_agent(&row, &live).ok_or_else(unavailable)?;
         agent
             .rpc(&self.router, &live.receipt, request)
             .await
