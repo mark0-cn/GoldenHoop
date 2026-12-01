@@ -1,5 +1,15 @@
 # Progress
 
+The optional Linux NVIDIA guest probe checks device exposure and CUDA
+enumeration, writes a sentinel on each requested device, runs a fixed
+challenge kernel, checks memory readback and closes the original CUDA
+objects before returning a typed receipt. The receipt rejects a different
+challenge, count or duplicate device. In an isolated Linux container
+without GPUs, the built probe emitted exactly the zero-device receipt;
+it refused a one-device request, an out-of-range count and a CUDA device
+filter. The build container and scratch were removed. This does not prove
+positive CUDA execution or integration of the probe with the worker.
+
 The Kubernetes controller now keeps the device count in the immutable
 PodAllocation and compares it during durable replay. The guarded gVisor
 Pod projects the exact NVIDIA request and limit onto its workload
