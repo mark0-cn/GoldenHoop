@@ -15,6 +15,19 @@ public Kata hardware gate exercises ordinary HTTP creation, execution,
 files, retained artifacts, worker session loss, replay and original VM
 collection. The native-only gate does not depend on those fixture services.
 
+On `6f7d36d`, [general CI](https://github.com/mark0-cn/GoldenHoop/actions/runs/46577209132)
+and the [native Kata gate](https://github.com/mark0-cn/GoldenHoop/actions/runs/46577209429)
+passed. The focused public gVisor run also passed against real Kubernetes,
+runsc, PostgreSQL and RustFS. The
+[first public Kata run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46577209398)
+passed takeover of the original VM and API restart replay, then timed out
+while waiting for explicit deletion. Its
+[failed run record](evidence/m5-kubernetes-kata-public-46577209398-failed.json)
+confirms the owned test cluster was removed. The next run samples the
+allocation, node and journal while waiting within the native collection
+budget. Explicit and TTL collection both require the journal's native
+receipt to be acknowledged and the original objects and VM to be absent.
+
 
 The [native Kata route run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46571519204)
 passed for the exact `0459491` runtime. Its
