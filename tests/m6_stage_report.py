@@ -63,11 +63,12 @@ KUBE_FILES = {
     "sql/volume-journal-v1.sql": "crates/kubernetes/src/volume/journal-v1.sql",
     "sql/volume-leases-v1.sql": "crates/kubernetes/src/volume/leases-v1.sql",
     **{f"docs/{name}.md": f"docs/{name}.md" for name in ("kubernetes-installation", "kubernetes-reservation",
-       "kubernetes-firecracker", "kubernetes-managed-volumes", "firecracker-installation")},
+       "kubernetes-firecracker", "kubernetes-managed-volumes", "kubernetes-gpu", "firecracker-installation")},
 }
 HOST_BIN = ("goldenhoop", "goldenhoopd")
 KUBE_BIN = HOST_BIN + ("goldenhoop-kube-operator", "goldenhoop-kube-node-route", "goldenhoop-kube-node-exec",
-                      "goldenhoop-kube-firecracker-node", "goldenhoop-firecracker", "goldenhoop-images",
+                      "goldenhoop-kube-firecracker-node", "goldenhoop-kube-nvidia-check",
+                      "goldenhoop-firecracker", "goldenhoop-images",
                       "goldenhoop-agent", "goldenhoop-init", "goldenhoop-kube-guard")
 
 

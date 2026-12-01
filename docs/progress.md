@@ -7,6 +7,13 @@ stage report. GitHub readback confirmed the tag, all nine asset digests,
 and the original report from stage run 46698099497. See the release
 manifest and coverage notes for the tested profiles.
 
+The Kubernetes candidate packaging workflow now installs and checks
+`goldenhoop-kube-nvidia-check` and the GPU guide in the same archive as the
+worker. The stage report verifier requires their entries and checksums.
+Five focused M6 package and release verifier tests and the changed shell
+blocks' syntax checks passed. The next combined stage will build and
+verify the actual archive.
+
 The candidate gVisor worker now enables new public GPU allocations only
 after an administrator names an approved route and the startup NVIDIA
 check succeeds. It does not route commands for a GPU allocation to an
