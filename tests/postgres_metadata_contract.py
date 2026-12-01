@@ -29,6 +29,7 @@ class PostgresFixture:
         self.admin = secrets.token_hex(20)
         self.password = secrets.token_hex(20)
         self.url = None
+        self.container_id = None
 
     def start(self):
         transport = (["--network", f"container:{self.node}"] if self.node
@@ -41,7 +42,9 @@ class PostgresFixture:
             env={**os.environ, "POSTGRES_PASSWORD": self.admin},
             capture_output=True, timeout=45, check=True,
         )
-        assert result.stdout.strip()
+        identity = result.stdout.decode("ascii").strip()
+        assert re.fullmatch(r"[a-f0-9]{64}", identity)
+        self.container_id = identity
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             ready = subprocess.run(
@@ -85,12 +88,22 @@ class PostgresFixture:
         return int(owners[0])
 
     def clean(self):
-        identity = docker("ps", "-q", "--filter", self.label_filter,
+        identity = docker("ps", "-q", "--no-trunc", "--filter", self.label_filter,
                           "--filter", f"name=^/{self.name}$")
         if identity:
-            assert "\n" not in identity
+            assert identity == self.container_id, "PostgreSQL fixture container identity differs"
             docker("stop", identity)
-        assert not docker("ps", "-aq", "--filter", self.label_filter)
+        # Docker's stop acknowledgement and --rm (AutoRemove) are separate
+        # observations. Wait for actual removal of the owned container.
+        deadline = time.monotonic() + 20
+        while True:
+            remaining = docker("ps", "-aq", "--no-trunc", "--filter", self.label_filter)
+            if not remaining:
+                break
+            assert remaining == self.container_id, "PostgreSQL cleanup encountered a different container"
+            if time.monotonic() >= deadline:
+                raise AssertionError("original PostgreSQL fixture still exists after stop")
+            time.sleep(0.2)
 
     @property
     def label_filter(self):

@@ -1,5 +1,17 @@
 # Progress
 
+The [third combined M5 run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46624219506)
+reached the Kata public fixture's teardown. The engine still listed the
+PostgreSQL container immediately after its stop acknowledgement. The
+[failure receipt](evidence/m5-kubernetes-kata-public-46624219506-failed.json)
+matches 622 source fingerprints and confirms the original Kata VM and
+owned Kind resources were collected; PostgreSQL absence was unconfirmed.
+The fixture now binds the full ID returned on creation and waits for
+engine readback that the exact container has disappeared. A different
+container or a timed out removal still fails. Both running and already
+stopped paths passed with real PostgreSQL containers. Kata also keeps
+public workload observations if a later teardown check fails.
+
 The [focused template allocation run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46621536718)
 passed 19 real KVM cases on `7b96e76`. Its [receipt](evidence/m5-template-allocation-46621536718.json)
 matches 667 source fingerprints, confirms the guest and its verified
