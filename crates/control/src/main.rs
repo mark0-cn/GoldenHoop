@@ -7,8 +7,10 @@ use goldenhoop_control::{
     http::BearerAuth,
     worker::{CredentialSetup, NetworkOptions, NetworkSetup, RuntimeSetup, Worker},
 };
-use goldenhoop_store::Store;
 use std::io::Read;
+
+mod metadata;
+use metadata::{Metadata, MetadataOptions};
 
 #[derive(Clone, clap::ValueEnum)]
 enum RuntimeSelection {
@@ -44,11 +46,14 @@ struct ArtifactOptions {
 impl ArtifactOptions {
     fn connect(
         self,
-        database: &std::path::Path,
+        metadata: &Metadata,
         installation: uuid::Uuid,
     ) -> Result<BlobStore, Box<dyn std::error::Error>> {
         Ok(match self.artifact_backend {
             ArtifactBackend::Local => {
+                let database = metadata
+                    .sqlite_path()
+                    .ok_or("PostgreSQL workers require --artifact-backend s3")?;
                 if self.artifact_endpoint.is_some() || self.artifact_bucket.is_some() {
                     return Err("S3 options require --artifact-backend s3".into());
                 }
@@ -93,13 +98,8 @@ impl ArtifactOptions {
     about = "GoldenHoop control API and separately supervised worker"
 )]
 struct Args {
-    #[arg(
-        long,
-        global = true,
-        env = "GOLDENHOOP_DATABASE",
-        default_value = "state/goldenhoop.db"
-    )]
-    database: PathBuf,
+    #[command(flatten)]
+    metadata: MetadataOptions,
     #[arg(long, global = true, env = "GOLDENHOOP_CREDENTIAL_KEY_FILE")]
     credential_key_file: Option<PathBuf>,
     #[command(subcommand)]
@@ -151,6 +151,7 @@ enum Role {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    let metadata = args.metadata.select();
     match args.command {
         Role::VaultInit { path } => goldenhoop_credentials::VaultKey::create(&path)?,
         Role::Api { bind, token } => {
@@ -161,7 +162,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .into(),
                 );
             }
-            let store = Store::open(&args.database).await?;
+            let store = metadata.open_api().await?;
             let listener = tokio::net::TcpListener::bind(bind).await?;
             let vault = args
                 .credential_key_file
@@ -174,7 +175,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let router = api::router_with_vault(store.clone(), &token, vault)?;
             println!(
                 "{}",
-                serde_json::json!({"event":"api_started","address":listener.local_addr()?,"installation_id":store.installation_id()})
+                serde_json::json!({"event":"api_started","address":listener.local_addr()?,"installation_id":store.installation_id(),"metadata_backend":metadata.name()})
             );
             let result = axum::serve(listener, router)
                 .with_graceful_shutdown(async {
@@ -206,19 +207,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if matches!(runtime, RuntimeSelection::Kubernetes) != kubernetes_config.is_some() {
                 return Err("--runtime kubernetes requires --kubernetes-config; local runtimes do not use it".into());
             }
-            let store = Store::open(&args.database).await?;
-            let mut options = std::fs::OpenOptions::new();
-            options.read(true).write(true).create(true).truncate(false);
-            #[cfg(unix)]
+            if metadata.is_postgres() && !matches!(artifacts.artifact_backend, ArtifactBackend::S3)
             {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
+                return Err("PostgreSQL workers require --artifact-backend s3".into());
             }
-            // Keep the stable lock inode. Deleting it on exit would race a new worker.
-            let lock = options.open(args.database.with_extension("worker.lock"))?;
-            fs2::FileExt::try_lock_exclusive(&lock)
-                .map_err(|_| "another worker already owns this local database")?;
-            let artifacts = (*artifacts).connect(&args.database, store.installation_id())?;
+            if metadata.is_postgres() && native {
+                return Err("local Firecracker image coordination requires SQLite metadata".into());
+            }
+            let (store, lock) = metadata.open_worker().await?;
+            let artifacts = (*artifacts).connect(&metadata, store.installation_id())?;
             let network_options = network_config
                 .map(
                     |path| -> Result<NetworkOptions, Box<dyn std::error::Error>> {
@@ -277,15 +274,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let expire = tokio::spawn(worker.expire(receive));
             println!(
                 "{}",
-                serde_json::json!({"event":"worker_started","installation_id":store.installation_id()})
+                serde_json::json!({"event":"worker_started","installation_id":store.installation_id(),"metadata_backend":metadata.name()})
             );
             let signal = shutdown.clone();
-            let result = axum::serve(listener, router)
-                .with_graceful_shutdown(async move {
-                    let _ = tokio::signal::ctrl_c().await;
-                    let _ = signal.send(true);
-                })
-                .await;
+            let serving = axum::serve(listener, router).with_graceful_shutdown(async move {
+                let _ = tokio::signal::ctrl_c().await;
+                let _ = signal.send(true);
+            });
+            let result = if metadata.is_postgres() {
+                tokio::select! {
+                    result = serving => result,
+                    () = metadata::wait_for_worker_session_loss(&store) => {
+                        eprintln!("PostgreSQL worker session lost; restart this worker");
+                        // Driver effects already sent to the runtime are reconciled
+                        // by the next owner. Stop every local dispatch task now.
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                serving.await
+            };
             let _ = shutdown.send(true);
             let _ = tokio::join!(reconcile, heartbeat, expire, sweep);
             store.close().await;

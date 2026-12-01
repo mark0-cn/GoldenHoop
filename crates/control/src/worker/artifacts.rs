@@ -18,6 +18,7 @@ impl Worker {
                 return;
             }
             let sweep = async {
+                self.store.check_worker_ownership().await?;
                 // Probes finish before this task starts. Their separate namespace
                 // contains only temporary data owned by this active controller.
                 self.artifacts.clear_probe_residue().await?;

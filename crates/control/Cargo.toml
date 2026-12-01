@@ -10,7 +10,8 @@ name = "goldenhoopd"
 path = "src/main.rs"
 
 [features]
-kubernetes = ["dep:goldenhoop-kubernetes"]
+postgres-metadata = ["goldenhoop-store/postgres"]
+kubernetes = ["dep:goldenhoop-kubernetes", "postgres-metadata"]
 
 [dependencies]
 goldenhoop-core.workspace = true

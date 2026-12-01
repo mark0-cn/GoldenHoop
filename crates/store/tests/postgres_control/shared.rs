@@ -186,9 +186,21 @@ async fn postgres_shared_contract() {
         )
         .await
         .unwrap();
-    let (a, b) = tokio::join!(Store::open_postgres(&url), Store::open_postgres(&url));
+    let (a, b) = tokio::join!(
+        Store::open_postgres_worker(&url),
+        Store::open_postgres(&url)
+    );
     let (a, b) = (a.unwrap(), b.unwrap());
     assert_eq!(a.installation_id(), native.installation_id());
+    a.check_worker_ownership().await.unwrap();
+    assert_eq!(
+        Store::open_postgres_worker(&url).await.err().unwrap().code,
+        ErrorCode::Conflict,
+    );
+    assert_eq!(
+        b.check_worker_ownership().await.unwrap_err().code,
+        ErrorCode::Conflict,
+    );
     assert_eq!(
         a.sandbox(id).await.unwrap().sandbox.cleanup,
         CleanupState::Complete
@@ -210,6 +222,47 @@ async fn postgres_shared_contract() {
         ErrorCode::UnsupportedCapability
     );
     shared_contract(&a, &b).await;
+    let inspection = sqlx::PgPool::connect(&url).await.unwrap();
+    let owners: Vec<i32> = sqlx::query_scalar(
+        "SELECT pid FROM pg_catalog.pg_locks WHERE locktype='advisory'
+         AND classid=CAST($1 AS oid) AND objid=1 AND objsubid=2 AND granted
+         AND database=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database())",
+    )
+    .bind(0x4748_574b_i32)
+    .fetch_all(&inspection)
+    .await
+    .unwrap();
+    let [original] = owners.as_slice() else {
+        panic!("expected one scoped worker session: {owners:?}");
+    };
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT pg_catalog.pg_terminate_backend($1,5000)")
+            .bind(*original)
+            .fetch_one(&inspection)
+            .await
+            .unwrap()
+    );
+    let replacement = Store::open_postgres_worker(&url).await.unwrap();
+    replacement.check_worker_ownership().await.unwrap();
+    assert_eq!(replacement.installation_id(), a.installation_id());
+    assert!(a.check_worker_ownership().await.is_err());
+    assert!(
+        a.create_sandbox(&profile(), &intent(), "old-session")
+            .await
+            .is_err()
+    );
+    assert!(
+        b.idempotent_resource(
+            "sandboxes:create",
+            "old-session",
+            &request_fingerprint(&intent()).unwrap(),
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    replacement.check_worker_ownership().await.unwrap();
+    replacement.close().await;
     a.close().await;
     b.close().await;
 }
