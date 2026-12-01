@@ -165,6 +165,17 @@ impl KubernetesDriver {
                     "another NVIDIA acceptance session owns this installation",
                 )
             })?;
+        if self
+            .journal
+            .has_unsettled_gpu_reservations(super::PUBLIC_GENERATION)
+            .await
+            .map_err(journal_error)?
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "NVIDIA acceptance needs collection of the original public GPU reservations",
+            ));
+        }
         let pending = self
             .journal
             .pending_supervised(NVIDIA_PROBE_GENERATION, false, self.isolation)

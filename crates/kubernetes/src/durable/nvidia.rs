@@ -67,6 +67,31 @@ impl NvidiaProbeSession {
 }
 
 impl DurableReservations {
+    /// A committed request can still own capacity until original collection,
+    /// even when the API has requested a stop or the lease has expired.
+    pub(crate) async fn has_unsettled_gpu_reservations(
+        &self,
+        generation: u64,
+    ) -> Result<bool, JournalError> {
+        let generation = i64::try_from(generation).map_err(|_| JournalError::Intent)?;
+        let scope = self.scope();
+        database(
+            sqlx::query_scalar(
+                "SELECT EXISTS(
+                    SELECT FROM goldenhoop_kube_allocations_v1
+                    WHERE installation_id=$1 AND namespace_uid=$2 AND generation=$3
+                      AND phase NOT IN ('acknowledged','withdrawn')
+                      AND intent #>> '{spec,gpuCount}' IS NOT NULL
+                )",
+            )
+            .bind(scope.installation_id)
+            .bind(&scope.namespace_uid)
+            .bind(generation)
+            .fetch_one(&self.pool),
+        )
+        .await
+    }
+
     pub(crate) async fn nvidia_probe_session(
         &self,
     ) -> Result<Option<NvidiaProbeSession>, JournalError> {
@@ -164,6 +189,35 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(original.phase, DurablePhase::Prepared);
+        let mut cpu_request = request();
+        cpu_request.generation = 1;
+        cpu_request.gpu_count = None;
+        let cpu = journal.prepare(cpu_request).await.unwrap();
+        assert!(!journal.has_unsettled_gpu_reservations(1).await.unwrap());
+        let mut gpu_request = request();
+        gpu_request.generation = 1;
+        let gpu = journal.prepare(gpu_request).await.unwrap();
+        assert!(journal.has_unsettled_gpu_reservations(1).await.unwrap());
+        let mut other_scope = journal.scope().clone();
+        other_scope.namespace_uid = Uuid::new_v4().to_string();
+        let other_control = ControlReservations::new(
+            kube::Config::new("https://localhost".parse().unwrap()),
+            other_scope,
+        )
+        .unwrap();
+        let other = DurableReservations::new(pool.clone(), other_control)
+            .await
+            .unwrap();
+        assert!(!other.has_unsettled_gpu_reservations(1).await.unwrap());
+        assert_eq!(
+            journal.request_collection(gpu.key).await.unwrap().phase,
+            DurablePhase::Withdrawn
+        );
+        assert!(!journal.has_unsettled_gpu_reservations(1).await.unwrap());
+        assert_eq!(
+            journal.request_collection(cpu.key).await.unwrap().phase,
+            DurablePhase::Withdrawn
+        );
         let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&mut *session.connection)
             .await
