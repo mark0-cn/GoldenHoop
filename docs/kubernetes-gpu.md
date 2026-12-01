@@ -59,6 +59,36 @@ result. A count of zero checks that no NVIDIA device entries are exposed.
 The negative and count-change cases ran in an isolated Linux container
 without GPU devices. The positive hardware path still needs a live gate.
 
+Run the private check from a Linux x86-64 machine with the dedicated
+installation's runtime configuration and credentials:
+
+```sh
+cargo build --locked -p goldenhoop-kubernetes --features runtime --bin goldenhoop-kube-nvidia-check
+target/debug/goldenhoop-kube-nvidia-check \
+  --config /path/to/acceptance-runtime.json \
+  --installation "$GOLDENHOOP_INSTALLATION_ID" --node "$GOLDENHOOP_GPU_NODE"
+```
+
+Use one approved node on an otherwise idle pool. Set `maxDevices` to the
+number of full GPUs the device plugin offers on that node, and make the
+pinned guard and agent images available before the check. Use PostgreSQL
+directly or through a session pooler; the check holds an advisory lock on
+one database session for its entire run.
+
+The tool runs a zero-device control, a computation on every requested
+GPU, and a second allocation of the same device set. Each trial uses a
+new sandbox and execution ID. It verifies the CUDA challenge through the
+original Pod's authenticated agent. Before starting the next trial it
+requires a durable acknowledgement that the original Pod was removed and
+its bound workload exited. The output is a JSON receipt tied to the
+installation, node, source image and original runtime identities.
+
+An interrupted trial leaves its original record fenced. A later run
+refuses to proceed while that record is unexpired and unsettled. The
+active installation's expiry handler or the next check can collect it
+after expiry. Keep the scope and its node routes in place until collection
+is confirmed. The check does not change the runtime's public capabilities.
+
 The deployment gate must record all of the following with the original
 allocation, Pod, container and runtime identities:
 
@@ -67,9 +97,9 @@ allocation, Pod, container and runtime identities:
    request sees no GPU.
 2. Invalid counts, unsupported profiles, and changed resource bindings
    fail before use. Unavailable devices do not cause a runtime change.
-3. Restart and delayed responses retain or refuse the original binding as
-   appropriate, and deletion confirms collection and makes the original
-   capacity available again.
+3. Deletion confirms collection and makes the original capacity available
+   again. Exercise restart and delayed responses separately to verify that
+   they retain or refuse the original allocation rather than replacing it.
 
 The public capability may be exposed on a scoped deployment only after
 those checks run against actual hardware. Metadata tests and server-side

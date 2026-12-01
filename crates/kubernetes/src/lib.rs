@@ -39,6 +39,8 @@ pub use durable::{
     ALLOCATION_JOURNAL_SCHEMA, DurablePhase, DurableReservation, DurableReservations, JournalError,
     ReservationKey,
 };
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "runtime"))]
+pub use gateway::NvidiaCheckReport;
 #[cfg(all(
     target_os = "linux",
     target_arch = "x86_64",

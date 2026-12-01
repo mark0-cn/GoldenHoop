@@ -73,3 +73,8 @@ path = "src/bin/node_route.rs"
 name = "goldenhoop-kube-firecracker-node"
 path = "src/bin/firecracker_node.rs"
 required-features = ["node-firecracker"]
+
+[[bin]]
+name = "goldenhoop-kube-nvidia-check"
+path = "src/bin/nvidia_check.rs"
+required-features = ["runtime"]
