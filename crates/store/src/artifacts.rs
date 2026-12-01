@@ -211,7 +211,7 @@ impl Store {
         if !(1..=1000).contains(&limit) {
             return Err(invalid_page());
         }
-        let values=sqlx::query("SELECT * FROM artifacts WHERE ($1 IS NULL OR sandbox_id=$2) AND id>$3 ORDER BY id LIMIT $4")
+        let values=sqlx::query("SELECT * FROM artifacts WHERE (CAST($1 AS TEXT) IS NULL OR sandbox_id=$2) AND id>$3 ORDER BY id LIMIT $4")
             .bind(sandbox.map(|id|id.to_string())).bind(sandbox.map(|id|id.to_string()))
             .bind(after.map(|id|id.to_string()).unwrap_or_default()).bind(limit as i64+1).fetch_all(&self.pool).await.map_err(db)?;
         let mut items = values

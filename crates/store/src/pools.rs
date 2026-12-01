@@ -396,7 +396,7 @@ async fn stop_idle(tx: &mut Tx<'_>, pool: Uuid, before: Option<i64>) -> Result<(
     let rows: Vec<String> = sqlx::query_scalar(
         "SELECT p.sandbox_id FROM sandbox_pool_slots p JOIN sandboxes s ON s.id=p.sandbox_id
          WHERE p.pool_id=$1 AND p.claimed_at IS NULL AND s.desired!='terminated'
-           AND s.cleanup!='complete' AND ($2 IS NULL OR p.expires_at_ms<$3)",
+           AND s.cleanup!='complete' AND (CAST($2 AS BIGINT) IS NULL OR p.expires_at_ms<$3)",
     )
     .bind(pool.to_string())
     .bind(before)

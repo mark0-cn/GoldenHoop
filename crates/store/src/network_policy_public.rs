@@ -394,7 +394,7 @@ impl Store {
         };
         sqlx::query("INSERT INTO network_policy_users(sandbox_id,revision,policy) VALUES($1,$2,$3) ON CONFLICT(sandbox_id) DO UPDATE SET revision=excluded.revision,policy=excluded.policy")
             .bind(id.to_string()).bind(revision as i64).bind(encode(&request.policy)?).execute(&mut *tx).await.map_err(db)?;
-        let targets:Vec<String>=sqlx::query_scalar("WITH RECURSIVE affected(id) AS (SELECT $1 UNION ALL SELECT s.sandbox_id FROM sandbox_scopes s JOIN affected a ON s.parent_id=a.id) SELECT b.id FROM sandboxes b JOIN affected a ON a.id=b.id WHERE b.cleanup<>'complete' ORDER BY b.id")
+        let targets:Vec<String>=sqlx::query_scalar("WITH RECURSIVE affected(id) AS (SELECT id FROM sandboxes WHERE id=$1 UNION ALL SELECT s.sandbox_id FROM sandbox_scopes s JOIN affected a ON s.parent_id=a.id) SELECT b.id FROM sandboxes b JOIN affected a ON a.id=b.id WHERE b.cleanup<>'complete' ORDER BY b.id")
             .bind(id.to_string()).fetch_all(&mut *tx).await.map_err(db)?;
         if targets.is_empty() || targets.len() > 16 {
             return Err(conflict());

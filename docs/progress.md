@@ -46,6 +46,26 @@ Then stop and restart that database without deleting its data, refresh
 the connection URL if the fixture's port changes, and use the same
 command with `postgres_control_recovery` instead.
 
+PostgreSQL schema v3 installs the 50 business tables used by the public
+store alongside the native installation record. It ports the SQLite
+state and audit guards to PostgreSQL and preserves the existing root
+dispatch, operation and collection identities during upgrade. Nested
+JSON used in exact template comparisons retains its serialized form.
+The schema preserves FIFO with an explicit sequence on code runs and
+locks the original volume backing before admitting its attachments.
+
+PostgreSQL 17.12 prepared all 436 shared store statements against this
+schema. The remaining query is the local image dispatcher's SQLite
+path lookup. The PostgreSQL tests used separate disposable databases
+to verify fresh creation, concurrent v2 upgrade with original startup
+ticket, idempotency and audit history, and recovery after SIGKILL. They
+also verified the volume writer, original pool claim, append-only audit
+and credential collection guards. Use
+`GOLDENHOOP_TEST_CONTROL_POSTGRES_LEGACY_URL` for the dedicated v2 fixture
+and run `schema::postgres_control_upgrade_from_v2` with `--ignored --exact`.
+The SQL prepares verify statement compatibility; the public store's
+connection and row handling still need to select and verify PostgreSQL.
+
 The public store now uses numbered bind parameters in its 405
 parameterized queries and one entry point for its 136 write transactions.
 Row and transaction types sit behind the shared store boundary. The

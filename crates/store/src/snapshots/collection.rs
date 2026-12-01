@@ -59,7 +59,7 @@ impl Store {
                 "snapshot page limit must be between 1 and 1000",
             ));
         }
-        let rows = sqlx::query("SELECT * FROM snapshots WHERE ($1 IS NULL OR source_sandbox_id=$2) AND id>$3 ORDER BY id LIMIT $4")
+        let rows = sqlx::query("SELECT * FROM snapshots WHERE (CAST($1 AS TEXT) IS NULL OR source_sandbox_id=$2) AND id>$3 ORDER BY id LIMIT $4")
             .bind(sandbox.map(|id|id.to_string())).bind(sandbox.map(|id|id.to_string())).bind(after.map(|id|id.to_string()).unwrap_or_default())
             .bind(i64::from(limit)+1).fetch_all(&self.pool).await.map_err(db)?;
         let mut items = rows
