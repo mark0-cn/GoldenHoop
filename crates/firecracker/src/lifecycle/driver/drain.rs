@@ -54,6 +54,12 @@ impl NativeEngine {
 /// checks the saved proof. The caller holds the original installation lock
 /// and has already joined the verified mount namespace.
 pub(in crate::lifecycle) fn observe_drained(cfg: &DriverConfig) -> Result<DrainInventory> {
+    Ok(observe_drained_journals(cfg)?.0)
+}
+
+pub(in crate::lifecycle) fn observe_drained_journals(
+    cfg: &DriverConfig,
+) -> Result<(DrainInventory, Vec<VmJournal>)> {
     recover_records(cfg, false)?;
     let records = inventory(cfg)?;
     for record in &records {
@@ -94,8 +100,11 @@ pub(in crate::lifecycle) fn observe_drained(cfg: &DriverConfig) -> Result<DrainI
     } else {
         None
     };
-    Ok(DrainInventory {
-        vm_generations: records.len(),
-        volumes,
-    })
+    Ok((
+        DrainInventory {
+            vm_generations: records.len(),
+            volumes,
+        },
+        records,
+    ))
 }

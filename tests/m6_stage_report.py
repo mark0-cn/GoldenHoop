@@ -350,7 +350,7 @@ def verify_native(key, receipt, archive, revision):
     if upgrade:
         changes = observed["supervisor_upgrade"]
         true_fields(changes, "fresh_candidate_volume_probe", "candidate_kvm_guest_read_original_volume_bytes",
-                    "pre_activation_rollback_preserved_original_backing")
+                    "pre_activation_rollback_preserved_original_backing", "collected_writer_journal_unchanged")
         require("actual_installed_supervisor_replaced_after_drain_on_original_backing" in public["cases"]
                 and changes["baseline_source"] == NATIVE_BASELINE
                 and changes["candidate_binary_sha256"] == receipt["binary_sha256"] != changes["baseline_binary_sha256"]

@@ -1,5 +1,31 @@
 # Progress
 
+The [optimized namespace retest](evidence/m6-release-namespace-462fe7b-kind.json)
+passed on `462fe7b`, with 121 source inputs checked against Git. It
+observed the same original mount after SIGKILL and stop/start, refused
+retirement with a late mount, and released the descriptor only after
+drain. Fixture cleanup was complete; this case ran no KVM guest.
+
+The first [actual KVM upgrade](https://github.com/mark0-cn/GoldenHoop/actions/runs/46659753167)
+booted the old writer and collected its VM with a clean ext4 backing.
+The replacement refused startup while reading the old terminal journals,
+whose executable pins were correctly still tied to the old package. The
+[verified failure receipt](evidence/m6-kvm-upgrade-46659753167-terminal-journals.json)
+records 633 source inputs and leaves cleanup unconfirmed. The upgrade
+now seals each exact journal only after rechecking physical collection,
+mounts, cgroups and volume leases. Only the committed installation record
+allows readback of those prior journals under their original artifact pins.
+The original journal is not rewritten and authority to start a VM still
+requires the current pin. The [two-version software retest](evidence/m6-installed-upgrade-terminal-history-kind.json)
+used the real programs and a physically absent terminal fixture. It
+kept the original journal, rejected a changed copy at startup, recovered
+after restoring the exact journal and released the original descriptor.
+Its fixture cleanup was complete. The actual KVM retest remains required.
+
+The [runtime capability matrix](runtime-capabilities.md) covers all 19
+public capabilities and the six tested Linux runtime profiles, with
+required settings, supported deployment probes and links to actual receipts.
+
 The M6 stage now schedules the retained M4/M5 regressions, the single-host
 installation, benchmark and populated upgrade, and exact package testing.
 One Kubernetes and native archive feeds the four cluster jobs and the two

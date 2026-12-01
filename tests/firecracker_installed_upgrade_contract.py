@@ -141,9 +141,24 @@ def exercise(cluster, baseline, candidate, report):
     start()
     first = ready(old)
     initial = contents()
+    sandbox, generation = str(uuid4()), str(uuid4())
+    journal_path = f"{data_root}/records/{sandbox}.json"
+    # Retain a terminal journal for a generation that never acquired a VM.
+    # Both releases must observe its physical absence in the original namespace.
+    journal_value = {"format": 1,
+                     "owner": {"installation_id": installation, "sandbox_id": sandbox, "generation": generation,
+                               "request_sha256": "1" * 64, "host_boot_id": first["process"]["boot_id"],
+                               "expires_at": "2000-01-01T00:00:00Z", "boot_deadline_ns": 1},
+                     "artifacts": cfg["artifacts"], "resources": cfg["max_resources"],
+                     "supervisor_artifact": old, "original_cgroup": first["original_cgroup"],
+                     "phase": "collected", "ever_ready": False, "error": "fixture closed before VM launch",
+                     "supervisor_cgroup_events": {}}
+    original_journal = json.dumps(journal_value, separators=(",", ":"))
+    node("sh", "-ec", 'set -C; umask 077; cat > "$1"', "fixture", journal_path, data=original_journal.encode())
     refused((*prepare, next_path), "native installation already has an owner")
     assert contents() == initial
     stopped = drain()
+    assert stopped["drain"]["inventory"]["vm_generations"] == 1
 
     def config_sha():
         return node("sha256sum", persisted).split()[0]
@@ -202,11 +217,27 @@ def exercise(cluster, baseline, candidate, report):
     assert active["namespace"] == initial["namespace"] and active["root"] == initial["root"]
     assert "supervisor_upgrade" not in active and active["configuration_sha256"] == config_sha() == changed["config_sha256"]
     assert changed["epoch"] != first["epoch"]
+    [authorization] = active["closed_journal_upgrades"]
+    assert authorization == prepared["supervisor_upgrade"]["authorization"]
+    assert node("cat", journal_path) == original_journal
+    seal = json.loads(node("cat", f"{data_root}/collected-upgrade-{authorization}/{sandbox}.json"))
+    assert seal["sandbox"] == sandbox and seal["generation"] == generation and seal["installation"] == installation
     accepted = drain()
     set_program(old, old_path)
     failed(start(), "unknown field")
     assert contents() == accepted and config_sha() == changed["config_sha256"]
     set_program(new, next_path)
+
+    def replace_fixture_journal(text):
+        node("sh", "-ec", 'set -C; umask 077; cat > "$1"; mv -T -- "$1" "$2"',
+             "fixture", journal_path + ".fixture", journal_path, data=text.encode())
+
+    replace_fixture_journal(json.dumps({**journal_value, "error": "altered terminal history"}))
+    failed(start(), "native generation image or executable artifacts differ")
+    replace_fixture_journal(original_journal)
+    start()
+    assert ready(new)["epoch"] != changed["epoch"] and node("cat", journal_path) == original_journal
+    assert drain()["drain"]["inventory"]["vm_generations"] == 1
     node(new["path"], "request-retirement", "--config", next_path)
     start()
     wait(lambda state: state["MainPID"] == "0" and state["NFileDescriptorStore"] == "0"
@@ -222,6 +253,7 @@ def exercise(cluster, baseline, candidate, report):
                   rollback_after_config_write_before_activation=True,
                   late_mount_refused_before_admission=True, resumed_prepared_upgrade=True,
                   resumed_after_config_write_before_activation=True,
+                  collected_legacy_journal_retained_and_read=True, changed_legacy_journal_refused=True,
                   backwards_startup_refused=True, final_descriptor_count=0, owned_unit_absent=True)
 
 
@@ -232,6 +264,8 @@ def main():
     args = parser.parse_args()
     paths = (UNIT, "Cargo.lock", "crates/firecracker/src/main.rs", "crates/firecracker/src/lifecycle/manager.rs",
              "crates/firecracker/src/lifecycle/installation.rs", "crates/firecracker/src/lifecycle/installation/upgrade.rs",
+             "crates/firecracker/src/lifecycle/installation/history.rs", "crates/firecracker/src/lifecycle/driver.rs",
+             "crates/firecracker/src/lifecycle/driver/drain.rs", "crates/firecracker/src/lifecycle.rs",
              "crates/firecracker/src/lifecycle/installation/retirement.rs", "tests/firecracker_installed_upgrade_contract.py")
     report = {"result": "failed", "scope": "real systemd and two manager binaries; no KVM guest",
               "baseline_source": BASELINE, "checkout_base_commit": call(["git", "rev-parse", "HEAD"]),

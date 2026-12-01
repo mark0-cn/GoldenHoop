@@ -39,7 +39,7 @@ and publication steps.
 | Durable private volume namespace | Boot a real volume-bearing VM using the installed service. Kill the original manager, recover the original VM, namespace and mount identities, and continue original guest I/O. Positively verify all original VM, alias mount and attachment lease collection before releasing the namespace. Exercise a failed retirement without releasing the descriptor. |
 | Versioned upgrade and recovery | Upgrade a populated supported install using documented compatible versions. Preserve configuration/metadata identities, retained artifacts and volume bytes; verify delayed requests are fenced and the recovery procedure works when a migration is interrupted. Record which upgrades require a drain and which rollback combinations are supported. |
 | Reproducible benchmarks | Publish commands, machine/kernel/runtime versions, workload, cache state, concurrency and sample sizes. Measure create acknowledgement separately from verified agent readiness, command completion and confirmed deletion. Include failures, cleanup and resource usage in the result. |
-| Capability and platform matrix | For every advertised capability, list tested profiles, required versions and opt-in settings, and link a passing actual-runtime report. Keep unsupported, skipped and unverified cases distinct. |
+| Capability and platform matrix | Review the [runtime capability matrix](runtime-capabilities.md) against the passing candidate receipts. Keep tested configuration, opt-in probes, unsupported profiles and skipped or unverified runs distinct. |
 | Release provenance | Publish versioned artifacts, their digests, source revision, release notes and the successful gate report. Verify clean installation and the documented upgrade against those exact artifacts. |
 
 The [single-host installation](single-host-installation.md) documents the
@@ -98,7 +98,8 @@ volume, collect its VM and drain. Confirm the replacement admits work only
 under the original namespace, with a new epoch, the same backing file and
 store identity, and the original bytes visible to a fresh read-only KVM
 guest. Require refusal of a delayed request for the collected sandbox,
-actual cleanup of both generations and original descriptor retirement.
+the original writer's collected journal unchanged and readable, actual
+cleanup of both generations and original descriptor retirement.
 Before activation, cancel a prepared replacement and verify that the
 original manager can resume with the same namespace, volume store and
 backing bytes. The separate systemd fixture exercises an interrupted
