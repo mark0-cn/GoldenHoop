@@ -6,6 +6,10 @@ on:
         description: Successful M6 Stage acceptance run for the current main commit
         type: string
         required: true
+      nvidia_evidence:
+        description: Signed NVIDIA hardware evidence packet for a stable v1 or later candidate
+        type: string
+        required: false
       publish:
         description: Publish the verified GitHub release
         type: boolean
@@ -61,6 +65,9 @@ jobs:
           path: ${{ steps.directory.outputs.path }}/incoming
       - name: Verify the report, archive members, benchmark and release notes
         id: prepare
+        env:
+          RELEASE_NVIDIA_EVIDENCE: ${{ inputs.nvidia_evidence }}
+          RELEASE_NVIDIA_PUBLIC_KEY: ${{ vars.GOLDENHOOP_NVIDIA_LAB_PUBLIC_KEY }}
         run: |
           python3 -B tests/m6_release.py prepare --incoming "$GH_RELEASE_ROOT/incoming" \
             --index "$GH_RELEASE_ROOT/index.json" --output "$GH_RELEASE_ROOT/verified" >> "$GITHUB_OUTPUT"
@@ -114,6 +121,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_MANIFEST_SHA256: ${{ needs.verify.outputs.manifest_sha256 }}
+          RELEASE_NVIDIA_PUBLIC_KEY: ${{ vars.GOLDENHOOP_NVIDIA_LAB_PUBLIC_KEY }}
         shell: bash
         run: |
           set -euo pipefail

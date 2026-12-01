@@ -78,6 +78,16 @@ Match that commit against `GOLDENHOOP-RELEASE.json` and the
 by the manifest, the installation scope and the benchmark before making
 a support or performance claim.
 
+Stable v1 and later also require the [signed NVIDIA lab evidence](kubernetes-gpu.md#signed-evidence-for-release)
+for the same candidate archive and the same M6 run and attempt. Pass the
+packed receipt as `nvidia_evidence` to the Linux release workflow. The
+verifier checks the lab signature, both hardware reports, their source
+fingerprints, the running binary hashes, and the original device and
+collection identities. The publish job rechecks the signature and the
+sealed payload before making a release public. The verified report and
+signature become checksummed release assets. Pre-v1 and prerelease
+payloads retain their original asset set.
+
 | Required outcome | Evidence for acceptance |
 | --- | --- |
 | Repeatable single-host installation | Install verified release artifacts into a fresh supported Linux host. Start the control service, worker and configured runtime. Authenticate the first request, run a command, retain a file and collect the original sandbox after restart. Verify unsupported profiles stay unavailable. |
