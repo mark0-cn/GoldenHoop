@@ -1,0 +1,36 @@
+[Unit]
+Description=GoldenHoop local control API
+After=network.target
+StartLimitIntervalSec=60s
+StartLimitBurst=4
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=goldenhoop-api
+Group=goldenhoop-api
+StateDirectory=goldenhoop-api
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/goldenhoop-api
+UMask=0077
+Environment=GOLDENHOOP_LISTEN=127.0.0.1:8080
+EnvironmentFile=-/etc/goldenhoop/api.env
+UnsetEnvironment=GOLDENHOOP_API_TOKEN GOLDENHOOP_POSTGRES_URL_FILE GOLDENHOOP_CREDENTIAL_KEY_FILE
+LoadCredential=bootstrap-token:/etc/goldenhoop/bootstrap-token
+ExecStart=/usr/local/libexec/goldenhoop/goldenhoopd --systemd-notify --database /var/lib/goldenhoop-api/control.db api --bind ${GOLDENHOOP_LISTEN} --systemd-credential bootstrap-token
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=2s
+TimeoutStartSec=45s
+TimeoutStopSec=35s
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+PrivateDevices=yes
+PrivateTmp=yes
+InaccessiblePaths=-/run/docker.sock
+
+[Install]
+WantedBy=multi-user.target

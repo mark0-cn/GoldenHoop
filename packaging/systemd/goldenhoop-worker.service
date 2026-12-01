@@ -1,0 +1,29 @@
+[Unit]
+Description=GoldenHoop local Docker worker
+Wants=goldenhoop-api.service docker.service
+After=goldenhoop-api.service docker.service
+StartLimitIntervalSec=60s
+StartLimitBurst=4
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=root
+Group=root
+StateDirectory=goldenhoop-worker
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/goldenhoop-worker
+UMask=0077
+Environment=DOCKER_HOST=unix:///run/docker.sock
+EnvironmentFile=/etc/goldenhoop/worker.env
+UnsetEnvironment=GOLDENHOOP_API_TOKEN GOLDENHOOP_POSTGRES_URL_FILE GOLDENHOOP_CREDENTIAL_KEY_FILE GOLDENHOOP_CREDENTIAL_CONFIG
+ExecStartPre=/usr/bin/test -s /var/lib/goldenhoop-api/control.db
+ExecStart=/usr/local/libexec/goldenhoop/goldenhoopd --systemd-notify --database /var/lib/goldenhoop-api/control.db worker --runtime docker --agent-image ${GOLDENHOOP_AGENT_IMAGE} --artifact-backend local --artifact-root /var/lib/goldenhoop-worker/artifacts
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=2s
+TimeoutStartSec=120s
+TimeoutStopSec=90s
+
+[Install]
+WantedBy=multi-user.target

@@ -16,6 +16,11 @@ while developing individual features.
 | Capability and platform matrix | For every advertised capability, list tested profiles, required versions and opt-in settings, and link a passing actual-runtime report. Keep unsupported, skipped and unverified cases distinct. |
 | Release provenance | Publish versioned artifacts, their digests, source revision, release notes and the successful gate report. Verify clean installation and the documented upgrade against those exact artifacts. |
 
+The [single-host installation](single-host-installation.md) documents the
+SQLite and gVisor package. The `single-host-install` workflow checks an
+installed copy of the checksummed candidate archive. An API-only smoke
+result does not satisfy the workload or upgrade requirements.
+
 The [Firecracker installation service](firecracker-installation.md)
 provides the mount namespace ownership and explicit retirement path. Its
 independent fixture exercises the real systemd descriptor store and a

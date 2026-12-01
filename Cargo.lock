@@ -1316,6 +1316,7 @@ dependencies = [
  "goldenhoop-protocol",
  "goldenhoop-runtime",
  "goldenhoop-store",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",
