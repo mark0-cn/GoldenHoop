@@ -432,7 +432,7 @@ impl KubernetesDriver {
                     || matches!(
                         agent.rpc(&self.router, &live.receipt, &AgentRequest::Ping).await,
                         Ok(AgentReply::Success(AgentResponse::Pong { version }))
-                            if version == env!("CARGO_PKG_VERSION")
+                            if version == goldenhoop_protocol::AGENT_WIRE_ID
                     );
                 if responding {
                     if !cached {
@@ -477,7 +477,7 @@ impl KubernetesDriver {
 
     async fn ping(&self, receipt: &AllocationReceipt, uid: Uuid) -> bool {
         matches!(self.router.agent_rpc_bound(receipt, uid, &AgentRequest::Ping).await,
-            Ok(AgentReply::Success(AgentResponse::Pong { version })) if version == env!("CARGO_PKG_VERSION"))
+            Ok(AgentReply::Success(AgentResponse::Pong { version })) if version == goldenhoop_protocol::AGENT_WIRE_ID)
     }
 
     fn active_agent(

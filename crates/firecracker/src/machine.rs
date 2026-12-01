@@ -1196,7 +1196,7 @@ impl Machine {
         loop {
             self.check_expiry()?;
             if let Ok(reply) = agent.rpc_reply(&AgentRequest::Ping).await {
-                if matches!(reply.into_result()?, AgentResponse::Pong{version} if version==env!("CARGO_PKG_VERSION"))
+                if matches!(reply.into_result()?, AgentResponse::Pong{version} if version==goldenhoop_protocol::AGENT_WIRE_ID)
                     && agent.control_info().await.is_ok_and(|info| {
                         info.pids == self.resources.pids
                             && self.validate_volume_guest(&info).is_ok()

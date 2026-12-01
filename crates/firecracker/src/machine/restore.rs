@@ -196,7 +196,7 @@ impl Machine {
         self.check_expiry()?;
         let thawed = agent.thaw(transfer.barrier).await?;
         session.activated(&thawed)?;
-        if !matches!(rpc(&agent,AgentRequest::Ping).await?,AgentResponse::Pong{version} if version==env!("CARGO_PKG_VERSION"))
+        if !matches!(rpc(&agent,AgentRequest::Ping).await?,AgentResponse::Pong{version} if version==goldenhoop_protocol::AGENT_WIRE_ID)
         {
             return Err(invalid("restored agent readiness unconfirmed").into());
         }

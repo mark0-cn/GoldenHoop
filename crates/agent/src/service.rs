@@ -151,7 +151,7 @@ impl Agent {
         }
         match request {
             AgentRequest::Ping => Ok(AgentResponse::Pong {
-                version: env!("CARGO_PKG_VERSION").into(),
+                version: AGENT_WIRE_ID.into(),
             }),
             AgentRequest::TaskOwnership {} => Ok(AgentResponse::TaskOwnership(TaskOwnershipInfo {
                 protocol: 1,
@@ -714,9 +714,7 @@ pub async fn ready(socket: &Path) -> Result<(), Box<dyn std::error::Error>> {
         stream.write_all(b"{\"method\":\"ping\"}\n").await?;
         let reply: AgentReply = serde_json::from_slice(&read_frame(stream.take(4096)).await?)?;
         match reply {
-            AgentReply::Success(AgentResponse::Pong { version })
-                if version == env!("CARGO_PKG_VERSION") =>
-            {
+            AgentReply::Success(AgentResponse::Pong { version }) if version == AGENT_WIRE_ID => {
                 Ok(())
             }
             _ => Err("the original agent did not confirm readiness".into()),

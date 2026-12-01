@@ -103,7 +103,7 @@ impl AgentClient {
             || !info.no_new_privileges
             || info.agent_pid <= 1
             || !(16..=65535).contains(&info.pids)
-            || info.version != env!("CARGO_PKG_VERSION")
+            || info.version != crate::control::GUEST_CONTROL_WIRE_ID
         {
             return Err(CallError::new(
                 DispatchState::Uncertain,

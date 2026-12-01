@@ -10,6 +10,10 @@ pub use volume_barrier::{GuestVolumeBarrierInfo, GuestVolumeBarrierOperation};
 
 pub const GUEST_CONTROL_VERSION: u16 = 3;
 
+/// Exact legacy `Info.version` identifier for the current guest control contract.
+/// This identifies compatibility, not the release of the installed init binary.
+pub const GUEST_CONTROL_WIRE_ID: &str = "0.1.0-alpha.1";
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "guest_control", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GuestControlRequest {
@@ -178,6 +182,7 @@ pub struct GuestControlInfo {
     pub agent_pid: u32,
     pub host_cid: u32,
     pub no_new_privileges: bool,
+    /// The guest control compatibility identifier, independent of the binary version.
     pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volumes: Option<volume_boot::GuestVolumeMountReport>,
