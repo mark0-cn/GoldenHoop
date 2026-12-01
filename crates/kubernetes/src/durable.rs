@@ -104,8 +104,8 @@ impl DurableReservation {
         self.intent.spec.expires_at
     }
 
-    pub(crate) fn requests_gpu(&self) -> bool {
-        self.intent.spec.gpu_count.is_some()
+    pub(crate) fn gpu_count(&self) -> Option<u32> {
+        self.intent.spec.gpu_count
     }
 
     pub(crate) fn volume_mounts(&self) -> &[crate::KubernetesVolumeMount] {

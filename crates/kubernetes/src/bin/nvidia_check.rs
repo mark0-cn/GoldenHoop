@@ -19,11 +19,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         /// Exact Kubernetes node name approved for this acceptance run.
         #[arg(long)]
         node: String,
+        /// Read the original native binding or collected receipt of this public sandbox.
+        #[arg(long)]
+        observe_sandbox: Option<Uuid>,
     }
 
     let args = Args::parse();
     let driver = KubernetesDriver::connect(&args.config, args.installation).await?;
-    let report = driver.check_nvidia_hardware(&args.node).await?;
+    let report = if let Some(id) = args.observe_sandbox {
+        serde_json::to_value(driver.observe_nvidia_public_sandbox(&args.node, id).await?)?
+    } else {
+        serde_json::to_value(driver.check_nvidia_hardware(&args.node).await?)?
+    };
     let mut stdout = std::io::stdout().lock();
     serde_json::to_writer_pretty(&mut stdout, &report)?;
     writeln!(stdout)?;

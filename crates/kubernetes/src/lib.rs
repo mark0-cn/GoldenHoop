@@ -39,8 +39,6 @@ pub use durable::{
     ALLOCATION_JOURNAL_SCHEMA, DurablePhase, DurableReservation, DurableReservations, JournalError,
     ReservationKey,
 };
-#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "runtime"))]
-pub use gateway::NvidiaCheckReport;
 #[cfg(all(
     target_os = "linux",
     target_arch = "x86_64",
@@ -52,6 +50,8 @@ pub use gateway::{KUBERNETES_FIRECRACKER, KubernetesFirecrackerDriver};
 pub use gateway::{
     KUBERNETES_GVISOR, KUBERNETES_KATA, KubernetesDriver, kubernetes_config_uses_firecracker,
 };
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "runtime"))]
+pub use gateway::{NvidiaCheckReport, NvidiaPublicSandbox};
 pub use gpu::GvisorNvidia;
 pub use guard::{GvisorLoopback, KataAgent, KataDetached};
 pub use install::{InstallError, firecracker_installation_manifests, pod_installation_manifests};

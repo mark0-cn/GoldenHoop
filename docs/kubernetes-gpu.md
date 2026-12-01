@@ -142,3 +142,40 @@ deployment too. Keep the candidate archive SHA-256, checker SHA-256,
 candidate source revision, pinned probe image digest and hardware
 report together. Metadata tests, image checks without devices, and
 server-side dry runs cannot satisfy the hardware gate.
+
+### Public API lifecycle receipt
+
+On the Linux x86-64 host running the dedicated installation, start the
+API and worker with `goldenhoopd` from the verified candidate archive.
+Wait for the worker to finish startup acceptance and leave the tested
+GPU pool idle. Run the contract from the candidate source checkout with
+Python 3.11 or newer:
+
+```sh
+python3 -B tests/kubernetes_nvidia_public_contract.py \
+  --archive "$GOLDENHOOP_KUBE_ARCHIVE" --bundle "$GOLDENHOOP_KUBE_BUNDLE" \
+  --revision "$GOLDENHOOP_CANDIDATE_REVISION" \
+  --api-url http://127.0.0.1:8080 --api-pid "$GOLDENHOOP_API_PID" \
+  --worker-pid "$GOLDENHOOP_WORKER_PID" --token-file "$GOLDENHOOP_TEST_TOKEN_FILE" \
+  --runtime-config "$GOLDENHOOP_KUBE_CONFIG" --installation "$GOLDENHOOP_INSTALLATION_ID" \
+  --node "$GOLDENHOOP_GPU_NODE" --image "$GOLDENHOOP_NVIDIA_IMAGE_DIGEST" \
+  --report "$GOLDENHOOP_GPU_REPORT"
+```
+
+Use the API's actual loopback port and the image reference with its
+registry SHA-256 digest. The account running the contract must be able
+to read the API and worker process information in `/proc`. The program
+checks the candidate archive, unmodified acceptance source and running
+binary digests, confirms the API process owns the listener, and requires
+the private hardware check before sending public GPU requests.
+It executes the zero-device control and two separate GPU allocations
+through the public API. For each it verifies command completion and
+output, original Pod and runtime identity, durable native collection,
+and a delayed create replay that cannot reopen the collected sandbox.
+It also checks invalid device counts and refusal when the request's
+feature ceiling excludes GPU. A failure attempts to collect only the
+sandboxes marked for its run, and writes no passing report.
+
+This receipt covers the public lifecycle on that installation. Restart,
+admission mutation, and device unavailability still need their separate
+evidence for the full GPU release gate.

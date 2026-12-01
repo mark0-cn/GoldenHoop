@@ -7,6 +7,15 @@ stage report. GitHub readback confirmed the tag, all nine asset digests,
 and the original report from stage run 46698099497. See the release
 manifest and coverage notes for the tested profiles.
 
+The candidate GPU checker can now read the original public sandbox's
+native binding and its durable collection. The public lifecycle contract
+ties those observations, the private hardware check, exact CUDA outputs
+and delayed create replay to the candidate archive and running API and
+worker binaries. Six focused Linux software tests passed, including a
+real local listener ownership check, and the Linux Kubernetes targets
+and packaged checker CLI compiled. The public GPU contract has not
+been run on hardware.
+
 The Kubernetes candidate packaging workflow now installs and checks
 `goldenhoop-kube-nvidia-check` and the GPU guide in the same archive as the
 worker. The stage report verifier requires their entries and checksums.
