@@ -1,0 +1,37 @@
+{
+  "run_id": 46629445432,
+  "artifact_id": 15478594434,
+  "archive_sha256": "9a8ab4b14871e5dbcae6f71af84de25c0851e2d7e352709e0bde99cbfbdf87b1",
+  "evidence_member": "single-host-install.json",
+  "evidence_member_sha256": "7342bfcb551dd96657f7831e64a87966b8d5d77f174809677ebb9e663bdc8d9c",
+  "source_commit": "537a49fabb445a2d7bb88ff453c9b04174dfd20a",
+  "matching_source_hashes": 10,
+  "agent_image_id": "sha256:fe4013eb1e07a6368282f76951d19841e986d3c222b70e0d03ccd5cdb39d2d42",
+  "candidate_files_sha256": {
+    "INSTALL.md": "8cd9e2bf17f2f506126ed03c4689f206992b33c74bd3504577c95b09fd5e5d7d",
+    "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "SOURCE_REVISION": "1881bf596fde3ea5aa79d1e5ac5485cb11a72f93118127ed57c1644ce85750e2",
+    "bin/goldenhoop": "0eeb5e60d7921efc08e2124e47a874b7b93a69400f69fe45d36362442be131e9",
+    "bin/goldenhoopd": "a0da8d4f120964ae21303f172af40aa66b33d0f46d8ac0b22f2f1e220d0c536d",
+    "systemd/goldenhoop-api.service": "8df850157dbd9cea6e96822855cd7dfd175654e93d66a42642c52c6fb03acdcc",
+    "systemd/goldenhoop-worker.service": "973ec09ba6d8db194db9be595b7a634da8f6ebe047e62e8856bd239bc4a807b6",
+    "sysusers.d/goldenhoop.conf": "b0d265a92373109d41ddaad46209a055a8338816b0070aee0925de6e67f65820"
+  },
+  "cleanup": "complete",
+  "error": "AssertionError: ",
+  "result": "failed",
+  "scope": "installed single host SQLite, local artifacts, actual Docker gVisor",
+  "source_files_sha256": {
+    ".github/workflows/single-host-install.yml": "0071ec7984e4b42ac7486ecc36000bf0b98d31308261f0cf0cec658071072dc7",
+    "Cargo.lock": "2faa45feb96f39d5b62241fc5537ef4ff13cf59235983c7ea36cee34bdfbfb65",
+    "Cargo.toml": "9422d850e73a79720733800f70abad69447975c239af923a8720f5e4dd2f54b0",
+    "crates/control/src/main.rs": "4f5771501988177bf8018de9023d8edf45ca3e4e617d4b7ef8256c72d77a1854",
+    "crates/control/src/service.rs": "527504ecdde9fce5d2815a9e46255fbbd4f4254f95e5ebffe5046d5077df395d",
+    "docs/single-host-installation.md": "8cd9e2bf17f2f506126ed03c4689f206992b33c74bd3504577c95b09fd5e5d7d",
+    "packaging/systemd/goldenhoop-api.service": "8df850157dbd9cea6e96822855cd7dfd175654e93d66a42642c52c6fb03acdcc",
+    "packaging/systemd/goldenhoop-worker.service": "973ec09ba6d8db194db9be595b7a634da8f6ebe047e62e8856bd239bc4a807b6",
+    "packaging/sysusers.d/goldenhoop.conf": "b0d265a92373109d41ddaad46209a055a8338816b0070aee0925de6e67f65820",
+    "tests/single_host_install_contract.py": "f4db8c752d5d8d311e4871a30f04df9af34c4261aebe0148d7ba51ffdbfbe530"
+  },
+  "runner_engine_runtime_restoration": "unconfirmed by separate workflow step"
+}
