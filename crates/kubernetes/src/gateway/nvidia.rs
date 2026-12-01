@@ -54,7 +54,8 @@ struct NvidiaTrial {
 
 impl KubernetesDriver {
     /// Run an isolated, zero/count/reallocation sequence. Success is evidence
-    /// for this exact pool and image; it never changes the advertised profile.
+    /// for this exact pool and image. A manual call does not change the
+    /// advertised profile; the configured startup probe decides it.
     pub async fn check_nvidia_hardware(
         &self,
         expected_node: &str,
@@ -62,6 +63,10 @@ impl KubernetesDriver {
         let scope = self.journal.scope();
         if self.isolation != AllocationIsolation::Gvisor
             || !crate::reservation::dns_name(expected_node)
+            || self
+                .nvidia_acceptance_node
+                .as_deref()
+                .is_some_and(|node| node != expected_node)
         {
             return Err(invalid(
                 "NVIDIA acceptance requires a guarded gVisor configuration and an exact node name",

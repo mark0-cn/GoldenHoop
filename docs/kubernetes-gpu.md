@@ -47,6 +47,20 @@ image. The probe uses the fixed CUDA library supplied by NVIDIA CDI. Use
 `cdi-cri` device assignment and leave `CUDA_VISIBLE_DEVICES` unset so an
 environment filter cannot hide extra devices from the check.
 
+Build the image for a known source revision; the full workspace test
+suite runs separately at stage acceptance:
+
+```sh
+docker build --platform linux/amd64 --target nvidia-agent \
+  --build-arg VALIDATE_WORKSPACE=0 -f images/agent/Dockerfile \
+  -t "$GOLDENHOOP_NVIDIA_IMAGE" .
+```
+
+The [CPU packaging check](evidence/gpu-nvidia-image-cpu-validation.json)
+ran the image as UID/GID 1000 on a read-only runc container with no network
+or GPU device. The image returned a zero-device receipt and refused a
+one-device request. Its local image tag and test containers were removed.
+
 The probe takes `--devices <count> --challenge <32 lowercase hex digits>`.
 On a positive request it checks the numbered NVIDIA character devices,
 enumerates CUDA, and runs a small kernel for each device. A readback must
@@ -87,7 +101,24 @@ An interrupted trial leaves its original record fenced. A later run
 refuses to proceed while that record is unexpired and unsettled. The
 active installation's expiry handler or the next check can collect it
 after expiry. Keep the scope and its node routes in place until collection
-is confirmed. The check does not change the runtime's public capabilities.
+is confirmed. A manual check does not change the running worker's public
+capabilities.
+
+To opt in to new public GPU allocations, set `nvidiaAcceptanceNode` in
+the Kubernetes runtime configuration to the approved node's exact name.
+That node must have an authenticated route and be the only node in this
+dedicated NVIDIA pool. On startup, the gVisor worker adds `gpu` to the
+profile only after normal readiness and the full NVIDIA check succeed.
+A failed check leaves the CPU profile usable; a request that needs a GPU
+is refused. Use the private check to diagnose the cause. The worker also
+requires a public GPU workload's original bound agent to be on that
+configured node before it reports readiness or routes commands.
+
+The check needs the full pool free at startup. Drain existing GPU work
+before starting a worker that must advertise new GPU admission. Existing
+allocations preserve their original journal identity across restart.
+Keep the original scope and node configuration until those allocations
+are collected.
 
 The deployment gate must record all of the following with the original
 allocation, Pod, container and runtime identities:
@@ -101,6 +132,7 @@ allocation, Pod, container and runtime identities:
    again. Exercise restart and delayed responses separately to verify that
    they retain or refuse the original allocation rather than replacing it.
 
-The public capability may be exposed on a scoped deployment only after
-those checks run against actual hardware. Metadata tests and server-side
-dry runs cannot satisfy this gate.
+Before releasing GPU support, run the gate on the exact candidate and
+verify the public profile and authenticated sandbox lifecycle on that
+deployment too. Metadata tests, image checks without devices, and
+server-side dry runs cannot satisfy the hardware gate.

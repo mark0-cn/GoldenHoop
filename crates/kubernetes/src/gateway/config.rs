@@ -47,6 +47,7 @@ struct GatewayConfig {
     #[serde(default = "default_isolation")]
     isolation: AllocationIsolation,
     pod_pid_limit: Option<u32>,
+    nvidia_acceptance_node: Option<String>,
     #[serde(default)]
     managed_volumes: Option<ManagedVolumesConfig>,
 }
@@ -73,6 +74,11 @@ impl KubernetesDriver {
                 "Kubernetes scope and public worker installation identities differ",
             ));
         }
+        validate_nvidia_acceptance_node(
+            &scope,
+            config.isolation,
+            config.nvidia_acceptance_node.as_deref(),
+        )?;
         let (image, pid_limit) = match config.isolation {
             AllocationIsolation::Gvisor => match (
                 scope.gvisor_loopback.as_ref(),
@@ -115,6 +121,15 @@ impl KubernetesDriver {
             ));
         }
         let routes: Vec<NodeRoute> = json(&config.routes)?;
+        if config
+            .nvidia_acceptance_node
+            .as_ref()
+            .is_some_and(|node| !routes.iter().any(|route| &route.node == node))
+        {
+            return Err(invalid(
+                "NVIDIA acceptance node requires a configured authenticated node route",
+            ));
+        }
         let key = Zeroizing::new(bounded(&config.key, PRIVATE_KEY_BYTES)?);
         let router = NodeRouter::new(
             Reconciler::new(reader, scope.clone()).map_err(|_| config_error())?,
@@ -175,7 +190,71 @@ impl KubernetesDriver {
                 ));
             }
         }
-        Self::new(journal, router, config.isolation, image, pid_limit, volumes)
+        Self::new(
+            journal,
+            router,
+            config.isolation,
+            image,
+            pid_limit,
+            volumes,
+            config.nvidia_acceptance_node,
+        )
+    }
+}
+
+fn validate_nvidia_acceptance_node(
+    scope: &Scope,
+    isolation: AllocationIsolation,
+    node: Option<&str>,
+) -> Result<(), ApiError> {
+    if node.is_some_and(|node| {
+        !cfg!(target_arch = "x86_64")
+            || isolation != AllocationIsolation::Gvisor
+            || scope.gvisor_nvidia.is_none()
+            || !crate::reservation::dns_name(node)
+    }) {
+        return Err(invalid(
+            "NVIDIA acceptance requires an exact Linux x86-64 node and its guarded gVisor scope",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod nvidia_tests {
+    use super::*;
+
+    #[test]
+    fn opt_in_requires_a_scoped_gvisor_node() {
+        let mut scope = Scope {
+            namespace: "gpu-test".into(),
+            namespace_uid: Uuid::new_v4().to_string(),
+            installation_id: Uuid::new_v4(),
+            runtime_classes: [("gvisor".into(), Uuid::new_v4().to_string())].into(),
+            gvisor_loopback: None,
+            gvisor_nvidia: None,
+            kata_detached: None,
+            agent_image: None,
+            managed_volumes: None,
+        };
+        assert!(validate_nvidia_acceptance_node(&scope, AllocationIsolation::Gvisor, None).is_ok());
+        assert!(
+            validate_nvidia_acceptance_node(&scope, AllocationIsolation::Gvisor, Some("gpu-1"))
+                .is_err()
+        );
+        scope.gvisor_nvidia = Some(crate::GvisorNvidia { max_devices: 2 });
+        assert!(
+            validate_nvidia_acceptance_node(&scope, AllocationIsolation::Gvisor, Some("gpu-1"))
+                .is_ok()
+        );
+        assert!(
+            validate_nvidia_acceptance_node(&scope, AllocationIsolation::Gvisor, Some("*"))
+                .is_err()
+        );
+        assert!(
+            validate_nvidia_acceptance_node(&scope, AllocationIsolation::Kata, Some("gpu-1"))
+                .is_err()
+        );
     }
 }
 
