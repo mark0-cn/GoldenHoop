@@ -52,7 +52,78 @@ struct NvidiaTrial {
     pod_termination: PodTerminationReceipt,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NvidiaPublicSandbox {
+    sandbox_id: Uuid,
+    gpu_count: Option<u32>,
+    allocation: AllocationReceipt,
+    native: NativePodBinding,
+    pod_termination: Option<PodTerminationReceipt>,
+}
+
 impl KubernetesDriver {
+    /// Read the original binding or durable collection for one public
+    /// sandbox during dedicated NVIDIA acceptance. This makes no allocation.
+    pub async fn observe_nvidia_public_sandbox(
+        &self,
+        expected_node: &str,
+        sandbox_id: Uuid,
+    ) -> Result<NvidiaPublicSandbox, ApiError> {
+        if self.isolation != AllocationIsolation::Gvisor
+            || self.nvidia_acceptance_node.as_deref() != Some(expected_node)
+            || sandbox_id.is_nil()
+        {
+            return Err(invalid(
+                "public NVIDIA observation requires the configured acceptance node",
+            ));
+        }
+        let key = super::public_key(sandbox_id);
+        let row = self
+            .journal
+            .get(key)
+            .await
+            .map_err(journal_error)?
+            .filter(|row| row.supervised(self.isolation))
+            .ok_or_else(unavailable)?;
+        let allocation = row.receipt.as_ref().ok_or_else(unavailable)?;
+        let (native, pod_termination) = match row.phase {
+            DurablePhase::Bound if !row.stop_requested && row.expires_at() > Utc::now() => {
+                let live = self.journal.observe(key).await.map_err(journal_error)?;
+                if live.receipt != *allocation {
+                    return Err(unavailable());
+                }
+                let (_, native) = active(&live).ok_or_else(unavailable)?;
+                (native.clone(), None)
+            }
+            DurablePhase::Acknowledged => {
+                let native = row
+                    .collection
+                    .as_ref()
+                    .and_then(|live| live.status.as_ref())
+                    .and_then(|status| status.native_binding.as_ref())
+                    .ok_or_else(unavailable)?;
+                (
+                    native.clone(),
+                    Some(verify_collection(&row, allocation, native)?),
+                )
+            }
+            _ => return Err(unavailable()),
+        };
+        if native.node_name != expected_node {
+            return Err(probe_unconfirmed(
+                "public NVIDIA sandbox belongs to a different node",
+            ));
+        }
+        Ok(NvidiaPublicSandbox {
+            sandbox_id,
+            gpu_count: row.gpu_count(),
+            allocation: allocation.clone(),
+            native,
+            pod_termination,
+        })
+    }
+
     /// Run an isolated, zero/count/reallocation sequence. Success is evidence
     /// for this exact pool and image. A manual call does not change the
     /// advertised profile; the configured startup probe decides it.

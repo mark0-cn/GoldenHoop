@@ -45,7 +45,7 @@ pub use config::kubernetes_config_uses_firecracker;
 #[cfg(all(target_arch = "x86_64", feature = "node-firecracker"))]
 pub use firecracker::{KUBERNETES_FIRECRACKER, KubernetesFirecrackerDriver};
 #[cfg(target_arch = "x86_64")]
-pub use nvidia::NvidiaCheckReport;
+pub use nvidia::{NvidiaCheckReport, NvidiaPublicSandbox};
 
 pub const KUBERNETES_GVISOR: &str = "kubernetes-gvisor";
 pub const KUBERNETES_KATA: &str = "kubernetes-kata";
@@ -488,7 +488,7 @@ impl KubernetesDriver {
         match self.isolation {
             AllocationIsolation::Gvisor => {
                 let (uid, native) = active(live)?;
-                if row.requests_gpu()
+                if row.gpu_count().is_some()
                     && self.nvidia_acceptance_node.as_deref() != Some(native.node_name.as_str())
                 {
                     return None;
