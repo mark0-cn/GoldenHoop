@@ -1,13 +1,14 @@
 use std::{error::Error, fs, path::PathBuf};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use goldenhoop_kubernetes::{
-    KubernetesVolumeScope, Scope, allocation_crd, control_admission, control_rbac,
-    kata_detached_cni, node_reader_rbac, operator_admission, operator_network_policy,
-    operator_rbac, run_operator, volume_admission, volume_writer_rbac,
+    KubernetesVolumeScope, NodeVmScope, Scope, allocation_crd, control_admission, control_rbac,
+    firecracker_installation_manifests, kata_detached_cni, node_reader_rbac, operator_admission,
+    operator_network_policy, operator_rbac, pod_installation_manifests, run_operator,
+    volume_admission, volume_writer_rbac,
 };
 use kube::{
-    Config,
+    Client, Config,
     config::{KubeConfigOptions, Kubeconfig},
 };
 
@@ -18,10 +19,27 @@ struct Args {
     command: Command,
 }
 
+#[derive(Clone, ValueEnum)]
+enum InstallationProfile {
+    Pod,
+    Firecracker,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Print the PodAllocation CRD for an administrator to install.
     Crd,
+    /// Verify the live workload scope, then emit its administrative manifests.
+    InstallationManifests {
+        #[arg(long, value_enum)]
+        profile: InstallationProfile,
+        #[arg(long)]
+        scope: PathBuf,
+        #[arg(long)]
+        kubeconfig: PathBuf,
+        #[arg(long)]
+        context: String,
+    },
     /// Print the service account and permissions for one installation.
     Rbac {
         #[arg(long)]
@@ -95,6 +113,42 @@ async fn main() -> Result<(), Box<dyn Error>> {
     match Args::parse().command {
         Command::Crd => {
             println!("{}", serde_json::to_string_pretty(&allocation_crd())?);
+        }
+        Command::InstallationManifests {
+            profile,
+            scope,
+            kubeconfig,
+            context,
+        } => {
+            let config = Config::from_custom_kubeconfig(
+                Kubeconfig::read_from(kubeconfig)?,
+                &KubeConfigOptions {
+                    context: Some(context),
+                    ..KubeConfigOptions::default()
+                },
+            )
+            .await?;
+            if config.cluster_url.scheme_str() != Some("https") || config.accept_invalid_certs {
+                return Err(
+                    "installation requires a certificate-verified Kubernetes context".into(),
+                );
+            }
+            let client = Client::try_from(config)?;
+            let source = fs::read(scope)?;
+            let resources = match profile {
+                InstallationProfile::Pod => {
+                    pod_installation_manifests(&client, &serde_json::from_slice::<Scope>(&source)?)
+                        .await?
+                }
+                InstallationProfile::Firecracker => {
+                    firecracker_installation_manifests(
+                        &client,
+                        &serde_json::from_slice::<NodeVmScope>(&source)?,
+                    )
+                    .await?
+                }
+            };
+            println!("{}", serde_json::to_string_pretty(&resources)?);
         }
         Command::Rbac { scope } => {
             let scope: Scope = serde_json::from_slice(&fs::read(scope)?)?;

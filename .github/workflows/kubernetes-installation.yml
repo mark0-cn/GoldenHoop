@@ -1,0 +1,109 @@
+name: Packaged Kubernetes installation foundation
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'codex/m6-installation-*'
+    paths:
+      - '.github/workflows/kubernetes-installation.yml'
+      - 'Cargo.lock'
+      - 'crates/kubernetes/**'
+      - 'docs/kubernetes-installation.md'
+      - 'tests/kubernetes_gvisor_stage.py'
+      - 'tests/kubernetes_installation_contract.py'
+permissions:
+  contents: read
+jobs:
+  installation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Build the exact release binaries and trusted static guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy --locked -p goldenhoop-kubernetes --all-targets --features runtime,node-firecracker -- -D warnings
+          cargo build --locked --release -p goldenhoop-control -p goldenhoop-kubernetes -p goldenhoop-cli -p goldenhoop-firecracker \
+            --features goldenhoop-control/kubernetes,goldenhoop-kubernetes/node-firecracker \
+            --bin goldenhoopd --bin goldenhoop --bin goldenhoop-kube-operator --bin goldenhoop-kube-node-route \
+            --bin goldenhoop-kube-node-exec --bin goldenhoop-kube-firecracker-node --bin goldenhoop-firecracker
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          scratch=$(mktemp -d "$RUNNER_TEMP/gh-m6-kube.XXXXXXXX")
+          echo "GH_KUBE_SCRATCH=$scratch" >> "$GITHUB_ENV"
+          install -d "$scratch/pack/bin" "$scratch/pack/docs" "$scratch/pack/sql" "$scratch/verified" evidence
+          install -m 0755 target/release/{goldenhoopd,goldenhoop,goldenhoop-kube-{operator,node-route,node-exec,firecracker-node},goldenhoop-firecracker} \
+            "$scratch/pack/bin/"
+          rustc --edition=2024 --target x86_64-unknown-linux-musl -D warnings \
+            -C linker=rust-lld -C linker-flavor=ld.lld -C link-self-contained=yes -C opt-level=s \
+            -C panic=abort -C strip=symbols crates/kubernetes/src/bin/runtime_guard.rs \
+            -o "$scratch/pack/bin/goldenhoop-kube-guard"
+          headers=$(readelf -Wl "$scratch/pack/bin/goldenhoop-kube-guard")
+          if grep -q INTERP <<<"$headers"; then exit 1; fi
+      - name: Verify the checksummed candidate archive and unpacked contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$GH_KUBE_SCRATCH"
+          install -m 0644 LICENSE "$scratch/pack/LICENSE"
+          install -m 0644 docs/kubernetes-{installation,reservation,firecracker,managed-volumes}.md "$scratch/pack/docs/"
+          install -m 0644 crates/kubernetes/src/allocation-journal-v1.sql "$scratch/pack/sql/allocation-journal-v1.sql"
+          install -m 0644 crates/kubernetes/src/node_vm/native/journal-v1.sql "$scratch/pack/sql/node-vm-journal-v1.sql"
+          install -m 0644 crates/kubernetes/src/volume/journal-v1.sql "$scratch/pack/sql/volume-journal-v1.sql"
+          install -m 0644 crates/kubernetes/src/volume/leases-v1.sql "$scratch/pack/sql/volume-leases-v1.sql"
+          printf '%s\n' "$GITHUB_SHA" > "$scratch/pack/SOURCE_REVISION"
+          export LC_ALL=C
+          (cd "$scratch/pack"; sha256sum SOURCE_REVISION LICENSE bin/* docs/* sql/* > SHA256SUMS)
+          archive=goldenhoop-kubernetes-linux-amd64.tar.gz
+          tar --sort=name --mtime="@$(git show -s --format=%ct HEAD)" --owner=0 --group=0 --numeric-owner \
+            -C "$scratch/pack" -cf - . | gzip -n > "evidence/$archive"
+          (cd evidence; sha256sum "$archive" > "$archive.sha256"; sha256sum --check "$archive.sha256")
+          tar --no-same-owner -xzf "evidence/$archive" -C "$scratch/verified"
+          (cd "$scratch/verified"; test "$(cat SOURCE_REVISION)" = "$GITHUB_SHA"; sha256sum --strict --check SHA256SUMS)
+      - name: Verify the freshly installed scope on real Kubernetes
+        id: actual
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 --max-time 100 -o "$GH_KUBE_SCRATCH/kind" \
+            https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          (cd "$GH_KUBE_SCRATCH"; printf '%s\n' 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum --check -)
+          chmod 0755 "$GH_KUBE_SCRATCH/kind"
+          python3 -B tests/kubernetes_installation_contract.py --kind "$GH_KUBE_SCRATCH/kind" \
+            --operator "$GH_KUBE_SCRATCH/verified/bin/goldenhoop-kube-operator" \
+            --work-dir "$GH_KUBE_SCRATCH" --source-commit "$GITHUB_SHA" \
+            --output evidence/kubernetes-installation-foundation.json
+      - name: Remove the owned staging directory
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${GH_KUBE_SCRATCH:-}" ]]; then
+            scratch=$(realpath -- "$GH_KUBE_SCRATCH")
+            runner=$(realpath -- "$RUNNER_TEMP")
+            [[ "$scratch" == "$runner"/gh-m6-kube.???????? && ! -L "$GH_KUBE_SCRATCH" ]]
+            rm -rf -- "$scratch"
+            test ! -e "$scratch"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.actual.outcome != 'skipped'
+        with:
+          name: kubernetes-installation-foundation
+          path: evidence/kubernetes-installation-foundation.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: goldenhoop-kubernetes-linux-amd64-candidate
+          path: |
+            evidence/goldenhoop-kubernetes-linux-amd64.tar.gz
+            evidence/goldenhoop-kubernetes-linux-amd64.tar.gz.sha256
+          if-no-files-found: error

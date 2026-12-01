@@ -1,14 +1,32 @@
 # Progress
 
+The [Kubernetes installation foundation](kubernetes-installation.md)
+now renders one scoped manifest from a verified live cluster context.
+It pins the original namespace, RuntimeClasses and optional CSI
+objects for PodAllocation, or the registered Node identities for
+Firecracker. The [real Kind receipt](evidence/m6-kubernetes-installation-foundation-kind.json)
+records stable identities after a repeat apply, denial of an ungated
+Pod preview, and positive and negative authorization using the real
+scoped accounts. It records complete fixture cleanup. The candidate
+package workflow repeats this test with the unpacked Linux bundle.
+Linux checks with the runtime features pass, including 11 library
+tests; seven fixture-dependent library cases remain on their real
+backend gates. The same feature selection passes strict Windows lint.
+Actual workload startup and storage provisioning through that bundle
+remain separate acceptance cases.
+
 The [installed version-change workflow](single-host-upgrade.md#version-change-acceptance)
-now builds the pinned M4 binary and the candidate separately, and runs
-both against the same fixture's persisted SQLite and artifact storage.
-It requires an old workload and retained artifact, a stopped source,
-pre-admission rollback using the original backup, final candidate start,
-unchanged artifact bytes and a fenced delayed command. The local Linux
-fixture check validated the legacy unit expansion and the actual file
-replacement and restoration, including refusal of a stale inode. The
-same-host gVisor test on the pinned pair remains a separate cloud gate.
+passed [run 46639697702](https://github.com/mark0-cn/GoldenHoop/actions/runs/46639697702)
+using the accepted M4 source and candidate `07e80e7` on the same
+Linux host. The [verified receipt](evidence/m6-installed-sqlite-version-upgrade-46639697702.json)
+matches ten source files and all eight packaged files. The installed
+gVisor configuration and original artifact survived a schema 29 to 31
+upgrade with a rollback before new admissions, then a second upgrade.
+The new service refused the delayed command, reobserved the old
+idempotent request without allocating, and collected the original and
+new resources. The source versions share a prerelease version string;
+this evidence does not substitute for a published release pair or a
+native volume data upgrade.
 
 The Linux [offline SQLite upgrade preflight](single-host-upgrade.md)
 now verifies a private migrated copy and publishes a hashed source
@@ -19,10 +37,12 @@ refuses an active original worker, an actual WAL, a mismatched source
 and live sandboxes. A conflicting schema step fails without modifying
 the original or publishing output. The [first mode failure](evidence/m6-offline-sqlite-preflight-file-mode-failed.json)
 exposed the Rust tempfile library's default directory mode; the tool
-now creates its scratch directory with mode 0700. The dedicated cloud
-check also tests interruption after migration and before publication.
-Installed version changes and backing-byte preservation are still
-separate acceptance work.
+now creates its scratch directory with mode 0700. The
+[dedicated cloud check](https://github.com/mark0-cn/GoldenHoop/actions/runs/46637661742)
+passed all nine cases. Its [verified receipt](evidence/m6-offline-sqlite-upgrade-46637661742.json)
+records interruption after the real migration and before publication:
+the original remained unchanged, the target remained absent, the
+owned partial was collected, and the same target then succeeded.
 
 The [installed Linux package and benchmark run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46633913057)
 passed on `03c8fc1`. The [functional receipt](evidence/m6-installed-gvisor-46633913057.json)
