@@ -7,7 +7,6 @@ pub use boot::{RootBoot, RootCollection, RootWork};
 use std::{net::IpAddr, str::FromStr};
 
 use goldenhoop_core::{request_fingerprint, validate_idempotency_key};
-use serde_json::json;
 use sqlx::{
     PgConnection, PgPool, Postgres, Transaction,
     postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
@@ -21,7 +20,8 @@ use crate::lifecycle::{enforce_quota, pending_sandbox, root_envelope};
 
 const SCHEMA: &str = include_str!("postgres/schema.sql");
 const SCHEMA_LIFECYCLE: &str = include_str!("postgres/schema-v2.sql");
-const SCHEMA_VERSION: i16 = 2;
+const SCHEMA_RELATIONAL: &str = include_str!("postgres/schema-v3.sql");
+const SCHEMA_VERSION: i16 = 3;
 const CONTROL_WRITE_LOCK: i64 = 0x4748_4354_524c_0001;
 const ROOT_CREATE: &str = "sandboxes:create";
 
@@ -83,19 +83,31 @@ impl PostgresControl {
             }
             Some(false) => return Err(untrusted_schema()),
         };
-        if installation_id.is_nil() || !matches!(version, 1 | SCHEMA_VERSION) {
+        if installation_id.is_nil() || !(1..=SCHEMA_VERSION).contains(&version) {
             return Err(internal());
         }
-        if version == 1 {
-            sqlx::raw_sql(SCHEMA_LIFECYCLE)
+        for (target, migration) in [(2, SCHEMA_LIFECYCLE), (3, SCHEMA_RELATIONAL)] {
+            if version >= target {
+                continue;
+            }
+            sqlx::raw_sql(migration)
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
             sqlx::query("UPDATE goldenhoop_control.metadata SET schema_version=$1 WHERE singleton")
-                .bind(SCHEMA_VERSION)
+                .bind(target)
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
+        }
+        let shared_id: String = sqlx::query_scalar(
+            "SELECT value FROM goldenhoop_control.meta WHERE key='installation_id'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        if pg_uuid(&shared_id)? != installation_id {
+            return Err(internal());
         }
         tx.commit().await.map_err(db)?;
         Ok(Self {
@@ -155,13 +167,13 @@ impl PostgresControl {
               (id,desired,state,cleanup,payload,request,cpu_millis,memory_bytes,pids,create_operation)
              VALUES($1,'running','pending','pending',$2,$3,$4,$5,$6,$7)",
         )
-        .bind(id)
+        .bind(id.to_string())
         .bind(encode(&created.sandbox)?)
         .bind(encode(request)?)
         .bind(i64::from(envelope.cpu_millis))
         .bind(i64::try_from(envelope.memory_bytes).map_err(|_| internal())?)
         .bind(i64::from(envelope.pids))
-        .bind(created.operation.id)
+        .bind(created.operation.id.to_string())
         .execute(&mut *tx)
         .await
         .map_err(db)?;
@@ -169,8 +181,8 @@ impl PostgresControl {
             "INSERT INTO goldenhoop_control.operations(id,resource_id,kind,state,payload)
              VALUES($1,$2,'create','pending',$3)",
         )
-        .bind(created.operation.id)
-        .bind(id)
+        .bind(created.operation.id.to_string())
+        .bind(id.to_string())
         .bind(encode(&created.operation)?)
         .execute(&mut *tx)
         .await
@@ -182,7 +194,7 @@ impl PostgresControl {
                child_cpu,child_memory,child_pids,feature_limit)
              VALUES($1,$1,0,$2,$3,$4,$5,$6,$7,$8)",
         )
-        .bind(id)
+        .bind(id.to_string())
         .bind(i64::from(envelope.cpu_millis))
         .bind(i64::try_from(envelope.memory_bytes).map_err(|_| internal())?)
         .bind(i64::from(envelope.pids))
@@ -193,20 +205,6 @@ impl PostgresControl {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        for (target, action, observation) in [
-            (
-                id,
-                "sandbox",
-                json!({"state":"pending","cleanup":"pending","desired":"running"}),
-            ),
-            (
-                created.operation.id,
-                "operation",
-                json!({"state":"pending"}),
-            ),
-        ] {
-            append_observation(&mut tx, id, target, action, observation).await?;
-        }
         tx.commit().await.map_err(db)?;
         Ok(created)
     }
@@ -231,7 +229,7 @@ async fn reserve_key(
     .bind(scope)
     .bind(key)
     .bind(fingerprint)
-    .bind(id)
+    .bind(id.to_string())
     .execute(&mut *connection)
     .await
     .map_err(db)?
@@ -239,7 +237,7 @@ async fn reserve_key(
     if inserted != 0 {
         return Ok(None);
     }
-    let (saved, id): (String, Uuid) = sqlx::query_as(
+    let (saved, id): (String, String) = sqlx::query_as(
         "SELECT fingerprint,resource_id FROM goldenhoop_control.idempotency
          WHERE scope=$1 AND client_key=$2",
     )
@@ -254,7 +252,11 @@ async fn reserve_key(
             "idempotency key has different request content",
         ));
     }
-    Ok(Some(id))
+    Ok(Some(pg_uuid(&id)?))
+}
+
+fn pg_uuid(value: &str) -> Result<Uuid, ApiError> {
+    Uuid::parse_str(value).map_err(|_| internal())
 }
 
 async fn database_time(connection: &mut PgConnection) -> Result<DateTime<Utc>, ApiError> {
@@ -262,26 +264,6 @@ async fn database_time(connection: &mut PgConnection) -> Result<DateTime<Utc>, A
         .fetch_one(connection)
         .await
         .map_err(db)
-}
-
-async fn append_observation(
-    connection: &mut PgConnection,
-    sandbox_id: Uuid,
-    target: Uuid,
-    action: &'static str,
-    observation: serde_json::Value,
-) -> Result<(), ApiError> {
-    let event = json!({
-        "actor":"system", "key_id":null, "request_id":null, "target_id":target,
-        "sandbox_id":sandbox_id, "action":action, "phase":"observed", "http_status":null,
-    });
-    sqlx::query("INSERT INTO goldenhoop_control.audit(event,observation) VALUES($1,$2)")
-        .bind(encode(&event)?)
-        .bind(encode(&observation)?)
-        .execute(connection)
-        .await
-        .map_err(db)?;
-    Ok(())
 }
 
 fn untrusted_schema() -> ApiError {
@@ -348,7 +330,7 @@ async fn fetch_created<'e>(
          JOIN goldenhoop_control.operations o ON o.resource_id=s.id AND o.id=s.create_operation
          WHERE s.id=$1",
     )
-    .bind(id)
+    .bind(id.to_string())
     .fetch_optional(executor)
     .await
     .map_err(db)?

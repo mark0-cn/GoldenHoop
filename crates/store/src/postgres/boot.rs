@@ -1,10 +1,9 @@
 use goldenhoop_core::{expired, transition};
-use serde_json::json;
 use sqlx::{Row, postgres::PgRow};
 
 use super::{
-    ApiError, ErrorCode, PgConnection, PostgresControl, Uuid, append_observation, database_time,
-    db, decode, encode, internal, not_found, reserve_key, write,
+    ApiError, ErrorCode, PgConnection, PostgresControl, Uuid, database_time, db, decode, encode,
+    internal, not_found, pg_uuid, reserve_key, write,
 };
 use crate::{
     CleanupState, DesiredState, Operation, OperationState, RuntimeHandle, SandboxState,
@@ -151,7 +150,7 @@ impl PostgresControl {
             )
             .bind(scope)
             .bind(key)
-            .bind(pending.id)
+            .bind(pending.id.to_string())
             .execute(&mut *tx)
             .await
             .map_err(db)?;
@@ -190,14 +189,13 @@ impl PostgresControl {
             "INSERT INTO goldenhoop_control.operations(id,resource_id,kind,state,payload)
              VALUES($1,$2,'terminate',$3,$4)",
         )
-        .bind(stop.id)
-        .bind(id)
+        .bind(stop.id.to_string())
+        .bind(id.to_string())
         .bind(tag(&stop.state)?)
         .bind(encode(&stop)?)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-        audit_operation(&mut tx, &stop).await?;
         tx.commit().await.map_err(db)?;
         Ok(stop)
     }
@@ -267,7 +265,7 @@ async fn fetch_root<'e>(
              JOIN goldenhoop_control.sandbox_scopes s ON s.sandbox_id=b.id
              WHERE b.id=$1 AND s.parent_id IS NULL",
         )
-        .bind(id)
+        .bind(id.to_string())
         .fetch_optional(executor)
         .await
         .map_err(db)?
@@ -276,7 +274,7 @@ async fn fetch_root<'e>(
 }
 
 fn root_row(row: &PgRow) -> Result<RootWork, ApiError> {
-    let id: Uuid = row.try_get("id").map_err(db)?;
+    let id = pg_uuid(row.try_get("id").map_err(db)?)?;
     let sandbox: crate::Sandbox = decode(row.try_get("payload").map_err(db)?)?;
     let request: crate::CreateSandbox = decode(row.try_get("request").map_err(db)?)?;
     if sandbox.id != id
@@ -288,8 +286,10 @@ fn root_row(row: &PgRow) -> Result<RootWork, ApiError> {
         return Err(internal());
     }
     let boot = row
-        .try_get::<Option<Uuid>, _>("start_dispatch_id")
+        .try_get::<Option<&str>, _>("start_dispatch_id")
         .map_err(db)?
+        .map(pg_uuid)
+        .transpose()?
         .map(|dispatch_id| RootBoot {
             sandbox_id: id,
             dispatch_id,
@@ -302,8 +302,8 @@ fn root_row(row: &PgRow) -> Result<RootWork, ApiError> {
             .map_err(db)?
             .map(decode)
             .transpose()?,
-        ever_running: row.try_get("ever_running").map_err(db)?,
-        create_operation: row.try_get("create_operation").map_err(db)?,
+        ever_running: row.try_get::<i64, _>("ever_running").map_err(db)? == 1,
+        create_operation: pg_uuid(row.try_get("create_operation").map_err(db)?)?,
     };
     Ok(RootWork { stored, boot })
 }
@@ -342,25 +342,18 @@ async fn save_root(connection: &mut PgConnection, root: &RootWork) -> Result<(),
         "UPDATE goldenhoop_control.sandboxes SET desired=$2,state=$3,cleanup=$4,payload=$5,
             handle=$6,ever_running=$7,start_dispatch_id=$8 WHERE id=$1",
     )
-    .bind(sandbox.id)
+    .bind(sandbox.id.to_string())
     .bind(tag(&sandbox.desired_state)?)
     .bind(tag(&sandbox.state)?)
     .bind(tag(&sandbox.cleanup)?)
     .bind(encode(sandbox)?)
     .bind(saved.handle.as_ref().map(encode).transpose()?)
-    .bind(saved.ever_running)
-    .bind(root.boot.map(|boot| boot.dispatch_id))
-    .execute(&mut *connection)
+    .bind(i64::from(saved.ever_running))
+    .bind(root.boot.map(|boot| boot.dispatch_id.to_string()))
+    .execute(connection)
     .await
     .map_err(db)?;
-    append_observation(
-        connection,
-        sandbox.id,
-        sandbox.id,
-        "sandbox",
-        json!({"state":sandbox.state,"cleanup":sandbox.cleanup,"desired":sandbox.desired_state}),
-    )
-    .await
+    Ok(())
 }
 
 async fn operation(
@@ -371,8 +364,8 @@ async fn operation(
     let payload: String = sqlx::query_scalar(
         "SELECT payload FROM goldenhoop_control.operations WHERE id=$1 AND resource_id=$2",
     )
-    .bind(id)
-    .bind(root)
+    .bind(id.to_string())
+    .bind(root.to_string())
     .fetch_optional(connection)
     .await
     .map_err(db)?
@@ -392,7 +385,7 @@ async fn pending_stop(
         "SELECT payload FROM goldenhoop_control.operations WHERE resource_id=$1 AND kind='terminate'
          AND state IN('pending','running')",
     )
-    .bind(root)
+    .bind(root.to_string())
     .fetch_optional(connection)
     .await
     .map_err(db)?;
@@ -404,8 +397,8 @@ async fn save_operation(connection: &mut PgConnection, op: &Operation) -> Result
         "UPDATE goldenhoop_control.operations SET state=$3,payload=$4
          WHERE id=$1 AND resource_id=$2 AND state IN('pending','running')",
     )
-    .bind(op.id)
-    .bind(op.resource_id)
+    .bind(op.id.to_string())
+    .bind(op.resource_id.to_string())
     .bind(tag(&op.state)?)
     .bind(encode(op)?)
     .execute(&mut *connection)
@@ -415,16 +408,5 @@ async fn save_operation(connection: &mut PgConnection, op: &Operation) -> Result
     if changed != 1 {
         return Err(internal());
     }
-    audit_operation(connection, op).await
-}
-
-async fn audit_operation(connection: &mut PgConnection, op: &Operation) -> Result<(), ApiError> {
-    append_observation(
-        connection,
-        op.resource_id,
-        op.id,
-        "operation",
-        json!({"state":op.state}),
-    )
-    .await
+    Ok(())
 }

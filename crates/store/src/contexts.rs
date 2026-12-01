@@ -333,7 +333,7 @@ impl Store {
         limit: u32,
     ) -> Result<CodeContextPage, ApiError> {
         page_limit(limit)?;
-        let rows=sqlx::query("SELECT * FROM code_contexts WHERE ($1 IS NULL OR sandbox_id=$2) AND ($3 IS NULL OR id>$4) ORDER BY id LIMIT $5")
+        let rows=sqlx::query("SELECT * FROM code_contexts WHERE (CAST($1 AS TEXT) IS NULL OR sandbox_id=$2) AND (CAST($3 AS TEXT) IS NULL OR id>$4) ORDER BY id LIMIT $5")
             .bind(sandbox.map(|id|id.to_string())).bind(sandbox.map(|id|id.to_string())).bind(after.map(|id|id.to_string())).bind(after.map(|id|id.to_string()))
             .bind(i64::from(limit)+1).fetch_all(&self.pool).await.map_err(db)?;
         let mut items = rows
@@ -356,7 +356,7 @@ impl Store {
     ) -> Result<CodeRunPage, ApiError> {
         page_limit(limit)?;
         self.code_context(context).await?;
-        let rows=sqlx::query("SELECT * FROM code_runs WHERE context_id=$1 AND ($2 IS NULL OR id>$3) ORDER BY id LIMIT $4")
+        let rows=sqlx::query("SELECT * FROM code_runs WHERE context_id=$1 AND (CAST($2 AS TEXT) IS NULL OR id>$3) ORDER BY id LIMIT $4")
             .bind(context.to_string()).bind(after.map(|id|id.to_string())).bind(after.map(|id|id.to_string())).bind(i64::from(limit)+1)
             .fetch_all(&self.pool).await.map_err(db)?;
         let mut items = rows

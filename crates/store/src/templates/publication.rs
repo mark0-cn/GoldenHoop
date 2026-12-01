@@ -345,7 +345,7 @@ impl Store {
         value.phase = TemplateVersionPhase::Ready;
         value.error = None;
         save_version(&mut tx, &value).await?;
-        let changed = sqlx::query("UPDATE templates SET current_version=$1 WHERE id=$2 AND current_version IS $3 AND retired=0")
+        let changed = sqlx::query("UPDATE templates SET current_version=$1 WHERE id=$2 AND current_version IS NOT DISTINCT FROM $3 AND retired=0")
             .bind(version.to_string()).bind(value.pin.template.to_string()).bind(value.expected_current.map(|id| id.to_string()))
             .execute(&mut *tx).await.map_err(db)?;
         if changed.rows_affected() == 1 {

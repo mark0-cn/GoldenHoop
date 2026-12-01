@@ -206,7 +206,7 @@ pub(super) async fn subtree_settled(
     tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
 ) -> Result<bool, ApiError> {
-    let rows=sqlx::query("WITH RECURSIVE subtree(id) AS (SELECT $1 UNION ALL SELECT s.sandbox_id FROM sandbox_scopes s JOIN subtree p ON s.parent_id=p.id) SELECT b.* FROM sandboxes b JOIN subtree s ON s.id=b.id WHERE b.cleanup!='complete'")
+    let rows=sqlx::query("WITH RECURSIVE subtree(id) AS (SELECT id FROM sandboxes WHERE id=$1 UNION ALL SELECT s.sandbox_id FROM sandbox_scopes s JOIN subtree p ON s.parent_id=p.id) SELECT b.* FROM sandboxes b JOIN subtree s ON s.id=b.id WHERE b.cleanup!='complete'")
         .bind(id.to_string()).fetch_all(&mut **tx).await.map_err(db)?;
     for row in rows {
         let record = sandbox_row(&row)?.sandbox;

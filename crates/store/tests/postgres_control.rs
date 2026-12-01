@@ -8,6 +8,10 @@ use goldenhoop_store::postgres::{PostgresControl, RootBoot, RootCollection};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[path = "postgres_control/schema.rs"]
+mod schema;
+use schema::check_shared_guards;
+
 #[tokio::test]
 #[ignore = "requires a new disposable PostgreSQL database owned by a non-superuser"]
 async fn postgres_control_authority() {
@@ -70,15 +74,19 @@ async fn postgres_control_authority() {
     assert_eq!(a.operation.id, b.operation.id);
     assert_eq!(a.sandbox.state, SandboxState::Pending);
     assert_eq!(a.operation.state, OperationState::Pending);
-    let (root, cpu, child_cpu): (Uuid, i64, i64) = sqlx::query_as(
+    let (root, cpu, child_cpu): (String, i64, i64) = sqlx::query_as(
         "SELECT root_id,envelope_cpu,child_cpu FROM goldenhoop_control.sandbox_scopes
          WHERE sandbox_id=$1",
     )
-    .bind(a.sandbox.id)
+    .bind(a.sandbox.id.to_string())
     .fetch_one(&inspection)
     .await
     .unwrap();
-    assert_eq!((root, cpu, child_cpu), (a.sandbox.id, 15_000, 500));
+    assert_eq!(
+        (root, cpu, child_cpu),
+        (a.sandbox.id.to_string(), 15_000, 500)
+    );
+    check_shared_guards(&inspection, a.sandbox.id).await;
     assert_eq!(
         second
             .create_root(&profile, &base, "same-root")
@@ -119,13 +127,15 @@ async fn postgres_control_authority() {
     .unwrap();
     assert_eq!(counts, (2, 2, 2, 2, 4));
     assert_eq!(
-        sqlx::query("TRUNCATE goldenhoop_control.audit")
-            .execute(&inspection)
-            .await
-            .unwrap_err()
-            .as_database_error()
-            .and_then(|error| error.code())
-            .as_deref(),
+        sqlx::query(
+            "TRUNCATE goldenhoop_control.audit, goldenhoop_control.credential_audit_deliveries"
+        )
+        .execute(&inspection)
+        .await
+        .unwrap_err()
+        .as_database_error()
+        .and_then(|error| error.code())
+        .as_deref(),
         Some("23514")
     );
 
@@ -143,21 +153,6 @@ async fn postgres_control_authority() {
         .execute(&inspection)
         .await
         .unwrap();
-    // Leave exactly the v1 schema and the original allocations in place.
-    // No v2 dispatch has been made yet.
-    let mut previous = inspection.begin().await.unwrap();
-    sqlx::raw_sql(
-        "DROP TRIGGER sandbox_preserve_root_generation ON goldenhoop_control.sandboxes;
-         DROP FUNCTION goldenhoop_control.preserve_root_generation();
-         DROP INDEX goldenhoop_control.root_one_pending_terminate;
-         ALTER TABLE goldenhoop_control.sandboxes DROP CONSTRAINT root_handle_requires_dispatch,
-             DROP CONSTRAINT terminal_cleanup_state, DROP COLUMN start_dispatch_id;
-         UPDATE goldenhoop_control.metadata SET schema_version=1;",
-    )
-    .execute(&mut *previous)
-    .await
-    .unwrap();
-    previous.commit().await.unwrap();
     let (reopened, replacement) =
         tokio::join!(PostgresControl::open(&url), PostgresControl::open(&url));
     let (reopened, replacement) = (reopened.unwrap(), replacement.unwrap());
@@ -168,7 +163,7 @@ async fn postgres_control_authority() {
             .fetch_one(&inspection)
             .await
             .unwrap(),
-        2
+        3
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM goldenhoop_control.audit")

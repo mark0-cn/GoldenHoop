@@ -55,7 +55,7 @@ impl Store {
                 "session page limit must be 1..1000",
             ));
         }
-        let rows=sqlx::query("SELECT e.payload AS execution,s.spec AS session FROM executions e JOIN sessions s ON s.execution_id=e.id WHERE ($1 IS NULL OR e.sandbox_id=$2) AND ($3 IS NULL OR e.id>$4) ORDER BY e.id LIMIT $5")
+        let rows=sqlx::query("SELECT e.payload AS execution,s.spec AS session FROM executions e JOIN sessions s ON s.execution_id=e.id WHERE (CAST($1 AS TEXT) IS NULL OR e.sandbox_id=$2) AND (CAST($3 AS TEXT) IS NULL OR e.id>$4) ORDER BY e.id LIMIT $5")
             .bind(sandbox.map(|id|id.to_string())).bind(sandbox.map(|id|id.to_string())).bind(after.map(|id|id.to_string())).bind(after.map(|id|id.to_string())).bind(i64::from(limit)+1).fetch_all(&self.pool).await.map_err(db)?;
         let mut items = rows
             .iter()
