@@ -608,6 +608,12 @@ to the scoped guest task limit. Keep a separate scope for each configured
 runtime; a worker refuses to switch while that journal still owns
 allocations for the other profile. The worker only advertises availability
 after a private guest probe and positive collection of its original VM.
+The [public Kata hardware fixture](evidence/m5-kubernetes-kata-public-46579946163.json)
+uses PostgreSQL for public metadata and the reservation journal and RustFS
+for artifacts. It verifies the original VM and execution after worker
+session loss, retained artifact bytes, explicit deletion and absolute TTL
+collection. The original native collection receipt must be acknowledged
+before either sandbox deletion is reported complete.
 
 `GET /v1/profiles` reports `kubernetes-gvisor` as available only after
 startup verifies a real supervised Pod, its Agent protocol, and complete
@@ -624,9 +630,9 @@ loopback-only networking. There is no automatic Docker fallback. The
 public API and worker can use the local SQLite database or the
 [PostgreSQL metadata configuration](control.md#postgresql-metadata).
 The Kubernetes reservation journal still has its own configuration.
-It supports [batches](sandbox-batches.md) and [warm pools](sandbox-pools.md);
-the full PostgreSQL cluster control store, Kata, node VMs and volumes have
-separate acceptance requirements.
+The gVisor profile supports [batches](sandbox-batches.md) and
+[warm pools](sandbox-pools.md). Firecracker node VMs and the combined M5
+cluster acceptance are tracked separately.
 
 The [Kubernetes volume provider](kubernetes-managed-volumes.md) manages
 the original CSI claim and backing separately from Pod allocation.
