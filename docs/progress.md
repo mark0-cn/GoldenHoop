@@ -1,5 +1,17 @@
 # Progress
 
+The [packaged Kubernetes run on `dc65293`](https://github.com/mark0-cn/GoldenHoop/actions/runs/46653444319)
+passed the package, administrative installation, gVisor lifecycle, Kata
+QEMU and Firecracker node jobs. Its CSI job stopped before workload
+admission: the original node could not resolve the registrar tag after
+image import. Following [Kind's platform archive guidance](https://kind.sigs.k8s.io/docs/user/known-issues/#unable-to-kind-load-docker-images),
+the CSI fixture now imports each checksummed `linux/amd64` sidecar archive
+and verifies its exact image configuration digest and tag in the node's
+CRI. The [local Kind receipt](evidence/m6-csi-image-archives-kind.json)
+records all three imported images, actual kubelet registration and
+complete cleanup. Packaged CSI workload acceptance still requires the
+same candidate run as the other installed profiles.
+
 On `2873838`, the cloud [package and administrative Kind jobs](https://github.com/mark0-cn/GoldenHoop/actions/runs/46648672065)
 passed. The [independent receipt](evidence/m6-packaged-foundation-46648672065.json)
 rechecks 18 archive files, 12 source inputs, the actual installed
