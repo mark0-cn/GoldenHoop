@@ -1,5 +1,33 @@
 # Progress
 
+The opt-in Kubernetes Firecracker profile is connected to the public
+worker. Start records a stable reservation, a live check uses the
+original scheduler placement and native boot, and delete releases the
+original held Pod only after native collection. A persisted fence also
+prevents late first creation after cancellation. Startup performs a
+real guest and collection probe before reporting availability.
+
+Linux control all-targets checking with the Kubernetes feature passed.
+The [independent PostgreSQL test](evidence/m5-kubernetes-firecracker-public-fence-postgres.json)
+serialized cancellation against a first prepare, verified the durable
+fence and recovered expired probe work within the original scope. The
+[two-node RBAC test](evidence/m5-kubernetes-firecracker-public-rbac-kind.json)
+confirmed the reader cannot write Pods, the writer cannot read Nodes,
+and unrelated namespaces and nodes are denied. Both disposable fixtures
+were collected. The public KVM workflow now checks HTTP command and file
+execution, worker session loss, original VM continuity, S3 retention,
+guest networking and explicit/TTL collection. It has yet to pass.
+
+The [private Firecracker hardware gate](https://github.com/mark0-cn/GoldenHoop/actions/runs/46597135198)
+passed on exact source `7854a60`. The
+[verified receipt](evidence/m5-kubernetes-firecracker-46597135198.json)
+confirms the original Pod after a lost create reply, one real guest
+execution after reconnect, refusal of the wrong node and TLS identities,
+and native cleanup before Pod release. It also confirms expiry, original
+process and directory collection, and disposal of the owned cluster,
+database, network, volumes and temporary fixtures. Public KVM and
+combined M5 acceptance remain open.
+
 The Firecracker controller now writes the stable submission, image,
 resources and absolute deadline before granting the Kubernetes create.
 A replacement controller can observe the held Pod by deterministic name

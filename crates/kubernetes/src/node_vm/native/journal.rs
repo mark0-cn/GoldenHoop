@@ -91,6 +91,9 @@ impl NodeVmJournal {
             sqlx::query("SELECT phase FROM goldenhoop_kube_firecracker_requests_v1 LIMIT 0")
                 .execute(&pool)
                 .await?;
+            sqlx::query("SELECT closed FROM goldenhoop_kube_firecracker_request_gates_v1 LIMIT 0")
+                .execute(&pool)
+                .await?;
             Ok(Self { pool, installation })
         })
         .await

@@ -189,6 +189,30 @@ impl WorkerDriver for goldenhoop_kubernetes::KubernetesDriver {
     }
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+#[async_trait]
+impl WorkerDriver for goldenhoop_kubernetes::KubernetesFirecrackerDriver {
+    fn create_requires_observation(&self) -> bool {
+        true
+    }
+
+    async fn recover_runtime(&self, sandbox_id: Uuid) -> Result<Option<RuntimeHandle>, ApiError> {
+        self.recover(sandbox_id).await
+    }
+
+    async fn fence_unopened_runtime(&self, sandbox_id: Uuid) -> Result<(), ApiError> {
+        self.collect_unopened(sandbox_id).await
+    }
+
+    async fn profile_snapshot(&self) -> RuntimeProfile {
+        self.snapshot()
+    }
+
+    async fn reap_expired(&self) -> Result<Vec<Uuid>, ApiError> {
+        self.reap_expired().await
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[async_trait]
 impl WorkerDriver for goldenhoop_firecracker::lifecycle::FirecrackerDriver {

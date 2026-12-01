@@ -33,7 +33,7 @@ def digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def suite(binary, boot, fixture, kind, test_binary, source):
+def suite(binary, boot, fixture, kind, test_binary, source, public=None):
     assert run(["git", "rev-parse", "HEAD"]) == source
     cluster = "gh-m5-vm-" + uuid4().hex[:12]
     label = f"dev.goldenhoop.fixture={cluster}"
@@ -47,14 +47,19 @@ def suite(binary, boot, fixture, kind, test_binary, source):
            "supervisor": {"path": str(binary), "sha256": digest(binary), "size": binary.stat().st_size},
            "max_resources": {"cpu_millis": 1000, "memory_bytes": 384 * 1024**2, "pids": 128},
            "capacity": {"cpu_millis": 2000, "memory_bytes": 2 * 1024**3, "max_vms": 2},
-           "max_ttl_seconds": 240}
-    private_file(config, json.dumps(cfg))
+           "max_ttl_seconds": 480 if public else 240}
     private_file(kind_config, "kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n"
                               "- role: control-plane\n- role: worker\n")
-    manager = Manager(binary, config, cfg)
+    manager = None
     pg = PostgresFixture()
+    gateway = None
     record = {"sourceCommit": source, "result": "failed", "cleanup": "unknown", "cluster": cluster,
-              "testBinarySha256": digest(test_binary), "nodeImage": NODE_IMAGE}
+              "nodeImage": NODE_IMAGE}
+    if public:
+        control_binary, node_binary = public
+        record.update(apiBinarySha256=digest(control_binary), nodeBinarySha256=digest(node_binary))
+    else:
+        record["testBinarySha256"] = digest(test_binary)
     owned_network = None
     create_attempted = False
     volumes = set()
@@ -86,7 +91,14 @@ def suite(binary, boot, fixture, kind, test_binary, source):
         return pin
 
     def redact(message):
-        return message.replace(pg.password, "[redacted]").replace(pg.admin, "[redacted]")
+        secrets = [pg.password, pg.admin]
+        if gateway:
+            secrets.append(gateway.token)
+            if gateway.artifact_fixture:
+                secrets.extend([gateway.artifact_fixture.access, gateway.artifact_fixture.secret])
+        for secret in secrets:
+            message = message.replace(secret, "[redacted]")
+        return message
 
     try:
         assert not nodes()
@@ -98,37 +110,65 @@ def suite(binary, boot, fixture, kind, test_binary, source):
             timeout=180, env=env)
         assert len(nodes()) == 2
         remember_volumes()
-        holder = verified_holder(cluster + "-worker")
+        node = cluster + "-worker"
+        holder = verified_holder(node)
         record["holderImage"] = holder
-        pg.start()
-        pg.query("CREATE DATABASE goldenhoop_fixture OWNER gh_control", "postgres", "postgres")
-        private_file(credential, pg.url.replace("/gh_control?", "/goldenhoop_fixture?"))
-        test_env = {**env, "GH_VM_FIXTURE_CONTEXT": "kind-" + cluster,
-                    "GH_VM_FIXTURE_KUBECONFIG": str(kubeconfig), "GH_VM_FIXTURE_HOLDER_IMAGE": holder,
-                    "GH_VM_FIXTURE_NATIVE_CONFIG": str(config), "GH_VM_FIXTURE_DATABASE_FILE": str(credential)}
-        postgres_out = run([str(test_binary), "--exact", POSTGRES_TEST, "--ignored", "--nocapture"],
-                           timeout=40, env=test_env)
-        (serialized,) = [json.loads(line.removeprefix("FIRECRACKER_POSTGRES_EVIDENCE "))
-                         for line in postgres_out.splitlines() if line.startswith("FIRECRACKER_POSTGRES_EVIDENCE ")]
-        record["postgresJournal"] = serialized
+        if public:
+            from kubernetes_firecracker_gateway import FirecrackerGateway
+            gateway = FirecrackerGateway(control_binary, fixture)
+            pg = gateway.pg
+            gateway.prepare()
+            cfg["installation_id"] = gateway.installation
+        else:
+            pg.start()
+            pg.query("CREATE DATABASE goldenhoop_fixture OWNER gh_control", "postgres", "postgres")
+            private_file(credential, pg.url.replace("/gh_control?", "/goldenhoop_fixture?"))
+            test_env = {**env, "GH_VM_FIXTURE_CONTEXT": "kind-" + cluster,
+                        "GH_VM_FIXTURE_KUBECONFIG": str(kubeconfig), "GH_VM_FIXTURE_HOLDER_IMAGE": holder,
+                        "GH_VM_FIXTURE_NATIVE_CONFIG": str(config), "GH_VM_FIXTURE_DATABASE_FILE": str(credential)}
+            postgres_out = run([str(test_binary), "--exact", POSTGRES_TEST, "--ignored", "--nocapture"],
+                               timeout=40, env=test_env)
+            (serialized,) = [json.loads(line.removeprefix("FIRECRACKER_POSTGRES_EVIDENCE "))
+                             for line in postgres_out.splitlines() if line.startswith("FIRECRACKER_POSTGRES_EVIDENCE ")]
+            record["postgresJournal"] = serialized
+        private_file(config, json.dumps(cfg))
+        manager = Manager(binary, config, cfg)
         manager.start()
-        out = run([str(test_binary), "--exact", TEST, "--ignored", "--nocapture"], timeout=420, env=test_env)
-        (data,) = [json.loads(line.removeprefix("FIRECRACKER_NODE_EVIDENCE ")) for line in out.splitlines()
-                   if line.startswith("FIRECRACKER_NODE_EVIDENCE ")]
-        record.update(result="passed", node=data)
+        if gateway:
+            def k(*argv):
+                return run(["kubectl", "--kubeconfig", str(kubeconfig), *argv])
+            gateway.connect_node(k, run, node, node_binary, config, cfg, holder)
+            record["gateway"] = gateway.verify(k, run, node, cfg, manager)
+        else:
+            out = run([str(test_binary), "--exact", TEST, "--ignored", "--nocapture"], timeout=420, env=test_env)
+            (data,) = [json.loads(line.removeprefix("FIRECRACKER_NODE_EVIDENCE ")) for line in out.splitlines()
+                       if line.startswith("FIRECRACKER_NODE_EVIDENCE ")]
+            record["node"] = data
+        record["result"] = "passed"
     except Exception as error:
-        record["error"] = redact(str(error))
+        import traceback
+        record["error"] = redact(traceback.format_exc(limit=6)[-4600:]) if public else redact(str(error))
+        if gateway:
+            record["gatewayLogs"] = {path.name: redact(path.read_text(encoding="utf-8", errors="replace")[-4000:])
+                                     for path in gateway.root.glob("*.log")}
     finally:
         cleanup_errors = []
+        if gateway:
+            for child in ("worker", "api", "node"):
+                try:
+                    gateway.stop(child)
+                except Exception as error:
+                    cleanup_errors.append(redact(str(error)))
         try:
             native = Path(cfg["data_root"])
             def current_records():
                 return [json.loads(path.read_bytes()) for path in (native / "records").glob("*.json")]
             original = current_records()
-            stop_warning = manager.close()
+            stop_warning = manager.close() if manager else None
             if stop_warning:
                 record["nativeManagerStopWarning"] = redact(stop_warning)
             if native.exists():
+                assert manager is not None
                 assert not list((native / "vm").iterdir())
                 current = current_records()
                 assert all(item["phase"] == "collected" for item in current)
@@ -140,9 +180,14 @@ def suite(binary, boot, fixture, kind, test_binary, source):
             record["native_manager_collected"] = True
         except Exception as error:
             cleanup_errors.append(redact(str(error)))
-            record["manager"] = manager.diagnostics()
+            if manager:
+                record["manager"] = manager.diagnostics()
         try:
-            pg.clean()
+            if gateway:
+                gateway.close_backends()
+                record["artifactBackendAbsent"] = True
+            else:
+                pg.clean()
             assert not run(["docker", "ps", "-aq", "--filter", f"name=^/{pg.name}$"])
             record["postgresAbsent"] = True
         except Exception as error:

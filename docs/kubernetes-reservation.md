@@ -631,8 +631,10 @@ public API and worker can use the local SQLite database or the
 [PostgreSQL metadata configuration](control.md#postgresql-metadata).
 The Kubernetes reservation journal still has its own configuration.
 The gVisor profile supports [batches](sandbox-batches.md) and
-[warm pools](sandbox-pools.md). Firecracker node VMs and the combined M5
-cluster acceptance are tracked separately.
+[warm pools](sandbox-pools.md). The
+[Firecracker worker configuration](kubernetes-firecracker.md#public-worker)
+uses separate node VM placement and journal identities. Its public
+hardware gate and combined M5 cluster acceptance are tracked separately.
 
 The [Kubernetes volume provider](kubernetes-managed-volumes.md) manages
 the original CSI claim and backing separately from Pod allocation.

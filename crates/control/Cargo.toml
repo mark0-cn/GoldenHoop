@@ -43,7 +43,7 @@ zeroize.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 goldenhoop-images.workspace = true
-goldenhoop-kubernetes = { workspace = true, optional = true, features = ["runtime"] }
+goldenhoop-kubernetes = { workspace = true, optional = true, features = ["runtime", "node-firecracker"] }
 
 [dev-dependencies]
 sqlx.workspace = true

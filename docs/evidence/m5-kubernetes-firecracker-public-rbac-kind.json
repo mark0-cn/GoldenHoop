@@ -1,0 +1,18 @@
+{
+  "result": "passed",
+  "nodeImage": "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed",
+  "cluster": "gh-m5-vm-rbac-1e01130360",
+  "originalNamespaceUid": "71d59faa-ac2e-414b-8731-00d83437ea33",
+  "originalNodeUid": "6231ae8b-cc8f-48eb-9c8b-e145c01c24ef",
+  "readerHasNoPodWrites": true,
+  "writerHasNoKubeNodeAccess": true,
+  "otherNamespaceAndNodeRefused": true,
+  "writerAuthorizedForPodCreatePatchAndDelete": true,
+  "scope": "Kubernetes RBAC authorizations and reads only; no native VM started",
+  "fixtureCleanup": {
+    "nodeContainersAbsent": true,
+    "nodeVolumesAbsent": true,
+    "networkAbsent": true,
+    "credentialsAbsent": true
+  }
+}

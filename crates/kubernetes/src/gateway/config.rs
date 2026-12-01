@@ -10,16 +10,28 @@ use kube::{
     config::{KubeConfigOptions, Kubeconfig},
 };
 use serde::Deserialize;
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use sqlx::{
+    PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
+};
 use zeroize::Zeroizing;
 
 use super::*;
 use crate::{ControlReservations, NodeRoute, Reconciler, Scope};
 
-const CONFIG_BYTES: usize = 512 * 1024;
-const PRIVATE_KEY_BYTES: usize = 64 * 1024;
+pub(super) const CONFIG_BYTES: usize = 512 * 1024;
+pub(super) const PRIVATE_KEY_BYTES: usize = 64 * 1024;
 const URL_BYTES: usize = 8 * 1024;
 const CONNECT: Duration = Duration::from_secs(10);
+
+/// Select the disjoint Firecracker schema before opening any backend.
+pub fn kubernetes_config_uses_firecracker(path: &Path) -> Result<bool, ApiError> {
+    #[derive(Deserialize)]
+    struct Selection {
+        isolation: Option<String>,
+    }
+    Ok(json::<Selection>(path)?.isolation.as_deref() == Some("firecracker"))
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -102,24 +114,6 @@ impl KubernetesDriver {
                 "Kubernetes writer and node reader must use the same API server",
             ));
         }
-        let options = Zeroizing::new(bounded(&config.journal_url_file, URL_BYTES)?);
-        let options = std::str::from_utf8(&options)
-            .map_err(|_| config_error())?
-            .trim();
-        if !options.starts_with("postgres://") && !options.starts_with("postgresql://") {
-            return Err(config_error());
-        }
-        let options = PgConnectOptions::from_str(options).map_err(|_| config_error())?;
-        let local = options.get_socket().is_some()
-            || options
-                .get_host()
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback());
-        if !local && !matches!(options.get_ssl_mode(), PgSslMode::VerifyFull) {
-            return Err(invalid(
-                "remote Kubernetes journals require PostgreSQL sslmode=verify-full",
-            ));
-        }
         let routes: Vec<NodeRoute> = json(&config.routes)?;
         let key = Zeroizing::new(bounded(&config.key, PRIVATE_KEY_BYTES)?);
         let router = NodeRouter::new(
@@ -130,16 +124,7 @@ impl KubernetesDriver {
             &key,
         )
         .map_err(|_| config_error())?;
-        let pool = timeout(
-            CONNECT,
-            PgPoolOptions::new()
-                .max_connections(8)
-                .acquire_timeout(CONNECT)
-                .connect_with(options),
-        )
-        .await
-        .map_err(|_| journal_unavailable())?
-        .map_err(|_| journal_unavailable())?;
+        let pool = connect_journal(&config.journal_url_file).await?;
         let volumes = if let Some(storage) = config.managed_volumes {
             let storage_scope = scope.managed_volumes.clone().ok_or_else(|| {
                 invalid("Kubernetes volume writer requires a pinned volume scope")
@@ -194,7 +179,38 @@ impl KubernetesDriver {
     }
 }
 
-async fn kubeconfig(path: &Path) -> Result<Config, ApiError> {
+pub(super) async fn connect_journal(path: &Path) -> Result<PgPool, ApiError> {
+    let options = Zeroizing::new(bounded(path, URL_BYTES)?);
+    let options = std::str::from_utf8(&options)
+        .map_err(|_| config_error())?
+        .trim();
+    if !options.starts_with("postgres://") && !options.starts_with("postgresql://") {
+        return Err(config_error());
+    }
+    let options = PgConnectOptions::from_str(options).map_err(|_| config_error())?;
+    let local = options.get_socket().is_some()
+        || options
+            .get_host()
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if !local && !matches!(options.get_ssl_mode(), PgSslMode::VerifyFull) {
+        return Err(invalid(
+            "remote Kubernetes journals require PostgreSQL sslmode=verify-full",
+        ));
+    }
+    timeout(
+        CONNECT,
+        PgPoolOptions::new()
+            .max_connections(8)
+            .acquire_timeout(CONNECT)
+            .connect_with(options),
+    )
+    .await
+    .map_err(|_| journal_unavailable())?
+    .map_err(|_| journal_unavailable())
+}
+
+pub(super) async fn kubeconfig(path: &Path) -> Result<Config, ApiError> {
     if !path.is_absolute()
         || std::fs::metadata(path).map_err(|_| config_error())?.len() > CONFIG_BYTES as u64
     {
@@ -214,11 +230,11 @@ async fn kubeconfig(path: &Path) -> Result<Config, ApiError> {
     Ok(config)
 }
 
-fn json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ApiError> {
+pub(super) fn json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ApiError> {
     serde_json::from_slice(&bounded(path, CONFIG_BYTES)?).map_err(|_| config_error())
 }
 
-fn bounded(path: &Path, limit: usize) -> Result<Vec<u8>, ApiError> {
+pub(super) fn bounded(path: &Path, limit: usize) -> Result<Vec<u8>, ApiError> {
     if !path.is_absolute() {
         return Err(config_error());
     }
@@ -236,11 +252,11 @@ fn bounded(path: &Path, limit: usize) -> Result<Vec<u8>, ApiError> {
     Ok(bytes)
 }
 
-fn config_error() -> ApiError {
+pub(super) fn config_error() -> ApiError {
     invalid("invalid trusted Kubernetes profile file or identity")
 }
 
-fn journal_unavailable() -> ApiError {
+pub(super) fn journal_unavailable() -> ApiError {
     ApiError::new(
         ErrorCode::BackendUnavailable,
         "Kubernetes allocation journal could not be verified",

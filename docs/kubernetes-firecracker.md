@@ -108,6 +108,62 @@ is gone. A same-name replacement is left untouched.
 The [private hardware workflow](https://github.com/mark0-cn/GoldenHoop/actions/workflows/kubernetes-firecracker-native.yml)
 exercises the scheduler, PostgreSQL journal, local KVM, guest command and
 files, original native process recovery and explicit/TTL collection.
-The scoped controller prepares, observes and closes reservations for the
-node service. The public Gateway still needs to use this controller and
-pass its public lifecycle gate before publishing the runtime profile.
+The [source-verified run](evidence/m5-kubernetes-firecracker-46597135198.json)
+passed on `7854a60`, including collection of the original native resources,
+kind cluster and fixture backends.
+
+## Public worker
+
+Build `goldenhoopd` with the `kubernetes` feature on Linux x86-64.
+Run the API and worker with the same PostgreSQL metadata configuration.
+Set `--runtime kubernetes --kubernetes-config` on the worker and use
+a configuration with absolute paths:
+
+```json
+{
+  "isolation": "firecracker",
+  "scope": "/etc/goldenhoop/firecracker-scope.json",
+  "writerKubeconfig": "/etc/goldenhoop/reservation-writer.conf",
+  "readerKubeconfig": "/etc/goldenhoop/node-reader.conf",
+  "journalUrlFile": "/etc/goldenhoop/private/journal.url",
+  "routes": "/etc/goldenhoop/firecracker-nodes.json",
+  "nodeCa": "/etc/goldenhoop/nodes-ca.pem",
+  "certificate": "/etc/goldenhoop/worker.pem",
+  "key": "/etc/goldenhoop/private/worker.key",
+  "image": "sha256:<fixed root disk digest>",
+  "maxResources": {"cpu_millis": 1000, "memory_bytes": 402653184, "pids": 128},
+  "maxTtlSeconds": 480
+}
+```
+
+Install the journal SQL before starting either worker. The scope's
+`installation` must match the worker's metadata installation UUID.
+The scope pins `namespace`, `namespaceUid`, `pool`, the digest-pinned
+`reservationImage`, and `eligibleNodes` (node name to UID). The route
+file is an array of `node`, `address`, `tlsName` and `certificateSha256`
+records, with one entry for each eligible node. Use the same fixed image
+and limits supported by the registered native managers.
+
+Use different Kubernetes credentials against the same TLS API server.
+The writer needs `get` for the original namespace and `get`, `create`,
+`delete` and `patch` for Pods in it. Give the reader only `get` for
+that namespace, its Pods and the registered Nodes. Drain original
+workloads before changing profile, scope or node identity.
+
+The worker records a reservation before it requests scheduling. It
+reports `kubernetes-firecracker` available after a private guest ping
+and confirmed collection of the probe. Public create uses the pinned
+image, integral MiB limits and an immutable expiry. Restart recovers
+the original reservation and native VM. Delete and TTL collection must
+close the native boot and observe the original Pod UID absent. Even
+when cancellation precedes reservation creation, it commits a fence
+that a delayed first prepare cannot pass.
+
+The profile provides commands, files and a guest without a network
+interface other than loopback. Artifacts require a verified backing
+store. It currently does not provide network policy changes, warm
+pools, VM snapshots or managed volumes. The
+[public hardware workflow](https://github.com/mark0-cn/GoldenHoop/actions/workflows/kubernetes-firecracker-public.yml)
+exercises this configuration with API and worker restarts, object
+retention, the guest's network boundary, and real cleanup. Public
+hardware and combined M5 acceptance remain open.

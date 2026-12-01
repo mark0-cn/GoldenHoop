@@ -326,19 +326,13 @@ impl NodeVmWorker {
         Ok(handle)
     }
 
-    async fn ready_handle(
-        &self,
-        sandbox: Uuid,
-        guest_access: bool,
-    ) -> Result<RuntimeHandle, NodeVmWorkerError> {
+    async fn ready_handle(&self, sandbox: Uuid) -> Result<RuntimeHandle, NodeVmWorkerError> {
         let record = self.journal.read(sandbox).await?;
         let pin = self.local_scope(&record.boot)?;
         if record.phase != NodeVmPhase::Ready || record.manager_scope.as_ref() != Some(&pin) {
             return Err(NodeVmWorkerError::Phase);
         }
-        if guest_access {
-            record.boot.verify_live(&self.reader, &self.scope).await?;
-        }
+        record.boot.verify_live(&self.reader, &self.scope).await?;
         let (native, request) = record.boot.native()?;
         let handle = record.handle.ok_or(NodeVmWorkerError::Conflict)?;
         if self
@@ -356,7 +350,7 @@ impl NodeVmWorker {
     pub async fn inspect(&self, sandbox: Uuid) -> Result<RuntimeObservation, NodeVmWorkerError> {
         Ok(self
             .driver
-            .inspect(&self.ready_handle(sandbox, false).await?)
+            .inspect(&self.ready_handle(sandbox).await?)
             .await?)
     }
 
@@ -365,7 +359,7 @@ impl NodeVmWorker {
         sandbox: Uuid,
         request: &AgentRequest,
     ) -> Result<AgentReply, NodeVmWorkerError> {
-        let handle = self.ready_handle(sandbox, true).await?;
+        let handle = self.ready_handle(sandbox).await?;
         Ok(self.driver.rpc_reply(&handle, request).await?)
     }
 

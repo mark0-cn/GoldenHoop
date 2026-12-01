@@ -37,8 +37,17 @@ pub use durable::{
     ALLOCATION_JOURNAL_SCHEMA, DurablePhase, DurableReservation, DurableReservations, JournalError,
     ReservationKey,
 };
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    feature = "runtime",
+    feature = "node-firecracker"
+))]
+pub use gateway::{KUBERNETES_FIRECRACKER, KubernetesFirecrackerDriver};
 #[cfg(all(target_os = "linux", feature = "runtime"))]
-pub use gateway::{KUBERNETES_GVISOR, KUBERNETES_KATA, KubernetesDriver};
+pub use gateway::{
+    KUBERNETES_GVISOR, KUBERNETES_KATA, KubernetesDriver, kubernetes_config_uses_firecracker,
+};
 pub use guard::{GvisorLoopback, KataAgent, KataDetached};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use kata::{

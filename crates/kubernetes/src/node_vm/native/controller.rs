@@ -75,6 +75,27 @@ impl NodeVmController {
             .await
     }
 
+    #[cfg(feature = "runtime")]
+    pub(crate) async fn fence_unopened(
+        &self,
+        sandbox: Uuid,
+    ) -> Result<Option<NodeVmReservation>, NodeVmWorkerError> {
+        self.journal
+            .fence_reservation_creation(&self.scope_digest, sandbox)
+            .await
+    }
+
+    #[cfg(feature = "runtime")]
+    pub(crate) async fn active(
+        &self,
+        generation: u64,
+        expired_only: bool,
+    ) -> Result<Vec<NodeVmReservation>, NodeVmWorkerError> {
+        self.journal
+            .active_reservations(&self.scope_digest, generation, expired_only)
+            .await
+    }
+
     /// Drive one observation or the single authorized Kubernetes POST. A
     /// submitted name that cannot yet be observed stays uncertain; neither
     /// its TTL nor a new controller session can grant another POST.
