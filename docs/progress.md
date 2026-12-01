@@ -1,5 +1,26 @@
 # Progress
 
+The installed Firecracker manager now waits for accepted work to settle
+before attempting to mark a planned stop drained. Its final proof reads
+the original VM journals and physical paths, the kernel mount and
+cgroup lists, and the native alias and attachment records, including
+older VM generations. A live or unconfirmed resource refuses the receipt.
+Systemd keeps holding the original descriptor; a normal restart removes
+the old drain receipt before native admission. Explicit release and
+the volume-bearing KVM gate remain open.
+
+The [actual installed manager receipt](evidence/m6-installed-drain-kind.json)
+matched 118 source hashes and both Linux executable hashes. With systemd
+257, a private mount at the VM directory blocked a drain receipt and
+kept the original namespace held. The same mount survived restart. Its
+unmount allowed a clean `drained` record, and the next ordinary startup
+consumed it before serving. The independent native store test rejected
+an open attachment lease and accepted its matching closed record.
+The disposable node, network, volumes and temporary directory were
+collected. Earlier fixture-only failures were retained: Docker could
+not copy through `/run` and a probe tmpfs needed the same private mode
+as the VM directory. No KVM workload ran in this fixture.
+
 The M6 branch adds a systemd unit and a native mount namespace owner.
 First startup commits the exact original namespace identity and asks
 systemd to retain the descriptor. A second invocation must receive and

@@ -35,11 +35,15 @@ pub enum NamespaceStart {
 }
 
 pub struct InstalledMountNamespace {
+    scope: JoinedScope,
+    // This is the same native installation lock used by the manual manager.
+    lease: File,
+}
+
+pub(super) struct JoinedScope {
     installation: Uuid,
     data_root: PathBuf,
     receipt: NamespaceRecord,
-    // This is the same native installation lock used by the manual manager.
-    lease: File,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +80,29 @@ impl Identity {
 enum Phase {
     Prepared,
     Active,
+    Drained,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DrainInventory {
+    pub(super) vm_generations: usize,
+    pub(super) volumes: Option<VolumeDrainInventory>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct VolumeDrainInventory {
+    pub(super) store: Uuid,
+    pub(super) alias_generations: usize,
+    pub(super) attachment_leases: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DrainReceipt {
+    config_sha256: String,
+    inventory: DrainInventory,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +114,8 @@ struct NamespaceRecord {
     root: Identity,
     namespace: Identity,
     phase: Phase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    drain: Option<DrainReceipt>,
 }
 
 impl NamespaceRecord {
@@ -96,6 +125,22 @@ impl NamespaceRecord {
             && self.root == root
             && self.boot == boot
             && self.namespace.inode != 0
+            && match (&self.phase, &self.drain) {
+                (Phase::Prepared | Phase::Active, None) => true,
+                (Phase::Drained, Some(drain)) => {
+                    drain.config_sha256.len() == 64
+                        && drain
+                            .config_sha256
+                            .bytes()
+                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                        && drain
+                            .inventory
+                            .volumes
+                            .as_ref()
+                            .is_none_or(|v| !v.store.is_nil())
+                }
+                _ => false,
+            }
         {
             Ok(())
         } else {
@@ -263,20 +308,26 @@ pub fn acquire(installation: Uuid, data_root: &Path) -> Result<NamespaceStart> {
         private_propagation()?;
         if receipt.phase == Phase::Prepared {
             metadata::namespace_preparation_inventory(data_root, RECORD_NAME)?;
+        }
+        if receipt.phase != Phase::Active {
+            // Clear the drain receipt before the manager can admit any new work.
             receipt.phase = Phase::Active;
+            receipt.drain = None;
             metadata::atomic_json(&path, &receipt)?;
         }
         return Ok(NamespaceStart::Joined(InstalledMountNamespace {
-            installation,
-            data_root: data_root.into(),
-            receipt,
+            scope: JoinedScope {
+                installation,
+                data_root: data_root.into(),
+                receipt,
+            },
             lease,
         }));
     }
 
     if existing
         .as_ref()
-        .is_some_and(|record| record.phase == Phase::Active)
+        .is_some_and(|record| record.phase != Phase::Prepared)
     {
         return Err(invalid("original active mount namespace descriptor is missing").into());
     }
@@ -295,6 +346,7 @@ pub fn acquire(installation: Uuid, data_root: &Path) -> Result<NamespaceStart> {
         root,
         namespace,
         phase: Phase::Prepared,
+        drain: None,
     };
     if existing.is_some() {
         metadata::atomic_json(&path, &record)?;
@@ -306,7 +358,18 @@ pub fn acquire(installation: Uuid, data_root: &Path) -> Result<NamespaceStart> {
 }
 
 impl InstalledMountNamespace {
-    pub(super) fn into_native_lock(self, installation: Uuid, data_root: &Path) -> Result<File> {
+    pub(super) fn into_native_scope(
+        self,
+        installation: Uuid,
+        data_root: &Path,
+    ) -> Result<(File, JoinedScope)> {
+        self.scope.verify(installation, data_root)?;
+        Ok((self.lease, self.scope))
+    }
+}
+
+impl JoinedScope {
+    fn verify(&self, installation: Uuid, data_root: &Path) -> Result<()> {
         if (self.installation, self.data_root.as_path()) != (installation, data_root)
             || self.receipt.namespace != current_namespace()?
             || self.receipt.root != Identity::of(&File::open(data_root)?)?
@@ -316,7 +379,31 @@ impl InstalledMountNamespace {
                 invalid("verified mount namespace does not own this native manager").into(),
             );
         }
-        Ok(self.lease)
+        Ok(())
+    }
+
+    pub(super) fn record_drain(
+        mut self,
+        cfg: &super::DriverConfig,
+        inventory: DrainInventory,
+    ) -> Result<()> {
+        self.verify(cfg.installation_id, &cfg.data_root)?;
+        let path = self.data_root.join(RECORD_NAME);
+        if read_json::<NamespaceRecord>(&path)? != self.receipt {
+            return Err(invalid("installed mount namespace owner changed during drain").into());
+        }
+        private_propagation()?;
+        self.receipt.phase = Phase::Drained;
+        self.receipt.drain = Some(DrainReceipt {
+            config_sha256: super::manager::config_sha(cfg)?,
+            inventory,
+        });
+        self.receipt.validate(
+            self.installation,
+            Identity::of(&File::open(&self.data_root)?)?,
+            boot_id()?,
+        )?;
+        metadata::atomic_json(&path, &self.receipt)
     }
 }
 

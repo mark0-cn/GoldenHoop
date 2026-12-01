@@ -190,15 +190,140 @@ def check(cluster, binary, report):
                 raise
 
 
+def check_manager_drain(cluster, binary, report):
+    installation = str(uuid4())
+    scope = f"/root/gd-{installation[:8]}"
+    data_root = scope + "/s p"  # mountinfo escapes this space
+    vm_root = data_root + "/vm"
+    program = scope + "/manager"
+    config = scope + "/config.json"
+    unit = f"gh-m6-drain-{installation[:13]}.service"
+    path = "/run/systemd/system/" + unit
+    node = cluster.on_node
+    node("mkdir", "-m", "0700", scope)
+    call(["docker", "cp", binary, f"{cluster.node}:{program}"], timeout=65)
+    node("chmod", "0700", program)
+    artifact = {"path": program, "size": binary.stat().st_size, "sha256": digest_file(binary)}
+    assert node("sha256sum", program).split()[0] == artifact["sha256"]
+    report["manager_binary_sha256"] = artifact["sha256"]
+    # This dry installation exercises the actual manager and systemd. It
+    # deliberately runs no profile probe and issues no VM boot.
+    cfg = {"installation_id": installation, "data_root": data_root,
+           "artifacts": dict.fromkeys(("firecracker", "jailer", "kernel", "rootfs"), artifact),
+           "supervisor": artifact, "image": "sha256:" + artifact["sha256"],
+           "max_resources": {"cpu_millis": 1000, "memory_bytes": 256 * 1024 * 1024, "pids": 64},
+           "max_ttl_seconds": 60}
+    node("sh", "-ec", 'set -C; umask 077; cat > "$1"', "fixture", config, data=json.dumps(cfg).encode())
+    shipped = (ROOT / "packaging/systemd/goldenhoop-firecracker@.service").read_text(encoding="utf-8")
+    template, substitutions = re.subn(r"(?m)^ExecStart=.+$", f"ExecStart={program} manage-installed "
+                                     f"--installation {installation} --config {config}", shipped)
+    assert substitutions == 1
+    node("sh", "-ec", 'set -C; umask 022; cat > "$1"', "fixture", path,
+         data=template.replace("%i", installation).encode())
+
+    def status():
+        return dict(line.split("=", 1) for line in node(
+            "systemctl", "show", unit, "-p", "ActiveState", "-p", "MainPID",
+            "-p", "NFileDescriptorStore", "-p", "ExecMainStatus").splitlines())
+
+    def receipt():
+        return json.loads(node("cat", data_root + "/" + RECEIPT))
+
+    def wait(ready):
+        until = time.monotonic() + 35
+        while time.monotonic() < until:
+            state = status()
+            pid = int(state["MainPID"])
+            if ready and pid > 1 and state["NFileDescriptorStore"] == "1":
+                try:
+                    current = receipt()
+                    marker = json.loads(node("cat", data_root + "/manager.json"))
+                    node("test", "-S", data_root + "/manager.sock")
+                    if marker["ready"] and current["phase"] == "active":
+                        assert "drain" not in current
+                        return pid, current
+                except (RuntimeError, ValueError):
+                    pass
+            if not ready and not pid and state["ActiveState"] in ("inactive", "failed"):
+                return state
+            time.sleep(.25)
+        raise AssertionError("installed manager did not settle: " + journal()[-3500:])
+
+    def journal():
+        return node("journalctl", "-u", unit, "-n", "30", "--no-pager")
+
+    def inside(pid, *command):
+        return node("nsenter", f"--mount=/proc/{pid}/ns/mnt", "--", *command)
+
+    def stop():
+        node("systemctl", "stop", "--no-block", unit)
+        return wait(False)
+
+    mounted = False
+    original = None
+    try:
+        node("systemctl", "daemon-reload")
+        node("systemctl", "enable", "--runtime", unit)
+        node("systemctl", "start", "--no-block", unit)
+        pid, original = wait(True)
+        inside(pid, "mount", "-t", "tmpfs", "-o", "size=256k,mode=0700,nodev,nosuid,noexec",
+               "gh-drain-probe", vm_root)
+        mounted = True
+        mount_id = inside(pid, "findmnt", "-n", "-o", "ID", "--mountpoint", vm_root)
+        state = stop()
+        assert state["ExecMainStatus"] == "1" and state["NFileDescriptorStore"] == "1", state
+        assert receipt() == original
+        assert "a mount remains at or below the installed VM directory" in journal()
+        report["mount_refused_drain_with_original_descriptor_held"] = True
+        if state["ActiveState"] == "failed":
+            node("systemctl", "reset-failed", unit)
+        node("systemctl", "start", "--no-block", unit)
+        replacement, current = wait(True)
+        assert replacement != pid and current == original
+        assert inside(replacement, "findmnt", "-n", "-o", "ID", "--mountpoint", vm_root) == mount_id
+        inside(replacement, "umount", "--", vm_root)
+        mounted = False
+        state = stop()
+        assert state["ExecMainStatus"] == "0" and state["NFileDescriptorStore"] == "1", state
+        config_sha = node("sha256sum", data_root + "/config.json").split()[0]
+        drained = receipt()
+        assert drained == {**original, "phase": "drained", "drain": {
+            "config_sha256": config_sha, "inventory": {"vm_generations": 0, "volumes": None}}}
+        report["actual_manager_drain"] = drained["drain"]
+        node("systemctl", "start", "--no-block", unit)
+        _, resumed = wait(True)
+        assert resumed == original
+        report["clean_restart_consumed_previous_drain_receipt"] = True
+    finally:
+        if mounted:
+            state = status()
+            if state["ActiveState"] == "failed":
+                node("systemctl", "reset-failed", unit)
+            if not int(state["MainPID"]):
+                node("systemctl", "start", "--no-block", unit)
+            actor, current = wait(True)
+            assert current == original
+            inside(actor, "umount", "--", vm_root)
+        state = stop()
+        node("systemctl", "disable", "--runtime", unit)
+        if state["ActiveState"] == "failed":
+            node("systemctl", "reset-failed", unit)
+        node("unlink", path)
+        node("test", "!", "-e", path)
+        node("systemctl", "daemon-reload")
+
+
 def main():
     if not __debug__:
         raise RuntimeError("fixture assertions must be enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("binary", "kind", "work-dir", "output"):
         parser.add_argument("--" + option, required=True, type=Path)
+    parser.add_argument("--manager-binary", required=True, type=Path)
     parser.add_argument("--source-commit")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
+    manager = args.manager_binary.resolve(strict=True)
     assert Path.cwd() == ROOT
     head = call(["git", "rev-parse", "HEAD"])
     if args.source_commit:
@@ -219,6 +344,7 @@ def main():
         try:
             cluster.start()
             check(cluster, binary, report)
+            check_manager_drain(cluster, manager, report)
         except Exception as error:
             report.update(result="failed", error=f"{type(error).__name__}: {error}")
         finally:

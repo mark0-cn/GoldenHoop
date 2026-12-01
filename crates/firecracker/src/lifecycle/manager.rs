@@ -1736,12 +1736,13 @@ async fn run_manager_inner(
     if process.executable_sha256 != cfg.supervisor.sha256 {
         return Err(invalid("native manager executable mismatch").into());
     }
-    let lease = if let Some(namespace) = namespace {
-        namespace.into_native_lock(cfg.installation_id, &cfg.data_root)?
+    let (lease, installed) = if let Some(namespace) = namespace {
+        let (lease, scope) = namespace.into_native_scope(cfg.installation_id, &cfg.data_root)?;
+        (lease, Some(scope))
     } else {
         let lock = metadata::claim_installation(&cfg.data_root, cfg.installation_id)?;
         installation::require_manual_scope(&cfg.data_root, cfg.installation_id)?;
-        lock
+        (lock, None)
     };
     let mut metadata_recovery = metadata::recover_entries(
         &cfg.data_root,
@@ -1887,7 +1888,12 @@ async fn run_manager_inner(
         }
         drop(listener);
         owner.ready=false;let _=atomic_json(&marker,&owner);
-        tasks.abort_all();while tasks.join_next().await.is_some(){}
+        // Installed cleanup needs all accepted operations to settle. Aborting
+        // an RPC future can leave its blocking producer alive behind the drain.
+        if installed.is_none() { tasks.abort_all(); }
+        while let Some(task) = tasks.join_next().await {
+            if installed.is_some() { task?; }
+        }
         engine.drain_capture_tasks().await?;
         // Keep the reaping parent alive until every owned generation is
         // actually collected. An acknowledgement never substitutes for this.
@@ -1917,7 +1923,16 @@ async fn run_manager_inner(
     if marker.try_exists()? || socket.try_exists()? {
         return Err(invalid("native manager metadata collection incomplete").into());
     }
-    result
+    result?;
+    if let Some(scope) = installed {
+        if !owner.metadata_recovery.unconfirmed.is_empty() {
+            return Err(
+                invalid("native metadata writers remain unconfirmed at installed drain").into(),
+            );
+        }
+        scope.record_drain(&cfg, engine.prove_namespace_drained()?)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

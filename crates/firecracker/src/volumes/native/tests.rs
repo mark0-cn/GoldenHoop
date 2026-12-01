@@ -594,6 +594,7 @@ async fn writer_reader_and_target_alias_leases_survive_reopen_and_block_collecti
     let reference = ready_fixture(&store, &req);
     let writer = attachment(&req, &reference, false);
     assert!(!store.reserve_attachment(&writer).unwrap().dispatched);
+    assert!(store.namespace_drain_inventory().is_err());
     assert!(
         store
             .reserve_attachment(&attachment(&req, &reference, true))
@@ -608,6 +609,7 @@ async fn writer_reader_and_target_alias_leases_survive_reopen_and_block_collecti
         std::slice::from_ref(&writer)
     );
     assert!(reopened.close_attachment(&writer).unwrap().closed);
+    assert_eq!(reopened.namespace_drain_inventory().unwrap(), (0, 1));
     assert!(reopened.reserve_attachment(&writer).unwrap().closed);
     assert!(
         reopened
