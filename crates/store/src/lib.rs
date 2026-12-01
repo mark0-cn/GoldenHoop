@@ -14,6 +14,8 @@ mod network_dispatch;
 mod network_policy;
 mod network_policy_public;
 mod pools;
+#[cfg(feature = "postgres")]
+pub mod postgres;
 pub use network_dispatch::{NetworkCreateDispatch, NetworkCreateKind};
 pub use network_policy_public::{NetworkOperatorPolicy, NetworkPolicyInputs, NetworkPolicySource};
 pub use pools::POOL_CREATE_SCOPE;
