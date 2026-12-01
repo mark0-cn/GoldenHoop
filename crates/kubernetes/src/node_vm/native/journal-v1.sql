@@ -33,3 +33,15 @@ CREATE TABLE IF NOT EXISTS goldenhoop_kube_firecracker_requests_v1 (
     CHECK (phase <> 'prepared' OR NOT stop_requested),
     CHECK (phase NOT IN ('withdrawn', 'released') OR stop_requested)
 );
+
+-- Serializes a first prepare with closure when no original request exists.
+CREATE TABLE IF NOT EXISTS goldenhoop_kube_firecracker_request_gates_v1 (
+    installation_id uuid NOT NULL,
+    sandbox_id uuid NOT NULL,
+    closed boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (installation_id, sandbox_id)
+);
+
+CREATE INDEX IF NOT EXISTS goldenhoop_kube_firecracker_requests_active_v1
+    ON goldenhoop_kube_firecracker_requests_v1 (installation_id, sandbox_id)
+    WHERE phase IN ('prepared', 'submitting', 'recorded');

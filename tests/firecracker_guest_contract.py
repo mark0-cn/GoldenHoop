@@ -92,12 +92,16 @@ def main():
     parser.add_argument('--control', type=Path)
     parser.add_argument('--cli', type=Path)
     parser.add_argument('--kubernetes-node-worker-test', type=Path)
+    parser.add_argument('--kubernetes-public-node', type=Path)
     parser.add_argument('--kind', type=Path)
     args = parser.parse_args()
-    if bool(args.kubernetes_node_worker_test) != bool(args.kind):
-        parser.error('Kubernetes node worker evidence requires both --kubernetes-node-worker-test and --kind')
-    if args.kubernetes_node_worker_test and any(value for name, value in vars(args).items()
-                                                if name.endswith('_contract') or name == 'prepared_image_placement'):
+    kubernetes_firecracker = args.kubernetes_node_worker_test or args.kubernetes_public_node
+    if (bool(kubernetes_firecracker) != bool(args.kind)
+            or (args.kubernetes_node_worker_test and args.kubernetes_public_node)
+            or (args.kubernetes_public_node and not args.control)):
+        parser.error('Kubernetes evidence needs --kind and exactly one of --kubernetes-node-worker-test or --kubernetes-public-node with --control')
+    if kubernetes_firecracker and any(value for name, value in vars(args).items()
+                                     if name.endswith('_contract') or name == 'prepared_image_placement'):
         parser.error('Kubernetes Firecracker node verification is a separate hardware gate')
     if args.rootfs_inspector_parent_contract and not args.rootfs_producer_contract:
         parser.error('Rust inspector parent requires the original Rust producer contract')
@@ -196,12 +200,17 @@ def main():
                root / '.github/workflows/firecracker-guest.yml', root / 'images/agent/Dockerfile']
     if args.driver_contract:
         sources += [root / 'tests/firecracker_driver_contract.py', root / 'tests/firecracker_manager_fixture.py', root / '.github/workflows/firecracker-driver.yml']
-    if args.kubernetes_node_worker_test:
+    if kubernetes_firecracker:
         sources += [root / 'tests' / name for name in [
             'kubernetes_firecracker_node_contract.py', 'firecracker_manager_fixture.py',
             'postgres_metadata_contract.py', 'artifact_contract.py', 'api_contract.py']]
         sources.append(root / '.github/workflows/kubernetes-firecracker-native.yml')
         sources += sorted(p for p in (root / 'crates/kubernetes').rglob('*') if p.is_file())
+        if args.kubernetes_public_node:
+            sources.append(root / '.github/workflows/kubernetes-firecracker-public.yml')
+            sources.append(root / 'tests/kubernetes_firecracker_gateway.py')
+            for crate in ('control', 'core', 'store', 'artifacts'):
+                sources += sorted(p for p in (root / 'crates' / crate).rglob('*') if p.is_file())
     for crate in ['firecracker', 'guest-init', 'agent', 'protocol', 'runtime']:
         sources += sorted((root / f'crates/{crate}').rglob('*.rs'))
         sources.append(root / f'crates/{crate}/Cargo.toml')
@@ -404,11 +413,14 @@ def main():
                                       'kernel_command_line': boot_lines[0]}
         report['cases'] = ['corrupt_kernel_digest_refused_before_launch_with_confirmed_collection'] + probe['checks']
         report['result'] = 'passed'
-        if args.kubernetes_node_worker_test:
+        if kubernetes_firecracker:
             from kubernetes_firecracker_node_contract import suite as node_suite
             guest_collected = False
+            public = (args.control.resolve(strict=True), args.kubernetes_public_node.resolve(strict=True)
+                      ) if args.kubernetes_public_node else None
+            node_test = args.kubernetes_node_worker_test
             details = node_suite(binary, boot, fixture, args.kind.resolve(strict=True),
-                                 args.kubernetes_node_worker_test.resolve(strict=True), args.source_commit)
+                                 node_test.resolve(strict=True) if node_test else None, args.source_commit, public)
             report['kubernetes_node_worker'] = details
             guest_collected = details.get('native_manager_collected', False)
             assert details['result'] == 'passed' and details['cleanup'] == 'complete', details.get('error')

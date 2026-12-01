@@ -210,10 +210,30 @@ impl Worker {
         }
         #[cfg(all(target_os = "linux", feature = "kubernetes"))]
         if let Some(path) = kubernetes_config {
-            let driver = Arc::new(
-                goldenhoop_kubernetes::KubernetesDriver::connect(&path, store.installation_id())
-                    .await?,
-            );
+            let installation = store.installation_id();
+            let driver: Arc<dyn WorkerDriver> =
+                if goldenhoop_kubernetes::kubernetes_config_uses_firecracker(&path)? {
+                    #[cfg(target_arch = "x86_64")]
+                    {
+                        Arc::new(
+                            Box::pin(goldenhoop_kubernetes::KubernetesFirecrackerDriver::connect(
+                                &path,
+                                installation,
+                            ))
+                            .await?,
+                        )
+                    }
+                    #[cfg(not(target_arch = "x86_64"))]
+                    return Err(ApiError::new(
+                        ErrorCode::UnsupportedCapability,
+                        "Kubernetes Firecracker requires Linux x86-64",
+                    ));
+                } else {
+                    Arc::new(
+                        goldenhoop_kubernetes::KubernetesDriver::connect(&path, installation)
+                            .await?,
+                    )
+                };
             let observed = driver.probe().await;
             drivers.insert(observed.id.clone(), driver);
             profiles.push(observed);

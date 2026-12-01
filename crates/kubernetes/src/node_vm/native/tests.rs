@@ -135,12 +135,82 @@ async fn real_postgres_serializes_create_and_stop() {
         left.read_reservation(&"e".repeat(64), id).await,
         Err(NodeVmWorkerError::Conflict)
     ));
+    let unopened = NodeVmLaunchRequest {
+        sandbox: Uuid::new_v4(),
+        ..request.clone()
+    };
+    assert!(
+        left.fence_reservation_creation(&scope, unopened.sandbox)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        right.prepare_reservation(&scope, &unopened).await,
+        Err(NodeVmWorkerError::Phase)
+    ));
+    assert!(matches!(
+        right.read_reservation(&scope, unopened.sandbox).await,
+        Err(NodeVmWorkerError::Missing)
+    ));
+    let racing = NodeVmLaunchRequest {
+        sandbox: Uuid::new_v4(),
+        ..request
+    };
+    let (prepared, fenced) = tokio::join!(
+        left.prepare_reservation(&scope, &racing),
+        right.fence_reservation_creation(&scope, racing.sandbox)
+    );
+    match (prepared, fenced.unwrap()) {
+        (Ok(prepared), Some(original)) => {
+            assert_eq!(prepared.intent, original.intent);
+            assert_eq!(original.phase, NodeVmReservationPhase::Prepared);
+        }
+        (Err(NodeVmWorkerError::Phase), None) => {}
+        _ => panic!("fence and prepare did not serialize on the original identity"),
+    }
+    #[cfg(feature = "runtime")]
+    {
+        let deadline = Utc::now() - chrono::TimeDelta::seconds(1);
+        let expired = NodeVmLaunchRequest {
+            sandbox: Uuid::new_v4(),
+            generation: 9_007_199_254_740_991,
+            created_at: deadline - chrono::TimeDelta::seconds(10),
+            expires_at: deadline,
+            ..racing
+        };
+        left.prepare_reservation(&scope, &expired).await.unwrap();
+        let active = right
+            .active_reservations(&scope, expired.generation, true)
+            .await
+            .unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].request, expired);
+        assert!(matches!(
+            right
+                .active_reservations(&"e".repeat(64), expired.generation, false)
+                .await,
+            Err(NodeVmWorkerError::Conflict)
+        ));
+        assert!(
+            right
+                .active_reservations(&scope, 1, true)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        println!(
+            "FIRECRACKER_PUBLIC_SWEEP {}",
+            json!({"preservedProbeGeneration": true, "foundExpiredRequest": true, "changedScopeRefused": true})
+        );
+    }
     println!(
         "FIRECRACKER_POSTGRES_EVIDENCE {}",
         json!({
             "submissionId": intent.submission, "podUid": pod_uid, "oneCommittedGrant": true,
             "replacementUidRefused": true, "bindAndStopSerialized": true, "bootInsertedDuringRace": boot_inserted,
             "changedScopeRefused": true, "lateBindAndGrantRefused": true,
+            "unopenedFenced": true, "prepareAndUnopenedFenceSerialized": true,
         })
     );
     a.close().await;

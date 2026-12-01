@@ -35,7 +35,13 @@ use crate::{
 };
 
 mod config;
+#[cfg(all(target_arch = "x86_64", feature = "node-firecracker"))]
+mod firecracker;
 mod volumes;
+
+pub use config::kubernetes_config_uses_firecracker;
+#[cfg(all(target_arch = "x86_64", feature = "node-firecracker"))]
+pub use firecracker::{KUBERNETES_FIRECRACKER, KubernetesFirecrackerDriver};
 
 pub const KUBERNETES_GVISOR: &str = "kubernetes-gvisor";
 pub const KUBERNETES_KATA: &str = "kubernetes-kata";

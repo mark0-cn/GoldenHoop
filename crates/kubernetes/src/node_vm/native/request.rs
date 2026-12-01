@@ -105,6 +105,74 @@ pub(super) enum ReservationUpdate {
 }
 
 impl NodeVmJournal {
+    async fn lock_creation_gate(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        sandbox: Uuid,
+    ) -> Result<bool, NodeVmWorkerError> {
+        sqlx::query(
+            "INSERT INTO goldenhoop_kube_firecracker_request_gates_v1
+                (installation_id, sandbox_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(self.installation)
+        .bind(sandbox)
+        .execute(&mut **tx)
+        .await?;
+        Ok(sqlx::query_scalar(
+            "SELECT closed FROM goldenhoop_kube_firecracker_request_gates_v1
+                WHERE installation_id=$1 AND sandbox_id=$2 FOR UPDATE",
+        )
+        .bind(self.installation)
+        .bind(sandbox)
+        .fetch_one(&mut **tx)
+        .await?)
+    }
+
+    #[cfg(any(test, feature = "runtime"))]
+    pub(super) async fn fence_reservation_creation(
+        &self,
+        scope_digest: &str,
+        sandbox: Uuid,
+    ) -> Result<Option<NodeVmReservation>, NodeVmWorkerError> {
+        if !nonnil(sandbox) {
+            return Err(NodeVmWorkerError::Intent);
+        }
+        db(async {
+            let mut tx = self.synchronous().await?;
+            self.lock_creation_gate(&mut tx, sandbox).await?;
+            let original = match self.lock_request(&mut tx, sandbox, scope_digest).await {
+                Ok(row) => Some(row),
+                Err(NodeVmWorkerError::Missing) => {
+                    // An inconsistent journal is not evidence that nothing was started.
+                    let has_boot = sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS (SELECT FROM goldenhoop_kube_firecracker_boots_v1
+                            WHERE installation_id=$1 AND sandbox_id=$2)",
+                    )
+                    .bind(self.installation)
+                    .bind(sandbox)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    if has_boot {
+                        return Err(NodeVmWorkerError::Conflict);
+                    }
+                    sqlx::query(
+                        "UPDATE goldenhoop_kube_firecracker_request_gates_v1 SET closed=true
+                            WHERE installation_id=$1 AND sandbox_id=$2",
+                    )
+                    .bind(self.installation)
+                    .bind(sandbox)
+                    .execute(&mut *tx)
+                    .await?;
+                    None
+                }
+                Err(error) => return Err(error),
+            };
+            tx.commit().await?;
+            Ok(original)
+        })
+        .await
+    }
+
     pub(super) async fn prepare_reservation(
         &self,
         scope_digest: &str,
@@ -113,6 +181,9 @@ impl NodeVmJournal {
         let proposed = request.intent(Uuid::new_v4())?;
         db(async {
             let mut tx = self.synchronous().await?;
+            if self.lock_creation_gate(&mut tx, request.sandbox).await? {
+                return Err(NodeVmWorkerError::Phase);
+            }
             sqlx::query(
                 "INSERT INTO goldenhoop_kube_firecracker_requests_v1
                     (installation_id,sandbox_id,submission_id,scope_sha256,request)
@@ -136,6 +207,38 @@ impl NodeVmJournal {
             }
             tx.commit().await?;
             Ok(row)
+        })
+        .await
+    }
+
+    #[cfg(feature = "runtime")]
+    pub(super) async fn active_reservations(
+        &self,
+        scope_digest: &str,
+        generation: u64,
+        expired_only: bool,
+    ) -> Result<Vec<NodeVmReservation>, NodeVmWorkerError> {
+        let generation = i64::try_from(generation).map_err(|_| NodeVmWorkerError::Intent)?;
+        db(async {
+            let rows = sqlx::query(
+                "SELECT sandbox_id, submission_id, scope_sha256, request, phase, stop_requested, pod_uid
+                    FROM goldenhoop_kube_firecracker_requests_v1
+                    WHERE installation_id=$1 AND phase IN ('prepared', 'submitting', 'recorded')
+                        AND (request->>'generation')::bigint=$2
+                        AND (NOT $3 OR (request->>'expiresAt')::timestamptz <= statement_timestamp())
+                    ORDER BY sandbox_id LIMIT 4097",
+            )
+            .bind(self.installation)
+            .bind(generation)
+            .bind(expired_only)
+            .fetch_all(&self.pool)
+            .await?;
+            if rows.len() > 4096 {
+                return Err(NodeVmWorkerError::Unconfirmed);
+            }
+            rows.iter()
+                .map(|row| prepared_row(row, row.try_get("sandbox_id")?, scope_digest))
+                .collect()
         })
         .await
     }

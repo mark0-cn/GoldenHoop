@@ -1,7 +1,15 @@
 name: Kubernetes Firecracker node worker
 on:
   workflow_dispatch:
+    inputs:
+      public_gateway:
+        type: boolean
+        default: false
   workflow_call:
+    inputs:
+      public_gateway:
+        type: boolean
+        default: false
   push:
     paths:
       - '.github/workflows/kubernetes-firecracker-native.yml'
@@ -27,7 +35,7 @@ env:
 jobs:
   node-vm:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -36,8 +44,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - name: Build the real native manager and Kubernetes node tests
+      - name: Build the real manager and the selected Kubernetes entry point
         shell: bash
+        env:
+          PUBLIC_GATEWAY: ${{ inputs.public_gateway || false }}
         run: |
           set -euo pipefail
           sudo -n test -c /dev/kvm
@@ -45,21 +55,33 @@ jobs:
             sudo -n modprobe vhost_vsock
           fi
           sudo -n test -c /dev/vhost-vsock
-          cargo clippy --locked -p goldenhoop-kubernetes --features node-firecracker --all-targets -- -D warnings
           cargo build --locked --release -p goldenhoop-firecracker
-          binary=$(cargo test --locked --release -p goldenhoop-kubernetes --features node-firecracker --lib --no-run --message-format=json |
-            jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "goldenhoop_kubernetes" and .executable != null) | .executable')
-          test -x "$binary"
-          echo "GH_NODE_TEST_BINARY=$binary" >> "$GITHUB_ENV"
+          if [[ "$PUBLIC_GATEWAY" == true ]]; then
+            cargo clippy --locked -p goldenhoop-control --features kubernetes --all-targets -- -D warnings
+            cargo build --locked --release -p goldenhoop-control --features kubernetes --bin goldenhoopd
+            cargo build --locked --release -p goldenhoop-kubernetes --features node-firecracker \
+              --bin goldenhoop-kube-firecracker-node
+          else
+            cargo clippy --locked -p goldenhoop-kubernetes --features node-firecracker --all-targets -- -D warnings
+            binary=$(cargo test --locked --release -p goldenhoop-kubernetes --features node-firecracker --lib --no-run --message-format=json |
+              jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "goldenhoop_kubernetes" and .executable != null) | .executable')
+            test -x "$binary"
+            echo "GH_NODE_TEST_BINARY=$binary" >> "$GITHUB_ENV"
+          fi
       - name: Build trusted guest assets and prepare PostgreSQL
         run: |
           docker build --build-arg VALIDATE_WORKSPACE=0 --target microvm-rootfs \
             --label dev.goldenhoop.task=m4-guest --label dev.goldenhoop.run="$NODE_OWNER" \
             --tag "$NODE_IMAGE" --file images/agent/Dockerfile .
           docker pull postgres:17-bookworm
+      - name: Prepare the public artifact fixture backend
+        if: ${{ inputs.public_gateway }}
+        run: docker pull rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
       - name: Require scheduling, native boot, reconnect, fencing and physical collection
         id: hardware
         shell: bash
+        env:
+          PUBLIC_GATEWAY: ${{ inputs.public_gateway || false }}
         run: |
           set -euo pipefail
           scratch=$(mktemp -d "$RUNNER_TEMP/gh-node-vm.XXXXXXXX")
@@ -68,10 +90,16 @@ jobs:
             https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
           (cd "$scratch"; echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c -)
           chmod 0755 "$scratch/kind"
+          if [[ "$PUBLIC_GATEWAY" == true ]]; then
+            mode=(--control "$PWD/target/release/goldenhoopd"
+                  --kubernetes-public-node "$PWD/target/release/goldenhoop-kube-firecracker-node")
+          else
+            mode=(--kubernetes-node-worker-test "$GH_NODE_TEST_BINARY")
+          fi
           sudo -n python3 -B tests/firecracker_guest_contract.py \
             --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" \
             --image "$NODE_IMAGE" --owner "$NODE_OWNER" --kind "$scratch/kind" \
-            --kubernetes-node-worker-test "$GH_NODE_TEST_BINARY" \
+            "${mode[@]}" \
             --output "$PWD/evidence/kubernetes-firecracker-native.json"
       - name: Verify removal of the exact fixture image
         if: always()
@@ -89,6 +117,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && steps.hardware.outcome != 'skipped'
         with:
-          name: kubernetes-firecracker-native
+          name: ${{ inputs.public_gateway && 'kubernetes-firecracker-public' || 'kubernetes-firecracker-native' }}
           path: evidence/kubernetes-firecracker-native.json
           if-no-files-found: error
