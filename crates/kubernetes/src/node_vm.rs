@@ -12,6 +12,7 @@ use k8s_openapi::{
     apimachinery::pkg::api::resource::Quantity,
 };
 use kube::{Api, Client, api::ObjectMeta};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -24,6 +25,12 @@ const POOL_LABEL: &str = "goldenhoop.io.node-restriction.kubernetes.io/firecrack
 const SUBMISSION_LABEL: &str = "goldenhoop.io/vm-submission";
 const HOLDER: &str = "reservation";
 
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    feature = "node-firecracker"
+))]
+pub(crate) mod native;
 #[cfg(test)]
 mod tests;
 
@@ -48,7 +55,8 @@ pub struct NodeVmScope {
     pub eligible_nodes: BTreeMap<String, Uuid>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeVmIntent {
     pub sandbox: Uuid,
     pub submission: Uuid,
@@ -61,7 +69,8 @@ pub struct NodeVmIntent {
 
 /// Scheduling evidence only. The pinned node service still has to check its
 /// local node identity, boot epoch, actual KVM and host capacity before start.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NodeVmPlacement {
     pub installation: Uuid,
     pub sandbox: Uuid,

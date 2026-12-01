@@ -13,6 +13,7 @@ use tokio::{
     sync::{Mutex, RwLock},
 };
 mod checkpoints;
+mod fixed_boot;
 mod initial_boot;
 pub(super) mod managed_volumes;
 mod memory_probe;
@@ -96,6 +97,8 @@ fn unavailable(error: impl std::fmt::Display) -> ApiError {
     error.retryable = false;
     error
 }
+
+const VM_HOST_MEMORY_OVERHEAD: u64 = VM_HOST_MEMORY_OVERHEAD_MIB as u64 * MIB;
 pub(super) fn native_handle(installation: Uuid, sandbox: Uuid, generation: Uuid) -> RuntimeHandle {
     RuntimeHandle {
         sandbox_id: sandbox,
@@ -559,7 +562,7 @@ impl NativeEngine {
         let mut cpu = u64::from(resources.cpu_millis);
         let mut memory = resources
             .memory_bytes
-            .checked_add(256 * MIB + super::manager::memory_budget(&self.inner.cfg))
+            .checked_add(VM_HOST_MEMORY_OVERHEAD + super::manager::memory_budget(&self.inner.cfg))
             .ok_or_else(|| invalid("native reservation overflow"))?;
         if let Some(policy) = &self.inner.cfg.prepared_images {
             memory = memory
@@ -575,7 +578,7 @@ impl NativeEngine {
                     .ok_or_else(|| invalid("native CPU reservation overflow"))?;
                 memory = memory
                     .checked_add(record.resources.memory_bytes)
-                    .and_then(|n| n.checked_add(256 * MIB))
+                    .and_then(|n| n.checked_add(VM_HOST_MEMORY_OVERHEAD))
                     .ok_or_else(|| invalid("native memory reservation overflow"))?;
                 count = count
                     .checked_add(1)

@@ -12,6 +12,13 @@ use super::*;
 #[tokio::test]
 #[ignore = "requires an owned, disposable two-node kind cluster"]
 async fn real_kind_places_only_on_the_registered_node() {
+    let client = fixture_client().await;
+    tokio::time::timeout(Duration::from_secs(90), verify(client))
+        .await
+        .unwrap();
+}
+
+pub(super) async fn fixture_client() -> Client {
     let context = env::var("GH_VM_FIXTURE_CONTEXT").unwrap();
     assert!(context.starts_with("kind-gh-m5-vm-"));
     let kubeconfig = Kubeconfig::read_from(env::var("GH_VM_FIXTURE_KUBECONFIG").unwrap()).unwrap();
@@ -25,10 +32,7 @@ async fn real_kind_places_only_on_the_registered_node() {
         .unwrap();
     assert_eq!(config.cluster_url.host(), Some("127.0.0.1"));
     crate::reservation::configure_kube_tls();
-    let client = Client::try_from(config).unwrap();
-    tokio::time::timeout(Duration::from_secs(90), verify(client))
-        .await
-        .unwrap();
+    Client::try_from(config).unwrap()
 }
 
 async fn verify(client: Client) {

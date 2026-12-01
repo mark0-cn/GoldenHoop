@@ -34,17 +34,30 @@ kubeconfig and a digest-pinned image present on both nodes. Set
 The fixture temporarily changes scheduling on both nodes and creates a
 namespace. Delete the owned cluster and kubeconfig after either result.
 
-The next boundary is a journal that remembers the original reserved side
-effect before sending it to the pinned node worker. The worker must
-verify the original Pod, node and boot epoch, and check native capacity
-before asking its local manager to start. An uncertain reply leaves the
-original placement pinned for recovery. A lost or replaced Node, an
-absent Pod or a failed lookup cannot report collection or authorize
-starting the same generation elsewhere. The native receipt must confirm
-that the original guest and its host resources are gone before ownership
-can be released.
+With the private `node-firecracker` feature, install
+`crates/kubernetes/src/node_vm/native/journal-v1.sql` on the scoped,
+writable PostgreSQL database. The journal commits the first original
+placement and one stable submission identity before the node may start.
+It also pins the node's native manager configuration and private data
+directory identity. The worker checks the current reservation and its
+local Linux boot ID and actual KVM before forwarding the fixed-image
+request. The existing jailer manager applies its host quotas and owns the
+guest's absolute lifetime.
 
-Placement alone does not publish a runtime profile. Public acceptance
-requires a real Firecracker boot through the assigned node, guest command
-and file round trips, worker takeover without duplicate execution, and
-original VM collection after explicit deletion and TTL expiry.
+The original node can recover a boot whose reply was lost using that same
+submission. The approach preserves native ownership by UID, as
+[KubeVirt's node reconciliation](https://github.com/kubevirt/kubevirt/blob/main/pkg/virt-handler/vm.go)
+does when an identical object name appears with a different UID.
+Collection after a stop decision does not depend on finding a live Pod.
+The manager confirms the original journal and physical absence, or
+durably fences the original submission under the same launch mutex before
+reporting that it never started. PostgreSQL stores that receipt before
+the boot is closed. Neither pathway authorizes placement on another node.
+
+The [private hardware workflow](https://github.com/mark0-cn/GoldenHoop/actions/workflows/kubernetes-firecracker-native.yml)
+exercises the scheduler, PostgreSQL journal, local KVM, guest command and
+files, original native process recovery and explicit/TTL collection.
+This entry point is a trusted node library. The scoped controller,
+authenticated dispatch, Pod release and public runtime acceptance are
+tracked separately. Only a verified public lifecycle can publish the
+runtime profile.

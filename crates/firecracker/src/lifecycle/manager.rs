@@ -197,6 +197,7 @@ fn deadline(call: &DriverCall) -> Duration {
         | DriverCall::RootfsBoot { .. }
         | DriverCall::RootfsPin { .. } => 150,
         DriverCall::Remove { .. }
+        | DriverCall::CollectFixedBoot { .. }
         | DriverCall::CheckpointRestoreCollect { .. }
         | DriverCall::RootfsBootCollect { .. }
         | DriverCall::RootfsPinClose { .. } => 45,
@@ -247,6 +248,28 @@ impl FirecrackerDriver {
             sandbox: sandbox.clone(),
             request: request.clone(),
             attachments,
+        })
+        .await
+    }
+    pub async fn fixed_boot_handle(
+        &self,
+        sandbox: &Sandbox,
+        request: &CreateSandbox,
+    ) -> std::result::Result<Option<RuntimeHandle>, ApiError> {
+        self.call(DriverCall::FixedBootHandle {
+            sandbox: sandbox.clone(),
+            request: request.clone(),
+        })
+        .await
+    }
+    pub async fn collect_fixed_boot(
+        &self,
+        sandbox: &Sandbox,
+        request: &CreateSandbox,
+    ) -> std::result::Result<super::FixedBootClosure, ApiError> {
+        self.call(DriverCall::CollectFixedBoot {
+            sandbox: sandbox.clone(),
+            request: request.clone(),
         })
         .await
     }
@@ -1404,6 +1427,12 @@ async fn dispatch(
                 .observe_initial_boot_closure(&sandbox, &request, attachments)
                 .await?,
         ),
+        DriverCall::FixedBootHandle { sandbox, request } => {
+            serde_json::to_value(engine.fixed_boot_handle(&sandbox, &request).await?)
+        }
+        DriverCall::CollectFixedBoot { sandbox, request } => {
+            serde_json::to_value(engine.collect_fixed_boot(&sandbox, &request).await?)
+        }
         DriverCall::Inspect { handle } => serde_json::to_value(engine.inspect(&handle).await?),
         DriverCall::Remove { handle } => {
             engine.remove(&handle).await?;

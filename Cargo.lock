@@ -1530,6 +1530,7 @@ dependencies = [
  "clap",
  "futures-util",
  "goldenhoop-core",
+ "goldenhoop-firecracker",
  "goldenhoop-protocol",
  "goldenhoop-runtime",
  "hex",

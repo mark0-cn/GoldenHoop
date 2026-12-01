@@ -46,6 +46,20 @@ use std::{
 use uuid::Uuid;
 
 pub const PROFILE: &str = "local-firecracker";
+pub const FIXED_BOOT_BINDING_KEY: &str = "goldenhoop.io/node-vm-binding";
+/// Per-VM host memory reserved above the configured guest RAM.
+pub const VM_HOST_MEMORY_OVERHEAD_MIB: u32 = 256;
+
+/// Manager evidence for a fixed-image boot whose dispatch response can be lost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FixedBootClosure {
+    UnstartedFenced,
+    NativeCollected {
+        closure: goldenhoop_runtime::InitialBootClosure,
+    },
+}
+
 pub(crate) const MIB: u64 = 1024 * 1024;
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub(crate) fn invalid(message: impl Into<String>) -> io::Error {
@@ -577,6 +591,14 @@ pub enum DriverCall {
         request: CreateSandbox,
         attachments: Vec<goldenhoop_runtime::volumes::ManagedVolumeAttachment>,
     },
+    FixedBootHandle {
+        sandbox: Sandbox,
+        request: CreateSandbox,
+    },
+    CollectFixedBoot {
+        sandbox: Sandbox,
+        request: CreateSandbox,
+    },
     Inspect {
         handle: goldenhoop_runtime::RuntimeHandle,
     },
@@ -759,6 +781,12 @@ pub async fn run_driver_call(config: PathBuf, request: PathBuf) -> Result<serde_
                     .await?,
             )
             .unwrap(),
+            DriverCall::FixedBootHandle { sandbox, request } => {
+                serde_json::to_value(driver.fixed_boot_handle(&sandbox, &request).await?).unwrap()
+            }
+            DriverCall::CollectFixedBoot { sandbox, request } => {
+                serde_json::to_value(driver.collect_fixed_boot(&sandbox, &request).await?).unwrap()
+            }
             DriverCall::Inspect { handle } => {
                 serde_json::to_value(driver.inspect(&handle).await?).unwrap()
             }

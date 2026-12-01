@@ -55,6 +55,15 @@ pub use node_exec::{NodeCommand, NodeExecError, NodeExit, execute_on_node};
 pub use node_route::KataNodeConfiguration;
 #[cfg(target_os = "linux")]
 pub use node_route::{NodeInventory, NodeRoute, NodeRouter, NodeWorker, RouteError};
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    feature = "node-firecracker"
+))]
+pub use node_vm::native::{
+    NODE_VM_JOURNAL_SCHEMA, NodeVmBoot, NodeVmJournal, NodeVmPhase, NodeVmRecord, NodeVmWorker,
+    NodeVmWorkerError,
+};
 pub use node_vm::{NodeVmIntent, NodeVmPlacement, NodeVmPlacementError, NodeVmScope};
 #[cfg(target_os = "linux")]
 pub use operator::run_operator_with_node_router;
