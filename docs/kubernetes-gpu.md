@@ -40,6 +40,25 @@ device to the init guard. The operator's readback rejects a Pod whose
 device request was removed. No allocated Pods or fixtures remained. This
 exercise used no GPU-enabled kubelet.
 
+The opt-in `nvidia-agent` target in the agent Dockerfile installs
+`/usr/local/libexec/goldenhoop-nvidia-probe` from this source on Linux
+x86-64 with glibc. Pin the resulting image digest as the scoped agent
+image. The probe uses the fixed CUDA library supplied by NVIDIA CDI. Use
+`cdi-cri` device assignment and leave `CUDA_VISIBLE_DEVICES` unset so an
+environment filter cannot hide extra devices from the check.
+
+The probe takes `--devices <count> --challenge <32 lowercase hex digits>`.
+On a positive request it checks the numbered NVIDIA character devices,
+enumerates CUDA, and runs a small kernel for each device. A readback must
+replace a different value written into device memory before the launch.
+Every CUDA allocation, module and context must close before the process
+reports the challenge and per-device results. The procedure follows the
+[NVIDIA Driver API sample](https://github.com/NVIDIA/cuda-samples/blob/master/cpp/0_Introduction/vectorAddDrv/README.md)
+of launching and synchronizing a kernel before validating its copied
+result. A count of zero checks that no NVIDIA device entries are exposed.
+The negative and count-change cases ran in an isolated Linux container
+without GPU devices. The positive hardware path still needs a live gate.
+
 The deployment gate must record all of the following with the original
 allocation, Pod, container and runtime identities:
 

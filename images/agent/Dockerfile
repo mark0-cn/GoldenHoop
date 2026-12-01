@@ -49,6 +49,19 @@ ENTRYPOINT ["/usr/local/bin/goldenhoop-agent", "serve"]
 FROM agent-environment AS agent-base
 COPY --from=build /goldenhoop-agent /usr/local/bin/goldenhoop-agent
 
+# The opt-in probe uses the glibc CUDA driver supplied by the node's CDI setup.
+FROM build AS nvidia-probe-build
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,id=goldenhoop-rust-target,target=/src/target \
+    test "$(uname -m)" = x86_64 \
+    && cargo build --locked --release -p goldenhoop-agent --example nvidia_probe \
+    && install -m 0555 /src/target/release/examples/nvidia_probe /goldenhoop-nvidia-probe
+
+FROM agent-base AS nvidia-agent
+LABEL dev.goldenhoop.gpu-probe="nvidia-v1"
+COPY --from=nvidia-probe-build --chmod=0555 /goldenhoop-nvidia-probe /usr/local/libexec/goldenhoop-nvidia-probe
+
 FROM agent-base AS microvm-rootfs
 LABEL dev.goldenhoop.microvm="rootfs"
 COPY --from=build /goldenhoop-init /sbin/goldenhoop-init
