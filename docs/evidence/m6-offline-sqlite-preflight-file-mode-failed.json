@@ -1,0 +1,86 @@
+{
+  "scope": "actual Rust preflight on pinned historical DDL; no runtime upgrade",
+  "baseline_commit": "dc4a263a4be00a7456a02911f14e927c36972f9a",
+  "checkout_base_commit": "03c8fc191cc3d7d3dbf6538c76b0ad8192796f22",
+  "binary_sha256": "ee86d89d438ad9cda5811547a96184a84b1284c74343e22f9087d45ce8f32c8d",
+  "sqlite_version": "3.40.1",
+  "cases": [
+    "original_worker_lock_fences_preparation",
+    "other_installation_identity_refused",
+    "wrong_source_schema_refused",
+    "output_collision_preserved",
+    "live_sandbox_requires_drain",
+    "real_wal_requires_recovery_with_previous_version",
+    "real_sql_migration_failure_does_not_publish_or_modify_source"
+  ],
+  "result": "failed",
+  "cleanup": "complete",
+  "source_files_sha256": {
+    "Cargo.lock": "2faa45feb96f39d5b62241fc5537ef4ff13cf59235983c7ea36cee34bdfbfb65",
+    "crates/control/Cargo.toml": "c2997222cd046bf69cee105fb32719815c2caa285ba8bcb91c1311d0f5970c20",
+    "crates/control/src/main.rs": "ebfa373c80e304e2a8d39f2f81cbbe4617791c2ac6a2abfa9acadeebf61b92c3",
+    "crates/control/src/upgrade.rs": "cd7c26d8d2db8943bbb9759d6d943d1460f219f076e69d88409c6e1653bcfdb2",
+    "crates/store/src/lib.rs": "8b3708da888113c1ecd7d3a301e7f1ecfeb5a715c2712666789460413694aa0b",
+    "tests/sqlite_upgrade_contract.py": "ae935dc489b206c4d59becc4e25cd8df081312e7fd34983349c90399a83164fa"
+  },
+  "baseline_schema_sources": {
+    "crates/store/src/schema.sql": "96c54a8d0b8b42cd7a09913f443bebcec825267f3db82ba1d778119bd97c477d",
+    "crates/store/src/schema-v2.sql": "50b6f65599e42a49f5fd6e574ceaa4b7bac7a178bc2c623e9287fa660ccd4f82",
+    "crates/store/src/schema-v3.sql": "d49f16f19fb14fc7b8c0273cddf454a6327a11078a00f449f31453323f192777",
+    "crates/store/src/schema-v4.sql": "f0c75cb6096821af5bf8f2fcf4959d9eb69ec6aae5d1253cdd111351600ad270",
+    "crates/store/src/schema-v5.sql": "1968bf67cf9b2bb8b0ecb1ae9b43cfa7cd597f6090943d35c37286c26d424e16",
+    "crates/store/src/schema-v6.sql": "f7e9f0eb4d324875e4293cf379298f7454d6b3594d87a565cf27725bb65fccf2",
+    "crates/store/src/schema-v7.sql": "3222e71d2f958dbb1e7ef94cf0d9d7f3ec2a1138d485b748cb0d7f0ec69dcab5",
+    "crates/store/src/schema-v8.sql": "e2765701811f41d3972514974a3242d3b0fdaad0fd97d58de469fa0a9474fadf",
+    "crates/store/src/schema-v9.sql": "c4e15816ff2fb85d85a43b3e459006c9b8e1518a7276b1519079cb851f1e8768",
+    "crates/store/src/schema-v10.sql": "b6bab8e8153e25c2d038e7902f214f216e310d49e7cdac660e4f46aa8d0803c6",
+    "crates/store/src/schema-v11.sql": "831acc868eaaa745a97bd0e49718cdc3add6d8f9e522465c8bf7be60fccff268",
+    "crates/store/src/schema-v12.sql": "0e71e43c33e374994403cecb7967c3b5fd711e79264e844c7b02e1102a530b87",
+    "crates/store/src/schema-v13.sql": "8bfc7c6b13ea09568443d58735c9f6579bf98da41aa08d8b4ce11e576ce698e8",
+    "crates/store/src/schema-v14.sql": "f71f09d39d761aa3d6e697b3462c26936042d8ca924ad6b9a60202b5e95e39b8",
+    "crates/store/src/schema-v15.sql": "aa5727adf2d1cecdadcee44be2e18a55856b89816839114361140dae8c69453e",
+    "crates/store/src/schema-v16.sql": "a469242262be494e6ff9d5c510d01b333e2a713d613455239c81899332f24166",
+    "crates/store/src/schema-v17.sql": "6e7077fdec7301c21e316f9d265483f9c0c818cc321f742a3a1b2ffdd435ccd6",
+    "crates/store/src/schema-v18.sql": "1772df76ed2aed5ae517d29e4cfe972a51dd1d228abdf285e5b2a6df8fbb28d1",
+    "crates/store/src/schema-v19.sql": "0be745458c86fc3d218f33df2d669d3f1e18ff7347d33ef8335607667526006f",
+    "crates/store/src/schema-v20.sql": "b56643fcbe6cca6ef4588d801a3cd1ebeb59b7c20c98b168851848d3a9ada832",
+    "crates/store/src/schema-v21.sql": "8bb48d6d7c3545d58b3c91828971f8696e28515fe02075149bb8fc6735ddb4ff",
+    "crates/store/src/schema-v22.sql": "87d9b4284a79d926e421e4794624466cda023dfe81bfa2af19d2d16b3bdd4a0b",
+    "crates/store/src/schema-v23.sql": "32dfeb943639994c22307bc56d49dde4d4cdf32e748ad8c3bcda9da888c465d2",
+    "crates/store/src/schema-v24.sql": "de15865b506b55d6e6ef2f116dc44cdb598415f2881c5e7b84bcea36c07a3c77",
+    "crates/store/src/schema-v25.sql": "728726d15c9e3540a57830f96159543e6e75eedcce4c1a65e72ee6ec09e7b082",
+    "crates/store/src/schema-v26.sql": "eda5a35cf7601d238038e33d70a3dca7633ae8ecdf84a19757bd0ed5af276f51",
+    "crates/store/src/schema-v27.sql": "80edb7bd323a560fc0a9f9d114bf056c18275fc889c0f52550a751b874c1ed03",
+    "crates/store/src/schema-v28.sql": "140410f0006adcf3f1ad3c9067ee001c3aa2d960cadaa922a8fbd78886821e31",
+    "crates/store/src/schema-v29.sql": "3cbd6155b4d63e4b91c12dbd3d708a384263af1430154182c26abd93d7f69b43"
+  },
+  "installation": "17e2ffff-2630-449f-b442-87592339fed4",
+  "retained_subjects": {
+    "sandbox": "f8a105ad-836e-4fe4-915f-06dd1a8f28af",
+    "operation": "c28c1edf-c0d4-4e5a-af7a-748977845dcf",
+    "artifact": "14773430-d5fb-4c52-8792-a9c1d647e9d5",
+    "volume": "628e1581-5f40-447f-9038-705d866a15c9",
+    "generation": "561ad2f6-8afe-44cb-9223-5a9b718fee94",
+    "creation": "244e34ba-bea0-4b85-9b8e-5bfbf7ec87ce"
+  },
+  "published_access_modes": {
+    "upgrade": "0o755",
+    "upgrade.json": "0o600",
+    "migrated.sqlite3": "0o600",
+    "backup.sqlite3": "0o600"
+  },
+  "error": "{'upgrade': '0o755', 'upgrade.json': '0o600', 'migrated.sqlite3': '0o600', 'backup.sqlite3': '0o600'}",
+  "failure_site": [
+    {
+      "file": "sqlite_upgrade_contract.py",
+      "line": 159,
+      "function": "main"
+    },
+    {
+      "file": "sqlite_upgrade_contract.py",
+      "line": 129,
+      "function": "exercise"
+    }
+  ],
+  "local_fixture_container_absent": true
+}

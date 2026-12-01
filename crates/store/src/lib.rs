@@ -258,6 +258,9 @@ async fn reserve(
     ))
 }
 
+/// Latest SQLite metadata format written by this build.
+pub const SQLITE_SCHEMA_VERSION: u32 = 31;
+
 impl Store {
     pub async fn open(path: &Path) -> Result<Self, ApiError> {
         if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
@@ -541,7 +544,7 @@ impl Store {
                 .await
                 .map_err(db)?;
         let version: u32 = version.parse().map_err(|_| internal())?;
-        if !(1..=31).contains(&version) {
+        if !(1..=SQLITE_SCHEMA_VERSION).contains(&version) {
             return Err(ApiError::new(
                 ErrorCode::UnsupportedCapability,
                 "database schema version is unsupported",

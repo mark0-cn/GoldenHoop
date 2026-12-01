@@ -1,5 +1,19 @@
 # Progress
 
+The Linux [offline SQLite upgrade preflight](single-host-upgrade.md)
+now verifies a private migrated copy and publishes a hashed source
+backup and receipt. The [local run](evidence/m6-offline-sqlite-29-to-31-local.json)
+uses the pinned M4 schema and preserves exact sandbox, operation,
+idempotency, artifact and volume rows while advancing 29 to 31. It
+refuses an active original worker, an actual WAL, a mismatched source
+and live sandboxes. A conflicting schema step fails without modifying
+the original or publishing output. The [first mode failure](evidence/m6-offline-sqlite-preflight-file-mode-failed.json)
+exposed the Rust tempfile library's default directory mode; the tool
+now creates its scratch directory with mode 0700. The dedicated cloud
+check also tests interruption after migration and before publication.
+Installed version changes and backing-byte preservation are still
+separate acceptance work.
+
 The [installed Linux package and benchmark run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46633913057)
 passed on `03c8fc1`. The [functional receipt](evidence/m6-installed-gvisor-46633913057.json)
 matches 12 inputs and proves real gVisor command execution, API/worker

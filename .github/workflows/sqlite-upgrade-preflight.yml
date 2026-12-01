@@ -1,0 +1,48 @@
+name: Offline SQLite upgrade preflight
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'codex/m6-installation-*'
+    paths:
+      - '.github/workflows/sqlite-upgrade-preflight.yml'
+      - 'crates/control/src/upgrade.rs'
+      - 'tests/sqlite_upgrade_contract.py'
+permissions:
+  contents: read
+env:
+  CARGO_BUILD_JOBS: 2
+  M6_BASELINE: dc4a263a4be00a7456a02911f14e927c36972f9a
+jobs:
+  sqlite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Fetch the exact accepted source schema
+        run: git fetch --no-tags --depth=1 origin "$M6_BASELINE"
+      - name: Build the release-mode upgrade preparation command
+        run: |
+          cargo clippy --locked -p goldenhoop-control --all-targets -- -D warnings
+          cargo build --locked --release -p goldenhoop-control --bin goldenhoopd
+      - name: Observe the original data, refusal paths and migrated copy
+        id: exercise
+        run: |
+          if ! command -v strace; then
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends strace
+          fi
+          python3 -B tests/sqlite_upgrade_contract.py --binary target/release/goldenhoopd \
+            --source-commit "$GITHUB_SHA" --interruption-check --output evidence/sqlite-upgrade-preflight.json
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.exercise.outcome != 'skipped'
+        with:
+          name: sqlite-upgrade-preflight
+          path: evidence/sqlite-upgrade-preflight.json
+          if-no-files-found: error

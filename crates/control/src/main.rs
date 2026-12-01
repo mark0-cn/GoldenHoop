@@ -11,6 +11,8 @@ use std::io::Read;
 
 mod metadata;
 mod service;
+#[cfg(target_os = "linux")]
+mod upgrade;
 use metadata::{Metadata, MetadataOptions};
 
 #[derive(Clone, clap::ValueEnum)]
@@ -114,6 +116,16 @@ enum Role {
     VaultInit {
         path: PathBuf,
     },
+    /// Verify an offline SQLite upgrade in a new private directory.
+    #[cfg(target_os = "linux")]
+    PrepareSqliteUpgrade {
+        #[arg(long)]
+        installation: uuid::Uuid,
+        #[arg(long)]
+        from_schema: u32,
+        #[arg(long)]
+        output: PathBuf,
+    },
     Api {
         #[arg(long, default_value = "127.0.0.1:8080")]
         bind: SocketAddr,
@@ -169,6 +181,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let metadata = args.metadata.select();
     match args.command {
+        #[cfg(target_os = "linux")]
+        Role::PrepareSqliteUpgrade {
+            installation,
+            from_schema,
+            output,
+        } => {
+            if args.systemd_notify || args.credential_key_file.is_some() {
+                return Err(
+                    "offline preparation does not accept service or credential options".into(),
+                );
+            }
+            let path = metadata
+                .sqlite_path()
+                .ok_or("SQLite metadata is required")?;
+            let receipt = upgrade::prepare(path, &output, installation, from_schema).await?;
+            println!("{}", serde_json::to_string(&receipt)?);
+        }
         Role::VaultInit { path } => {
             if args.systemd_notify {
                 return Err(
