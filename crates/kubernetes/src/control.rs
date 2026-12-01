@@ -67,6 +67,7 @@ pub struct ReservationRequest {
     pub supervised_agent: bool,
     pub host_task_limit: Option<u32>,
     pub volume_mounts: Vec<crate::KubernetesVolumeMount>,
+    pub gpu_count: Option<u32>,
 }
 
 /// Persist this prepared intent before sending its single dispatch. Recover
@@ -113,6 +114,7 @@ impl AllocationIntent {
             || !digest_pinned(&self.spec.image)
             || (self.spec.supervised_agent && !self.spec.confirm_native_exit)
             || !self.spec.valid_host_task_limit()
+            || !self.spec.valid_gpu(scope)
             || !crate::reservation::valid_volume_mounts(&self.spec, scope)
             || !(1..=9_007_199_254_740_991).contains(&self.spec.generation)
             || !(1..=64_000).contains(&self.spec.cpu_millis)
@@ -214,6 +216,7 @@ impl ControlReservations {
                 host_task_limit: request.host_task_limit,
                 guest_task_limit,
                 volume_mounts: request.volume_mounts,
+                gpu_count: request.gpu_count,
                 image: request.image,
                 cpu_millis: request.cpu_millis,
                 memory_mib: request.memory_mib,
@@ -228,12 +231,15 @@ impl ControlReservations {
 
     /// Submit exactly one create after proving the installation's active
     /// admission. A missing or lost response never triggers another create.
-    /// Mounted and Kata allocations must go through the durable journal.
+    /// Mounted, GPU and Kata allocations must go through the durable journal.
     pub async fn submit_once(
         &self,
         intent: &AllocationIntent,
     ) -> Result<AllocationObservation, ControlError> {
-        if !intent.spec.volume_mounts.is_empty() || intent.spec.isolation == Isolation::Kata {
+        if !intent.spec.volume_mounts.is_empty()
+            || intent.spec.isolation == Isolation::Kata
+            || intent.spec.gpu_count.is_some()
+        {
             return Err(ControlError::Intent);
         }
         let proposed = Box::pin(self.verify_submission(intent)).await?;

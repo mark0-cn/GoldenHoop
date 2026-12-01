@@ -365,6 +365,7 @@ fn request(image: &str, mount: KubernetesVolumeMount) -> ReservationRequest {
         supervised_agent: true,
         host_task_limit: Some(256),
         volume_mounts: vec![mount],
+        gpu_count: None,
     }
 }
 

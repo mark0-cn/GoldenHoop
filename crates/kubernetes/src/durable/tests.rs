@@ -50,6 +50,7 @@ pub(crate) async fn verify(
         supervised_agent: false,
         host_task_limit: None,
         volume_mounts: Vec::new(),
+        gpu_count: None,
     };
     let fenced = verify_preparation_fence(&left, &right, &request).await;
     let fenced_name = format!("ghp-{}", fenced.sandbox_id.simple());
@@ -369,6 +370,7 @@ async fn real_postgres_fences_unopened_generation() {
             (kata_class.into(), Uuid::new_v4().to_string()),
         ]
         .into(),
+        gvisor_nvidia: None,
         gvisor_loopback: Some(crate::GvisorLoopback {
             runtime_class: class.into(),
             guard_image: image.clone(),
@@ -398,6 +400,7 @@ async fn real_postgres_fences_unopened_generation() {
         supervised_agent: false,
         host_task_limit: None,
         volume_mounts: Vec::new(),
+        gpu_count: None,
     };
     let key = verify_preparation_fence(&left, &right, &request).await;
     let kata = ReservationRequest {

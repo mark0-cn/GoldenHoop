@@ -38,6 +38,8 @@ const OWNERSHIP_IMMUTABLE: &str = "GoldenHoop reservation ownership cannot chang
 const EXIT_HOLD_REQUIRED: &str = "GoldenHoop native exit requires its original Pod hold";
 const AGENT_SHAPE_REQUIRED: &str = "GoldenHoop agent requires its approved supervisor shape";
 const KATA_GUARD_REQUIRED: &str = "GoldenHoop Kata reservation requires its pinned startup guard";
+pub(crate) const GPU_SHAPE_REQUIRED: &str =
+    "GoldenHoop GPU devices require the scoped gVisor workload";
 
 fn policy_name(scope: &Scope) -> String {
     format!(
@@ -286,6 +288,7 @@ fn reservation_admission(scope: &Scope, dedicated: bool) -> Result<Value, Reconc
             }]),
             validations: Some(vec![
                 deny(gate_rule, GATE_REQUIRED),
+                deny(crate::gpu::pod_gpu_rule(scope, &marker, &agent), GPU_SHAPE_REQUIRED),
                 deny(format!(
                         "request.namespace == {namespace} &&
                      ({}) &&

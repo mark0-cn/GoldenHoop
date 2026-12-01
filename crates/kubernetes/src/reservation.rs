@@ -24,6 +24,7 @@ use serde_json::json;
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::gpu::{NVIDIA_GPU, NVIDIA_POOL_LABEL, NVIDIA_POOL_VALUE, has_nvidia_pool};
 use crate::guard::{
     GvisorLoopback, KataDetached, LOOPBACK_HANDLER, init_container, kata_init_container,
 };
@@ -129,6 +130,9 @@ pub struct AllocationSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 8))]
     pub volume_mounts: Vec<crate::KubernetesVolumeMount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 16))]
+    pub gpu_count: Option<u32>,
     pub image: String,
     #[schemars(range(min = 1, max = 64000))]
     pub cpu_millis: u32,
@@ -137,6 +141,28 @@ pub struct AllocationSpec {
 }
 
 impl AllocationSpec {
+    pub(crate) fn valid_gpu(&self, scope: &Scope) -> bool {
+        self.gpu_count.is_none_or(|count| {
+            self.isolation == Isolation::Gvisor
+                && self.activate
+                && self.confirm_native_exit
+                && self.supervised_agent
+                && self.host_task_limit.is_some()
+                && self.submission_id.is_some_and(|id| !id.is_nil())
+                && scope
+                    .gvisor_nvidia
+                    .as_ref()
+                    .is_some_and(|gpu| gpu.allows(count))
+                && scope.gvisor_loopback.as_ref().is_some_and(|gvisor| {
+                    gvisor.runtime_class == self.runtime_class
+                        && self.loopback_guard_image.as_ref() == Some(&gvisor.guard_image)
+                        && scope.runtime_classes.get(&self.runtime_class)
+                            == Some(&self.runtime_class_uid)
+                })
+                && scope.agent_image.as_deref() == Some(self.image.as_str())
+        })
+    }
+
     pub(crate) fn managed_kata(&self) -> bool {
         self.isolation == Isolation::Kata && self.activate && self.confirm_native_exit
     }
@@ -259,11 +285,22 @@ pub fn allocation_crd() -> CustomResourceDefinition {
         .as_mut()
         .and_then(|props| props.get_mut("spec"))
         .expect("PodAllocation derives a spec schema");
-    spec_schema.x_kubernetes_validations = Some(vec![ValidationRule {
-        rule: "self == oldSelf".into(),
-        message: Some("allocation intent is immutable".into()),
-        ..Default::default()
-    }]);
+    spec_schema.x_kubernetes_validations = Some(vec![
+        ValidationRule {
+            rule: "self == oldSelf".into(),
+            message: Some("allocation intent is immutable".into()),
+            ..Default::default()
+        },
+        ValidationRule {
+            rule: "!has(self.gpuCount) || (self.isolation == 'gvisor' && self.activate &&
+                   has(self.submissionId) && has(self.hostTaskLimit) &&
+                   has(self.confirmNativeExit) && self.confirmNativeExit &&
+                   has(self.supervisedAgent) && self.supervisedAgent)"
+                .into(),
+            message: Some("GPU reservations require a supervised gVisor allocation".into()),
+            ..Default::default()
+        },
+    ]);
     schema.x_kubernetes_validations = Some(vec![
         ValidationRule {
             rule: "!(self.spec.isolation != 'kata' && has(self.spec.confirmNativeExit) && self.spec.confirmNativeExit &&
@@ -355,6 +392,8 @@ pub struct Scope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gvisor_loopback: Option<GvisorLoopback>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gvisor_nvidia: Option<crate::GvisorNvidia>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kata_detached: Option<KataDetached>,
     /// Only this administrator-pinned image can run the guest supervisor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -396,6 +435,9 @@ impl Scope {
                 .agent_image
                 .as_ref()
                 .is_some_and(|image| self.gvisor_loopback.is_none() || !digest_pinned(image))
+            || self.gvisor_nvidia.as_ref().is_some_and(|gpu| {
+                !gpu.allows(1) || self.gvisor_loopback.is_none() || self.agent_image.is_none()
+            })
             || self.managed_volumes.as_ref().is_some_and(|volumes| {
                 volumes.validate().is_err()
                     || self.gvisor_loopback.is_none()
@@ -897,6 +939,7 @@ impl Reconciler {
                 && spec.isolation == Isolation::Gvisor
                 && self.scope.agent_image.as_deref() != Some(&spec.image))
             || !spec.valid_guest_agent(&self.scope)
+            || !spec.valid_gpu(&self.scope)
         {
             return Err(ReconcileError::Isolation);
         }
@@ -905,6 +948,7 @@ impl Reconciler {
         if !class.is_some_and(|class| {
             has_uid(&class.metadata, &spec.runtime_class_uid)
                 && class.metadata.deletion_timestamp.is_none()
+                && (!self.scope.pins_nvidia_pool(&spec.runtime_class) || has_nvidia_pool(&class))
                 && if loopback.is_some() {
                     class.handler == LOOPBACK_HANDLER && spec.isolation == Isolation::Gvisor
                 } else {
@@ -951,6 +995,7 @@ struct Intent {
     activation: Option<Activation>,
     confirm_native_exit: bool,
     supervised_agent: bool,
+    nvidia_pool: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1004,6 +1049,7 @@ impl Intent {
             || (spec.supervised_agent && !spec.confirm_native_exit)
             || !spec.valid_host_task_limit()
             || !spec.valid_guest_agent(scope)
+            || !spec.valid_gpu(scope)
             || !valid_volume_mounts(spec, scope)
             || spec
                 .loopback_guard_image
@@ -1030,6 +1076,8 @@ impl Intent {
             }),
             confirm_native_exit: spec.confirm_native_exit,
             supervised_agent: spec.supervised_agent,
+            nvidia_pool: spec.isolation == Isolation::Gvisor
+                && scope.pins_nvidia_pool(&spec.runtime_class),
             labels: BTreeMap::from([
                 (INSTALLATION_LABEL.into(), spec.installation_id.to_string()),
                 (SANDBOX_LABEL.into(), spec.sandbox_id.to_string()),
@@ -1072,10 +1120,13 @@ impl Intent {
         } else {
             format!("{}Mi", spec.memory_mib)
         };
-        let resources = BTreeMap::from([
+        let mut resources = BTreeMap::from([
             ("cpu".into(), Quantity(cpu)),
             ("memory".into(), Quantity(memory)),
         ]);
+        if let Some(count) = spec.gpu_count {
+            resources.insert(NVIDIA_GPU.into(), Quantity(count.to_string()));
+        }
         let mut annotations = BTreeMap::new();
         if let Some(mode) = self.activation {
             annotations.insert(ACTIVATE_ANNOTATION.into(), mode.marker().into());
@@ -1150,6 +1201,9 @@ impl Intent {
             },
             spec: Some(PodSpec {
                 runtime_class_name: Some(spec.runtime_class.clone()),
+                node_selector: self.nvidia_pool.then(|| {
+                    BTreeMap::from([(NVIDIA_POOL_LABEL.into(), NVIDIA_POOL_VALUE.into())])
+                }),
                 scheduling_gates: Some(vec![PodSchedulingGate { name: GATE.into() }]),
                 automount_service_account_token: Some(false),
                 enable_service_links: Some(false),
@@ -1249,6 +1303,16 @@ impl Intent {
             None => false,
         }) && pod.spec.as_ref().is_some_and(|actual| {
             actual.runtime_class_name == requires.runtime_class_name
+                && (!self.nvidia_pool
+                    || (actual
+                        .node_selector
+                        .as_ref()
+                        .and_then(|selector| selector.get(NVIDIA_POOL_LABEL))
+                        .is_some_and(|value| value == NVIDIA_POOL_VALUE)
+                        && actual
+                            .scheduler_name
+                            .as_deref()
+                            .is_none_or(|name| name == "default-scheduler")))
                 && actual.automount_service_account_token == Some(false)
                 && actual.enable_service_links == Some(false)
                 && actual.restart_policy == requires.restart_policy

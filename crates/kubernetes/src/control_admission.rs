@@ -82,7 +82,22 @@ pub fn control_admission(scope: &Scope) -> Result<Value, ReconcileError> {
     let mut profiles = Vec::new();
     if let Some(gvisor) = &scope.gvisor_loopback {
         let guarded = guarded_profile(scope, "gvisor", &gvisor.runtime_class, &gvisor.guard_image);
-        profiles.push(format!("({guarded})"));
+        let gpu =
+            scope
+                .gvisor_nvidia
+                .as_ref()
+                .and_then(|gpu| {
+                    scope.agent_image.as_ref().map(|image| {
+                let image = json!(image);
+                let max_devices = gpu.max_devices;
+                format!(" || (object.spec.gpuCount >= 1 && object.spec.gpuCount <= {max_devices} &&
+                           has(object.spec.hostTaskLimit) && has(object.spec.confirmNativeExit) &&
+                           object.spec.confirmNativeExit && has(object.spec.supervisedAgent) &&
+                           object.spec.supervisedAgent && object.spec.image == {image})")
+            })
+                })
+                .unwrap_or_default();
+        profiles.push(format!("({guarded} && (!has(object.spec.gpuCount){gpu}))"));
     }
     if let Some(kata) = &scope.kata_detached
         && let Some(agent) = &kata.agent
@@ -94,6 +109,7 @@ pub fn control_admission(scope: &Scope) -> Result<Value, ReconcileError> {
             "({guarded} && object.spec.confirmNativeExit && object.spec.supervisedAgent &&
                object.spec.image == {image} && has(object.spec.guestTaskLimit) &&
                object.spec.guestTaskLimit == {limit} && !has(object.spec.hostTaskLimit) &&
+               !has(object.spec.gpuCount) &&
                (!has(object.spec.volumeMounts) || size(object.spec.volumeMounts) == 0))"
         ));
     }

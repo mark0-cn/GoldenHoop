@@ -165,6 +165,7 @@ pub async fn pod_installation_manifests(
         for (name, uid) in &scope.runtime_classes {
             let class = runtimes.get(name).await?;
             if !original(&class.metadata, uid)
+                || (scope.pins_nvidia_pool(name) && !crate::gpu::has_nvidia_pool(&class))
                 || scope.gvisor_loopback.as_ref().is_some_and(|gvisor| {
                     gvisor.runtime_class == *name && class.handler != LOOPBACK_HANDLER
                 })
@@ -172,7 +173,9 @@ pub async fn pod_installation_manifests(
                     kata.runtime_class == *name && class.handler != KATA_QEMU_HANDLER
                 })
             {
-                return Err(prerequisite(format!("RuntimeClass {name} UID or handler")));
+                return Err(prerequisite(format!(
+                    "RuntimeClass {name} UID, handler or node pool"
+                )));
             }
         }
         if let Some(volume) = &scope.managed_volumes {
