@@ -82,7 +82,7 @@ class Install:
         self.report["candidate_files_sha256"] = hashes
         return root
 
-    def prepare(self):
+    def stage_package(self):
         root = self.bundle()
         assert all(absent(path) for path in (BIN, CLI, CFG, STATE, ARTIFACTS, *UNITS.values())), "fresh host paths required"
         assert all(absent(Path("/etc/systemd/system") / unit) for unit in UNITS)
@@ -116,15 +116,22 @@ class Install:
         for name, destination in UNITS.items():
             record_file(destination, (root / "systemd" / name).read_bytes(), 0o644)
             self.units[name] = destination.stat().st_ino
+        self.report["agent_image_id"] = self.image_id
+        return root
+
+    def start_package(self):
         text("systemctl", "daemon-reload")
         self.started = True
         text("systemctl", "start", WORKER, timeout=165)
-        self.report["agent_image_id"] = self.image_id
+
+    def prepare(self):
+        self.stage_package()
+        self.start_package()
 
     def status(self, unit, name):
         return text("systemctl", "show", unit, "--property=" + name, "--value")
 
-    def ready(self, unit, role, previous=0):
+    def ready(self, unit, role, previous=0, *, legacy=False):
         until = time.monotonic() + 100
         while time.monotonic() < until:
             pid = int(self.status(unit, "MainPID"))
@@ -134,13 +141,20 @@ class Install:
                     if line.startswith("{"):
                         event = json.loads(line)
                         if event.get("event") == role + "_started":
-                            assert event["metadata_backend"] == "sqlite"
+                            if legacy:
+                                assert "metadata_backend" not in event, "the pinned legacy event shape differs"
+                            else:
+                                assert event["metadata_backend"] == "sqlite"
                             identity = str(UUID(event["installation_id"]))
                             assert self.installation in (None, identity)
                             self.installation = identity
                             token = self.token.encode()
-                            assert all(token not in Path(f"/proc/{pid}/{field}").read_bytes()
-                                       for field in ("cmdline", "environ"))
+                            assert token not in Path(f"/proc/{pid}/cmdline").read_bytes()
+                            environ = Path(f"/proc/{pid}/environ").read_bytes()
+                            if legacy and role == "api":
+                                assert b"GOLDENHOOP_API_TOKEN=" + token in environ.split(b"\x00")
+                            else:
+                                assert token not in environ
                             if role == "api":
                                 self.address = "http://" + event["address"]
                                 assert re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]*", self.address)

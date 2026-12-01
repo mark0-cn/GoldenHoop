@@ -11,6 +11,10 @@ on:
         type: number
         default: 4
   workflow_call:
+    inputs:
+      installed_upgrade:
+        type: boolean
+        default: false
   push:
     branches:
       - 'codex/m6-installation-*'
@@ -27,10 +31,11 @@ env:
   CARGO_BUILD_JOBS: 2
   GH_HOST_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
   GH_HOST_IMAGE: goldenhoop-host-install-agent:${{ github.run_id }}-${{ github.run_attempt }}
+  GH_HOST_BASELINE: dc4a263a4be00a7456a02911f14e927c36972f9a
 jobs:
   installed:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: ${{ inputs.installed_upgrade && 75 || 55 }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -62,6 +67,21 @@ jobs:
           (cd evidence; sha256sum goldenhoop-host-linux-amd64.tar.gz > goldenhoop-host-linux-amd64.tar.gz.sha256)
           (cd evidence; sha256sum --check goldenhoop-host-linux-amd64.tar.gz.sha256)
           tar -xzf "$archive" -C "$scratch/verified" --no-same-owner
+      - name: Build the exact accepted M4 binary before touching the runner configuration
+        if: inputs.installed_upgrade
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$GH_HOST_BASELINE"
+          test "$(git rev-parse "$GH_HOST_BASELINE^{commit}")" = "$GH_HOST_BASELINE"
+          mkdir "$GH_HOST_SCRATCH/baseline-source"
+          git archive "$GH_HOST_BASELINE" | tar -x --no-same-owner -C "$GH_HOST_SCRATCH/baseline-source"
+          CARGO_TARGET_DIR="$PWD/target" cargo build --locked --release \
+            --manifest-path "$GH_HOST_SCRATCH/baseline-source/Cargo.toml" -p goldenhoop-control --bin goldenhoopd
+          install -m 0755 target/release/goldenhoopd "$GH_HOST_SCRATCH/baseline-goldenhoopd"
+          baseline_sha256=$(sha256sum "$GH_HOST_SCRATCH/baseline-goldenhoopd" | cut -d ' ' -f 1)
+          printf 'GH_HOST_BASELINE_SHA256=%s\n' "$baseline_sha256" >> "$GITHUB_ENV"
+          ! cmp -s "$GH_HOST_SCRATCH/baseline-goldenhoopd" "$GH_HOST_SCRATCH/verified/bin/goldenhoopd"
       - name: Configure the pinned gVisor runtime on the fresh runner
         shell: bash
         run: |
@@ -110,6 +130,7 @@ jobs:
           cache-from: type=gha,scope=goldenhoop-m6-host-agent
           cache-to: type=gha,scope=goldenhoop-m6-host-agent,mode=max,timeout=2m,ignore-error=true
       - name: Require actual installation, authentication, recovery and collection
+        if: ${{ !inputs.installed_upgrade }}
         id: exercise
         shell: bash
         env:
@@ -123,6 +144,17 @@ jobs:
             --benchmark-samples "$GH_HOST_BENCH_SAMPLES" --benchmark-concurrency "$GH_HOST_BENCH_CONCURRENCY" \
             --runner-image "${ImageOS:-}" --runner-image-version "${ImageVersion:-}" \
             --output "$PWD/evidence/single-host-install.json"
+      - name: Upgrade the populated installation and prove rollback and original data retention
+        id: upgrade
+        if: inputs.installed_upgrade
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n python3 -B tests/single_host_version_upgrade_contract.py --bundle "$GH_HOST_SCRATCH/verified" \
+            --source-commit "$GITHUB_SHA" --image "$GH_HOST_IMAGE" --owner "$GH_HOST_OWNER" \
+            --scratch "$GH_HOST_SCRATCH" --baseline-binary "$GH_HOST_SCRATCH/baseline-goldenhoopd" \
+            --baseline-source "$GH_HOST_BASELINE" --baseline-sha256 "$GH_HOST_BASELINE_SHA256" \
+            --output "$PWD/evidence/single-host-version-upgrade.json"
       - name: Restore the original engine config and remove owned staging and image
         if: always() && env.GH_HOST_SCRATCH != ''
         shell: bash
@@ -188,6 +220,12 @@ jobs:
         with:
           name: single-host-benchmark
           path: evidence/single-host-benchmark.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.upgrade.outcome != 'skipped'
+        with:
+          name: single-host-version-upgrade
+          path: evidence/single-host-version-upgrade.json
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: success()

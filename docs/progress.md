@@ -1,5 +1,15 @@
 # Progress
 
+The [installed version-change workflow](single-host-upgrade.md#version-change-acceptance)
+now builds the pinned M4 binary and the candidate separately, and runs
+both against the same fixture's persisted SQLite and artifact storage.
+It requires an old workload and retained artifact, a stopped source,
+pre-admission rollback using the original backup, final candidate start,
+unchanged artifact bytes and a fenced delayed command. The local Linux
+fixture check validated the legacy unit expansion and the actual file
+replacement and restoration, including refusal of a stale inode. The
+same-host gVisor test on the pinned pair remains a separate cloud gate.
+
 The Linux [offline SQLite upgrade preflight](single-host-upgrade.md)
 now verifies a private migrated copy and publishes a hashed source
 backup and receipt. The [local run](evidence/m6-offline-sqlite-29-to-31-local.json)
