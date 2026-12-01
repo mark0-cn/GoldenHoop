@@ -1,5 +1,17 @@
 # Progress
 
+The [focused CSI recheck](https://github.com/mark0-cn/GoldenHoop/actions/runs/46613141131)
+passed on `eaee5db`. The [verified receipt](evidence/m5-kubernetes-gvisor-volumes-46613141131.json)
+matched all 619 source fingerprints. With a real gVisor worker, upstream
+CSI driver and PostgreSQL, it kept the original volume across worker loss,
+read the original bytes through a read-only mount, rejected guest and API
+writes, and withheld deletion while the original holder was present.
+It then confirmed removal of the original claim, backing and owned
+fixtures. The real PostgreSQL store regression passed, as did the SQLite
+volume admission regression and ordinary CI. The first combined run had
+no other failed prerequisite. The same-revision M5 stage remains required
+before merge.
+
 The [focused gVisor volume run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46609047324)
 verified driver registration and reached the public case. The stored
 [failure receipt](evidence/m5-kubernetes-gvisor-volumes-46609047324-failed.json)
