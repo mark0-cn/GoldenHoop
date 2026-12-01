@@ -7,6 +7,7 @@ on:
       - 'codex/m5-kubernetes-lifecycle-*'
     paths:
       - 'tests/kubernetes_stage_csi.py'
+      - 'crates/store/src/volumes/attachments.rs'
 permissions:
   contents: read
 jobs:
