@@ -7,6 +7,18 @@ stage report. GitHub readback confirmed the tag, all nine asset digests,
 and the original report from stage run 46698099497. See the release
 manifest and coverage notes for the tested profiles.
 
+Kubernetes startup now consults the journal before attempting the
+full NVIDIA check. A public GPU reservation that has not settled
+defers new GPU admission while the worker recovers the original
+workload. The PostgreSQL test used actual reservations and verified
+that CPU, a private canary, and an unrelated namespace do not trigger
+the guard. The Linux targets built, and all eight software tests for
+the NVIDIA contracts passed, including the original scheduler receipt
+checks and a real Linux child process isolation check. The [recovery
+contract](kubernetes-gpu.md#device-exhaustion-and-worker-recovery-receipt)
+is ready to run in a dedicated GPU installation; no physical result
+was produced.
+
 The candidate GPU checker can now read the original public sandbox's
 native binding and its durable collection. The public lifecycle contract
 ties those observations, the private hardware check, exact CUDA outputs

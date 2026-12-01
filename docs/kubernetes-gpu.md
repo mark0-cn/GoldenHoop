@@ -118,11 +118,12 @@ is refused. Use the private check to diagnose the cause. The worker also
 requires a public GPU workload's original bound agent to be on that
 configured node before it reports readiness or routes commands.
 
-The check needs the full pool free at startup. Drain existing GPU work
-before starting a worker that must advertise new GPU admission. Existing
-allocations preserve their original journal identity across restart.
-Keep the original scope and node configuration until those allocations
-are collected.
+The check needs the full pool free at startup. If there are public GPU
+reservations that have not settled, the worker skips the full-pool check
+and can recover those workloads through the original journal bindings.
+New GPU admissions remain disabled on that worker. After collection,
+restart it to verify the idle pool and advertise new GPU admission.
+Keep the original scope and node configuration through collection.
 
 The deployment gate must record all of the following with the original
 allocation, Pod, container and runtime identities:
@@ -176,6 +177,43 @@ It also checks invalid device counts and refusal when the request's
 feature ceiling excludes GPU. A failure attempts to collect only the
 sandboxes marked for its run, and writes no passing report.
 
-This receipt covers the public lifecycle on that installation. Restart,
-admission mutation, and device unavailability still need their separate
-evidence for the full GPU release gate.
+This receipt covers the public lifecycle on that installation. Gather
+separate evidence for recovery, device unavailability and admission
+mutation before the GPU release.
+
+### Device exhaustion and worker recovery receipt
+
+Use the same dedicated installation and verified archive. Start only
+the candidate API before this run; the contract starts and stops its
+own worker processes. Provide their S3 artifact settings through the
+normal worker environment and the PostgreSQL URL through its private
+file. The observer kubeconfig needs read access to the original namespace,
+its Pods and its PodAllocation objects.
+
+```sh
+python3 -B tests/kubernetes_nvidia_recovery_contract.py \
+  --archive "$GOLDENHOOP_KUBE_ARCHIVE" --bundle "$GOLDENHOOP_KUBE_BUNDLE" \
+  --revision "$GOLDENHOOP_CANDIDATE_REVISION" \
+  --api-url http://127.0.0.1:8080 --api-pid "$GOLDENHOOP_API_PID" \
+  --token-file "$GOLDENHOOP_TEST_TOKEN_FILE" --postgres-url-file "$GOLDENHOOP_POSTGRES_URL_FILE" \
+  --runtime-config "$GOLDENHOOP_KUBE_CONFIG" --installation "$GOLDENHOOP_INSTALLATION_ID" \
+  --node "$GOLDENHOOP_GPU_NODE" --image "$GOLDENHOOP_NVIDIA_IMAGE_DIGEST" \
+  --observer-kubeconfig "$GOLDENHOOP_OBSERVER_KUBECONFIG" --kube-context "$GOLDENHOOP_KUBE_CONTEXT" \
+  --report "$GOLDENHOOP_GPU_RECOVERY_REPORT"
+```
+
+The contract fills the pool and confirms that a second request retains
+its guarded runtime and device count. Kubernetes must report the second
+Pod as unschedulable for lack of GPU, with no assigned node or running
+container. The contract cancels the waiting request and confirms both
+original Kubernetes objects are gone before it tries a delayed replay.
+
+With the original holder still using the full pool, the contract kills
+only the worker it launched and starts a replacement from the same
+candidate. It checks that the API process stayed put, that new GPU
+requests are refused, and that a new command on the recovered sandbox
+sees the original Pod, container, runtime and GPU UUIDs. Once it
+confirms original collection, it starts a clean worker and checks
+device reuse through a fresh public allocation. The contract stops its
+own worker at the end and writes a passing receipt only if collection
+and process exit are confirmed.

@@ -41,9 +41,9 @@ def read_bounded(path, limit):
     return data
 
 
-def source_files(revision):
+def source_files(revision, extra=()):
     root = Path(__file__).resolve().parents[1]
-    paths = ("tests/kubernetes_nvidia_public_contract.py", "tests/kubernetes_bundle.py")
+    paths = ("tests/kubernetes_nvidia_public_contract.py", "tests/kubernetes_bundle.py", *extra)
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, timeout=10,
                           capture_output=True, check=True).stdout.decode("ascii").strip()
     tracked = subprocess.run(["git", "ls-files", "--error-unmatch", "--", *paths],
@@ -313,18 +313,21 @@ class Contract:
             body["required_capabilities"] = ["gpu"]
         return body
 
-    def trial(self, profile, image, count, expected_devices):
-        body = self.sandbox_request(profile, image, count)
+    def submit(self, body):
         key = str(uuid4())
-        post = "/v1/sandboxes"
-        started = self.api.exchange("POST", post, body, key, status=202)
+        started = self.api.exchange("POST", "/v1/sandboxes", body, key, status=202)
         observed = started["sandbox"]
         sandbox = uuid(observed["id"])
         self.adopt(observed)
-        require(observed.get("gpu_count") == (count or None) and observed["image"] == image,
+        require(observed.get("gpu_count") == body.get("gpu_count") and observed["image"] == body["image"],
                 "public create receipt lost the requested device count or image")
-        operation = self.api.operation(started["operation"], sandbox)
-        inspected = self.api.exchange("GET", post + "/" + sandbox)
+        return sandbox, key, started["operation"]
+
+    def start_trial(self, profile, image, count):
+        body = self.sandbox_request(profile, image, count)
+        sandbox, key, accepted = self.submit(body)
+        operation = self.api.operation(accepted, sandbox)
+        inspected = self.api.exchange("GET", "/v1/sandboxes/" + sandbox)
         require(inspected["id"] == sandbox and inspected["profile"] == PROFILE
                 and inspected["state"] == "running" and inspected.get("gpu_count") == (count or None),
                 "the public worker did not start the exact request")
@@ -333,34 +336,43 @@ class Contract:
         verify_binding(original, **binding_args)
         if count:
             other_count = 2 if count == 1 else 1
-            self.api.exchange("POST", post, dict(body, gpu_count=other_count), key, status=409, code="conflict")
-        execution, receipt, devices = self.execute(sandbox, count)
-        require(devices == expected_devices, "public workload did not receive the verified device set")
+            self.api.exchange("POST", "/v1/sandboxes", dict(body, gpu_count=other_count),
+                              key, status=409, code="conflict")
+        return body, key, sandbox, operation, original
+
+    def finish_trial(self, trial):
+        body, key, sandbox, operation, original = trial
         require(self.checker_json("--observe-sandbox", sandbox) == original, "public native binding changed")
         termination = self.terminate(sandbox)
         collected = self.checker_json("--observe-sandbox", sandbox)
-        verify_binding(collected, original=original, **binding_args)
-        delayed = self.api.exchange("POST", post, body, key, status=202)
+        verify_binding(collected, original=original, sandbox=sandbox, count=body.get("gpu_count", 0),
+                       installation=self.installation, node=self.args.node)
+        delayed = self.api.exchange("POST", "/v1/sandboxes", body, key, status=202)
         require(delayed["sandbox"]["id"] == sandbox and delayed["sandbox"]["state"] == "terminated"
                 and delayed["sandbox"]["cleanup"] == "complete" and delayed["operation"]["id"] == operation["id"]
                 and self.checker_json("--observe-sandbox", sandbox) == collected,
                 "delayed create replay reopened or changed the collected sandbox")
         del self.owned[sandbox]
         self.settled.add(sandbox)
-        return {"createOperation": operation["id"], "execution": execution, "cuda": receipt,
-                "original": original, "terminationOperation": termination, "collected": collected,
+        return {"createOperation": operation["id"], "original": original,
+                "terminationOperation": termination, "collected": collected,
                 "delayedCreateKeptOriginal": True}
 
-    def run(self):
-        processes = self.processes()
+    def ready_profile(self, *, gpu=True):
         health = self.api.exchange("GET", "/healthz")
         require(health["installation_id"] == self.installation and health["worker_ready"],
                 "API is not connected to the candidate installation's ready worker")
         profiles = self.api.exchange("GET", "/v1/profiles")
         (profile,) = (record for record in profiles if record["id"] == PROFILE)
         require(profile["availability"] == "available" and profile["placement"] == "kubernetes"
-                and profile["isolation"] == "gvisor" and {"gpu", "commands"} <= set(profile["capabilities"]),
-                "the candidate gVisor profile has no verified GPU capability")
+                and profile["isolation"] == "gvisor" and "commands" in profile["capabilities"],
+                "the candidate gVisor profile is not ready")
+        require(("gpu" in profile["capabilities"]) == gpu,
+                "the candidate gVisor profile has no verified GPU capability" if gpu
+                else "the replacement worker advertised GPU before the live allocation drained")
+        return profile
+
+    def verified_capacity(self):
         private = self.checker_json(seconds=650)
         require(private["protocol"] == 1 and private["installationId"] == self.installation
                 and private["node"] == self.args.node and private["image"] == self.args.image,
@@ -372,6 +384,19 @@ class Contract:
         for trial, size, expected in (("zero", 0, set()), ("reallocated", count, verified)):
             cuda = private[trial]["cuda"]
             require(verify_cuda(cuda, cuda["challenge"], size) == expected, "private device set changed")
+        return private, count, verified
+
+    def trial(self, profile, image, count, expected_devices):
+        trial = self.start_trial(profile, image, count)
+        execution, receipt, devices = self.execute(trial[2], count)
+        require(devices == expected_devices, "public workload did not receive the verified device set")
+        return {**self.finish_trial(trial), "execution": execution, "cuda": receipt}
+
+    def run(self):
+        processes = self.processes()
+        profile = self.ready_profile()
+        private, count, verified = self.verified_capacity()
+        image = private["image"]
         try:
             request = self.sandbox_request(profile, image, 1)
             for invalid in (0, 17):
