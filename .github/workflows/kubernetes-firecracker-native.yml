@@ -48,6 +48,7 @@ jobs:
             --tag "$NODE_IMAGE" --file images/agent/Dockerfile .
           docker pull postgres:17-bookworm
       - name: Require scheduling, native boot, reconnect, fencing and physical collection
+        id: hardware
         shell: bash
         run: |
           set -euo pipefail
@@ -76,7 +77,7 @@ jobs:
               subprocess.run(["docker", "image", "rm", image], check=True)
           assert not listed()
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.hardware.outcome != 'skipped'
         with:
           name: kubernetes-firecracker-native
           path: evidence/kubernetes-firecracker-native.json

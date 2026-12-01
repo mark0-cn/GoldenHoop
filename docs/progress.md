@@ -17,6 +17,11 @@ replacement-Pod refusal, the late-create fence and original resource
 collection. Its evidence, the authenticated public path and combined
 M5 acceptance remain open.
 
+The [first node-worker job](https://github.com/mark0-cn/GoldenHoop/actions/runs/46587585084)
+stopped at strict lint before running a guest. The journal's idempotent
+state transitions now use empty arms. No hardware conclusion follows
+from the failed job.
+
 Firecracker has a private Kubernetes placement reader. An inert Pod holds
 the host CPU and memory charge; required affinity restricts scheduling to
 registered nodes in the administrator's pool. The receipt pins the

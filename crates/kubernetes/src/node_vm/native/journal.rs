@@ -243,10 +243,7 @@ impl NodeVmJournal {
                     row.phase = NodeVmPhase::Starting
                 }
                 Mutation::Start(_)
-                    if matches!(row.phase, NodeVmPhase::Starting | NodeVmPhase::Ready) =>
-                {
-                    ()
-                }
+                    if matches!(row.phase, NodeVmPhase::Starting | NodeVmPhase::Ready) => {}
                 Mutation::Ready(_, handle)
                     if matches!(row.phase, NodeVmPhase::Starting | NodeVmPhase::Ready) =>
                 {
@@ -261,12 +258,9 @@ impl NodeVmJournal {
                 Mutation::Stop if row.phase != NodeVmPhase::Closed => {
                     row.phase = NodeVmPhase::Collecting
                 }
-                Mutation::Stop => (),
+                Mutation::Stop => {}
                 Mutation::Collect(_)
-                    if matches!(row.phase, NodeVmPhase::Collecting | NodeVmPhase::Closed) =>
-                {
-                    ()
-                }
+                    if matches!(row.phase, NodeVmPhase::Collecting | NodeVmPhase::Closed) => {}
                 Mutation::Closed(_, receipt)
                     if matches!(row.phase, NodeVmPhase::Collecting | NodeVmPhase::Closed) =>
                 {
