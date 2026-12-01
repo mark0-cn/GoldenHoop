@@ -18,7 +18,7 @@ pub struct StoredRootfsRestoration {
 fn conflict(message: &str) -> ApiError {
     ApiError::new(ErrorCode::Conflict, message)
 }
-fn row(value: &sqlx::sqlite::SqliteRow) -> Result<StoredRootfsRestoration, ApiError> {
+fn row(value: &crate::MetadataRow) -> Result<StoredRootfsRestoration, ApiError> {
     let request: RootfsRestoreRequest = decode(value.try_get("request_payload").map_err(db)?)?;
     request.validate_identity()?;
     let r = StoredRootfsRestoration {
@@ -65,11 +65,11 @@ fn row(value: &sqlx::sqlite::SqliteRow) -> Result<StoredRootfsRestoration, ApiEr
     Ok(r)
 }
 pub(super) async fn load(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     target: Uuid,
 ) -> Result<StoredRootfsRestoration, ApiError> {
     row(
-        &sqlx::query("SELECT * FROM rootfs_snapshot_restorations WHERE target_id=?")
+        &sqlx::query("SELECT * FROM rootfs_snapshot_restorations WHERE target_id=$1")
             .bind(target.to_string())
             .fetch_optional(&mut **tx)
             .await
@@ -78,13 +78,13 @@ pub(super) async fn load(
     )
 }
 async fn settle(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     r: &StoredRootfsRestoration,
     state: OperationState,
     error: Option<ApiError>,
 ) -> Result<(), ApiError> {
     let value: String = sqlx::query_scalar(
-        "SELECT payload FROM operations WHERE id=? AND resource_id=? AND kind='snapshot_restore'",
+        "SELECT payload FROM operations WHERE id=$1 AND resource_id=$2 AND kind='snapshot_restore'",
     )
     .bind(r.request.restoration.to_string())
     .bind(r.request.target.id.to_string())
@@ -96,7 +96,7 @@ async fn settle(
         op.state = state;
         op.error = error;
         op.finished_at = state.is_terminal().then(Utc::now);
-        sqlx::query("UPDATE operations SET state=?,payload=? WHERE id=?")
+        sqlx::query("UPDATE operations SET state=$1,payload=$2 WHERE id=$3")
             .bind(tag(&state)?)
             .bind(encode(&op)?)
             .bind(op.id.to_string())
@@ -107,10 +107,10 @@ async fn settle(
     Ok(())
 }
 pub(super) async fn require_unreferenced(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     snapshot: Uuid,
 ) -> Result<(), ApiError> {
-    let retained:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM rootfs_snapshot_restorations WHERE snapshot_id=? AND collected=0 AND materialized=0)")
+    let retained:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM rootfs_snapshot_restorations WHERE snapshot_id=$1 AND collected=0 AND materialized=0)")
         .bind(snapshot.to_string()).fetch_one(&mut **tx).await.map_err(db)?;
     if retained {
         return Err(ApiError::new(
@@ -121,10 +121,10 @@ pub(super) async fn require_unreferenced(
     Ok(())
 }
 pub(super) async fn observe(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     stored: &StoredSandbox,
 ) -> Result<(), ApiError> {
-    let Some(value) = sqlx::query("SELECT * FROM rootfs_snapshot_restorations WHERE target_id=?")
+    let Some(value) = sqlx::query("SELECT * FROM rootfs_snapshot_restorations WHERE target_id=$1")
         .bind(stored.sandbox.id.to_string())
         .fetch_optional(&mut **tx)
         .await
@@ -152,7 +152,7 @@ pub(super) async fn observe(
 /// Admit the original target under the caller's existing write transaction.
 /// Snapshot restoration and immutable template allocation share this contract.
 pub(super) async fn admit(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     profile: &RuntimeProfile,
     snapshot: Uuid,
     request: &RestoreSnapshot,
@@ -196,7 +196,7 @@ pub(super) async fn admit(
         .fetch_one(&mut **tx)
         .await
         .map_err(db)?;
-    let pending:i64=sqlx::query_scalar("SELECT COUNT(*) FROM rootfs_snapshot_restorations WHERE snapshot_id=? AND collected=0 AND materialized=0")
+    let pending:i64=sqlx::query_scalar("SELECT COUNT(*) FROM rootfs_snapshot_restorations WHERE snapshot_id=$1 AND collected=0 AND materialized=0")
         .bind(snapshot.to_string()).fetch_one(&mut **tx).await.map_err(db)?;
     if count >= 8192 || pending >= 128 || wanted.ttl_seconds > 86400 {
         return Err(ApiError::new(
@@ -226,12 +226,12 @@ pub(super) async fn admit(
         reference: original.runtime_reference.expect("validated reference"),
     };
     intent.validate_identity()?;
-    sqlx::query("UPDATE operations SET kind='snapshot_restore' WHERE id=?")
+    sqlx::query("UPDATE operations SET kind='snapshot_restore' WHERE id=$1")
         .bind(created.operation.id.to_string())
         .execute(&mut **tx)
         .await
         .map_err(db)?;
-    sqlx::query("INSERT INTO rootfs_snapshot_restorations(target_id,snapshot_id,operation_id,request_payload) VALUES(?,?,?,?)")
+    sqlx::query("INSERT INTO rootfs_snapshot_restorations(target_id,snapshot_id,operation_id,request_payload) VALUES($1,$2,$3,$4)")
         .bind(target.to_string()).bind(snapshot.to_string()).bind(created.operation.id.to_string()).bind(encode(&intent)?).execute(&mut **tx).await.map_err(db)?;
     Ok(())
 }
@@ -241,7 +241,7 @@ impl Store {
         &self,
         target: Uuid,
     ) -> Result<Option<StoredRootfsRestoration>, ApiError> {
-        sqlx::query("SELECT * FROM rootfs_snapshot_restorations WHERE target_id=?")
+        sqlx::query("SELECT * FROM rootfs_snapshot_restorations WHERE target_id=$1")
             .bind(target.to_string())
             .fetch_optional(&self.pool)
             .await
@@ -271,7 +271,7 @@ impl Store {
         key: &str,
     ) -> Result<SnapshotRestored, ApiError> {
         let target = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         if let Some(previous) = reserve(
             &mut tx,
             &format!("snapshots:{snapshot}:restore"),
@@ -289,13 +289,13 @@ impl Store {
         self.rootfs_restored(target).await
     }
     pub async fn begin_rootfs_restoration(&self, target: Uuid) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let r = load(&mut tx, target).await?;
         if r.collected || r.active {
             return Err(conflict("rootfs restoration is already settled"));
         }
         let current = super::isolated::source(&mut tx, target).await?;
-        let operation: String = sqlx::query_scalar("SELECT state FROM operations WHERE id=?")
+        let operation: String = sqlx::query_scalar("SELECT state FROM operations WHERE id=$1")
             .bind(r.request.restoration.to_string())
             .fetch_one(&mut *tx)
             .await
@@ -318,7 +318,7 @@ impl Store {
                     "rootfs original source content changed before dispatch",
                 ));
             }
-            sqlx::query("UPDATE rootfs_snapshot_restorations SET dispatched=1 WHERE target_id=?")
+            sqlx::query("UPDATE rootfs_snapshot_restorations SET dispatched=1 WHERE target_id=$1")
                 .bind(target.to_string())
                 .execute(&mut *tx)
                 .await
@@ -334,7 +334,7 @@ impl Store {
         target: Uuid,
         observation: &RootfsRestoreObservation,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let r = load(&mut tx, target).await?;
         observation.validate_for(&r.request)?;
         if !r.dispatched
@@ -348,9 +348,9 @@ impl Store {
                 "rootfs target copy cannot replace an original binding",
             ));
         }
-        sqlx::query("UPDATE rootfs_snapshot_restorations SET materialized=1,runtime_handle=?,materialization=? WHERE target_id=?")
+        sqlx::query("UPDATE rootfs_snapshot_restorations SET materialized=1,runtime_handle=$1,materialization=$2 WHERE target_id=$3")
             .bind(encode(&observation.handle)?).bind(encode(&observation.materialization)?).bind(target.to_string()).execute(&mut *tx).await.map_err(db)?;
-        sqlx::query("UPDATE sandboxes SET handle=? WHERE id=?")
+        sqlx::query("UPDATE sandboxes SET handle=$1 WHERE id=$2")
             .bind(encode(&observation.handle)?)
             .bind(target.to_string())
             .execute(&mut *tx)
@@ -363,10 +363,10 @@ impl Store {
         target: Uuid,
         handle: &RuntimeHandle,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let r = load(&mut tx, target).await?;
         let mut stored = super::isolated::source(&mut tx, target).await?;
-        let operation: String = sqlx::query_scalar("SELECT state FROM operations WHERE id=?")
+        let operation: String = sqlx::query_scalar("SELECT state FROM operations WHERE id=$1")
             .bind(r.request.restoration.to_string())
             .fetch_one(&mut *tx)
             .await
@@ -389,22 +389,22 @@ impl Store {
             stored.sandbox.cleanup = CleanupState::Pending;
             stored.sandbox.observed_at = Some(Utc::now());
             stored.sandbox.reason = None;
-            sqlx::query("UPDATE rootfs_snapshot_restorations SET active=1 WHERE target_id=?")
+            sqlx::query("UPDATE rootfs_snapshot_restorations SET active=1 WHERE target_id=$1")
                 .bind(target.to_string())
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
-            sqlx::query("UPDATE sandboxes SET state='running',cleanup='pending',ever_running=1,payload=? WHERE id=?")
+            sqlx::query("UPDATE sandboxes SET state='running',cleanup='pending',ever_running=1,payload=$1 WHERE id=$2")
                 .bind(encode(&stored.sandbox)?).bind(target.to_string()).execute(&mut *tx).await.map_err(db)?;
             settle(&mut tx, &r, OperationState::Succeeded, None).await?;
         }
         tx.commit().await.map_err(db)
     }
     pub async fn rootfs_restoration_collected(&self, target: Uuid) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         load(&mut tx, target).await?;
         sqlx::query(
-            "UPDATE rootfs_snapshot_restorations SET collected=1,active=0 WHERE target_id=?",
+            "UPDATE rootfs_snapshot_restorations SET collected=1,active=0 WHERE target_id=$1",
         )
         .bind(target.to_string())
         .execute(&mut *tx)
@@ -417,7 +417,7 @@ impl Store {
         target: Uuid,
         error: &ApiError,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let r = load(&mut tx, target).await?;
         if r.active {
             return Err(conflict(
@@ -429,7 +429,7 @@ impl Store {
         if stored.sandbox.cleanup != CleanupState::Complete {
             stored.sandbox.state = SandboxState::Failed;
             stored.sandbox.reason = Some(error.message.clone());
-            sqlx::query("UPDATE sandboxes SET state='failed',payload=? WHERE id=?")
+            sqlx::query("UPDATE sandboxes SET state='failed',payload=$1 WHERE id=$2")
                 .bind(encode(&stored.sandbox)?)
                 .bind(target.to_string())
                 .execute(&mut *tx)

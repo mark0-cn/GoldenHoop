@@ -36,7 +36,7 @@ pub struct SnapshotExecutionCandidate {
     pub cursor: u64,
 }
 
-fn row(value: &sqlx::sqlite::SqliteRow) -> Result<StoredSnapshot, ApiError> {
+fn row(value: &crate::MetadataRow) -> Result<StoredSnapshot, ApiError> {
     Ok(StoredSnapshot {
         snapshot: decode(value.try_get("payload").map_err(db)?)?,
         request: decode(value.try_get("request").map_err(db)?)?,
@@ -65,28 +65,25 @@ fn row(value: &sqlx::sqlite::SqliteRow) -> Result<StoredSnapshot, ApiError> {
     })
 }
 pub(super) async fn load(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
 ) -> Result<StoredSnapshot, ApiError> {
-    row(&sqlx::query("SELECT * FROM snapshots WHERE id=?")
+    row(&sqlx::query("SELECT * FROM snapshots WHERE id=$1")
         .bind(id.to_string())
         .fetch_optional(&mut **tx)
         .await
         .map_err(db)?
         .ok_or_else(|| not_found("snapshot"))?)
 }
-async fn save(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    record: &StoredSnapshot,
-) -> Result<(), ApiError> {
-    sqlx::query("UPDATE snapshots SET state=?,payload=?,dispatched=?,source_fenced=?,runtime_reference=?,capture_refusal=?,collect_operation=? WHERE id=?")
+async fn save(tx: &mut crate::MetadataTx<'_>, record: &StoredSnapshot) -> Result<(), ApiError> {
+    sqlx::query("UPDATE snapshots SET state=$1,payload=$2,dispatched=$3,source_fenced=$4,runtime_reference=$5,capture_refusal=$6,collect_operation=$7 WHERE id=$8")
         .bind(tag(&record.snapshot.state)?).bind(encode(&record.snapshot)?).bind(record.dispatched).bind(record.source_fenced)
         .bind(record.runtime_reference.as_ref().map(encode).transpose()?).bind(record.capture_refusal.as_ref().map(encode).transpose()?).bind(record.collect_operation.map(|id|id.to_string())).bind(record.snapshot.id.to_string()).execute(&mut **tx).await.map_err(db)?;
     Ok(())
 }
 
 async fn capture_ready(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     stored: &mut StoredSnapshot,
     manifest: &SnapshotManifest,
     reference: &serde_json::Value,
@@ -129,7 +126,7 @@ async fn capture_ready(
 }
 
 async fn record_capture_refusal(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     stored: &mut StoredSnapshot,
     reason: &ApiError,
     receipt: &serde_json::Value,
@@ -193,17 +190,18 @@ async fn record_capture_refusal(
 }
 
 async fn operation(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
     state: OperationState,
     error: Option<ApiError>,
 ) -> Result<(), ApiError> {
-    let payload: String =
-        sqlx::query_scalar("SELECT payload FROM operations WHERE id=? AND kind='snapshot_capture'")
-            .bind(id.to_string())
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(db)?;
+    let payload: String = sqlx::query_scalar(
+        "SELECT payload FROM operations WHERE id=$1 AND kind='snapshot_capture'",
+    )
+    .bind(id.to_string())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
     let mut value: Operation = decode(&payload)?;
     if value.state.is_terminal() {
         return Ok(());
@@ -211,7 +209,7 @@ async fn operation(
     value.state = state;
     value.finished_at = state.is_terminal().then(Utc::now);
     value.error = error;
-    sqlx::query("UPDATE operations SET state=?,payload=? WHERE id=?")
+    sqlx::query("UPDATE operations SET state=$1,payload=$2 WHERE id=$3")
         .bind(tag(&state)?)
         .bind(encode(&value)?)
         .bind(id.to_string())
@@ -221,11 +219,11 @@ async fn operation(
     Ok(())
 }
 pub(super) async fn require_dispatch(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     sandbox: Uuid,
 ) -> Result<(), ApiError> {
     let fenced: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM snapshots WHERE source_sandbox_id=? AND source_fenced=1)",
+        "SELECT EXISTS(SELECT 1 FROM snapshots WHERE source_sandbox_id=$1 AND source_fenced=1)",
     )
     .bind(sandbox.to_string())
     .fetch_one(&mut **tx)
@@ -245,15 +243,16 @@ fn same_handle(left: &RuntimeHandle, right: &RuntimeHandle) -> bool {
         && left.backend_ref == right.backend_ref
 }
 pub(super) async fn observe_source(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     previous: &StoredSandbox,
     reported: &StoredSandbox,
 ) -> Result<(), ApiError> {
-    let rows = sqlx::query("SELECT * FROM snapshots WHERE source_sandbox_id=? AND source_fenced=1")
-        .bind(previous.sandbox.id.to_string())
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(db)?;
+    let rows =
+        sqlx::query("SELECT * FROM snapshots WHERE source_sandbox_id=$1 AND source_fenced=1")
+            .bind(previous.sandbox.id.to_string())
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(db)?;
     for value in rows {
         let stored = row(&value)?;
         if !previous
@@ -272,7 +271,7 @@ pub(super) async fn observe_source(
             ));
         }
         if reported.sandbox.cleanup == CleanupState::Complete {
-            sqlx::query("UPDATE snapshots SET source_fenced=0,source_collected=1 WHERE id=?")
+            sqlx::query("UPDATE snapshots SET source_fenced=0,source_collected=1 WHERE id=$1")
                 .bind(stored.snapshot.id.to_string())
                 .execute(&mut **tx)
                 .await
@@ -293,7 +292,7 @@ impl Store {
     ) -> Result<Option<SnapshotCreated>, ApiError> {
         goldenhoop_core::validate_idempotency_key(key)?;
         let value = sqlx::query(
-            "SELECT fingerprint,resource_id FROM idempotency WHERE scope=? AND client_key=?",
+            "SELECT fingerprint,resource_id FROM idempotency WHERE scope=$1 AND client_key=$2",
         )
         .bind(format!("sandboxes:{source}:snapshots:create"))
         .bind(key)
@@ -314,7 +313,7 @@ impl Store {
         self.snapshot_created(id).await.map(Some)
     }
     pub async fn snapshot(&self, id: Uuid) -> Result<StoredSnapshot, ApiError> {
-        row(&sqlx::query("SELECT * FROM snapshots WHERE id=?")
+        row(&sqlx::query("SELECT * FROM snapshots WHERE id=$1")
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await
@@ -330,7 +329,7 @@ impl Store {
     }
     pub async fn snapshot_source_fenced(&self, sandbox: Uuid) -> Result<bool, ApiError> {
         sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM snapshots WHERE source_sandbox_id=? AND source_fenced=1)",
+            "SELECT EXISTS(SELECT 1 FROM snapshots WHERE source_sandbox_id=$1 AND source_fenced=1)",
         )
         .bind(sandbox.to_string())
         .fetch_one(&self.pool)
@@ -338,7 +337,7 @@ impl Store {
         .map_err(db)
     }
     pub async fn require_snapshot_dispatch(&self, sandbox: Uuid) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         require_dispatch(&mut tx, sandbox).await?;
         tx.commit().await.map_err(db)
     }
@@ -350,7 +349,7 @@ impl Store {
         key: &str,
     ) -> Result<SnapshotCreated, ApiError> {
         let id = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         if let Some(existing) = reserve(
             &mut tx,
             &format!("sandboxes:{source}:snapshots:create"),
@@ -407,19 +406,19 @@ impl Store {
         // child profiles remain unavailable and cannot silently lose their state.
         let scope = super::isolated::scope(&mut tx, source).await?;
         let children: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sandbox_scopes s JOIN sandboxes b ON b.id=s.sandbox_id WHERE s.parent_id=? AND b.cleanup!='complete')")
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sandbox_scopes s JOIN sandboxes b ON b.id=s.sandbox_id WHERE s.parent_id=$1 AND b.cleanup!='complete')")
                 .bind(source.to_string())
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(db)?;
         let contexts: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM code_contexts WHERE sandbox_id=? AND cleanup!='complete')",
+            "SELECT EXISTS(SELECT 1 FROM code_contexts WHERE sandbox_id=$1 AND cleanup!='complete')",
         )
         .bind(source.to_string())
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-        let sessions:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions s JOIN executions e ON e.id=s.execution_id WHERE e.sandbox_id=? AND e.state NOT IN('succeeded','failed','cancelled','timed_out'))").bind(source.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
+        let sessions:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions s JOIN executions e ON e.id=s.execution_id WHERE e.sandbox_id=$1 AND e.state NOT IN('succeeded','failed','cancelled','timed_out'))").bind(source.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
         if scope.parent_id.is_some()
             || scope.child_budget.is_some()
             || children
@@ -431,7 +430,7 @@ impl Store {
                 "snapshot source has state whose continuation is not implemented by this capture path",
             ));
         }
-        let unsettled:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM executions WHERE sandbox_id=? AND (state IN('pending','unknown') OR (state='running' AND (json_extract(payload,'$.started_at') IS NULL OR cancel_requested=1))))").bind(source.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
+        let unsettled:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM executions WHERE sandbox_id=$1 AND (state IN('pending','unknown') OR (state='running' AND (json_extract(payload,'$.started_at') IS NULL OR cancel_requested=1))))").bind(source.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
         if unsettled {
             return Err(ApiError::new(
                 ErrorCode::InvalidState,
@@ -465,11 +464,11 @@ impl Store {
             finished_at: None,
             error: None,
         };
-        sqlx::query("INSERT INTO snapshots(id,source_sandbox_id,state,payload,request,source_handle,create_operation) VALUES(?,?,'pending',?,?,?,?)")
+        sqlx::query("INSERT INTO snapshots(id,source_sandbox_id,state,payload,request,source_handle,create_operation) VALUES($1,$2,'pending',$3,$4,$5,$6)")
             .bind(id.to_string()).bind(source.to_string()).bind(encode(&snapshot)?).bind(encode(request)?).bind(encode(&handle)?).bind(op.id.to_string()).execute(&mut *tx).await.map_err(db)?;
-        sqlx::query("INSERT INTO operations(id,resource_id,kind,state,payload) VALUES(?,?,'snapshot_capture','pending',?)").bind(op.id.to_string()).bind(id.to_string()).bind(encode(&op)?).execute(&mut *tx).await.map_err(db)?;
+        sqlx::query("INSERT INTO operations(id,resource_id,kind,state,payload) VALUES($1,$2,'snapshot_capture','pending',$3)").bind(op.id.to_string()).bind(id.to_string()).bind(encode(&op)?).execute(&mut *tx).await.map_err(db)?;
         if request.kind == SnapshotKind::MemoryAndDisk {
-            sqlx::query("INSERT INTO snapshot_execution_candidates(snapshot_id,source_execution_id,payload,spec,cursor) SELECT ?,id,payload,spec,cursor FROM executions WHERE sandbox_id=? AND state='running'")
+            sqlx::query("INSERT INTO snapshot_execution_candidates(snapshot_id,source_execution_id,payload,spec,cursor) SELECT $1,id,payload,spec,cursor FROM executions WHERE sandbox_id=$2 AND state='running'")
                 .bind(id.to_string()).bind(source.to_string()).execute(&mut *tx).await.map_err(db)?;
         }
         tx.commit().await.map_err(db)?;
@@ -503,7 +502,7 @@ impl Store {
         source: &RuntimeHandle,
         binding: Option<&VolumeCaptureBinding>,
     ) -> Result<SnapshotCaptureDispatch, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, id).await?;
         if !same_handle(source, &stored.source_handle)
             || !stored.source_fenced && !stored.dispatched
@@ -581,7 +580,7 @@ impl Store {
         id: Uuid,
         error: &ApiError,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, id).await?;
         if stored.dispatched || stored.snapshot.state != SnapshotState::Pending {
             return Err(ApiError::new(
@@ -609,7 +608,7 @@ impl Store {
         id: Uuid,
         error: &ApiError,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, id).await?;
         if !stored.dispatched
             || stored.capture_refusal.is_some()
@@ -639,7 +638,7 @@ impl Store {
         manifest: &SnapshotManifest,
         reference: &serde_json::Value,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, id).await?;
         let original = super::isolated::source(&mut tx, stored.snapshot.source_sandbox_id).await?;
         let roles: &[&str] = match stored.snapshot.kind {
@@ -696,7 +695,7 @@ impl Store {
         reason: &ApiError,
         receipt: &serde_json::Value,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, id).await?;
         if stored.snapshot.kind == SnapshotKind::Volumes
             || !same_handle(source, &stored.source_handle)
@@ -717,7 +716,7 @@ impl Store {
         source: &RuntimeHandle,
         error: &ApiError,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, id).await?;
         if stored.snapshot.kind == SnapshotKind::Volumes
             || !stored.dispatched
@@ -751,7 +750,7 @@ impl Store {
         tx.commit().await.map_err(db)
     }
     pub async fn snapshot_cleanup_unknown(&self, id: Uuid) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, id).await?;
         if stored.snapshot.state != SnapshotState::Failed
             || !stored.dispatched
@@ -774,7 +773,7 @@ impl Store {
         id: Uuid,
         source: &RuntimeHandle,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, id).await?;
         if stored.snapshot.kind == SnapshotKind::Volumes
             || !stored.dispatched
@@ -798,7 +797,7 @@ impl Store {
         id: Uuid,
     ) -> Result<Vec<SnapshotExecutionCandidate>, ApiError> {
         let snapshot = self.snapshot(id).await?;
-        sqlx::query("SELECT * FROM snapshot_execution_candidates WHERE snapshot_id=? ORDER BY source_execution_id").bind(id.to_string()).fetch_all(&self.pool).await.map_err(db)?.iter().map(|row| {
+        sqlx::query("SELECT * FROM snapshot_execution_candidates WHERE snapshot_id=$1 ORDER BY source_execution_id").bind(id.to_string()).fetch_all(&self.pool).await.map_err(db)?.iter().map(|row| {
             let execution:Execution=decode(row.try_get("payload").map_err(db)?)?;
             let stored_id:Uuid=Uuid::parse_str(row.try_get("source_execution_id").map_err(db)?).map_err(|_|internal())?;
             if execution.id!=stored_id || execution.sandbox_id!=snapshot.snapshot.source_sandbox_id || execution.state!=ExecutionState::Running || execution.started_at.is_none() { return Err(internal()); }

@@ -85,7 +85,7 @@ fn conflict() -> ApiError {
 /// A public lineage can authorize use of the layered compiler, never runtime
 /// dispatch. Partial/private legacy records do not enable isolated networking.
 pub(super) async fn public_parent(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
     installation: Uuid,
 ) -> Result<bool, ApiError> {
@@ -99,13 +99,10 @@ pub(super) async fn public_parent(
         Err(error) => Err(error),
     }
 }
-async fn own(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    id: Uuid,
-) -> Result<NetworkPolicyState, ApiError> {
+async fn own(tx: &mut crate::MetadataTx<'_>, id: Uuid) -> Result<NetworkPolicyState, ApiError> {
     let sandbox = super::isolated::source(tx, id).await?;
     if let Some(row) =
-        sqlx::query("SELECT revision,policy FROM network_policy_users WHERE sandbox_id=?")
+        sqlx::query("SELECT revision,policy FROM network_policy_users WHERE sandbox_id=$1")
             .bind(id.to_string())
             .fetch_optional(&mut **tx)
             .await
@@ -129,7 +126,7 @@ async fn own(
     }
 }
 pub(super) async fn inputs(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
 ) -> Result<(Config, NetworkPolicyInputs), ApiError> {
     let raw: Option<String> =
@@ -187,15 +184,15 @@ pub(super) async fn inputs(
     Ok((config, sources))
 }
 pub(super) async fn acknowledge(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     record: &NetworkPolicyControl,
 ) -> Result<(), ApiError> {
     if let Some(inputs) = &record.public_inputs {
         for source in &inputs.lineage {
-            sqlx::query("INSERT OR IGNORE INTO network_policy_applied_sources(sandbox_id,source_id,source_revision,source_sha256,control_revision) VALUES(?,?,?,?,?)")
+            sqlx::query("INSERT INTO network_policy_applied_sources(sandbox_id,source_id,source_revision,source_sha256,control_revision) VALUES($1,$2,$3,$4,$5) ON CONFLICT(sandbox_id,source_id,source_revision) DO NOTHING")
                 .bind(record.sandbox_id.to_string()).bind(source.sandbox_id.to_string()).bind(source.revision as i64)
                 .bind(&source.policy_sha256).bind(record.revision as i64).execute(&mut **tx).await.map_err(db)?;
-            let digest:String=sqlx::query_scalar("SELECT source_sha256 FROM network_policy_applied_sources WHERE sandbox_id=? AND source_id=? AND source_revision=?")
+            let digest:String=sqlx::query_scalar("SELECT source_sha256 FROM network_policy_applied_sources WHERE sandbox_id=$1 AND source_id=$2 AND source_revision=$3")
                 .bind(record.sandbox_id.to_string()).bind(source.sandbox_id.to_string()).bind(source.revision as i64).fetch_one(&mut **tx).await.map_err(db)?;
             if digest != source.policy_sha256 {
                 return Err(conflict());
@@ -204,7 +201,7 @@ pub(super) async fn acknowledge(
     }
     settle(tx).await
 }
-pub(super) async fn settle(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), ApiError> {
+pub(super) async fn settle(tx: &mut crate::MetadataTx<'_>) -> Result<(), ApiError> {
     let rows=sqlx::query("SELECT o.payload AS operation,c.payload AS change FROM network_policy_changes c JOIN operations o ON o.id=c.operation_id WHERE o.state IN('pending','running')")
         .fetch_all(&mut **tx).await.map_err(db)?;
     for row in rows {
@@ -214,7 +211,7 @@ pub(super) async fn settle(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Resu
         let mut complete = true;
         let mut closed = false;
         for id in &change.targets {
-            let ack:Option<String>=sqlx::query_scalar("SELECT source_sha256 FROM network_policy_applied_sources WHERE sandbox_id=? AND source_id=? AND source_revision=?")
+            let ack:Option<String>=sqlx::query_scalar("SELECT source_sha256 FROM network_policy_applied_sources WHERE sandbox_id=$1 AND source_id=$2 AND source_revision=$3")
                 .bind(id.to_string()).bind(change.policy.sandbox_id.to_string()).bind(change.policy.revision as i64).fetch_optional(&mut **tx).await.map_err(db)?;
             if ack.as_deref() == Some(&change.source_sha256) {
                 continue;
@@ -247,7 +244,7 @@ pub(super) async fn settle(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Resu
             continue;
         }
         operation.finished_at = Some(Utc::now());
-        sqlx::query("UPDATE operations SET state=?,payload=? WHERE id=?")
+        sqlx::query("UPDATE operations SET state=$1,payload=$2 WHERE id=$3")
             .bind(tag(&operation.state)?)
             .bind(encode(&operation)?)
             .bind(operation.id.to_string())
@@ -265,7 +262,7 @@ impl Store {
         operator: &NetworkOperatorPolicy,
     ) -> Result<(), ApiError> {
         let digest = operator.digest()?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let previous: Option<String> =
             sqlx::query_scalar("SELECT value FROM meta WHERE key='network_operator_policy'")
                 .fetch_optional(&mut *tx)
@@ -276,7 +273,7 @@ impl Store {
                 return Err(conflict());
             }
         } else {
-            sqlx::query("INSERT INTO meta(key,value) VALUES('network_operator_policy',?)")
+            sqlx::query("INSERT INTO meta(key,value) VALUES('network_operator_policy',$1)")
                 .bind(encode(operator)?)
                 .execute(&mut *tx)
                 .await
@@ -307,7 +304,7 @@ impl Store {
         checkpoint: ProtectedBindingReceipt,
         upstream: SocketAddr,
     ) -> Result<NetworkPolicyControl, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let (config, public_inputs) = inputs(&mut tx, id).await?;
         let record = NetworkPolicyControl {
             sandbox_id: id,
@@ -335,7 +332,7 @@ impl Store {
         key: &str,
     ) -> Result<NetworkPolicyChanged, ApiError> {
         let operation_id = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         if let Some(previous) = reserve(
             &mut tx,
             &format!("network-policy:{id}"),
@@ -345,7 +342,7 @@ impl Store {
         )
         .await?
         {
-            let raw=sqlx::query("SELECT o.payload AS operation,c.payload AS change FROM operations o JOIN network_policy_changes c ON c.operation_id=o.id WHERE o.id=?")
+            let raw=sqlx::query("SELECT o.payload AS operation,c.payload AS change FROM operations o JOIN network_policy_changes c ON c.operation_id=o.id WHERE o.id=$1")
                 .bind(previous.to_string()).fetch_one(&mut *tx).await.map_err(db)?;
             let change: Change = decode(raw.try_get("change").map_err(db)?)?;
             let operation = decode(raw.try_get("operation").map_err(db)?)?;
@@ -395,9 +392,9 @@ impl Store {
             revision,
             policy: request.policy.clone(),
         };
-        sqlx::query("INSERT INTO network_policy_users(sandbox_id,revision,policy) VALUES(?,?,?) ON CONFLICT(sandbox_id) DO UPDATE SET revision=excluded.revision,policy=excluded.policy")
+        sqlx::query("INSERT INTO network_policy_users(sandbox_id,revision,policy) VALUES($1,$2,$3) ON CONFLICT(sandbox_id) DO UPDATE SET revision=excluded.revision,policy=excluded.policy")
             .bind(id.to_string()).bind(revision as i64).bind(encode(&request.policy)?).execute(&mut *tx).await.map_err(db)?;
-        let targets:Vec<String>=sqlx::query_scalar("WITH RECURSIVE affected(id) AS (SELECT ? UNION ALL SELECT s.sandbox_id FROM sandbox_scopes s JOIN affected a ON s.parent_id=a.id) SELECT b.id FROM sandboxes b JOIN affected a ON a.id=b.id WHERE b.cleanup<>'complete' ORDER BY b.id")
+        let targets:Vec<String>=sqlx::query_scalar("WITH RECURSIVE affected(id) AS (SELECT $1 UNION ALL SELECT s.sandbox_id FROM sandbox_scopes s JOIN affected a ON s.parent_id=a.id) SELECT b.id FROM sandboxes b JOIN affected a ON a.id=b.id WHERE b.cleanup<>'complete' ORDER BY b.id")
             .bind(id.to_string()).fetch_all(&mut *tx).await.map_err(db)?;
         if targets.is_empty() || targets.len() > 16 {
             return Err(conflict());
@@ -471,9 +468,9 @@ impl Store {
             source_sha256: fingerprint(&policy.policy)?,
             targets: ids,
         };
-        sqlx::query("INSERT INTO operations(id,resource_id,kind,state,payload) VALUES(?,?,'network_policy','pending',?)")
+        sqlx::query("INSERT INTO operations(id,resource_id,kind,state,payload) VALUES($1,$2,'network_policy','pending',$3)")
             .bind(operation_id.to_string()).bind(id.to_string()).bind(encode(&operation)?).execute(&mut *tx).await.map_err(db)?;
-        sqlx::query("INSERT INTO network_policy_changes(operation_id,payload) VALUES(?,?)")
+        sqlx::query("INSERT INTO network_policy_changes(operation_id,payload) VALUES($1,$2)")
             .bind(operation_id.to_string())
             .bind(encode(&change)?)
             .execute(&mut *tx)
@@ -484,7 +481,7 @@ impl Store {
         Ok(NetworkPolicyChanged { policy, operation })
     }
     pub async fn settle_network_policy_changes(&self) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         settle(&mut tx).await?;
         tx.commit().await.map_err(db)?;
         Ok(())

@@ -5,7 +5,7 @@ impl Store {
     pub async fn redact_template_sandbox(&self, value: &mut Sandbox) -> Result<(), ApiError> {
         if value.reason.is_some() {
             let allocated: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM template_allocations WHERE target_id=? UNION ALL SELECT 1 FROM sandbox_startups WHERE target_id=?)",
+                "SELECT EXISTS(SELECT 1 FROM template_allocations WHERE target_id=$1 UNION ALL SELECT 1 FROM sandbox_startups WHERE target_id=$2)",
             )
             .bind(value.id.to_string())
             .bind(value.id.to_string())
@@ -56,7 +56,7 @@ impl Store {
     ) -> Result<Option<StoredTemplateAllocation>, ApiError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let present: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM template_allocations WHERE target_id=?)",
+            "SELECT EXISTS(SELECT 1 FROM template_allocations WHERE target_id=$1)",
         )
         .bind(target.to_string())
         .fetch_one(&mut *tx)
@@ -91,7 +91,7 @@ impl Store {
         )
         .await?;
         let startup = if let Some(binding) = &value.startup {
-            let payload: String = sqlx::query_scalar("SELECT payload FROM executions WHERE id=?")
+            let payload: String = sqlx::query_scalar("SELECT payload FROM executions WHERE id=$1")
                 .bind(binding.execution.to_string())
                 .fetch_one(&mut *tx)
                 .await
@@ -120,7 +120,7 @@ impl Store {
         &self,
         id: Uuid,
     ) -> Result<Option<Uuid>, ApiError> {
-        let value: Option<String> = sqlx::query_scalar("SELECT a.target_id FROM operations o JOIN rootfs_snapshot_restorations r ON r.operation_id=o.id AND r.target_id=o.resource_id JOIN template_allocations a ON a.target_id=r.target_id WHERE o.id=? AND o.kind='snapshot_restore'")
+        let value: Option<String> = sqlx::query_scalar("SELECT a.target_id FROM operations o JOIN rootfs_snapshot_restorations r ON r.operation_id=o.id AND r.target_id=o.resource_id JOIN template_allocations a ON a.target_id=r.target_id WHERE o.id=$1 AND o.kind='snapshot_restore'")
             .bind(id.to_string()).fetch_optional(&self.pool).await.map_err(db)?;
         value
             .map(|s| Uuid::parse_str(&s).map_err(|_| internal()))

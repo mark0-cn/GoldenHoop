@@ -12,7 +12,7 @@ fn zero() -> ResourceLimits {
 fn uuid(value: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(value).map_err(|_| internal())
 }
-fn resources(row: &sqlx::sqlite::SqliteRow, prefix: &str) -> Result<ResourceLimits, ApiError> {
+fn resources(row: &crate::MetadataRow, prefix: &str) -> Result<ResourceLimits, ApiError> {
     Ok(ResourceLimits {
         cpu_millis: row
             .try_get::<i64, _>(format!("{prefix}_cpu").as_str())
@@ -32,11 +32,11 @@ fn resources(row: &sqlx::sqlite::SqliteRow, prefix: &str) -> Result<ResourceLimi
     })
 }
 pub(super) async fn source(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
 ) -> Result<StoredSandbox, ApiError> {
     sandbox_row(
-        &sqlx::query("SELECT * FROM sandboxes WHERE id=?")
+        &sqlx::query("SELECT * FROM sandboxes WHERE id=$1")
             .bind(id.to_string())
             .fetch_optional(&mut **tx)
             .await
@@ -45,10 +45,10 @@ pub(super) async fn source(
     )
 }
 pub(super) async fn scope(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
 ) -> Result<SandboxScope, ApiError> {
-    let row=sqlx::query("SELECT s.*,(SELECT COALESCE(SUM(c.envelope_cpu),0) FROM sandbox_scopes c JOIN sandboxes b ON b.id=c.sandbox_id WHERE c.parent_id=s.sandbox_id AND b.cleanup!='complete') AS used_cpu,(SELECT COALESCE(SUM(c.envelope_memory),0) FROM sandbox_scopes c JOIN sandboxes b ON b.id=c.sandbox_id WHERE c.parent_id=s.sandbox_id AND b.cleanup!='complete') AS used_memory,(SELECT COALESCE(SUM(c.envelope_pids),0) FROM sandbox_scopes c JOIN sandboxes b ON b.id=c.sandbox_id WHERE c.parent_id=s.sandbox_id AND b.cleanup!='complete') AS used_pids FROM sandbox_scopes s WHERE s.sandbox_id=?")
+    let row=sqlx::query("SELECT s.*,(SELECT CAST(COALESCE(SUM(c.envelope_cpu),0) AS BIGINT) FROM sandbox_scopes c JOIN sandboxes b ON b.id=c.sandbox_id WHERE c.parent_id=s.sandbox_id AND b.cleanup!='complete') AS used_cpu,(SELECT CAST(COALESCE(SUM(c.envelope_memory),0) AS BIGINT) FROM sandbox_scopes c JOIN sandboxes b ON b.id=c.sandbox_id WHERE c.parent_id=s.sandbox_id AND b.cleanup!='complete') AS used_memory,(SELECT CAST(COALESCE(SUM(c.envelope_pids),0) AS BIGINT) FROM sandbox_scopes c JOIN sandboxes b ON b.id=c.sandbox_id WHERE c.parent_id=s.sandbox_id AND b.cleanup!='complete') AS used_pids FROM sandbox_scopes s WHERE s.sandbox_id=$1")
         .bind(id.to_string()).fetch_optional(&mut **tx).await.map_err(db)?.ok_or_else(||not_found("sandbox scope"))?;
     let budget = resources(&row, "child")?;
     let child_budget = if budget == zero() {
@@ -81,14 +81,14 @@ pub(super) async fn scope(
     })
 }
 pub(super) async fn insert_scope(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
     parent: Option<&SandboxScope>,
     request: &CreateSandbox,
 ) -> Result<(), ApiError> {
     let envelope = allocation_envelope(&request.resources, request.child_budget.as_ref())?;
     let children = request.child_budget.clone().unwrap_or_else(zero);
-    sqlx::query("INSERT INTO sandbox_scopes(sandbox_id,parent_id,root_id,depth,envelope_cpu,envelope_memory,envelope_pids,child_cpu,child_memory,child_pids,feature_limit) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO sandbox_scopes(sandbox_id,parent_id,root_id,depth,envelope_cpu,envelope_memory,envelope_pids,child_cpu,child_memory,child_pids,feature_limit) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
         .bind(id.to_string()).bind(parent.map(|scope|scope.sandbox_id.to_string())).bind(parent.map_or(id,|scope|scope.root_id).to_string())
         .bind(parent.map_or(0,|scope|i64::from(scope.depth)+1))
         .bind(i64::from(envelope.cpu_millis)).bind(envelope.memory_bytes as i64).bind(i64::from(envelope.pids))
@@ -97,7 +97,7 @@ pub(super) async fn insert_scope(
     Ok(())
 }
 pub(super) async fn require_running_tree(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
 ) -> Result<(), ApiError> {
     let mut next = Some(id);
@@ -124,7 +124,7 @@ pub(super) async fn require_running_tree(
     Ok(())
 }
 pub(super) async fn require_feature_limit(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
     capability: Capability,
 ) -> Result<(), ApiError> {
@@ -152,7 +152,7 @@ pub(super) async fn require_feature_limit(
     Ok(())
 }
 pub(super) async fn require_work(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
     capability: Capability,
 ) -> Result<(), ApiError> {
@@ -161,15 +161,15 @@ pub(super) async fn require_work(
     super::templates::require_startup_activation(tx, id).await
 }
 pub(super) async fn terminate_descendants(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
 ) -> Result<(), ApiError> {
-    sqlx::query("WITH RECURSIVE descendants(id) AS (SELECT sandbox_id FROM sandbox_scopes WHERE parent_id=? UNION ALL SELECT s.sandbox_id FROM sandbox_scopes s JOIN descendants d ON s.parent_id=d.id) UPDATE sandboxes SET desired='terminated' WHERE id IN (SELECT id FROM descendants) AND cleanup!='complete'")
+    sqlx::query("WITH RECURSIVE descendants(id) AS (SELECT sandbox_id FROM sandbox_scopes WHERE parent_id=$1 UNION ALL SELECT s.sandbox_id FROM sandbox_scopes s JOIN descendants d ON s.parent_id=d.id) UPDATE sandboxes SET desired='terminated' WHERE id IN (SELECT id FROM descendants) AND cleanup!='complete'")
         .bind(id.to_string()).execute(&mut **tx).await.map_err(db)?;
     Ok(())
 }
 pub(super) async fn effective_desired(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
 ) -> Result<DesiredState, ApiError> {
     let own = source(tx, id).await?.sandbox;
@@ -203,10 +203,10 @@ pub(super) async fn effective_desired(
     Ok(result)
 }
 pub(super) async fn subtree_settled(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
 ) -> Result<bool, ApiError> {
-    let rows=sqlx::query("WITH RECURSIVE subtree(id) AS (SELECT ? UNION ALL SELECT s.sandbox_id FROM sandbox_scopes s JOIN subtree p ON s.parent_id=p.id) SELECT b.* FROM sandboxes b JOIN subtree s ON s.id=b.id WHERE b.cleanup!='complete'")
+    let rows=sqlx::query("WITH RECURSIVE subtree(id) AS (SELECT $1 UNION ALL SELECT s.sandbox_id FROM sandbox_scopes s JOIN subtree p ON s.parent_id=p.id) SELECT b.* FROM sandboxes b JOIN subtree s ON s.id=b.id WHERE b.cleanup!='complete'")
         .bind(id.to_string()).fetch_all(&mut **tx).await.map_err(db)?;
     for row in rows {
         let record = sandbox_row(&row)?.sandbox;
@@ -222,10 +222,10 @@ pub(super) async fn subtree_settled(
     Ok(true)
 }
 pub(super) async fn confirm_children_absent(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
 ) -> Result<(), ApiError> {
-    let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM sandbox_scopes c JOIN sandboxes b ON b.id=c.sandbox_id WHERE c.parent_id=? AND b.cleanup!='complete'")
+    let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM sandbox_scopes c JOIN sandboxes b ON b.id=c.sandbox_id WHERE c.parent_id=$1 AND b.cleanup!='complete'")
         .bind(id.to_string()).fetch_one(&mut **tx).await.map_err(db)?;
     if count != 0 {
         return Err(ApiError::new(
@@ -256,7 +256,7 @@ impl Store {
         Ok(())
     }
     pub async fn children_collected(&self, id: Uuid) -> Result<bool, ApiError> {
-        let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM sandbox_scopes c JOIN sandboxes b ON b.id=c.sandbox_id WHERE c.parent_id=? AND b.cleanup!='complete'")
+        let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM sandbox_scopes c JOIN sandboxes b ON b.id=c.sandbox_id WHERE c.parent_id=$1 AND b.cleanup!='complete'")
             .bind(id.to_string()).fetch_one(&self.pool).await.map_err(db)?;
         Ok(count == 0)
     }
@@ -280,7 +280,7 @@ impl Store {
         key: &str,
     ) -> Result<IsolatedSessionCreated, ApiError> {
         let id = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         if let Some(existing) = reserve(
             &mut tx,
             &format!("sandboxes:{parent}:isolated:create"),
@@ -320,7 +320,7 @@ impl Store {
             ));
         }
         let history: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM sandbox_scopes WHERE parent_id=?")
+            sqlx::query_scalar("SELECT COUNT(*) FROM sandbox_scopes WHERE parent_id=$1")
                 .bind(parent.to_string())
                 .fetch_one(&mut *tx)
                 .await
@@ -454,7 +454,7 @@ impl Store {
             ));
         }
         self.sandbox(parent).await?;
-        let rows=sqlx::query("SELECT b.* FROM sandboxes b JOIN sandbox_scopes s ON s.sandbox_id=b.id WHERE s.parent_id=? AND b.id>? ORDER BY b.id LIMIT ?")
+        let rows=sqlx::query("SELECT b.* FROM sandboxes b JOIN sandbox_scopes s ON s.sandbox_id=b.id WHERE s.parent_id=$1 AND b.id>$2 ORDER BY b.id LIMIT $3")
             .bind(parent.to_string()).bind(after.map(|id|id.to_string()).unwrap_or_default()).bind(i64::from(limit)+1).fetch_all(&self.pool).await.map_err(db)?;
         let mut items = rows
             .iter()

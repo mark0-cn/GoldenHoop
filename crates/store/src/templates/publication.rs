@@ -9,7 +9,7 @@ impl Store {
         version: Uuid,
         error: &ApiError,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut value = load_version(&mut tx, version).await?;
         if matches!(
             value.phase,
@@ -35,7 +35,7 @@ impl Store {
         version: Uuid,
         error: &ApiError,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut value = load_version(&mut tx, version).await?;
         match value.phase {
             TemplateVersionPhase::Pending => {
@@ -84,7 +84,7 @@ impl Store {
     pub async fn create_template(&self, name: &str, key: &str) -> Result<StoredTemplate, ApiError> {
         let name = super::name(name)?;
         let id = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         if let Some(previous) =
             reserve(&mut tx, "templates:create", key, &fingerprint(&name)?, id).await?
         {
@@ -110,14 +110,16 @@ impl Store {
             OperationState::Succeeded,
         )
         .await?;
-        sqlx::query("INSERT INTO templates(id,name,created_at,create_operation) VALUES(?,?,?,?)")
-            .bind(id.to_string())
-            .bind(name)
-            .bind(op.created_at.to_rfc3339())
-            .bind(op.id.to_string())
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
+        sqlx::query(
+            "INSERT INTO templates(id,name,created_at,create_operation) VALUES($1,$2,$3,$4)",
+        )
+        .bind(id.to_string())
+        .bind(name)
+        .bind(op.created_at.to_rfc3339())
+        .bind(op.id.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         let value = load_template(&mut tx, id).await?;
         tx.commit().await.map_err(db)?;
         Ok(value)
@@ -153,7 +155,7 @@ impl Store {
             ));
         }
         let version = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let scope = format!("templates:{template}:versions:create");
         if let Some(previous) = reserve(
             &mut tx,
@@ -206,7 +208,7 @@ impl Store {
         .await?;
         let pin = frozen.pin(template, version, op.id, frozen.fingerprint()?);
         pin.validate_identity()?;
-        sqlx::query("INSERT INTO template_versions(id,template_id,snapshot_id,publication,expected_current,definition,pin_request,pin_request_sha256,phase,created_at) VALUES(?,?,?,?,?,?,?,?,'pending',?)")
+        sqlx::query("INSERT INTO template_versions(id,template_id,snapshot_id,publication,expected_current,definition,pin_request,pin_request_sha256,phase,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9)")
             .bind(version.to_string()).bind(template.to_string()).bind(snapshot.to_string()).bind(op.id.to_string())
             .bind(expected_current.map(|id| id.to_string())).bind(encode(&frozen)?).bind(encode(&pin)?).bind(pin.fingerprint()?)
             .bind(op.created_at.to_rfc3339()).execute(&mut *tx).await.map_err(db)?;
@@ -220,7 +222,7 @@ impl Store {
         &self,
         version: Uuid,
     ) -> Result<StoredTemplateVersion, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut value = load_version(&mut tx, version).await?;
         if !matches!(
             value.phase,
@@ -278,7 +280,7 @@ impl Store {
         version: Uuid,
         error: &ApiError,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut value = load_version(&mut tx, version).await?;
         if !value.dispatched
             || !matches!(
@@ -313,7 +315,7 @@ impl Store {
         version: Uuid,
         observed: &RootfsPinObservation,
     ) -> Result<StoredTemplateVersion, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut value = load_version(&mut tx, version).await?;
         observed.require_verified_held(&value.pin)?;
         if value.definition.definition.startup.is_some() {
@@ -343,7 +345,7 @@ impl Store {
         value.phase = TemplateVersionPhase::Ready;
         value.error = None;
         save_version(&mut tx, &value).await?;
-        let changed = sqlx::query("UPDATE templates SET current_version=? WHERE id=? AND current_version IS ? AND retired=0")
+        let changed = sqlx::query("UPDATE templates SET current_version=$1 WHERE id=$2 AND current_version IS $3 AND retired=0")
             .bind(version.to_string()).bind(value.pin.template.to_string()).bind(value.expected_current.map(|id| id.to_string()))
             .execute(&mut *tx).await.map_err(db)?;
         if changed.rows_affected() == 1 {

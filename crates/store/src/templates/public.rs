@@ -74,7 +74,7 @@ fn version_view(value: StoredTemplateVersion) -> TemplateVersion {
     }
 }
 async fn catalog_view(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     value: StoredTemplate,
 ) -> Result<Template, ApiError> {
     let state = if let Some(id) = value.retire_operation {
@@ -107,7 +107,7 @@ fn page_limit(limit: u32, after: Option<Uuid>) -> Result<(), ApiError> {
     Ok(())
 }
 async fn owned_version(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     template: Uuid,
     version: Uuid,
 ) -> Result<StoredTemplateVersion, ApiError> {
@@ -169,7 +169,7 @@ impl Store {
         page_limit(limit, after)?;
         let mut tx = self.pool.begin().await.map_err(db)?;
         let ids: Vec<String> =
-            sqlx::query_scalar("SELECT id FROM templates WHERE id>? ORDER BY id LIMIT ?")
+            sqlx::query_scalar("SELECT id FROM templates WHERE id>$1 ORDER BY id LIMIT $2")
                 .bind(after.map(|id| id.to_string()).unwrap_or_default())
                 .bind(i64::from(limit) + 1)
                 .fetch_all(&mut *tx)
@@ -200,7 +200,7 @@ impl Store {
         let mut tx = self.pool.begin().await.map_err(db)?;
         load_template(&mut tx, template).await?;
         let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM template_versions WHERE template_id=? AND id>? ORDER BY id LIMIT ?",
+            "SELECT id FROM template_versions WHERE template_id=$1 AND id>$2 ORDER BY id LIMIT $3",
         )
         .bind(template.to_string())
         .bind(after.map(|id| id.to_string()).unwrap_or_default())
@@ -230,7 +230,7 @@ impl Store {
     }
     /// Resolve the operation kind before any generic sandbox/artifact UUID lookup.
     pub async fn template_operation_resource(&self, id: Uuid) -> Result<Option<Uuid>, ApiError> {
-        let value: Option<String> = sqlx::query_scalar("SELECT resource_id FROM operations WHERE id=? AND kind IN('template_create','template_publish','template_version_retire','template_retire')")
+        let value: Option<String> = sqlx::query_scalar("SELECT resource_id FROM operations WHERE id=$1 AND kind IN('template_create','template_publish','template_version_retire','template_retire')")
             .bind(id.to_string()).fetch_optional(&self.pool).await.map_err(db)?;
         value
             .map(|s| Uuid::parse_str(&s).map_err(|_| internal()))

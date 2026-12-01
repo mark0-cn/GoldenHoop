@@ -2,14 +2,14 @@
 use super::*;
 
 async fn collect_operation(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     stored: &StoredSnapshot,
 ) -> Result<Operation, ApiError> {
     let id = stored.collect_operation.ok_or_else(|| {
         ApiError::new(ErrorCode::InvalidState, "snapshot has no collection intent")
     })?;
     let payload: String = sqlx::query_scalar(
-        "SELECT payload FROM operations WHERE id=? AND resource_id=? AND kind='snapshot_collect'",
+        "SELECT payload FROM operations WHERE id=$1 AND resource_id=$2 AND kind='snapshot_collect'",
     )
     .bind(id.to_string())
     .bind(stored.snapshot.id.to_string())
@@ -18,17 +18,16 @@ async fn collect_operation(
     .map_err(db)?;
     decode(&payload)
 }
-async fn save_operation(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    op: &Operation,
-) -> Result<(), ApiError> {
-    sqlx::query("UPDATE operations SET state=?,payload=? WHERE id=? AND kind='snapshot_collect'")
-        .bind(tag(&op.state)?)
-        .bind(encode(op)?)
-        .bind(op.id.to_string())
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
+async fn save_operation(tx: &mut crate::MetadataTx<'_>, op: &Operation) -> Result<(), ApiError> {
+    sqlx::query(
+        "UPDATE operations SET state=$1,payload=$2 WHERE id=$3 AND kind='snapshot_collect'",
+    )
+    .bind(tag(&op.state)?)
+    .bind(encode(op)?)
+    .bind(op.id.to_string())
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
     Ok(())
 }
 fn collecting(stored: &StoredSnapshot, source: &RuntimeHandle) -> Result<(), ApiError> {
@@ -60,7 +59,7 @@ impl Store {
                 "snapshot page limit must be between 1 and 1000",
             ));
         }
-        let rows = sqlx::query("SELECT * FROM snapshots WHERE (? IS NULL OR source_sandbox_id=?) AND id>? ORDER BY id LIMIT ?")
+        let rows = sqlx::query("SELECT * FROM snapshots WHERE ($1 IS NULL OR source_sandbox_id=$2) AND id>$3 ORDER BY id LIMIT $4")
             .bind(sandbox.map(|id|id.to_string())).bind(sandbox.map(|id|id.to_string())).bind(after.map(|id|id.to_string()).unwrap_or_default())
             .bind(i64::from(limit)+1).fetch_all(&self.pool).await.map_err(db)?;
         let mut items = rows
@@ -75,7 +74,7 @@ impl Store {
     /// Identify snapshot operations before generic resource UUID lookup. This
     /// keeps their original source authority even if another table shares an ID.
     pub async fn snapshot_operation_source(&self, id: Uuid) -> Result<Option<Uuid>, ApiError> {
-        let source: Option<String> = sqlx::query_scalar("SELECT s.source_sandbox_id FROM operations o JOIN snapshots s ON s.id=o.resource_id WHERE o.id=? AND o.kind IN('snapshot_capture','snapshot_collect')")
+        let source: Option<String> = sqlx::query_scalar("SELECT s.source_sandbox_id FROM operations o JOIN snapshots s ON s.id=o.resource_id WHERE o.id=$1 AND o.kind IN('snapshot_capture','snapshot_collect')")
             .bind(id.to_string()).fetch_optional(&self.pool).await.map_err(db)?;
         source
             .map(|s| Uuid::parse_str(&s).map_err(|_| internal()))
@@ -84,7 +83,7 @@ impl Store {
     pub async fn delete_snapshot(&self, id: Uuid, key: &str) -> Result<Operation, ApiError> {
         let op_id = Uuid::new_v4();
         let scope = format!("snapshots:{id}:delete");
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         if let Some(previous) = reserve(&mut tx, &scope, key, "delete", op_id).await? {
             tx.commit().await.map_err(db)?;
             return self.operation(previous).await;
@@ -93,7 +92,7 @@ impl Store {
         super::super::restorations::require_unreferenced(&mut tx, id).await?;
         if stored.collect_operation.is_some() {
             let previous = collect_operation(&mut tx, &stored).await?;
-            sqlx::query("UPDATE idempotency SET resource_id=? WHERE scope=? AND client_key=?")
+            sqlx::query("UPDATE idempotency SET resource_id=$1 WHERE scope=$2 AND client_key=$3")
                 .bind(previous.id.to_string())
                 .bind(scope)
                 .bind(key)
@@ -161,7 +160,7 @@ impl Store {
             error: None,
         };
         save(&mut tx, &stored).await?;
-        sqlx::query("INSERT INTO operations(id,resource_id,kind,state,payload) VALUES(?,?,'snapshot_collect',?,?)")
+        sqlx::query("INSERT INTO operations(id,resource_id,kind,state,payload) VALUES($1,$2,'snapshot_collect',$3,$4)")
             .bind(op_id.to_string()).bind(id.to_string()).bind(tag(&op.state)?).bind(encode(&op)?).execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         Ok(op)
@@ -171,7 +170,7 @@ impl Store {
         id: Uuid,
         source: &RuntimeHandle,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let stored = load(&mut tx, id).await?;
         collecting(&stored, source)?;
         super::super::restorations::require_unreferenced(&mut tx, id).await?;
@@ -191,7 +190,7 @@ impl Store {
         id: Uuid,
         error: &ApiError,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, id).await?;
         let source = stored.source_handle.clone();
         if stored.snapshot.kind == SnapshotKind::Rootfs && stored.source_fenced {
@@ -230,7 +229,7 @@ impl Store {
         source: &RuntimeHandle,
         refusal: Option<(&ApiError, &serde_json::Value)>,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, id).await?;
         if stored.snapshot.kind == SnapshotKind::Volumes
             || !same_handle(source, &stored.source_handle)
@@ -246,7 +245,7 @@ impl Store {
 }
 
 pub(super) async fn complete_collection(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     stored: &mut StoredSnapshot,
     refusal: Option<&serde_json::Value>,
 ) -> Result<(), ApiError> {

@@ -1,7 +1,7 @@
 use super::*;
 use goldenhoop_core::validate_command;
 
-fn execution_row(row: &sqlx::sqlite::SqliteRow) -> Result<StoredExecution, ApiError> {
+fn execution_row(row: &crate::MetadataRow) -> Result<StoredExecution, ApiError> {
     Ok(StoredExecution {
         execution: decode(row.try_get("payload").map_err(db)?)?,
         spec: decode(row.try_get("spec").map_err(db)?)?,
@@ -17,13 +17,13 @@ fn execution_row(row: &sqlx::sqlite::SqliteRow) -> Result<StoredExecution, ApiEr
 /// Insert under an already authorized admission transaction. Ordinary commands
 /// still require Running scope; template startup uses its immutable allocation.
 pub(super) async fn insert_pending(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     sandbox_id: Uuid,
     id: Uuid,
     spec: &CommandSpec,
 ) -> Result<Execution, ApiError> {
     validate_command(spec)?;
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM executions WHERE sandbox_id=?")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM executions WHERE sandbox_id=$1")
         .bind(sandbox_id.to_string())
         .fetch_one(&mut **tx)
         .await
@@ -47,7 +47,7 @@ pub(super) async fn insert_pending(
         reason: None,
     };
     sqlx::query(
-        "INSERT INTO executions(id,sandbox_id,state,payload,spec) VALUES(?,?,'pending',?,?)",
+        "INSERT INTO executions(id,sandbox_id,state,payload,spec) VALUES($1,$2,'pending',$3,$4)",
     )
     .bind(id.to_string())
     .bind(sandbox_id.to_string())
@@ -62,7 +62,7 @@ pub(super) async fn insert_pending(
 impl Store {
     pub async fn execution(&self, id: Uuid) -> Result<StoredExecution, ApiError> {
         execution_row(
-            &sqlx::query("SELECT * FROM executions WHERE id=?")
+            &sqlx::query("SELECT * FROM executions WHERE id=$1")
                 .bind(id.to_string())
                 .fetch_optional(&self.pool)
                 .await
@@ -88,7 +88,7 @@ impl Store {
         session: Option<&SessionSpec>,
     ) -> Result<Execution, ApiError> {
         let id = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let (scope, request_fingerprint) = if let Some(session) = session {
             (format!("sessions:{sandbox_id}"), fingerprint(session)?)
         } else {
@@ -117,7 +117,7 @@ impl Store {
         }
         let record = insert_pending(&mut tx, sandbox_id, id, spec).await?;
         if let Some(session) = session {
-            sqlx::query("INSERT INTO sessions(execution_id,spec) VALUES(?,?)")
+            sqlx::query("INSERT INTO sessions(execution_id,spec) VALUES($1,$2)")
                 .bind(id.to_string())
                 .bind(encode(session)?)
                 .execute(&mut *tx)
@@ -129,13 +129,13 @@ impl Store {
     }
 
     pub async fn execution_work(&self, sandbox_id: Uuid) -> Result<Vec<StoredExecution>, ApiError> {
-        sqlx::query("SELECT * FROM executions WHERE sandbox_id=? AND state IN('pending','running','unknown') ORDER BY cancel_requested DESC,CASE state WHEN 'running' THEN 0 WHEN 'unknown' THEN 1 ELSE 2 END,json_extract(payload,'$.created_at'),id")
+        sqlx::query("SELECT * FROM executions WHERE sandbox_id=$1 AND state IN('pending','running','unknown') ORDER BY cancel_requested DESC,CASE state WHEN 'running' THEN 0 WHEN 'unknown' THEN 1 ELSE 2 END,json_extract(payload,'$.created_at'),id")
             .bind(sandbox_id.to_string()).fetch_all(&self.pool).await.map_err(db)?.iter().map(execution_row).collect()
     }
 
     pub async fn cancel_execution(&self, id: Uuid) -> Result<Execution, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-        let source: String = sqlx::query_scalar("SELECT sandbox_id FROM executions WHERE id=?")
+        let mut tx = self.begin_write().await?;
+        let source: String = sqlx::query_scalar("SELECT sandbox_id FROM executions WHERE id=$1")
             .bind(id.to_string())
             .fetch_optional(&mut *tx)
             .await
@@ -146,7 +146,7 @@ impl Store {
             Uuid::parse_str(&source).map_err(|_| internal())?,
         )
         .await?;
-        sqlx::query("UPDATE executions SET cancel_requested=1 WHERE id=?")
+        sqlx::query("UPDATE executions SET cancel_requested=1 WHERE id=$1")
             .bind(id.to_string())
             .execute(&mut *tx)
             .await
@@ -158,7 +158,7 @@ impl Store {
     pub async fn events(&self, id: Uuid, after: u64) -> Result<Vec<ExecutionEvent>, ApiError> {
         let after = i64::try_from(after)
             .map_err(|_| ApiError::new(ErrorCode::InvalidRequest, "event cursor is too large"))?;
-        sqlx::query("SELECT payload FROM events WHERE execution_id=? AND sequence>? ORDER BY sequence LIMIT 256")
+        sqlx::query("SELECT payload FROM events WHERE execution_id=$1 AND sequence>$2 ORDER BY sequence LIMIT 256")
             .bind(id.to_string()).bind(after).fetch_all(&self.pool).await.map_err(db)?
             .iter().map(|row| decode(row.try_get("payload").map_err(db)?)).collect()
     }
@@ -169,9 +169,9 @@ impl Store {
         record: &Execution,
         events: &[ExecutionEvent],
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let previous = execution_row(
-            &sqlx::query("SELECT * FROM executions WHERE id=?")
+            &sqlx::query("SELECT * FROM executions WHERE id=$1")
                 .bind(record.id.to_string())
                 .fetch_one(&mut *tx)
                 .await
@@ -194,7 +194,7 @@ impl Store {
         }
         let mut cursor = previous.cursor;
         let mut completions: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM events WHERE execution_id=? AND kind='completed'",
+            "SELECT COUNT(*) FROM events WHERE execution_id=$1 AND kind='completed'",
         )
         .bind(record.id.to_string())
         .fetch_one(&mut *tx)
@@ -210,7 +210,7 @@ impl Store {
             let payload = encode(event)?;
             if event.sequence <= cursor {
                 let existing: Option<String> = sqlx::query_scalar(
-                    "SELECT payload FROM events WHERE execution_id=? AND sequence=?",
+                    "SELECT payload FROM events WHERE execution_id=$1 AND sequence=$2",
                 )
                 .bind(record.id.to_string())
                 .bind(event.sequence as i64)
@@ -248,14 +248,16 @@ impl Store {
                 }
                 completions += 1;
             }
-            sqlx::query("INSERT INTO events(execution_id,sequence,kind,payload) VALUES(?,?,?,?)")
-                .bind(record.id.to_string())
-                .bind(event.sequence as i64)
-                .bind(tag(&event.kind)?)
-                .bind(payload)
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
+            sqlx::query(
+                "INSERT INTO events(execution_id,sequence,kind,payload) VALUES($1,$2,$3,$4)",
+            )
+            .bind(record.id.to_string())
+            .bind(event.sequence as i64)
+            .bind(tag(&event.kind)?)
+            .bind(payload)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
             cursor = event.sequence;
         }
         if record.state.is_terminal()
@@ -269,7 +271,7 @@ impl Store {
                 "terminal result requires completion, cleanup and exit observations",
             ));
         }
-        sqlx::query("UPDATE executions SET state=?,payload=?,cursor=? WHERE id=?")
+        sqlx::query("UPDATE executions SET state=$1,payload=$2,cursor=$3 WHERE id=$4")
             .bind(tag(&record.state)?)
             .bind(encode(record)?)
             .bind(cursor as i64)

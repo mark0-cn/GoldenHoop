@@ -46,6 +46,17 @@ Then stop and restart that database without deleting its data, refresh
 the connection URL if the fixture's port changes, and use the same
 command with `postgres_control_recovery` instead.
 
+The public store now uses numbered bind parameters in its 405
+parameterized queries and one entry point for its 136 write transactions.
+Row and transaction types sit behind the shared store boundary. The
+queries use explicit conflict keys, return the inserted audit sequence
+directly, and declare the expected width of resource totals. The SQLite
+transaction still acquires its write lock before reading state.
+SQLite prepared all 437 store queries against schema v31. The 139
+storage tests and targeted Clippy checks passed. The API and worker have
+not switched databases: the shared PostgreSQL schema, remaining
+dialect-specific operations and end-to-end acceptance are still required.
+
 The Kubernetes node reader has a private Kata runtime-rs QEMU observer.
 It checks the original Pod, pinned RuntimeClass, containerd sandbox, Kata
 state and QEMU's original shim. A live VM must hold a KVM VM descriptor;

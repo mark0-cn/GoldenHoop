@@ -2,19 +2,21 @@ use super::*;
 use goldenhoop_core::{expired, request_fingerprint, transition, validate_create};
 
 pub(super) async fn check_quota(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     extra: &ResourceLimits,
 ) -> Result<(), ApiError> {
     check_quota_many(tx, extra, 1).await
 }
 
 pub(super) async fn check_quota_many(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     extra: &ResourceLimits,
     replicas: u32,
 ) -> Result<(), ApiError> {
     let used = sqlx::query_as(
-        "SELECT COUNT(*),COALESCE(SUM(cpu_millis),0),COALESCE(SUM(memory_bytes),0),COALESCE(SUM(pids),0) FROM sandboxes WHERE cleanup<>'complete'",
+        "SELECT COUNT(*),CAST(COALESCE(SUM(cpu_millis),0) AS BIGINT),
+         CAST(COALESCE(SUM(memory_bytes),0) AS BIGINT),CAST(COALESCE(SUM(pids),0) AS BIGINT)
+         FROM sandboxes WHERE cleanup<>'complete'",
     )
     .fetch_one(&mut **tx)
     .await
@@ -65,7 +67,7 @@ pub(super) fn root_envelope(
 }
 
 pub(super) async fn insert_sandbox(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
     request: &CreateSandbox,
     now: DateTime<Utc>,
@@ -82,7 +84,7 @@ pub(super) async fn insert_sandbox(
 }
 
 pub(super) async fn insert_sandbox_record(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
     request: &CreateSandbox,
     now: DateTime<Utc>,
@@ -91,11 +93,11 @@ pub(super) async fn insert_sandbox_record(
 ) -> Result<SandboxCreated, ApiError> {
     let created = pending_sandbox(id, request, now, expires_at);
     let SandboxCreated { sandbox, operation } = &created;
-    sqlx::query("INSERT INTO sandboxes(id,desired,state,cleanup,payload,request,cpu_millis,memory_bytes,pids,create_operation) VALUES(?,'running','pending','pending',?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO sandboxes(id,desired,state,cleanup,payload,request,cpu_millis,memory_bytes,pids,create_operation) VALUES($1,'running','pending','pending',$2,$3,$4,$5,$6,$7)")
         .bind(id.to_string()).bind(encode(sandbox)?).bind(encode(request)?)
         .bind(i64::from(charge.cpu_millis)).bind(charge.memory_bytes as i64).bind(i64::from(charge.pids)).bind(operation.id.to_string())
         .execute(&mut **tx).await.map_err(db)?;
-    sqlx::query("INSERT INTO operations(id,resource_id,kind,state,payload) VALUES(?,?,'create','pending',?)")
+    sqlx::query("INSERT INTO operations(id,resource_id,kind,state,payload) VALUES($1,$2,'create','pending',$3)")
         .bind(operation.id.to_string()).bind(id.to_string()).bind(encode(operation)?).execute(&mut **tx).await.map_err(db)?;
     Ok(created)
 }
@@ -133,7 +135,7 @@ pub(super) fn pending_sandbox(
 
 impl Store {
     pub async fn sandbox(&self, id: Uuid) -> Result<StoredSandbox, ApiError> {
-        let row = sqlx::query("SELECT * FROM sandboxes WHERE id=?")
+        let row = sqlx::query("SELECT * FROM sandboxes WHERE id=$1")
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await
@@ -151,11 +153,12 @@ impl Store {
     }
 
     pub async fn operation(&self, id: Uuid) -> Result<Operation, ApiError> {
-        let value: Option<String> = sqlx::query_scalar("SELECT payload FROM operations WHERE id=?")
-            .bind(id.to_string())
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(db)?;
+        let value: Option<String> =
+            sqlx::query_scalar("SELECT payload FROM operations WHERE id=$1")
+                .bind(id.to_string())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db)?;
         decode(&value.ok_or_else(|| not_found("operation"))?)
     }
 
@@ -188,7 +191,7 @@ impl Store {
         probe: bool,
     ) -> Result<SandboxCreated, ApiError> {
         let id = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         if let Some(existing) = reserve(
             &mut tx,
             if probe {
@@ -219,7 +222,7 @@ impl Store {
             created
         };
         if probe {
-            sqlx::query("UPDATE operations SET kind='network_profile_probe' WHERE id=?")
+            sqlx::query("UPDATE operations SET kind='network_profile_probe' WHERE id=$1")
                 .bind(created.operation.id.to_string())
                 .execute(&mut *tx)
                 .await
@@ -241,7 +244,7 @@ impl Store {
                 "page limit must be 1..1000",
             ));
         }
-        let rows = sqlx::query("SELECT b.* FROM sandboxes b JOIN sandbox_scopes s ON s.sandbox_id=b.id WHERE b.id>? AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.resource_id=s.root_id AND o.kind='network_profile_probe') AND NOT EXISTS(SELECT 1 FROM sandbox_pool_slots p WHERE p.sandbox_id=s.root_id AND p.claimed_at IS NULL) ORDER BY b.id LIMIT ?")
+        let rows = sqlx::query("SELECT b.* FROM sandboxes b JOIN sandbox_scopes s ON s.sandbox_id=b.id WHERE b.id>$1 AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.resource_id=s.root_id AND o.kind='network_profile_probe') AND NOT EXISTS(SELECT 1 FROM sandbox_pool_slots p WHERE p.sandbox_id=s.root_id AND p.claimed_at IS NULL) ORDER BY b.id LIMIT $2")
             .bind(after.map(|id| id.to_string()).unwrap_or_default())
             .bind(i64::from(limit) + 1)
             .fetch_all(&self.pool)
@@ -280,8 +283,8 @@ impl Store {
 
     /// Update only observed state. A concurrent API desired-state update is preserved.
     pub async fn observe(&self, mut stored: StoredSandbox) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-        let row = sqlx::query("SELECT * FROM sandboxes WHERE id=?")
+        let mut tx = self.begin_write().await?;
+        let row = sqlx::query("SELECT * FROM sandboxes WHERE id=$1")
             .bind(stored.sandbox.id.to_string())
             .fetch_one(&mut *tx)
             .await
@@ -337,7 +340,7 @@ impl Store {
         }
         let ever_running = previous.ever_running || stored.sandbox.state == SandboxState::Running;
         sqlx::query(
-            "UPDATE sandboxes SET state=?,cleanup=?,payload=?,handle=?,ever_running=? WHERE id=?",
+            "UPDATE sandboxes SET state=$1,cleanup=$2,payload=$3,handle=$4,ever_running=$5 WHERE id=$6",
         )
         .bind(tag(&stored.sandbox.state)?)
         .bind(tag(&stored.sandbox.cleanup)?)
@@ -364,7 +367,7 @@ impl Store {
         desired: DesiredState,
         key: &str,
     ) -> Result<Operation, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let operation = Self::set_desired_tx(&mut tx, id, desired, key, None).await?;
         tx.commit().await.map_err(db)?;
         Ok(operation)
@@ -373,7 +376,7 @@ impl Store {
     /// The batch writer uses the same lifecycle rules inside its atomic
     /// group transaction, under a separate idempotency namespace.
     pub(super) async fn set_desired_tx(
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        tx: &mut crate::MetadataTx<'_>,
         id: Uuid,
         desired: DesiredState,
         key: &str,
@@ -392,7 +395,7 @@ impl Store {
         if let Some(existing) =
             reserve(tx, &scope, key, &fingerprint(&desired)?, operation_id).await?
         {
-            let payload: String = sqlx::query_scalar("SELECT payload FROM operations WHERE id=?")
+            let payload: String = sqlx::query_scalar("SELECT payload FROM operations WHERE id=$1")
                 .bind(existing.to_string())
                 .fetch_optional(&mut **tx)
                 .await
@@ -400,7 +403,7 @@ impl Store {
                 .ok_or_else(|| not_found("operation"))?;
             return decode(&payload);
         }
-        let row = sqlx::query("SELECT * FROM sandboxes WHERE id=?")
+        let row = sqlx::query("SELECT * FROM sandboxes WHERE id=$1")
             .bind(id.to_string())
             .fetch_optional(&mut **tx)
             .await
@@ -412,17 +415,19 @@ impl Store {
             super::isolated::require_feature_limit(tx, id, Capability::Pause).await?;
         }
         if stored.sandbox.desired_state == desired {
-            let pending: Option<String> = sqlx::query_scalar("SELECT payload FROM operations WHERE resource_id=? AND kind=? AND state IN('pending','running') LIMIT 1")
+            let pending: Option<String> = sqlx::query_scalar("SELECT payload FROM operations WHERE resource_id=$1 AND kind=$2 AND state IN('pending','running') LIMIT 1")
                 .bind(id.to_string()).bind(kind).fetch_optional(&mut **tx).await.map_err(db)?;
             if let Some(payload) = pending {
                 let operation: Operation = decode(&payload)?;
-                sqlx::query("UPDATE idempotency SET resource_id=? WHERE scope=? AND client_key=?")
-                    .bind(operation.id.to_string())
-                    .bind(&scope)
-                    .bind(key)
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(db)?;
+                sqlx::query(
+                    "UPDATE idempotency SET resource_id=$1 WHERE scope=$2 AND client_key=$3",
+                )
+                .bind(operation.id.to_string())
+                .bind(&scope)
+                .bind(key)
+                .execute(&mut **tx)
+                .await
+                .map_err(db)?;
                 return Ok(operation);
             }
         }
@@ -473,7 +478,7 @@ impl Store {
         };
         // Desired lifecycle supersession must not cancel independent policy
         // intent. Its own source-version/native-confirmation path settles it.
-        let pending = sqlx::query("SELECT id,kind,payload FROM operations WHERE resource_id=? AND kind IN('create','snapshot_restore','pause','resume','terminate') AND state IN('pending','running')").bind(id.to_string()).fetch_all(&mut **tx).await.map_err(db)?;
+        let pending = sqlx::query("SELECT id,kind,payload FROM operations WHERE resource_id=$1 AND kind IN('create','snapshot_restore','pause','resume','terminate') AND state IN('pending','running')").bind(id.to_string()).fetch_all(&mut **tx).await.map_err(db)?;
         for row in pending {
             if row.try_get::<&str, _>("kind").map_err(db)? == "create"
                 && desired != DesiredState::Terminated
@@ -487,7 +492,7 @@ impl Store {
                 ErrorCode::Conflict,
                 "operation superseded by desired-state request",
             ));
-            sqlx::query("UPDATE operations SET state='cancelled',payload=? WHERE id=?")
+            sqlx::query("UPDATE operations SET state='cancelled',payload=$1 WHERE id=$2")
                 .bind(encode(&previous)?)
                 .bind(previous.id.to_string())
                 .execute(&mut **tx)
@@ -495,7 +500,7 @@ impl Store {
                 .map_err(db)?;
         }
         stored.sandbox.desired_state = desired;
-        sqlx::query("UPDATE sandboxes SET desired=?,payload=? WHERE id=?")
+        sqlx::query("UPDATE sandboxes SET desired=$1,payload=$2 WHERE id=$3")
             .bind(tag(&desired)?)
             .bind(encode(&stored.sandbox)?)
             .bind(id.to_string())
@@ -507,15 +512,17 @@ impl Store {
             // are inherited separately so a child's own pause is preserved.
             super::isolated::terminate_descendants(tx, id).await?;
         }
-        sqlx::query("INSERT INTO operations(id,resource_id,kind,state,payload) VALUES(?,?,?,?,?)")
-            .bind(operation.id.to_string())
-            .bind(id.to_string())
-            .bind(kind)
-            .bind(tag(&operation.state)?)
-            .bind(encode(&operation)?)
-            .execute(&mut **tx)
-            .await
-            .map_err(db)?;
+        sqlx::query(
+            "INSERT INTO operations(id,resource_id,kind,state,payload) VALUES($1,$2,$3,$4,$5)",
+        )
+        .bind(operation.id.to_string())
+        .bind(id.to_string())
+        .bind(kind)
+        .bind(tag(&operation.state)?)
+        .bind(encode(&operation)?)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
         Ok(operation)
     }
 
@@ -526,9 +533,9 @@ impl Store {
         state: OperationState,
         error: Option<ApiError>,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let stored = sandbox_row(
-            &sqlx::query("SELECT * FROM sandboxes WHERE id=?")
+            &sqlx::query("SELECT * FROM sandboxes WHERE id=$1")
                 .bind(id.to_string())
                 .fetch_one(&mut *tx)
                 .await
@@ -557,13 +564,13 @@ impl Store {
                 "operation success lacks the required observation",
             ));
         }
-        let rows = sqlx::query("SELECT payload FROM operations WHERE resource_id=? AND kind=? AND state IN('pending','running')").bind(id.to_string()).bind(kind).fetch_all(&mut *tx).await.map_err(db)?;
+        let rows = sqlx::query("SELECT payload FROM operations WHERE resource_id=$1 AND kind=$2 AND state IN('pending','running')").bind(id.to_string()).bind(kind).fetch_all(&mut *tx).await.map_err(db)?;
         for row in rows {
             let mut operation: Operation = decode(row.try_get("payload").map_err(db)?)?;
             operation.state = state;
             operation.error = error.clone();
             operation.finished_at = state.is_terminal().then(Utc::now);
-            sqlx::query("UPDATE operations SET state=?,payload=? WHERE id=?")
+            sqlx::query("UPDATE operations SET state=$1,payload=$2 WHERE id=$3")
                 .bind(tag(&state)?)
                 .bind(encode(&operation)?)
                 .bind(operation.id.to_string())

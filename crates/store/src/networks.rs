@@ -221,7 +221,7 @@ impl NetworkAllocation {
     }
 }
 fn network_row(
-    row: &sqlx::sqlite::SqliteRow,
+    row: &crate::MetadataRow,
     installation: Uuid,
 ) -> Result<NetworkAllocation, ApiError> {
     let value: NetworkAllocation = decode(row.try_get("payload").map_err(db)?)?;
@@ -242,11 +242,11 @@ fn network_row(
     Ok(value)
 }
 pub(super) async fn source(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
     installation: Uuid,
 ) -> Result<NetworkAllocation, ApiError> {
-    let row = sqlx::query("SELECT * FROM network_allocations WHERE sandbox_id=?")
+    let row = sqlx::query("SELECT * FROM network_allocations WHERE sandbox_id=$1")
         .bind(id.to_string())
         .fetch_optional(&mut **tx)
         .await
@@ -255,7 +255,7 @@ pub(super) async fn source(
     network_row(&row, installation)
 }
 pub(super) async fn provisioning_token(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
     generation: Uuid,
     installation: Uuid,
@@ -265,12 +265,12 @@ pub(super) async fn provisioning_token(
         .ok_or_else(internal)
 }
 pub(super) async fn provisioning_token_optional(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
     generation: Uuid,
     installation: Uuid,
 ) -> Result<Option<Uuid>, ApiError> {
-    let rows=sqlx::query("SELECT payload FROM network_allocation_events WHERE sandbox_id=? ORDER BY revision LIMIT 128").bind(id.to_string()).fetch_all(&mut **tx).await.map_err(db)?;
+    let rows=sqlx::query("SELECT payload FROM network_allocation_events WHERE sandbox_id=$1 ORDER BY revision LIMIT 128").bind(id.to_string()).fetch_all(&mut **tx).await.map_err(db)?;
     for row in rows {
         let value: NetworkAllocation = decode(row.try_get("payload").map_err(db)?)?;
         value.validate(installation)?;
@@ -284,7 +284,7 @@ pub(super) async fn provisioning_token_optional(
     Ok(None)
 }
 pub(super) async fn save(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     value: &mut NetworkAllocation,
 ) -> Result<(), ApiError> {
     let previous = value.revision;
@@ -292,28 +292,30 @@ pub(super) async fn save(
         .checked_add(1)
         .filter(|v| *v <= i64::MAX as u64)
         .ok_or_else(conflict)?;
-    let changed=sqlx::query("UPDATE network_allocations SET phase=?,revision=?,network_id=?,ifindex=?,payload=? WHERE sandbox_id=? AND revision=?")
+    let changed=sqlx::query("UPDATE network_allocations SET phase=$1,revision=$2,network_id=$3,ifindex=$4,payload=$5 WHERE sandbox_id=$6 AND revision=$7")
         .bind(tag(&value.phase)?).bind(value.revision as i64).bind(&value.network_id)
         .bind(value.native_binding().map(|b|i64::from(b.allocation.ifindex))).bind(encode(value)?)
         .bind(value.sandbox_id.to_string()).bind(previous as i64).execute(&mut **tx).await.map_err(db)?;
     if changed.rows_affected() != 1 {
         return Err(conflict());
     }
-    sqlx::query("INSERT INTO network_allocation_events(sandbox_id,revision,payload) VALUES(?,?,?)")
-        .bind(value.sandbox_id.to_string())
-        .bind(value.revision as i64)
-        .bind(encode(value)?)
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
+    sqlx::query(
+        "INSERT INTO network_allocation_events(sandbox_id,revision,payload) VALUES($1,$2,$3)",
+    )
+    .bind(value.sandbox_id.to_string())
+    .bind(value.revision as i64)
+    .bind(encode(value)?)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
     Ok(())
 }
 async fn provisionable(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
     before_runtime: bool,
 ) -> Result<(), ApiError> {
-    let row = sqlx::query("SELECT * FROM sandboxes WHERE id=?")
+    let row = sqlx::query("SELECT * FROM sandboxes WHERE id=$1")
         .bind(id.to_string())
         .fetch_one(&mut **tx)
         .await
@@ -333,23 +335,23 @@ async fn provisionable(
     Ok(())
 }
 async fn native_available(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     value: &NetworkAllocation,
     binding: &NetworkNativeBinding,
 ) -> Result<(), ApiError> {
-    let foreign:i64=sqlx::query_scalar("SELECT COUNT(*) FROM network_allocations WHERE sandbox_id<>? AND (network_id=? OR (phase<>'collected' AND (bridge=? OR ifindex=?)))").bind(value.sandbox_id.to_string()).bind(&binding.network_id).bind(&value.bridge).bind(i64::from(binding.allocation.ifindex)).fetch_one(&mut **tx).await.map_err(db)?;
+    let foreign:i64=sqlx::query_scalar("SELECT COUNT(*) FROM network_allocations WHERE sandbox_id<>$1 AND (network_id=$2 OR (phase<>'collected' AND (bridge=$3 OR ifindex=$4)))").bind(value.sandbox_id.to_string()).bind(&binding.network_id).bind(&value.bridge).bind(i64::from(binding.allocation.ifindex)).fetch_one(&mut **tx).await.map_err(db)?;
     if foreign != 0 {
         return Err(conflict());
     }
     Ok(())
 }
 pub(super) async fn require_collected(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut crate::MetadataTx<'_>,
     id: Uuid,
 ) -> Result<(), ApiError> {
     super::controllers::require_collected(tx, id).await?;
     let live: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM network_allocations WHERE sandbox_id=? AND phase<>'collected'",
+        "SELECT COUNT(*) FROM network_allocations WHERE sandbox_id=$1 AND phase<>'collected'",
     )
     .bind(id.to_string())
     .fetch_one(&mut **tx)
@@ -376,7 +378,7 @@ impl Store {
                 "invalid network history cursor",
             ));
         }
-        let rows=sqlx::query("SELECT revision,payload FROM network_allocation_events WHERE sandbox_id=? AND revision>? ORDER BY revision LIMIT ?")
+        let rows=sqlx::query("SELECT revision,payload FROM network_allocation_events WHERE sandbox_id=$1 AND revision>$2 ORDER BY revision LIMIT $3")
             .bind(id.to_string()).bind(after.map_or(-1,|n|n as i64)).bind(i64::from(limit)).fetch_all(&self.pool).await.map_err(db)?;
         rows.iter()
             .map(|row| {
@@ -392,7 +394,7 @@ impl Store {
             .collect()
     }
     pub async fn network_allocation(&self, id: Uuid) -> Result<NetworkAllocation, ApiError> {
-        let row = sqlx::query("SELECT * FROM network_allocations WHERE sandbox_id=?")
+        let row = sqlx::query("SELECT * FROM network_allocations WHERE sandbox_id=$1")
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await
@@ -413,8 +415,8 @@ impl Store {
                 "network generation is required",
             ));
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-        if let Some(row) = sqlx::query("SELECT * FROM network_allocations WHERE sandbox_id=?")
+        let mut tx = self.begin_write().await?;
+        if let Some(row) = sqlx::query("SELECT * FROM network_allocations WHERE sandbox_id=$1")
             .bind(id.to_string())
             .fetch_optional(&mut *tx)
             .await
@@ -427,7 +429,7 @@ impl Store {
             tx.commit().await.map_err(db)?;
             return Ok(value);
         }
-        let row = sqlx::query("SELECT * FROM sandboxes WHERE id=?")
+        let row = sqlx::query("SELECT * FROM sandboxes WHERE id=$1")
             .bind(id.to_string())
             .fetch_optional(&mut *tx)
             .await
@@ -471,9 +473,9 @@ impl Store {
             absence: None,
         };
         value.validate(self.installation_id)?;
-        sqlx::query("INSERT INTO network_allocations(sandbox_id,generation,phase,revision,bridge,payload) VALUES(?,?,'reserved',0,?,?)").bind(id.to_string()).bind(generation.to_string()).bind(&value.bridge).bind(encode(&value)?).execute(&mut *tx).await.map_err(db)?;
+        sqlx::query("INSERT INTO network_allocations(sandbox_id,generation,phase,revision,bridge,payload) VALUES($1,$2,'reserved',0,$3,$4)").bind(id.to_string()).bind(generation.to_string()).bind(&value.bridge).bind(encode(&value)?).execute(&mut *tx).await.map_err(db)?;
         sqlx::query(
-            "INSERT INTO network_allocation_events(sandbox_id,revision,payload) VALUES(?,0,?)",
+            "INSERT INTO network_allocation_events(sandbox_id,revision,payload) VALUES($1,0,$2)",
         )
         .bind(id.to_string())
         .bind(encode(&value)?)
@@ -489,7 +491,7 @@ impl Store {
         generation: Uuid,
         expected: u64,
     ) -> Result<NetworkAllocation, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut value = source(&mut tx, id, self.installation_id).await?;
         if value.generation != generation
             || value.revision != expected
@@ -497,7 +499,7 @@ impl Store {
         {
             return Err(conflict());
         }
-        let row = sqlx::query("SELECT * FROM sandboxes WHERE id=?")
+        let row = sqlx::query("SELECT * FROM sandboxes WHERE id=$1")
             .bind(id.to_string())
             .fetch_one(&mut *tx)
             .await
@@ -524,7 +526,7 @@ impl Store {
         token: Uuid,
         binding: NetworkNativeBinding,
     ) -> Result<NetworkAllocation, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut value = source(&mut tx, id, self.installation_id).await?;
         if value.generation != generation
             || value.token != Some(token)
@@ -567,7 +569,7 @@ impl Store {
         token: Uuid,
         binding: NetworkBinding,
     ) -> Result<NetworkAllocation, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut value = source(&mut tx, id, self.installation_id).await?;
         if value.generation != generation
             || value.token != Some(token)
@@ -607,7 +609,7 @@ impl Store {
         generation: Uuid,
         expected: u64,
     ) -> Result<NetworkAllocation, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut value = source(&mut tx, id, self.installation_id).await?;
         if value.generation != generation
             || value.revision != expected
@@ -615,7 +617,7 @@ impl Store {
         {
             return Err(conflict());
         }
-        let row = sqlx::query("SELECT * FROM sandboxes WHERE id=?")
+        let row = sqlx::query("SELECT * FROM sandboxes WHERE id=$1")
             .bind(id.to_string())
             .fetch_one(&mut *tx)
             .await
@@ -649,7 +651,7 @@ impl Store {
         token: Uuid,
         absence: NetworkAbsence,
     ) -> Result<NetworkAllocation, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         super::network_dispatch::require_settled(&mut tx, id).await?;
         let mut value = source(&mut tx, id, self.installation_id).await?;
         if value.generation != generation || value.token != Some(token) {
@@ -688,7 +690,7 @@ impl Store {
         if !network_id_valid(network_id) {
             return Err(conflict());
         }
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let mut value = source(&mut tx, id, self.installation_id).await?;
         if value.generation != generation
             || value
@@ -710,7 +712,7 @@ impl Store {
         value.absence = None;
         value.network_id = Some(network_id.to_owned());
         save(&mut tx, &mut value).await?;
-        let row = sqlx::query("SELECT * FROM sandboxes WHERE id=?")
+        let row = sqlx::query("SELECT * FROM sandboxes WHERE id=$1")
             .bind(id.to_string())
             .fetch_one(&mut *tx)
             .await
@@ -721,7 +723,7 @@ impl Store {
         sandbox.cleanup = CleanupState::Unknown;
         sandbox.observed_at = Some(Utc::now());
         sandbox.reason = Some("owned network residue requires collection".into());
-        sqlx::query("UPDATE sandboxes SET desired='terminated',state='unknown',cleanup='unknown',payload=? WHERE id=?").bind(encode(&sandbox)?).bind(id.to_string()).execute(&mut *tx).await.map_err(db)?;
+        sqlx::query("UPDATE sandboxes SET desired='terminated',state='unknown',cleanup='unknown',payload=$1 WHERE id=$2").bind(encode(&sandbox)?).bind(id.to_string()).execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         Ok(value)
     }

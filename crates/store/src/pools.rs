@@ -29,7 +29,7 @@ impl Store {
         key: &str,
     ) -> Result<SandboxPool, ApiError> {
         let id = Uuid::new_v4();
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let now = Utc::now();
         if let Some(original) =
             reserve(&mut tx, POOL_CREATE_SCOPE, key, &fingerprint(spec)?, id).await?
@@ -50,7 +50,7 @@ impl Store {
                 "active sandbox pool quota exceeded",
             ));
         }
-        sqlx::query("INSERT INTO sandbox_pools(id,profile,spec,created_at) VALUES(?,?,?,?)")
+        sqlx::query("INSERT INTO sandbox_pools(id,profile,spec,created_at) VALUES($1,$2,$3,$4)")
             .bind(id.to_string())
             .bind(&spec.template.profile)
             .bind(encode(spec)?)
@@ -83,7 +83,7 @@ impl Store {
         }
         let mut tx = self.pool.begin().await.map_err(db)?;
         let ids: Vec<String> =
-            sqlx::query_scalar("SELECT id FROM sandbox_pools WHERE id>? ORDER BY id LIMIT ?")
+            sqlx::query_scalar("SELECT id FROM sandbox_pools WHERE id>$1 ORDER BY id LIMIT $2")
                 .bind(after.map(|id| id.to_string()).unwrap_or_default())
                 .bind(i64::from(limit) + 1)
                 .fetch_all(&mut *tx)
@@ -108,7 +108,7 @@ impl Store {
         id: Uuid,
         key: &str,
     ) -> Result<SandboxPoolClaim, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let pool = read(&mut tx, id).await?;
         let scope = format!("sandbox-pools:{id}:claim");
         if let Some(original) =
@@ -138,8 +138,8 @@ impl Store {
             "SELECT p.sandbox_id FROM sandbox_pool_slots p
              JOIN sandboxes s ON s.id=p.sandbox_id
              JOIN operations o ON o.id=s.create_operation
-             WHERE p.pool_id=? AND p.claimed_at IS NULL AND p.worker_id=? AND p.ready_at_ms>=?
-               AND p.expires_at_ms>=? AND s.state='running' AND s.desired='running'
+             WHERE p.pool_id=$1 AND p.claimed_at IS NULL AND p.worker_id=$2 AND p.ready_at_ms>=$3
+               AND p.expires_at_ms>=$4 AND s.state='running' AND s.desired='running'
                AND s.handle IS NOT NULL AND s.cleanup='pending' AND o.state='succeeded'
              ORDER BY p.expires_at_ms,p.sandbox_id LIMIT 1",
         )
@@ -157,7 +157,7 @@ impl Store {
             )
         })?;
         let updated = sqlx::query(
-            "UPDATE sandbox_pool_slots SET claimed_at=? WHERE sandbox_id=? AND claimed_at IS NULL",
+            "UPDATE sandbox_pool_slots SET claimed_at=$1 WHERE sandbox_id=$2 AND claimed_at IS NULL",
         )
         .bind(encode(&now)?)
         .bind(&slot)
@@ -168,7 +168,7 @@ impl Store {
             return Err(internal());
         }
         let updated =
-            sqlx::query("UPDATE idempotency SET resource_id=? WHERE scope=? AND client_key=?")
+            sqlx::query("UPDATE idempotency SET resource_id=$1 WHERE scope=$2 AND client_key=$3")
                 .bind(&slot)
                 .bind(scope)
                 .bind(key)
@@ -184,11 +184,11 @@ impl Store {
     }
 
     pub async fn retire_sandbox_pool(&self, id: Uuid) -> Result<SandboxPool, ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let record = read(&mut tx, id).await?;
         let now = Utc::now();
         if record.retired_at.is_none() {
-            sqlx::query("UPDATE sandbox_pools SET retired_at=?,refill_error=NULL WHERE id=?")
+            sqlx::query("UPDATE sandbox_pools SET retired_at=$1,refill_error=NULL WHERE id=$2")
                 .bind(encode(&now)?)
                 .bind(id.to_string())
                 .execute(&mut *tx)
@@ -224,7 +224,7 @@ impl Store {
         worker_id: Uuid,
         native_validation: Result<(), ApiError>,
     ) -> Result<(), ApiError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_write().await?;
         let pool = read(&mut tx, id).await?;
         let now = Utc::now();
         if pool.retired_at.is_some()
@@ -237,7 +237,7 @@ impl Store {
         stop_idle(&mut tx, id, Some(claim_deadline(now, &pool.spec))).await?;
         let live: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sandbox_pool_slots p JOIN sandboxes s ON s.id=p.sandbox_id
-             WHERE p.pool_id=? AND p.claimed_at IS NULL AND s.cleanup<>'complete'",
+             WHERE p.pool_id=$1 AND p.claimed_at IS NULL AND s.cleanup<>'complete'",
         )
         .bind(id.to_string())
         .fetch_one(&mut *tx)
@@ -255,7 +255,7 @@ impl Store {
                     isolated::insert_scope(&mut tx, sandbox, None, request).await?;
                     sqlx::query(
                         "INSERT INTO sandbox_pool_slots(sandbox_id,pool_id,expires_at_ms)
-                         VALUES(?,?,?)",
+                         VALUES($1,$2,$3)",
                     )
                     .bind(sandbox.to_string())
                     .bind(id.to_string())
@@ -268,7 +268,7 @@ impl Store {
                 Err(reason) => return Err(reason),
             }
         }
-        sqlx::query("UPDATE sandbox_pools SET next_refill_ms=?,refill_error=? WHERE id=?")
+        sqlx::query("UPDATE sandbox_pools SET next_refill_ms=$1,refill_error=$2 WHERE id=$3")
             .bind(now.timestamp_millis() + REFILL_INTERVAL_MS)
             .bind(error.as_ref().map(encode).transpose()?)
             .bind(id.to_string())
@@ -288,8 +288,8 @@ impl Store {
         observed_at: DateTime<Utc>,
     ) -> Result<(), ApiError> {
         sqlx::query(
-            "UPDATE sandbox_pool_slots SET worker_id=?,ready_at_ms=?
-             WHERE sandbox_id=? AND claimed_at IS NULL",
+            "UPDATE sandbox_pool_slots SET worker_id=$1,ready_at_ms=$2
+             WHERE sandbox_id=$3 AND claimed_at IS NULL",
         )
         .bind(worker.to_string())
         .bind(observed_at.timestamp_millis())
@@ -302,7 +302,7 @@ impl Store {
 
     pub async fn require_public_sandbox(&self, id: Uuid) -> Result<(), ApiError> {
         let hidden: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM sandbox_pool_slots WHERE sandbox_id=? AND claimed_at IS NULL)",
+            "SELECT EXISTS(SELECT 1 FROM sandbox_pool_slots WHERE sandbox_id=$1 AND claimed_at IS NULL)",
         )
         .bind(id.to_string())
         .fetch_one(&self.pool)
@@ -317,7 +317,7 @@ impl Store {
     pub async fn require_public_pool_operation(&self, id: Uuid) -> Result<(), ApiError> {
         let hidden: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM operations o JOIN sandbox_pool_slots p
-             ON p.sandbox_id=o.resource_id WHERE o.id=? AND p.claimed_at IS NULL)",
+             ON p.sandbox_id=o.resource_id WHERE o.id=$1 AND p.claimed_at IS NULL)",
         )
         .bind(id.to_string())
         .fetch_one(&self.pool)
@@ -368,7 +368,7 @@ async fn worker(tx: &mut Tx<'_>, now: DateTime<Utc>) -> Result<WorkerRegistratio
 
 async fn read(tx: &mut Tx<'_>, id: Uuid) -> Result<PoolRecord, ApiError> {
     let row = sqlx::query(
-        "SELECT spec,created_at,retired_at,next_refill_ms,refill_error FROM sandbox_pools WHERE id=?",
+        "SELECT spec,created_at,retired_at,next_refill_ms,refill_error FROM sandbox_pools WHERE id=$1",
     )
     .bind(id.to_string())
     .fetch_optional(&mut **tx)
@@ -395,8 +395,8 @@ async fn read(tx: &mut Tx<'_>, id: Uuid) -> Result<PoolRecord, ApiError> {
 async fn stop_idle(tx: &mut Tx<'_>, pool: Uuid, before: Option<i64>) -> Result<(), ApiError> {
     let rows: Vec<String> = sqlx::query_scalar(
         "SELECT p.sandbox_id FROM sandbox_pool_slots p JOIN sandboxes s ON s.id=p.sandbox_id
-         WHERE p.pool_id=? AND p.claimed_at IS NULL AND s.desired!='terminated'
-           AND s.cleanup!='complete' AND (? IS NULL OR p.expires_at_ms<?)",
+         WHERE p.pool_id=$1 AND p.claimed_at IS NULL AND s.desired!='terminated'
+           AND s.cleanup!='complete' AND ($2 IS NULL OR p.expires_at_ms<$3)",
     )
     .bind(pool.to_string())
     .bind(before)
@@ -443,12 +443,12 @@ async fn pool_status(
                 COUNT(*) FILTER (WHERE p.claimed_at IS NULL AND s.cleanup!='complete') AS idle,
                 COUNT(*) FILTER (WHERE p.claimed_at IS NULL AND s.cleanup!='complete'
                    AND (s.desired='terminated' OR s.state IN ('failed','stopping','terminated')
-                        OR p.expires_at_ms<?)) AS collecting,
-                COUNT(*) FILTER (WHERE p.claimed_at IS NULL AND p.worker_id=? AND p.ready_at_ms>=?
-                   AND p.expires_at_ms>=? AND s.state='running' AND s.desired='running'
+                        OR p.expires_at_ms<$1)) AS collecting,
+                COUNT(*) FILTER (WHERE p.claimed_at IS NULL AND p.worker_id=$2 AND p.ready_at_ms>=$3
+                   AND p.expires_at_ms>=$4 AND s.state='running' AND s.desired='running'
                    AND s.handle IS NOT NULL AND s.cleanup='pending' AND o.state='succeeded') AS ready
          FROM sandbox_pool_slots p JOIN sandboxes s ON s.id=p.sandbox_id
-         JOIN operations o ON o.id=s.create_operation WHERE p.pool_id=?",
+         JOIN operations o ON o.id=s.create_operation WHERE p.pool_id=$5",
     )
     .bind(claim_deadline(now, &record.spec))
     .bind(owner)
@@ -487,7 +487,7 @@ async fn claim_record(
         "SELECT p.claimed_at,s.payload AS sandbox,o.payload AS operation
          FROM sandbox_pool_slots p JOIN sandboxes s ON s.id=p.sandbox_id
          JOIN operations o ON o.id=s.create_operation
-         WHERE p.pool_id=? AND p.sandbox_id=? AND p.claimed_at IS NOT NULL",
+         WHERE p.pool_id=$1 AND p.sandbox_id=$2 AND p.claimed_at IS NOT NULL",
     )
     .bind(pool_id.to_string())
     .bind(sandbox.to_string())
