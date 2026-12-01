@@ -32,6 +32,38 @@ follows [OpenSandbox's release design](https://github.com/opensandbox-group/Open
 of one release identity and an artifact manifest shared by the validation
 and publication steps.
 
+
+Once the accepted commit is on `main`, prepare immutable release inputs
+with the read-only workflow job. To publish, select `publish=true` on
+the release dispatch; it repeats verification before using a token with
+write access. Refuse a mismatched version, revision, attempt, missing
+artifact or previous release with different contents.
+
+```sh
+gh workflow run release-linux.yml --ref main -f stage_run=<passing-m6-run>
+gh workflow run release-linux.yml --ref main -f stage_run=<passing-m6-run> -f publish=true
+```
+
+The workflow binds the two tested archives, the stage report and the raw
+benchmark to the version in `Cargo.toml` and to the notes in
+`docs/releases/<version>.md`. The published tag points to the accepted
+source. The workflow checks server-reported size and SHA-256 for every
+asset on the draft before it can publish; it reads those facts back after
+publication. A matching incomplete draft can receive missing assets on a
+repeat run. A mismatched tag or attachment is not overwritten.
+
+To verify a release after downloading its assets:
+
+```sh
+sha256sum --strict --check SHA256SUMS
+git rev-parse v<version>^{commit}
+```
+
+Match that commit against `GOLDENHOOP-RELEASE.json` and the
+`source_commit` field of `m6-stage-report.json`. Review the run referenced
+by the manifest, the installation scope and the benchmark before making
+a support or performance claim.
+
 | Required outcome | Evidence for acceptance |
 | --- | --- |
 | Repeatable single-host installation | Install verified release artifacts into a fresh supported Linux host. Start the control service, worker and configured runtime. Authenticate the first request, run a command, retain a file and collect the original sandbox after restart. Verify unsupported profiles stay unavailable. |

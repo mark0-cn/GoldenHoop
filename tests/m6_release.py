@@ -1,0 +1,379 @@
+"""Verify a completed M6 run and publish its exact Linux release payload."""
+import argparse
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tomllib
+import zipfile
+
+from m4_stage_report import GIT_SHA, SHA256, file_sha, git_hashes, require
+from m5_stage_report import RECEIPTS as M5_RECEIPTS, loaded
+from m6_stage_report import HOST, HOST_BIN, HOST_FILES, JOBS, KUBE, KUBE_BIN, KUBE_FILES, REPORTS
+from m6_stage_report import disk_sha, read_archive, verify_host
+
+
+STAGE = ".github/workflows/stage-acceptance.yml"
+PACKAGE_SPECS = {HOST: (HOST_FILES, HOST_BIN), KUBE: (KUBE_FILES, KUBE_BIN)}
+STAGE_REPORT = "m6-stage-report.json"
+BENCHMARK = "single-host-benchmark.json"
+NOTES = "RELEASE-NOTES.md"
+MANIFEST = "GOLDENHOOP-RELEASE.json"
+SUMS = "SHA256SUMS"
+ACKNOWLEDGED = {"m6-stage-report", "single-host-benchmark", *(name + "-candidate" for name in PACKAGE_SPECS)}
+DOWNLOADED = ACKNOWLEDGED - {"m6-stage-report"}
+ARCHIVE_ASSETS = {name + ".tar.gz" + suffix for name in PACKAGE_SPECS for suffix in ("", ".sha256")}
+CONTENT_NAMES = {STAGE_REPORT, BENCHMARK, NOTES, *ARCHIVE_ASSETS}
+SEAL_NAMES = CONTENT_NAMES | {MANIFEST, SUMS}
+VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-(?:alpha|beta|rc)\.[1-9][0-9]*)?")
+REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+RUN_ID = re.compile(r"[1-9][0-9]{0,19}")
+MAX_REPORT_ZIP = 2 * 1024**2
+
+
+def valid_digest(value):
+    return isinstance(value, str) and SHA256.fullmatch(value) is not None
+
+
+def identity(repo, revision, run_id):
+    require(REPO.fullmatch(repo) and GIT_SHA.fullmatch(revision) and RUN_ID.fullmatch(run_id),
+            "invalid repository, source revision or stage run")
+
+
+def stage_identity(run, repository, revision, run_id):
+    identity(repository, revision, run_id)
+    require(str(run["id"]) == run_id and run["path"] == STAGE
+            and run["repository"]["full_name"] == repository == run["head_repository"]["full_name"]
+            and run["event"] == "workflow_dispatch" and run["head_sha"] == revision
+            and run["status"] == "completed" and run["conclusion"] == "success",
+            "expected a successful Stage acceptance run for this exact repository and revision")
+    attempt = run["run_attempt"]
+    require(type(attempt) is int and attempt > 0, "missing exact stage attempt")
+    return attempt
+
+
+def stage_artifacts(items, run, revision):
+    result = {}
+    for item in items:
+        name = item["name"]
+        if name not in ACKNOWLEDGED:
+            continue
+        binding = item["workflow_run"]
+        digest = item["digest"]
+        identifier = item["id"]
+        require(name not in result and item["expired"] is False
+                and type(identifier) is int and identifier > 0
+                and isinstance(digest, str) and digest.startswith("sha256:") and valid_digest(digest[7:])
+                and binding["id"] == run["id"] and binding["head_sha"] == revision
+                and binding["repository_id"] == binding["head_repository_id"] == run["repository"]["id"],
+                f"invalid artifact identity for {name}")
+        if name == "m6-stage-report":
+            require(0 < item["size_in_bytes"] <= MAX_REPORT_ZIP, "stage report artifact exceeds its limit")
+        result[name] = {"id": identifier, "sha256": digest[7:]}
+    require(set(result) == ACKNOWLEDGED and len({item["id"] for item in result.values()}) == len(result),
+            "stage artifacts missing or duplicated")
+    return result
+
+
+def report_from_zip(blob, expected_digest):
+    require(0 < len(blob) <= MAX_REPORT_ZIP and file_sha(blob) == expected_digest,
+            "stage report artifact digest differs")
+    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+        require(archive.namelist() == [STAGE_REPORT], "wrong stage report artifact contents")
+        info = archive.getinfo(STAGE_REPORT)
+        require(0 < info.file_size <= 4 * 1024**2, "stage report exceeds its limit")
+        return archive.read(info)
+
+
+def verify_stage_report(receipt, revision, run_id, attempt, version):
+    require(receipt["source_commit"] == revision and receipt["run_id"] == run_id
+            and receipt["run_attempt"] == str(attempt) and receipt["release_version"] == version
+            and receipt["result"] == "passed" and receipt["failures"] == []
+            and receipt["jobs"] == dict.fromkeys(JOBS, "success"),
+            "M6 report did not pass for this version, source, run and attempt")
+    reports = receipt["reports"]
+    require(reports.keys() == REPORTS.keys() and all(valid_digest(proof["sha256"]) for proof in reports.values())
+            and reports["retained"]["verified_kubernetes_receipts"] == len(M5_RECEIPTS)
+            and all(type(proof.get("verified_source_inputs")) is int and proof["verified_source_inputs"] > 0
+                    for name, proof in reports.items() if name != "retained"),
+            "M6 report omits a required runtime result")
+    require(set(receipt["archives"]) == set(PACKAGE_SPECS), "M6 report omits a required tested archive")
+
+
+def checkout_version(root, revision):
+    require(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, timeout=15).strip() == revision,
+            "release checkout differs from the accepted revision")
+    data = subprocess.check_output(["git", "show", f"{revision}:Cargo.toml"], cwd=root, timeout=15)
+    version = tomllib.loads(data.decode())["workspace"]["package"]["version"]
+    require(VERSION.fullmatch(version), "unsupported release version")
+    return version
+
+
+def write(path, body):
+    with path.open("xb") as file:
+        file.write(body)
+
+
+def write_json(path, data):
+    write(path, (json.dumps(data, indent=2, sort_keys=True) + "\n").encode())
+
+
+def digest_files(root, names):
+    digests = {}
+    for name in sorted(names):
+        file = root / name
+        require(file.is_file() and not file.is_symlink() and 0 < file.stat().st_size <= 512 * 1024**2,
+                f"invalid release file {name}")
+        digests[name] = {"sha256": disk_sha(file), "bytes": file.stat().st_size}
+    return digests
+
+
+def checksum_text(entries):
+    return "".join(f'{item["sha256"]}  {name}\n' for name, item in sorted(entries.items())).encode()
+
+
+def prepare(repo, incoming, index, output):
+    repository, revision = index["repository"], index["source_commit"]
+    run_id, attempt = index["stage_run_id"], index["stage_run_attempt"]
+    identity(repository, revision, run_id)
+    version = checkout_version(repo, revision)
+    require(type(attempt) is int and attempt > 0, "invalid stage attempt")
+    require(set(index["artifacts"]) == ACKNOWLEDGED
+            and all(type(row["id"]) is int and row["id"] > 0 and valid_digest(row["sha256"])
+                    for row in index["artifacts"].values()), "invalid verified run index")
+    report_zip = incoming / "m6-stage-report.zip"
+    require(report_zip.is_file() and not report_zip.is_symlink() and report_zip.stat().st_size <= MAX_REPORT_ZIP,
+            "invalid stage report download")
+    report_raw = report_from_zip(report_zip.read_bytes(),
+                                index["artifacts"]["m6-stage-report"]["sha256"])
+    report = json.loads(report_raw)
+    verify_stage_report(report, revision, run_id, attempt, version)
+
+    source = git_hashes(repo, revision, {member for files, _ in PACKAGE_SPECS.values() for member in files.values()})
+    archives = {}
+    for name, (files, binaries) in PACKAGE_SPECS.items():
+        archive = read_archive(incoming, name, revision, files, binaries)
+        actual = {"filename": archive.filename, "sha256": archive.sha256, "files_sha256": archive.files}
+        require(actual == report["archives"][name], f"{name} differs from the archive tested in M6")
+        require(all(archive.files[member] == source[path] for member, path in files.items()),
+                f"{name} differs from the accepted source tree")
+        archives[name] = archive
+
+    bench, digest = loaded(incoming, "single-host-benchmark", BENCHMARK)
+    require(digest == report["reports"]["host-benchmark"]["sha256"] and bench["source_commit"] == revision
+            and bench["result"] == "passed" and bench["cleanup"] == "complete",
+            "benchmark differs from the tested host archive or M6 report")
+    verify_host("host-benchmark", bench, archives[HOST])
+
+    notes = subprocess.check_output(["git", "show", f"{revision}:docs/releases/{version}.md"], cwd=repo, timeout=15)
+    require(0 < len(notes) <= 64 * 1024 and notes.strip(), "release notes missing from the accepted revision")
+    stage_url = f"https://github.com/{repository}/actions/runs/{run_id}/attempts/{attempt}"
+    output.mkdir()
+    for name, archive in archives.items():
+        root = incoming / (name + "-candidate")
+        for filename in (archive.filename, archive.filename + ".sha256"):
+            shutil.copyfile(root / filename, output / filename)
+    write(output / STAGE_REPORT, report_raw)
+    shutil.copyfile(incoming / "single-host-benchmark" / BENCHMARK, output / BENCHMARK)
+    source_url = f"https://github.com/{repository}/blob/{revision}/docs"
+    trailer = (f"\n\nSource: `{revision}`. [M6 acceptance, attempt {attempt}]({stage_url}).\n\n"
+               f"[Runtime capabilities]({source_url}/runtime-capabilities.md) · "
+               f"[Installation and upgrade]({source_url}/m6-release-gate.md).\n")
+    write(output / NOTES, notes.rstrip() + trailer.encode())
+    manifest = {**index, "format": 1, "version": version, "tag": "v" + version,
+                "stage_url": stage_url, "files": digest_files(output, CONTENT_NAMES)}
+    write_json(output / MANIFEST, manifest)
+    require(all(manifest["files"][archive.filename]["sha256"] == archive.sha256 for archive in archives.values())
+            and manifest["files"][BENCHMARK]["sha256"] == digest,
+            "release copy differs from the exact tested archive or benchmark")
+    seal = digest_files(output, {MANIFEST})
+    write(output / SUMS, checksum_text({**manifest["files"], **seal}))
+    return seal[MANIFEST]["sha256"]
+
+
+def load_payload(root, revision, repository, manifest_sha):
+    require(valid_digest(manifest_sha) and {path.name for path in root.iterdir()} == SEAL_NAMES,
+            "unexpected release payload")
+    file = root / MANIFEST
+    require(file.is_file() and not file.is_symlink() and file.stat().st_size <= 64 * 1024
+            and disk_sha(file) == manifest_sha, "release manifest changed after verification")
+    data = json.loads(file.read_bytes())
+    version = data["version"]
+    require(data["format"] == 1 and data["source_commit"] == revision and data["repository"] == repository
+            and VERSION.fullmatch(version) and data["tag"] == "v" + version, "release identity mismatch")
+    assets = digest_files(root, SEAL_NAMES)
+    require(data["files"] == {name: assets[name] for name in CONTENT_NAMES}
+            and (root / SUMS).read_bytes() == checksum_text({name: assets[name] for name in SEAL_NAMES - {SUMS}}),
+            "release payload changed after verification")
+    return data, assets
+
+
+class GitHub:
+    def __init__(self, repository):
+        require(REPO.fullmatch(repository), "invalid release repository")
+        self.repository = repository
+        self.prefix = f"repos/{repository}/"
+
+    def request(self, path, method="GET", data=None, missing_ok=False, pages=False):
+        args = ["gh", "api", "--method", method]
+        if missing_ok:
+            args.append("--include")
+        if pages:
+            args.extend(("--paginate", "--slurp"))
+        if data is not None:
+            args.extend(("--input", "-"))
+        args.append(self.prefix + path)
+        proc = subprocess.run(args, input=json.dumps(data).encode() if data is not None else None,
+                              capture_output=True, timeout=60)
+        if proc.returncode:
+            if missing_ok and re.match(rb"^HTTP/\S+ 404(?:\s|$)", proc.stdout):
+                return None
+            raise ValueError(f"GitHub {method} {path} failed ({proc.returncode})")
+        raw = proc.stdout
+        if missing_ok:
+            raw = re.split(rb"\r?\n\r?\n", raw, maxsplit=1)[1]
+        return json.loads(raw)
+
+    def report_zip(self, artifact_id):
+        require(type(artifact_id) is int and artifact_id > 0, "invalid stage report artifact")
+        return subprocess.check_output(["gh", "api", self.prefix + f"actions/artifacts/{artifact_id}/zip"], timeout=60)
+
+    def upload(self, tag, paths):
+        subprocess.run(["gh", "release", "upload", tag, "--repo", self.repository, *map(str, paths)],
+                       check=True, timeout=600)
+
+
+def inspect(api, revision, run_id, incoming, index_path):
+    identity(api.repository, revision, run_id)
+    run = api.request(f"actions/runs/{run_id}")
+    attempt = stage_identity(run, api.repository, revision, run_id)
+    pages = api.request(f"actions/runs/{run_id}/artifacts?per_page=100", pages=True)
+    bindings = stage_artifacts((item for page in pages for item in page["artifacts"]), run, revision)
+    report = bindings["m6-stage-report"]
+    blob = api.report_zip(report["id"])
+    report_from_zip(blob, report["sha256"])
+    incoming.mkdir()
+    write(incoming / "m6-stage-report.zip", blob)
+    write_json(index_path, {"repository": api.repository, "source_commit": revision, "stage_run_id": run_id,
+                            "stage_run_attempt": attempt, "artifacts": bindings})
+    return ",".join(str(bindings[name]["id"]) for name in sorted(DOWNLOADED))
+
+
+def require_ref(ref, name, revision):
+    require(ref is not None and ref["ref"] == name and ref["object"]["type"] == "commit"
+            and ref["object"]["sha"] == revision,
+            f"{name} does not point to the exact tested commit")
+
+
+def release_assets(release, expected, notes, tag, prerelease):
+    require(release["tag_name"] == tag and release["name"] == "GoldenHoop " + tag
+            and release["body"].rstrip() == notes.rstrip() and release["prerelease"] is prerelease
+            and type(release["draft"]) is bool and type(release["id"]) is int and release["id"] > 0,
+            "an existing release differs from the certified release identity")
+    seen = set()
+    for asset in release["assets"]:
+        name = asset["name"]
+        require(name in expected and name not in seen and asset["state"] == "uploaded"
+                and asset["size"] == expected[name]["bytes"] and asset["digest"] == "sha256:" + expected[name]["sha256"],
+                f"release attachment differs: {name}")
+        seen.add(name)
+    missing = set(expected) - seen
+    require(release["draft"] or not missing, "published release is missing a verified attachment")
+    return missing
+
+
+def publish(api, root, revision, manifest_sha):
+    data, assets = load_payload(root, revision, api.repository, manifest_sha)
+    run_id, attempt = data["stage_run_id"], data["stage_run_attempt"]
+    require(stage_identity(api.request(f"actions/runs/{run_id}"), api.repository, revision, run_id) == attempt,
+            "stage run attempt changed after release preparation")
+    require_ref(api.request("git/ref/heads/main"), "refs/heads/main", revision)
+
+    tag = data["tag"]
+    path = f"git/ref/tags/{tag}"
+    label = "refs/tags/" + tag
+    expected_url = f"https://github.com/{api.repository}/releases/tag/{tag}"
+    notes, prerelease = (root / NOTES).read_text(encoding="utf-8"), "-" in data["version"]
+    pages = api.request("releases?per_page=100", pages=True)
+    matches = [value for page in pages for value in page if value["tag_name"] == tag]
+    require(len(matches) <= 1, "ambiguous existing release tag")
+    release = matches[0] if matches else None
+    ref = api.request(path, missing_ok=True)
+    if release is not None:
+        require_ref(ref, label, revision)
+        release_assets(release, assets, notes, tag, prerelease)
+        if not release["draft"]:
+            require(release["html_url"] == expected_url, "published release URL differs")
+            return expected_url
+    elif ref is None:
+        api.request("git/refs", method="POST", data={"ref": label, "sha": revision})
+    require_ref(api.request(path), label, revision)
+    if release is None:
+        release = api.request("releases", method="POST", data={
+            "tag_name": tag, "target_commitish": revision, "name": "GoldenHoop " + tag,
+            "body": notes, "draft": True, "prerelease": prerelease, "make_latest": "false",
+        })
+        require(release["draft"], "new release was not created as a draft")
+    release_id = release["id"]
+    missing = release_assets(release, assets, notes, tag, prerelease)
+    if missing:
+        api.upload(tag, [root / name for name in sorted(missing)])
+    release_path = f"releases/{release_id}"
+    draft = api.request(release_path)
+    require(draft["id"] == release_id and draft["draft"] and not release_assets(draft, assets, notes, tag, prerelease),
+            "draft attachments are not complete")
+    require_ref(api.request(path), label, revision)
+    require_ref(api.request("git/ref/heads/main"), "refs/heads/main", revision)
+    api.request(release_path, method="PATCH", data={"draft": False, "make_latest": "false" if prerelease else "true"})
+    published = api.request(release_path)
+    require(published["id"] == release_id and not published["draft"]
+            and not release_assets(published, assets, notes, tag, prerelease), "published release readback differs")
+    require_ref(api.request(path), label, revision)
+    require(published["html_url"] == expected_url, "published release URL differs")
+    return expected_url
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    probe = modes.add_parser("inspect")
+    probe.add_argument("--stage-run", required=True)
+    probe.add_argument("--incoming", required=True, type=Path)
+    probe.add_argument("--index", required=True, type=Path)
+    prepare_cmd = modes.add_parser("prepare")
+    prepare_cmd.add_argument("--incoming", required=True, type=Path)
+    prepare_cmd.add_argument("--index", required=True, type=Path)
+    prepare_cmd.add_argument("--output", required=True, type=Path)
+    publish_cmd = modes.add_parser("publish")
+    publish_cmd.add_argument("--payload", required=True, type=Path)
+    args = parser.parse_args()
+    try:
+        revision, repo = os.environ["GITHUB_SHA"], os.environ["GITHUB_REPOSITORY"]
+        require(os.environ["GITHUB_REF"] == "refs/heads/main", "release runs must use main")
+        require(GIT_SHA.fullmatch(revision) and REPO.fullmatch(repo), "invalid release source or repository")
+        if args.mode == "inspect":
+            ids = inspect(GitHub(repo), revision, args.stage_run, args.incoming, args.index)
+            print(f"download_ids={ids}")
+        elif args.mode == "prepare":
+            require(args.index.stat().st_size <= 64 * 1024, "stage index too large")
+            index = json.loads(args.index.read_bytes())
+            require(index["repository"] == repo and index["source_commit"] == revision, "stage index identity differs")
+            digest = prepare(Path.cwd().resolve(), args.incoming, index, args.output)
+            print(f"manifest_sha256={digest}")
+        else:
+            require(os.environ.get("GITHUB_ACTIONS") == "true", "publication requires the GitHub Actions release job")
+            print(publish(GitHub(repo), args.payload, revision, os.environ["RELEASE_MANIFEST_SHA256"]))
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, EOFError, subprocess.SubprocessError,
+            tarfile.TarError, zipfile.BadZipFile) as error:
+        print(f"Release refused: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
