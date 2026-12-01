@@ -23,7 +23,7 @@ fn intent() -> FormatIntent {
         runtime: BuilderRuntime::Runsc,
         inventory: VolumeFormatInventory {
             format: 1,
-            builder_version: env!("CARGO_PKG_VERSION").into(),
+            builder_version: goldenhoop_image_builder::BUILDER_VERSION.into(),
             mke2fs: tool.clone(),
             e2fsck: tool.clone(),
             debugfs: tool,

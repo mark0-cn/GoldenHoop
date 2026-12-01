@@ -20,7 +20,7 @@ pub struct VolumeFormatInventory {
 }
 impl VolumeFormatInventory {
     pub fn validate(&self) -> io::Result<()> {
-        if self.format != 1 || self.builder_version != env!("CARGO_PKG_VERSION") {
+        if self.format != 1 || self.builder_version != crate::BUILDER_VERSION {
             return Err(invalid("unsupported volume formatter inventory"));
         }
         for tool in [&self.mke2fs, &self.e2fsck, &self.debugfs] {
@@ -136,7 +136,7 @@ mod tests {
             capacity_bytes: MIN_VOLUME_BYTES,
             inventory: VolumeFormatInventory {
                 format: 1,
-                builder_version: env!("CARGO_PKG_VERSION").into(),
+                builder_version: crate::BUILDER_VERSION.into(),
                 mke2fs: tool.clone(),
                 e2fsck: tool.clone(),
                 debugfs: tool,

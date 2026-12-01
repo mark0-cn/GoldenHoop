@@ -15,7 +15,7 @@ pub fn inventory() -> io::Result<RootfsInspectionInventory> {
     let cancel = AtomicBool::new(false);
     let result = RootfsInspectionInventory {
         format: 1,
-        builder_version: env!("CARGO_PKG_VERSION").into(),
+        builder_version: crate::BUILDER_VERSION.into(),
         agent: content(trusted(Path::new(AGENT))?, &cancel)?,
         init: content(trusted(Path::new(INIT))?, &cancel)?,
         e2fsck: content(trusted(Path::new(FSCK))?, &cancel)?,

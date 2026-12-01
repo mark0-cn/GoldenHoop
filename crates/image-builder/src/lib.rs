@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 use std::io;
 use uuid::Uuid;
 
+/// Version persisted in inventories emitted and validated by this tool.
+pub const BUILDER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub const MAX_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 pub const MAX_DISK_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub const MAX_ENTRIES: usize = 200_000;

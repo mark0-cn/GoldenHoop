@@ -19,7 +19,7 @@ pub(super) fn policy() -> NativeVolumePolicy {
         allow_runc_development: false,
         inventory: VolumeFormatInventory {
             format: 1,
-            builder_version: env!("CARGO_PKG_VERSION").into(),
+            builder_version: goldenhoop_image_builder::BUILDER_VERSION.into(),
             mke2fs: tool.clone(),
             e2fsck: tool.clone(),
             debugfs: tool,
