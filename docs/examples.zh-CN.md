@@ -4,7 +4,7 @@
 
 | 想做什么 | 示例 |
 | --- | --- |
-| 给 Agent 一个临时工作目录 | [用 Python SDK](quickstart.zh-CN.md#3-创建并使用沙箱)写文件、执行命令、读取结果，并确认沙箱已回收。 |
+| 给 Agent 一个临时工作目录 | 用 [Python SDK](quickstart.zh-CN.md#3-创建并使用沙箱) 或 [Rust SDK](quickstart-rust.zh-CN.md)读写文件、执行命令并确认回收。 |
 | 从 Shell 脚本操作沙箱 | 用本机演示服务[试用命令行](quickstart.zh-CN.md#4-试用命令行可选)。 |
 | 删除沙箱后保留一个文件 | [保存、下载并删除制品](artifacts.md#public-contract-and-clients)。Worker 需要配置制品存储。 |
 | 运行多段共享变量的 Python 代码 | [打开 Python 代码上下文](clients.md#python-code-contexts)。选择可用且已配置对应语言的 profile。 |

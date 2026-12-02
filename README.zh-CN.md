@@ -22,7 +22,9 @@ GoldenHoop 是用 Rust 编写的沙箱服务。Agent 可以通过 HTTP API、命
 
 ## 快速开始
 
-按[快速开始](docs/quickstart.zh-CN.md)启动本机服务并安装同版 Python SDK。把下面的代码保存为演示目录中的
+可选 [Python 示例](docs/quickstart.zh-CN.md)或 [Rust 示例](docs/quickstart-rust.zh-CN.md)，两者共用同一套本机服务。
+
+要运行下面的 Python 示例，先按[快速开始](docs/quickstart.zh-CN.md)启动本机服务并安装同版 SDK。把代码保存为演示目录中的
 `quickstart.py`，在原终端执行 `"$demo/venv/bin/python" "$demo/quickstart.py"`。
 Docker 开发模式用于运行本机的可信任务。
 
