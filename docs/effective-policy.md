@@ -28,7 +28,7 @@ The following elapsed-time model illustrates the accounting difference; these ar
 | Private deadline anchored at send | 5,995 ms | 9,995 ms |
 | Remaining at delivery | 990 ms | 4,990 ms |
 
-Both deadlines stay within the same native expiry. [Clock regression and source evidence](evidence/m3-policy-sampling-budget-diagnosis.json) distinguish this model from actual supported-host acceptance.
+Both deadlines stay within the same native expiry. [Clock regression and source evidence](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m3-policy-sampling-budget-diagnosis.json) distinguish this model from actual supported-host acceptance.
 
 The local actual contract runs the real Rust executable in a disposable private network namespace. It verifies static, layered, DNS and staged-set policies, rejects a real weakened policy with unchanged owner/revision/live element, observes renewal refusal after kernel expiry, and confirms timeout clipping plus dispatch refusal at the original lifetime. It also confirms that this partial floor setup cannot issue a full protected receipt. Container removal and exact physical-ID absence collect the private namespace.
 

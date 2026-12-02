@@ -3,7 +3,7 @@
 M4 remains incomplete. The [progress record](progress.md) binds accepted
 component cuts for actual jailed KVM/public lifecycle, prepared-image placement,
 configured/prepared rootfs restoration and configured/prepared memory
-continuation. The latest [prepared-memory gate](evidence/m4-memory-prepared-acceptance-summary.json)
+continuation. The latest [prepared-memory gate](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-memory-prepared-acceptance-summary.json)
 passes17 actual groups on sourcedc67118 with Complete collection and matching
 428-input CI. These are individual component results. Immutable templates,
 separate volume snapshots and full combined stage regression on the final source
@@ -70,19 +70,19 @@ the hardware backend. The complete M0-M6 objective remains in scope.
 
 ## Verified first component increment
 
-[Windows validation](evidence/m4-kvm-api-component-validation-windows.json) passes format, strict workspace/all-target Clippy and all 267 Rust tests. [Linux validation](evidence/m4-kvm-api-component-validation-linux.json) passes the same checks and all 295 Rust tests, including six actual Unix socket transport groups. The five shared new tests cover wire shapes, refused paths/CIDs/resources/states and actual host/CLI observations. Socket fixture directories are positively collected by the tests. Linux uses a cache-only build, with no service containers or image tags. The [pinned upstream comparison](evidence/m4-firecracker-upstream-comparison.json) records source hashes and the future VMM release digest. None of these checks establishes actual jailed guest support.
+[Windows validation](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-kvm-api-component-validation-windows.json) passes format, strict workspace/all-target Clippy and all 267 Rust tests. [Linux validation](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-kvm-api-component-validation-linux.json) passes the same checks and all 295 Rust tests, including six actual Unix socket transport groups. The five shared new tests cover wire shapes, refused paths/CIDs/resources/states and actual host/CLI observations. Socket fixture directories are positively collected by the tests. Linux uses a cache-only build, with no service containers or image tags. The [pinned upstream comparison](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-firecracker-upstream-comparison.json) records source hashes and the future VMM release digest. None of these checks establishes actual jailed guest support.
 
 ## Native query failure and zero-argument correction
 
-The [first actual KVM gate](evidence/m4-native-45859682866-archive.json) failed on immutable dcfdbe2. Its root process opened the fixed character device but GET_API_VERSION returned a negative result, so no numeric API version was observed; its errno was not recorded. The process and its descriptors were collected. This remains a failed prerequisite.
+The [first actual KVM gate](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-45859682866-archive.json) failed on immutable dcfdbe2. Its root process opened the fixed character device but GET_API_VERSION returned a negative result, so no numeric API version was observed; its errno was not recorded. The process and its descriptors were collected. This remains a failed prerequisite.
 
-The [pinned Rust VMM/Linux comparison](evidence/m4-kvm-ioctl-zero-argument-upstream-diagnosis.json) identifies an interface error: the original variadic libc ioctl call omitted its third argument. Linux requires a zero argument for GET_API_VERSION; the Rust VMM helper supplies it explicitly. The corrected call supplies zero, records errno for failed queries/creation and distinguishes a failed syscall from a numeric unsupported API. An actual /dev/null control verifies ENOTTY and no claimed API version. The original native errno is unknown; the correction still requires a new actual KVM gate.
+The [pinned Rust VMM/Linux comparison](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-kvm-ioctl-zero-argument-upstream-diagnosis.json) identifies an interface error: the original variadic libc ioctl call omitted its third argument. Linux requires a zero argument for GET_API_VERSION; the Rust VMM helper supplies it explicitly. The corrected call supplies zero, records errno for failed queries/creation and distinguishes a failed syscall from a numeric unsupported API. An actual /dev/null control verifies ENOTTY and no claimed API version. The original native errno is unknown; the correction still requires a new actual KVM gate.
 
-[Windows checks](evidence/m4-kvm-ioctl-zero-argument-validation-windows.json) pass all 267 tests plus format/strict workspace-all-target lint. [Linux checks](evidence/m4-kvm-ioctl-zero-argument-validation-linux.json) pass all 296 tests and the same checks. No device, permission, module or capability requirement is relaxed. Jailed guest acceptance remains required.
+[Windows checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-kvm-ioctl-zero-argument-validation-windows.json) pass all 267 tests plus format/strict workspace-all-target lint. [Linux checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-kvm-ioctl-zero-argument-validation-linux.json) pass all 296 tests and the same checks. No device, permission, module or capability requirement is relaxed. Jailed guest acceptance remains required.
 
 ## Actual KVM prerequisite accepted
 
-The corrected [native run 45862682399](https://github.com/mark0-cn/GoldenHoop/actions/runs/45862682399) at 0e026e0d3ca39dddbd7436f4ba827f0fc9731cde passes both prerequisite groups. Its [archive](evidence/m4-native-45862682399-archive.json) verifies all 21 source inputs against that immutable commit, records actual API 12 with no errno and confirms collection of the empty VM descriptor/child. The [summary](evidence/m4-control-kvm-prerequisite-summary.json) retains the first failed run, all current source-bound results and the explicit guest/runtime limitations. [Portable CI 45862561992](https://github.com/mark0-cn/GoldenHoop/actions/runs/45862561992) passes both platforms.
+The corrected [native run 45862682399](https://github.com/mark0-cn/GoldenHoop/actions/runs/45862682399) at 0e026e0d3ca39dddbd7436f4ba827f0fc9731cde passes both prerequisite groups. Its [archive](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-45862682399-archive.json) verifies all 21 source inputs against that immutable commit, records actual API 12 with no errno and confirms collection of the empty VM descriptor/child. The [summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-control-kvm-prerequisite-summary.json) retains the first failed run, all current source-bound results and the explicit guest/runtime limitations. [Portable CI 45862561992](https://github.com/mark0-cn/GoldenHoop/actions/runs/45862561992) passes both platforms.
 
 This is a positive hardware prerequisite on the tested hosted Linux machine. No guest started, no jailed driver/profile was published, and M4 remains incomplete under the remaining increments above.
 
@@ -107,11 +107,11 @@ An API or process acknowledgement does not establish guest readiness.
 
 The [pinned artifacts](../images/microvm/upstream.json) identify Firecracker
 v1.18.0 and the exact official Linux 6.18.62 guest kernel/configuration. The
-[upstream comparison](evidence/m4-guest-bootstrap-upstream-comparison.json)
+[upstream comparison](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-guest-bootstrap-upstream-comparison.json)
 records the applied jailer/vsock contracts and exact Tokio/libc source inputs.
 The initial static build failed after GNU tests passed because libc's ioctl
 request type differs on GNU and musl; the
-[failure evidence](evidence/m4-guest-bootstrap-component-validation-linux-failed-20261126T174857Z.json)
+[failure evidence](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-guest-bootstrap-component-validation-linux-failed-20261126T174857Z.json)
 is retained. Fixed low loopback request numbers now use the target ABI type.
 
 The manual `Firecracker guest bootstrap` workflow prepares a trusted offline ext4
@@ -127,31 +127,31 @@ Current hardware acceptance still requires a successful immutable-candidate run.
 Public lifecycle, expiry/recovery, disk and memory snapshots, restore identity,
 templates and combined Stage acceptance above remain required for M4.
 
-[Windows checks](evidence/m4-guest-bootstrap-component-validation-windows.json)
+[Windows checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-guest-bootstrap-component-validation-windows.json)
 pass all 269 Rust tests plus format/strict workspace lint;
-[Linux checks](evidence/m4-guest-bootstrap-component-validation-linux.json)
+[Linux checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-guest-bootstrap-component-validation-linux.json)
 pass 302 tests and the static musl guest/rootfs build. The
-[input review](evidence/m4-guest-bootstrap-local-input-review.json) verifies all
+[input review](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-guest-bootstrap-local-input-review.json) verifies all
 257 inputs on each platform and isolates the later build-only concurrency bound.
 These portable/build results cannot accept the hardware gate.
 
 ## Actual guest boot failure and next correction
 
-[Native run 45871959877](evidence/m4-native-45871959877-archive.json) verifies 47
+[Native run 45871959877](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-45871959877-archive.json) verifies 47
 source fingerprints at 1e02c67 and preserves the failed readiness result. The
 console records kernel boot, mounted ext4/devtmpfs and Rust init entry, followed
 by EBUSY. Its false guest_started flag means that the accepted agent-readiness
 marker was never reached. Both the corrupt-digest refusal and failed boot confirm
 owned collection. Portable CI 45871909422 succeeds on both platforms.
 
-The [OpenRC/Linux diagnosis](evidence/m4-guest-devtmpfs-upstream-diagnosis.json)
+The [OpenRC/Linux diagnosis](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-guest-devtmpfs-upstream-diagnosis.json)
 retains uncertainty about the original generic error's exact operation. The
 correction observes the existing kernel /dev mount, remounts it with verified
 nosuid/noexec constraints, refuses foreign/ambiguous mounts and annotates every
 initialization failure. An empty jailer PID-file observation now consumes only
 the original readiness budget and cannot authorize signaling. Updated
-[Windows](evidence/m4-guest-devtmpfs-validation-windows.json) and
-[Linux](evidence/m4-guest-devtmpfs-validation-linux.json) format/strict full
+[Windows](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-guest-devtmpfs-validation-windows.json) and
+[Linux](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-guest-devtmpfs-validation-linux.json) format/strict full
 workspace checks pass 269 and 309 tests respectively. A fresh actual guest run
 is still required; none of the remaining M4 scope is removed.
 
@@ -159,8 +159,8 @@ is still required; none of the remaining M4 scope is removed.
 
 The corrected [native run 45874469518](https://github.com/mark0-cn/GoldenHoop/actions/runs/45874469518)
 at 36474ead1ff1a998c785cf4a9fa342e21e213179 passes six actual KVM bootstrap
-groups. Its [archive](evidence/m4-native-45874469518-archive.json) verifies all
-48 source inputs; the [summary](evidence/m4-guest-bootstrap-acceptance-summary.json)
+groups. Its [archive](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-45874469518-archive.json) verifies all
+48 source inputs; the [summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-guest-bootstrap-acceptance-summary.json)
 records the original failed run, successful result, cleanup and remaining scope.
 Portable CI 45874415952 passes Ubuntu and Windows.
 
@@ -200,10 +200,10 @@ offline/no-NIC policy and four implemented capabilities: commands, files, pause
 and network isolation. A probe advertises them only after real guest work,
 pause/resume and physical collection all succeed.
 
-[Windows checks](evidence/m4-native-lifecycle-validation-windows.json) pass format,
-strict full-workspace lint and 270 tests. [Linux checks](evidence/m4-native-lifecycle-validation-linux.json)
+[Windows checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-lifecycle-validation-windows.json) pass format,
+strict full-workspace lint and 270 tests. [Linux checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-lifecycle-validation-linux.json)
 pass the same checks and 313 tests, then build the actual static musl guest
-components and rootfs target. The [upstream comparison](evidence/m4-native-lifecycle-upstream-comparison.json)
+components and rootfs target. The [upstream comparison](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-lifecycle-upstream-comparison.json)
 records OpenSandbox's persisted expiry and per-sandbox lifecycle serialization,
 and the Linux process/cgroup rules used by the independent helper.
 
@@ -219,7 +219,7 @@ restore identity, templates, combined M4 Stage and all M5-M6 work remain require
 
 [Native run 45884238891](https://github.com/mark0-cn/GoldenHoop/actions/runs/45884238891)
 at 899ed39 retains six passing bootstrap controls but fails the new native
-lifecycle probe. Its [archive](evidence/m4-native-45884238891-archive.json) verifies
+lifecycle probe. Its [archive](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-45884238891-archive.json) verifies
 all 57 source fingerprints and preserves Failed with Complete collection. The
 supervisor recorded its authenticated identity, but no accepted VMM or guest
 readiness was recorded. Original stderr, exit status and resource event counters
@@ -245,17 +245,17 @@ acceptance; hardware workflows now build only their required guest binaries
 instead of rerunning all workspace checks inside every image build. The Docker
 build default still runs all checks, and invalid validation flags are refused.
 
-The [combined candidate review](evidence/m4-public-native-candidate-review.json)
+The [combined candidate review](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-public-native-candidate-review.json)
 verifies 264 inputs per platform against current format/strict workspace checks:
-[Windows](evidence/m4-public-native-diagnostics-validation-windows.json) passes
-270 tests and [Linux](evidence/m4-public-native-diagnostics-validation-linux.json)
+[Windows](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-public-native-diagnostics-validation-windows.json) passes
+270 tests and [Linux](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-public-native-diagnostics-validation-linux.json)
 passes 313 plus static musl guest/rootfs construction. These results establish
-portable component validation only. The [first native failure diagnosis](evidence/m4-native-supervisor-failure-diagnosis.json)
+portable component validation only. The [first native failure diagnosis](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-supervisor-failure-diagnosis.json)
 preserves the missing telemetry and the requirement for a new hardware result.
 
 ## Persistent service parent
 
-The [next native-public archive](evidence/m4-native-45887664380-archive.json)
+The [next native-public archive](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-45887664380-archive.json)
 retains six passing bootstrap groups and six new private groups at 6cc9a93,
 followed by Failed/Unknown collection during a second VM removal. All 288
 reported inputs are verified. The journal reached `vm_collected`, but the
@@ -288,15 +288,15 @@ Portable full checks and a new actual KVM public gate remain required. Productio
 service packaging, image preparation, snapshots/restores/templates and full
 M4-M6 acceptance are still outstanding.
 
-[Windows validation](evidence/m4-native-manager-validation-windows.json) passes
-270 tests; [Linux validation](evidence/m4-native-manager-validation-linux.json)
+[Windows validation](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-manager-validation-windows.json) passes
+270 tests; [Linux validation](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-manager-validation-linux.json)
 passes 315 plus static guest/rootfs construction. Both include format, strict
 workspace/all-target lint and fingerprints of all 266 build inputs. These
 portable results do not replace the corrected actual KVM gate.
 
 ## Manager frame exchange correction
 
-The [ce12171 native-public archive](evidence/m4-native-45894594350-archive.json)
+The [ce12171 native-public archive](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-45894594350-archive.json)
 verifies all 291 inputs and retains Failed/Unknown collection. Its foreground
 manager becomes ready, but no native generation is created and both probe and
 stop IPC fail. The configured frame ceiling exceeds the common reader's 24-MiB
@@ -310,8 +310,8 @@ after positively observing its old identity gone. If stop IPC fails, the fixture
 retains that failure while signaling only its actual child for graceful drainage;
 physical collection remains an independent observation.
 
-[Windows checks](evidence/m4-native-manager-frame-validation-windows.json) pass
-270 tests and [Linux checks](evidence/m4-native-manager-frame-validation-linux.json)
+[Windows checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-manager-frame-validation-windows.json) pass
+270 tests and [Linux checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-manager-frame-validation-linux.json)
 pass 316, including the real socket regression, plus static musl guest/rootfs
 construction. Both include format, strict workspace/all-target lint and all 266
 input fingerprints. A new actual native-public gate remains required before
@@ -320,7 +320,7 @@ combined M4 and all M5-M6 deliverables remain outstanding.
 
 ## Independent expiry observation and large storage foundation
 
-The [next native-public archive](evidence/m4-native-45897727960-archive.json)
+The [next native-public archive](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-45897727960-archive.json)
 verifies all 291 inputs at 01cce17. Six bootstrap and seven private groups pass,
 including caller SIGKILL recovery, before a failed expiry assertion; final
 collection is Complete. The original report lacks the assertion line, but it
@@ -336,18 +336,18 @@ hardware acceptance remains required.
 
 The Rust [large artifact store](large-artifacts.md) provides bounded immutable
 streaming for future image/snapshot objects. Local 25-MiB transfers and the
-[18-group actual RustFS/S3 contract](evidence/m4-large-stream-s3-frozen-validation-windows.json)
+[18-group actual RustFS/S3 contract](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-large-stream-s3-frozen-validation-windows.json)
 pass, including interrupted unpublished uploads, same-generation resume,
 independent versions and confirmed scoped collection. Full portable checks pass
-[275 Windows tests](evidence/m4-large-stream-validation-windows.json) and
-[321 Linux tests](evidence/m4-large-stream-validation-linux.json), plus strict
+[275 Windows tests](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-large-stream-validation-windows.json) and
+[321 Linux tests](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-large-stream-validation-linux.json), plus strict
 format/lint and static guest/rootfs construction. This component does not
 implement image conversion, guest quiescence, snapshots, restore authority or
 templates. Their implementation and all combined M4-M6 gates remain required.
 
 ## Supervisor preparation memory
 
-The [9d44d42 native-public archive](evidence/m4-native-45900869982-archive.json)
+The [9d44d42 native-public archive](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-45900869982-archive.json)
 verifies 293 inputs and retains Failed/Complete collection. Before VMM readiness,
 the supervisor reaches its unchanged 128-MiB limit and records one OOM kill. This
 is a confirmed failure in this run; earlier missing telemetry stays unknown.
@@ -356,14 +356,14 @@ Artifact preparation now preserves independent sparse zero ranges and uses
 bounded synchronization/cache-release windows for copying and hashing. It keeps
 exact logical length, full source/destination SHA256 and durable readback. Linux
 cache advice is a hint, so actual host-memory evidence is still required. The
-[controlled 128-MiB I/O gate](evidence/m4-bounded-copy-128m-validation-windows.json)
+[controlled 128-MiB I/O gate](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-bounded-copy-128m-validation-windows.json)
 verifies a 1-GiB sparse file with a 5713920-byte peak and no OOM, then confirms all
 owned fixture collection. A 16-MiB filesystem regression also passes. These
 results do not establish a usable VM; the corrected real KVM private/public
 contract remains required with all existing resource and lifetime boundaries.
 
-[Windows checks](evidence/m4-bounded-copy-validation-windows.json) pass 275 tests
-and [Linux checks](evidence/m4-bounded-copy-validation-linux.json) pass 322 plus
+[Windows checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-bounded-copy-validation-windows.json) pass 275 tests
+and [Linux checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-bounded-copy-validation-linux.json) pass 322 plus
 the static musl guest/rootfs build. Both include format, strict full-workspace
 lint and fingerprints of 270 inputs. The 25-input controlled memory fixture and
 these portable results remain distinct from the required native guest gate.
@@ -375,7 +375,7 @@ identity/templates and every combined M4-M6 gate remain required.
 
 ## Private lifecycle acceptance and public response shape
 
-The [37a3cb5 native-public archive](evidence/m4-native-45904573773-archive.json)
+The [37a3cb5 native-public archive](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-45904573773-archive.json)
 verifies 295 inputs. All six bootstrap and nine private lifecycle groups pass,
 including interrupted-caller recovery and independent paused expiry with actual
 joint process/path collection. The observed supervisor peak is 3776512 bytes
@@ -398,15 +398,15 @@ creates and checks ext4 without a host mount, and publishes a synced, fully
 read-back immutable disk/manifest. Cancellation fences new work and requires
 actual tool wait/drain before owned staging collection.
 
-The [initial component failure](evidence/m4-image-converter-component-validation-windows.json)
+The [initial component failure](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-converter-component-validation-windows.json)
 retains Failed/Unknown. After the documented FSETID/descriptor-readback and
 scoped Windows read-only cleanup correction, the
-[actual local runc-development contract](evidence/m4-image-converter-fsetid-component-validation-windows.json)
+[actual local runc-development contract](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-converter-fsetid-component-validation-windows.json)
 passes seven groups with Complete collection and 276 verified source inputs.
 Its actual workspace is 1000:1000 02770; pinned bytes, old hardlink isolation,
 no-overwrite and invalid archive refusals, and interrupted-tool collection pass.
-[Windows checks](evidence/m4-image-converter-fsetid-validation-windows.json) pass
-276 tests; [Linux checks](evidence/m4-image-converter-fsetid-validation-linux.json)
+[Windows checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-converter-fsetid-validation-windows.json) pass
+276 tests; [Linux checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-converter-fsetid-validation-linux.json)
 pass 325 and the musl converter/guest build. Both include full format/strict lint
 and fingerprints of all 275 build inputs.
 
@@ -416,7 +416,7 @@ gVisor and actual boot of a produced image remain required. Virtual in-sandbox
 cgroup values cannot attest the host boundary. No image/snapshot/template
 capability or combined M4 acceptance is published by this increment.
 
-The [aaaaaf3 public gate](evidence/m4-native-45907404138-archive.json) passes
+The [aaaaaf3 public gate](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-45907404138-archive.json) passes
 bootstrap/private controls and public pause/resume, but remains Failed/Complete
 because its pre-SIGKILL setup does not observe Running within 25 seconds. The
 original execution transitions are missing, so its exact cause stays unknown.
@@ -425,7 +425,7 @@ until the same VM/execution is recovered after worker death, retaining transitio
 evidence and the original readiness/wait/TTL budgets. A local real-process check
 verifies that barrier only; new actual KVM acceptance is still required.
 
-The [e0781d6 retry](evidence/m4-native-45909348764-archive.json) retains
+The [e0781d6 retry](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-45909348764-archive.json) retains
 Failed/Complete and verifies all 300 inputs. Its actual execution stays Pending
 with no recorded start through the original pre-kill window; the exact stalled
 stage is not established. The next hardware gate uses optimized release host
@@ -438,7 +438,7 @@ accept the failed run, and requires new complete private/public evidence.
 
 [Run 45911958287](https://github.com/mark0-cn/GoldenHoop/actions/runs/45911958287)
 at cae28c8 passes all 23 retained groups: six bootstrap, nine private and eight
-public. The [archive](evidence/m4-native-45911958287-archive.json) verifies all
+public. The [archive](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-45911958287-archive.json) verifies all
 300 immutable source inputs and retains Passed/Complete. Public API/SDK/CLI
 execution, pause/resume, worker SIGKILL with the same VM/execution and exactly
 one side effect, artifact retention/collection and independent paused expiry
@@ -468,11 +468,11 @@ generation collection, wrong-owner/backend refusal and unknown-dispatch fences
 are preserved. Schema17 adds bounded private CAS records, and real old-version
 migration/reopen tests retain prior resources and the new intent.
 
-[Windows checks](evidence/m4-image-source-export-validation-windows.json) pass
-279 tests; [Linux checks](evidence/m4-image-source-export-validation-linux-current.json)
+[Windows checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-source-export-validation-windows.json) pass
+279 tests; [Linux checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-source-export-validation-linux-current.json)
 pass 328 and the optimized host build. Both include full format/strict lint and
 308 build inputs including embedded SQL and JSON. The
-[frozen actual contract](evidence/m4-image-source-export-actual-windows-frozen.json)
+[frozen actual contract](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-source-export-actual-windows-frozen.json)
 passes seven groups and binds 309 inputs, with independently verified archive
 bytes and Complete collection of every fresh fixture resource. The original
 Failed/Unknown fixture and its policy-retained temporary directory are not
@@ -494,10 +494,10 @@ Source files stay opaque on the host, and a disk becomes Ready only after actual
 exit, full digest/manifest checks, old process/cgroup/container/volume absence
 and source-archive collection. Pending work cannot reset or replay its intent.
 
-[Final Windows validation](evidence/m4-image-prepare-validation-windows-final.json)
-passes 281 tests and [Linux validation](evidence/m4-image-prepare-validation-linux-final.json)
+[Final Windows validation](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-prepare-validation-windows-final.json)
+passes 281 tests and [Linux validation](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-prepare-validation-linux-final.json)
 passes 335, both with full format/strict lint and 312 source bindings. The
-[frozen local runc-development gate](evidence/m4-image-prepare-actual-windows-frozen.json)
+[frozen local runc-development gate](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-prepare-actual-windows-frozen.json)
 passes nine groups and 315 bindings, including independently reconstructed and
 fsck-checked disk bytes, pinned assets/permissions/identity, fresh-process reopen,
 foreign binding refusals, exact collection and no runtime fallback. All its
@@ -529,7 +529,7 @@ stays referenced. All eight VM generations, three checkpoint object/quota
 receipts, fixture, export container and exact workflow image are absent.
 
 Matching392-input [full Windows/Ubuntu CI46113974631](https://github.com/mark0-cn/GoldenHoop/actions/runs/46113974631)
-passes at63ff6d1. The [acceptance summary](evidence/m4-public-memory-acceptance-summary.json)
+passes at63ff6d1. The [acceptance summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-public-memory-acceptance-summary.json)
 retains source binding, prior failures and the guest/host clock distinction.
 Rootfs/volume snapshots, immutable templates, prepared-image continuation,
 additional failure/pressure/retained-state coverage, clock review, combined M4

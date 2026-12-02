@@ -15,7 +15,7 @@ import nvidia_stage_report as nvidia
 import m6_release as release
 
 
-EVIDENCE = Path(__file__).resolve().parents[1] / "docs/evidence"
+MILESTONE_RECEIPTS = Path(__file__).resolve().parent / "fixtures" / "milestone-receipts"
 
 
 def snapshot(path, payload):
@@ -117,7 +117,7 @@ class ReleasePromotion(unittest.TestCase):
             (folder / (archive.name + ".sha256")).write_bytes(f"{digest}  {archive.name}\n".encode())
             packages[name] = {"filename": archive.name, "sha256": digest, "files_sha256": hashes}
 
-        bench = json.loads((EVIDENCE / "m6-installed-gvisor-benchmark-46633913057.json").read_bytes())
+        bench = json.loads((MILESTONE_RECEIPTS / "m6-installed-gvisor-benchmark-46633913057.json").read_bytes())
         bench.update(source_commit=revision, candidate_files_sha256=packages[release.HOST]["files_sha256"])
         folder = incoming / "single-host-benchmark"
         folder.mkdir()

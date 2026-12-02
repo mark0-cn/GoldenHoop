@@ -51,7 +51,7 @@ unconfirmed until their original owner resolves them.
 
 ## Validation and remaining acceptance
 
-[Final local software checks](evidence/m4-volume-format-parent-local-validation.json)
+[Final local software checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-volume-format-parent-local-validation.json)
 pass 444 Windows Rust / 43 SDK and 351 GNU component cases on 496 matching product
 inputs, with workspace format, strict all-target lint and unchanged public schema.
 The 25 image-orchestration cases included in the GNU total contain seven new
@@ -60,16 +60,16 @@ remain synthetic. Initial compiler failures and the earlier pre-refusal source
 snapshots remain separate evidence. All three local check images are collected;
 useful build/vendor caches are retained.
 
-[Windows/Ubuntu CI](evidence/m4-volume-format-parent-ci-46263319562.json) at
+[Windows/Ubuntu CI](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-volume-format-parent-ci-46263319562.json) at
 d65d77f also passes 1,114 Rust / 86 SDK checks, strict all-target lint, format and
 static guest ABI/musl checks on those 496 Git-exact inputs. The
-[accepted scope](evidence/m4-volume-format-parent-software-acceptance.json) is
+[accepted scope](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-volume-format-parent-software-acceptance.json) is
 private parent software. The subsequent corrected original
-[actual run 46265533646](evidence/m4-volume-format-parent-46265533646-archive.json)
+[actual run 46265533646](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-volume-format-parent-46265533646-archive.json)
 passes all eight runsc/fault groups with positive original resource and fixture
-collection. [CI 46265510087](evidence/m4-volume-format-parent-ci-46265510087.json)
+collection. [CI 46265510087](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-volume-format-parent-ci-46265510087.json)
 passes the same 1,114 Rust / 86 SDK checks on the workflow-corrected source.
-[Component acceptance](evidence/m4-volume-format-parent-actual-acceptance.json)
+[Component acceptance](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-volume-format-parent-actual-acceptance.json)
 binds both results. The earlier failed auxiliary-receipt run is preserved.
 
 The [actual Linux contract](../tests/volume_format_parent_contract.py) uses the
@@ -82,7 +82,7 @@ journal or synthesizing an ACK. A [dedicated workflow](../.github/workflows/volu
 builds the parent and formatter from the same immutable source. That original passing run establishes this private parent contract only;
 native persistent-volume and KVM drive/mount acceptance remain separate.
 
-The [upstream review](evidence/m4-volume-format-parent-upstream-review.json)
+The [upstream review](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-volume-format-parent-upstream-review.json)
 checks the installed Bollard 0.21.1 source for the private Unix transport and
 GitHub's default-branch dispatch/path-filter rules. Documentation/evidence-only
 pushes skip redundant software CI; PR checks retain their original trigger.

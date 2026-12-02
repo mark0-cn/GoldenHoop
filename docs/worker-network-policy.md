@@ -5,12 +5,12 @@ This path uses the actual Docker driver and controller transport. New supported
 host gates cover Ready, commands, renewal, tightening, pause and crash recovery on
 runc and gVisor. Their current acceptance status belongs in `progress.md`.
 Optional public provisioning uses the same path and requires an actual deployment
-probe. The [focused five-level public gate](evidence/m3-native-45787821888-archive.json)
+probe. The [focused five-level public gate](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m3-native-45787821888-archive.json)
 passes all eight groups on runc and gVisor, including replacement-worker recovery
 and complete subtree collection. NetworkPolicy stays unadvertised without
 configuration or after a failed probe. SecretInjection separately requires the
 actual credential probe described in [M3 delivery](m3-delivery.md). Both runtimes
-pass all twenty [credential groups](evidence/m3-native-45816391918-archive.json).
+pass all twenty [credential groups](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m3-native-45816391918-archive.json).
 The [complete combined Stage](evidence/m3-native-45839996451-archive.json) now accepts this composition on the current candidate.
 
 Schema 11 adds a desired configuration, its fingerprint and version, the original
@@ -87,7 +87,7 @@ this positive composition because its kernel lacks bridge-family nft support.
 
 The first hosted worker run failed on both runtimes after twelve groups: its
 restart polling helper accepted historical Running/Active records before the new
-worker had taken ownership. [All twenty raw records](evidence/m3-network-worker-ci-45670005208-archive.json)
+worker had taken ownership. [All twenty raw records](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m3-network-worker-ci-45670005208-archive.json)
 retain immutable source verification and Complete cleanup. Initial activation,
 commands, held renewal, tightening and pause/resume passed; final crash recovery
 and later packet gates are not accepted by that run. The corrected helper checks

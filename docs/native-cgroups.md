@@ -24,7 +24,7 @@ removes the acknowledged empty object. The
 `cgroup.kill` a whole-tree SIGKILL operation; inode ownership must precede it.
 An empty group alone does not prove child reaping or complete VM collection.
 
-The [validation summary](evidence/m4-cgroup-receipts-acceptance-summary.json)
+The [validation summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-cgroup-receipts-acceptance-summary.json)
 binds passing Windows281/Linux-root353 full checks to 320 inputs. Two ordinary
 Linux tests verify actual descriptor resolution, link/escape refusal and
 ordinary-directory refusal. They do not prove actual cgroup mutation.
@@ -41,7 +41,7 @@ absence; it implements no runtime mutation.
 
 `firecracker-cgroup-receipts.yml` requires these four groups plus all 37 retained
 metadata/KVM groups. [Run45971316239](https://github.com/mark0-cn/GoldenHoop/actions/runs/45971316239)
-at 75bda2b passes all 41 with Complete collection; its [archive](evidence/m4-cgroup-receipts-45971316239-archive.json)
+at 75bda2b passes all 41 with Complete collection; its [archive](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-cgroup-receipts-45971316239-archive.json)
 verifies 350 runtime inputs. The separate source-fenced build-only report verifies 320
 inputs and records no runtime result. The actual root test binary binds 318 compiled
 inputs, while ordinary full checks bind 320 Rust/build inputs. The observer confirms

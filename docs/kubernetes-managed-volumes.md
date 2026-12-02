@@ -118,7 +118,7 @@ acknowledgment. If the node is unavailable, collection stays pending.
 [Kubernetes' CSI unpublish issue](https://github.com/kubernetes/kubernetes/issues/122342)
 illustrates why a successful CSI response alone is insufficient.
 
-The [real kind fixture](evidence/m5-kubernetes-csi-volume-kind.json)
+The [real kind fixture](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m5-kubernetes-csi-volume-kind.json)
 uses the upstream [CSI hostpath sample](https://github.com/kubernetes-csi/csi-driver-host-path/tree/v1.16.1/deploy/kubernetes-1.30)
 as a single-node test driver. Run with the driver registered, the
 [external-provisioner v5.2.0](https://github.com/kubernetes-csi/external-provisioner/tree/v5.2.0)
@@ -150,7 +150,7 @@ GH_KIND_CSI_MOUNT=1 cargo test --locked -p goldenhoop-kubernetes \
 Delete the fixture cluster, its PostgreSQL service and access files after
 either result.
 
-For the [public HTTP contract](evidence/m5-kubernetes-public-csi-kind.json),
+For the [public HTTP contract](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m5-kubernetes-public-csi-kind.json),
 also set the `GH_KIND_GATEWAY_BINARY` and installation identity used by
 the guarded Gateway fixture. It checks capability publication after
 probe cleanup, public API idempotency and quotas, restart recovery, both

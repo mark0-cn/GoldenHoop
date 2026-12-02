@@ -1,7 +1,7 @@
 # Durable capture admission outcomes
 
 Current configured-baseline public memory acceptance is recorded in the
-[14-group actual KVM summary](evidence/m4-public-memory-acceptance-summary.json):
+[14-group actual KVM summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-public-memory-acceptance-summary.json):
 399 source inputs and Complete collection. The notes below retain this earlier
 increment's validation scope and historical pending states. Additional failure
 cuts and combined M4-M6 remain required; deployment support still needs its real
@@ -88,25 +88,25 @@ target/execution identities, retained guest execution/event/cancel bindings,
 actual capability probing and hardware recovery/collection acceptance remain
 required. Rootfs/volume snapshots, templates and complete M4-M6 remain open.
 
-The frozen-source [Windows workspace report](evidence/m4-capture-outcomes-validation-windows.json)
-passes304 tests; the [GNU-root workspace and host release report](evidence/m4-capture-outcomes-validation-linux.json)
+The frozen-source [Windows workspace report](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-capture-outcomes-validation-windows.json)
+passes304 tests; the [GNU-root workspace and host release report](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-capture-outcomes-validation-linux.json)
 passes426 executions. Both include formatting and strict all-target workspace
-clippy. The [focused GNU-root report](evidence/m4-capture-outcomes-targeted-linux-final.json)
+clippy. The [focused GNU-root report](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-capture-outcomes-targeted-linux-final.json)
 passes31 executions across12 storage,5 native projection,8 worker and6 snapshot
-database tests. All bind the same356 inputs as the [byte-exact source/index audit](evidence/m4-capture-outcomes-source-index-audit.json).
-The earlier [Windows focused report](evidence/m4-capture-outcomes-targeted-windows.json)
+database tests. All bind the same356 inputs as the [byte-exact source/index audit](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-capture-outcomes-source-index-audit.json).
+The earlier [Windows focused report](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-capture-outcomes-targeted-windows.json)
 passes14 tests before two native-only compile corrections, so its earlier source
-map is retained separately. The [development diagnosis](evidence/m4-capture-outcomes-development-diagnosis.json)
+map is retained separately. The [development diagnosis](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-capture-outcomes-development-diagnosis.json)
 retains both original failures and verifies the failed tags are absent; no
 production permission, timeout or ownership condition was relaxed.
 
-The [scoped musl report](evidence/m4-capture-outcomes-validation-musl.json) passes21
+The [scoped musl report](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-capture-outcomes-validation-musl.json) passes21
 descriptor/control/init tests, strict firecracker/init all-target clippy and
 release builds of agent, egress, init and image-builder. Its source map is also
-identical. The [implementation summary](evidence/m4-capture-outcomes-implementation-summary.json)
+identical. The [implementation summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-capture-outcomes-implementation-summary.json)
 binds all final reports and positive collection of the three owned check tags.
 
-The [upstream review](evidence/m4-capture-outcomes-upstream-review.json) compares
+The [upstream review](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-capture-outcomes-upstream-review.json) compares
 OpenSandbox's observation-based convergence and Temporal's terminal ID reuse
 policy. The permanent refusal and source/metadata proof are GoldenHoop-specific
 requirements, not claims that either upstream implements the same mechanism.

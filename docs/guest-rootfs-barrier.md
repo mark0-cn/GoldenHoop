@@ -2,7 +2,7 @@
 
 The private filesystem barrier passes actual KVM acceptance in
 [run46129726218](https://github.com/mark0-cn/GoldenHoop/actions/runs/46129726218),
-with source-bound [evidence](evidence/m4-rootfs-barrier-acceptance-summary.json).
+with source-bound [evidence](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-rootfs-barrier-acceptance-summary.json).
 It does not yet implement the Rust rootfs
 capture/store coordinator, fresh cold boot, public snapshot operations, volume
 snapshots or templates. Those requirements remain in
@@ -75,7 +75,7 @@ fstatvfs flags, rather than assuming private statfs fields or GNU/musl request
 types. The same kernel's [ext4 freeze](https://github.com/gregkh/linux/blob/v5.10.244/fs/ext4/super.c#L5401)
 flushes the journal before clearing its recovery flag; the VFS supplies the
 filesystem write barrier. Exact reviewed source hashes are retained in
-[the source record](evidence/m4-rootfs-capture-upstream-source.json).
+[the source record](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-rootfs-capture-upstream-source.json).
 
 QEMU's [guest-agent freeze/thaw protocol](https://www.qemu.org/docs/master/interop/qemu-ga-ref.html#command-guest-fsfreeze-status)
 separates filesystem freeze from status and explicit thaw, and notes that an

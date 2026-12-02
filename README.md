@@ -31,7 +31,7 @@ support uses [separate store and runtime proofs](docs/managed-volumes.md).
 capture admission, stored reads, pagination and durable deletion, with source
 authorization and Rust/Python/CLI methods. Native MemorySnapshot requires a
 configured [actual RAM continuation and collection probe](docs/native-memory-capability.md).
-Its separate [public KVM gate](docs/evidence/m4-public-memory-acceptance-summary.json)
+Its separate [public KVM gate](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-public-memory-acceptance-summary.json)
 passes14 actual groups with source-verified Complete collection on the configured
 baseline image. The
 [restoration bridge](docs/public-snapshot-restoration.md) implements one new target,

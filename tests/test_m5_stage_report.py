@@ -9,12 +9,12 @@ import subprocess
 from m5_stage_report import JOBS, file_sha, verify, verify_firecracker
 
 
-SOURCE = Path(__file__).resolve().parents[1]
+MILESTONE_RECEIPTS = Path(__file__).resolve().parent / "fixtures" / "milestone-receipts"
 
 
 class StageEvidence(unittest.TestCase):
     def test_native_receipt_rejects_missing_hold_even_when_job_passed(self):
-        exact = SOURCE / "docs/evidence/m5-kubernetes-firecracker-46600573182.json"
+        exact = MILESTONE_RECEIPTS / "m5-kubernetes-firecracker-46600573182.json"
         data = json.loads(exact.read_bytes())
         revision = data["source_commit"]
         verify_firecracker("firecracker-node", data, revision)

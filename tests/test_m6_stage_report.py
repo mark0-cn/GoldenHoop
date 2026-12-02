@@ -11,11 +11,11 @@ from m6_stage_report import Archive, HOST, HOST_BIN, HOST_FILES, file_sha, read_
 from m6_stage_report import verify_host, verify_namespace, verify_retained
 
 
-EVIDENCE = Path(__file__).resolve().parents[1] / "docs/evidence"
+MILESTONE_RECEIPTS = Path(__file__).resolve().parent / "fixtures" / "milestone-receipts"
 
 
 def archived(name):
-    return json.loads((EVIDENCE / name).read_bytes())
+    return json.loads((MILESTONE_RECEIPTS / name).read_bytes())
 
 
 class ReleaseEvidence(unittest.TestCase):

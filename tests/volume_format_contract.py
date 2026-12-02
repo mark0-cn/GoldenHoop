@@ -32,7 +32,6 @@ if not re.fullmatch(r'sha256:[0-9a-f]{64}',image):parser.error('--image must be 
 owner=str(args.owner or uuid.uuid4());assert uuid.UUID(owner).int!=0
 run_id=str(uuid.uuid4());destination=args.output.resolve();assert destination.suffix=='.json' and not destination.exists(),'Inspect the original run; never replay a started effect.'
 destination.parent.mkdir(parents=True,exist_ok=True)
-evidence=root/'docs/evidence'
 build_path=args.build_report.resolve() if args.build_report else None
 if build_path:
     build=json.loads(build_path.read_bytes());assert build['result']=='passed' and not build.get('source_changed_during_run')

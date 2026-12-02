@@ -54,6 +54,6 @@ member by its public sandbox ID and original runtime reservation. Batch
 admission does not use or imply a warm pool. Kubernetes collection still
 depends on the original Pod and native exit receipt for each member.
 
-The [real kind fixture](evidence/m5-kubernetes-public-batch-kind.json)
+The [real kind fixture](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m5-kubernetes-public-batch-kind.json)
 records concurrent replay, a Worker restart while allocations were held,
 per-member isolation and collection of each member's original Pod.

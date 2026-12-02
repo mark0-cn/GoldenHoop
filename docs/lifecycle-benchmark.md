@@ -50,7 +50,7 @@ measure image pulls, sustainable throughput, or a Kubernetes or KVM profile.
 
 ## Verified run
 
-The [raw report](evidence/m6-installed-gvisor-benchmark-46633913057.json)
+The [raw report](../tests/fixtures/milestone-receipts/m6-installed-gvisor-benchmark-46633913057.json)
 for `03c8fc1` covers Ubuntu 24.04.5, Linux `7.0.0-1018-aws`, Docker
 28.0.4, and runsc `release-20261123.2`. The x86-64 runner exposed four CPUs
 and 16.46 GB of memory. Both groups passed all 20 measured attempts; the

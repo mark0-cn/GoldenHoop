@@ -1,7 +1,7 @@
 # Managed volumes
 
 Managed volumes are available on a Firecracker installation that passes its
-local capability probe. The [public KVM receipt](evidence/m4-public-volume-focused-46371782863-archive.json)
+local capability probe. The [public KVM receipt](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-public-volume-focused-46371782863-archive.json)
 covers prepared-image boot, persistent data, read-only remount and cleanup.
 The `volume_snapshot` capability requires a separate local check of capture,
 independent restore and cleanup using one VM slot at a time. An installation
@@ -23,20 +23,20 @@ restore until original collection is observed.
 The historical receipts below record the earlier metadata-only steps.
 
 The combined private metadata and [isolated formatter](volume-format.md) at
-4c3389b now have [full CI](evidence/m4-volume-format-ci-46259334400.json) with
+4c3389b now have [full CI](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-volume-format-ci-46259334400.json) with
 1,107 Rust / 86 SDK checks on 489 Git-exact inputs. Its
-[acceptance](evidence/m4-volume-format-private-acceptance.json) includes nine
+[acceptance](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-volume-format-private-acceptance.json) includes nine
 actual development-runc formatter groups, with native volumes still unverified.
 The earlier metadata-only validation below remains preserved at its original
 source revision.
 
-[Matching frozen checks](evidence/m4-managed-volume-local-validation.json) pass
+[Matching frozen checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-managed-volume-local-validation.json) pass
 441 Windows Rust/43 SDK and308 GNU cases on487 product inputs. Eleven new cases
 exercise actual SQLite transactions and synthetic provider ACKs. The owned check
 image is collected. These results do not establish native volume behavior.
-[Windows/Ubuntu CI](evidence/m4-managed-volume-ci-46253024844.json) at f4d14dd
+[Windows/Ubuntu CI](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-managed-volume-ci-46253024844.json) at f4d14dd
 passes1101 Rust/86 SDK checks on those487 Git-exact inputs. The
-[accepted scope](evidence/m4-managed-volume-private-acceptance.json) is this
+[accepted scope](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-managed-volume-private-acceptance.json) is this
 private metadata component on its separate candidate branch.
 
 A volume has permanent installation, volume, generation and creation UUIDs. Its
@@ -73,7 +73,7 @@ Lower-schema migration fixtures remove the new tables before reconstructing
 their old schema; a dedicated26-to27 reopen preserves the original installation,
 sandbox and creation operation.
 
-The [upstream comparison](evidence/m4-managed-volume-upstream-review.json) uses
+The [upstream comparison](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-managed-volume-upstream-review.json) uses
 OpenSandbox's explicit typed volume/mount identities and early backend validation.
 Its proposal leaves shared-volume locking outside that API's scope. GoldenHoop
 adds durable leases for its owned writable backings. Docker container commit

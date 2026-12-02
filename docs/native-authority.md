@@ -15,14 +15,14 @@ identity/task contract and requires matching guest control observation. The
 harness additionally checks the actual kernel command line. The original
 failure has Complete collection and367 verified inputs; it remains Failed and
 does not accept authority transfer. See the
-[diagnosis](evidence/m4-guest-authority-probe-generation-diagnosis.json).
+[diagnosis](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-guest-authority-probe-generation-diagnosis.json).
 
 The corrected immutable source6c32d1a subsequently passes
 [run46025026061](https://github.com/mark0-cn/GoldenHoop/actions/runs/46025026061):
 the actual kernel command line contains its generation/task ceiling, old partial
 and new old-generation writes leave no file effects after target thaw, target
 effects and retained files verify, and Rust collects the original physical owner.
-See the [acceptance summary](evidence/m4-guest-authority-acceptance-summary.json).
+See the [acceptance summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-guest-authority-acceptance-summary.json).
 
 ## Request boundary
 

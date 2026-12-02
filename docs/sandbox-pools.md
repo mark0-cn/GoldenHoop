@@ -68,6 +68,6 @@ recorded ready instance and requires an observation from the current
 worker. It records assignment in the same transaction that makes the
 sandbox public.
 
-The [kind and PostgreSQL evidence](evidence/m5-kubernetes-public-warm-pool-kind.json)
+The [kind and PostgreSQL evidence](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m5-kubernetes-public-warm-pool-kind.json)
 records original Pod recovery, repeated and concurrent claims, isolation
 between successive workspaces, and collection of each original runtime.

@@ -1,9 +1,9 @@
 # Template startup execution and continuation
 
-Public native startup is [accepted at a2ce7f7](evidence/m4-template-startup-public-native-acceptance.json)
-and integrated on main. [CI46254083593](evidence/m4-template-startup-public-native-candidate-ci-46254083593.json)
+Public native startup is [accepted at a2ce7f7](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-startup-public-native-acceptance.json)
+and integrated on main. [CI46254083593](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-startup-public-native-candidate-ci-46254083593.json)
 passes1079 Rust/86 SDK checks on481 Git-exact product inputs.
-[Actual KVM46254150962](evidence/m4-template-startup-public-native-46254150962-archive.json)
+[Actual KVM46254150962](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-startup-public-native-46254150962-archive.json)
 passes all19 groups, including13 public groups, with510 immutable source checks.
 Complete collection verifies16 VM generations, eight rootfs target references,
 six version pins, two rootfs content disks and two checkpoints. This accepts the
@@ -104,7 +104,7 @@ are checked against runtime observations.
 
 ## Verification and history
 
-The [local software freeze](evidence/m4-template-startup-public-native-ready-validation.json)
+The [local software freeze](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-startup-public-native-ready-validation.json)
 passes430 Windows Rust/43 SDK and297 GNU cases on481 matching inputs, workspace
 format/strict all-target lint and schema equality. These software records predate
 actual acceptance and retain that original scope. The actual workflow is
@@ -112,17 +112,17 @@ actual acceptance and retain that original scope. The actual workflow is
 The existing allocation workflow also selects it with `contract=startup`; its
 default allocation contract remains unchanged.
 
-All four original public failures remain unchanged: [host Artifacts composition](evidence/m4-template-startup-public-native-46245726555-archive.json),
-[observed native admission](evidence/m4-template-startup-public-native-46248478303-archive.json),
-[raw guest identity assertion](evidence/m4-template-startup-public-native-46250989420-archive.json)
-and [restoration response projection](evidence/m4-template-startup-public-native-46252801050-archive.json).
+All four original public failures remain unchanged: [host Artifacts composition](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-startup-public-native-46245726555-archive.json),
+[observed native admission](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-startup-public-native-46248478303-archive.json),
+[raw guest identity assertion](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-startup-public-native-46250989420-archive.json)
+and [restoration response projection](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-startup-public-native-46252801050-archive.json).
 The last correction uses the original actual response and five invalid-mapping/
 shape refusals. The original GNU database-open cause remains unconfirmed; its
 same-source diagnostic/full rechecks passed without production SQLite changes.
-[Private captured-task acceptance](evidence/m4-template-startup-native-acceptance.json),
+[Private captured-task acceptance](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-startup-native-acceptance.json),
 [task ownership](guest-task-ownership.md), and the pinned
-[Tokio review](evidence/m4-template-startup-dispatch-upstream-review.json) and
-[OpenSandbox review](evidence/m4-template-startup-bindings-upstream-review.json)
+[Tokio review](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-startup-dispatch-upstream-review.json) and
+[OpenSandbox review](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-startup-bindings-upstream-review.json)
 retain their own scopes. Launch remains separate from application health.
 
 Actual run resources and owned local check images are collected. Six historical

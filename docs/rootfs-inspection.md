@@ -3,7 +3,7 @@
 The [actual runsc component gate](https://github.com/mark0-cn/GoldenHoop/actions/runs/46124741317)
 passes18 groups at8a776b9, with377 verified inputs and Complete collection of all19
 builder processes/cgroups, the transport preflight and exact owned resources.
-The [acceptance summary](evidence/m4-rootfs-inspection-acceptance-summary.json)
+The [acceptance summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-rootfs-inspection-acceptance-summary.json)
 also binds complete Windows/Ubuntu CI and its394 unchanged runtime inputs.
 
 The Rust image builder now has a separate disk-input inspection path. This is a

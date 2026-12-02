@@ -5,7 +5,7 @@ groups with Complete collection on sourcedc67118. It covers direct and
 rootfs-derived prepared sources with sealed source/boot proofs. The older
 configured-baseline metadata increment below did not admit prepared sources.
 
-Original rootfs provenance is [sealed through memory restoration](evidence/m4-memory-origin-main-acceptance-summary.json).
+Original rootfs provenance is [sealed through memory restoration](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-memory-origin-main-acceptance-summary.json).
 New captures reserve their validated configured/prepared origin before effects,
 store it in the immutable memory manifest/reference and require the same origin
 at publication and single-use restore claim. Original image identity remains
@@ -81,7 +81,7 @@ failed run is unverified; compilation and synthetic fixtures are not KVM evidenc
 
 [Actual run46116996541](https://github.com/mark0-cn/GoldenHoop/actions/runs/46116996541)
 passes14 groups with399 verified inputs and Complete collection on the configured
-baseline image. The [acceptance summary](evidence/m4-public-memory-acceptance-summary.json)
+baseline image. The [acceptance summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-public-memory-acceptance-summary.json)
 also binds matching392-input full Windows/Ubuntu CI, explicit RAM-job success and
 separate retained cancellation. The gate does not establish guest wall-clock
 synchronization; retained guest timestamps are distinct from host observations.

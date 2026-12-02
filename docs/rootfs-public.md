@@ -1,6 +1,6 @@
 # Rootfs public lifecycle foundations
 
-Prepared origins are [accepted](evidence/m4-rootfs-prepared-acceptance-summary.json)
+Prepared origins are [accepted](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-rootfs-prepared-acceptance-summary.json)
 on sourced79f001 by888 Rust/72 SDK CI checks and15 actual KVM groups. Captures pin
 the admitted original prepared reference, disk identity and protected guest boot
 contract. Independent targets and recaptures do not reopen collected image jobs
@@ -10,7 +10,7 @@ Original-generation manager/worker recovery and Complete physical/reference/
 provider collection are verified. Prepared memory continuation and templates
 remain separate work.
 
-The configured baseline public lifecycle is [accepted](evidence/m4-rootfs-public-acceptance-summary.json)
+The configured baseline public lifecycle is [accepted](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-rootfs-public-acceptance-summary.json)
 on source7cbc3c0 by full CI885 Rust/72 SDK checks and14 actual KVM groups.
 The public gate covers REST, both Python SDKs, Rust CLI, independent targets,
 content GC, original-generation recovery and pre-allocation cancellation, with
@@ -19,7 +19,7 @@ the configured actual pinned capability probe before publishing RootfsSnapshot.
 Prepared memory continuation, immutable templates and full M4-M6 remain separate work.
 The accepted private native gates remain documented in [rootfs-coldboot.md](rootfs-coldboot.md).
 These internal foundations are accepted on source868d27f by
-[full CI46157959346](evidence/m4-rootfs-public-store-ci-46157959346.json):413
+[full CI46157959346](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-rootfs-public-store-ci-46157959346.json):413
 verified inputs and850 Rust/72 SDK passes across two jobs. This is separate from
 actual public rootfs backend acceptance.
 

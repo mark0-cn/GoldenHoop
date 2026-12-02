@@ -60,17 +60,17 @@ read-only enforcement, original holder SIGKILL/lease release, writable access
 without exported descriptors or data changes, and the ten accepted backing
 groups. Actual preparation remains unverified until that original gate passes.
 
-[Original full CI 46277218850](evidence/m4-native-volume-alias-ci-46277218850.json) passes all unchanged
+[Original full CI 46277218850](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-volume-alias-ci-46277218850.json) passes all unchanged
 Windows/Linux tests (1,133 Rust / 86 SDK), format, strict all-target lint and
 static guest checks on 503 Git-exact product inputs. The local TLS timeout
-remains historical failure evidence. [Software acceptance](evidence/m4-native-volume-alias-software-acceptance.json)
+remains historical failure evidence. [Software acceptance](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-volume-alias-software-acceptance.json)
 accepts preparation software only; actual privileged preparation is still unverified.
 
-[Original actual gate 46277965282](evidence/m4-native-volume-alias-46277965282-archive.json)
+[Original actual gate 46277965282](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-volume-alias-46277965282-archive.json)
 passes all 12 groups on 483 Git-exact inputs with actual protected detached
 mounts, original holder SIGKILL/lease recovery, seven original product-collected
 backings and complete provider/host/fixture/image collection. The
-[accepted scope](evidence/m4-native-volume-alias-actual-acceptance.json) remains
+[accepted scope](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-volume-alias-actual-acceptance.json) remains
 opaque detached file-mount preparation; no named alias, VMM/guest mount,
 workload volume write, snapshot/restore or public volume support is inferred.
 Earlier unverified preparation wording records the pre-gate historical state.

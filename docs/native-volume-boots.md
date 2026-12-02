@@ -2,7 +2,7 @@
 
 The private native backing store is validated with jailed Firecracker VMs in
 an independently held private mount namespace. The [original 14-case KVM
-acceptance](evidence/m4-native-volume-mount-configured-kvm-acceptance.json) covers configured fresh format-2 volumes,
+acceptance](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-volume-mount-configured-kvm-acceptance.json) covers configured fresh format-2 volumes,
 guest I/O, same-host recovery and physical collection. The remaining M4 and
 public volume work is tracked in the milestone roadmap.
 
@@ -19,7 +19,7 @@ Named publication requires a private destination mount. The producer checks the
 actual destination's propagation before creating an alias journal or claiming
 an attachment, and immediately before publication. Linux can turn a sealed
 private tree shared when it is moved under a shared destination; the original
-[failed KVM run](evidence/m4-native-volume-mount-46292839726-archive.json)
+[failed KVM run](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-volume-mount-46292839726-archive.json)
 observed exactly that transition. The runtime refuses this environment instead
 of changing the operator's host mounts or weakening its private-mount checks.
 
@@ -100,7 +100,7 @@ Linux [fsopen](https://man7.org/linux/man-pages/man2/fsopen.2.html),
 describes private propagation and the difference between a process-held
 namespace and a persistently pinned namespace.
 
-[Complete unchanged CI 46287568327](evidence/m4-native-volume-mount-ci-46287568327.json) passes 1,153 Rust / 86 SDK tests
+[Complete unchanged CI 46287568327](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-volume-mount-ci-46287568327.json) passes 1,153 Rust / 86 SDK tests
 on 508 Git-exact inputs, including the original TLS test and musl guest checks.
-[Software acceptance](evidence/m4-native-volume-mount-software-acceptance.json)
+[Software acceptance](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-volume-mount-software-acceptance.json)
 does not establish actual named mounts, KVM/guest data access or full M4.

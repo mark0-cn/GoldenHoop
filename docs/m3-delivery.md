@@ -116,7 +116,7 @@ and completed native collection publishes SecretInjection. A failed credential
 probe withholds that capability while independently accepted networking remains
 available. Missing probe configuration leaves SecretInjection unadvertised. The
 deployment probe now passes on both runc and gVisor. All twenty
-[focused credential groups](evidence/m3-native-45816391918-archive.json) pass,
+[focused credential groups](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m3-native-45816391918-archive.json) pass,
 including DNS/TLS names, shared-IP and cross-sandbox isolation, rotation,
 substitutions, exchange, API/worker restart, SDK/CLI flows, stream revocation,
 packet deny and delayed-exchange refusal. Each artifact verifies 263 source

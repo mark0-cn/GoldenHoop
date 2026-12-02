@@ -4,7 +4,7 @@ The protocol2 barrier is accepted at `376328c`: the actual KVM gate passes52
 groups, verifies365 source inputs and confirms Complete collection. The newer
 protocol3 generation scope, retained barrier and authority transition pass their
 own actual same-VMM55/371/Complete gate at6c32d1a. See the
-[acceptance summary](evidence/m4-guest-authority-acceptance-summary.json).
+[acceptance summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-guest-authority-acceptance-summary.json).
 This prerequisite does not implement snapshot creation, restore, templates or a
 public snapshot capability.
 The complete M0-M6 scope remains in [roadmap.md](roadmap.md).
