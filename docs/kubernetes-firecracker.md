@@ -169,4 +169,4 @@ retention, the guest's network boundary, and real cleanup. Its
 [source-verified run](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m5-kubernetes-firecracker-public-46600573336.json)
 passed on `bd3a8bf`, including original VM recovery without command replay,
 artifact retention, and explicit and TTL cleanup. The
-[combined M5 gate](m5-stage-acceptance.md) must also pass before merging.
+[combined M5 gate](development/verification.md#retained-acceptance-by-milestone) must also pass before merging.

@@ -1,45 +1,44 @@
 # GoldenHoop documentation
 
-[Getting Started](#getting-started) · [Architecture](#architecture) · [Guides](#guides) · [Reference](#reference) · [Deployment](#deployment) · [Examples](#examples)
+[Quick start](#getting-started) · [Use GoldenHoop](#guides) ·
+[Deploy](#deployment) · [Reference](#reference)
 
 ## Getting started
 
-- [Quick Start](quickstart.md) · [中文快速开始](quickstart.zh-CN.md): start a local service and use a sandbox from Python or the CLI.
-- [Rust Quick Start](quickstart-rust.md) · [Rust 快速开始](quickstart-rust.zh-CN.md): create a Cargo project, use a sandbox, and confirm cleanup.
-- [API and worker configuration](control.md): configure the service beyond the tutorial.
-
-## Architecture
-
-- [Architecture overview](design.md): how the API, worker, runtime and sandbox agent work together.
+- [Run your first sandbox with Python or the CLI](quickstart.md) · [中文快速开始](quickstart.zh-CN.md).
+- [Run your first sandbox with Rust](quickstart-rust.md) · [Rust 快速开始](quickstart-rust.zh-CN.md).
 
 <a name="use-goldenhoop"></a>
 
 ## Guides
 
-- [Open an interactive session](sessions.md), [run code in a stateful context](code-contexts.md), or [retain outputs as artifacts](artifacts.md).
-- [Set network policy](network-policy.md) or [configure credential access](egress-and-credentials.md).
-- [Use managed volumes](managed-volumes.md), [snapshots](public-snapshot-api.md), or [templates](template-management.md) on supported profiles.
+- [Connect to an existing service](clients.md) with its URL and your API token.
+- [Open an interactive session](sessions.md), [run stateful Python code](clients.md#python-code-contexts), or [keep outputs after deleting a sandbox](artifacts.md#public-contract-and-clients).
+- [Set network policy](network-policy.md) and [configure credential bindings](credentials.md).
+- [Attach managed volumes](managed-volumes.md), [use snapshots](public-snapshot-api.md), or [create templates](template-management.md). Check [profile capabilities](runtime-capabilities.md) first.
 
-## Reference
+## Examples
 
-- [Python SDK](clients.md#python), [Rust SDK](clients.md#rust), and [CLI](clients.md#cli).
-- [HTTP endpoints](control.md#rest-surface) and [OpenAPI schema](../spec/domain.openapi.json).
-- [Runtime capabilities and tested platforms](runtime-capabilities.md), [runtime diagnostics](diagnostics.md), and [release notes](releases/0.1.0-alpha.1.md).
+[Choose a task](examples.md) · [场景示例](examples.zh-CN.md).
 
 <a name="deploy-and-operate"></a>
 
 ## Deployment
 
-- [Choose a runtime](choose-runtime.md) · [运行时选型](choose-runtime.zh-CN.md): compare the profiles and their host or cluster requirements.
-- Install on [one host with Docker and gVisor](single-host-installation.md), on [one KVM host with Firecracker](firecracker-installation.md), or on [Kubernetes](kubernetes-installation.md).
-- [Upgrade a single host](single-host-upgrade.md).
+1. [Choose a runtime](choose-runtime.md) · [运行时选型](choose-runtime.zh-CN.md).
+2. Install [Docker with gVisor on one host](single-host-installation.md), [Firecracker on a KVM host](firecracker-installation.md), or [on Kubernetes](kubernetes-installation.md).
+3. Use [runtime diagnostics](diagnostics.md) to check your installation, or follow the [single-host upgrade guide](single-host-upgrade.md).
 
-## Examples
+## Reference
 
-- [Example catalog](examples.md) · [场景示例](examples.zh-CN.md): start with your task, then follow the matching example.
+- [SDKs and CLI](clients.md), [HTTP endpoints](control.md#rest-surface), and the [OpenAPI schema](../spec/domain.openapi.json).
+- [Service configuration](control.md), [runtime capabilities and tested platforms](runtime-capabilities.md), and [published Alpha release notes](releases/0.1.0-alpha.1.md).
+
+## Architecture
+
+[How the API, worker, runtime and sandbox agent fit together](design.md).
 
 ## Develop and verify
 
-- [Contributing](../CONTRIBUTING.md).
-- [Project status](progress.md), [milestones](roadmap.md), and [stage acceptance reports](evidence/README.md).
-- [Verification policy](verification.md) and [release procedure](m6-release-gate.md).
+[Maintainer documentation](development/README.md) covers implementation,
+acceptance and release procedures.

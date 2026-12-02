@@ -634,7 +634,7 @@ The gVisor profile supports [batches](sandbox-batches.md) and
 [warm pools](sandbox-pools.md). The
 [Firecracker worker configuration](kubernetes-firecracker.md#public-worker)
 uses separate node VM placement and journal identities. The
-[combined M5 cluster gate](m5-stage-acceptance.md) verifies both paths.
+[combined M5 cluster gate](development/verification.md#retained-acceptance-by-milestone) verifies both paths.
 
 The [Kubernetes volume provider](kubernetes-managed-volumes.md) manages
 the original CSI claim and backing separately from Pod allocation.

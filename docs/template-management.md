@@ -2,7 +2,7 @@
 
 Public [allocation from an explicit immutable version](template-allocations.md)
 uses the separate `template_use` grant and original target-scoped reads.
-The later [public native startup acceptance](template-startup.md) passes19 actual
+The later [public native startup acceptance](development/storage.md#template-publication-and-startup) passes19 actual
 groups for allocation, original task identity/lifecycle and retained RAM recovery.
 Current protected probes are mandatory. Volumes and combined M4-M6 remain required.
 The catalog-only checkpoints below retain their original scope and do not replace

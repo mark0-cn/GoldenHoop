@@ -9,7 +9,7 @@ or moves blobs or volume backings.
 The first checked format transition is schema 29 (the accepted M4
 revision `dc4a263a4be00a7456a02911f14e927c36972f9a`) to schema 31.
 This is a metadata preparation check, not a promise of compatibility
-between released packages. The full [release gate](m6-release-gate.md)
+between released packages. The full [release gate](development/release.md)
 also requires a populated installed-runtime upgrade with actual artifact
 and volume readback and fencing checks.
 

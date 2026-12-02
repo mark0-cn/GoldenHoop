@@ -6,14 +6,14 @@ Use the [quickstart](quickstart.md) to try it, or check the
 
 | Area | Latest stage result |
 | --- | --- |
-| Local workloads | [M3](evidence/m3-native-45839996451-archive.json) passed the tested Docker runc and gVisor profiles and S3-compatible storage contracts. |
-| Firecracker | [M4](evidence/m4-stage-46451195398-report.json) passed its combined Firecracker/KVM stage and retained runtime checks. |
+| Local workloads | [M3](https://github.com/mark0-cn/GoldenHoop/blob/d22cdb990116217247ffe43b8f883a42a0ccce6b/docs/evidence/m3-native-45839996451-archive.json) passed the tested Docker runc and gVisor profiles and S3-compatible storage contracts. |
+| Firecracker | [M4](https://github.com/mark0-cn/GoldenHoop/blob/d22cdb990116217247ffe43b8f883a42a0ccce6b/docs/evidence/m4-stage-46451195398-report.json) passed its combined Firecracker/KVM stage and retained runtime checks. |
 | Kubernetes | [M5](../tests/fixtures/milestone-receipts/m5-stage-46636319506-verified.json) passed its cluster stage on the tested gVisor, Kata and Firecracker configurations. |
 | Installation and upgrades | [M6](https://github.com/mark0-cn/GoldenHoop/actions/runs/46766771277) passed for candidate `d7b6365`. The published alpha is from the earlier accepted revision `9d2fcce`. |
 
 The NVIDIA GPU implementation is available for validation on `main`.
 **Physical GPU acceptance is pending.** The [stable v1.0 release
-procedure](m6-release-gate.md) requires a signed report from the real
+procedure](development/release.md) requires a signed report from the real
 hardware run.
 
 For feature work and release requirements see the [roadmap](roadmap.md).

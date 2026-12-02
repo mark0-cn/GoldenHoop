@@ -15,7 +15,3 @@
 # Legacy local reports and per-run material do not belong in the source tree.
 /evidence/
 /docs/evidence/*
-!/docs/evidence/README.md
-!/docs/evidence/m3-native-45839996451-archive.json
-!/docs/evidence/m3-stage-acceptance-final-summary.json
-!/docs/evidence/m4-stage-46451195398-report.json

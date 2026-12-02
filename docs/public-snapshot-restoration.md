@@ -3,7 +3,7 @@
 The public restoration path creates one new sandbox from a Ready memory-and-disk
 snapshot after positive original-source collection. It uses the existing native
 manager's independently supervised continuation path. Native MemorySnapshot
-advertisement requires an [actual continuation and collection probe](native-memory-capability.md);
+advertisement requires an [actual continuation and collection probe](development/firecracker.md#memory-restoration-and-collection);
 the actual public KVM release gate remains a separate requirement.
 The complete [M0-M6 objective](roadmap.md) is unchanged.
 
@@ -72,7 +72,7 @@ Creating or retrying a restoration requires Write permission with an all-resourc
 grant, as for creating an independent sandbox. The source's exact sandbox grant
 does not authorize a new target. Target reads, operations, executions and
 cancellation require that target's own grant; Read, Write and Execute remain
-distinct permissions. This preserves the [M3 exact-grant policy](m3-delivery.md).
+distinct permissions. This preserves [resource-scoped authorization](development/network.md#credentials-and-authentication).
 The target's lifecycle scope is independent of the terminated source, so its new
 lifetime is the one authorized by the creator. Old execution IDs retain their
 original scope. Private runtime references never appear in public responses.
