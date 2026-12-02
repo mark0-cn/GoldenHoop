@@ -134,7 +134,8 @@ class Contract(ApiContract):
         self.postgres_file = self.root / "postgres.url"
 
     def worker_arguments(self):
-        return ["--agent-image", self.args.image, "--allow-runc-development"]
+        return ["--agent-image", getattr(self.args, "agent_image", None) or self.args.image,
+                "--allow-runc-development"]
 
     def launch_pg(self, role, name=None, refused=None, *, no_s3=False, use_environment=False,
                   startup_timeout=60):
@@ -333,19 +334,23 @@ class Contract(ApiContract):
         assert data == payload
         original_db = self.pg.container_id
         original_s3 = self.artifact_fixture.container
+        s3_endpoint, s3_bucket = self.artifact_fixture.endpoint, self.artifact_fixture.bucket
+        s3_port = int(s3_endpoint.rsplit(":", 1)[1])
         self.artifact_fixture.cleanup()
         self.artifact_fixture = None
         self.pg.clean()
 
-        # Recover through different services with new endpoints and credentials.
+        # Replace both services and credentials. Keep the S3 namespace bound
+        # in durable metadata: same endpoint and bucket, new physical storage.
         self.pg = PostgresFixture()
         self.pg.start()
         assert original_db != self.pg.container_id
         self.pg.restore(backup)
         self.postgres_file.write_text(self.pg.url + "\n", encoding="utf-8")
-        self.artifact_fixture = S3Fixture(SimpleNamespace(remove_image=False))
-        self.artifact_fixture.start()
+        self.artifact_fixture = S3Fixture(SimpleNamespace(remove_image=False), bucket=s3_bucket)
+        self.artifact_fixture.start(port=s3_port)
         assert original_s3 != self.artifact_fixture.container
+        assert self.artifact_fixture.endpoint == s3_endpoint
         assert self.bucket_keys() == []
         self.artifact_fixture.admin("PUT", key=key, data=data)
         assert self.bucket_keys() == [key]
@@ -409,6 +414,7 @@ if __name__ == "__main__":
     parser.add_argument("--binary", required=True)
     parser.add_argument("--work-dir", required=True)
     parser.add_argument("--image", default="goldenhoop-agent:test")
+    parser.add_argument("--agent-image", help="prebuilt trusted agent image; defaults to --image")
     parser.add_argument("--recovery", action="store_true",
                         help="restore metadata and retained objects into fresh backends")
     args = parser.parse_args()

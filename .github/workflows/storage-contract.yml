@@ -114,30 +114,27 @@ jobs:
     timeout-minutes: 25
     env:
       CARGO_BUILD_JOBS: 2
-      TEST_AGENT: goldenhoop-recovery-agent:${{ github.run_id }}-${{ github.run_attempt }}
-      TEST_OWNER: recovery-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Build the worker and pull its disposable backends
+      - name: Build the worker and pull the backends and released agent
         run: |
           set -euo pipefail
           cargo build --locked -p goldenhoop-control --features postgres-metadata --bin goldenhoopd
           docker pull postgres:17-bookworm
           docker pull rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
-          docker build --build-arg VALIDATE_WORKSPACE --label "dev.goldenhoop.fixture=$TEST_OWNER" \
-            -f images/agent/Dockerfile -t "$TEST_AGENT" .
+          digest=$(jq -er '[.published[] | .agent_manifest // empty] | last | select(test("^sha256:[a-f0-9]{64}$"))' packaging/releases.json)
+          agent="hlmark0/goldenhoop@$digest"
+          docker pull --platform linux/amd64 "$agent"
+          printf 'TEST_AGENT=%s\n' "$(docker image inspect --format '{{.Id}}' "$agent")" >> "$GITHUB_ENV"
+          docker pull debian:bookworm-slim
       - name: Restore a backup and check replay, retained bytes and cleanup
-        run: python3 -B tests/postgres_metadata_contract.py --binary target/debug/goldenhoopd --work-dir .test-work --image "$TEST_AGENT" --recovery
-      - name: Remove the owned fixture image and verify cleanup
+        run: python3 -B tests/postgres_metadata_contract.py --binary target/debug/goldenhoopd --work-dir .test-work --image debian:bookworm-slim --agent-image "$TEST_AGENT" --recovery
+      - name: Verify cleanup of the recovery fixture
         if: always()
         run: |
           set -euo pipefail
           test -z "$(docker ps -aq --filter label=dev.goldenhoop.installation)"
           test -z "$(docker ps -aq --filter label=dev.goldenhoop.test-postgres)"
           test -z "$(docker volume ls -q --filter label=dev.goldenhoop.installation)"
-          if docker image inspect "$TEST_AGENT" >/dev/null 2>&1; then
-            test "$(docker image inspect --format '{{index .Config.Labels "dev.goldenhoop.fixture"}}' "$TEST_AGENT")" = "$TEST_OWNER"
-            docker image rm "$TEST_AGENT"
-          fi
