@@ -22,11 +22,13 @@ GoldenHoop 是用 Rust 编写的沙箱服务。Agent 可以通过 HTTP API、命
 
 ## 快速开始
 
-可选 [Python 示例](docs/quickstart.zh-CN.md)或 [Rust 示例](docs/quickstart-rust.zh-CN.md)，两者共用同一套本机服务。
-
-要运行下面的 Python 示例，先按[快速开始](docs/quickstart.zh-CN.md)启动本机服务并安装同版 SDK。把代码保存为演示目录中的
-`quickstart.py`，在原终端执行 `"$demo/venv/bin/python" "$demo/quickstart.py"`。
+先[启动本机服务](docs/quickstart.zh-CN.md#1-启动本机服务)，并在同一个 Bash 终端运行任一示例。
 Docker 开发模式用于运行本机的可信任务。
+
+### Python
+
+先[安装 Python SDK](docs/quickstart.zh-CN.md#2-安装-python-sdk)。将下方代码保存为
+`$demo/quickstart.py`，然后运行 `"$demo/venv/bin/python" "$demo/quickstart.py"`。
 
 ```python
 import os
@@ -56,7 +58,63 @@ with Client(
     print("Sandbox cleanup: complete")
 ```
 
-示例会输出 `Hello from GoldenHoop` 和 `Sandbox cleanup: complete`。
+### Rust
+
+按[指南创建 Cargo 项目](docs/quickstart-rust.zh-CN.md#创建-cargo-项目)，使用与服务同版的 Rust SDK。
+将下方代码保存为 `$demo/rust-quickstart/src/main.rs`，然后运行
+`cargo run --quiet --manifest-path "$demo/rust-quickstart/Cargo.toml"`。
+
+```rust
+use std::{env, error::Error};
+
+use goldenhoop_client::{
+    CleanupState, Client, CommandSpec, CreateSandbox, ExecutionState, SandboxState,
+};
+
+const MESSAGE: &[u8] = b"Hello from GoldenHoop\n";
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let endpoint = env::var("GOLDENHOOP_ENDPOINT")?;
+    let token = env::var("GOLDENHOOP_API_TOKEN")?;
+    let client = Client::new(&endpoint, &token)?;
+
+    let mut request = CreateSandbox::new("local-runc-dev", "debian:bookworm-slim");
+    request.ttl_seconds = 300;
+    let mut lease = client.lease(&request).await?;
+    let sandbox_id = lease.id();
+
+    let work: Result<(), Box<dyn Error>> = async {
+        client.write_file(sandbox_id, "hello.txt", MESSAGE).await?;
+        let command = CommandSpec::new(["/bin/cat", "/workspace/hello.txt"]);
+        let output = client.run(sandbox_id, &command).await?;
+        if output.execution.state != ExecutionState::Succeeded || output.stdout != MESSAGE {
+            return Err("The sandbox command did not return the expected output".into());
+        }
+        if client.read_file(sandbox_id, "hello.txt", 1024).await? != MESSAGE {
+            return Err("The sandbox file did not match".into());
+        }
+        print!("{}", std::str::from_utf8(&output.stdout)?);
+        Ok(())
+    }
+    .await;
+
+    if let Err(error) = lease.close().await {
+        return Err(format!("Cleanup was not confirmed for sandbox {sandbox_id}: {error}").into());
+    }
+    work?;
+
+    let record = client.sandbox(sandbox_id).await?;
+    if record.state != SandboxState::Terminated || record.cleanup != CleanupState::Complete {
+        return Err(format!("Sandbox {sandbox_id} did not report complete cleanup").into());
+    }
+    println!("Sandbox cleanup: complete");
+    Ok(())
+}
+```
+
+两个示例都会输出 `Hello from GoldenHoop` 和 `Sandbox cleanup: complete`。
+完成后按[结束演示](docs/quickstart.zh-CN.md#结束演示)关闭本机服务并清理演示文件。
 
 ## 示例
 

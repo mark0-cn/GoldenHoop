@@ -23,15 +23,15 @@ Python and Rust SDKs.
 
 ## Getting started
 
-Choose the [Python Quick Start](docs/quickstart.md) or the
-[Rust Quick Start](docs/quickstart-rust.md). Both use the same local service.
+Start the [local service](docs/quickstart.md#1-start-the-local-service) and
+keep the same Bash shell to run either example. Use the Docker development
+profile for trusted local workloads.
 
-To run the Python example below, start the local service and install its
-matching Python SDK as shown in the [Quick Start](docs/quickstart.md).
-Save this as `quickstart.py` in the
-demo directory and run `"$demo/venv/bin/python" "$demo/quickstart.py"` in
-the same shell. The Docker development profile is for trusted local
-workloads.
+### Python
+
+[Install the Python SDK](docs/quickstart.md#2-install-the-python-sdk).
+Save the code below as `$demo/quickstart.py` and run
+`"$demo/venv/bin/python" "$demo/quickstart.py"`.
 
 ```python
 import os
@@ -61,7 +61,65 @@ with Client(
     print("Sandbox cleanup: complete")
 ```
 
-The example prints `Hello from GoldenHoop` and `Sandbox cleanup: complete`.
+### Rust
+
+[Set up the Cargo project](docs/quickstart-rust.md#create-the-cargo-project)
+with the Rust SDK from the same release. Save the code below as
+`$demo/rust-quickstart/src/main.rs` and run
+`cargo run --quiet --manifest-path "$demo/rust-quickstart/Cargo.toml"`.
+
+```rust
+use std::{env, error::Error};
+
+use goldenhoop_client::{
+    CleanupState, Client, CommandSpec, CreateSandbox, ExecutionState, SandboxState,
+};
+
+const MESSAGE: &[u8] = b"Hello from GoldenHoop\n";
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let endpoint = env::var("GOLDENHOOP_ENDPOINT")?;
+    let token = env::var("GOLDENHOOP_API_TOKEN")?;
+    let client = Client::new(&endpoint, &token)?;
+
+    let mut request = CreateSandbox::new("local-runc-dev", "debian:bookworm-slim");
+    request.ttl_seconds = 300;
+    let mut lease = client.lease(&request).await?;
+    let sandbox_id = lease.id();
+
+    let work: Result<(), Box<dyn Error>> = async {
+        client.write_file(sandbox_id, "hello.txt", MESSAGE).await?;
+        let command = CommandSpec::new(["/bin/cat", "/workspace/hello.txt"]);
+        let output = client.run(sandbox_id, &command).await?;
+        if output.execution.state != ExecutionState::Succeeded || output.stdout != MESSAGE {
+            return Err("The sandbox command did not return the expected output".into());
+        }
+        if client.read_file(sandbox_id, "hello.txt", 1024).await? != MESSAGE {
+            return Err("The sandbox file did not match".into());
+        }
+        print!("{}", std::str::from_utf8(&output.stdout)?);
+        Ok(())
+    }
+    .await;
+
+    if let Err(error) = lease.close().await {
+        return Err(format!("Cleanup was not confirmed for sandbox {sandbox_id}: {error}").into());
+    }
+    work?;
+
+    let record = client.sandbox(sandbox_id).await?;
+    if record.state != SandboxState::Terminated || record.cleanup != CleanupState::Complete {
+        return Err(format!("Sandbox {sandbox_id} did not report complete cleanup").into());
+    }
+    println!("Sandbox cleanup: complete");
+    Ok(())
+}
+```
+
+Both examples print `Hello from GoldenHoop` and `Sandbox cleanup: complete`.
+Then [finish the demo](docs/quickstart.md#finish-the-demo) to stop the
+local service and remove the demo files.
 
 ## Examples
 
