@@ -1,52 +1,74 @@
 # Native Firecracker installation
 
-Manage the native supervisor with the template
-`packaging/systemd/goldenhoop-firecracker@.service`. In the verified Linux
-archive, use `bin/goldenhoop-firecracker` and
-`config/firecracker-instance.service`; install the latter as
-`/etc/systemd/system/goldenhoop-firecracker@.service`. Verify the archive
-and contents as in the [installation guide](kubernetes-installation.md).
-The package also supplies the image tool and the static microVM agent,
-init and guest configuration. The instance name is
-the installation UUID in the native configuration. Use a root-owned
-`/etc/goldenhoop/<uuid>/firecracker.json`, the pinned Firecracker manager
-binary at `/usr/local/libexec/goldenhoop-firecracker`, and a new private
-native data root. The native workload still requires its configured KVM,
-jailer, guest and volume prerequisites. This service setup requires the
-system systemd manager (v254 or newer), cgroup v2, and root access to the
-system manager's descriptor table in `/proc/1/fd`. Enable the instance under
-`multi-user.target` so the system manager keeps an inactive instance
-referenced during a planned service stop. A transient, unreferenced
-unit is not a durable deployment.
+Use this guide to install the supervisor for the `local-firecracker`
+profile. The supervisor manages native microVMs on one Linux host. A
+GoldenHoop API and worker on that host expose the profile to clients.
 
-The first invocation creates the private mount namespace on a separate
-thread and records the installation, boot, root inode and original mount
-namespace identity. The service hands the descriptor to systemd's
-[file descriptor store](https://www.freedesktop.org/software/systemd/man/256/systemd.service.html#FileDescriptorStorePreserve=)
-and exits so a fresh invocation must get it back. The notification
-barrier orders handoff; a message sent alone proves neither retention nor
-native readiness. Only the reissued original mount namespace with
-verified private propagation can start the installed manager. The manual
-entry point shares the installation lock and refuses a root that already
-belongs to the installed entry point.
+## Prerequisites
 
-If the native process is killed, systemd keeps the original descriptor and
-the next invocation reenters the same namespace before recovering native
-state. A foreign descriptor, a missing active descriptor, changed root,
-or different boot does not authorize a new namespace for an existing
-installation. An interrupted first preparation may be repeated only
-while the original native root has never admitted any work.
+- Linux x86-64 with an accessible `/dev/kvm`, cgroup v2, systemd 254 or
+  newer, and root access to the system manager's descriptor table
+  (`/proc/1/fd`).
+- A matching Firecracker binary and jailer, a guest kernel, and an ext4
+  root disk built with the matching GoldenHoop guest init and agent.
+  See the [tested Firecracker and kernel pins](https://github.com/mark0-cn/GoldenHoop/blob/main/images/microvm/upstream.json).
+- A private native data directory for this installation and a private
+  SQLite database that the GoldenHoop API and worker share.
 
-On a planned stop, the installed manager settles accepted operations
-and verifies underlying VM objects, cgroups, mounts and original
-attachment leases before persisting a `drained` receipt in the same
-ownership record. The receipt is tied to the original namespace and
-configuration. This follows the principle of
-[containerd's mount backreferences](https://containerd.io/docs/main/mounts/):
-resource references must settle before releasing mount ownership.
-An unconfirmed resource leaves the original descriptor held and no
-drain receipt. A normal restart consumes the previous receipt before
-it starts admitting work.
+## Install and configure
+
+1. [Verify and extract the Linux bundle](kubernetes-installation.md#verify-the-release-bundle).
+   The Kubernetes archive also ships the standalone supervisor, guest
+   build recipe, image tool, and static guest init and agent. No Kubernetes
+   cluster is needed for this profile.
+2. Install `bin/goldenhoop-firecracker` at
+   `/usr/local/libexec/goldenhoop-firecracker` and
+   `config/firecracker-instance.service` at
+   `/etc/systemd/system/goldenhoop-firecracker@.service`.
+3. Use the bundled `bin/goldenhoopd` to start the API on the chosen
+   SQLite database and configure the
+   [API token and loopback address](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/control.md).
+   Read `installation_id` from authenticated `GET /healthz`. Use that UUID
+   as the instance name and `installation_id` in the root-owned
+   `/etc/goldenhoop/<uuid>/firecracker.json`. Set `data_root` to a new
+   private directory. Pin `supervisor` and the `artifacts` entries
+   (`firecracker`, `jailer`, `kernel`, `rootfs`) by absolute path, size,
+   and SHA-256. Set `image` to `sha256:` followed by the root disk's digest,
+   and set `max_resources` and `max_ttl_seconds` for your host.
+4. Reload systemd, enable the `goldenhoop-firecracker@<uuid>.service`
+   instance under `multi-user.target`, and start it. Use an enabled unit
+   so systemd keeps the instance referenced across a planned stop.
+   Start the GoldenHoop worker on the same database with
+   `--runtime firecracker` and `--firecracker-config` pointing to the
+   same JSON file.
+
+## Verify the installation
+
+Point the [CLI](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/clients.md#cli)
+at the API endpoint with a token authorized to manage test sandboxes.
+
+1. Authenticated `GET /healthz` responds with the expected installation
+   UUID and `worker_ready: true`.
+2. `goldenhoop profiles` lists `local-firecracker` with
+   `availability: available`. An active systemd unit alone does not confirm
+   that the native manager has recovered or that the worker probe passed.
+3. Create a test sandbox on `local-firecracker` using the configured
+   `image` value and limits within the configured bounds. Run a simple
+   command included in the guest and check its exit status and output.
+   Delete the sandbox even if the command fails. Confirm `state: terminated`
+   and `cleanup: complete` in `goldenhoop get`.
+
+## Troubleshoot
+
+- **The profile is unavailable:** Check the profile's `reason`, the worker
+  log and the instance journal. Check access to KVM, the installation UUID,
+  and the paths and digests in the original configuration.
+- **The manager will not resume or cleanup is incomplete:** Keep the
+  original data root, configuration, and systemd descriptor store in
+  place. Reconcile the original installation before changing the profile
+  or starting a replacement. See [how the installed supervisor recovers](#how-the-installed-supervisor-recovers).
+
+## Retire an installation
 
 For explicit retirement, first stop the worker from sending new requests.
 Leave the installed unit enabled so systemd retains its descriptor while
@@ -80,13 +102,6 @@ Before retrying, confirm that the unit has no main process and still holds
 the original descriptor. Keep the descriptor store intact. A retired
 installation cannot reopen its native data root for work. Its ownership
 record and retained data stay in place.
-
-Use the native manager's readiness and cleanup observations for the
-worker and for maintenance. The systemd unit's active state alone does
-not prove the manager has recovered its native generations. Ordinary
-service stops keep the original namespace held. Do not empty the
-systemd descriptor store, migrate an existing data root, or switch
-profiles while original native ownership is unsettled.
 
 ## Upgrade the installed supervisor
 
@@ -144,6 +159,31 @@ and restart it. Once activation commits, backward startup is refused;
 replacing the program and changing the configuration alone is not a
 supported rollback.
 
+## How the installed supervisor recovers
+
+The first invocation creates a private mount namespace and records the
+installation, boot, and data root identities. It hands the namespace
+descriptor to systemd's
+[file descriptor store](https://www.freedesktop.org/software/systemd/man/256/systemd.service.html#FileDescriptorStorePreserve=)
+and exits. A fresh invocation must receive that same descriptor back and
+verify private propagation before the installed manager can start. The
+manual entry point shares the installation lock and refuses a root owned
+by the installed entry point.
+
+Systemd retains the descriptor if the native process is killed or stopped.
+The next invocation joins the original namespace to recover its VMs. A
+missing or foreign descriptor, changed root, or different boot does not
+authorize a replacement namespace. An interrupted first preparation can
+be repeated only if the original data root has never admitted work.
+
+On a planned stop the manager settles accepted operations and verifies
+the VMs, cgroups, mounts, and attachment leases before recording `drained`
+for that namespace and configuration. An unconfirmed resource prevents
+the drain receipt; systemd continues to hold the descriptor. The next
+start consumes the drain receipt before admitting work.
+
+## Tested configurations
+
 The [dedicated Linux fixture](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m6-installed-mount-namespace-recovery-kind.json)
 passed with systemd 257 and an original private kernel mount. It
 confirmed the exact mount ID and data after both a hard process kill
@@ -158,5 +198,5 @@ descriptor release after the same request is retried. These fixtures ran
 without KVM workloads. The [two-version upgrade fixture](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m6-installed-supervisor-upgrade-kind.json)
 also runs without KVM and checks the same descriptor, refusal, cancellation
 and restart from the intermediate configuration state. The
-[M6 gate](m6-release-gate.md) requires separate hardware evidence for
+[M6 gate](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/m6-release-gate.md) requires separate hardware evidence for
 installed runtime recovery and populated upgrades.

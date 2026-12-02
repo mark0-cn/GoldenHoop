@@ -2,10 +2,16 @@
 
 Clients use the GoldenHoop REST API; they do not need access to Docker. Configure a loopback HTTP endpoint or an HTTPS endpoint behind the deployment's TLS proxy. Embedded URL credentials, remote plaintext HTTP, redirects and implicit environment proxies are refused. Tokens are supplied in the Authorization header.
 
-The examples below assume a running API and an available `local-gvisor`
-profile. If you are using the [Docker quickstart](quickstart.md), use
-`local-runc-dev` for trusted local examples. Cache the example's workload
-image on the execution host before creating a sandbox.
+To connect to an existing service, use its API URL and the token issued
+for your client. Replace the localhost URL in the SDK examples with
+your service URL. Check `goldenhoop profiles` to see which profiles are
+available on that service.
+
+The examples use `local-gvisor`. If you are following the
+[Docker quickstart](quickstart.md), use `local-runc-dev` for trusted local
+examples. Cache the workload image on the Docker execution host before
+creating a sandbox. For other profiles, use the image and limits approved
+for that installation; see [runtime selection](choose-runtime.md).
 
 ## Rust
 
@@ -48,7 +54,7 @@ For direct streaming use `with contextlib.closing(client.events(id)) as events` 
 
 ## CLI
 
-Build with `cargo build -p goldenhoop-cli` or install with `cargo install --path crates/cli`. Set `GOLDENHOOP_API_TOKEN` and optionally `GOLDENHOOP_ENDPOINT` in the client environment.
+Use `bin/goldenhoop` from the [Linux release bundle](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.1), build with `cargo build -p goldenhoop-cli`, or install with `cargo install --path crates/cli`. Set `GOLDENHOOP_API_TOKEN` and optionally `GOLDENHOOP_ENDPOINT` in the client environment.
 
 ```text
 goldenhoop profiles

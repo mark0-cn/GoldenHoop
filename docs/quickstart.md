@@ -2,8 +2,9 @@
 
 Create a sandbox, run a command in it, and confirm that GoldenHoop
 collects it. This local demo uses Docker's `runc` runtime for trusted
-workloads. For a deployed service, see [single-host installation with
-gVisor](single-host-installation.md).
+workloads. See [runtime selection](choose-runtime.md) to choose a deployment.
+
+[简体中文](quickstart.zh-CN.md)
 
 **Before you start:** Use Ubuntu 24.04 on x86-64 with Docker Engine and a
 user who can run Docker commands. You'll need Bash, Git, curl, jq, and
@@ -110,4 +111,4 @@ case "$demo" in /tmp/goldenhoop-demo.????????) rm -rf -- "$demo";; esac
 unset GOLDENHOOP_API_TOKEN GOLDENHOOP_ENDPOINT
 ```
 
-Next: [use Python, Rust or the CLI](clients.md) or [choose a deployment](README.md).
+Next: [connect a client](clients.md) or [choose a runtime and deploy it](choose-runtime.md).
