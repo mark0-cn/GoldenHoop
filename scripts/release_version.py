@@ -142,6 +142,27 @@ def replace_once(content, before, after):
     return content.replace(before, after, 1)
 
 
+def release_notes(version, since):
+    # First-parent history has one entry per merge and excludes the feature branch's commits.
+    history = capture("git", "log", "--first-parent", "-n", "25", "-z",
+                      "--format=%P%n%s%n%b", f"{since}..HEAD")
+    changes = []
+    for record in history.split("\0"):
+        if not record:
+            continue
+        parents, subject, body = record.split("\n", 2)
+        pull = re.fullmatch(r"Merge pull request #(\d+) from .+", subject)
+        if pull and len(parents.split()) > 1 and body.strip():
+            title = body.strip().splitlines()[0]
+            reference = f"(#{pull[1]})"
+            subject = title if title.endswith(reference) else f"{title} {reference}"
+        changes.append("- " + subject.replace("<", "&lt;").replace(">", "&gt;"))
+    docs = f"https://github.com/{REPO}/blob/v{version}/docs"
+    return (f"# GoldenHoop {version}\n\n"
+            f"[Quickstart]({docs}/quickstart.md) · [Tested configurations]({docs}/runtime-capabilities.md)\n"
+            + ("\n## Changes\n\n" + "\n".join(changes) + "\n" if changes else ""))
+
+
 def edits(current, version, names, catalog):
     rust = read("Cargo.toml")
     new_rust = replace_once(rust, f'\nversion = "{current}"\n', f'\nversion = "{version}"\n')
@@ -165,12 +186,7 @@ def edits(current, version, names, catalog):
     notes = Path("docs/releases") / f"{version}.md"
     if not (ROOT / notes).exists():
         prior = max(catalog["published"] + catalog["retired"], key=lambda row: parse(row["version"])[0])
-        commits = capture("git", "log", "--first-parent", "--no-merges", "-n", "25",
-                          "--format=%s", f"{prior['source_commit']}..HEAD").splitlines()
-        summary = "\n".join("- " + message.replace("<", "&lt;").replace(">", "&gt;") for message in commits)
-        updates[notes] = (f"# GoldenHoop {version}\n\n"
-                          "[Quickstart](../quickstart.md) · [Tested configurations](../runtime-capabilities.md)\n"
-                          + (f"\n## Changes\n\n{summary}\n" if summary else ""))
+        updates[notes] = release_notes(version, prior["source_commit"])
     return {path: update for path, update in updates.items() if not (ROOT / path).exists() or read(path) != update}
 
 

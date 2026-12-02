@@ -90,6 +90,31 @@ class ReleaseCandidate(unittest.TestCase):
                 pipeline.start("0.1.0-alpha.3", False)
             edit.assert_not_called()
 
+    def test_notes_list_integrated_changes_once_and_link_to_the_version(self):
+        with tempfile.TemporaryDirectory(prefix="goldenhoop-notes-test-") as folder, \
+                patch.object(release, "ROOT", Path(folder)):
+            def git(*args):
+                return release.capture("git", "-c", "user.name=Fixture", "-c",
+                                       "user.email=fixture@example.invalid", *args)
+
+            git("init", "-q", "-b", "main")
+            git("commit", "--allow-empty", "-qm", "Previous release")
+            since = git("rev-parse", "HEAD")
+            git("commit", "--allow-empty", "-qm", "Direct fix")
+            git("switch", "-qc", "feature")
+            git("commit", "--allow-empty", "-qm", "Internal implementation step")
+            git("switch", "-q", "main")
+            git("merge", "-q", "--no-ff", "feature", "-m", "Merge pull request #42 from org/feature",
+                "-m", "Support snapshots", "-m", "Internal PR description")
+            git("commit", "--allow-empty", "-qm", "Squashed change (#43)")
+
+            notes = release.release_notes("0.2.0", since)
+            self.assertEqual(notes.split("## Changes\n\n")[1].splitlines(),
+                             ["- Squashed change (#43)", "- Support snapshots (#42)", "- Direct fix"])
+            docs = f"https://github.com/{release.REPO}/blob/v0.2.0/docs"
+            self.assertIn(f"[Quickstart]({docs}/quickstart.md)", notes)
+            self.assertIn(f"[Tested configurations]({docs}/runtime-capabilities.md)", notes)
+
 
 class AcceptanceBinding(unittest.TestCase):
     def test_only_bot_dispatch_with_the_matching_successful_request_is_accepted(self):

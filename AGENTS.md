@@ -15,10 +15,11 @@
 - Keep production code in Rust, except the Python SDK and workload dependencies. Follow existing
   module and naming conventions and use rustfmt and Clippy through the repository checks. Return
   typed errors for invalid inputs and backend failures in production paths.
-- Use `//!` for crate and module responsibilities that are not obvious from the code. Add or update
-  `///` on public APIs you add or change. Start with a one-sentence summary. Explain what success
-  proves, caller preconditions, side effects, and retry, timeout, or cancellation behavior where
-  applicable. Use `# Errors` when callers need to distinguish failure cases.
+- Use `//!` for crate and module responsibilities that are not obvious from the code. Use `///`
+  to explain public API behavior: what success proves, caller preconditions, side effects, and
+  retry, timeout, or cancellation behavior where applicable. Omit field comments that only
+  restate the name; document units, limits, or defaults if callers cannot infer them. Use
+  `# Errors` when callers need to distinguish failure cases.
 - Use `//` for non-obvious decisions and invariants, especially around isolation, ordering, resource
   ownership, and recovery. Keep comments in sync with behavior and omit comments that repeat code.
 - Put a `// SAFETY:` comment immediately above each new or changed `unsafe` block or implementation.
