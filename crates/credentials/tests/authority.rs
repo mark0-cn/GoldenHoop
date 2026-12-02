@@ -170,3 +170,30 @@ async fn expired_packet_witness_and_wrong_sandbox_never_acquire_a_secret() {
     assert!(authority.admit(&request(sandbox)).await.is_err());
     assert!(authority.admit(&request(Uuid::new_v4())).await.is_err());
 }
+
+#[tokio::test]
+async fn packet_witness_can_expire_during_native_revalidation() {
+    let sandbox = Uuid::new_v4();
+    let packet = packets();
+    let authority = SnapshotAuthority::new(
+        sandbox,
+        packet.clone(),
+        Arc::new(NoExchanges),
+        Arc::new(Sink),
+    )
+    .unwrap();
+    authority
+        .replace(vec![loaded(sandbox, Uuid::new_v4())])
+        .await
+        .unwrap();
+    let mut grant = authority.admit(&request(sandbox)).await.unwrap();
+    let deadline = Instant::now() + Duration::from_millis(100);
+    grant.packet.as_mut().unwrap().expires_at = deadline;
+    packet.delay.store(true, Ordering::SeqCst);
+    let release_after_expiry = async {
+        tokio::time::sleep_until(deadline.into()).await;
+        packet.release.notify_one();
+    };
+    let (result, ()) = tokio::join!(authority.current(&grant), release_after_expiry);
+    assert_eq!(result.unwrap_err().code, ErrorCode::Forbidden);
+}

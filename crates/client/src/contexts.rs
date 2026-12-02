@@ -2,13 +2,20 @@ use super::*;
 mod events;
 pub use events::CodeContextEventStream;
 
+/// An observed code run and its kernel output, excluding late events and output attributed to
+/// other runs.
 #[derive(Debug, serde::Serialize)]
 pub struct CodeRunOutput {
+    /// Terminal run record. Check its state for [`CodeRunState::KernelSucceeded`] before using
+    /// the result.
     pub run: CodeRun,
     pub stdout: String,
     pub stderr: String,
+    /// Expression results with MIME data, for example `result["data"]["text/plain"]`.
     pub results: Vec<serde_json::Value>,
+    /// Display messages emitted separately from an expression's return value.
     pub displays: Vec<serde_json::Value>,
+    /// Kernel exceptions, including fields such as `ename` and `traceback`.
     pub errors: Vec<serde_json::Value>,
 }
 
@@ -22,6 +29,8 @@ fn collected(context: &CodeContext) -> bool {
 }
 
 impl Client {
+    /// Request a stateful interpreter in `sandbox`. Wait for
+    /// [`Client::wait_code_context_ready`] before submitting code.
     pub async fn create_code_context(
         &self,
         sandbox: Uuid,
@@ -49,6 +58,7 @@ impl Client {
         }
         Ok(value)
     }
+    /// Fetch the interpreter's current state, desired state, and cleanup status.
     pub async fn code_context(&self, id: Uuid) -> Result<CodeContext> {
         let value: CodeContext = self.get(&format!("v1/code-contexts/{id}")).await?;
         if value.id != id || value.sandbox_id.is_nil() {
@@ -56,6 +66,8 @@ impl Client {
         }
         Ok(value)
     }
+    /// Read a page of interpreter contexts, optionally restricted to one sandbox. Resume using
+    /// `next_cursor`.
     pub async fn list_code_contexts(
         &self,
         sandbox: Option<Uuid>,
@@ -79,7 +91,8 @@ impl Client {
         }
         Ok(page)
     }
-    /// Persist close intent. Wait for collection with wait_code_context_closed.
+    /// Request closure of an interpreter context. Use [`Client::wait_code_context_closed`] to
+    /// confirm collection.
     pub async fn close_code_context(&self, id: Uuid, key: &str) -> Result<CodeContext> {
         let value: CodeContext = Self::json(
             self.send(
@@ -96,6 +109,12 @@ impl Client {
         }
         Ok(value)
     }
+    /// Wait until the open interpreter has reported readiness.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Api`] if the context is closing, unavailable, or failed.
+    /// A local [`Error::Timeout`] leaves the context running or starting.
     pub async fn wait_code_context_ready(
         &self,
         id: Uuid,
@@ -138,6 +157,10 @@ impl Client {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
+    /// Poll until the context has a finish time, a closed or failed state, and complete cleanup.
+    ///
+    /// [`Error::Timeout`] only ends this wait. Call [`Client::close_code_context`] to request
+    /// closure.
     pub async fn wait_code_context_closed(
         &self,
         id: Uuid,
@@ -160,6 +183,8 @@ impl Client {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
+    /// Submit code to an interpreter and return its run ID and starting event cursor. Keep
+    /// `key` to replay an uncertain submission.
     pub async fn start_code(
         &self,
         context: Uuid,
@@ -185,6 +210,8 @@ impl Client {
         }
         Ok(value)
     }
+    /// Look up the run ID returned in [`Error::CodeObservation`] to recover its current state
+    /// after losing the stream.
     pub async fn code_run(&self, id: Uuid) -> Result<CodeRun> {
         let value: CodeRun = self.get(&format!("v1/code-runs/{id}")).await?;
         if value.id != id || value.context_id.is_nil() {
@@ -192,6 +219,7 @@ impl Client {
         }
         Ok(value)
     }
+    /// Read a page of runs belonging to `context`, starting after `after`.
     pub async fn list_code_runs(
         &self,
         context: Uuid,
@@ -212,7 +240,9 @@ impl Client {
         }
         Ok(page)
     }
-    /// Cancels the entire interpreter context, including its queued runs.
+    /// Request cancellation of this run's entire interpreter context, including queued runs.
+    ///
+    /// Use [`Client::wait_code_context_closed`] to verify context collection.
     pub async fn cancel_code_run(&self, id: Uuid) -> Result<CodeRun> {
         let value: CodeRun = Self::json(
             self.send(
@@ -229,10 +259,23 @@ impl Client {
         }
         Ok(value)
     }
+    /// Submit code with a generated key and collect the kernel output for this run.
+    ///
+    /// Inspect [`CodeRunOutput::run`] for [`CodeRunState::KernelSucceeded`]. To recover
+    /// from [`Error::UncertainRequest`], call [`Client::run_code_with_key`] with the provided key.
     pub async fn run_code(&self, context: Uuid, spec: &CodeRunSpec) -> Result<CodeRunOutput> {
         self.run_code_with_key(context, spec, &Uuid::new_v4().to_string())
             .await
     }
+    /// Submit or replay code with the same key and collect only events attributed to that run.
+    ///
+    /// A reported kernel failure is returned in [`CodeRunOutput`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UncertainRequest`] if submission is ambiguous, [`Error::CodeObservation`]
+    /// if completion cannot be verified, or [`Error::Timeout`] if observation exceeds
+    /// the requested execution timeout plus 60 seconds.
     pub async fn run_code_with_key(
         &self,
         context: Uuid,

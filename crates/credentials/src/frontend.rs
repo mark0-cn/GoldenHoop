@@ -22,9 +22,12 @@ use tokio_rustls::{LazyConfigAcceptor, rustls};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+/// Trusted allocation identity and original destination attached to one accepted socket.
 #[derive(Clone, Copy)]
 pub struct ConnectionIdentity {
+    /// Non-nil sandbox identity verified by the runtime adapter.
     pub sandbox_id: Uuid,
+    /// Destination IP and port before redirection to the credential listener.
     pub original: SocketAddr,
     pub tls: bool,
 }
@@ -248,6 +251,17 @@ where
     result
 }
 
+/// Serve HTTP/1.1 or HTTP/2 on a socket already associated with `identity`.
+///
+/// Verify source ownership and the original destination before calling. With
+/// TLS enabled, the broker signs a leaf for the client's SNI name or the
+/// original IP when SNI is absent. Cancelling `stop` closes the connection and
+/// waits for pending handlers and response bodies to drain.
+///
+/// # Errors
+///
+/// Returns an error for an invalid identity, failed TLS handshake, broken HTTP
+/// transport or unconfirmed drain. Per-request denials are sent as HTTP responses.
 pub async fn serve_connection<IO>(
     io: IO,
     broker: Broker,
@@ -292,6 +306,14 @@ where
     http(io, broker, identity, Some(name), stop).await
 }
 
+/// Read the original destination of a Linux socket redirected to the broker.
+///
+/// The runtime still needs to verify which sandbox owns the source.
+///
+/// # Errors
+///
+/// Returns [`ErrorCode::Forbidden`] for an unavailable, unsupported or
+/// unredirected destination, including scoped IPv6 and multicast addresses.
 #[cfg(target_os = "linux")]
 pub fn original_destination(stream: &tokio::net::TcpStream) -> Result<SocketAddr, ApiError> {
     use std::{

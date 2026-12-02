@@ -54,6 +54,8 @@ fn record(
     Ok(())
 }
 impl Client {
+    /// Request a new sandbox restored from `id` using the specified target configuration.
+    /// Follow its operation for the restoration outcome.
     pub async fn restore_snapshot(
         &self,
         id: Uuid,
@@ -84,6 +86,7 @@ impl Client {
         }
         Ok(value)
     }
+    /// Read the snapshot source, operation, and any restored execution records for a target sandbox.
     pub async fn snapshot_restoration(&self, target: Uuid) -> Result<SnapshotRestored> {
         let value: SnapshotRestored = self
             .get(&format!("v1/sandboxes/{target}/restoration"))
@@ -91,7 +94,10 @@ impl Client {
         restoration(&value, None, Some(target))?;
         Ok(value)
     }
-    /// Keep this key after transport uncertainty; a retry must use the same key.
+    /// Request a snapshot of the source sandbox and return its record and capture operation.
+    ///
+    /// Retry an uncertain submission using the same request and key. Wait for the
+    /// operation and inspect [`Client::snapshot`] before attempting restoration.
     pub async fn create_snapshot(
         &self,
         source: Uuid,
@@ -116,11 +122,13 @@ impl Client {
         }
         Ok(value)
     }
+    /// Read one snapshot's lifecycle state and its manifest when available.
     pub async fn snapshot(&self, id: Uuid) -> Result<Snapshot> {
         let value: Snapshot = self.get(&format!("v1/snapshots/{id}")).await?;
         record(&value, Some(id), None, None)?;
         Ok(value)
     }
+    /// Read snapshots in ID order, optionally filtered by source sandbox. `limit` must be 1 to 1000.
     pub async fn list_snapshots(
         &self,
         sandbox: Option<Uuid>,
@@ -160,7 +168,8 @@ impl Client {
         }
         Ok(value)
     }
-    /// Records deletion; it does not implicitly remove the source sandbox.
+    /// Request collection of this snapshot's stored resources and return its operation. The
+    /// source sandbox has its own lifecycle.
     pub async fn delete_snapshot(&self, id: Uuid, key: &str) -> Result<Operation> {
         let value: Operation = Self::json(
             self.send(

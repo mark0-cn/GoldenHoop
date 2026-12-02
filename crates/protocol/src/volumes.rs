@@ -6,17 +6,28 @@ use std::collections::BTreeSet;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+/// Smallest supported managed-volume capacity (4 MiB).
 pub const MIN_MANAGED_VOLUME_BYTES: u64 = 4 * 1024 * 1024;
+/// Largest supported managed-volume capacity (16 GiB).
 pub const MAX_MANAGED_VOLUME_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+/// Maximum number of distinct managed volumes attached to one sandbox.
 pub const MAX_SANDBOX_VOLUMES: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateVolume {
     pub profile: String,
+    /// Requested size in bytes, aligned to 4 KiB and within the managed-volume bounds.
     pub capacity_bytes: u64,
 }
 impl CreateVolume {
+    /// Check the profile identifier and requested capacity before sending the request.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorCode::InvalidRequest`] for an empty or oversized profile, characters
+    /// other than ASCII letters, digits, dash, underscore or dot, or a capacity outside the
+    /// aligned bounds. The profile name limit is 128 bytes.
     pub fn validate(&self) -> Result<(), ApiError> {
         if self.profile.is_empty()
             || self.profile.len() > 128
@@ -47,6 +58,7 @@ pub enum VolumeState {
     Collected,
 }
 
+/// Provisioning and cleanup record for persistent storage independent of a sandbox.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Volume {
     pub id: Uuid,
@@ -63,16 +75,20 @@ pub struct VolumePage {
     pub next_cursor: Option<Uuid>,
 }
 
-/// Mount a provisioned resource at /workspace/volumes/<mount_name>.
+/// Mount a provisioned volume at `/workspace/volumes/<mount_name>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VolumeMount {
     pub volume_id: Uuid,
+    /// Single path component below `/workspace/volumes/`; see [`valid_volume_mount_name`].
     pub mount_name: String,
+    /// Mount without write access. Defaults to false.
     #[serde(default)]
     pub read_only: bool,
 }
 
+/// Return whether a name has 1–48 ASCII characters, starts with a letter or digit, and
+/// otherwise contains only letters, digits, dash or underscore.
 pub fn valid_volume_mount_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 48
@@ -82,6 +98,13 @@ pub fn valid_volume_mount_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
+/// Validate the IDs, names and count of a proposed mount set.
+///
+/// # Errors
+///
+/// Returns [`ErrorCode::InvalidRequest`] for more than [`MAX_SANDBOX_VOLUMES`] mounts, a nil or
+/// duplicate volume ID, or an invalid or duplicate mount name. Storage existence and runtime
+/// compatibility are checked separately.
 pub fn validate_volume_mounts(mounts: &[VolumeMount]) -> Result<(), ApiError> {
     let mut ids = BTreeSet::new();
     let mut names = BTreeSet::new();

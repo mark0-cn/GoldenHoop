@@ -2,8 +2,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-/// Deliberately lacks Debug. Serialization is limited to private control and
-/// encrypted vault input; public metadata uses CredentialBinding instead.
+/// A plaintext credential held in a string that is zeroized on drop.
+///
+/// Each clone owns another plaintext copy. Serialization emits the actual value.
+/// Send it only over the private control path and use [`CredentialBinding`]
+/// for logs or readback. Deserialization accepts 1 byte through 32 KiB of UTF-8.
 #[derive(Clone)]
 pub struct Secret(pub Zeroizing<String>);
 impl Serialize for Secret {
@@ -21,36 +24,55 @@ impl<'de> Deserialize<'de> for Secret {
     }
 }
 
+/// How the trusted broker obtains the value for one credential binding.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SecretSource {
-    Literal { value: Secret },
-    Exchange { resolver: String },
+    /// Use a private value supplied when writing the binding.
+    Literal {
+        /// Plaintext input, encrypted by the credential store for persistence.
+        value: Secret,
+    },
+    /// Ask a registered operator-controlled resolver for a value at request time.
+    Exchange {
+        /// Lookup name in the operator's registry, not an endpoint URL.
+        resolver: String,
+    },
 }
 
+/// Private input for creating or rotating a binding with optimistic concurrency.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WriteCredential {
+    /// Set to zero for creation or to the current binding revision for rotation.
     pub expected_revision: u64,
     pub binding: crate::BindingSpec,
     pub secret: SecretSource,
 }
 
+/// Control-plane observation of a binding's installation or revocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialState {
+    /// The desired binding revision is awaiting confirmation.
     Pending,
+    /// The controller confirmed installation. Compare applied and desired revisions.
     Active,
+    /// Removal is requested and has not yet been confirmed.
     Revoking,
+    /// Removal has been confirmed for this binding.
     Revoked,
     Failed,
 }
 
+/// Public credential metadata returned by the control plane, with no secret value.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CredentialBinding {
     pub id: Uuid,
     pub sandbox_id: Uuid,
+    /// Desired binding revision, incremented when the binding changes.
     pub revision: u64,
+    /// Revision confirmed by the controller, if observed. The broker requires it to match `revision`.
     pub applied_revision: Option<u64>,
     pub state: CredentialState,
     pub binding: crate::BindingSpec,

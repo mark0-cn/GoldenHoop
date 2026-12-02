@@ -1,4 +1,71 @@
-//! Cross-platform client. Waiting and observing never imply cancellation.
+//! Create and manage GoldenHoop sandboxes from an async Rust application.
+//!
+//! # Run your first command
+//!
+//! Use the API endpoint and bearer token from a running installation. The
+//! example assumes its `local-runc-dev` profile is available and uses that
+//! profile for a trusted local command. For another installation, use
+//! [`Client::profiles`] to find an available profile and choose an image it supports.
+//! Enable Tokio's `macros` and `rt` features to use the entry point below.
+//!
+//! ```no_run
+//! use goldenhoop_client::{Client, CommandSpec, CreateSandbox, ExecutionState};
+//! use std::{env, error::Error};
+//!
+//! #[tokio::main(flavor = "current_thread")]
+//! async fn main() -> Result<(), Box<dyn Error>> {
+//!     let endpoint = env::var("GOLDENHOOP_ENDPOINT")?;
+//!     let token = env::var("GOLDENHOOP_API_TOKEN")?;
+//!     let client = Client::new(&endpoint, &token)?;
+//!     let mut spec = CreateSandbox::new("local-runc-dev", "debian:bookworm-slim");
+//!     spec.ttl_seconds = 300;
+//!     let mut lease = client.lease(&spec).await?;
+//!     let id = lease.id();
+//!
+//!     let work: Result<(), Box<dyn Error>> = async {
+//!         let message: &[u8] = b"Hello from GoldenHoop\n";
+//!         client.write_file(id, "hello.txt", message).await?;
+//!         let command = CommandSpec::new(["/bin/cat", "/workspace/hello.txt"]);
+//!         let output = client.run(id, &command).await?;
+//!         if output.execution.state != ExecutionState::Succeeded {
+//!             let stderr = String::from_utf8_lossy(&output.stderr);
+//!             return Err(format!("Command {:?}: {stderr}", output.execution.state).into());
+//!         }
+//!         if output.stdout != message || client.read_file(id, "hello.txt", 1024).await? != message {
+//!             return Err("Command output or workspace file differs from the message".into());
+//!         }
+//!         print!("{}", std::str::from_utf8(&output.stdout)?);
+//!         Ok(())
+//!     }
+//!     .await;
+//!
+//!     // Confirm collection even when the file operation or command failed.
+//!     lease.close().await.map_err(|e| format!("Cleanup unconfirmed for {id}: {e}"))?;
+//!     work
+//! }
+//! ```
+//!
+//! # Choose an API
+//!
+//! - [Run a command](Client::run) for collected stdout and stderr, or
+//!   [start it](Client::start) and [stream events](Client::events) from a cursor.
+//! - [Open an interactive session](Client::create_session) for stdin or a terminal.
+//!   [Create a code context](Client::create_code_context) to reuse interpreter state.
+//! - [Capture an artifact](Client::capture_artifact) to retain output after
+//!   sandbox termination. [Download it](Client::artifact_bytes) to check its integrity.
+//!
+//! # Retries and cleanup
+//!
+//! Methods that accept a `key` take an idempotency key of 1 to 128 visible ASCII
+//! bytes. Generate a fresh key per logical operation. To recover after losing a
+//! response, repeat the **same request with the same key**. Convenience methods
+//! such as [`Client::run`] return their generated key in [`Error::UncertainRequest`]
+//! when submission is uncertain. After acceptance, an observation error carries
+//! the resource ID. Query that resource to find out what happened.
+//!
+//! An observation timeout stops the local wait. Call [`Client::cancel`] to
+//! request cancellation of an execution. A command's completed cleanup concerns
+//! that execution. Call [`SandboxLease::close`] to confirm cleanup of the sandbox.
 mod artifacts;
 mod batches;
 mod contexts;
@@ -35,17 +102,35 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 pub type Result<T> = std::result::Result<T, Error>;
+/// Failures reported by the service or while sending, validating, or observing a request.
 #[derive(Debug)]
 pub enum Error {
+    /// A structured API error. Inspect its [`ErrorCode`] when choosing how to recover.
     Api(ApiError),
+    /// The client could not exchange a complete response. A modifying request may have reached
+    /// the server.
     Transport,
+    /// Invalid client input or a response that disagrees with the API contract.
     Protocol(&'static str),
+    /// The local observation deadline expired for this resource or operation ID. Query it again
+    /// to continue waiting.
     Timeout(Uuid),
+    /// Submission may have succeeded. Retry the identical request using the enclosed idempotency key.
     UncertainRequest(String),
+    /// An accepted command could not be observed to completion. Look it up with
+    /// [`Client::execution`].
     Observation(Uuid, Box<Error>),
+    /// An accepted code run could not be observed to completion. Look it up with
+    /// [`Client::code_run`].
     CodeObservation(Uuid, Box<Error>),
+    /// An accepted artifact request could not be confirmed. Inspect this ID with
+    /// [`Client::artifact`].
     Artifact(Uuid, Box<Error>),
+    /// A session control could not be confirmed. Use the session ID and sequence to [check the
+    /// receipt](Client::session_control_status) before replaying identical content.
     SessionControl(Uuid, u64, Box<Error>),
+    /// Sandbox setup failed and its cleanup could not be confirmed. Carries the sandbox ID,
+    /// setup error, and cleanup error, in that order.
     Cleanup(Uuid, Box<Error>, Box<Error>),
 }
 impl std::fmt::Display for Error {
@@ -85,6 +170,10 @@ struct Inner {
     base: Url,
     authorization: HeaderValue,
 }
+/// An authenticated async connection to one GoldenHoop installation.
+///
+/// Clones share an HTTP connection pool. Start with [`Client::lease`] for a running sandbox
+/// with explicit cleanup, or [`Client::create`] to manage the creation operation yourself.
 #[derive(Clone)]
 pub struct Client(Arc<Inner>);
 
@@ -93,10 +182,23 @@ pub struct Client(Arc<Inner>);
 pub struct InstallationHealth {
     pub version: String,
     pub installation_id: Uuid,
+    /// Whether the API currently sees a ready worker. Use [`Client::profiles`] for availability
+    /// of a particular runtime.
     pub worker_ready: bool,
 }
 
 impl Client {
+    /// Build a client for an installation's base URL and bearer token.
+    ///
+    /// Remote endpoints require HTTPS. Loopback addresses and `localhost` also
+    /// accept HTTP. The client preserves a base path, disables HTTP redirects
+    /// and proxies, and defers the first network request until an API call.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Protocol`] for an invalid URL, embedded credentials,
+    /// query or fragment, or a token outside 32 to 512 visible ASCII bytes.
+    /// Returns [`Error::Transport`] if the HTTP client cannot be initialized.
     pub fn new(base: &str, token: &str) -> Result<Self> {
         let mut base = Url::parse(base).map_err(|_| Error::Protocol("invalid base URL"))?;
         let loopback = base.host_str().is_some_and(|host| {
@@ -216,13 +318,22 @@ impl Client {
         Self::json(self.send(Method::GET, path, None, None).await?).await
     }
 
+    /// Check which installation answered and whether the API sees a ready worker. Consult
+    /// [`Client::profiles`] to check a specific runtime.
     pub async fn health(&self) -> Result<InstallationHealth> {
         self.get("healthz").await
     }
 
+    /// List configured runtime profiles with their current availability and capabilities.
+    ///
+    /// Use the selected profile's name in [`CreateSandbox`].
     pub async fn profiles(&self) -> Result<Vec<RuntimeProfile>> {
         self.get("v1/profiles").await
     }
+    /// Submit a sandbox request and return its record and creation operation.
+    ///
+    /// Keep `key` for retries. Wait for [`Client::wait_operation`] and check [`Client::sandbox`]
+    /// before use, or use [`Client::lease`] to perform both checks.
     pub async fn create(&self, request: &CreateSandbox, key: &str) -> Result<SandboxCreated> {
         let value: SandboxCreated = Self::json(
             self.send(
@@ -249,6 +360,7 @@ impl Client {
         }
         Ok(value)
     }
+    /// Read lifecycle and cleanup state, including after termination.
     pub async fn sandbox(&self, id: Uuid) -> Result<Sandbox> {
         let value: Sandbox = self.get(&format!("v1/sandboxes/{id}")).await?;
         if value.id != id {
@@ -256,6 +368,7 @@ impl Client {
         }
         Ok(value)
     }
+    /// Read the sandbox record together with any runtime observations available for troubleshooting.
     pub async fn diagnostics(&self, id: Uuid) -> Result<SandboxDiagnostics> {
         let value: SandboxDiagnostics = self.get(&format!("v1/sandboxes/{id}/diagnostics")).await?;
         if value.sandbox.id != id
@@ -268,6 +381,8 @@ impl Client {
         }
         Ok(value)
     }
+    /// Read the desired rules and the revision needed by [`Client::set_network_policy`].
+    /// Ancestor and administrator restrictions still apply.
     pub async fn network_policy(&self, id: Uuid) -> Result<NetworkPolicyState> {
         let value: NetworkPolicyState = self
             .get(&format!("v1/sandboxes/{id}/network-policy"))
@@ -277,6 +392,10 @@ impl Client {
         }
         Ok(value)
     }
+    /// Replace the sandbox's desired network policy at the request's expected revision.
+    ///
+    /// The response binds the next revision to an operation. Use [`Client::wait_operation`]
+    /// to observe the outcome of applying it.
     pub async fn set_network_policy(
         &self,
         id: Uuid,
@@ -308,6 +427,8 @@ impl Client {
         }
         Ok(value)
     }
+    /// Read a page of sandboxes. Start with `after = None` and use the returned `next_cursor`
+    /// for the next page.
     pub async fn list(&self, after: Option<Uuid>, limit: u32) -> Result<SandboxPage> {
         let mut path = format!("v1/sandboxes?limit={limit}");
         if let Some(id) = after {
@@ -315,6 +436,8 @@ impl Client {
         }
         self.get(&path).await
     }
+    /// Check progress once using the operation ID returned by a mutation. Use
+    /// [`Client::wait_operation`] to poll until success or failure.
     pub async fn operation(&self, id: Uuid) -> Result<Operation> {
         let value: Operation = self.get(&format!("v1/operations/{id}")).await?;
         if value.id != id {
@@ -322,6 +445,12 @@ impl Client {
         }
         Ok(value)
     }
+    /// Poll an operation until it succeeds, fails, or the local deadline expires.
+    ///
+    /// # Errors
+    ///
+    /// A failed operation returns its API error. [`Error::Timeout`] contains the
+    /// operation ID so the caller can resume the wait.
     pub async fn wait_operation(&self, id: Uuid, timeout: Duration) -> Result<Operation> {
         let deadline = Instant::now() + timeout;
         loop {
@@ -356,15 +485,23 @@ impl Client {
         }
         Ok(value)
     }
+    /// Request sandbox termination. Wait for the returned operation and check
+    /// [`Sandbox::cleanup`] to confirm collection.
     pub async fn terminate(&self, id: Uuid, key: &str) -> Result<Operation> {
         self.change(id, "terminate", key).await
     }
+    /// Request a pause on a supported runtime. Use [`Client::wait_operation`] to confirm the
+    /// transition.
     pub async fn pause(&self, id: Uuid, key: &str) -> Result<Operation> {
         self.change(id, "pause", key).await
     }
+    /// Request that a paused sandbox resume. Use [`Client::wait_operation`] to confirm the
+    /// transition.
     pub async fn resume(&self, id: Uuid, key: &str) -> Result<Operation> {
         self.change(id, "resume", key).await
     }
+    /// Submit an argv command and return its execution record. Use [`Client::events`] to follow
+    /// output or [`Client::wait_execution`] to poll its state.
     pub async fn start(
         &self,
         sandbox: Uuid,
@@ -389,6 +526,8 @@ impl Client {
         }
         Ok(value)
     }
+    /// Check the execution identified by [`Error::Observation`] or [`Error::Timeout`] before
+    /// deciding whether to cancel it.
     pub async fn execution(&self, id: Uuid) -> Result<Execution> {
         let value: Execution = self.get(&format!("v1/executions/{id}")).await?;
         if value.id != id {
@@ -396,6 +535,8 @@ impl Client {
         }
         Ok(value)
     }
+    /// Request cancellation of an execution. Use [`Client::wait_execution`] to obtain its
+    /// terminal state and confirm execution cleanup.
     pub async fn cancel(&self, id: Uuid) -> Result<Execution> {
         let value: Execution = Self::json(
             self.send(
@@ -412,6 +553,15 @@ impl Client {
         }
         Ok(value)
     }
+    /// Poll until the execution is terminal and its cleanup is complete.
+    ///
+    /// A command failure is returned as an [`Execution`]. Check [`Execution::state`]
+    /// for [`ExecutionState::Succeeded`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Timeout`] if the local deadline expires and [`Error::Protocol`]
+    /// if the service returns a terminal record with inconsistent completion evidence.
     pub async fn wait_execution(&self, id: Uuid, timeout: Duration) -> Result<Execution> {
         let deadline = Instant::now() + timeout;
         loop {
@@ -420,9 +570,7 @@ impl Client {
                 .await
                 .map_err(|_| Error::Timeout(id))??;
             if value.state.is_terminal() {
-                if value.cleanup != CleanupState::Complete {
-                    return Err(Error::Protocol("terminal result has unconfirmed cleanup"));
-                }
+                validate_terminal_execution(&value)?;
                 return Ok(value);
             }
             if Instant::now() >= deadline {
@@ -431,6 +579,8 @@ impl Client {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
+    /// Write up to 16 MiB of binary data to a sandbox workspace file, using a
+    /// workspace-relative path.
     pub async fn write_file(&self, id: Uuid, path: &str, bytes: &[u8]) -> Result<()> {
         if bytes.len() > 16 * 1024 * 1024 {
             return Err(Error::Protocol("file exceeds 16 MiB transfer limit"));
@@ -444,6 +594,7 @@ impl Client {
         .await?;
         Ok(())
     }
+    /// Read a workspace-relative file as bytes, subject to `max` bytes and the 16 MiB transfer limit.
     pub async fn read_file(&self, id: Uuid, path: &str, max: u64) -> Result<Vec<u8>> {
         let mut url = self.url(&format!("v1/sandboxes/{id}/files"))?;
         url.query_pairs_mut()
@@ -468,6 +619,8 @@ impl Client {
         }
         Ok(bytes)
     }
+    /// List a workspace directory's immediate entries. Use `"."` for the root.
+    /// Directories with more than 1000 entries exceed the listing limit.
     pub async fn list_files(&self, id: Uuid, path: &str) -> Result<Vec<FileInfo>> {
         let mut url = self.url(&format!("v1/sandboxes/{id}/directories"))?;
         url.query_pairs_mut().append_pair("path", path);
@@ -485,6 +638,7 @@ impl Client {
         )
         .await
     }
+    /// Remove the file identified by a workspace-relative path.
     pub async fn remove_file(&self, id: Uuid, path: &str) -> Result<()> {
         let mut url = self.url(&format!("v1/sandboxes/{id}/files"))?;
         url.query_pairs_mut().append_pair("path", path);
@@ -500,13 +654,37 @@ impl Client {
         .await?;
         Ok(())
     }
+    /// Create a sandbox with a generated key and wait until it is running.
+    ///
+    /// Call [`SandboxLease::close`] when finished. If setup fails after acceptance,
+    /// the SDK attempts to terminate the new sandbox before returning.
+    ///
+    /// # Errors
+    ///
+    /// On [`Error::UncertainRequest`], recover with [`Client::lease_with_key`] using
+    /// the original request and returned key. [`Error::Cleanup`] includes the ID
+    /// of a sandbox whose collection could not be confirmed.
     pub async fn lease(&self, request: &CreateSandbox) -> Result<SandboxLease> {
         let key = Uuid::new_v4().to_string();
-        let created = match self.create(request, &key).await {
+        self.lease_with_key(request, &key).await
+    }
+
+    /// Create a running sandbox with a caller-supplied idempotency key.
+    ///
+    /// Persist the key before submission if an interrupted caller needs to
+    /// recover. Replay the same request only when creation is uncertain:
+    /// replaying an accepted key returns the original sandbox, and each live
+    /// lease for it can request its termination.
+    ///
+    /// # Errors
+    ///
+    /// Has the same setup and cleanup errors as [`Self::lease`].
+    pub async fn lease_with_key(&self, request: &CreateSandbox, key: &str) -> Result<SandboxLease> {
+        let created = match self.create(request, key).await {
             Ok(created) => created,
-            Err(Error::Transport) => return Err(Error::UncertainRequest(key)),
+            Err(Error::Transport) => return Err(Error::UncertainRequest(key.to_owned())),
             Err(Error::Api(error)) if error.code == ErrorCode::BackendUnavailable => {
-                return Err(Error::UncertainRequest(key));
+                return Err(Error::UncertainRequest(key.to_owned()));
             }
             Err(error) => return Err(error),
         };
@@ -542,6 +720,25 @@ impl Client {
     }
 }
 
+// Polling and event-stream clients must agree about what counts as completion.
+fn validate_terminal_execution(execution: &Execution) -> Result<()> {
+    if !execution.state.is_terminal() || execution.cleanup != CleanupState::Complete {
+        return Err(Error::Protocol(
+            "execution is not terminal with confirmed cleanup",
+        ));
+    }
+    if execution.state == ExecutionState::Succeeded && execution.exit_code != Some(0) {
+        return Err(Error::Protocol(
+            "successful execution lacks a zero exit code",
+        ));
+    }
+    Ok(())
+}
+
+/// A running sandbox owned by the caller, with a stable key for termination.
+///
+/// Call [`Self::close`] to observe cleanup. Dropping an open lease only attempts
+/// background termination when a Tokio runtime is available.
 pub struct SandboxLease {
     client: Client,
     id: Uuid,
@@ -553,6 +750,16 @@ impl SandboxLease {
         self.id
     }
 
+    /// Terminate the sandbox and confirm a terminal state with [`CleanupState::Complete`].
+    ///
+    /// A successful call can be repeated without another request. On error the
+    /// lease stays open; retry `close` to reuse its original termination key.
+    ///
+    /// # Errors
+    ///
+    /// Propagates termination and observation errors, including [`Error::Timeout`]
+    /// while waiting for the operation. Returns [`Error::Protocol`] if the final
+    /// sandbox record does not confirm cleanup.
     pub async fn close(&mut self) -> Result<()> {
         if self.closed {
             return Ok(());

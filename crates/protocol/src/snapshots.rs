@@ -11,6 +11,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateSnapshot {
+    /// State to capture; the source profile must support this kind.
     pub kind: SnapshotKind,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -25,6 +26,8 @@ pub enum SnapshotState {
     Collected,
 }
 
+/// Inspect `state` for restore readiness and `cleanup` for collection. An absent manifest
+/// cannot establish compatibility.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Snapshot {
     pub id: Uuid,
@@ -34,6 +37,7 @@ pub struct Snapshot {
     pub cleanup: CleanupState,
     pub created_at: DateTime<Utc>,
     pub observed_at: Option<DateTime<Utc>>,
+    /// Description of the captured content and restore requirements, when available.
     pub manifest: Option<SnapshotManifest>,
     pub error: Option<ApiError>,
 }
@@ -53,15 +57,20 @@ pub struct SnapshotPage {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RestoreSnapshot {
+    /// Creation parameters for the new sandbox; they must be compatible with the captured
+    /// snapshot.
     pub target: CreateSandbox,
 }
 
+/// Use the new execution ID to inspect a process retained through a memory-and-disk restore.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct RestoredExecution {
     pub source_execution_id: Uuid,
     pub execution: Execution,
 }
 
+/// The new target has its own sandbox ID. Inspect the restore operation before using the target
+/// or its returned resources.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SnapshotRestored {
     pub snapshot_id: Uuid,

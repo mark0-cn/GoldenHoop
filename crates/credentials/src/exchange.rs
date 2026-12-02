@@ -17,10 +17,13 @@ fn uncertain() -> ApiError {
     error
 }
 
+/// Private operator configuration for one named credential exchange service.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExchangeProvider {
+    /// Fixed HTTPS URL, or HTTP on a numeric loopback address, without credentials, query or fragment.
     pub endpoint: String,
+    /// Up to 32 private HTTP headers sent to this endpoint, for example provider authentication.
     #[serde(default)]
     pub headers: BTreeMap<String, Secret>,
 }
@@ -29,18 +32,38 @@ struct Provider {
     endpoint: reqwest::Url,
     headers: reqwest::header::HeaderMap,
 }
+/// Resolve named providers by sending a single POST for each requested exchange.
+///
+/// The JSON request contains `sandbox_id`, `binding_id` and `binding_revision`.
+/// A successful response must contain only a string `value`. Redirects and
+/// automatic retries are disabled. If delivery is uncertain, the returned
+/// [`ApiError`] has `retryable` set to `false`.
 pub struct ExchangeRegistry {
     providers: BTreeMap<String, Provider>,
     client: reqwest::Client,
 }
 
 impl ExchangeRegistry {
+    /// Return whether this exact resolver name is registered locally.
     pub fn supports(&self, name: &str) -> bool {
         self.providers.contains_key(name)
     }
+    /// Validate providers and build a client using the default upstream trust roots.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same provider validation and transport errors as [`Self::with_trust`].
     pub fn new(providers: BTreeMap<String, ExchangeProvider>) -> Result<Self, ApiError> {
         Self::with_trust(providers, Vec::new())
     }
+    /// Build a resolver registry with additional operator-provided TLS roots.
+    ///
+    /// Configuration is validated locally. The endpoint is first contacted on exchange.
+    ///
+    /// # Errors
+    ///
+    /// Rejects more than 64 providers, invalid names, URLs or headers, and
+    /// returns [`ErrorCode::BackendUnavailable`] if the transport cannot be initialized.
     pub fn with_trust(
         providers: BTreeMap<String, ExchangeProvider>,
         certificates: Vec<reqwest::Certificate>,
@@ -169,9 +192,18 @@ impl SecretResolver for ExchangeRegistry {
                 "trusted exchange resolver is not registered",
             )
         })?;
-        let response=self.client.post(provider.endpoint.clone()).headers(provider.headers.clone())
-            .json(&serde_json::json!({"sandbox_id":binding.sandbox_id,"binding_id":binding.id,"binding_revision":binding.revision})).send().await
-            .map_err(|_|uncertain())?;
+        let response = self
+            .client
+            .post(provider.endpoint.clone())
+            .headers(provider.headers.clone())
+            .json(&serde_json::json!({
+                "sandbox_id": binding.sandbox_id,
+                "binding_id": binding.id,
+                "binding_revision": binding.revision,
+            }))
+            .send()
+            .await
+            .map_err(|_| uncertain())?;
         if !response.status().is_success() {
             return Err(error(
                 ErrorCode::Forbidden,
