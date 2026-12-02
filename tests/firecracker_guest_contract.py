@@ -230,7 +230,7 @@ def main():
         sources += [root / 'tests/firecracker_driver_contract.py', root / 'tests/firecracker_manager_fixture.py']
     if kubernetes_firecracker:
         sources += [root / 'tests' / name for name in [
-            'kubernetes_firecracker_node_contract.py', 'firecracker_manager_fixture.py',
+            'kubernetes_firecracker_node_contract.py', 'kubernetes_cri.py', 'firecracker_manager_fixture.py',
             'postgres_metadata_contract.py', 'artifact_contract.py', 'api_contract.py']]
         sources.append(root / '.github/actions/ci-cluster/action.yml')
         sources += sorted(p for p in (root / 'crates/kubernetes').rglob('*') if p.is_file())

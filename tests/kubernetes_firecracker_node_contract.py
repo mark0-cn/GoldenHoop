@@ -8,6 +8,7 @@ import subprocess
 from uuid import uuid4
 
 from firecracker_manager_fixture import Manager
+from kubernetes_cri import inspect_pin
 from postgres_metadata_contract import PostgresFixture
 
 NODE_IMAGE = "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"
@@ -86,8 +87,9 @@ def suite(binary, boot, fixture, kind, test_binary, source, public=None, bundle=
         assert re.fullmatch(r"sha256:[0-9a-f]{64}", target)
         pin = "registry.k8s.io/pause@" + target
         assert run([*ctr, "tag", tag, pin]) == pin
-        cri = [*command, "crictl", "inspecti"]
-        assert json.loads(run([*cri, pin]))["status"]["id"] == json.loads(run([*cri, tag]))["status"]["id"]
+        observed = inspect_pin(lambda *args: run([*command, *args]), pin)
+        expected = json.loads(run([*command, "crictl", "inspecti", tag]))["status"]
+        assert observed["id"] == expected["id"], (observed["id"], expected["id"])
         return pin
 
     def redact(message):

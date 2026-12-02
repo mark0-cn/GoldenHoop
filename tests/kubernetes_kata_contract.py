@@ -731,7 +731,7 @@ def main():
     assert args.source_commit == run("git", "rev-parse", "HEAD")
     paths = run(
         "git", "ls-files", "-z", "--", "Cargo.toml", "Cargo.lock", "crates", "tests/kubernetes_kata_*.py",
-        "tests/kubernetes_kata_net_probe.rs", "tests/artifact_contract.py", "tests/api_contract.py",
+        "tests/kubernetes_kata_net_probe.rs", "tests/kubernetes_cri.py", "tests/artifact_contract.py", "tests/api_contract.py",
         "tests/postgres_metadata_contract.py", "tests/kubernetes_bundle.py",
         ".github/actions/ci-cluster/action.yml", ".github/actions/ci-installation/action.yml",
     ).split("\0")

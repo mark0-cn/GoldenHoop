@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from artifact_contract import IMAGE as RUSTFS_IMAGE
+from kubernetes_cri import inspect_pin
 from kubernetes_postgres_contract import Contract, PUBLIC, SOURCE
 from kubernetes_bundle import Bundle
 
@@ -192,7 +193,7 @@ nodes:
         assert re.fullmatch(r"sha256:[0-9a-f]{64}", target)
         pinned = "docker.io/library/" + name + "@" + target
         assert self.on_node(*ctr, "tag", normalized, pinned) == pinned
-        observed = json.loads(self.on_node("crictl", "inspecti", pinned))["status"]["id"]
+        observed = inspect_pin(self.on_node, pinned)["id"]
         expected = json.loads(self.on_node("crictl", "inspecti", normalized))["status"]["id"]
         assert observed == expected
         return pinned
@@ -230,7 +231,7 @@ def tracked_sources():
     args = ["git", "ls-files", "-z", "--", "Cargo.toml", "Cargo.lock", "crates", "images/agent/Dockerfile",
             "tests/api_contract.py", "tests/artifact_contract.py", "tests/postgres_metadata_contract.py",
             "tests/kubernetes_postgres_contract.py", "tests/kubernetes_gvisor_stage.py",
-            "tests/kubernetes_stage_csi.py", "tests/kubernetes_bundle.py",
+            "tests/kubernetes_stage_csi.py", "tests/kubernetes_bundle.py", "tests/kubernetes_cri.py",
             ".github/actions/ci-cluster/action.yml", ".github/actions/ci-installation/action.yml"]
     names = call(args, timeout=60).split("\0")
     return {name: digest_file(SOURCE / name) for name in names if name}
