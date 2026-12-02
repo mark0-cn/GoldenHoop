@@ -136,11 +136,36 @@ def software(kind):
         run("cargo", "fmt", "--all", "--check")
         run("cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings")
         run("cargo", "test", "--locked", "--workspace", "--", "--test-threads=2")
-    if kind in {"all", "python"}:
+    if kind in {"all", "python", "sdk"}:
         env = {**os.environ, "PYTHONPATH": str(ROOT / "sdk/python/src")}
         run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "sdk/python/tests", "-v", env=env)
-        for check in ("test_m4_stage_report", "test_m5_stage_report", "test_m6_stage_report", "test_m6_release"):
+    if kind in {"all", "python"}:
+        for check in ("test_ci_scope", "test_m4_stage_report", "test_m5_stage_report",
+                      "test_m6_stage_report", "test_m6_release"):
             run(sys.executable, "-B", f"tests/{check}.py", "-v")
+
+
+def check_scope(paths):
+    suites = set()
+    workflow_changed = False
+    for path in paths:
+        workflow_changed |= path.startswith((".github/workflows/", ".github/actions/"))
+        if (path in {"README.md", "README.zh-CN.md", "CONTRIBUTING.md", "SECURITY.md"}
+                or (path.startswith("docs/") and path.endswith(".md"))):
+            continue
+        if path.startswith("sdk/python/"):
+            suites.add("python")
+        elif (path in {"Cargo.toml", "Cargo.lock", "rustfmt.toml"}
+              or (path.startswith("crates/")
+                  and not path.startswith(("crates/protocol/", "crates/control/src/api/"))
+                  and path not in {"crates/control/src/api.rs", "crates/control/src/http.rs"})):
+            suites.add("rust")
+        else:
+            # Shared API, workflow, packaging and unknown files exercise both suites.
+            suites.update(("rust", "python"))
+    if not paths or len(suites) == 2:
+        return "all", workflow_changed
+    return next(iter(suites), "docs"), workflow_changed
 
 
 def scope(base, head):
@@ -149,14 +174,15 @@ def scope(base, head):
     raw = run("git", "diff", "--name-only", "--no-renames", "-z",
               f"{base}...{head}", capture_output=True).stdout
     paths = [p.decode("utf-8") for p in raw.split(b"\0") if p]
-    docs_only = bool(paths) and all(p in {"README.md", "README.zh-CN.md"}
-                                    or (p.startswith("docs/") and p.endswith(".md")) for p in paths)
-    print("software=" + str(not docs_only).lower())
+    suite, workflow_changed = check_scope(paths)
+    print(f"suite={suite}")
+    print(f"workflows={str(workflow_changed).lower()}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("check", nargs="?", default="all", choices=["docs", "rust", "python", "all", "scope"])
+    parser.add_argument("check", nargs="?", default="all",
+                        choices=["docs", "rust", "python", "sdk", "all", "scope"])
     parser.add_argument("revisions", nargs="*")
     args = parser.parse_args()
     if args.check == "scope":

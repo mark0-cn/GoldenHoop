@@ -6,13 +6,9 @@ on:
         description: Install same-run Linux package instead of the source build
         type: boolean
         default: false
-  workflow_dispatch:
-  push:
-    branches:
-      - 'codex/m5-kubernetes-lifecycle-*'
-    paths:
-      - 'tests/kubernetes_stage_csi.py'
-      - 'crates/store/src/volumes/attachments.rs'
+      volumes_only:
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -22,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cases: ${{ fromJSON(github.event_name == 'push' && !inputs.installation_bundle && '["volumes"]' || '["lifecycle","volumes"]') }}
+        cases: ${{ fromJSON(inputs.volumes_only && '["volumes"]' || '["lifecycle","volumes"]') }}
     env:
       CASES: ${{ matrix.cases }}
       OWNER: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.cases }}

@@ -1,19 +1,16 @@
 name: Agent runtime contract
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       kernel_only:
-        description: Exercise only the real Rust Jupyter IPC fixture on both runtimes
         type: boolean
         default: false
-  workflow_call:
 permissions:
   contents: read
 jobs:
   agent:
     runs-on: ubuntu-latest
-    # A cold runc build includes the root workspace checks. Keep sufficient
-    # time for the separate public API suite and the always-run cleanup.
+    # The public API suite includes real runtime checks and owned cleanup.
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -37,10 +34,8 @@ jobs:
           sudo /usr/local/bin/runsc install
           sudo systemctl reload docker
           runsc --version
-      - name: Build the agent and validate the workspace in one Linux container
-        env:
-          VALIDATE_WORKSPACE: ${{ !inputs.kernel_only && matrix.runtime == 'runc' && '1' || '0' }}
-        run: docker build --build-arg VALIDATE_WORKSPACE --label dev.goldenhoop.build=ci-agent -f images/agent/Dockerfile -t goldenhoop-agent:test .
+      - name: Build the agent for the runtime contract
+        run: docker build --build-arg VALIDATE_WORKSPACE=0 --label dev.goldenhoop.build=ci-agent -f images/agent/Dockerfile -t goldenhoop-agent:test .
       - name: Exercise the actual runtime
         if: ${{ !inputs.kernel_only }}
         run: python3 -B tests/agent_contract.py --runtime ${{ matrix.runtime }} --output evidence/agent-${{ matrix.runtime }}.json

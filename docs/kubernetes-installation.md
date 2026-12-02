@@ -167,7 +167,7 @@ at the API endpoint with a token authorized to manage test sandboxes.
 
 ## Tested configurations
 
-The [package workflow](https://github.com/mark0-cn/GoldenHoop/actions/workflows/kubernetes-installation.yml)
+The `kubernetes / install` case in [Focused checks](development/verification.md#choose-a-ci-run)
 checks scoped installation in a fresh Kind cluster. Runtime checks then
 run the packaged gVisor, Kata and Firecracker paths separately with
 PostgreSQL and RustFS. See the

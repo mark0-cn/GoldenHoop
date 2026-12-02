@@ -68,7 +68,7 @@ Push a candidate under `codex/m6-firecracker-*` to trigger it, or dispatch
 it after the workflow is present on the default branch:
 
 ```sh
-gh workflow run packaged-firecracker-check.yml --ref <candidate-branch>
+gh workflow run focused-checks.yml --ref <candidate-branch> -f area=firecracker-install -f case=packaged
 ```
 
 The focused run deliberately emits no combined stage report. A repaired
@@ -178,7 +178,7 @@ with a real volume-bearing KVM VM and original native leases.
 Run that hardware case separately while developing the installation:
 
 ```sh
-gh workflow run firecracker-native-volumes.yml --ref <candidate-branch> -f scope=installed
+gh workflow run focused-checks.yml --ref <candidate-branch> -f area=firecracker-install -f case=volumes
 ```
 
 Require the `firecracker-installed-native-volumes` receipt with the
@@ -189,7 +189,7 @@ actual descriptor removal and complete fixture collection.
 For the [stopped supervisor upgrade](../firecracker-installation.md#upgrade-the-installed-supervisor):
 
 ```sh
-gh workflow run firecracker-native-volumes.yml --ref <candidate-branch> -f scope=installed-upgrade
+gh workflow run focused-checks.yml --ref <candidate-branch> -f area=firecracker-install -f case=upgrade
 ```
 
 Require `firecracker-installed-supervisor-upgrade` on the candidate branch.

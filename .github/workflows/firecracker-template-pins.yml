@@ -1,6 +1,5 @@
 name: Firecracker native template content pin lifecycle
 on:
-  workflow_dispatch:
   workflow_call:
 permissions:
   contents: read

@@ -1,10 +1,48 @@
 # Verify GoldenHoop
 
-During development run the affected fixture. A targeted component pass
-does not substitute for the full stage on the exact candidate. Use the
-[stage acceptance workflow](../../.github/workflows/stage-acceptance.yml)
-when accepting a milestone and the [release procedure](release.md) for
-packages.
+## Choose a CI run
+
+| When | Use |
+| --- | --- |
+| Open or update a PR | **Pull request checks** runs automatically. Documentation-only changes run link and example checks. Python SDK changes run the SDK suite; internal Rust and Cargo changes run the Linux and Windows Rust suite. Shared or mixed changes run both suites. Changes to Actions also lint the workflows. The required **GoldenHoop PR gate** checks the selected result. |
+| Change a runtime, image, install or upgrade path | Run **Focused checks** on the candidate branch and select the specific area and case. |
+| Accept a milestone | Run [Stage acceptance](../../.github/workflows/stage-acceptance.yml) on the exact candidate. It runs the full software suite and the runtime and installation checks required by the chosen stage. |
+| Verify or publish packages | Follow the [release procedure](release.md) using a passing M6 run for that revision. |
+
+A newer update to the same PR supersedes the running checks for its older
+commit. Merging a checked PR into `main` does not launch a second test run.
+For Dependabot, use the same PR gate; obtain focused validation for major
+Actions updates and runtime base image changes before merging.
+
+In GitHub Actions, select [**Focused checks**](../../.github/workflows/focused-checks.yml),
+pick a branch and area, then set a case if needed. The first case in each row
+is the default. A new run for the same branch and case cancels the older
+focused run; other areas and cases can run independently.
+
+| Area | Cases |
+| --- | --- |
+| `software` | `rust`, `python` |
+| `agent` | `full`, `kernel` |
+| `network` | `full`, `creation`, `credentials` |
+| `storage` | `artifacts` |
+| `firecracker` | `core` (boot, driver, lifecycle, recovery and checkpoint), `prerequisites`, `agent`, `restore`, `restore-cut`, `memory-public`, `memory-prepared` |
+| `image` | `prepare`, `recovery`, `boot`, `placement` |
+| `rootfs` | `inspection`, `barrier`, `producer`, `inspector`, `coldboot`, `public`, `prepared` |
+| `template` | `catalog`, `pins`, `allocation`, `startup` |
+| `volume` | `kvm`, `public`, `format`, `backing`, `aliases` |
+| `kubernetes` | `gvisor`, `gvisor-volumes`, `kata`, `kata-public`, `firecracker`, `firecracker-public`, `install` |
+| `host` | `install`, `release`, `upgrade` |
+| `firecracker-install` | `volumes`, `upgrade`, `namespace`, `packaged` |
+| `sqlite` | `upgrade` |
+
+For example, check the credential broker and native convergence on your branch:
+
+```sh
+gh workflow run focused-checks.yml --ref <candidate-branch> -f area=network -f case=credentials
+```
+
+Use a focused run to verify the changed behavior. Formal acceptance still
+requires the same-revision stage report with all required receipts.
 
 ## What makes a run acceptable
 

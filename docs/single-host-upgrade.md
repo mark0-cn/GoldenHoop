@@ -77,7 +77,7 @@ must be refused. A fresh sandbox must run and collect on the candidate.
 Run this case independently while developing the install:
 
 ```sh
-gh workflow run single-host-version-upgrade.yml --ref <candidate>
+gh workflow run focused-checks.yml --ref <candidate> -f area=host -f case=upgrade
 ```
 
 The receipt covers the SQLite/local artifact installation. Actual volume
