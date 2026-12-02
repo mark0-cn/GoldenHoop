@@ -1,8 +1,9 @@
 # M6 installation and release gate
 
-The release candidate must satisfy the [project design](design.md), the
-[reference coverage](reference-coverage.md), and the retained
-[M5 cluster stage](m5-stage-acceptance.md) on the exact candidate revision.
+The release candidate must satisfy the [project design](../design.md) and
+the [milestone requirements](../roadmap.md), including the
+[retained M5 cluster coverage](verification.md#retained-acceptance-by-milestone)
+on the exact candidate revision.
 Run the retained stage only for acceptance; use the affected fixture
 while developing individual features.
 
@@ -79,7 +80,7 @@ by the manifest, the installation scope and the benchmark before making
 a support or performance claim.
 
 Merging the M6 source to `main` does not attest to NVIDIA hardware acceptance.
-Stable v1 and later also require the [signed NVIDIA lab evidence](kubernetes-gpu.md#signed-evidence-for-release)
+Stable v1 and later also require the [signed NVIDIA lab evidence](../kubernetes-gpu.md#signed-evidence-for-release)
 for the same candidate archive and the same M6 run and attempt. Pass the
 packed receipt as `nvidia_evidence` to the Linux release workflow. The
 verifier checks the lab signature, both hardware reports and the exact
@@ -97,16 +98,16 @@ payloads retain their original asset set.
 | Durable private volume namespace | Boot a real volume-bearing VM using the installed service. Kill the original manager, recover the original VM, namespace and mount identities, and continue original guest I/O. Positively verify all original VM, alias mount and attachment lease collection before releasing the namespace. Exercise a failed retirement without releasing the descriptor. |
 | Versioned upgrade and recovery | Upgrade a populated supported install using documented compatible versions. Preserve configuration/metadata identities, retained artifacts and volume bytes; verify delayed requests are fenced and the recovery procedure works when a migration is interrupted. Record which upgrades require a drain and which rollback combinations are supported. |
 | Reproducible benchmarks | Publish commands, machine/kernel/runtime versions, workload, cache state, concurrency and sample sizes. Measure create acknowledgement separately from verified agent readiness, command completion and confirmed deletion. Include failures, cleanup and resource usage in the result. |
-| Capability and platform matrix | Review the [runtime capability matrix](runtime-capabilities.md) against the passing candidate receipts. Keep tested configuration, opt-in probes, unsupported profiles and skipped or unverified runs distinct. |
+| Capability and platform matrix | Review the [runtime capability matrix](../runtime-capabilities.md) against the passing candidate receipts. Keep tested configuration, opt-in probes, unsupported profiles and skipped or unverified runs distinct. |
 | Release provenance | Publish versioned artifacts, their digests, source revision, release notes and the successful gate report. Verify clean installation and the documented upgrade against those exact artifacts. |
 
-The [single-host installation](single-host-installation.md) documents the
+The [single-host installation](../single-host-installation.md) documents the
 SQLite and gVisor package. The `single-host-install` workflow checks an
 installed copy of the checksummed candidate archive. An API-only smoke
 result does not satisfy the workload or upgrade requirements.
-The [installed gVisor benchmark](lifecycle-benchmark.md) records the
+The [installed gVisor benchmark](../lifecycle-benchmark.md) records the
 separate create, readiness, command and collection timings on that copy.
-The [Kubernetes installation guide](kubernetes-installation.md) gives
+The [Kubernetes installation guide](../kubernetes-installation.md) gives
 the order for applying verified, scoped components from a candidate
 archive. The package workflow verifies the administrative foundation.
 It also installs the same archive on four fresh clusters with PostgreSQL
@@ -117,7 +118,7 @@ confirmed fixture cleanup. Each report binds the installed programs,
 manifest generation and applied schemas to the tested archive. The
 two VM reports additionally bind guest programs and require actual
 hardware use.
-The [offline upgrade preparation](single-host-upgrade.md) checks the
+The [offline upgrade preparation](../single-host-upgrade.md) checks the
 SQLite copy and original identity before a live upgrade. It is separate
 from the installed upgrade and actual data preservation gate. The
 `single-host-version-upgrade` workflow exercises the populated SQLite and
@@ -125,7 +126,7 @@ gVisor package with a pinned earlier binary and a bounded rollback before
 new API admissions. Native backing bytes and release-version provenance
 require their own observations.
 
-The [Firecracker installation service](firecracker-installation.md)
+The [Firecracker installation service](../firecracker-installation.md)
 provides the mount namespace ownership and explicit retirement path. Its
 independent fixture exercises the real systemd descriptor store and a
 private kernel mount. The release gate still requires the same lifecycle
@@ -141,7 +142,7 @@ candidate's source hashes, original namespace and mount IDs after
 manager recovery, continued guest I/O, closed original mount leases,
 actual descriptor removal and complete fixture collection.
 
-For the [stopped supervisor upgrade](firecracker-installation.md#upgrade-the-installed-supervisor):
+For the [stopped supervisor upgrade](../firecracker-installation.md#upgrade-the-installed-supervisor):
 
 ```sh
 gh workflow run firecracker-native-volumes.yml --ref <candidate-branch> -f scope=installed-upgrade

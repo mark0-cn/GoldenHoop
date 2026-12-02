@@ -171,7 +171,7 @@ The [package workflow](https://github.com/mark0-cn/GoldenHoop/actions/workflows/
 checks scoped installation in a fresh Kind cluster. Runtime checks then
 run the packaged gVisor, Kata and Firecracker paths separately with
 PostgreSQL and RustFS. See the
-[release gate](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/m6-release-gate.md)
+[release gate](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/development/release.md)
 for the configuration and evidence for each path.
 
 This ordering follows the separation between cluster prerequisites,

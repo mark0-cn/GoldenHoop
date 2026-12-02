@@ -1,53 +1,12 @@
 # Versioned network policy
 
-Public protected creation is optional and requires a pinned host controller and
-administrator network configuration. With no network configuration, profiles
-retain none-network isolation and do not advertise `NetworkPolicy`. New public
-creation, environment-probe and five-level runtime gates require actual
-supported-host acceptance. The [4613870 focused gate](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m3-native-45787821888-archive.json)
-passes all eight public creation/hierarchy groups on both runc and gVisor,
-including five levels, pause/restart/recovery and complete subtree collection.
-The current resolver/credential candidate also passes all twenty
-[credential groups](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m3-native-45816391918-archive.json) on both runtimes;
-the [complete combined Stage](evidence/m3-native-45839996451-archive.json) now passes on the current candidate.
+Sandboxes start without network access. To allow selected destinations,
+configure the trusted host controller and an administrator policy. A
+profile advertises `NetworkPolicy` only after its deployment probe passes.
+For credentials, see [credential bindings](credentials.md). For design
+and test coverage, see [network enforcement](development/network.md).
 
-## Earlier readiness diagnosis
-
-At 8353aed, all ten host records and both sixteen-group public policy gates pass.
-The runc environment probe completes six root/child commands and confirmed
-collection, and two public node creation operations succeed. The five-level
-case then fails while the third node waits for readiness: the root is Unknown
-with published private readiness expired, while descendants pause with desired
-Running. The gVisor probe still fails child readiness before any command. The
-[immutable network archive](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m3-policy-sampling-budget-ci-45717051531-archive.json)
-preserves twenty-four records with Complete cleanup. Full five-level public
-acceptance remains required. Active metadata is not Ready.
-
-The earlier [diagnosis](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m3-network-probe-completion-diagnosis.json)
-separates these failures from a definite, previously unreached completion bug:
-the known private deployment-probe operation could never settle successfully.
-Its durable success guard now requires historical Running, normal Terminated
-and Complete cleanup. Actual root/child commands, policy observations and
-confirmed collection remain mandatory in the worker before advertising support.
-Static dispatch refusal reasons now distinguish the existing readiness checks
-and are retained in the sandbox observation. No check, lease lifetime,
-publication margin, timeout or execution assertion is relaxed.
-
-The earlier [sampling-budget diagnosis](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m3-policy-sampling-budget-diagnosis.json)
-records a conservative accounting mismatch: the manager previously calculated
-remaining time after sampling, while the client anchored it at request start.
-The manager now returns a start-relative budget after the same complete native
-checks and a still-live-at-finish check. The client retains request-start
-anchoring and every existing dispatch fence. The native maximum, original
-lifetime and one-second publication margin are unchanged. Its effect on the
-full supported-host hierarchy is now accepted by the combined Stage above.
-
-The independent readback fixture now proves its private IPv6 address can bind
-TCP and UDP before testing the production manager. Its seven local and f79409c
-hosted groups pass. This does not identify the original hosted binding failure's
-cause or establish public protected creation. The later supported-host
-creation/hierarchy gate and combined Stage above supply that separate evidence. Startup metadata and failure
-journals provide no live authority or native absence proof.
+<a name="earlier-readiness-diagnosis"></a>
 
 ## Deployment
 

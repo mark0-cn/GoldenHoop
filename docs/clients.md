@@ -126,7 +126,7 @@ KernelSucceeded/KernelFailed are interpreter observations. A successful code res
 
 A run retains `events_after`, the context's public cursor when accepted. Reusing a create key retains that cursor so a collector can recover the previous result. Context events use `code_context_events(context_id, after)` and include optional originating run IDs and late/background provenance. Context streams end only with confirmed closure (or an already collected context snapshot); run collectors return on a matching completion. Rich frames, output and receive buffers are bounded. Binary-buffer protocol extensions are refused; use workspace files and retained artifacts for larger outputs.
 
-Cancelling a run closes its whole context, cancels its queued code and discards interpreter state. cancel_code_run records intent; wait_code_context_closed confirms collection. An SDK wait deadline does not cancel work. Source pause defers context RPC; host TTL still expires and collects the source. [Public routes, quotas and recovery](code-contexts.md).
+Cancelling a run closes its whole context, cancels its queued code and discards interpreter state. cancel_code_run records intent; wait_code_context_closed confirms collection. An SDK wait deadline does not cancel work. Source pause defers context RPC; host TTL still expires and collects the source. See [HTTP routes](control.md#rest-surface) and [context execution and recovery](development/workloads.md#stateful-code-contexts).
 
 The CLI adds context-create/get/list/close/events and code-run/get/list/cancel:
 

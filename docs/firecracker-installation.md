@@ -198,5 +198,5 @@ descriptor release after the same request is retried. These fixtures ran
 without KVM workloads. The [two-version upgrade fixture](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m6-installed-supervisor-upgrade-kind.json)
 also runs without KVM and checks the same descriptor, refusal, cancellation
 and restart from the intermediate configuration state. The
-[M6 gate](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/m6-release-gate.md) requires separate hardware evidence for
+[M6 gate](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/development/release.md) requires separate hardware evidence for
 installed runtime recovery and populated upgrades.

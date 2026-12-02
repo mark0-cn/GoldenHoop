@@ -14,7 +14,7 @@ also requires positive collection of that restoration target.
 The gateway, Rust/Python clients and CLI expose snapshot admission, stored reads,
 pagination and deletion intent. Memory capture still requires a currently
 advertised and available MemorySnapshot capability. Native registration enables
-it only after the configured [actual continuation probe](native-memory-capability.md)
+it only after the configured [actual continuation probe](development/firecracker.md#memory-restoration-and-collection)
 confirms retained RAM/execution state and positive resource/object collection.
 The public KVM workflow is a separate release gate. Rootfs/volume capture, templates, combined
 M4 and complete M5-M6 remain required in [roadmap.md](roadmap.md).

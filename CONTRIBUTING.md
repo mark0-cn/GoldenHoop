@@ -6,8 +6,9 @@ Use focused commits. Include the behavior changed, meaningful validation, and ma
 
 Write user guides around a task. State the prerequisites, show the commands
 and expected output, and test the example. Keep the English and Chinese
-quickstarts in sync. Put implementation and validation notes in the
-[developer documentation index](docs/README.md#develop-and-verify).
+quickstarts in sync. Update the existing topic in the
+[maintainer documentation](docs/development/README.md) when a contract changes.
+Record a one-off investigation in its issue or commit.
 
 Link stage summaries and CI runs from documentation. Keep generated reports,
 logs and bundles in CI artifacts or the local `artifacts/` directory. Put

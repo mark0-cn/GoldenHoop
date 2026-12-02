@@ -22,7 +22,7 @@ restore until original collection is observed.
 
 The historical receipts below record the earlier metadata-only steps.
 
-The combined private metadata and [isolated formatter](volume-format.md) at
+The combined private metadata and [isolated formatter](development/storage.md#artifact-and-volume-ownership) at
 4c3389b now have [full CI](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-volume-format-ci-46259334400.json) with
 1,107 Rust / 86 SDK checks on 489 Git-exact inputs. Its
 [acceptance](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-volume-format-private-acceptance.json) includes nine
@@ -98,7 +98,7 @@ recovery/collection after process death, REST/Rust/Python/CLI contracts and actu
 hardware acceptance. Synthetic provider observations in the current tests verify
 metadata fencing only.
 
-The separate [isolated data-disk formatter](volume-format.md) now implements the
+The separate [isolated data-disk formatter](development/storage.md#artifact-and-volume-ownership) now implements the
 fresh ext4 production/inspection prerequisite. Its actual development-runc scope
 does not supply a native backing provider or guest mount, and does not enable
 public volume/snapshot support.
