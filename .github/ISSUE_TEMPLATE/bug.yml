@@ -1,0 +1,28 @@
+name: Bug report
+description: Report an installation, runtime, CLI, or SDK problem.
+body:
+  - type: input
+    id: version
+    attributes:
+      label: GoldenHoop version or commit
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: Runtime profile and host
+      description: Include OS, architecture, runtime version, and cluster version if applicable.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps, expected outcome, and actual outcome
+      description: Provide the smallest reproducible case and relevant redacted logs.
+    validations:
+      required: true
+  - type: textarea
+    id: cleanup
+    attributes:
+      label: Sandbox and cleanup state
+      description: If applicable, include the reported state, cleanup state, and whether resources remained.

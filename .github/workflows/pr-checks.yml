@@ -1,0 +1,60 @@
+name: Pull request checks
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  docs:
+    name: Documentation and change scope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      software: ${{ steps.scope.outputs.software }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify the pull request
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 -B scripts/check.py scope "$BASE" "$HEAD" >> "$GITHUB_OUTPUT"
+      - run: python3 -B scripts/check.py docs
+      - name: Review changed dependencies
+        if: steps.scope.outputs.software == 'true'
+        uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4
+        with:
+          fail-on-severity: high
+
+  software:
+    needs: docs
+    if: needs.docs.outputs.software == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  gate:
+    name: GoldenHoop PR gate
+    needs: [docs, software]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every applicable check
+        env:
+          DOCS: ${{ needs.docs.result }}
+          NEED_SOFTWARE: ${{ needs.docs.outputs.software }}
+          SOFTWARE: ${{ needs.software.result }}
+        run: |
+          set -eu
+          test "$DOCS" = success
+          case "$NEED_SOFTWARE:$SOFTWARE" in
+            true:success|false:skipped) ;;
+            *) printf 'Unexpected software check result: %s:%s\n' "$NEED_SOFTWARE" "$SOFTWARE" >&2; exit 1 ;;
+          esac
