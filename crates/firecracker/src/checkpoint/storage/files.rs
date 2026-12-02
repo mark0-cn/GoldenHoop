@@ -1,16 +1,30 @@
 //! Persistent object identity is separate from a producer's boot/process fence.
 use super::*;
-use std::{ffi::CString, time::UNIX_EPOCH};
+use std::{
+    ffi::CString,
+    time::{Duration, Instant, UNIX_EPOCH},
+};
 
 const ROOT_ATTRIBUTE: &std::ffi::CStr = c"user.goldenhoop.checkpoint.root.v1";
 const READY_ATTRIBUTE: &std::ffi::CStr = c"user.goldenhoop.checkpoint.ready.v1";
 const OBJECT_ATTRIBUTE: &std::ffi::CStr = c"user.goldenhoop.checkpoint.object.v1";
 
-fn try_file_lock(file: &File, exclusive: bool) -> Result<()> {
-    let result = if exclusive {
-        fs2::FileExt::try_lock_exclusive(file)
-    } else {
-        fs2::FileExt::try_lock_shared(file)
+fn lock_file(file: &File, exclusive: bool, wait: Duration) -> Result<()> {
+    let deadline = Instant::now() + wait;
+    let result = loop {
+        let result = if exclusive {
+            fs2::FileExt::try_lock_exclusive(file)
+        } else {
+            fs2::FileExt::try_lock_shared(file)
+        };
+        match result {
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            result => break result,
+        }
     };
     result.map_err(|error| {
         if error.kind() == io::ErrorKind::WouldBlock {
@@ -652,6 +666,14 @@ impl Root {
         Ok(serde_json::from_slice(&bytes)?)
     }
     pub fn quota(&self, exclusive: bool) -> Result<File> {
+        self.lock_quota(exclusive, Duration::ZERO)
+    }
+    pub fn producer_quota(&self) -> Result<File> {
+        // Observers can poll again; the sole producer cannot replay a capture.
+        // Wait only for this metadata lock, before doing any durable writes.
+        self.lock_quota(true, Duration::from_secs(5))
+    }
+    fn lock_quota(&self, exclusive: bool, wait: Duration) -> Result<File> {
         let f = child(&self.directory, "quota.lock", exclusive)?
             .ok_or_else(|| invalid("checkpoint quota lock missing; no replacement is created"))?;
         metadata_file(&f)?;
@@ -669,7 +691,7 @@ impl Root {
         {
             return Err(invalid("checkpoint quota binding differs").into());
         }
-        try_file_lock(&f, exclusive)?;
+        lock_file(&f, exclusive, wait)?;
         Ok(f)
     }
     pub fn ensure_job_lock(&self, id: Uuid, intent_sha256: &str) -> Result<Identity> {
@@ -734,7 +756,7 @@ impl Root {
         exclusive: bool,
     ) -> Result<File> {
         let f = self.job_mutex(id, expected, intent_sha256, exclusive)?;
-        try_file_lock(&f, exclusive)?;
+        lock_file(&f, exclusive, Duration::ZERO)?;
         Ok(f)
     }
     pub fn recover(&self) -> Result<()> {

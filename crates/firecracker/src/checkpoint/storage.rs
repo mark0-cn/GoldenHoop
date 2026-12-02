@@ -601,7 +601,7 @@ impl CaptureSession {
         self.record.reserved_bytes
     }
     fn save(&mut self, next: Record) -> Result<()> {
-        let _quota = self.store.root.quota(true)?;
+        let _quota = self.store.root.producer_quota()?;
         self.store.root.current()?;
         let actual: Record = self
             .store
