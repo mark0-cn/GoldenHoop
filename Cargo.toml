@@ -3,16 +3,19 @@ members = ["crates/protocol", "crates/core", "crates/runtime", "crates/agent", "
 resolver = "2"
 
 [workspace.package]
-version = "1.0.0"
+version = "0.1.0-alpha.2"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"
 repository = "https://github.com/mark0-cn/GoldenHoop"
 
+[workspace.metadata.goldenhoop]
+distribution = 2
+
 [workspace.dependencies]
 goldenhoop-images = { path = "crates/images" }
 goldenhoop-kubernetes = { path = "crates/kubernetes" }
-goldenhoop-protocol = { path = "crates/protocol" }
+goldenhoop-protocol = { version = "=0.1.0-alpha.2", path = "crates/protocol" }
 goldenhoop-core = { path = "crates/core" }
 goldenhoop-runtime = { path = "crates/runtime" }
 goldenhoop-store = { path = "crates/store" }
@@ -20,9 +23,9 @@ goldenhoop-docker = { path = "crates/docker" }
 goldenhoop-client = { path = "crates/client" }
 goldenhoop-artifacts = { path = "crates/artifacts" }
 goldenhoop-jupyter = { path = "crates/jupyter" }
-goldenhoop-policy = { path = "crates/policy" }
+goldenhoop-policy = { version = "=0.1.0-alpha.2", path = "crates/policy" }
 goldenhoop-egress = { path = "crates/egress" }
-goldenhoop-credentials = { path = "crates/credentials" }
+goldenhoop-credentials = { version = "=0.1.0-alpha.2", path = "crates/credentials" }
 goldenhoop-firecracker = { path = "crates/firecracker" }
 goldenhoop-image-builder = { path = "crates/image-builder" }
 idna = "1.1.0"

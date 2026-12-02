@@ -1,4 +1,4 @@
-FROM rust:1-bookworm AS build
+FROM rust:1-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS build
 ENV CARGO_BUILD_JOBS=2
 WORKDIR /src
 RUN apt-get update && apt-get install -y --no-install-recommends musl-tools \
@@ -28,14 +28,14 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-init /goldenhoop-init \
     && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-image-builder /goldenhoop-image-builder
 
-FROM debian:bookworm-slim AS host-egress
+FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS host-egress
 LABEL dev.goldenhoop.egress="host-netfilter"
 RUN apt-get update && apt-get install -y --no-install-recommends nftables ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /goldenhoop-egress /usr/local/bin/goldenhoop-egress
 ENTRYPOINT ["/usr/local/bin/goldenhoop-egress"]
 
-FROM debian:bookworm-slim AS agent-environment
+FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS agent-environment
 LABEL dev.goldenhoop.agent.libc="musl"
 RUN apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
@@ -79,7 +79,7 @@ COPY --from=goldenhoop_bundle /bin/goldenhoop-init /sbin/goldenhoop-init
 COPY --from=goldenhoop_bundle /config/microvm-guest.json /etc/goldenhoop/guest.json
 ENTRYPOINT ["/sbin/goldenhoop-init"]
 
-FROM debian:bookworm-slim AS image-builder
+FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS image-builder
 LABEL dev.goldenhoop.image-builder="offline-ext4-v1"
 RUN apt-get update && apt-get install -y --no-install-recommends e2fsprogs \
     && rm -rf /var/lib/apt/lists/* \

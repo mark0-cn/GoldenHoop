@@ -1,0 +1,62 @@
+name: Publish the accepted Rust SDK
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Already published GoldenHoop release tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: goldenhoop-rust-sdk-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.99.1"
+      - name: Match the four verified packages and publish in dependency order
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
+          test -n "${CARGO_REGISTRY_TOKEN:-}" || { echo 'Configure the crates.io registry publisher first' >&2; exit 1; }
+          scratch=$(mktemp -d "$RUNNER_TEMP/gh-rust-sdk.XXXXXXXX")
+          trap 'if [[ "$scratch" == "$RUNNER_TEMP"/gh-rust-sdk.???????? && -d "$scratch" && ! -L "$scratch" ]]; then rm -rf -- "$scratch"; fi' EXIT
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' | grep -Fx false
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$scratch" --pattern '*.crate' --pattern GOLDENHOOP-RELEASE.json
+          gh attestation verify "$scratch/GOLDENHOOP-RELEASE.json" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-linux.yml" --source-ref refs/heads/main
+          version=${RELEASE_TAG#v}
+          revision=$(jq -er --arg version "$version" 'select(.format == 2 and .version == $version) | .source_commit' "$scratch/GOLDENHOOP-RELEASE.json")
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$revision"
+          git switch --detach "$revision"
+          unset GH_TOKEN
+          crates=(goldenhoop-protocol goldenhoop-policy goldenhoop-credentials goldenhoop-client)
+          args=()
+          for name in "${crates[@]}"; do args+=(-p "$name"); done
+          cargo package --locked "${args[@]}"
+          for name in "${crates[@]}"; do
+            file="$name-$version.crate"
+            gh_digest=$(jq -er --arg file "$file" '.files[$file].sha256' "$scratch/GOLDENHOOP-RELEASE.json")
+            printf '%s  %s\n' "$gh_digest" "$scratch/$file" | sha256sum --check
+            cmp "$scratch/$file" "target/package/$file"
+          done
+          for name in "${crates[@]}"; do cargo publish --locked -p "$name"; done
