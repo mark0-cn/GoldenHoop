@@ -23,8 +23,12 @@ Python and Rust SDKs.
 
 ## Getting started
 
-Follow the [Quick Start](docs/quickstart.md) to start the local service
-and install its matching Python SDK. Save this as `quickstart.py` in the
+Choose the [Python Quick Start](docs/quickstart.md) or the
+[Rust Quick Start](docs/quickstart-rust.md). Both use the same local service.
+
+To run the Python example below, start the local service and install its
+matching Python SDK as shown in the [Quick Start](docs/quickstart.md).
+Save this as `quickstart.py` in the
 demo directory and run `"$demo/venv/bin/python" "$demo/quickstart.py"` in
 the same shell. The Docker development profile is for trusted local
 workloads.

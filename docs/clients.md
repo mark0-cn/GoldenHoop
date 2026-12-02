@@ -15,7 +15,10 @@ for that installation; see [runtime selection](choose-runtime.md).
 
 ## Rust
 
-Add `goldenhoop-client` from this workspace. It reexports the protocol models.
+The [Rust Quick Start](quickstart-rust.md) includes a complete Cargo project
+that runs against the local demo. The client reexports the protocol models.
+
+Add `goldenhoop-client` from the GoldenHoop checkout that matches your service.
 
 ```rust,no_run
 use goldenhoop_client::{Client, CommandSpec, CreateSandbox};

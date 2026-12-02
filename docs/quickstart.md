@@ -4,12 +4,11 @@ Start GoldenHoop locally, then use the Python SDK to create a sandbox,
 write a file, run a command, and verify cleanup. The local demo uses
 Docker's `runc` runtime for trusted workloads.
 
-[简体中文](quickstart.zh-CN.md)
+[简体中文](quickstart.zh-CN.md) · [Rust Quick Start](quickstart-rust.md)
 
 **Before you start:** Use Ubuntu 24.04 on x86-64 with Docker Engine and a
-user who can run Docker commands. You'll need Bash, Git, curl, jq,
-OpenSSL, and Python 3.11 or newer with `venv` (`python3-venv` on Ubuntu).
-The release binaries require glibc 2.38 or newer. Leave localhost
+user who can run Docker commands. You'll need Bash, Git, curl, jq, and
+OpenSSL. The release binaries require glibc 2.38 or newer. Leave localhost
 port `18080` free and run the commands in the same Bash shell. The first
 Docker build downloads dependencies and may take a few minutes.
 
@@ -83,8 +82,12 @@ check `$demo/api.log`. If the profile stays unavailable, check
 goldenhoop profiles | jq '.[] | {id, availability, reason}'
 ```
 
+Continue below for Python, or use the same service with the
+[Rust Quick Start](quickstart-rust.md).
+
 ## 2. Install the Python SDK
 
+Use Python 3.11 or newer with `venv` (`python3-venv` on Ubuntu).
 Install from the same release checkout in a virtual environment inside
 the demo directory. The SDK and its dependencies stay in that environment.
 

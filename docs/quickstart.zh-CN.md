@@ -3,11 +3,10 @@
 在本机启动 GoldenHoop，再用 Python SDK 创建沙箱、写入文件、执行命令并确认回收。
 本机演示使用 Docker 的 `runc` 运行可信任务。
 
-[English](quickstart.md)
+[English](quickstart.md) · [Rust 快速开始](quickstart-rust.zh-CN.md)
 
 **开始前：**使用 x86-64 的 Ubuntu 24.04，安装 Docker Engine，并确认当前用户
-能运行 Docker 命令。另需 Bash、Git、curl、jq、OpenSSL，以及带 `venv` 的
-Python 3.11 或更新版本（Ubuntu 上安装 `python3-venv`）。发布包要求
+能运行 Docker 命令。另需 Bash、Git、curl、jq 和 OpenSSL。发布包要求
 glibc 2.38 或更新版本。请保证本机端口 `18080` 空闲，并在同一个 Bash
 终端执行下列命令。首次构建镜像需要下载依赖，可能花几分钟。
 
@@ -79,8 +78,11 @@ API 启动失败时查看 `$demo/api.log`；运行时一直不可用时查看
 goldenhoop profiles | jq '.[] | {id, availability, reason}'
 ```
 
+接下来可以继续用 Python，或用同一套服务运行 [Rust 示例](quickstart-rust.zh-CN.md)。
+
 ## 2. 安装 Python SDK
 
+使用带 `venv` 的 Python 3.11 或更新版本（Ubuntu 上安装 `python3-venv`）。
 在演示目录里创建虚拟环境，并从同一发布标签的源码安装 SDK。
 SDK 和依赖都留在该虚拟环境中。
 

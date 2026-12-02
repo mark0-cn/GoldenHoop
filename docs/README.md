@@ -4,7 +4,8 @@
 
 ## Getting started
 
-- [Quick Start](quickstart.md) · [中文快速开始](quickstart.zh-CN.md): start a local service, create and use a sandbox from Python, and confirm cleanup. Then try the CLI.
+- [Quick Start](quickstart.md) · [中文快速开始](quickstart.zh-CN.md): start a local service and use a sandbox from Python or the CLI.
+- [Rust Quick Start](quickstart-rust.md) · [Rust 快速开始](quickstart-rust.zh-CN.md): create a Cargo project, use a sandbox, and confirm cleanup.
 - [API and worker configuration](control.md): configure the service beyond the tutorial.
 
 ## Architecture
