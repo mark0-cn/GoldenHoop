@@ -24,6 +24,7 @@ mod contexts;
 mod credentials;
 mod isolated;
 mod network_policy;
+mod observability;
 mod pools;
 mod security;
 mod sessions;
@@ -38,6 +39,7 @@ struct App {
     worker_client: reqwest::Client,
     session_sockets: Arc<tokio::sync::Semaphore>,
     context_streams: Arc<tokio::sync::Semaphore>,
+    metrics: observability::CreateMetrics,
 }
 type AppState = Arc<App>;
 
@@ -72,9 +74,12 @@ pub fn router_with_vault(
         worker_client,
         session_sockets: Arc::new(tokio::sync::Semaphore::new(64)),
         context_streams: Arc::new(tokio::sync::Semaphore::new(16)),
+        metrics: observability::CreateMetrics::default(),
     });
     Ok(Router::new()
         .route("/healthz", get(health))
+        .route("/readyz", get(observability::ready))
+        .route("/metrics", get(observability::metrics))
         .route("/v1/api-keys", post(security::issue))
         .route(
             "/v1/api-keys/{id}",
@@ -224,14 +229,85 @@ pub fn router_with_vault(
             auth,
             crate::security::authenticate,
         ))
+        // Process liveness must not depend on authorization, worker or store I/O.
+        .route("/livez", get(observability::live))
         .with_state(app))
 }
 
-async fn health(State(app): State<AppState>) -> Json<serde_json::Value> {
-    Json(
-        serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"installation_id":app.store.installation_id(),"worker_ready":app.store.worker().await.is_ok()}),
-    )
+#[derive(serde::Serialize, utoipa::ToSchema)]
+struct HealthStatus {
+    version: &'static str,
+    installation_id: Uuid,
+    worker_ready: bool,
 }
+
+/// Machine-readable contract for the core public sandbox lifecycle.
+pub fn openapi() -> utoipa::openapi::OpenApi {
+    use utoipa::{
+        OpenApi as _,
+        openapi::security::{HttpAuthScheme, HttpBuilder, SecurityRequirement, SecurityScheme},
+    };
+
+    #[derive(utoipa::OpenApi)]
+    #[openapi(paths(
+        observability::live,
+        observability::ready,
+        observability::metrics,
+        health,
+        profiles,
+        create,
+        list,
+        inspect,
+        terminate,
+        operation,
+        command,
+        execution,
+        events,
+        write_file,
+        read_file
+    ))]
+    struct Lifecycle;
+
+    let mut spec = goldenhoop_protocol::domain_schema();
+    spec.merge(Lifecycle::openapi());
+    spec.info.title = "GoldenHoop API".into();
+    spec.info.description = Some(
+        "Core authenticated sandbox lifecycle. See the HTTP reference for optional features."
+            .into(),
+    );
+    spec.components
+        .as_mut()
+        .expect("domain models")
+        .add_security_scheme(
+            "bearer",
+            SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
+        );
+    spec.security = Some(vec![SecurityRequirement::new(
+        "bearer",
+        std::iter::empty::<String>(),
+    )]);
+    spec
+}
+
+#[utoipa::path(
+    get, path = "/healthz", operation_id = "getHealth",
+    summary = "Read the service version and worker registration",
+    responses((status = 200, description = "Service status", body = HealthStatus),
+        (status = "default", description = "Request rejected or a backend is unavailable", body = ApiError))
+)]
+async fn health(State(app): State<AppState>) -> Json<HealthStatus> {
+    Json(HealthStatus {
+        version: env!("CARGO_PKG_VERSION"),
+        installation_id: app.store.installation_id(),
+        worker_ready: app.store.worker().await.is_ok(),
+    })
+}
+#[utoipa::path(
+    get, path = "/v1/profiles", operation_id = "listProfiles",
+    summary = "List available and unavailable runtime profiles",
+    responses((status = 200, description = "Runtime profiles", body = [RuntimeProfile]),
+        (status = "default", description = "Request rejected or a backend is unavailable", body = ApiError))
+)]
 async fn profiles(State(app): State<AppState>) -> Result<Json<Vec<RuntimeProfile>>, HttpError> {
     Ok(Json(app.store.worker().await?.profiles))
 }
@@ -259,11 +335,31 @@ async fn profile(
     Ok(profile)
 }
 
+#[utoipa::path(
+    post, path = "/v1/sandboxes", operation_id = "createSandbox",
+    summary = "Accept a sandbox creation request",
+    request_body = CreateSandbox,
+    params(("idempotency-key" = String, Header, description = "Replay key for this request")),
+    responses((status = 202, description = "Accepted; wait for the operation and sandbox state", body = SandboxCreated),
+        (status = "default", description = "Request rejected or a backend is unavailable", body = ApiError))
+)]
 async fn create(
     State(app): State<AppState>,
     axum::Extension(principal): axum::Extension<crate::security::Principal>,
     headers: HeaderMap,
     ApiJson(request): ApiJson<CreateSandbox>,
+) -> Result<(StatusCode, Json<SandboxCreated>), HttpError> {
+    let started = std::time::Instant::now();
+    let result = create_sandbox(&app, principal, headers, request).await;
+    app.metrics.observe(started.elapsed());
+    result
+}
+
+async fn create_sandbox(
+    app: &App,
+    principal: crate::security::Principal,
+    headers: HeaderMap,
+    request: CreateSandbox,
 ) -> Result<(StatusCode, Json<SandboxCreated>), HttpError> {
     if request.network != NetworkPolicy::default() {
         principal.require(KeyPermission::Network)?;
@@ -276,7 +372,7 @@ async fn create(
     {
         return Ok((StatusCode::ACCEPTED, Json(app.store.created(id).await?)));
     }
-    let profile = profile(&app, &request.profile, None).await?;
+    let profile = profile(app, &request.profile, None).await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(app.store.create_sandbox(&profile, &request, key).await?),
@@ -288,6 +384,13 @@ struct PageQuery {
     after: Option<Uuid>,
     limit: Option<u32>,
 }
+#[utoipa::path(
+    get, path = "/v1/sandboxes", operation_id = "listSandboxes",
+    summary = "List visible sandboxes",
+    params(("after" = Option<Uuid>, Query, description = "Cursor from the prior page"), ("limit" = Option<u32>, Query, description = "Page size")),
+    responses((status = 200, description = "A page of sandboxes", body = SandboxPage),
+        (status = "default", description = "Request rejected or a backend is unavailable", body = ApiError))
+)]
 async fn list(
     State(app): State<AppState>,
     ApiQuery(query): ApiQuery<PageQuery>,
@@ -301,6 +404,13 @@ async fn list(
     }
     Ok(Json(page))
 }
+#[utoipa::path(
+    get, path = "/v1/sandboxes/{id}", operation_id = "getSandbox",
+    summary = "Read sandbox state and cleanup",
+    params(("id" = Uuid, Path, description = "Sandbox ID")),
+    responses((status = 200, description = "Current sandbox state", body = Sandbox),
+        (status = "default", description = "Request rejected or a backend is unavailable", body = ApiError))
+)]
 async fn inspect(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -309,6 +419,13 @@ async fn inspect(
     app.store.redact_template_sandbox(&mut value).await?;
     Ok(Json(value))
 }
+#[utoipa::path(
+    delete, path = "/v1/sandboxes/{id}", operation_id = "deleteSandbox",
+    summary = "Request sandbox termination",
+    params(("id" = Uuid, Path, description = "Sandbox ID"), ("idempotency-key" = String, Header, description = "Replay key for this request")),
+    responses((status = 202, description = "Accepted; cleanup must be confirmed on the sandbox", body = Operation),
+        (status = "default", description = "Request rejected or a backend is unavailable", body = ApiError))
+)]
 async fn terminate(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -370,6 +487,13 @@ async fn resume(
 ) -> Result<(StatusCode, Json<Operation>), HttpError> {
     change_state(&app, id, DesiredState::Running, headers).await
 }
+#[utoipa::path(
+    get, path = "/v1/operations/{id}", operation_id = "getOperation",
+    summary = "Read an accepted sandbox operation",
+    params(("id" = Uuid, Path, description = "Operation ID")),
+    responses((status = 200, description = "Operation state", body = Operation),
+        (status = "default", description = "Request rejected or a backend is unavailable", body = ApiError))
+)]
 async fn operation(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -377,6 +501,14 @@ async fn operation(
     Ok(Json(app.store.public_operation(id).await?))
 }
 
+#[utoipa::path(
+    post, path = "/v1/sandboxes/{id}/commands", operation_id = "createExecution",
+    summary = "Accept a command for execution",
+    request_body = CommandSpec,
+    params(("id" = Uuid, Path, description = "Sandbox ID"), ("idempotency-key" = String, Header, description = "Replay key for this request")),
+    responses((status = 202, description = "Accepted; inspect the execution for its final result", body = Execution),
+        (status = "default", description = "Request rejected or a backend is unavailable", body = ApiError))
+)]
 async fn command(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -401,6 +533,13 @@ async fn command(
         Json(app.store.create_execution(id, &spec, key).await?),
     ))
 }
+#[utoipa::path(
+    get, path = "/v1/executions/{id}", operation_id = "getExecution",
+    summary = "Read command execution and its final state",
+    params(("id" = Uuid, Path, description = "Execution ID")),
+    responses((status = 200, description = "Execution state", body = Execution),
+        (status = "default", description = "Request rejected or a backend is unavailable", body = ApiError))
+)]
 async fn execution(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -420,6 +559,13 @@ async fn cancel(
 struct EventsQuery {
     after: Option<u64>,
 }
+#[utoipa::path(
+    get, path = "/v1/executions/{id}/events", operation_id = "streamExecutionEvents",
+    summary = "Stream persisted command output and completion events",
+    params(("id" = Uuid, Path, description = "Execution ID"), ("after" = Option<u64>, Query, description = "Sequence to resume after"), ("Last-Event-ID" = Option<String>, Header, description = "Execution UUID and sequence separated by a colon")),
+    responses((status = 200, description = "Server-sent events; EOF alone does not establish success", body = String, content_type = "text/event-stream"),
+        (status = "default", description = "Request rejected or a backend is unavailable", body = ApiError))
+)]
 async fn events(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -726,6 +872,14 @@ fn fingerprint_bytes(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(bytes))
 }
+#[utoipa::path(
+    put, path = "/v1/sandboxes/{id}/files", operation_id = "writeFile",
+    summary = "Write a workspace file from base64 data",
+    request_body = WriteFile,
+    params(("id" = Uuid, Path, description = "Sandbox ID")),
+    responses((status = 204, description = "File written"),
+        (status = "default", description = "Request rejected or a backend is unavailable", body = ApiError))
+)]
 async fn write_file(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -751,6 +905,13 @@ struct FileQuery {
     path: String,
     max_bytes: Option<u64>,
 }
+#[utoipa::path(
+    get, path = "/v1/sandboxes/{id}/files", operation_id = "readFile",
+    summary = "Read a workspace file as base64 data",
+    params(("id" = Uuid, Path, description = "Sandbox ID"), ("path" = String, Query, description = "Relative workspace path"), ("max_bytes" = Option<u64>, Query, description = "Maximum number of bytes to read")),
+    responses((status = 200, description = "File data", body = FileData),
+        (status = "default", description = "Request rejected or a backend is unavailable", body = ApiError))
+)]
 async fn read_file(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,

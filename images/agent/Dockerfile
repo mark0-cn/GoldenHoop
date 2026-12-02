@@ -1,12 +1,14 @@
-FROM rust:1-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS build
+FROM rust:1.99.1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS build
 ENV CARGO_BUILD_JOBS=2
 WORKDIR /src
+COPY rust-toolchain.toml ./
 RUN apt-get update && apt-get install -y --no-install-recommends musl-tools \
     && rm -rf /var/lib/apt/lists/* \
     && rustup component add clippy rustfmt \
     && rustup target add x86_64-unknown-linux-musl
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock rustfmt.toml ./
 COPY crates ./crates
+COPY spec/domain.openapi.json ./spec/domain.openapi.json
 ARG VALIDATE_WORKSPACE=1
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \

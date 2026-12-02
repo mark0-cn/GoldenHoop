@@ -146,6 +146,14 @@ pub struct WorkerRegistration {
     pub profiles: Vec<RuntimeProfile>,
 }
 
+/// Aggregate observations only; this contains no sandbox or workload identity.
+pub struct CleanupSummary {
+    pub unknown: i64,
+    pub pending_termination: i64,
+    pub stale_termination: i64,
+    pub unobserved_termination: i64,
+}
+
 fn internal() -> ApiError {
     ApiError::new(ErrorCode::Internal, "persistent state is invalid")
 }
@@ -668,12 +676,66 @@ impl Store {
         Ok(())
     }
 
-    pub async fn worker(&self) -> Result<WorkerRegistration, ApiError> {
-        let value: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key='worker'")
+    async fn worker_payload(&self) -> Result<Option<String>, ApiError> {
+        sqlx::query_scalar("SELECT value FROM meta WHERE key='worker'")
             .fetch_optional(&self.pool)
             .await
-            .map_err(db)?;
-        current_worker(value, Utc::now())
+            .map_err(db)
+    }
+
+    pub async fn worker(&self) -> Result<WorkerRegistration, ApiError> {
+        current_worker(self.worker_payload().await?, Utc::now())
+    }
+
+    /// Last recorded heartbeat, including a stale one, without private transport data.
+    pub async fn worker_heartbeat(&self) -> Result<Option<DateTime<Utc>>, ApiError> {
+        self.worker_payload()
+            .await?
+            .map(|value| decode::<WorkerRegistration>(&value).map(|worker| worker.heartbeat))
+            .transpose()
+    }
+
+    pub fn is_worker_heartbeat_current(heartbeat: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+        now.signed_duration_since(heartbeat).num_seconds() <= 10
+            && heartbeat <= now + chrono::Duration::seconds(5)
+    }
+
+    pub async fn cleanup_summary(
+        &self,
+        stale_before: DateTime<Utc>,
+    ) -> Result<CleanupSummary, ApiError> {
+        let query = match self.backend {
+            MetadataBackend::Sqlite => "SELECT COUNT(CASE WHEN cleanup='unknown' THEN 1 END),
+                 COUNT(CASE WHEN desired='terminated' THEN 1 END),
+                 COUNT(CASE WHEN desired='terminated' AND
+                       julianday(json_extract(payload, '$.observed_at')) < julianday($1) THEN 1 END),
+                 COUNT(CASE WHEN desired='terminated' AND
+                       json_extract(payload, '$.observed_at') IS NULL THEN 1 END)
+                 FROM sandboxes WHERE cleanup IN ('pending','unknown')",
+            #[cfg(feature = "postgres")]
+            MetadataBackend::Postgres | MetadataBackend::PostgresWorker => {
+                "SELECT COUNT(CASE WHEN cleanup='unknown' THEN 1 END),
+                 COUNT(CASE WHEN desired='terminated' THEN 1 END),
+                 COUNT(CASE WHEN desired='terminated' AND
+                       CAST(payload::jsonb->>'observed_at' AS timestamptz) <
+                       CAST(CAST($1 AS text) AS timestamptz) THEN 1 END),
+                 COUNT(CASE WHEN desired='terminated' AND
+                       (payload::jsonb->>'observed_at') IS NULL THEN 1 END)
+                 FROM sandboxes WHERE cleanup IN ('pending','unknown')"
+            }
+        };
+        let (unknown, pending_termination, stale_termination, unobserved_termination) =
+            sqlx::query_as::<_, (i64, i64, i64, i64)>(query)
+                .bind(stale_before.to_rfc3339())
+                .fetch_one(&self.pool)
+                .await
+                .map_err(db)?;
+        Ok(CleanupSummary {
+            unknown,
+            pending_termination,
+            stale_termination,
+            unobserved_termination,
+        })
     }
 }
 
@@ -684,9 +746,7 @@ fn current_worker(
     let worker: WorkerRegistration = decode(&value.ok_or_else(|| {
         ApiError::new(ErrorCode::BackendUnavailable, "worker has not registered")
     })?)?;
-    if now.signed_duration_since(worker.heartbeat).num_seconds() > 10
-        || worker.heartbeat > now + chrono::Duration::seconds(5)
-    {
+    if !Store::is_worker_heartbeat_current(worker.heartbeat, now) {
         return Err(ApiError::new(
             ErrorCode::BackendUnavailable,
             "worker heartbeat is stale",

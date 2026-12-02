@@ -55,6 +55,17 @@ See [implementation progress](progress.md) for the verified scope.
 
 ## REST surface
 
+The [OpenAPI contract](../spec/domain.openapi.json) describes the core
+requests, responses and authentication for profiles, sandbox lifecycle,
+commands, event streams, workspace files and service probes. The table
+below also covers the optional features. After editing a core handler,
+regenerate the contract from the repository root. The Rust checks reject
+drift between the checked-in file and the generated contract.
+
+```sh
+cargo run --locked -p goldenhoop-control --example export_api > spec/domain.openapi.json
+```
+
 All requests require `Authorization: Bearer <token>`. JSON DTO schemas are in spec/domain.openapi.json. Mutating lifecycle and command creation requests require `Idempotency-Key`, scoped to that resource/action. Replaying the same key returns the existing resource; different content returns Conflict. File replacement uses ordinary PUT semantics.
 
 [Sandbox batches](sandbox-batches.md) submit and stop multiple sandbox
@@ -65,6 +76,9 @@ of them into an ordinary public sandbox at most once.
 | Method | Path | Result |
 | --- | --- | --- |
 | GET | /healthz | Version, installation UUID and worker readiness |
+| GET | /livez | API process liveness (public, bodyless; on `main`) |
+| GET | /readyz | Metadata access and worker registration (authenticated; on `main`) |
+| GET | /metrics | Aggregate metrics (installation-wide read; on `main`) |
 | GET | /v1/profiles | Effective profiles after actual worker probes |
 | POST | /v1/sandboxes | 202, sandbox and create operation |
 | GET | /v1/sandboxes?after=UUID&limit=100 | Stable UUID-ordered page, limit 1-1000 |

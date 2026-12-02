@@ -1,5 +1,25 @@
 # Runtime diagnostics
 
+## Probe the service
+
+The current `main` branch adds three HTTP probes. For Alpha 2 use
+authenticated `/healthz` and `goldenhoop doctor`.
+
+| Probe | What it tells you |
+| --- | --- |
+| `GET /livez` | `204` means the API process responds. It needs no credentials and does not contact metadata or the worker. |
+| `GET /readyz` | `204` means metadata responds and a current worker is registered. `503` means one is unavailable. Use a read key. Check `goldenhoop profiles` separately for the requested runtime. |
+| `GET /metrics` | Prometheus text with worker readiness and heartbeat age, create request time, and cleanup counts. Scrape with a dedicated installation-wide read key. |
+
+The create duration measures server admission, which ends before sandbox
+startup. It starts when a request reaches the create handler; counters reset
+when the API restarts. The cleanup gauges distinguish `unknown`, outstanding
+termination cleanup, observations over 300 seconds old, and missing
+observations. The latter two describe when the worker observed the sandbox;
+they do not measure time in cleanup. Overlapping gauges are not additive.
+The heartbeat age metric is absent until the worker has registered. These
+probes return no sandbox IDs, worker URLs or secrets.
+
 ## Check an installation
 
 With an Alpha 2 or newer CLI, run `goldenhoop doctor` with a read key that

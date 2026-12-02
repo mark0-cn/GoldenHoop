@@ -1,0 +1,14 @@
+{
+  "published": [
+    {
+      "version": "0.1.0-alpha.1",
+      "source_commit": "9d2fcce12ef77815e62173f54e6a191328b18fa3"
+    },
+    {
+      "version": "0.1.0-alpha.2",
+      "source_commit": "01a19d32ad7a62b235864caeba43d884ea749c26",
+      "manifest_sha256": "adaa234d8b98d18ee7cef116878d59a2a5f49d88cb7989c5823f8825062d147b",
+      "agent_manifest": "sha256:d7fbbfb632124bd3d403ae4e0cb05d1c6a49fb4069ede392be1b212946d8d8df"
+    }
+  ]
+}

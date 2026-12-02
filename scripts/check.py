@@ -1,6 +1,7 @@
 """The local and pull request checks. Uses no third-party Markdown tooling."""
 import argparse
 import ast
+import json
 import os
 from pathlib import Path
 import posixpath
@@ -17,6 +18,8 @@ LINK = re.compile(r"(?:\]\(\s*<?|^ {0,3}\[[^]]+\]:[ \t]*<?)([^<>\s)]+)")
 HEADER = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
 HTML_ANCHOR = re.compile(r'<a[^>]*\b(?:name|id)=["\x27]([^"\x27]+)')
 FENCE = re.compile(r"^\s*(\x60{3,}|~{3,})(.*)$")
+QUICKSTART = ("docs/quickstart.md", "docs/quickstart.zh-CN.md")
+RUST_QUICKSTART = ("docs/quickstart-rust.md", "docs/quickstart-rust.zh-CN.md")
 
 
 def run(*args, **kwargs):
@@ -102,8 +105,7 @@ def docs():
         return [code for prefix, code in parsed[path][1] if prefix == lang]
 
     readmes = ("README.md", "README.zh-CN.md")
-    python = ("docs/quickstart.md", "docs/quickstart.zh-CN.md")
-    rust = ("docs/quickstart-rust.md", "docs/quickstart-rust.zh-CN.md")
+    python, rust = QUICKSTART, RUST_QUICKSTART
     for lang, guides in (("python", python), ("rust", rust)):
         code = fences(guides[0], lang)
         need(len(code) == 1 and all(fences(p, lang) == code for p in (*readmes, *guides)),
@@ -128,7 +130,29 @@ def docs():
                     run(bash, "-n", input=block.encode("utf-8"))
             else:
                 print("Bash unavailable; shell syntax is checked by the Linux PR gate.")
-    print(f"Checked {links} local links and the bilingual quick start examples.")
+    published = json.loads((ROOT / "packaging/releases.json").read_bytes())["published"]
+    release = next(entry for entry in reversed(published) if "agent_manifest" in entry)
+    python_setup = "\n".join(fences(python[0], "bash"))
+    need(f"release=v{release['version']}\n" in python_setup
+         and f"manifest_sha256={release['manifest_sha256']}\n" in python_setup
+         and f"agent_ref=hlmark0/goldenhoop@{release['agent_manifest']}\n" in python_setup,
+         "Quickstart must use the published host and agent in the release catalog")
+    release_version = re.fullmatch(r"(\d+\.\d+\.\d+)(?:-(alpha|beta|rc)\.(\d+))?", release["version"])
+    need(release_version, "invalid Quickstart release version")
+    qualifier = {"alpha": "a", "beta": "b", "rc": "rc", None: ""}[release_version[2]]
+    need(f"wheel=goldenhoop-{release_version[1]}{qualifier}{release_version[3] or ''}-py3-none-any.whl\n" in python_setup,
+         "Quickstart wheel does not match its release")
+    cargo = tomllib.loads(fences(rust[0], "toml")[0])
+    need(cargo["dependencies"]["goldenhoop-client"] == f"={release['version']}"
+         and all(item["path"] == f"../crates/{name}-{release['version']}"
+                 for name, item in cargo["patch"]["crates-io"].items()),
+         "Quickstart Cargo packages do not match their release")
+    rust_pin = tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
+    for image in ("agent", "host"):
+        dockerfile = (ROOT / f"images/{image}/Dockerfile").read_text(encoding="utf-8")
+        need(re.search(rf"^FROM rust:{re.escape(rust_pin)}-bookworm@sha256:[a-f0-9]{{64}} AS build$",
+                       dockerfile, re.MULTILINE), f"{image} Dockerfile does not use the pinned compiler")
+    print(f"Checked {links} local links, the Rust pin and the bilingual quick start release and examples.")
 
 
 def software(kind):
@@ -145,6 +169,64 @@ def software(kind):
             run(sys.executable, "-B", f"tests/{check}.py", "-v")
 
 
+def published_quickstart():
+    """Run the actual reader snippets on a fresh Linux Docker test host."""
+    def fences(path, lang):
+        return [code for prefix, code in markdown((ROOT / path).read_text(encoding="utf-8"))[1]
+                if prefix == lang]
+
+    def save(path, code):
+        need("GH_EXAMPLE_EOF" not in code, "unexpected heredoc marker in example")
+        return f"cat >\"$demo/{path}\" <<'GH_EXAMPLE_EOF'\n{code}GH_EXAMPLE_EOF\n"
+
+    load, start, profiles, python_install, python_run, cli_run, finish = fences(QUICKSTART[0], "bash")
+    rust_packages, rust_run = fences(RUST_QUICKSTART[0], "bash")
+    bootstrap = r'''
+set -euo pipefail
+cleanup() {
+  local status=$? id labels
+  trap - EXIT
+  set +e
+  for id in "${api_pid:-}" "${worker_pid:-}"; do
+    if [[ "$id" =~ ^[0-9]+$ ]]; then kill "$id" 2>/dev/null; wait "$id" 2>/dev/null; fi
+  done
+  if [[ "${installation_id:-}" =~ ^[a-f0-9-]{36}$ ]]; then
+    local owned="label=dev.goldenhoop.installation=$installation_id"
+    for id in $(docker ps -aq --filter "$owned" --filter label=dev.goldenhoop.role=sandbox); do
+      docker rm -f "$id" || status=1
+    done
+    for id in $(docker volume ls -q --filter "$owned" --filter label=dev.goldenhoop.role=agent-bundle); do
+      labels=$(docker volume inspect --format '{{index .Labels "dev.goldenhoop.installation"}}' "$id")
+      if [[ "$labels" == "$installation_id" ]]; then docker volume rm "$id" || status=1; fi
+    done
+    [[ -z "$(docker ps -aq --filter "$owned")$(docker volume ls -q --filter "$owned")" ]] || status=1
+  fi
+  case "${demo:-}" in /tmp/goldenhoop-demo.????????) rm -rf -- "$demo" || status=1;; esac
+  exit "$status"
+}
+trap cleanup EXIT
+'''
+    available = r'''
+for ((attempt=0; attempt<30; attempt++)); do
+  if goldenhoop profiles 2>/dev/null | jq -e 'any(.[]; .id == "local-runc-dev" and .availability == "available")'; then break; fi
+  sleep 1
+done
+goldenhoop profiles | jq -e 'any(.[]; .id == "local-runc-dev" and .availability == "available")'
+'''
+    verify = r'''
+goldenhoop list | jq -e '.next_cursor == null and (.items | length == 3 and all(.[]; .state == "terminated" and .cleanup == "complete"))'
+test -z "$(docker ps -aq --filter "label=dev.goldenhoop.installation=$installation_id")"
+'''
+    script = "\n".join((bootstrap, load, start, available, profiles, python_install,
+                       save("quickstart.py", fences(QUICKSTART[0], "python")[0]), python_run,
+                       rust_packages, save("rust-quickstart/Cargo.toml", fences(RUST_QUICKSTART[0], "toml")[0]),
+                       save("rust-quickstart/src/main.rs", fences(RUST_QUICKSTART[0], "rust")[0]), rust_run,
+                       cli_run, verify, finish,
+                       'test ! -e "$demo" && test -z "$(docker volume ls -q --filter "label=dev.goldenhoop.installation=$installation_id")"',
+                       'unset api_pid worker_pid'))
+    run("bash", "-s", input=script.encode("utf-8"))
+
+
 def check_scope(paths):
     suites = set()
     workflow_changed = False
@@ -155,7 +237,7 @@ def check_scope(paths):
             continue
         if path.startswith("sdk/python/"):
             suites.add("python")
-        elif (path in {"Cargo.toml", "Cargo.lock", "rustfmt.toml"}
+        elif (path in {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml"}
               or (path.startswith("crates/")
                   and not path.startswith(("crates/protocol/", "crates/control/src/api/"))
                   and path not in {"crates/control/src/api.rs", "crates/control/src/http.rs"})):
@@ -182,11 +264,13 @@ def scope(base, head):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("check", nargs="?", default="all",
-                        choices=["docs", "rust", "python", "sdk", "all", "scope"])
+                        choices=["docs", "rust", "python", "sdk", "all", "scope", "published-quickstart"])
     parser.add_argument("revisions", nargs="*")
     args = parser.parse_args()
     if args.check == "scope":
         scope(*args.revisions)
+    elif args.check == "published-quickstart":
+        published_quickstart()
     else:
         if args.check in {"docs", "all"}:
             docs()
