@@ -279,7 +279,8 @@ the candidate checkout, archive, checker, pinned image and Acceptance attempt.
 The pack command defaults to a verification-only dispatch:
 
 ```sh
-gh workflow run release-linux.yml --ref main --json < "$GOLDENHOOP_RELEASE_INPUTS"
+jq '.validate_only |= tostring' "$GOLDENHOOP_RELEASE_INPUTS" |
+  gh workflow run release-linux.yml --ref main --json
 ```
 
 To publish that same candidate, set `validate_only` to `false` in the
