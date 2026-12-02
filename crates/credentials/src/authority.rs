@@ -12,25 +12,41 @@ use tokio::sync::{RwLock, watch};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+/// Time-limited evidence that the native packet policy authorized one destination.
 #[derive(Debug, Clone)]
 pub struct PacketWitness {
+    /// Generation of the native packet policy that admitted the destination.
     pub epoch: Uuid,
+    /// Nonzero effective policy revision for the admission decision.
     pub revision: u64,
     pub destination: SocketAddr,
+    /// DNS source name linked to the address, or `None` for an explicit raw-address grant.
     pub source_name: Option<String>,
+    /// Monotonic deadline after which the packet authority must be checked again for a new grant.
     pub expires_at: Instant,
 }
 
+/// Runtime adapter that verifies the packet policy and source identity independently of HTTP input.
 #[async_trait]
 pub trait PacketAuthority: Send + Sync {
     /// Native policy/source identity and a current DNS-source/address grant,
     /// or explicit raw-address permission, are mandatory before obtaining a key.
     async fn admit(&self, request: &RequestIdentity) -> Result<PacketWitness, ApiError>;
+    /// Recheck that this witness still refers to a permitted destination and current policy.
+    ///
+    /// Return an error when the check is unavailable, the policy was replaced, or the grant expired.
     async fn current(&self, witness: &PacketWitness) -> Result<(), ApiError>;
 }
 
+/// Resolve an operator-registered provider name into a request-scoped secret.
 #[async_trait]
 pub trait SecretResolver: Send + Sync {
+    /// Request a value for this exact binding revision from the named provider.
+    ///
+    /// # Errors
+    ///
+    /// Return an error for an unknown resolver, a refusal, or uncertain delivery. A
+    /// request with uncertain delivery must not be replayed automatically.
     async fn exchange(
         &self,
         resolver: &str,
@@ -38,6 +54,7 @@ pub trait SecretResolver: Send + Sync {
     ) -> Result<Secret, ApiError>;
 }
 
+/// Resolver for installations that allow literal secrets only. Every exchange returns [`ErrorCode::UnsupportedCapability`].
 pub struct NoExchanges;
 #[async_trait]
 impl SecretResolver for NoExchanges {
@@ -49,13 +66,17 @@ impl SecretResolver for NoExchanges {
     }
 }
 
+/// Redacted evidence of one forwarding event containing only identities, revisions and outcome.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrokerAudit {
+    /// Correlates all audit observations for one credential-bearing request.
     pub request_id: Uuid,
     pub sandbox_id: Uuid,
     pub binding_id: Uuid,
     pub binding_revision: u64,
+    /// Effective native policy revision observed at admission.
     pub policy_revision: u64,
+    /// Credential snapshot generation used to authorize this request.
     pub broker_epoch: Uuid,
     pub outcome: CredentialOutcome,
 }
@@ -64,16 +85,21 @@ pub struct BrokerAudit {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrokerAuditDelivery {
+    /// Stable identity for deduplicating delivery of this audit observation.
     pub id: Uuid,
     pub record: BrokerAudit,
 }
 
+/// Append-only trusted sink for the broker's redacted forwarding observations.
 #[async_trait]
 pub trait CredentialAudit: Send + Sync {
+    /// Persist one observation. Acknowledge only after the event has been recorded durably.
     async fn append(&self, record: BrokerAudit) -> Result<(), ApiError>;
 }
 
+/// A confirmed binding and its private source, prepared by the trusted controller.
 pub struct LoadedBinding {
+    /// Canonical metadata for an active, applied binding revision.
     pub metadata: CredentialBinding,
     pub source: Arc<SecretSource>,
 }
@@ -82,6 +108,10 @@ struct Snapshot {
     bindings: Vec<LoadedBinding>,
 }
 
+/// Authorize credentials for one sandbox using native packet grants and a replaceable binding snapshot.
+///
+/// A request must match exactly one active binding. Replacing or fencing the
+/// snapshot invalidates outstanding credential grants.
 pub struct SnapshotAuthority {
     sandbox_id: Uuid,
     packet: Arc<dyn PacketAuthority>,
@@ -99,6 +129,11 @@ fn revoked() -> ApiError {
 }
 
 impl SnapshotAuthority {
+    /// Create an authority with an empty binding set and a fresh generation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorCode::InvalidRequest`] if `sandbox_id` is nil.
     pub fn new(
         sandbox_id: Uuid,
         packet: Arc<dyn PacketAuthority>,
@@ -126,13 +161,24 @@ impl SnapshotAuthority {
         })
     }
 
+    /// Watch the current credential generation and subsequent replacements or fences.
+    ///
+    /// Copy the UUID out of the receiver before awaiting broker operations.
+    /// Holding a watch borrow prevents publication of a new epoch.
     pub fn subscribe(&self) -> watch::Receiver<Uuid> {
         self.generations.subscribe()
     }
 
-    /// Called only after trusted listener/redirect installation. Revocation
-    /// swaps authority immediately; the caller separately observes old socket
-    /// tasks/handlers collected before acknowledging installation or drain.
+    /// Install a complete set of confirmed bindings and return the new snapshot epoch.
+    ///
+    /// Call after installing the trusted listener and redirects. Outstanding
+    /// grants become stale. Observe old socket tasks draining separately.
+    ///
+    /// # Errors
+    ///
+    /// Rejects more than 256 bindings, duplicate IDs, another sandbox's
+    /// bindings, or revisions that are not canonical, active and confirmed.
+    /// A rejected replacement leaves the previous snapshot in place.
     pub async fn replace(&self, bindings: Vec<LoadedBinding>) -> Result<Uuid, ApiError> {
         if bindings.len() > 256 {
             return Err(error(
@@ -157,18 +203,21 @@ impl SnapshotAuthority {
                 ));
             }
         }
-        let epoch = Uuid::new_v4();
-        *self.snapshot.write().await = Snapshot { epoch, bindings };
-        self.generations.send_replace(epoch);
-        Ok(epoch)
+        Ok(self.install_snapshot(bindings).await)
     }
 
+    /// Replace all bindings with an empty snapshot and invalidate outstanding credential grants.
+    ///
+    /// Returns the new epoch. The caller must still observe in-flight handlers draining.
     pub async fn fence(&self) -> Uuid {
+        self.install_snapshot(Vec::new()).await
+    }
+
+    async fn install_snapshot(&self, bindings: Vec<LoadedBinding>) -> Uuid {
+        let mut snapshot = self.snapshot.write().await;
         let epoch = Uuid::new_v4();
-        *self.snapshot.write().await = Snapshot {
-            epoch,
-            bindings: Vec::new(),
-        };
+        *snapshot = Snapshot { epoch, bindings };
+        // Publish while holding the write lock, so concurrent updates cannot notify out of order.
         self.generations.send_replace(epoch);
         epoch
     }
@@ -248,8 +297,9 @@ impl CredentialAuthority for SnapshotAuthority {
             }
         }
         self.packet.current(witness).await?;
-        // Do not let an asynchronous native checker resurrect a fenced epoch.
-        if self.snapshot.read().await.epoch != grant.epoch {
+        // The grant may expire or be fenced while its native check is in flight.
+        let snapshot = self.snapshot.read().await;
+        if snapshot.epoch != grant.epoch || witness.expires_at <= Instant::now() {
             return Err(revoked());
         }
         Ok(())

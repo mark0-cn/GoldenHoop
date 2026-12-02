@@ -2,11 +2,13 @@ use std::sync::{Arc, Mutex};
 
 use axum::{
     Router,
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
 use futures_util::StreamExt;
-use goldenhoop_client::{Client, CommandSpec, Error, ExecutionState};
+use goldenhoop_client::{
+    ApiError, Client, CommandSpec, CreateSandbox, Error, ErrorCode, ExecutionState,
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -122,6 +124,72 @@ async fn wrong_resource_or_event_sequence_is_rejected() {
     let (client, _server) = server(router).await;
     let mut events = client.events(id, None).await.unwrap();
     assert!(matches!(events.next().await, Some(Err(Error::Protocol(_)))));
+}
+
+#[tokio::test]
+async fn wait_distinguishes_command_failure_from_an_inconsistent_success() {
+    let id = Uuid::new_v4();
+    let sandbox = Uuid::new_v4();
+    for (state, code) in [
+        ("succeeded", Some(1)),
+        ("succeeded", None),
+        ("failed", Some(1)),
+    ] {
+        let mut record = execution(sandbox, id, true);
+        record["state"] = json!(state);
+        record["exit_code"] = json!(code);
+        let router = Router::new().route(
+            &format!("/v1/executions/{id}"),
+            get(move || {
+                let record = record.clone();
+                async move { axum::Json(record) }
+            }),
+        );
+        let (client, _server) = server(router).await;
+        let result = client
+            .wait_execution(id, std::time::Duration::from_secs(1))
+            .await;
+        if state == "failed" {
+            assert_eq!(result.unwrap().state, ExecutionState::Failed);
+        } else {
+            assert!(matches!(result, Err(Error::Protocol(_))));
+        }
+    }
+}
+
+#[tokio::test]
+async fn uncertain_lease_can_replay_its_original_key_and_request() {
+    let submissions = Arc::new(Mutex::new(Vec::new()));
+    let recorded = submissions.clone();
+    let router = Router::new().route(
+        "/v1/sandboxes",
+        post(
+            move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| {
+                let recorded = recorded.clone();
+                async move {
+                    let key = headers["idempotency-key"].to_str().unwrap().to_owned();
+                    recorded.lock().unwrap().push((key, body));
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        axum::Json(ApiError::new(
+                            ErrorCode::BackendUnavailable,
+                            "original allocation outcome unknown",
+                        )),
+                    )
+                }
+            },
+        ),
+    );
+    let (client, _server) = server(router).await;
+    let request = CreateSandbox::new("fixture", "test");
+    let Err(Error::UncertainRequest(key)) = client.lease(&request).await else {
+        panic!("uncertain admission must retain its key");
+    };
+    assert!(
+        matches!(client.lease_with_key(&request, &key).await, Err(Error::UncertainRequest(returned)) if returned == key)
+    );
+    let expected = (key, serde_json::to_value(&request).unwrap());
+    assert_eq!(*submissions.lock().unwrap(), [expected.clone(), expected]);
 }
 
 #[tokio::test]

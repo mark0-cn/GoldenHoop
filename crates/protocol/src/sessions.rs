@@ -1,3 +1,5 @@
+//! Interactive process sessions, ordered input controls and delivery receipts.
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -5,6 +7,7 @@ use uuid::Uuid;
 
 use crate::{ApiError, CommandSpec, Execution};
 
+/// An interactive process and its observed execution. Use the execution ID to send input or resume events.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Session {
     pub execution: Execution,
@@ -14,6 +17,7 @@ pub struct Session {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SessionPage {
     pub items: Vec<Session>,
+    /// Exclusive cursor for the next page, or `None` at the end.
     pub next_after: Option<Uuid>,
 }
 
@@ -25,12 +29,14 @@ pub struct SessionPage {
     deny_unknown_fields
 )]
 pub enum SessionSocketClientMessage {
+    /// Submit or replay an ordered control for the attached process.
     Control(SessionControl),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum SessionSocketServerMessage {
+    /// Current session metadata on attachment.
     Session(Session),
     Event(crate::ExecutionEvent),
     Control(SessionControlReceipt),
@@ -42,11 +48,13 @@ pub enum SessionSocketServerMessage {
 #[serde(deny_unknown_fields)]
 pub struct SessionSpec {
     pub command: CommandSpec,
+    /// Initial PTY size. `None` uses pipes with separate stdout and stderr.
     #[serde(default)]
     pub terminal: Option<TerminalSize>,
 }
 
 impl SessionSpec {
+    /// Start `/bin/sh` with pipes and the default command limits.
     pub fn shell() -> Self {
         Self {
             command: CommandSpec::new(["/bin/sh"]),
@@ -55,6 +63,7 @@ impl SessionSpec {
     }
 }
 
+/// Dimensions of a session's pseudoterminal, in character cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TerminalSize {
@@ -65,6 +74,7 @@ pub struct TerminalSize {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionControl {
+    /// Consecutive per-session number starting at 1. Replay only with the original action and content.
     pub sequence: u64,
     pub action: SessionAction,
 }
@@ -72,17 +82,25 @@ pub struct SessionControl {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SessionAction {
-    Write { data_base64: String },
+    Write {
+        data_base64: String,
+    },
+    /// Close the input pipe to deliver EOF. A PTY does not support half-close.
     CloseInput,
-    Resize { size: TerminalSize },
+    /// Resize an attached PTY. Pipe sessions cannot be resized.
+    Resize {
+        size: TerminalSize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionControlState {
     Pending,
+    /// The agent confirmed the input or terminal change was delivered.
     Applied,
     Rejected,
+    /// Delivery could not be confirmed. Some input may already have been consumed.
     Unknown,
 }
 

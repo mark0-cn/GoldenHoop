@@ -3,6 +3,8 @@ use std::collections::BTreeSet;
 use super::*;
 
 impl Client {
+    /// Submit a batch of sandboxes from a common template. Follow each member's creation
+    /// operation to determine readiness.
     pub async fn create_batch(
         &self,
         request: &CreateSandboxBatch,
@@ -37,6 +39,7 @@ impl Client {
         Ok(batch)
     }
 
+    /// Read a batch, including each member and its creation or termination operation.
     pub async fn batch(&self, id: Uuid) -> Result<SandboxBatch> {
         check_batch(
             self.get(&format!("v1/sandbox-batches/{id}")).await?,
@@ -45,6 +48,7 @@ impl Client {
         )
     }
 
+    /// Page through batches in ID order. Set `after` to the last page's `next_cursor`.
     pub async fn batches(&self, after: Option<Uuid>, limit: u32) -> Result<SandboxBatchPage> {
         let mut path = format!("v1/sandbox-batches?limit={limit}");
         if let Some(id) = after {
@@ -76,6 +80,8 @@ impl Client {
         })
     }
 
+    /// Request termination of all batch members. Inspect their operations and sandbox cleanup
+    /// states to confirm collection.
     pub async fn terminate_batch(&self, id: Uuid, key: &str) -> Result<SandboxBatch> {
         let response = self
             .send(

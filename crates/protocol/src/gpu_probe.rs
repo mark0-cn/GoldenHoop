@@ -5,8 +5,11 @@ use uuid::Uuid;
 
 use crate::MAX_SANDBOX_GPUS;
 
+/// Wire protocol version understood by the guest probe and its verifier.
 pub const NVIDIA_PROBE_PROTOCOL: u8 = 1;
+/// Maximum output size in bytes allowed for the NVIDIA probe command.
 pub const NVIDIA_PROBE_OUTPUT_BYTES: u64 = 4096;
+/// Absolute path of the trusted probe executable inside the guest.
 pub const NVIDIA_PROBE_BINARY: &str = "/usr/local/libexec/goldenhoop-nvidia-probe";
 
 /// Private output from the digest-pinned guest probe. A valid shape alone
@@ -14,18 +17,24 @@ pub const NVIDIA_PROBE_BINARY: &str = "/usr/local/libexec/goldenhoop-nvidia-prob
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NvidiaProbeReceipt {
+    /// Probe wire format version; must match [`NVIDIA_PROBE_PROTOCOL`].
     pub protocol: u8,
+    /// Fresh non-nil challenge supplied for this execution.
     pub challenge: Uuid,
+    /// Per-device results in the probe's enumeration order.
     pub devices: Vec<NvidiaProbeDevice>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NvidiaProbeDevice {
+    /// Non-nil NVIDIA device UUID; each device may occur only once.
     pub id: Uuid,
+    /// Value computed from the challenge and this device's ordinal.
     pub result: u32,
 }
 
+/// Derive a per-device input from the execution challenge and zero-based ordinal.
 pub fn nvidia_probe_input(challenge: Uuid, ordinal: u32) -> u32 {
     let seed = challenge.as_u128();
     let state = [96, 64, 32, 0].into_iter().fold(0_u32, |acc, offset| {
@@ -34,11 +43,15 @@ pub fn nvidia_probe_input(challenge: Uuid, ordinal: u32) -> u32 {
     state.wrapping_add(ordinal.wrapping_mul(0x9e37_79b9))
 }
 
+/// Compute the expected arithmetic response for a device's challenge input.
 pub fn nvidia_probe_result(input: u32) -> u32 {
     input.wrapping_mul(1_664_525).wrapping_add(1_013_904_223)
 }
 
 impl NvidiaProbeReceipt {
+    /// Check the protocol, challenge, exact count, unique device IDs and expected results. A
+    /// zero count accepts only an empty list. Trust also depends on the provenance of the
+    /// execution.
     pub fn verifies(&self, challenge: Uuid, count: u32) -> bool {
         if self.protocol != NVIDIA_PROBE_PROTOCOL
             || self.challenge != challenge

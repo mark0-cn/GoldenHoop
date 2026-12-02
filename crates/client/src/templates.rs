@@ -100,6 +100,8 @@ fn page(
     Ok(())
 }
 impl Client {
+    /// Request a sandbox from the exact published version in `request`. Follow the returned
+    /// operation and any startup execution.
     pub async fn allocate_template_version(
         &self,
         template: Uuid,
@@ -125,6 +127,8 @@ impl Client {
         Ok(value)
     }
 
+    /// Look up the template version, recorded digest, operation, and startup execution for a
+    /// target sandbox.
     pub async fn template_allocation(&self, target: Uuid) -> Result<TemplateAllocation> {
         identity(target)?;
         let value: TemplateAllocation = self
@@ -134,6 +138,8 @@ impl Client {
         Ok(value)
     }
 
+    /// Create a named catalog entry. Use [`Client::publish_template_version`] to attach a
+    /// snapshot-backed version.
     pub async fn create_template(
         &self,
         request: &CreateTemplate,
@@ -163,12 +169,15 @@ impl Client {
         }
         Ok(value)
     }
+    /// Read the catalog entry for one template, including the current version ID when available.
     pub async fn template(&self, id: Uuid) -> Result<Template> {
         identity(id)?;
         let value: Template = self.get(&format!("v1/templates/{id}")).await?;
         catalog(&value, Some(id))?;
         Ok(value)
     }
+    /// Read a page of templates in ID order. Use `limit` from 1 to 1000 and continue with the
+    /// returned cursor.
     pub async fn list_templates(&self, after: Option<Uuid>, limit: u32) -> Result<TemplatePage> {
         let value: TemplatePage = self
             .get(&page_path("v1/templates".into(), after, limit)?)
@@ -184,6 +193,10 @@ impl Client {
         )?;
         Ok(value)
     }
+    /// Submit a frozen template definition and snapshot as a new version.
+    ///
+    /// Set the expected current version in the request to guard concurrent updates.
+    /// Check the returned operation and version's state before allocating sandboxes.
     pub async fn publish_template_version(
         &self,
         id: Uuid,
@@ -224,6 +237,8 @@ impl Client {
         }
         Ok(value)
     }
+    /// Read one version of the specified template, including its pinned snapshot, defaults, and
+    /// publication state.
     pub async fn template_version(&self, id: Uuid, version_id: Uuid) -> Result<TemplateVersion> {
         identity(id)?;
         identity(version_id)?;
@@ -233,6 +248,8 @@ impl Client {
         version(&value, id, Some(version_id))?;
         Ok(value)
     }
+    /// Read a template's versions in ID order. Use `limit` from 1 to 1000 and pass the returned
+    /// cursor to continue.
     pub async fn list_template_versions(
         &self,
         id: Uuid,
@@ -258,6 +275,7 @@ impl Client {
         )?;
         Ok(value)
     }
+    /// Request retirement of a template catalog entry and return the operation to follow.
     pub async fn retire_template(&self, id: Uuid, key: &str) -> Result<Operation> {
         identity(id)?;
         let value: Operation = Self::json(
@@ -273,6 +291,8 @@ impl Client {
         operation(&value, id, None)?;
         Ok(value)
     }
+    /// Clear the current-version pointer if it names this version and request retirement.
+    /// Follow the operation to confirm collection.
     pub async fn retire_template_version(
         &self,
         id: Uuid,

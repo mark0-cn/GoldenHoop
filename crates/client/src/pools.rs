@@ -3,6 +3,8 @@ use super::*;
 const PATH: &str = "v1/sandbox-pools";
 
 impl Client {
+    /// Create a pool that maintains idle sandboxes from a common template. Check
+    /// [`SandboxPool::ready`] for available members.
     pub async fn create_pool(&self, request: &CreateSandboxPool, key: &str) -> Result<SandboxPool> {
         let encode =
             |spec| serde_json::to_value(spec).map_err(|_| Error::Protocol("invalid pool template"));
@@ -19,10 +21,12 @@ impl Client {
         Ok(pool)
     }
 
+    /// Read a pool's current count of ready, starting, and collecting members.
     pub async fn pool(&self, id: Uuid) -> Result<SandboxPool> {
         check_pool(self.get(&format!("{PATH}/{id}")).await?, Some(id), false)
     }
 
+    /// Page through sandbox pools in ID order. Continue with the returned `next_cursor`.
     pub async fn pools(&self, after: Option<Uuid>, limit: u32) -> Result<SandboxPoolPage> {
         let mut path = format!("{PATH}?limit={limit}");
         if let Some(after) = after {
@@ -54,6 +58,8 @@ impl Client {
         })
     }
 
+    /// Claim an idle sandbox. Replaying `key` returns the original allocation; query
+    /// [`Client::sandbox`] for its current state.
     pub async fn claim_pool(&self, id: Uuid, key: &str) -> Result<SandboxPoolClaim> {
         let response = self
             .send(
@@ -79,6 +85,8 @@ impl Client {
         Ok(claim)
     }
 
+    /// Stop new claims and request collection of the pool's unclaimed sandboxes. Claimed
+    /// sandboxes belong to their callers.
     pub async fn retire_pool(&self, id: Uuid, key: &str) -> Result<SandboxPool> {
         let reply = self
             .send(Method::DELETE, &format!("{PATH}/{id}"), None, Some(key))
