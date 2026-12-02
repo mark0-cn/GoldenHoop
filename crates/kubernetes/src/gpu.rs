@@ -10,6 +10,9 @@ pub(crate) const NVIDIA_POOL_LABEL: &str =
 pub(crate) const NVIDIA_POOL_VALUE: &str = "true";
 
 /// Administrator opt-in for the pinned gVisor RuntimeClass and its NVIDIA pool.
+///
+/// Physical NVIDIA GPU acceptance was pending at the M6 merge. The opt-in is
+/// for validation until the release gate has verified a signed hardware report.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct GvisorNvidia {

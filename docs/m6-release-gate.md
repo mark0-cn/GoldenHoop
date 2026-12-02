@@ -78,6 +78,7 @@ Match that commit against `GOLDENHOOP-RELEASE.json` and the
 by the manifest, the installation scope and the benchmark before making
 a support or performance claim.
 
+Merging the M6 source to `main` does not attest to NVIDIA hardware acceptance.
 Stable v1 and later also require the [signed NVIDIA lab evidence](kubernetes-gpu.md#signed-evidence-for-release)
 for the same candidate archive and the same M6 run and attempt. Pass the
 packed receipt as `nvidia_evidence` to the Linux release workflow. The
