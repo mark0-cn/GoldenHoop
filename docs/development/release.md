@@ -81,6 +81,14 @@ gh workflow run release-linux.yml --ref main -f stage_run=<passing-m6-run>
 gh workflow run release-linux.yml --ref main -f stage_run=<passing-m6-run> -f publish=true
 ```
 
+For an Alpha already on `main`, a maintainer can opt in to publication
+when dispatching M6. A failed stage or a change to `main` prevents
+publication from that run. Stable releases still use the manual path.
+
+```sh
+gh workflow run stage-acceptance.yml --ref main -f milestone=m6 -f publish_alpha=true
+```
+
 The workflow binds the two tested archives, the stage report and the raw
 benchmark to the version in `Cargo.toml` and to the notes in
 `docs/releases/<version>.md`. The published tag points to the accepted

@@ -1,5 +1,9 @@
 name: GoldenHoop Linux release
 on:
+  workflow_run:
+    workflows: [Stage acceptance]
+    branches: [main]
+    types: [completed]
   workflow_dispatch:
     inputs:
       stage_run:
@@ -24,6 +28,16 @@ concurrency:
 
 jobs:
   verify:
+    # Only a maintainer's explicit opt-in on the same, still-current main
+    # revision may start publication from a successful stage.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'workflow_dispatch' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_sha == github.sha &&
+       github.event.workflow_run.display_title == 'M6 acceptance and Alpha publication')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -50,11 +64,17 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.11'
+      - name: Keep automatic publication limited to an Alpha
+        if: github.event_name == 'workflow_run'
+        shell: bash
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]
       - name: Require the successful run and identify its exact release archives
         id: inspect
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_STAGE_RUN: ${{ inputs.stage_run }}
+          RELEASE_STAGE_RUN: ${{ inputs.stage_run || github.event.workflow_run.id }}
         run: |
           python3 -B tests/m6_release.py inspect --stage-run "$RELEASE_STAGE_RUN" \
             --incoming "$GH_RELEASE_ROOT/incoming" --index "$GH_RELEASE_ROOT/index.json" >> "$GITHUB_OUTPUT"
@@ -63,7 +83,7 @@ jobs:
           artifact-ids: ${{ steps.inspect.outputs.download_ids }}
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          run-id: ${{ inputs.stage_run }}
+          run-id: ${{ inputs.stage_run || github.event.workflow_run.id }}
           path: ${{ steps.directory.outputs.path }}/incoming
       - name: Verify the report, archive members, benchmark and release notes
         id: prepare
@@ -100,7 +120,7 @@ jobs:
           test ! -e "$root"
 
   publish:
-    if: inputs.publish
+    if: inputs.publish || github.event_name == 'workflow_run'
     needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 25
