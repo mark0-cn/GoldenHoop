@@ -1,6 +1,5 @@
 name: Firecracker durable Rust rootfs inspector parent
 on:
-  workflow_dispatch:
   workflow_call:
 permissions:
   contents: read

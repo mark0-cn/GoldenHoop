@@ -1,6 +1,5 @@
 name: Firecracker public prepared-image memory continuation
 on:
-  workflow_dispatch:
   workflow_call:
 permissions:
   contents: read

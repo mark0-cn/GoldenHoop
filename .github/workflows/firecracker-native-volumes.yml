@@ -1,24 +1,5 @@
 name: Firecracker configured native data-volume boots
 on:
-  push:
-    branches:
-      - 'codex/m6-installation-*'
-    paths:
-      - 'tests/firecracker_installed_volume_manager.py'
-      - 'tests/firecracker_public_volume_contract.py'
-      - 'crates/firecracker/src/lifecycle/installation/**'
-      - '.github/workflows/firecracker-native-volumes.yml'
-  workflow_dispatch:
-    inputs:
-      scope:
-        description: Native volume acceptance scope
-        type: choice
-        options:
-          - full
-          - public
-          - installed
-          - installed-upgrade
-        default: full
   workflow_call:
     inputs:
       scope:
@@ -39,11 +20,11 @@ env:
   M4_BUILDER: goldenhoop-native-volume-builder:${{ github.run_id }}-${{ github.run_attempt }}
   M4_LEGACY_VOLUME_SOURCE: 8cd6820eae018027e276aaca21e24757ebb1cf42
   PREVIOUS_MANAGER_SOURCE: 85761d5e1ed5bcc7075ef0b823aa5f192eb52d70
-  M4_TEST_SCOPE: ${{ inputs.scope || (github.event_name == 'push' && 'installed-upgrade') || 'full' }}
+  M4_TEST_SCOPE: ${{ inputs.scope }}
 jobs:
   kvm:
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ (inputs.scope == 'installed-upgrade' || inputs.installation_bundle || github.event_name == 'push') && 70 || 45 }}
+    timeout-minutes: ${{ (inputs.scope == 'installed-upgrade' || inputs.installation_bundle) && 70 || 45 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable

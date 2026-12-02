@@ -162,7 +162,7 @@ manager IPC, content inspection or KVM guest acceptance is claimed here.
 The full M0-M6 roadmap remains unchanged, including independent template
 allocation/startup, volumes, combined M4 acceptance and M5-M6.
 
-The separate [native catalog workflow](../.github/workflows/firecracker-template-catalog.yml)
+The `template / catalog` case in [Focused checks](development/verification.md#choose-a-ci-run)
 has a [source-bound fixture preflight](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-public-catalog-native-refined-preflight.json):
 nine catalog cases plus the retained six basic guest groups. It drives the public
 API/SDK/CLI through native machine refusal, original pin publication, current

@@ -1,15 +1,5 @@
 name: Network boundary contract
 on:
-  workflow_dispatch:
-    inputs:
-      creation_only:
-        description: Run only the full five-level public creation/recovery contract
-        type: boolean
-        default: false
-      credential_only:
-        description: Run only production credential broker and native convergence
-        type: boolean
-        default: false
   workflow_call:
     inputs:
       creation_only:
@@ -18,13 +8,10 @@ on:
       credential_only:
         type: boolean
         default: false
-      workspace_validated_in_stage:
-        type: boolean
-        default: false
 permissions:
   contents: read
 env:
-  VALIDATE_WORKSPACE: ${{ inputs.workspace_validated_in_stage && '0' || '1' }}
+  VALIDATE_WORKSPACE: '0'
 jobs:
   host-netfilter:
     if: ${{ !inputs.creation_only && !inputs.credential_only }}

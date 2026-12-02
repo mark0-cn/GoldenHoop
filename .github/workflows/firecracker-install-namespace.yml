@@ -1,16 +1,6 @@
 name: Firecracker installed mount namespace
 on:
-  workflow_dispatch:
   workflow_call:
-  push:
-    paths:
-      - '.github/workflows/firecracker-install-namespace.yml'
-      - 'crates/firecracker/src/lifecycle/installation.rs'
-      - 'crates/firecracker/src/lifecycle/installation/**'
-      - 'crates/firecracker/src/lifecycle/driver/drain.rs'
-      - 'crates/firecracker/examples/installation_namespace.rs'
-      - 'packaging/systemd/goldenhoop-firecracker@.service'
-      - 'tests/firecracker_install_mount_namespace.py'
 permissions:
   contents: read
 jobs:
