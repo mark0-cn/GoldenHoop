@@ -47,7 +47,7 @@ jobs:
       package: ${{ steps.plan.outputs.package }}
       installed: ${{ steps.plan.outputs.installed }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Build the test matrix
@@ -72,7 +72,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.checks) }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-software
@@ -134,7 +134,7 @@ jobs:
       CI_GUEST_IMAGE: goldenhoop-ci-guest:${{ github.run_id }}-${{ github.run_attempt }}
       CI_INSPECTOR_IMAGE: goldenhoop-ci-inspector:${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-guest-build
@@ -155,7 +155,7 @@ jobs:
       CI_GUEST_IMAGE: goldenhoop-ci-guest:${{ github.run_id }}-${{ github.run_attempt }}
       CI_INSPECTOR_IMAGE: goldenhoop-ci-inspector:${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-guest
@@ -179,7 +179,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.package) }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-installation
@@ -205,7 +205,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.installed) }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-cluster
@@ -243,7 +243,7 @@ jobs:
       CI_CASES: ${{ inputs.cases || '[]' }}
       CI_SOFTWARE: ${{ inputs.software || 'all' }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Allocate an owned evidence directory
