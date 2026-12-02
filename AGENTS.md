@@ -1,13 +1,16 @@
-# Engineering requirements
+# GoldenHoop engineering rules
 
-- Preserve the historical scope in docs/roadmap.md. Name new work and acceptance by capability and publish versions by version number.
 - Keep production code in Rust, except the Python SDK and workload dependencies.
-- Never advertise an unavailable or unimplemented capability. Never fall back to a weaker runtime.
-- A process launch or stream EOF is not execution success. A failed operation is not completed cleanup.
-- Do not place host secrets, daemon sockets, or API credentials inside a workload.
-- Use actual runtime observations for recovery and cleanup evidence.
-- Scope Docker resources with GoldenHoop ownership labels. Never delete unrelated resources.
-- Clean task-owned temporary files, containers and failed-run leftovers promptly, including failure paths. Verify their absence; retain source, useful development caches and validation evidence.
-- Run cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings, and cargo test --workspace for Rust changes.
-- Real-backend tests are separate release gates. Skipped hardware tests must remain unverified.
-- Keep docs/progress.md current with concrete implementation and validation evidence.
+- Report unavailable or unimplemented capabilities explicitly. Never fall back to a weaker runtime.
+- Keep host secrets, daemon sockets, and API credentials out of workloads.
+- Require a successful execution result; process launch or stream EOF is insufficient. Confirm
+  recovery and completed cleanup from actual runtime observations, including after failures.
+- Label Docker resources with GoldenHoop ownership. On success or failure, promptly remove only
+  verified task-owned temporary files, containers, and other leftovers. Confirm their absence
+  and retain source, useful caches, and validation evidence.
+- Choose checks using [Contributing](CONTRIBUTING.md) and the [verification guide](docs/development/verification.md).
+  Run the matching focused check for runtime and installation changes. Reserve stage acceptance
+  for milestones and release candidates. Keep skipped or unavailable real-backend and hardware
+  checks marked unverified.
+- When a substantial runtime or integration problem arises, inspect comparable open-source
+  implementations and fixes early. Verify the chosen approach locally.
