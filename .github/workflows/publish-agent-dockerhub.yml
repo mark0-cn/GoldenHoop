@@ -1,0 +1,119 @@
+name: Publish the accepted agent image to Docker Hub
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Already published GoldenHoop release tag
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+    secrets:
+      DOCKERHUB_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+  attestations: read
+
+concurrency:
+  group: dockerhub-agent-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      HUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+    steps:
+      - name: Match the published release and its attested image
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
+          [[ "$HUB_NAMESPACE" =~ ^[a-z0-9][a-z0-9_-]{1,62}$ ]]
+          scratch=$(mktemp -d "$RUNNER_TEMP/gh-dockerhub-agent.XXXXXXXX")
+          echo "GH_DOCKERHUB_SCRATCH=$scratch" >> "$GITHUB_ENV"
+          curl --fail --silent --show-error --retry 3 --max-time 30 \
+            "https://hub.docker.com/v2/namespaces/$HUB_NAMESPACE/repositories/goldenhoop" |
+            jq -e --arg namespace "$HUB_NAMESPACE" '.namespace == $namespace and .name == "goldenhoop" and .is_private == false' >/dev/null
+          image=goldenhoop-agent-linux-amd64.tar.gz
+          receipt=GOLDENHOOP-DISTRIBUTION.json
+          manifest="$scratch/GOLDENHOOP-RELEASE.json"
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft | grep -Fx false
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$scratch" \
+            --pattern GOLDENHOOP-RELEASE.json --pattern "$image" --pattern "$receipt"
+          gh attestation verify "$manifest" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-linux.yml" --source-ref refs/heads/main
+          revision=$(jq -er --arg tag "$RELEASE_TAG" 'select(.format == 2 and .tag == $tag) | .source_commit' "$manifest")
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq '.object | select(.type == "commit") | .sha')" = "$revision"
+          for file in "$image" "$receipt"; do
+            digest=$(jq -er --arg file "$file" '.files[$file].sha256' "$manifest")
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+            printf '%s  %s\n' "$digest" "$scratch/$file" | sha256sum --check
+          done
+          id=$(jq -er --arg revision "$revision" 'select(.source_commit == $revision and .cleanup == "complete") | .image_id' "$scratch/$receipt")
+          [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "GH_DOCKERHUB_IMAGE=$id" >> "$GITHUB_ENV"
+      - name: Promote the exact image and verify the public digest
+        shell: bash
+        env:
+          HUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          HUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo="docker.io/$HUB_NAMESPACE/goldenhoop"
+          ref="$repo:$RELEASE_TAG"
+          id=$GH_DOCKERHUB_IMAGE
+          hub_token=${HUB_TOKEN:-}
+          unset HUB_TOKEN
+          check_image() {
+            docker buildx imagetools inspect --raw "$1" | jq -e --arg id "$id" '.config.digest == $id' >/dev/null
+          }
+          status=$(curl --silent --show-error --retry 3 --max-time 30 --output /dev/null --write-out '%{http_code}' \
+            "https://hub.docker.com/v2/namespaces/$HUB_NAMESPACE/repositories/goldenhoop/tags/$RELEASE_TAG")
+          case "$status" in
+            200) check_image "$ref" ;;
+            404)
+              : "${HUB_USERNAME:?Set DOCKERHUB_USERNAME}" "${hub_token:?Set DOCKERHUB_TOKEN}"
+              if docker image inspect "$id" >/dev/null 2>&1; then
+                echo 'The release image is already present in the runner; refusing to replace or remove it' >&2
+                exit 1
+              fi
+              echo "GH_DOCKERHUB_LOAD_STARTED=1" >> "$GITHUB_ENV"
+              docker image load --input "$GH_DOCKERHUB_SCRATCH/goldenhoop-agent-linux-amd64.tar.gz"
+              test "$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$id")" = "$id linux/amd64"
+              export DOCKER_CONFIG="$GH_DOCKERHUB_SCRATCH/docker"
+              mkdir -m 700 "$DOCKER_CONFIG"
+              printf '%s\n' "$hub_token" | docker login docker.io --username "$HUB_USERNAME" --password-stdin
+              unset hub_token
+              docker tag "$id" "$ref"
+              docker push "$ref"
+              unset DOCKER_CONFIG
+              ;;
+            *) echo "Docker Hub tag lookup returned HTTP $status" >&2; exit 1 ;;
+          esac
+          digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$ref" | jq -er .digest)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          check_image "$repo@$digest"
+          printf 'Published agent: `%s`\n\nPull exact image: `docker pull %s@%s`\n' "$ref" "$repo" "$digest" >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove the image and staging created by this job
+        if: always() && env.GH_DOCKERHUB_SCRATCH != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=$(realpath -- "$GH_DOCKERHUB_SCRATCH")
+          [[ "$scratch" == "$(realpath -- "$RUNNER_TEMP")"/gh-dockerhub-agent.???????? && ! -L "$GH_DOCKERHUB_SCRATCH" ]]
+          trap 'rm -rf -- "$scratch"' EXIT
+          if [[ "${GH_DOCKERHUB_LOAD_STARTED:-}" == 1 ]] && docker image inspect "$GH_DOCKERHUB_IMAGE" >/dev/null 2>&1; then
+            docker image rm --force "$GH_DOCKERHUB_IMAGE"
+          fi
