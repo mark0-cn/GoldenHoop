@@ -6,10 +6,10 @@ Use Rust 1.99 or newer, Python 3.11 or newer, and Git. In a Python virtual
 environment, install the SDK and its dependencies with
 `python -m pip install ./sdk/python`. From the repository root run
 `python -B scripts/check.py` for the same basic checks as CI, or pass
-`docs`, `rust`, or `python` to run a subset. PR checks select the suites
-that match the changed files. For a runtime or install change, run the matching
-[focused check](docs/development/verification.md) on the
-branch. Run stage acceptance when accepting a milestone or preparing a release.
+`docs`, `rust`, or `python` to run a subset. PR CI automatically selects suites
+that match the changed files, including real backend and installation checks.
+The [verification guide](docs/development/verification.md) explains what runs
+on a PR, in the weekly regression, and before a release.
 
 Use focused commits. Include the behavior changed, meaningful validation, and material limitations. Add a real-runtime regression when a boundary depends on the runtime.
 

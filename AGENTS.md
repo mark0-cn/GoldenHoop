@@ -9,8 +9,8 @@
   verified task-owned temporary files, containers, and other leftovers. Confirm their absence
   and retain source, useful caches, and validation evidence.
 - Choose checks using [Contributing](CONTRIBUTING.md) and the [verification guide](docs/development/verification.md).
-  Run the matching focused check for runtime and installation changes. Reserve stage acceptance
-  for milestones and release candidates. Keep skipped or unavailable real-backend and hardware
-  checks marked unverified.
+  Verify that PR CI ran the relevant real backend and installation checks. The weekly regression
+  and release acceptance cover the broader matrix. Keep skipped or unavailable backend and
+  hardware checks marked unverified.
 - When a substantial runtime or integration problem arises, inspect comparable open-source
   implementations and fixes early. Verify the chosen approach locally.
