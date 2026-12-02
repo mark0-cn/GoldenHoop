@@ -1,31 +1,72 @@
 # GoldenHoop
 
-[English](README.md) · [快速开始](docs/quickstart.zh-CN.md) · [文档](docs/README.md) · [发布版本](https://github.com/mark0-cn/GoldenHoop/releases)
+[English](README.md)
 
-GoldenHoop 是一个可自托管的 AI Agent 沙箱。它给 Agent 分配独立的 Linux
-工作环境，让 Agent 通过 HTTP API、命令行或 Rust／Python SDK 执行命令、读写文件。
+**在自己的基础设施上，为 AI Agent 提供独立的 Linux 工作环境。**
 
-每个沙箱都可以设置资源上限和有效期。默认配置下，沙箱没有网络访问权限。
-实际可用功能取决于所选运行时及其配置。
+GoldenHoop 是用 Rust 编写的沙箱服务。Agent 可以通过 HTTP API、命令行或 Python、Rust SDK
+执行命令和读写文件。
 
-## 跑第一条命令
+[快速开始](docs/quickstart.zh-CN.md) · [SDK](docs/clients.md) · [示例](docs/examples.zh-CN.md) · [Kubernetes](docs/kubernetes-installation.md) · [文档](docs/README.md) · [发布版本](https://github.com/mark0-cn/GoldenHoop/releases)
 
-按 [Docker 快速开始](docs/quickstart.zh-CN.md)在 Linux 主机上启动演示。服务启动后，
-创建一个沙箱、执行命令，再删除它：
+## 功能
 
-```bash
-sandbox_id=$(goldenhoop create --profile local-runc-dev --image debian:bookworm-slim --ttl 300 | jq -er '.sandbox.id')
-goldenhoop exec "$sandbox_id" -- /bin/echo 'Hello from GoldenHoop'
-goldenhoop delete "$sandbox_id"
+| 功能 | 能做什么 |
+| --- | --- |
+| [命令和文件](docs/clients.md) | 给 Agent 分配工作目录，设置资源上限和有效期。 |
+| [网络控制](docs/network-policy.md) | 默认关闭网络；在支持的 profile 上按需配置访问。 |
+| [运行时配置](docs/runtime-capabilities.md) | 在单机或 Kubernetes 上部署，按主机条件选择隔离运行时。 |
+| [保留执行结果](docs/artifacts.md) | 配置制品存储后，删除沙箱也能保留所需文件。 |
+
+<a name="跑第一条命令"></a>
+
+## 快速开始
+
+按[快速开始](docs/quickstart.zh-CN.md)启动本机服务并安装同版 Python SDK。把下面的代码保存为演示目录中的
+`quickstart.py`，在原终端执行 `"$demo/venv/bin/python" "$demo/quickstart.py"`。
+Docker 开发模式用于运行本机的可信任务。
+
+```python
+import os
+
+from goldenhoop import Client, Command, CreateSandbox
+
+with Client(
+    os.environ["GOLDENHOOP_ENDPOINT"],
+    os.environ["GOLDENHOOP_API_TOKEN"],
+) as client:
+    spec = CreateSandbox("local-runc-dev", "debian:bookworm-slim", ttl_seconds=300)
+    with client.lease(spec) as sandbox:
+        sandbox_id = sandbox.id
+        message = b"Hello from GoldenHoop\n"
+        client.write_file(sandbox_id, "hello.txt", message)
+
+        result = client.run(sandbox_id, Command(["/bin/cat", "/workspace/hello.txt"]))
+        if result.execution["state"] != "succeeded" or result.stdout != message:
+            raise RuntimeError("The sandbox command did not return the expected output")
+        if client.read_file(sandbox_id, "hello.txt") != message:
+            raise RuntimeError("The sandbox file did not match")
+        print(result.stdout.decode(), end="")
+
+    record = client.sandbox(sandbox_id)
+    if record["state"] != "terminated" or record["cleanup"] != "complete":
+        raise RuntimeError(f"Cleanup has not completed for sandbox {sandbox_id}")
+    print("Sandbox cleanup: complete")
 ```
 
-命令会输出 `Hello from GoldenHoop`。Docker 开发模式用于运行本机的可信任务。
+示例会输出 `Hello from GoldenHoop` 和 `Sandbox cleanup: complete`。
 
-## 接入已有服务
+## 示例
 
-有服务地址和 API 令牌后，可通过[命令行](docs/clients.md#cli)、
-[Python SDK](docs/clients.md#python)、[Rust SDK](docs/clients.md#rust)
-或 [HTTP API](docs/control.md#rest-surface)接入。
+[查看场景示例](docs/examples.zh-CN.md)，了解如何运行一次任务、在删除沙箱后保留输出，或使用能保留状态的 Python 上下文。
+
+<a name="接入已有服务"></a>
+
+## SDK 和命令行
+
+GoldenHoop 提供 [Python SDK](docs/clients.md#python)、[Rust SDK](docs/clients.md#rust)、
+[命令行](docs/clients.md#cli)和 [HTTP API](docs/control.md#rest-surface)。
+接入已有服务时，使用该服务的地址和你的 API 令牌。
 
 ## 部署 GoldenHoop
 

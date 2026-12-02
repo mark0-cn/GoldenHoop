@@ -1,35 +1,76 @@
 # GoldenHoop
 
-[简体中文](README.zh-CN.md) · [Quickstart](docs/quickstart.md) · [Documentation](docs/README.md) · [Releases](https://github.com/mark0-cn/GoldenHoop/releases)
+[简体中文](README.zh-CN.md)
 
-GoldenHoop is a self-hosted sandbox for AI agents. Give an agent its own
-Linux workspace so it can run commands and read or write files through an
-HTTP API, a CLI, or the Rust and Python SDKs.
+**Run AI agents in isolated Linux workspaces on your own infrastructure.**
 
-Set resource limits and an expiration time for each sandbox. Sandboxes
-start without network access in the default setup. Available features
-depend on the runtime and its configuration.
+GoldenHoop is a sandbox service written in Rust. Agents can execute
+commands and exchange files through an HTTP API, a CLI, or the
+Python and Rust SDKs.
 
-## Run your first command
+[Quick Start](docs/quickstart.md) · [SDKs](docs/clients.md) · [Examples](docs/examples.md) · [Kubernetes](docs/kubernetes-installation.md) · [Documentation](docs/README.md) · [Releases](https://github.com/mark0-cn/GoldenHoop/releases)
 
-Follow the [Docker quickstart](docs/quickstart.md) to start the service on
-a Linux host. With the demo running, create a sandbox, run a command, and
-delete it:
+## Features
 
-```bash
-sandbox_id=$(goldenhoop create --profile local-runc-dev --image debian:bookworm-slim --ttl 300 | jq -er '.sandbox.id')
-goldenhoop exec "$sandbox_id" -- /bin/echo 'Hello from GoldenHoop'
-goldenhoop delete "$sandbox_id"
+| Feature | What it lets you do |
+| --- | --- |
+| [Commands and files](docs/clients.md) | Give an agent a workspace with resource limits and an expiration time. |
+| [Network controls](docs/network-policy.md) | Start with networking disabled by default and configure access on profiles that support it. |
+| [Runtime profiles](docs/runtime-capabilities.md) | Run locally or deploy on Kubernetes with an isolation runtime that fits your host. |
+| [Retained artifacts](docs/artifacts.md) | Keep a result after the sandbox is removed when artifact storage is configured. |
+
+<a name="run-your-first-command"></a>
+
+## Getting started
+
+Follow the [Quick Start](docs/quickstart.md) to start the local service
+and install its matching Python SDK. Save this as `quickstart.py` in the
+demo directory and run `"$demo/venv/bin/python" "$demo/quickstart.py"` in
+the same shell. The Docker development profile is for trusted local
+workloads.
+
+```python
+import os
+
+from goldenhoop import Client, Command, CreateSandbox
+
+with Client(
+    os.environ["GOLDENHOOP_ENDPOINT"],
+    os.environ["GOLDENHOOP_API_TOKEN"],
+) as client:
+    spec = CreateSandbox("local-runc-dev", "debian:bookworm-slim", ttl_seconds=300)
+    with client.lease(spec) as sandbox:
+        sandbox_id = sandbox.id
+        message = b"Hello from GoldenHoop\n"
+        client.write_file(sandbox_id, "hello.txt", message)
+
+        result = client.run(sandbox_id, Command(["/bin/cat", "/workspace/hello.txt"]))
+        if result.execution["state"] != "succeeded" or result.stdout != message:
+            raise RuntimeError("The sandbox command did not return the expected output")
+        if client.read_file(sandbox_id, "hello.txt") != message:
+            raise RuntimeError("The sandbox file did not match")
+        print(result.stdout.decode(), end="")
+
+    record = client.sandbox(sandbox_id)
+    if record["state"] != "terminated" or record["cleanup"] != "complete":
+        raise RuntimeError(f"Cleanup has not completed for sandbox {sandbox_id}")
+    print("Sandbox cleanup: complete")
 ```
 
-The command prints `Hello from GoldenHoop`. Use the Docker development
-profile for trusted local workloads.
+The example prints `Hello from GoldenHoop` and `Sandbox cleanup: complete`.
 
-## Connect to an existing service
+## Examples
 
-Have a service URL and an API token? Connect with the
-[CLI](docs/clients.md#cli), [Python SDK](docs/clients.md#python),
-[Rust SDK](docs/clients.md#rust), or [HTTP API](docs/control.md#rest-surface).
+[Browse the examples](docs/examples.md) to run a one-off task, keep its
+output after deletion, or use a stateful Python context.
+
+<a name="connect-to-an-existing-service"></a>
+
+## SDKs and CLI
+
+Use the [Python SDK](docs/clients.md#python), [Rust SDK](docs/clients.md#rust),
+[CLI](docs/clients.md#cli), or [HTTP API](docs/control.md#rest-surface).
+For an existing service, use its URL and your API token.
 
 ## Deploy GoldenHoop
 
