@@ -15,6 +15,10 @@ use tokio_rustls::rustls::{
 use x509_parser::prelude::{FromDer, X509Certificate};
 use zeroize::Zeroizing;
 
+/// PEM certificate and its private signing key for a provisioned credential CA.
+///
+/// Serialization includes the private key. Only distribute [`CertificateAuthority::public_pem`]
+/// to a sandbox.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CaMaterial {
@@ -22,6 +26,7 @@ pub struct CaMaterial {
     pub signing_key: Secret,
 }
 
+/// Validated signing authority for the broker's workload-facing TLS connections.
 pub struct CertificateAuthority {
     issuer: Issuer<'static, KeyPair>,
     certificate_pem: String,
@@ -30,7 +35,14 @@ pub struct CertificateAuthority {
 }
 
 impl CertificateAuthority {
-    /// Explicit provisioning operation; do not call as a missing-key fallback.
+    /// Generate new self-signed CA material for explicit provisioning.
+    ///
+    /// Persist the private material before distributing its public certificate.
+    /// Replacing a missing key would invalidate the existing sandbox trust chain.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorCode::Internal`] if key generation or signing fails.
     pub fn generate() -> Result<CaMaterial, ApiError> {
         let key = KeyPair::generate()
             .map_err(|_| error(ErrorCode::Internal, "cannot generate private credential CA"))?;
@@ -53,6 +65,11 @@ impl CertificateAuthority {
         })
     }
 
+    /// Open provisioned material after checking certificate validity, CA usage and matching key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorCode::Forbidden`] for malformed, expired, unusable or mismatched material.
     pub fn open(material: CaMaterial) -> Result<Self, ApiError> {
         if material.certificate_pem.len() > 16 * 1024 {
             return Err(error(ErrorCode::Forbidden, "invalid credential CA"));
@@ -98,10 +115,19 @@ impl CertificateAuthority {
         })
     }
 
+    /// Return the public certificate that a sandbox can install as its broker trust anchor.
     pub fn public_pem(&self) -> &str {
         &self.certificate_pem
     }
 
+    /// Issue a fresh host-specific leaf and configure HTTP/2 and HTTP/1.1 for the incoming TLS connection.
+    ///
+    /// The leaf expires within one day and never later than the CA. The caller must
+    /// validate socket ownership independently of this server configuration.
+    ///
+    /// # Errors
+    ///
+    /// Fails on an invalid host, an expired CA, or a key generation or signing error.
     pub fn server_config(&self, host: &str) -> Result<Arc<rustls::ServerConfig>, ApiError> {
         let host = canonical_host(host)?;
         let now = time::OffsetDateTime::now_utc();

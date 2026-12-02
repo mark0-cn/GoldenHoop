@@ -1,10 +1,46 @@
-//! Bounded network policy syntax and canonical targets. This performs no DNS,
-//! packet admission, credential lookup or runtime capability advertisement.
+//! Compile GoldenHoop network policies and evaluate candidate destinations.
+//!
+//! Start with the service's [`NetworkPolicy`]. Compile each user policy with
+//! [`Policy::compile`], then give those layers and the operator's [`Overlays`]
+//! to a [`Model`]. A [`Decision`] explains which rule or default applied.
+//! Installing the policy and enforcing it on traffic are the runtime's responsibility.
+//!
+//! # Evaluate an address
+//!
+//! This policy allows TCP port 443 in one subnet. The same port on UDP still
+//! follows the default deny rule.
+//!
+//! ```
+//! use goldenhoop_policy::{Model, Overlays, Packet, Policy, Transport};
+//! use goldenhoop_protocol::{NetworkAction, NetworkPolicy, NetworkRule};
+//! use std::net::IpAddr;
+//!
+//! let policy = Policy::compile(&NetworkPolicy {
+//!     default_action: NetworkAction::Deny,
+//!     rules: vec![NetworkRule {
+//!         destination: "192.0.2.0/24".into(),
+//!         ports: vec![443],
+//!         action: NetworkAction::Allow,
+//!     }],
+//! })?;
+//! let model = Model::new(vec![policy], Overlays::default())?;
+//! let address = IpAddr::from([192, 0, 2, 7]);
+//! let tcp = Packet::new(address, Transport::Tcp, Some(443))?;
+//! let udp = Packet::new(address, Transport::Udp, Some(443))?;
+//! assert_eq!(model.address_candidate(&tcp).action, NetworkAction::Allow);
+//! assert_eq!(model.address_candidate(&udp).action, NetworkAction::Deny);
+//! # Ok::<(), goldenhoop_protocol::ApiError>(())
+//! ```
+//!
+//! Use [`Model::dns_candidate`] to evaluate a name before resolution. An
+//! allowed name alone does not authorize a connection to an IP address.
 use goldenhoop_protocol::{ApiError, ErrorCode, NetworkAction, NetworkPolicy};
 use ipnet::IpNet;
 use std::{collections::BTreeSet, net::IpAddr};
 
+/// Maximum rules in one user policy or one operator allow or deny list.
 pub const MAX_RULES: usize = 256;
+/// Maximum submitted port entries in one rule, counted before deduplication.
 pub const MAX_PORTS_PER_RULE: usize = 256;
 const MAX_TARGET_BYTES: usize = 1024;
 
@@ -15,10 +51,17 @@ fn invalid(message: &'static str) -> ApiError {
     ApiError::new(ErrorCode::InvalidRequest, message)
 }
 
+/// A canonical ASCII DNS name, suitable for equality and label-boundary comparisons.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Domain(String);
 
 impl Domain {
+    /// Normalize a DNS name using IDNA and remove an optional trailing root dot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorCode::InvalidRequest`] for invalid labels, names outside
+    /// the length limits, or a final label that could be parsed as a numeric address.
     pub fn parse(value: &str) -> Result<Self, ApiError> {
         if value.is_empty()
             || value.len() > MAX_TARGET_BYTES
@@ -63,11 +106,13 @@ impl Domain {
         Ok(Self(ascii.to_owned()))
     }
 
+    /// Borrow the canonical spelling, without a trailing root dot.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// DNS label-boundary matching only; this establishes no name/address trust.
+    /// Return whether this name is a strict descendant of `base` at a DNS label boundary.
+    /// A name compares false against itself.
     pub fn is_subdomain_of(&self, base: &Self) -> bool {
         self.0
             .strip_suffix(&base.0)
@@ -75,16 +120,27 @@ impl Domain {
     }
 }
 
+/// A parsed destination expression used by a [`Rule`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Destination {
+    /// The `*` target, matching names or addresses subject to the rule's port restriction.
     Any,
     Address(IpAddr),
     Network(IpNet),
+    /// Only the exact canonical DNS name.
     Domain(Domain),
+    /// Descendants of the base domain (`*.example.org` excludes `example.org`).
     Subdomains(Domain),
 }
 
 impl Destination {
+    /// Parse a wildcard, DNS name, IP address, or network prefix from a policy.
+    /// IPv4-mapped IPv6 addresses and mapped network prefixes are normalized to IPv4.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorCode::InvalidRequest`] for an invalid target, including
+    /// CIDRs with host bits set or names rejected by [`Domain::parse`].
     pub fn parse(value: &str) -> Result<Self, ApiError> {
         if value.is_empty()
             || value.len() > MAX_TARGET_BYTES
@@ -129,10 +185,10 @@ impl Destination {
     }
 }
 
+/// A compiled destination, port restriction and action in the input rule order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
     destination: Destination,
-    /// A nonempty set qualifies TCP only. Empty means unqualified transport.
     ports: BTreeSet<u16>,
     action: NetworkAction,
 }
@@ -141,6 +197,8 @@ impl Rule {
     pub fn destination(&self) -> &Destination {
         &self.destination
     }
+    /// Return the destination ports that qualify this rule, in sorted order. A nonempty set matches
+    /// only TCP on these destination ports. An empty set imposes no transport restriction.
     pub fn ports(&self) -> &BTreeSet<u16> {
         &self.ports
     }
@@ -149,6 +207,7 @@ impl Rule {
     }
 }
 
+/// A validated user policy layer. Use [`Model`] to evaluate it with its ancestors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Policy {
     default_action: NetworkAction,
@@ -156,6 +215,14 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// Validate every rule and canonicalize its target and port set.
+    /// Nonempty port lists are valid only with IP, CIDR, or `*` targets.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorCode::QuotaExceeded`] for more than [`MAX_RULES`] rules
+    /// or [`MAX_PORTS_PER_RULE`] port entries per rule. Invalid targets,
+    /// port zero, and port-qualified domain rules return [`ErrorCode::InvalidRequest`].
     pub fn compile(value: &NetworkPolicy) -> Result<Self, ApiError> {
         if value.rules.len() > MAX_RULES {
             return Err(ApiError::new(
@@ -197,9 +264,11 @@ impl Policy {
         })
     }
 
+    /// Return the action for a candidate with no matching rule in this layer.
     pub fn default_action(&self) -> NetworkAction {
         self.default_action
     }
+    /// Borrow the rules in the order used for [`DecisionOrigin`] indices.
     pub fn rules(&self) -> &[Rule] {
         &self.rules
     }

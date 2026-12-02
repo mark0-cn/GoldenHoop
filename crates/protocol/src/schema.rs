@@ -108,6 +108,8 @@ use utoipa::OpenApi;
 )))]
 struct Contract;
 
+/// Build the OpenAPI document containing the shared domain schemas. The HTTP service adds its
+/// routes separately.
 pub fn domain_schema() -> utoipa::openapi::OpenApi {
     Contract::openapi()
 }

@@ -4,14 +4,26 @@ use futures_util::{Stream, StreamExt};
 
 use super::*;
 
+/// A stream of sequenced execution events. Store each processed sequence to reconnect with
+/// [`Client::events`].
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<ExecutionEvent>> + Send>>;
+/// Terminal record and captured stdout/stderr for a command observed with [`Client::run`].
+/// Output may contain arbitrary binary data.
 pub struct RunOutput {
+    /// Terminal execution record. Check [`Execution::state`] for success and
+    /// [`Execution::output_truncated`] before using the output as complete.
     pub execution: Execution,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
 }
 
 impl Client {
+    /// Open the execution event stream after the supplied sequence, or from the beginning with
+    /// `None`.
+    ///
+    /// Events are checked for identity and contiguous sequence numbers. Save the last
+    /// processed sequence to reconnect. A clean end of this low-level stream alone
+    /// does not establish execution success; look for [`EventKind::Completed`].
     pub async fn events(&self, id: Uuid, after: Option<u64>) -> Result<EventStream> {
         let mut request = self
             .0
@@ -64,11 +76,31 @@ impl Client {
         Ok(Box::pin(stream))
     }
 
+    /// Start a command with a generated key and collect its output through completion.
+    ///
+    /// `Ok` includes failed or cancelled commands. Check [`RunOutput::execution`]
+    /// for [`ExecutionState::Succeeded`]. The sandbox stays open for further work.
+    ///
+    /// # Errors
+    ///
+    /// An [`Error::UncertainRequest`] supplies the key for [`Client::run_with_key`].
+    /// An [`Error::Observation`] or [`Error::Timeout`] supplies the accepted execution ID.
     pub async fn run(&self, sandbox: Uuid, command: &CommandSpec) -> Result<RunOutput> {
         let key = Uuid::new_v4().to_string();
         self.run_with_key(sandbox, command, &key).await
     }
 
+    /// Start or replay a command with `key` and collect its stdout, stderr, and terminal record.
+    ///
+    /// Reuse exactly the same sandbox, command, and key when the result of submission
+    /// is uncertain. Observation resumes from the last event cursor after a stream
+    /// interruption and requires explicit completion with confirmed execution cleanup.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UncertainRequest`] for ambiguous submission, [`Error::Observation`]
+    /// for observation failures, or [`Error::Timeout`] when the observation budget
+    /// (command timeout plus 60 seconds) expires.
     pub async fn run_with_key(
         &self,
         sandbox: Uuid,
@@ -137,17 +169,10 @@ impl Client {
                     EventKind::Completed => {
                         let execution: Execution = serde_json::from_value(event.data)
                             .map_err(|_| Error::Protocol("invalid completion result"))?;
-                        if execution.id != id
-                            || execution.sandbox_id != sandbox
-                            || !execution.state.is_terminal()
-                            || execution.cleanup != CleanupState::Complete
-                            || execution.state == ExecutionState::Succeeded
-                                && execution.exit_code != Some(0)
-                        {
-                            return Err(Error::Protocol(
-                                "completion lacks a matching terminal result and cleanup",
-                            ));
+                        if execution.id != id || execution.sandbox_id != sandbox {
+                            return Err(Error::Protocol("completion identity mismatch"));
                         }
+                        validate_terminal_execution(&execution)?;
                         return Ok(RunOutput {
                             execution,
                             stdout,

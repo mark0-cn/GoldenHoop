@@ -19,51 +19,75 @@ use std::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+/// An asynchronous HTTP body with per-chunk transport or authorization errors.
 pub type BodyStream = Pin<Box<dyn Stream<Item = Result<Bytes, ApiError>> + Send>>;
 
+/// Socket-derived identity and parsed HTTP target used for binding selection.
 #[derive(Clone)]
 pub struct RequestIdentity {
+    /// Sandbox identity established by the runtime adapter for the connection.
     pub sandbox_id: Uuid,
     pub scheme: Scheme,
+    /// Canonical authority hostname or IP literal. HTTP and TLS identities must agree.
     pub host: String,
+    /// Nonzero destination port verified from the socket.
     pub port: u16,
+    /// Original destination IP to which the outbound connection is pinned.
     pub destination: IpAddr,
+    /// TLS identity verified by the frontend for HTTPS, or `None` for HTTP.
     pub tls_server_name: Option<String>,
     pub method: Method,
+    /// Origin-form request target (absolute path and optional query).
     pub path_and_query: String,
 }
 
+/// Request-scoped authority to resolve one binding, subject to continued validation.
 #[derive(Debug, Clone)]
 pub struct CredentialGrant {
     pub binding: CredentialBinding,
+    /// Native packet-policy revision observed at admission.
     pub policy_revision: u64,
+    /// Credential snapshot generation that selected the binding.
     pub epoch: Uuid,
+    /// Correlation identity shared by this request's audit records.
     pub request_id: Uuid,
+    /// Native packet admission evidence. [`crate::SnapshotAuthority`] requires this to be present.
     pub packet: Option<crate::PacketWitness>,
 }
 
+/// An audit event observed during admission, dispatch or response streaming.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialOutcome {
+    /// The broker accepted the request identity and matching binding.
     Admitted,
     /// Durable authorization to attempt I/O; it is not delivery evidence.
     DispatchIntent,
     /// Historical spelling of a pre-dispatch intent, retained for old audit.
     UpstreamStarted,
+    /// The upstream returned HTTP headers. The body may still fail.
     UpstreamResponded {
         status: u16,
     },
+    /// The broker observed the end of the upstream response body.
     BodyCompleted,
     Revoked,
+    /// A transport failure left the upstream delivery or completion uncertain.
     DeliveryUnknown,
 }
 
+/// Trusted backend for binding selection, revocation checks, resolution and audit.
 #[async_trait]
 pub trait CredentialAuthority: Send + Sync {
     /// Requires current packet/DNS identity and exactly one matching binding.
     async fn admit(&self, request: &RequestIdentity) -> Result<CredentialGrant, ApiError>;
+    /// Revalidate the packet decision, credential generation and binding revision.
+    ///
+    /// Return an error as soon as any required evidence expires or can no longer be confirmed.
     async fn current(&self, grant: &CredentialGrant) -> Result<(), ApiError>;
+    /// Obtain the private credential for a still-current grant, rechecking it across asynchronous resolution.
     async fn resolve(&self, grant: &CredentialGrant) -> Result<Secret, ApiError>;
+    /// Persist the observed outcome for this grant. Dispatch requires acknowledgment of its intent.
     async fn record(
         &self,
         grant: &CredentialGrant,
@@ -71,17 +95,26 @@ pub trait CredentialAuthority: Send + Sync {
     ) -> Result<(), ApiError>;
 }
 
+/// Request accepted by a trusted runtime adapter for forwarding via [`Broker::forward`].
 pub struct BoundRequest {
     pub identity: RequestIdentity,
+    /// Incoming fields, checked against the verified authority and sanitized before forwarding.
     pub headers: HeaderMap,
     pub body: BodyStream,
 }
+/// Response headers and a fallible body stream returned after credentialed dispatch.
 pub struct BrokerResponse {
+    /// HTTP status returned by the upstream, including non-success statuses.
     pub status: StatusCode,
+    /// Upstream headers after removing hop-by-hop fields and known credential echoes.
     pub headers: HeaderMap,
+    /// Upstream application bytes. Poll through successful EOF to confirm completion.
     pub body: BodyStream,
 }
 
+/// HTTP credential injection and forwarding for requests admitted by a trusted authority.
+///
+/// Clones share a 32-request concurrency limit, held until response streams are dropped.
 #[derive(Clone)]
 pub struct Broker {
     authority: Arc<dyn CredentialAuthority>,
@@ -155,6 +188,7 @@ where
 }
 
 impl Broker {
+    /// Build a broker using the given authority and the default upstream TLS trust roots.
     pub fn new(authority: Arc<dyn CredentialAuthority>) -> Self {
         Self {
             authority,
@@ -162,11 +196,24 @@ impl Broker {
             requests: Arc::new(tokio::sync::Semaphore::new(32)),
         }
     }
+    /// Add an operator-provided certificate to the trust roots for outbound TLS connections.
     pub fn with_extra_trust(mut self, certificate: reqwest::Certificate) -> Self {
         self.extra_trust.push(certificate);
         self
     }
 
+    /// Authorize the request, inject its credential and send it to the bound upstream.
+    ///
+    /// Success returns the upstream HTTP status and headers, including error statuses.
+    /// Poll [`BrokerResponse::body`] through EOF and handle stream errors. Upstream
+    /// application bytes are forwarded without secret redaction, so the binding
+    /// must identify a trusted recipient. Dropping the response does not roll back dispatch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if admission, resolution, request limits or transport fail.
+    /// An uncertain upstream delivery is reported with `retryable = false`. Check the
+    /// audit record before deciding whether to repeat a request with side effects.
     pub async fn forward(&self, mut request: BoundRequest) -> Result<BrokerResponse, ApiError> {
         let permit = self.requests.clone().try_acquire_owned().map_err(|_| {
             error(

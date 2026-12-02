@@ -4,13 +4,17 @@ use goldenhoop_protocol::{ApiError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, net::IpAddr};
 
+/// Upstream transport required by a credential binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scheme {
+    /// Cleartext HTTP. An injected secret travels unencrypted on this connection.
     Http,
+    /// TLS-protected HTTP with the upstream server certificate verified.
     Https,
 }
 impl Scheme {
+    /// Return the lowercase URI scheme used to construct the upstream URL.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Http => "http",
@@ -19,44 +23,83 @@ impl Scheme {
     }
 }
 
+/// How the broker presents the resolved credential to the selected upstream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Injection {
+    /// Replace `Authorization` with a Bearer token.
     Bearer,
-    Basic { username: String },
-    Header { name: String },
+    /// Replace `Authorization` with HTTP Basic credentials using the secret as password.
+    Basic {
+        /// Username paired with the secret. A colon or control character is invalid.
+        username: String,
+    },
+    /// Replace a named end-to-end header with the raw secret value.
+    Header {
+        /// HTTP field name, normalized to lowercase by [`BindingSpec::canonicalize`].
+        name: String,
+    },
+    /// Apply the declared substitutions without adding a credential header.
     Placeholders,
 }
 
+/// The part of a request in which a placeholder may be replaced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SubstituteAt {
+    /// Replace text in the path using a percent-encoded secret.
     Path,
-    Query { name: String },
-    Header { name: String },
+    /// Replace text in matching decoded query values, then form-encode the query.
+    Query {
+        /// Exact, case-sensitive query parameter name. Repeated values are eligible.
+        name: String,
+    },
+    /// Replace text in each existing value of a named request header.
+    Header {
+        /// Case-insensitive HTTP field name. Transport and framing headers are reserved.
+        name: String,
+    },
+    /// Replace bytes in bodies of at most 1 MiB. Larger input bodies pass through unchanged.
     Body,
 }
 
+/// A literal marker and the single request location in which to replace it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Substitution {
+    /// Nonempty printable ASCII marker of at most 256 bytes, matched literally.
     pub placeholder: String,
     pub at: SubstituteAt,
 }
 
+/// Public matching and injection rules for one credential.
+///
+/// Call [`Self::canonicalize`] on user input before persisting or using it for matching.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BindingSpec {
     pub scheme: Scheme,
+    /// An exact DNS name or IP address without a scheme, port or wildcard.
     pub host: String,
+    /// Exact, nonzero upstream port, including when it is the scheme default.
     pub port: u16,
+    /// Allowed uppercase HTTP methods. `CONNECT` and `TRACE` are refused.
     pub methods: BTreeSet<String>,
+    /// Absolute path prefix matched on segment boundaries, excluding any query.
     pub path_prefix: String,
     pub injection: Injection,
+    /// Up to 32 ordered substitutions. Required for [`Injection::Placeholders`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub substitutions: Vec<Substitution>,
 }
 
+/// Normalize a bare host for exact equality across packet, TLS and HTTP identities.
+///
+/// IP literals use canonical address notation. DNS names follow [`Domain::parse`].
+///
+/// # Errors
+///
+/// Returns an error if the value is neither an IP literal nor an accepted DNS name.
 pub fn canonical_host(value: &str) -> Result<String, ApiError> {
     if let Ok(ip) = value.parse::<IpAddr>() {
         return Ok(ip.to_canonical().to_string());
@@ -64,9 +107,14 @@ pub fn canonical_host(value: &str) -> Result<String, ApiError> {
     Ok(Domain::parse(value)?.as_str().to_owned())
 }
 
-/// The broker refuses path forms whose interpretation can change between HTTP
-/// stacks. All bounded percent-decoding forms must stay within the same binding;
-/// dot segments, controls, backslashes and excessive nesting are refused.
+/// Validate the path portion of a request target across bounded percent-decoding passes.
+///
+/// A query is ignored. No normalized path is returned.
+///
+/// # Errors
+///
+/// Returns [`ErrorCode::Forbidden`] for malformed or ambiguous paths, including dot
+/// segments, control bytes, backslashes, invalid escapes and excessive nesting.
 pub fn canonical_path(value: &str) -> Result<(), ApiError> {
     path_forms(value).map(|_| ())
 }
@@ -120,6 +168,12 @@ fn path_forms(value: &str) -> Result<Vec<String>, ApiError> {
 }
 
 impl BindingSpec {
+    /// Validate a declaration, returning a copy with a canonical host and injection header name.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid paths, ports, methods, header names or substitutions, including
+    /// attempts to inject reserved transport headers and lists exceeding the allowed limits.
     pub fn canonicalize(&self) -> Result<Self, ApiError> {
         canonical_path(&self.path_prefix)?;
         if self.port == 0
@@ -247,6 +301,16 @@ impl BindingSpec {
         Ok(result)
     }
 
+    /// Test whether a canonicalized binding covers this request's origin, method and path.
+    ///
+    /// `/api` covers `/api` and `/api/items`, but not `/api2`. The query does not
+    /// participate in prefix matching. All accepted forms of percent-decoded paths
+    /// must match. Use [`Self::canonicalize`] before calling this method.
+    ///
+    /// # Errors
+    ///
+    /// An ambiguous or malformed path is an error. Host normalization can also fail.
+    /// A valid request outside the binding returns `Ok(false)`.
     pub fn matches(
         &self,
         scheme: Scheme,

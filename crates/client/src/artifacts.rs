@@ -2,6 +2,8 @@ use super::*;
 use sha2::{Digest, Sha256};
 
 impl Client {
+    /// Request capture of a workspace file into retained artifact storage. Wait on the returned
+    /// operation before downloading it.
     pub async fn create_artifact(
         &self,
         sandbox: Uuid,
@@ -33,6 +35,8 @@ impl Client {
         }
         Ok(value)
     }
+    /// Read retained artifact metadata, including lifecycle state, byte length, and digest when
+    /// available.
     pub async fn artifact(&self, id: Uuid) -> Result<Artifact> {
         let value: Artifact = self.get(&format!("v1/artifacts/{id}")).await?;
         if value.id != id {
@@ -40,6 +44,8 @@ impl Client {
         }
         Ok(value)
     }
+    /// Read a page of retained artifacts, optionally filtered by source sandbox. Resume from
+    /// the returned `next_cursor`.
     pub async fn list_artifacts(
         &self,
         sandbox: Option<Uuid>,
@@ -55,6 +61,8 @@ impl Client {
         }
         self.get(&path).await
     }
+    /// Request deletion of the retained artifact. Use [`Client::wait_operation`] to observe the
+    /// deletion outcome.
     pub async fn delete_artifact(&self, id: Uuid, key: &str) -> Result<Operation> {
         let value: Operation = Self::json(
             self.send(
@@ -73,6 +81,13 @@ impl Client {
         }
         Ok(value)
     }
+    /// Download an available artifact and verify its byte length and SHA-256 digest against its
+    /// metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Api`] if the artifact is unavailable, or [`Error::Protocol`]
+    /// for unexpected content, a digest or length mismatch, or a body larger than 16 MiB.
     pub async fn artifact_bytes(&self, id: Uuid) -> Result<Vec<u8>> {
         let metadata = self.artifact(id).await?;
         if metadata.state != ArtifactState::Available
@@ -107,7 +122,15 @@ impl Client {
         }
         Ok(bytes)
     }
-    /// Retained output; closing its source sandbox does not delete this artifact.
+    /// Capture a sandbox file and wait for the artifact to become available.
+    ///
+    /// The artifact survives sandbox termination. Use [`Client::delete_artifact`] when finished.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UncertainRequest`] provides a key to retry [`Client::create_artifact`].
+    /// [`Error::Artifact`] provides the ID to query if capture was accepted but its outcome is
+    /// uncertain.
     pub async fn capture_artifact(
         &self,
         sandbox: Uuid,

@@ -34,6 +34,11 @@ fn check_scope(value: &SandboxScope, id: Uuid) -> Result<()> {
 }
 
 impl Client {
+    /// Request a child sandbox within the parent's lifetime, resource reservation, and feature
+    /// limits.
+    ///
+    /// The returned creation operation tracks readiness. Use [`Client::isolated_lease`]
+    /// to wait for a running child and obtain a cleanup handle.
     pub async fn create_isolated_session(
         &self,
         parent: Uuid,
@@ -79,11 +84,13 @@ impl Client {
         }
         Ok(value)
     }
+    /// Read and validate the sandbox's parent, root, nesting depth, and reserved child resources.
     pub async fn sandbox_scope(&self, id: Uuid) -> Result<SandboxScope> {
         let value: SandboxScope = self.get(&format!("v1/sandboxes/{id}/scope")).await?;
         check_scope(&value, id)?;
         Ok(value)
     }
+    /// List direct children of `parent`, with `after` set to the previous page's `next_cursor`.
     pub async fn isolated_sessions(
         &self,
         parent: Uuid,
@@ -96,6 +103,12 @@ impl Client {
         }
         self.get(&path).await
     }
+    /// Create a child sandbox and wait for it to run. Close the returned lease to collect the child.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UncertainRequest`] supplies a key to retry [`Client::create_isolated_session`].
+    /// [`Error::Cleanup`] identifies a child whose failed setup could not be cleaned up.
     pub async fn isolated_lease(
         &self,
         parent: Uuid,
