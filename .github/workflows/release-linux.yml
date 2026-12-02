@@ -42,7 +42,7 @@ jobs:
       actions: write
       attestations: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -77,7 +77,7 @@ jobs:
       ready: ${{ steps.route.outputs.ready }}
       failed: ${{ steps.route.outputs.failed }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -116,7 +116,7 @@ jobs:
           root=$(mktemp -d "$RUNNER_TEMP/gh-release-verify.XXXXXXXX")
           echo "path=$root" >> "$GITHUB_OUTPUT"
           echo "GH_RELEASE_ROOT=$root" >> "$GITHUB_ENV"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -211,7 +211,7 @@ jobs:
           root=$(mktemp -d "$RUNNER_TEMP/gh-release-publish.XXXXXXXX")
           echo "path=$root" >> "$GITHUB_OUTPUT"
           echo "GH_PUBLISH_ROOT=$root" >> "$GITHUB_ENV"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -287,7 +287,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
       - name: Remove only the candidate ref owned by this request
