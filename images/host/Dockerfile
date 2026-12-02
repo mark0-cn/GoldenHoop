@@ -21,7 +21,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 # Trusted host service only. The administrator supplies its local daemon socket
 # and private state. No socket or host path is ever given to a source workload.
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 LABEL dev.goldenhoop.image-host="source-export-v1"
 COPY --from=build /goldenhoop-images /usr/local/bin/goldenhoop-images
 ENTRYPOINT ["/usr/local/bin/goldenhoop-images"]
