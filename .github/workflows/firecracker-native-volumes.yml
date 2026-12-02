@@ -18,8 +18,8 @@ env:
   M4_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
   M4_IMAGE: goldenhoop-native-volume-guest:${{ github.run_id }}-${{ github.run_attempt }}
   M4_BUILDER: goldenhoop-native-volume-builder:${{ github.run_id }}-${{ github.run_attempt }}
-  M4_LEGACY_VOLUME_SOURCE: 8cd6820eae018027e276aaca21e24757ebb1cf42
-  PREVIOUS_MANAGER_SOURCE: 85761d5e1ed5bcc7075ef0b823aa5f192eb52d70
+  M4_LEGACY_VOLUME_SOURCE: 21c17ae78f042876552cef715e644a116d849e41
+  PREVIOUS_MANAGER_SOURCE: bb9f10039c11e5a16acd9dc469c9df91e2ec3622
   M4_TEST_SCOPE: ${{ inputs.scope }}
 jobs:
   kvm:

@@ -13,4 +13,4 @@ For installation and SDK use, see the [user documentation](../README.md).
 
 [Project status](../progress.md) records what has passed. The [roadmap](../roadmap.md)
 defines the M0–M6 scope. For an old implementation note or run link, use the
-[previous documentation tree](https://github.com/mark0-cn/GoldenHoop/tree/d22cdb990116217247ffe43b8f883a42a0ccce6b/docs).
+[previous documentation tree](https://github.com/mark0-cn/GoldenHoop/tree/dd52799debc599c98d040f22080080a898cf4158/docs).

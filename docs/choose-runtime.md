@@ -28,7 +28,6 @@ unavailable, read its `reason` and check the worker configuration. GoldenHoop
 does not fall back to another runtime. Optional capabilities depend on the
 deployment passing their own checks; see the [capability matrix](runtime-capabilities.md).
 
-The published [v0.1.0-alpha.2](releases/0.1.0-alpha.2.md) covers the tested
-Linux x86-64 configurations and does not offer GPU support. The
-[NVIDIA path on `main`](kubernetes-gpu.md) is available for validation and
-has not passed physical hardware acceptance.
+Use the [runtime capability matrix](runtime-capabilities.md) for the tested
+Linux x86-64 configurations. NVIDIA on `main` still awaits physical acceptance;
+see [Kubernetes GPU](kubernetes-gpu.md) for its validation status.

@@ -24,5 +24,5 @@ PostgreSQL 调度日志。Firecracker 由节点管理器启动微虚拟机，这
 `availability` 为 `available`。若不可用，查看 `reason` 字段和 Worker 配置。
 GoldenHoop 不会降级到其他运行时。可选功能还需要通过各自的部署检查，详见[运行时能力表](runtime-capabilities.md)。
 
-已发布的 [v0.1.0-alpha.2](releases/0.1.0-alpha.2.md)覆盖测试过的 Linux x86-64 配置，
-不提供 GPU 支持。[`main` 上的 NVIDIA 接入](kubernetes-gpu.md)可供验证，尚未通过实机验收。
+已测试的 Linux x86-64 配置见[运行时能力矩阵](runtime-capabilities.md)。`main` 的 NVIDIA 路径尚未通过
+实机验收；验证状态见 [Kubernetes GPU](kubernetes-gpu.md)。

@@ -33,8 +33,8 @@ focused run; other areas and cases can run independently.
 | `rootfs` | `inspection`, `barrier`, `producer`, `inspector`, `coldboot`, `public`, `prepared` |
 | `template` | `catalog`, `pins`, `allocation`, `startup` |
 | `volume` | `kvm`, `public`, `format`, `backing`, `aliases` |
-| `kubernetes` | `gvisor`, `gvisor-volumes`, `kata`, `kata-public`, `firecracker`, `firecracker-public`, `install` |
-| `host` | `install`, `release`, `upgrade`, `published` (public Python, Rust and CLI Quickstart) |
+| `kubernetes` | `gvisor`, `gvisor-volumes`, `kata`, `kata-public`, `firecracker`, `firecracker-public`, `install`, `package` |
+| `host` | `install`, `release`, `upgrade`, `quickstart` (Python, Rust and CLI from source) |
 | `firecracker-install` | `volumes`, `upgrade`, `namespace`, `packaged` |
 | `sqlite` | `upgrade` |
 
@@ -64,10 +64,10 @@ attempts, stale source and unconfirmed collection fail the gate.
 
 | Stage | Scope of the historical result | Canonical record |
 | --- | --- | --- |
-| M3 | The tested Linux Docker runc-development and gVisor, policy and credential enforcement, and S3 baselines; seven jobs and 63 source-verified reports. | [Combined run](https://github.com/mark0-cn/GoldenHoop/actions/runs/45839996451) · [report](https://github.com/mark0-cn/GoldenHoop/blob/d22cdb990116217247ffe43b8f883a42a0ccce6b/docs/evidence/m3-native-45839996451-archive.json) · [summary](https://github.com/mark0-cn/GoldenHoop/blob/d22cdb990116217247ffe43b8f883a42a0ccce6b/docs/evidence/m3-stage-acceptance-final-summary.json) |
-| M4 | 28 required jobs and 91 reports. Real KVM guest and lifecycle recovery, prepared images, memory/rootfs, templates and volume capture/restore with retained runtime, network and S3 checks. | [Combined report](https://github.com/mark0-cn/GoldenHoop/blob/d22cdb990116217247ffe43b8f883a42a0ccce6b/docs/evidence/m4-stage-46451195398-report.json) · [verifier](../../tests/m4_stage_report.py) |
+| M3 | The tested Linux Docker runc-development and gVisor, policy and credential enforcement, and S3 baselines; seven jobs and 63 source-verified reports. | [Combined run](https://github.com/mark0-cn/GoldenHoop/actions/runs/45839996451) · [report](https://github.com/mark0-cn/GoldenHoop/blob/dd52799debc599c98d040f22080080a898cf4158/docs/evidence/m3-native-45839996451-archive.json) · [summary](https://github.com/mark0-cn/GoldenHoop/blob/dd52799debc599c98d040f22080080a898cf4158/docs/evidence/m3-stage-acceptance-final-summary.json) |
+| M4 | 28 required jobs and 91 reports. Real KVM guest and lifecycle recovery, prepared images, memory/rootfs, templates and volume capture/restore with retained runtime, network and S3 checks. | [Combined report](https://github.com/mark0-cn/GoldenHoop/blob/dd52799debc599c98d040f22080080a898cf4158/docs/evidence/m4-stage-46451195398-report.json) · [verifier](../../tests/m4_stage_report.py) |
 | M5 | Retained M4 plus actual cluster reports: gVisor public lifecycle and CSI, Kata QEMU, and private plus public Firecracker node paths. | [Verified report fixture](../../tests/fixtures/milestone-receipts/m5-stage-46636319506-verified.json) · [verifier](../../tests/m5_stage_report.py) |
-| M6 | Packaged runtime, installation, upgrade, SDK compatibility and benchmark checks for Alpha 2. | [Candidate run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46806726710) · [published report](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-alpha.2/m6-stage-report.json) |
+| M6 | Packaged runtime, installation, upgrade, SDK compatibility and benchmark checks for Alpha 2. | [Candidate run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46806726710) (historical) |
 
 The [roadmap](../roadmap.md) defines the complete scope. The
 [runtime matrix](../runtime-capabilities.md) distinguishes platform tests

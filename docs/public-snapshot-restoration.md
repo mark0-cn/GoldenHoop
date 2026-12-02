@@ -111,7 +111,7 @@ durable acceptance. Default waiting requires an observed Running target.
 
 SQLite migration, reopen, routing, authorization, loopback transport, CLI startup
 and native closure files can be checked locally. VM and agent observations in the
-worker fixtures are synthetic. The separate [actual public KVM gate](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-public-memory-acceptance-summary.json)
+worker fixtures are synthetic. The separate [actual public KVM gate](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-public-memory-acceptance-summary.json)
 passes14 groups/399 inputs/Complete atbfd6992 on the configured baseline: actual
 RAM/disk continuation, capability probing, exact new-target grants, manager
 SIGKILL/worker reconnect, explicit completion/cancellation and positive VM/object
@@ -129,15 +129,15 @@ Concurrent restoration and native validation-slot pressure also require real
 acceptance: temporary capacity pressure should preserve the original pending
 target and recovery key rather than consume its one-use continuation.
 
-The final [Windows workspace report](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-snapshot-restore-validation-windows-final.json)
-passes325 Rust and36 SDK tests. The [GNU-root workspace report](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-snapshot-restore-validation-linux-final.json)
+The final [Windows workspace report](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-restore-validation-windows-final.json)
+passes325 Rust and36 SDK tests. The [GNU-root workspace report](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-restore-validation-linux-final.json)
 passes449 executions and the images-service release build. Formatting and strict
 all-target workspace clippy pass on those same391 inputs. Focused Windows36,
-GNU-root44 and SDK36 also pass on that map. The [diagnosis](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-snapshot-restore-development-diagnosis.json)
+GNU-root44 and SDK36 also pass on that map. The [diagnosis](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-restore-development-diagnosis.json)
 preserves the initial test-premise failures and the corrected draft authorization
 design; the final source preserves M3 exact grants.
-The [musl report](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-snapshot-restore-validation-musl.json) passes21 scoped
+The [musl report](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-restore-validation-musl.json) passes21 scoped
 tests, strict firecracker/init all-target clippy and four static component release
-builds on that same391-input map. The [implementation summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-snapshot-restore-implementation-summary.json)
+builds on that same391-input map. The [implementation summary](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-restore-implementation-summary.json)
 records all final checks, five positively collected check tags and the one
 automatically blocked failed-test directory whose absence remains unverified.

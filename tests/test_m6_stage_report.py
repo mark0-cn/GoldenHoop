@@ -6,6 +6,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from m6_stage_report import Archive, HOST, HOST_BIN, HOST_FILES, file_sha, read_archive
 from m6_stage_report import verify_host, verify_namespace, verify_retained
@@ -59,11 +60,13 @@ class ReleaseEvidence(unittest.TestCase):
     def test_runtime_proofs_refuse_changed_binary_and_unreleased_namespace(self):
         upgrade = archived("m6-installed-sqlite-version-upgrade-46639697702.json")["raw_report"]
         candidate = Archive(HOST + ".tar.gz", "unused", upgrade["candidate_files_sha256"])
-        verify_host("host-upgrade", upgrade, candidate)
-        crossed = deepcopy(upgrade)
-        crossed["candidate_services"]["binary_sha256"] = upgrade["baseline_binary_sha256"]
-        with self.assertRaisesRegex(ValueError, "upgrade executable identity differs"):
-            verify_host("host-upgrade", crossed, candidate)
+        # The archived evidence binds to its original, pre-rewrite revision.
+        with patch("m6_stage_report.HOST_BASELINE", upgrade["baseline_source"]):
+            verify_host("host-upgrade", upgrade, candidate)
+            crossed = deepcopy(upgrade)
+            crossed["candidate_services"]["binary_sha256"] = upgrade["baseline_binary_sha256"]
+            with self.assertRaisesRegex(ValueError, "upgrade executable identity differs"):
+                verify_host("host-upgrade", crossed, candidate)
 
         namespace = archived("m6-explicit-namespace-retirement-46621955391.json")
         verify_namespace(namespace)

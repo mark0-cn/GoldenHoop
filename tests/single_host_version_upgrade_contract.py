@@ -20,7 +20,7 @@ from single_host_install_contract import API, ARTIFACTS, BIN, CFG, REPO, STATE, 
 from single_host_install_contract import Install, absent, digest, record_file, text
 
 
-BASELINE = 'dc4a263a4be00a7456a02911f14e927c36972f9a'
+BASELINE = '40cf9eb7b18b48330749566cff857c152911ba46'
 DAEMON = BIN / 'goldenhoopd'
 DATABASE = STATE / 'control.db'
 LEGACY_BOOTSTRAP = BIN / 'fixture-legacy-bootstrap'

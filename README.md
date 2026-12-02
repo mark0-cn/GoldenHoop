@@ -64,7 +64,7 @@ with Client(
 ### Rust
 
 [Set up the Cargo project](docs/quickstart-rust.md#create-the-cargo-project)
-with the Rust SDK from the same release. Save the code below as
+with the Rust SDK from the same checkout. Save the code below as
 `$demo/rust-quickstart/src/main.rs` and run
 `cargo run --quiet --manifest-path "$demo/rust-quickstart/Cargo.toml"`.
 
@@ -140,9 +140,8 @@ For an existing service, use its URL and your API token.
 the isolation you need. The guide links to the installation steps for
 Docker with gVisor, Firecracker on a KVM host, and Kubernetes.
 
-The published [Alpha](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.2)
-targets Linux x86-64 execution hosts and does not offer GPU support.
-The NVIDIA path on `main` has not passed hardware acceptance.
+Build from source to try GoldenHoop on Linux x86-64. The NVIDIA path on
+`main` has not passed hardware acceptance.
 
 ## Contribute
 

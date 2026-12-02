@@ -118,16 +118,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Build the worker and pull the backends and released agent
+      - name: Build the worker and agent from this checkout and pull the fixtures
+        shell: bash
         run: |
           set -euo pipefail
           cargo build --locked -p goldenhoop-control --features postgres-metadata --bin goldenhoopd
           docker pull postgres:17-bookworm
           docker pull rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
-          digest=$(jq -er '[.published[] | .agent_manifest // empty] | last | select(test("^sha256:[a-f0-9]{64}$"))' packaging/releases.json)
-          agent="hlmark0/goldenhoop@$digest"
-          docker pull --platform linux/amd64 "$agent"
-          printf 'TEST_AGENT=%s\n' "$(docker image inspect --format '{{.Id}}' "$agent")" >> "$GITHUB_ENV"
+          agent="goldenhoop-storage-agent:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker build --build-arg VALIDATE_WORKSPACE=0 --label "dev.goldenhoop.test=$agent" \
+            -f images/agent/Dockerfile -t "$agent" .
+          printf 'TEST_AGENT=%s\nTEST_AGENT_TAG=%s\n' "$(docker image inspect --format '{{.Id}}' "$agent")" "$agent" >> "$GITHUB_ENV"
           docker pull debian:bookworm-slim
       - name: Restore a backup and check replay, retained bytes and cleanup
         run: python3 -B tests/postgres_metadata_contract.py --binary target/debug/goldenhoopd --work-dir .test-work --image debian:bookworm-slim --agent-image "$TEST_AGENT" --recovery
@@ -138,3 +139,7 @@ jobs:
           test -z "$(docker ps -aq --filter label=dev.goldenhoop.installation)"
           test -z "$(docker ps -aq --filter label=dev.goldenhoop.test-postgres)"
           test -z "$(docker volume ls -q --filter label=dev.goldenhoop.installation)"
+          if [[ -n "${TEST_AGENT_TAG:-}" ]]; then
+            [[ "$(docker image inspect --format '{{index .Config.Labels "dev.goldenhoop.test"}}' "$TEST_AGENT_TAG")" == "$TEST_AGENT_TAG" ]]
+            docker image rm "$TEST_AGENT_TAG"
+          fi

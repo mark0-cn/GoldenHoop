@@ -60,7 +60,7 @@ with Client(
 
 ### Rust
 
-按[指南创建 Cargo 项目](docs/quickstart-rust.zh-CN.md#创建-cargo-项目)，使用与服务同版的 Rust SDK。
+按[指南创建 Cargo 项目](docs/quickstart-rust.zh-CN.md#创建-cargo-项目)，使用与服务来自同一份源码的 Rust SDK。
 将下方代码保存为 `$demo/rust-quickstart/src/main.rs`，然后运行
 `cargo run --quiet --manifest-path "$demo/rust-quickstart/Cargo.toml"`。
 
@@ -133,8 +133,7 @@ GoldenHoop 提供 [Python SDK](docs/clients.md#python)、[Rust SDK](docs/clients
 [按环境和隔离需求选择运行时](docs/choose-runtime.zh-CN.md)。选型页会带你前往对应的安装指南：
 单机 Docker 配合 gVisor、KVM 主机上的 Firecracker，或 Kubernetes 集群。
 
-已发布的 [Alpha 版](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.2)
-面向 Linux x86-64 执行主机，不提供 GPU 支持。`main` 上的 NVIDIA 接入尚未通过实机验收。
+目前可在 Linux x86-64 主机上从源码构建试用。`main` 上的 NVIDIA 接入尚未通过实机验收。
 
 ## 参与贡献
 

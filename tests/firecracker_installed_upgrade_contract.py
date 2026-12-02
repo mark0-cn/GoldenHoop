@@ -13,7 +13,7 @@ from kubernetes_gvisor_stage import KindFixture, call, digest_file
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BASELINE = "85761d5e1ed5bcc7075ef0b823aa5f192eb52d70"
+BASELINE = "bb9f10039c11e5a16acd9dc469c9df91e2ec3622"
 UNIT = "packaging/systemd/goldenhoop-firecracker@.service"
 
 

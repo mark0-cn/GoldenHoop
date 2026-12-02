@@ -28,10 +28,21 @@ workload namespace and choose one profile per installation.
 
 ## Install and configure
 
-### Verify the release bundle
+<a name="verify-the-release-bundle"></a>
 
-Download `goldenhoop-kubernetes-linux-amd64.tar.gz` and its `.sha256` file
-from the [release](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.2).
+### Verify the installation bundle
+
+Use the Linux x86-64 bundle for the exact revision you want to deploy.
+While releases are paused, a maintainer can build it from source in Actions:
+
+```sh
+gh workflow run focused-checks.yml --ref main -f area=kubernetes -f case=package
+gh run download <passing-run-id> -n goldenhoop-kubernetes-linux-amd64-candidate
+```
+
+The [package workflow](../.github/workflows/kubernetes-package.yml) lists
+the build commands for Linux if you need to build it locally.
+The download includes `goldenhoop-kubernetes-linux-amd64.tar.gz` and its SHA-256 file.
 The bundle supplies the Linux x86-64 control and guest programs, guest
 image recipe, init configuration and SQL schemas. It also ships the
 image tool and unit for the [standalone native Firecracker installation](firecracker-installation.md).

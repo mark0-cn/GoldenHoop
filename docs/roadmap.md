@@ -2,11 +2,11 @@
 
 The objective is the complete platform described in design.md. An early milestone does not redefine v1.0 completion.
 
-M0-M3 have accepted evidence for the tested Linux runc-development/gVisor profiles and retained S3-compatible regression. [M3 Stage acceptance](https://github.com/mark0-cn/GoldenHoop/blob/d22cdb990116217247ffe43b8f883a42a0ccce6b/docs/evidence/m3-native-45839996451-archive.json) passed seven jobs and 63 source-verified reports. [M4 Stage acceptance](https://github.com/mark0-cn/GoldenHoop/blob/d22cdb990116217247ffe43b8f883a42a0ccce6b/docs/evidence/m4-stage-46451195398-report.json) passed 28 required jobs and 91 source-verified reports for Firecracker/KVM and the retained runtime, network and storage contracts. [M5 Stage acceptance](../tests/fixtures/milestone-receipts/m5-stage-46636319506-verified.json) added five real Kubernetes reports and passed the retained stage on `eb8588d`.
+M0-M3 have accepted evidence for the tested Linux runc-development/gVisor profiles and retained S3-compatible regression. [M3 Stage acceptance](https://github.com/mark0-cn/GoldenHoop/blob/dd52799debc599c98d040f22080080a898cf4158/docs/evidence/m3-native-45839996451-archive.json) passed seven jobs and 63 source-verified reports. [M4 Stage acceptance](https://github.com/mark0-cn/GoldenHoop/blob/dd52799debc599c98d040f22080080a898cf4158/docs/evidence/m4-stage-46451195398-report.json) passed 28 required jobs and 91 source-verified reports for Firecracker/KVM and the retained runtime, network and storage contracts. [M5 Stage acceptance](../tests/fixtures/milestone-receipts/m5-stage-46636319506-verified.json) added five real Kubernetes reports and passed the retained stage on `eb8588d`.
 
 [M6 Stage acceptance](https://github.com/mark0-cn/GoldenHoop/actions/runs/46806726710)
-passed for `01a19d3`. The [Linux v0.1.0-alpha.2 prerelease](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.2)
-publishes the packages and report from that revision.
+passed for the original Alpha 2 candidate. Its downloads have been withdrawn;
+this run remains historical acceptance evidence.
 NVIDIA GPU physical acceptance is pending and remains a stable v1.0
 release gate.
 

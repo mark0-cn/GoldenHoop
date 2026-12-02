@@ -68,7 +68,7 @@ For direct streaming use `with contextlib.closing(client.events(id)) as events` 
 
 ## CLI
 
-Use `bin/goldenhoop` from the [Linux release bundle](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.2), build with `cargo build -p goldenhoop-cli`, or install with `cargo install --path crates/cli`. Set `GOLDENHOOP_API_TOKEN` and optionally `GOLDENHOOP_ENDPOINT` in the client environment.
+Build with `cargo build --locked -p goldenhoop-cli`, or install with `cargo install --locked --path crates/cli`. Set `GOLDENHOOP_API_TOKEN` and optionally `GOLDENHOOP_ENDPOINT` in the client environment.
 
 ```text
 goldenhoop profiles
@@ -165,7 +165,7 @@ python -B tests/api_contract.py --binary target/debug/goldenhoopd --rust-client 
 
 Use `runsc` only on a real gVisor host. `--clients-only` isolates client debugging and is not a complete API contract pass. All four clients capture output, close the source sandbox, verify retained bytes and explicitly delete the artifact. The harness confirms removal of its labeled containers, volumes, service processes and temporary directory on failure as well as success. Protocol regressions separately exercise premature EOF, partial-frame reconnect, sequence validation, deadline handling and artifact digest mismatch; these do not establish a runtime isolation boundary.
 
-Public code contexts and all four client loops pass on actual [gVisor](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/ci-45393987529/agent-runsc/api-runsc.json), [runc](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/ci-45393987529/agent-runc/api-runc.json) and [S3-compatible storage](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/ci-45393987398/api-s3/api-s3.json), with owned resources and temporary files collected.
+Public code contexts and all four client loops pass on actual [gVisor](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/ci-45393987529/agent-runsc/api-runsc.json), [runc](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/ci-45393987529/agent-runc/api-runc.json) and [S3-compatible storage](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/ci-45393987398/api-s3/api-s3.json), with owned resources and temporary files collected.
 
 
 ## Isolated child sandboxes

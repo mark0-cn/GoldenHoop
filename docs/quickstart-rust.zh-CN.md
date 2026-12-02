@@ -11,14 +11,10 @@
 
 ## 创建 Cargo 项目
 
-把同版的四个 SDK 包下载到演示目录。Cargo 仍会照常下载外部依赖。
+使用与运行中的服务来自同一份源码的 Rust 客户端。
 
 ```bash
-mkdir -p "$demo/crates" "$demo/rust-quickstart/src"
-for package in goldenhoop-client goldenhoop-credentials goldenhoop-policy goldenhoop-protocol; do
-  asset="$package-${release#v}.crate"
-  fetch_asset "$asset" && tar -xzf "$demo/download/$asset" -C "$demo/crates" || break
-done
+mkdir -p "$demo/rust-quickstart/src"
 ```
 
 将下面的配置保存为 `$demo/rust-quickstart/Cargo.toml`：
@@ -31,14 +27,8 @@ edition = "2024"
 rust-version = "1.99"
 
 [dependencies]
-goldenhoop-client = "=0.1.0-alpha.2"
+goldenhoop-client = { path = "../source/crates/client" }
 tokio = { version = "1.54", features = ["macros", "rt"] }
-
-[patch.crates-io]
-goldenhoop-client = { path = "../crates/goldenhoop-client-0.1.0-alpha.2" }
-goldenhoop-credentials = { path = "../crates/goldenhoop-credentials-0.1.0-alpha.2" }
-goldenhoop-policy = { path = "../crates/goldenhoop-policy-0.1.0-alpha.2" }
-goldenhoop-protocol = { path = "../crates/goldenhoop-protocol-0.1.0-alpha.2" }
 ```
 
 ## 创建并使用沙箱

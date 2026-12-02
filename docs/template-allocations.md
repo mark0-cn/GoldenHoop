@@ -1,9 +1,9 @@
 # Allocation from immutable template versions
 
-[Actual public allocation is accepted at652a0de](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-allocation-native-acceptance.json).
-[KVM run46226607177](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-allocation-native-46226607177-archive.json)
+[Actual public allocation is accepted at652a0de](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-template-allocation-native-acceptance.json).
+[KVM run46226607177](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-template-allocation-native-46226607177-archive.json)
 passes19 groups on491 Git-exact inputs, including all466 frozen software inputs.
-[Main CI1013 Rust/86 SDK](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-allocation-admission-main-ci-46226501343.json)
+[Main CI1013 Rust/86 SDK](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-template-allocation-admission-main-ci-46226501343.json)
 passes at the same source. Two explicit old/current-version targets preserve
 their exact defaults, copy receipts and operations through an unacknowledged
 copy/retirement barrier, lost original worker reply, all-pin/source GC and
@@ -12,11 +12,11 @@ commands and exact Python/Rust CLI retry pass. Seven generations, three target
 references, three disks, five pins, both original targets and provider/fixture
 objects have positive collection.
 
-The [initial failure](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-allocation-native-46223960325-archive.json)
+The [initial failure](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-template-allocation-native-46223960325-archive.json)
 and Complete collection remain retained. Ordered admission respects the single
 nonblocking native content verifier; the original private503 cause remains
 unconfirmed. Bounded host-side exchange/worker errors now preserve diagnostics
-while public projections remain redacted. [Software validation](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-allocation-admission-local-validation.json)
+while public projections remain redacted. [Software validation](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-template-allocation-admission-local-validation.json)
 passes405 Windows Rust/43 SDK and205 GNU component tests, including public API
 transport through the actual authenticated Worker router.
 
@@ -95,7 +95,7 @@ The resource-lifetime principle follows the comparison with
 content must remain referenced while a future consumer still needs it. Native
 permanent closure requires its own acknowledgement rather than containerd's
 lease expiry behavior. The pinned upstream review is retained in
-[catalog probe diagnosis](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-catalog-probe-recovery-diagnosis.json).
+[catalog probe diagnosis](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-template-catalog-probe-recovery-diagnosis.json).
 
 Six store contracts exercise concurrent replay, allocation/retirement races,
 failure rollback, current-pointer changes, crossed copy receipts, corruption,

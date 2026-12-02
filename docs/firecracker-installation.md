@@ -184,18 +184,18 @@ start consumes the drain receipt before admitting work.
 
 ## Tested configurations
 
-The [dedicated Linux fixture](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m6-installed-mount-namespace-recovery-kind.json)
+The [dedicated Linux fixture](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m6-installed-mount-namespace-recovery-kind.json)
 passed with systemd 257 and an original private kernel mount. It
 confirmed the exact mount ID and data after both a hard process kill
 and an explicit stop/start. A different service without the descriptor
 and a non-namespace descriptor were refused. The fixture observed
 unmount and original descriptor release before disposing of its
-owned Kind node. The [installed manager's drain fixture](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m6-installed-drain-kind.json) separately
+owned Kind node. The [installed manager's drain fixture](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m6-installed-drain-kind.json) separately
 exercises refusal with an actual private mount and durable drain after
-that mount is gone. The [explicit retirement fixture](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m6-explicit-namespace-retirement-kind.json)
+that mount is gone. The [explicit retirement fixture](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m6-explicit-namespace-retirement-kind.json)
 also exercises a mount that appears after drain and observes actual
 descriptor release after the same request is retried. These fixtures ran
-without KVM workloads. The [two-version upgrade fixture](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m6-installed-supervisor-upgrade-kind.json)
+without KVM workloads. The [two-version upgrade fixture](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m6-installed-supervisor-upgrade-kind.json)
 also runs without KVM and checks the same descriptor, refusal, cancellation
 and restart from the intermediate configuration state. The
 [M6 gate](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/development/release.md) requires separate hardware evidence for

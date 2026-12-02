@@ -7,48 +7,32 @@ Docker's `runc` runtime for trusted workloads.
 [简体中文](quickstart.zh-CN.md) · [Rust Quick Start](quickstart-rust.md)
 
 **Before you start:** Use Ubuntu 24.04 on x86-64 with Docker Engine and a
-user who can run Docker commands. You'll need Bash, curl, jq, and
-OpenSSL. The release binaries require glibc 2.38 or newer. Leave localhost
-port `18080` free and run the commands in the same Bash shell. Use the published bundles on this host; no checkout or image build is needed.
+user who can run Docker commands. You'll need Bash, Git, curl, jq and OpenSSL. Install Rust with rustup and make sure a
+C compiler and linker are available (`build-essential` on Ubuntu). Leave
+localhost port `18080` free and run the commands in the same Bash shell.
 
 ## 1. Start the local service
 
 <a name="1-get-the-release-and-build-its-agent-image"></a>
 
-### Load the published host and agent packages
+### Build the host binaries and agent from source
 
-Download the verified host bundle and pull the agent from Docker Hub by
-digest. Continue after all commands succeed. For offline image loading and
-release signature verification, see the
-[Alpha 2 verification steps](releases/0.1.0-alpha.2.md#try-the-published-packages).
+This builds the API, CLI and Docker agent from the same checkout. Continue
+only after all commands succeed. For a different isolation runtime, see
+[Choose a runtime](choose-runtime.md).
 
 ```bash
-release=v0.1.0-alpha.2
-manifest_sha256=adaa234d8b98d18ee7cef116878d59a2a5f49d88cb7989c5823f8825062d147b
 demo=$(mktemp -d /tmp/goldenhoop-demo.XXXXXXXX)
-mkdir "$demo/download" "$demo/bundle"
-url="https://github.com/mark0-cn/GoldenHoop/releases/download/$release"
+git clone --no-local --depth 1 --no-tags \
+  "${GOLDENHOOP_QUICKSTART_SOURCE:-https://github.com/mark0-cn/GoldenHoop.git}" "$demo/source"
+(cd "$demo/source" && cargo build --locked --target-dir "$demo/target" \
+  -p goldenhoop-control --bin goldenhoopd -p goldenhoop-cli --bin goldenhoop)
 
-curl -fsSL --retry 2 --proto '=https' --proto-redir '=https' "$url/GOLDENHOOP-RELEASE.json" -o "$demo/download/GOLDENHOOP-RELEASE.json"
-printf '%s  %s\n' "$manifest_sha256" "$demo/download/GOLDENHOOP-RELEASE.json" | sha256sum --check
-
-fetch_asset() {
-  local name=$1 digest
-  printf '%s  %s\n' "$manifest_sha256" "$demo/download/GOLDENHOOP-RELEASE.json" | sha256sum --status --check &&
-    digest=$(jq -er --arg name "$name" '.files[$name].sha256 | select(test("^[a-f0-9]{64}$"))' \
-    "$demo/download/GOLDENHOOP-RELEASE.json") &&
-    curl -fsSL --retry 2 --proto '=https' --proto-redir '=https' "$url/$name" -o "$demo/download/$name" &&
-    printf '%s  %s\n' "$digest" "$demo/download/$name" | sha256sum --check
-}
-
-fetch_asset goldenhoop-host-linux-amd64.tar.gz &&
-  tar -xzf "$demo/download/goldenhoop-host-linux-amd64.tar.gz" -C "$demo/bundle" &&
-  (cd "$demo/bundle" && sha256sum --strict --check SHA256SUMS)
-
-agent_ref=hlmark0/goldenhoop@sha256:d7fbbfb632124bd3d403ae4e0cb05d1c6a49fb4069ede392be1b212946d8d8df
-docker pull --platform linux/amd64 "$agent_ref" &&
-  agent_image=$(docker image inspect --format '{{.Id}}' "$agent_ref") &&
-  docker pull debian:bookworm-slim
+agent_ref="goldenhoop-quickstart:${demo##*.}"
+docker build --build-arg VALIDATE_WORKSPACE=0 --label "dev.goldenhoop.quickstart=$demo" \
+  -f "$demo/source/images/agent/Dockerfile" -t "$agent_ref" "$demo/source"
+agent_image=$(docker image inspect --format '{{.Id}}' "$agent_ref")
+docker pull debian:bookworm-slim
 ```
 
 <a name="2-start-the-api-and-worker"></a>
@@ -60,7 +44,8 @@ sandboxes and uses a private SQLite database shared with the API.
 The demo's database, logs and artifacts stay in its temporary directory.
 
 ```bash
-export PATH="$demo/bundle/bin:$PATH"
+demo_original_path=$PATH
+export PATH="$demo/target/debug:$PATH"
 export GOLDENHOOP_API_TOKEN="$(openssl rand -hex 32)"
 export GOLDENHOOP_ENDPOINT=http://127.0.0.1:18080
 
@@ -93,13 +78,11 @@ Continue below for Python, or use the same service with the
 ## 2. Install the Python SDK
 
 Use Python 3.11 or newer with `venv` (`python3-venv` on Ubuntu).
-Install the verified wheel in a virtual environment inside the demo directory.
+Install the SDK from the same checkout into the demo's virtual environment.
 
 ```bash
-wheel=goldenhoop-0.1.0a2-py3-none-any.whl
-fetch_asset "$wheel" &&
-  python3 -m venv "$demo/venv" &&
-  "$demo/venv/bin/python" -m pip install "$demo/download/$wheel"
+python3 -m venv "$demo/venv" &&
+  "$demo/venv/bin/python" -m pip install "$demo/source/sdk/python"
 ```
 
 ## 3. Create and use a sandbox
@@ -171,8 +154,8 @@ worker and database in place so the worker can finish cleanup.
 ## Finish the demo
 
 After cleanup is complete, stop both processes and remove the files
-and volumes owned by this demo. The released agent and workload images
-stay in the Docker cache for reuse.
+and volumes owned by this demo. This removes the demo's agent image and
+keeps the shared workload image in Docker's cache.
 
 ```bash
 kill "$api_pid" "$worker_pid"
@@ -186,8 +169,13 @@ if [ -n "$installation_id" ]; then
     fi
   done
 fi
+if [ -n "$agent_ref" ] &&
+  [ "$(docker image inspect --format '{{index .Config.Labels "dev.goldenhoop.quickstart"}}' "$agent_ref" 2>/dev/null)" = "$demo" ]; then
+  docker image rm "$agent_ref"
+fi
+export PATH="$demo_original_path"
 case "$demo" in /tmp/goldenhoop-demo.????????) rm -rf -- "$demo";; esac
-unset GOLDENHOOP_API_TOKEN GOLDENHOOP_ENDPOINT
+unset GOLDENHOOP_API_TOKEN GOLDENHOOP_ENDPOINT demo_original_path
 ```
 
 Next: [explore examples](examples.md), [use the other clients](clients.md),

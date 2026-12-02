@@ -7,7 +7,7 @@ copy. It never switches the installed binary, changes the live database,
 or moves blobs or volume backings.
 
 The first checked format transition is schema 29 (the accepted M4
-revision `dc4a263a4be00a7456a02911f14e927c36972f9a`) to schema 31.
+revision `40cf9eb7b18b48330749566cff857c152911ba46`) to schema 31.
 This is a metadata preparation check, not a promise of compatibility
 between released packages. The full [release gate](development/release.md)
 also requires a populated installed-runtime upgrade with actual artifact
