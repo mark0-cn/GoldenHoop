@@ -21,8 +21,8 @@ exact tested commit to a tag and a GitHub Release, then dispatches any enabled
 registry publishers. No version bump PR is needed. A regular merge or a
 standalone Acceptance run does not publish.
 
-Start a new Release request if `main` moves before promotion, or after a
-failed acceptance is resolved. If a run fails while uploading a draft,
+Changes merged after the request stay out of that release. Fix failed
+acceptance before starting a new Release request. If a run fails while uploading a draft,
 retry the failed promotion job in the original run; it will only resume a
 matching tag and draft. Stable versions from `1.0.0` on also require
 [signed NVIDIA hardware evidence](../kubernetes-gpu.md#signed-evidence-for-release).
@@ -60,22 +60,22 @@ four Cargo packages, SPDX inventories and a signed release manifest.
 Verify the manifest and check the downloaded files against its digests:
 
 ```sh
-base=$(jq -r .base_commit GOLDENHOOP-RELEASE.json)
+approval=$(jq -r .approval_commit GOLDENHOOP-RELEASE.json)
 gh attestation verify GOLDENHOOP-RELEASE.json --repo mark0-cn/GoldenHoop \
   --signer-workflow mark0-cn/GoldenHoop/.github/workflows/release-linux.yml \
-  --signer-digest "$base" --source-ref refs/heads/main --source-digest "$base"
-sha256sum --strict --check SHA256SUMS
+  --signer-digest "$approval" --source-ref refs/heads/main --source-digest "$approval"
+jq -r '.files | to_entries[] | "\(.value.sha256)  \(.key)"' GOLDENHOOP-RELEASE.json |
+  sha256sum --strict --check -
 ```
 
-Compare the file hashes in `SHA256SUMS` to the attested manifest.
 To verify a bundle, wheel, crate or SPDX inventory directly, pass its file
 to `gh attestation verify` with
 `--predicate-type https://github.com/mark0-cn/GoldenHoop/attestations/release-acceptance/v1`
-and the same signer and base checks. The manifest names the tested build
+and the same signer and approval checks. The manifest names the tested build
 commit separately from the protected commit that signed its verification.
 
 The release candidate must satisfy the [project design](../design.md) and
-the [milestone requirements](../roadmap.md), including the
+the [release gates](../roadmap.md#v10-gates), including the
 [retained cluster coverage](verification.md#retained-acceptance-by-milestone)
 on the exact candidate revision.
 Run the retained stage only for acceptance; use the affected fixture

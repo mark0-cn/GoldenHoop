@@ -44,15 +44,17 @@ jobs:
           revision=$(jq -er --arg tag "$RELEASE_TAG" --arg version "$version" --arg repo "$GITHUB_REPOSITORY" \
             'select(.format == 2 and .tag == $tag and .version == $version and .repository == $repo) | .source_commit' "$manifest")
           base=$(jq -er '.base_commit // .source_commit' "$manifest")
+          approval=$(jq -er '.approval_commit // .base_commit // .source_commit' "$manifest")
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           [[ "$base" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$approval" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse "refs/tags/$RELEASE_TAG")" = "$revision"
           if [[ "$base" != "$revision" ]]; then
             test "$(git rev-list --parents -n1 "$revision")" = "$revision $base"
           fi
           gh attestation verify "$manifest" --repo "$GITHUB_REPOSITORY" \
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-linux.yml" \
-            --signer-digest "$base" --source-ref refs/heads/main --source-digest "$base"
+            --signer-digest "$approval" --source-ref refs/heads/main --source-digest "$approval"
           git switch --detach "$revision"
           unset GH_TOKEN
           if [[ -f rust-toolchain.toml ]]; then

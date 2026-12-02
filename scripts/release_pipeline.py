@@ -144,8 +144,10 @@ def main():
                   os.environ.get("RELEASE_HAS_EVIDENCE") == "true")
         elif args.command == "verify":
             base = os.environ["RELEASE_BASE"]
-            require(base == os.environ["GITHUB_SHA"], "main advanced; start Release again from the current main")
-            require_main(base)
+            approval = os.environ["GITHUB_SHA"]
+            require(SHA.fullmatch(base) and SHA.fullmatch(approval), "invalid release base or approval revision")
+            run("git", "merge-base", "--is-ancestor", base, approval)
+            run("git", "switch", "--detach", base)
             verify_candidate(os.environ["RELEASE_VERSION"], os.environ["RELEASE_REVISION"], base)
         else:
             version, revision = os.environ["RELEASE_VERSION"], os.environ["RELEASE_REVISION"]

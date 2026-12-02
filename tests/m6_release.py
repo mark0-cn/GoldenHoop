@@ -306,7 +306,7 @@ class GitHub:
                        check=True, timeout=600)
 
 
-def inspect(api, revision, run_id, incoming, index_path, distribution=False, base=None, branch=None):
+def inspect(api, revision, run_id, incoming, index_path, distribution=False, base=None, branch=None, approval=None):
     identity(api.repository, revision, run_id)
     run = api.request(f"actions/runs/{run_id}")
     attempt = stage_identity(run, api.repository, revision, run_id, branch)
@@ -322,6 +322,7 @@ def inspect(api, revision, run_id, incoming, index_path, distribution=False, bas
     if base is not None:
         index["base_commit"] = base
         index["candidate_branch"] = branch
+        index["approval_commit"] = approval
     write_json(index_path, index)
     downloads = DOWNLOADED | ({DISTRIBUTION} if distribution else set())
     return ",".join(str(bindings[name]["id"]) for name in sorted(downloads))
@@ -356,10 +357,10 @@ def version_rank(version):
     return (*map(int, core.split(".")), ("alpha", "beta", "rc", "").index(kind), int(number or "0"))
 
 
-def publish(api, root, revision, manifest_sha, nvidia_key=None, base=None, branch=None):
+def publish(api, root, revision, manifest_sha, nvidia_key=None, base=None, branch=None, approval=None):
     data, assets = load_payload(root, revision, api.repository, manifest_sha)
-    require(data.get("base_commit") == base and data.get("candidate_branch") == branch,
-            "release manifest differs from the verified main base or candidate branch")
+    require((data.get("base_commit"), data.get("candidate_branch"), data.get("approval_commit"))
+            == (base, branch, approval), "release manifest differs from the verified release identity")
     run_id, attempt = data["stage_run_id"], data["stage_run_attempt"]
     require(stage_identity(api.request(f"actions/runs/{run_id}"), api.repository, revision, run_id, branch) == attempt,
             "stage run attempt changed after release preparation")
@@ -367,7 +368,16 @@ def publish(api, root, revision, manifest_sha, nvidia_key=None, base=None, branc
         signer = verify_signature((root / NVIDIA_REPORT).read_bytes(), (root / NVIDIA_SIGNATURE).read_bytes(), nvidia_key)
         require(signer == data["nvidia_pool"]["signer_key_sha256"], "NVIDIA lab key changed after release preparation")
     def require_source_refs():
-        require_ref(api.request("git/ref/heads/main"), "refs/heads/main", base or revision)
+        main = api.request("git/ref/heads/main")
+        current = main["object"]["sha"]
+        require_ref(main, "refs/heads/main", current)
+        require(GIT_SHA.fullmatch(current), "invalid main revision")
+        if not approval:
+            require_ref(main, "refs/heads/main", base or revision)
+        elif current != approval:
+            compare = api.request(f"compare/{approval}...{current}?per_page=1")
+            require(compare["status"] == "ahead" and compare["merge_base_commit"]["sha"] == approval,
+                    "main no longer contains the release approval revision")
         if branch:
             require_ref(api.request(f"git/ref/heads/{branch}"), "refs/heads/" + branch, revision)
 
@@ -437,21 +447,23 @@ def main():
     publish_cmd.add_argument("--payload", required=True, type=Path)
     args = parser.parse_args()
     try:
-        base, repo = os.environ["GITHUB_SHA"], os.environ["GITHUB_REPOSITORY"]
+        approval, repo = os.environ["GITHUB_SHA"], os.environ["GITHUB_REPOSITORY"]
+        base = os.environ["RELEASE_BASE"]
         revision, branch = os.environ["RELEASE_REVISION"], os.environ["RELEASE_BRANCH"]
         require(os.environ["GITHUB_REF"] == "refs/heads/main", "release approval must run from main")
-        require(GIT_SHA.fullmatch(revision) and GIT_SHA.fullmatch(base) and REPO.fullmatch(repo)
+        require(all(GIT_SHA.fullmatch(sha) for sha in (base, approval, revision)) and REPO.fullmatch(repo)
                 and re.fullmatch(r"release-candidates/v[0-9a-z.-]+/[1-9][0-9]{0,19}-[1-9][0-9]{0,19}", branch),
                 "invalid release source, branch or repository")
         if args.mode == "inspect":
             ids = inspect(GitHub(repo), revision, args.stage_run, args.incoming, args.index,
-                          requires_distribution(Path.cwd().resolve(), revision), base, branch)
+                          requires_distribution(Path.cwd().resolve(), revision), base, branch, approval)
             print(f"download_ids={ids}")
         elif args.mode == "prepare":
             require(args.index.stat().st_size <= 64 * 1024, "stage index too large")
             index = json.loads(args.index.read_bytes())
             require(index["repository"] == repo and index["source_commit"] == revision
-                    and index["base_commit"] == base and index["candidate_branch"] == branch,
+                    and index["base_commit"] == base and index["candidate_branch"] == branch
+                    and index["approval_commit"] == approval,
                     "stage index identity differs")
             digest = prepare(Path.cwd().resolve(), args.incoming, index, args.output,
                              os.environ.get("RELEASE_NVIDIA_EVIDENCE", ""), os.environ.get("RELEASE_NVIDIA_PUBLIC_KEY"))
@@ -459,7 +471,7 @@ def main():
         else:
             require(os.environ.get("GITHUB_ACTIONS") == "true", "publication requires the GitHub Actions release job")
             print(publish(GitHub(repo), args.payload, revision, os.environ["RELEASE_MANIFEST_SHA256"],
-                          os.environ.get("RELEASE_NVIDIA_PUBLIC_KEY"), base, branch))
+                          os.environ.get("RELEASE_NVIDIA_PUBLIC_KEY"), base, branch, approval))
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, EOFError, subprocess.SubprocessError,
             tarfile.TarError, zipfile.BadZipFile) as error:
         print(f"Release refused: {error}", file=sys.stderr)

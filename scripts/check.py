@@ -228,7 +228,7 @@ def check_scope(paths):
     workflow_changed = False
     for path in paths:
         workflow_changed |= path.startswith((".github/workflows/", ".github/actions/"))
-        if (path in {"README.md", "README.zh-CN.md", "CONTRIBUTING.md", "SECURITY.md"}
+        if (path in {"README.md", "README.zh-CN.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md"}
                 or (path.startswith("docs/") and path.endswith(".md"))):
             continue
         if path.startswith("sdk/python/"):

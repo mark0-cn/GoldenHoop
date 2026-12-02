@@ -117,13 +117,15 @@ def record_latest_release(catalog, target):
         require((identity["format"], identity["repository"], identity["version"], identity["tag"],
                  identity["source_commit"]) == (2, REPO, version, tag, revision), "SDK baseline identity differs")
         base = identity.get("base_commit", revision)
-        require(SHA.fullmatch(base), "invalid SDK baseline base revision")
+        approval = identity.get("approval_commit", base)
+        require(SHA.fullmatch(base) and SHA.fullmatch(approval), "invalid SDK baseline base or approval revision")
         run("gh", "attestation", "verify", str(manifest), "--repo", REPO,
-            "--signer-workflow", SIGNER, "--signer-digest", base,
-            "--source-ref", "refs/heads/main", "--source-digest", base)
+            "--signer-workflow", SIGNER, "--signer-digest", approval,
+            "--source-ref", "refs/heads/main", "--source-digest", approval)
         if "base_commit" in identity:
             require(capture("git", "rev-list", "--parents", "-n1", revision).split() == [revision, base],
                     "SDK baseline is not a direct release commit")
+            run("git", "merge-base", "--is-ancestor", base, approval)
         run("git", "merge-base", "--is-ancestor", base, "HEAD")
         record = {"version": version, "source_commit": revision, "manifest_sha256": hashlib.sha256(raw).hexdigest()}
     existing = [row for row in catalog["published"] if row["version"] == version]

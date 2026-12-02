@@ -227,6 +227,7 @@ jobs:
           RELEASE_NVIDIA_PUBLIC_KEY: ${{ vars.GOLDENHOOP_NVIDIA_LAB_PUBLIC_KEY }}
           RELEASE_BRANCH: ${{ needs.route.outputs.branch }}
           RELEASE_REVISION: ${{ needs.route.outputs.revision }}
+          RELEASE_BASE: ${{ needs.route.outputs.base }}
         shell: bash
         run: |
           set -euo pipefail
