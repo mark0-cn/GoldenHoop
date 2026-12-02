@@ -1,16 +1,13 @@
 # M4 delivery and acceptance
 
-M4 remains incomplete. The [progress record](progress.md) binds accepted
-component cuts for actual jailed KVM/public lifecycle, prepared-image placement,
-configured/prepared rootfs restoration and configured/prepared memory
-continuation. The latest [prepared-memory gate](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-memory-prepared-acceptance-summary.json)
-passes17 actual groups on sourcedc67118 with Complete collection and matching
-428-input CI. These are individual component results. Immutable templates,
-separate volume snapshots and full combined stage regression on the final source
-remain required. The full M0-M6 [roadmap](roadmap.md) is unchanged.
+The tested Firecracker/KVM configurations passed the
+[combined M4 stage](evidence/m4-stage-46451195398-report.json). See the
+[installation guide](firecracker-installation.md) to set up the local
+profile and the [runtime matrix](runtime-capabilities.md) for its verified
+capabilities.
 
 The sections below retain the earlier component implementation and validation
-history; their historical pending states do not replace the current status above.
+history. See [project status](progress.md) for current milestones.
 
 ## Pinned upstream and control boundary
 

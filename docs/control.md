@@ -25,17 +25,16 @@ none-network operation remains the default when this configuration is absent.
 
 ## Run locally
 
-Build the trusted image and Rust binaries:
+Follow the [Docker quickstart](quickstart.md) to run the released binaries,
+build the matching agent image, and confirm the first sandbox is collected.
+For a persistent gVisor service, follow the
+[single-host installation guide](single-host-installation.md).
 
-    docker build -f images/agent/Dockerfile -t goldenhoop-agent:local .
-    cargo build --workspace
-
-Start the worker and API in separate terminals using the same database path:
-
-    goldenhoopd --database state/control.db worker --agent-image goldenhoop-agent:local
-    goldenhoopd --database state/control.db api
-
-Set `GOLDENHOOP_API_TOKEN` in the API's environment before starting it. Generate a random value with your secret manager or a cryptographic generator, for example `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Do not embed a production token in a script, image or committed configuration. The agent/workload image must be cached locally. Add `--allow-runc-development` explicitly to the worker command only for the ordinary-container development profile.
+To develop from a checkout, build your API and CLI with
+`cargo build --locked -p goldenhoop-control -p goldenhoop-cli`. Use the
+binaries in `target/debug/` and build the agent image from the same
+checkout. Start both processes with the same private database path and
+configure `GOLDENHOOP_API_TOKEN` for the API and its clients.
 
 ## PostgreSQL metadata
 

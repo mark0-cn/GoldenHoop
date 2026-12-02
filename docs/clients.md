@@ -2,6 +2,11 @@
 
 Clients use the GoldenHoop REST API; they do not need access to Docker. Configure a loopback HTTP endpoint or an HTTPS endpoint behind the deployment's TLS proxy. Embedded URL credentials, remote plaintext HTTP, redirects and implicit environment proxies are refused. Tokens are supplied in the Authorization header.
 
+The examples below assume a running API and an available `local-gvisor`
+profile. If you are using the [Docker quickstart](quickstart.md), use
+`local-runc-dev` for trusted local examples. Cache the example's workload
+image on the execution host before creating a sandbox.
+
 ## Rust
 
 Add `goldenhoop-client` from this workspace. It reexports the protocol models.
