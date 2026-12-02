@@ -1,8 +1,8 @@
 # Private durable Rust inspector parent
 
 This private increment is accepted on sourced82fa05 by
-[actual KVM/runsc46147252006](evidence/m4-rootfs-inspector-parent-46147252006-archive.json)
-and [full CI46147216515](evidence/m4-rootfs-inspector-parent-ci-46147216515.json).
+[actual KVM/runsc46147252006](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-rootfs-inspector-parent-46147252006-archive.json)
+and [full CI46147216515](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-rootfs-inspector-parent-ci-46147216515.json).
 The actual producer death occurs after authorization and before an acknowledged
 result, so its output is discarded on recovery. Death after an acknowledged
 result still requires actual fault coverage. Rootfs cold boot, public snapshot operations, volumes/templates and
@@ -36,7 +36,7 @@ permit. Docker's omitted false mount ReadOnly and null empty Cmd are normalized
 to their documented/default meanings. Required read-only input/rootfs, runsc,
 immutable image/volume identities and forbidden host options remain enforced;
 configuration rejection records differing field names. See the
-[upstream review and actual never-started fixture](evidence/m4-rootfs-inspector-parent-upstream-docker-defaults.json).
+[upstream review and actual never-started fixture](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-rootfs-inspector-parent-upstream-docker-defaults.json).
 HostGuard observes the actual PID/pidfd and effective host cgroup limits;
 guest virtual cgroups are not evidence. The tool has a fixed1GiB/one-CPU/64-task
 budget and one concurrent parent per manager. Deployment admission must account
@@ -75,5 +75,5 @@ fixture cut before acknowledged capture, including in a serial retry. The
 workspace test profile now retains file/line backtrace information, assertions
 and overflow checks. The actual cut diagnostic measures68.5MB and7.643-second
 readiness, and the current focused19-test run uses two threads with unchanged
-timeouts/assertions. [The source review and measurements](evidence/m4-rootfs-inspector-parent-upstream-test-profile.json)
+timeouts/assertions. [The source review and measurements](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-rootfs-inspector-parent-upstream-test-profile.json)
 retain the failed attempts separately from final-source checks.

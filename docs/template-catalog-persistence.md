@@ -1,9 +1,9 @@
 # Private immutable template catalog persistence
 
-Private template catalog persistence is [integrated on main](evidence/m4-template-catalog-main-integration.json)
-at source 14c8517. [Main CI 46207697666](evidence/m4-template-catalog-main-ci-46207697666.json)
+Private template catalog persistence is [integrated on main](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-catalog-main-integration.json)
+at source 14c8517. [Main CI 46207697666](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-catalog-main-ci-46207697666.json)
 passes 936 Rust/72 SDK checks on the same 442 frozen inputs. Its
-[completed checkout and owner resources are positively absent](evidence/m4-template-catalog-worktree-collection.json);
+[completed checkout and owner resources are positively absent](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-catalog-worktree-collection.json);
 all 3991 tracked files remain in immutable main ancestry. The failed
 migration fixture is corrected and collected; original failure evidence and
 the Windows returned-error database preservation test are retained. This is
@@ -12,10 +12,10 @@ catalog-to-native behavior, native machine-spec validation, public interfaces/
 grants/pages, allocation/startup, the template hardware gate, volumes and full
 M4-M6 remain required. No public template capability is enabled.
 
-This private Rust/SQLite increment has [matching local checks](evidence/m4-template-catalog-local-validation.json)
+This private Rust/SQLite increment has [matching local checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-catalog-local-validation.json)
 for442 frozen inputs, Windows367 Rust/36 SDK and Linux547 Rust tests.
 There is no public template route, SDK method, capability or allocation flow.
-The runtime bridge has [separate source-bound CI evidence](evidence/m4-template-bridge-main-integration.json);
+The runtime bridge has [separate source-bound CI evidence](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-bridge-main-integration.json);
 actual catalog-to-native publication remains unverified.
 
 `TemplateDefinition` contains ordinary sandbox defaults and an optional startup
@@ -103,7 +103,7 @@ as recommended by [SQLx 0.9.1](https://docs.rs/sqlx/0.9.1/sqlx/struct.Pool.html#
 A Windows test immediately renames the preserved database after both an
 unsupported schema and a real DDL migration failure, then verifies original
 installation/schema data. The earlier failed fixture and its diagnostic SQLite
-files have a [separate positive collection receipt](evidence/m4-template-catalog-failed-fixture-collection.json).
+files have a [separate positive collection receipt](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-catalog-failed-fixture-collection.json).
 
 Worker orchestration and native spec validation, public projections and global
 grant checks, cursor pages, REST/Rust/Python/CLI, independent allocation, startup

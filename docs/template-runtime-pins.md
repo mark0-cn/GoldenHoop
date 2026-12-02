@@ -1,9 +1,9 @@
 # Private template content-pin runtime boundary
 
-The private template pin runtime bridge is [integrated on main](evidence/m4-template-bridge-main-integration.json)
-at source 56ba6df. [Main CI 46203327797](evidence/m4-template-bridge-main-ci-46203327797.json)
+The private template pin runtime bridge is [integrated on main](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-bridge-main-integration.json)
+at source 56ba6df. [Main CI 46203327797](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-bridge-main-ci-46203327797.json)
 passes 914 Rust/72 SDK checks on the same 435 frozen runtime inputs. Its
-[completed checkout and owner resources are positively absent](evidence/m4-template-bridge-worktree-collection.json);
+[completed checkout and owner resources are positively absent](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-bridge-worktree-collection.json);
 all 3968 tracked files remain in immutable main ancestry. Original local
 HTTP failure and unchanged focused/full retest evidence are retained. The
 bridge is validated by synthetic binding tests and compilation, with actual
@@ -12,7 +12,7 @@ capability is enabled. Catalog transactions, normalized specs, allocations,
 startup ownership, public interfaces, volumes, full M4 and M5-M6 remain required.
 
 The [private template content-pin runtime boundary](template-runtime-pins.md)
-is implemented and [locally validated](evidence/m4-template-bridge-local-validation.json)
+is implemented and [locally validated](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-bridge-local-validation.json)
 on 435 identical frozen inputs: Windows 356 Rust/36 SDK and Linux 536 Rust
 checks, format and strict workspace/all-target Clippy. Three generic and four
 native projection contracts reject crossed publication/source identities,
@@ -64,7 +64,7 @@ response cannot manufacture fresh verification on restart.
 The identity tests use synthetic authenticated-wire replies and nonexistent
 fixture paths. They validate request/response binding, rather than native content,
 actual IPC, recovery or collection. The earlier native content-pin component has
-its own [17-group KVM evidence](evidence/m4-template-pins-46198609433-archive.json)
+its own [17-group KVM evidence](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-pins-46198609433-archive.json)
 at source `af95b18`; those observations are not a new end-to-end test of this bridge.
 Actual catalog-to-runtime publication and failure-boundary tests remain required
 before public template admission.

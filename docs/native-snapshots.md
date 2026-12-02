@@ -12,7 +12,7 @@ targeted native6/shared-guest6 gate passes12/90/Complete at0caa8a7. The independ
 actual missing-writer cut also passes9/90/Complete at2f3a8a5, including a live VMM
 unacknowledged by both native journal and store, original collection proof and
 Closed/Unconfirmed with exact quota/GC and no relaunch.
-The [actual public baseline memory gate](evidence/m4-public-memory-acceptance-summary.json)
+The [actual public baseline memory gate](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-public-memory-acceptance-summary.json)
 passes14 groups/399 inputs/Complete atbfd6992, including the capability probe.
 Rootfs/volume snapshots, templates and broader native profile acceptance remain
 required. The [public operation foundation](public-snapshot-operations.md)

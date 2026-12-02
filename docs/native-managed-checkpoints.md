@@ -5,7 +5,7 @@ Public snapshot capability registration and restoration remain separate work.
 The preceding owned-Machine implementation passed the actual 60-group capture
 gate at47ac2cc. Manager capture64 is retained in the accepted c7fbfce actual
 70-group/384-input continuation gate with Complete collection and passing CI.
-The [acceptance summary](evidence/m4-continuation-acceptance-summary.json) records
+The [acceptance summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-continuation-acceptance-summary.json) records
 the external backing-sample limitation and required strengthened follow-up.
 
 `DriverConfig.checkpoints` contains `max_bytes` and `max_checkpoints`. Its store
@@ -46,17 +46,17 @@ the supervisor independently collects the uncertain generation. The original
 9f260a6 gate exposed this distinction: capture succeeded, but a refused Resume
 was incorrectly classified as Unknown and collected the source. Its original
 Failed/Complete report remains in the
-[diagnosis](evidence/m4-manager-denial-upstream-diagnosis.json).
+[diagnosis](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-manager-denial-upstream-diagnosis.json).
 The correction passes Windows290/GNU-root398/musl21 on identical340 inputs;
-the [local summary](evidence/m4-manager-denial-implementation-summary.json) records
+the [local summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-manager-denial-implementation-summary.json) records
 the exact reports and scoped collection. Actual held-source preservation and
 manager recovery still require the fresh64-group hardware gate.
 
 At26d845e, the actual gate passes capture after client disconnect, both held-source
 refusals and original paused-source/Ready-content recovery after manager SIGKILL.
 It fails on source removal after41 total groups with Unknown collection; its
-[raw archive](evidence/m4-managed-checkpoint-46051406682-archive.json) is retained.
-The new [exit-observation correction](evidence/m4-manager-exit-upstream-diagnosis.json)
+[raw archive](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-managed-checkpoint-46051406682-archive.json) is retained.
+The new [exit-observation correction](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-manager-exit-upstream-diagnosis.json)
 separates a descriptor-bound wait from live executable/UID authentication. A
 stopping supervisor can release `/proc/exe` before pidfd readiness; this must not
 invalidate its original wait target. Stop settlement requires its actual absence,
@@ -65,7 +65,7 @@ live identity checks remain enforced. Local child tests do not accept that
 hardware correction. Failure cleanup additionally requires fresh post-drain
 journal/resource observations and exact Rust object GC; it never turns an
 operation failure into a passed result.
-The [final local checks](evidence/m4-manager-exit-implementation-summary.json)
+The [final local checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-manager-exit-implementation-summary.json)
 pass Windows290/GNU-root402/musl21 on identical342 source inputs, with formatting,
 strict clippy and all4 static guest releases. Scoped image collection is complete.
 The actual c7fbfce continuation gate verifies this correction and all retained

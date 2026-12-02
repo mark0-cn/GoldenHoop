@@ -58,7 +58,7 @@ The separate `firecracker-managed-restore.yml` workflow targets six native group
 source capture/collection; disconnected submitting client; live retry and competing
 intent; actual manager SIGKILL with original process RAM continuation; actual target
 supervisor SIGKILL with native collection; and exact retry after object GC. Full
-retained hardware regression belongs to stage acceptance. Its [actual gate46065591115](evidence/m4-managed-restore-acceptance-summary.json)
+retained hardware regression belongs to stage acceptance. Its [actual gate46065591115](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-managed-restore-acceptance-summary.json)
 passes12 groups/90 verified inputs with Complete collection at0caa8a7, including
 these6 native groups and6 shared guest smoke groups. Public snapshot/session rebinding,
 prepared-image restoration, templates and combined M4-M6 remain open.
@@ -71,7 +71,7 @@ pending writer acknowledgement before SIGKILL. Rust must collect that VMM and
 both groups/root, then persist the original typed receipt with Closed/Unconfirmed
 and release only the target quota. The observer never writes native metadata or
 kills the VMM as a substitute for collection. Its syntax/source checks alone do
-not accept runtime recovery. The separate [actual cut46066555955](evidence/m4-restore-cut-acceptance-summary.json)
+not accept runtime recovery. The separate [actual cut46066555955](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-restore-cut-acceptance-summary.json)
 passes9 groups/90 verified inputs with Complete collection at2f3a8a5. Neither
 native journal nor store had acknowledged the observed live VMM; the real native
 collector persists its original root/group receipt with Closed/Unconfirmed and

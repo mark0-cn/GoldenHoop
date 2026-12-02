@@ -57,7 +57,7 @@ checks also pass Windows290/Linux-root390 on corrected335-source bytes, along
 with musl21 descriptor/control/init tests, strict clippy and4 static release
 binaries. All3 owned local check images are collected and their absence verified.
 Historical reports remain unchanged. See the
-[implementation summary](evidence/m4-checkpoint-content-implementation-summary.json).
+[implementation summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-checkpoint-content-implementation-summary.json).
 
 The [remaining snapshot contract](native-snapshots.md) still requires actual
 paused capture, durable owned content/manifests and quota, unique restore claims,

@@ -7,7 +7,7 @@ component alone does not prepare a production allocation or establish a usable
 Firecracker profile. The trusted Rust host service now connects immutable source
 acquisition, isolated conversion and verified private disk storage. Default-runsc
 conversion and actual jailed KVM consumption of its disk now have
-[accepted private-path evidence](evidence/m4-image-prepared-guest-acceptance-summary.json)
+[accepted private-path evidence](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-prepared-guest-acceptance-summary.json)
 at 0060f4b. Interrupted allocation recovery, public image placement and complete
 M4 acceptance remain required.
 
@@ -56,7 +56,7 @@ and two different actual prepared disks selected on one profile. The existing
 public native create path still accepts its configured rootfs only. Snapshots,
 restore and templates retain their separate acceptance requirements.
 
-The [pinned upstream comparison](evidence/m4-ready-materialization-upstream-review.json)
+The [pinned upstream comparison](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-ready-materialization-upstream-review.json)
 uses OpenSandbox's persisted Ready/scope checks and Firecracker's device-image
 separation to guide this bridge. The older firecracker-containerd repository is
 archived; it is an architectural comparison, not a GoldenHoop dependency.
@@ -181,7 +181,7 @@ Unacknowledged creates and uploads remain fenced/Unknown; automatic replay and
 recovery of those uncertain preparation states are not implemented by this
 increment. An operation failure alone cannot establish Complete collection.
 
-The [frozen actual source contract](evidence/m4-image-source-export-actual-windows-frozen.json)
+The [frozen actual source contract](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-source-export-actual-windows-frozen.json)
 passes seven groups and binds 309 inputs. It independently reconstructs and
 hashes a two-chunk 6679040-byte archive, reads its known payload without unpacking
 it, verifies no-start observations, fresh-process reopen, foreign identity and
@@ -189,16 +189,16 @@ backend refusals, anonymous-volume refusal and idempotent collection. A separate
 read-only observer finds no remaining blob files. All fresh fixture containers,
 volumes, images and its exact temporary context are positively absent.
 
-[Windows full checks](evidence/m4-image-source-export-validation-windows.json)
+[Windows full checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-source-export-validation-windows.json)
 pass format, strict workspace/all-target Clippy and 279 tests. The
-[Linux full checks](evidence/m4-image-source-export-validation-linux-current.json)
+[Linux full checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-source-export-validation-linux-current.json)
 pass the same checks and 328 tests, then build the actual optimized host service.
 Each report fingerprints all 308 Rust/Cargo/SQL/fixture-JSON/image inputs. The
 old-schema regression fixtures now accurately remove the new image table before
 simulating old versions; migration/reopen preserves both prior resources and a
 new image intent. Earlier failed validation reports remain historical evidence.
 
-The [initial actual run](evidence/m4-image-source-export-actual-windows-first.json)
+The [initial actual run](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-source-export-actual-windows-first.json)
 retains Failed/Unknown despite passing its seven functional groups. Subsequent
 inspection found SQLite WAL/SHM auxiliary files in its verified local temporary
 directory; the original empty cleanup assertion omitted its failing line. The
@@ -293,18 +293,18 @@ in-flight input/disk uploads and uncertain starts are refused by that path.
 Automated fencing/reconciliation of all interrupted allocation states and actual
 produced-disk KVM placement remain required before complete M4 acceptance.
 
-The [frozen local runc-development pipeline](evidence/m4-image-prepare-actual-windows-frozen.json)
+The [frozen local runc-development pipeline](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-prepare-actual-windows-frozen.json)
 passes nine actual groups with 315 source bindings and Complete collection.
 It independently reconstructs and checks the 64-MiB disk, fsck, pinned assets,
 workspace ownership/SGID and guest identity, then verifies reopen, refusal and
-exact collection. [Windows](evidence/m4-image-prepare-validation-windows-final.json)
-and [Linux](evidence/m4-image-prepare-validation-linux-final.json) full checks pass
+exact collection. [Windows](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-prepare-validation-windows-final.json)
+and [Linux](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-prepare-validation-linux-final.json) full checks pass
 281/335 tests with 312 exact build inputs. These results do not establish
 production gVisor or KVM placement; `image-prepare.yml` is a separate real-runsc
 gate. The initial failed reports remain unchanged, and separate maintenance-only
 records confirm their later collection without claiming runsc conversion.
 
-The [first production runsc gate](evidence/m4-image-prepare-45920852191-archive.json)
+The [first production runsc gate](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-prepare-45920852191-archive.json)
 at 46845ed remains Failed/Unknown: the host observes a non-live PID before
 authorization, and no disk/manifest is accepted. All 315 source inputs verify,
 but missing guest stderr prevents a diagnosis of its underlying cause. Portable
@@ -313,13 +313,13 @@ owner-checked state, host stat/cgroup and log digests/tails before collection,
 without relaxing live-process, isolation, resource, authorization or success
 checks. A trusted isolated kernel diagnostic records virtual status and an actual
 refused root write; it grants no capability. The
-[corrected local diagnostic/pipeline gate](evidence/m4-image-prepare-failure-observation-actual-runc-current.json)
+[corrected local diagnostic/pipeline gate](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-prepare-failure-observation-actual-runc-current.json)
 passes nine retained groups and Complete collection. New runsc evidence with the
 explicit Actions SHA is still required.
 
 ## Interface enumeration without sysfs
 
-The [second runsc gate](evidence/m4-image-prepare-45924506330-archive.json)
+The [second runsc gate](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-prepare-45924506330-archive.json)
 at 6085bda records the converter exiting 1 without OOM before authorization,
 with ENOENT on stderr. Its separate isolated kernel diagnostic observes PID1,
 NNP1, CapEff0x1b and a refused root write, but `/sys/class/net` is absent.
@@ -339,12 +339,12 @@ Other PID, NNP, capability, read-only-root, host resource, live-process and
 private-permit checks are unchanged. A real Linux test compares libc's returned
 names with every actual sysfs link in the ordinary full-check environment.
 
-[Windows checks](evidence/m4-image-builder-interface-validation-windows.json)
+[Windows checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-builder-interface-validation-windows.json)
 pass format, strict workspace/all-target Clippy and 281 tests;
-[Linux checks](evidence/m4-image-builder-interface-validation-linux.json)
+[Linux checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-builder-interface-validation-linux.json)
 pass the same checks and 339 tests, then build the actual optimized host.
 Both bind 313 exact build inputs. The
-[actual local runc-development gate](evidence/m4-image-builder-interface-actual-runc.json)
+[actual local runc-development gate](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-builder-interface-actual-runc.json)
 passes all nine groups with 316 input bindings and Complete collection, raw
 SHA256 `8d5c807409c5830f20b6181e40d5cc92ee535fbd9262d5e590c0ffa4276457ff`.
 All fresh test resources and both owned build-image tags are absent. This
@@ -353,7 +353,7 @@ produced disk remain required before production image acceptance.
 
 ## Actual authorized runsc failure and produced-disk guest gate
 
-[Run45927939744](evidence/m4-image-prepare-45927939744-archive.json) at
+[Run45927939744](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-prepare-45927939744-archive.json) at
 fb1bdf3 verifies all 316 source inputs. Interface/isolation checks now complete
 and the trusted parent records actual PID/cgroup enforcement of one GiB,
 zero swap, 128 tasks and one CPU before delivering its private decision.
@@ -385,12 +385,12 @@ and confirmed VMM/jail/cgroup collection. Guest writes must leave both pinned
 input copies unchanged. It neither unpacks source entries nor runs a second
 mkfs on the host. Public snapshot/template capabilities remain unavailable.
 
-The [local workload-base conversion](evidence/m4-image-prepared-guest-base-local-runc-current.json)
+The [local workload-base conversion](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-prepared-guest-base-local-runc-current.json)
 passes nine groups with 316 exact bindings and Complete collection, producing
 a 268435456-byte disk. Its raw SHA256 is
 `55ccab33fde38bc4d4cf7c7afb021400f60a18226892dcc7f8ad655cdf9504b1`.
 This is explicit runc development evidence and accepts no KVM or runsc result.
-The [initial fixture failure](evidence/m4-image-prepared-guest-base-local-runc.json)
+The [initial fixture failure](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-prepared-guest-base-local-runc.json)
 remains Failed/Complete: BuildKit interpreted a bare local image ID in FROM as
 a registry name. The corrected fixture resolves the exact owned local tag,
 rechecks its immutable ID and verifies the generated image's inherited content
@@ -400,14 +400,14 @@ are unchanged from the 281/339-test full checks above.
 
 ## Shared-volume publication
 
-The [upstream review](evidence/m4-image-builder-shared-publication-upstream-review.json)
+The [upstream review](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-builder-shared-publication-upstream-review.json)
 pins gVisor's shared-mount defaults and its Gofer RenameAt implementation:
 `RENAME_NOREPLACE` on a shared mount returns EINVAL. The original converter used
 that operation for directory publication. This establishes a necessary
 compatibility defect in the default production path. The exact syscall from the
 earlier failed conversions was not retained and is not reconstructed.
 
-[Run45930383149](evidence/m4-image-prepare-45930383149-archive.json) at 4004da9
+[Run45930383149](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-prepare-45930383149-archive.json) at 4004da9
 again retains a Failed/Complete primary report with all 316 source bindings,
 raw SHA256 `ab075b1d9aad30c488185eab88d0609d69580b277e35007103b64166759cccaf`.
 Its separate diagnostic report verifies two inputs but remains Unknown: the
@@ -437,16 +437,16 @@ Two actual filesystem groups cover successful content/inode retention and
 staging collection, existing-directory preservation and refusal of a source
 file with another link. Linux Docker executes their root branch; unprivileged
 checks verify refusal before target allocation. Fresh
-[Windows](evidence/m4-image-builder-manifest-publication-validation-windows-current.json)
-and [Linux](evidence/m4-image-builder-manifest-publication-validation-linux-current.json)
+[Windows](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-builder-manifest-publication-validation-windows-current.json)
+and [Linux](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-builder-manifest-publication-validation-linux-current.json)
 format/strict workspace-all-target lint/full test checks pass 281/341 tests,
 each with 314 exact build inputs. The initial Linux check's unused import
 failure remains recorded; the corrected checks use the current frozen source.
-The [actual local runc-development gate](evidence/m4-image-builder-manifest-publication-actual-runc.json)
+The [actual local runc-development gate](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-builder-manifest-publication-actual-runc.json)
 passes nine groups with 317 bindings and Complete collection, raw SHA256
 `55c62604f37d2fb409f1e82b9198df83c788e4d27e21f1d41f2ec6e30f8112f8`.
 All its fresh containers/volumes/images/temp context are absent.
-The [Linux collector contract](evidence/m4-runsc-trace-collector-local-current.json)
+The [Linux collector contract](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-runsc-trace-collector-local-current.json)
 passes five groups with two exact input bindings and Complete fixture collection.
 Its inputs are explicitly synthetic: bounded tails/digests, literal placeholders,
 foreign source refusal, unfenced-writer retention and readable diagnostics with
@@ -456,9 +456,9 @@ required.
 
 ## Actual private pipeline and produced-disk KVM accepted
 
-The [acceptance summary](evidence/m4-image-prepared-guest-acceptance-summary.json)
+The [acceptance summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-prepared-guest-acceptance-summary.json)
 binds both actual gates to 0060f4b. The
-[runsc primary report](evidence/m4-image-prepare-45933834830-image-prepare-runsc-image-prepare-runsc.json)
+[runsc primary report](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-prepare-45933834830-image-prepare-runsc-image-prepare-runsc.json)
 passes seven groups with Complete conversion-resource collection and all 317
 inputs verified. Its raw SHA256 is
 `aef87e20b0f3b6eac524f483a6814d8a60fd0fe16f18665241bbd2283b18bd4c`.
@@ -467,7 +467,7 @@ rejects legitimate `trace.<unknown>...features.log` and delete-log filenames.
 That trace root is observed as UID0/mode0700, its source claim is UID0/single-link,
 and all 14 entries have UID0; its historical collection remains Unknown.
 
-The independent [prepared-disk KVM gate](evidence/m4-image-prepared-guest-45933943754-archive.json)
+The independent [prepared-disk KVM gate](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-prepared-guest-45933943754-archive.json)
 succeeds in all 14 groups with Complete collection and 321 verified inputs, raw
 SHA256 `d7348cceb5c4457a467388d8f8e8587bc751f038c55ed0bf6def1f72d47da089`.
 It actually converts a 256-MiB source under default runsc, verifies stored chunks
@@ -481,7 +481,7 @@ substitutes for the converter's output.
 
 The filename rule now explicitly accepts the observed `<unknown>` identity
 while preserving path/type/owner/source/fencing guards. A
-[six-group Linux replay](evidence/m4-runsc-trace-collector-runtime-name-replay.json)
+[six-group Linux replay](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-runsc-trace-collector-runtime-name-replay.json)
 uses synthetic bytes with every captured actual filename, passes bounded
 readback and exact fixture collection, and verifies foreign/unfenced/nonprivate
 refusal. Its three source bindings include the unchanged original diagnostic
@@ -542,7 +542,7 @@ writer settlement remain unaccepted. Existing stable legacy records can use
 their acknowledged maintenance path. These private commands do not publish
 image, snapshot or template capabilities, or complete M4 acceptance.
 
-The [local acceptance summary](evidence/m4-image-recovery-acceptance-summary.json)
+The [local acceptance summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-recovery-acceptance-summary.json)
 verifies every current source binding: Windows 281/Linux-root 345 tests (315
 inputs each), seven source-baseline groups, nine preparation-baseline groups
 and eight actual runc-development crash groups (319 inputs). The final crash
@@ -551,10 +551,10 @@ whole-object readback, absence of replayed creates/starts, actual producer
 SIGKILL and scoped collection. Source/converter provider carriers are excluded
 from the fixture's supervisor teardown so its absence checks cannot be supplied
 by that teardown. All fresh fixture resources and the two owned build tags are
-[independently confirmed absent](evidence/m4-image-recovery-owned-fixture-collection.json).
+[independently confirmed absent](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-recovery-owned-fixture-collection.json).
 Useful build caches and unrelated resources are retained.
 
-The [upstream review](evidence/m4-image-recovery-upstream-review.json) records
+The [upstream review](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-recovery-upstream-review.json) records
 the pinned Moby implementation, Linux/Rust process-lock semantics and SQLite
 read-only WAL conditions. Initial fork-fixture and read-only-observer failures
 remain unchanged in their raw records; separate maintenance collects the exact
@@ -562,7 +562,7 @@ retained observer-failure fixture.
 
 The [actual default-runsc recovery gate](https://github.com/mark0-cn/GoldenHoop/actions/runs/45943365621)
 now passes eight groups at implementation commit 03c54eb, with Complete
-collection and [319 immutable inputs verified](evidence/m4-image-recovery-45943365621-archive.json).
+collection and [319 immutable inputs verified](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-image-recovery-45943365621-archive.json).
 Six actual producers/collectors are killed. A delayed original create is adopted
 only after positive observation; partial disk upload retains its reference and
 published chunk inode/content without another converter start/permit. The raw

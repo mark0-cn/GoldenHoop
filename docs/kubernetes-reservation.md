@@ -137,7 +137,7 @@ collect its API object. Expiration is evaluated against the absolute time by the
 controller, including after a restart. Network grants, Kata and node VM
 execution, and node-loss cleanup have separate gates.
 
-The [fixture evidence](evidence/m5-kubernetes-reservation-kind.json) came
+The [fixture evidence](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m5-kubernetes-reservation-kind.json) came
 from the Kubernetes scheduler and API server in a disposable
 [kind v0.33.0 cluster](https://github.com/kubernetes-sigs/kind/releases/tag/v0.33.0).
 To reproduce the fixture, use a fresh cluster named `gh-m5-res-<unique>`,
@@ -154,12 +154,12 @@ Delete the fixture cluster and its dedicated kubeconfig afterward,
 including after a failed test. The fixture's RuntimeClass is a scheduling
 input; it does not require an installed gVisor runtime.
 
-The [watch and RBAC evidence](evidence/m5-kubernetes-operator-kind.json)
+The [watch and RBAC evidence](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m5-kubernetes-operator-kind.json)
 uses the same fixture. It installs the generated permissions and runs the
 controller as its own service account, then checks startup recovery,
 watch dispatch, deadline cleanup, and denied access.
 
-The [admission evidence](evidence/m5-kubernetes-admission-kind.json)
+The [admission evidence](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m5-kubernetes-admission-kind.json)
 records real API denial of gate and identity changes, refusal to dispatch
 without the policy, and the existing lifecycle tests under active
 admission.
@@ -194,7 +194,7 @@ gVisor marker and a network device list containing only `lo`.
 before it starts the workload. A namespace-level default-deny policy is
 still required for managed reservations.
 
-Reproduce the [startup evidence](evidence/m5-kubernetes-loopback-kind.json)
+Reproduce the [startup evidence](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m5-kubernetes-loopback-kind.json)
 in a disposable `gh-m5-res-loop-*` kind cluster. Load the trusted guard
 image so the node can resolve its exact OCI digest. Configure a separate
 ordinary `runsc` handler with the gVisor marker enabled for the negative
@@ -608,7 +608,7 @@ to the scoped guest task limit. Keep a separate scope for each configured
 runtime; a worker refuses to switch while that journal still owns
 allocations for the other profile. The worker only advertises availability
 after a private guest probe and positive collection of its original VM.
-The [public Kata hardware fixture](evidence/m5-kubernetes-kata-public-46579946163.json)
+The [public Kata hardware fixture](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m5-kubernetes-kata-public-46579946163.json)
 uses PostgreSQL for public metadata and the reservation journal and RustFS
 for artifacts. It verifies the original VM and execution after worker
 session loss, retained artifact bytes, explicit deletion and absolute TTL
@@ -639,7 +639,7 @@ uses separate node VM placement and journal identities. The
 The [Kubernetes volume provider](kubernetes-managed-volumes.md) manages
 the original CSI claim and backing separately from Pod allocation.
 
-The [public contract fixture](evidence/m5-kubernetes-public-gateway-kind.json)
+The [public contract fixture](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m5-kubernetes-public-gateway-kind.json)
 uses the same disposable kind fixture with `podPidsLimit: 256`.
 Install the Linux `goldenhoopd`, operator, and node-route binaries in
 `/usr/local/bin` on its control node. In that node, start a disposable

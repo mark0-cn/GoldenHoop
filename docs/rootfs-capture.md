@@ -3,7 +3,7 @@
 This private component connects the original-generation guest filesystem barrier
 to the Rust independent disk-content store through the native manager. Frozen
 source9f181dc passes [actual KVM/runsc run46138925571](https://github.com/mark0-cn/GoldenHoop/actions/runs/46138925571)
-and full CI46138895448; [the acceptance record](evidence/m4-rootfs-producer-acceptance-summary.json)
+and full CI46138895448; [the acceptance record](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-rootfs-producer-acceptance-summary.json)
 binds both gates and exact owned collection. Public rootfs snapshots, product isolated-inspector
 transport, fresh cold boots, volume snapshots, immutable templates and the
 remaining M4-M6 objectives remain required in [roadmap.md](roadmap.md) and

@@ -2,7 +2,7 @@
 
 The Rust `rootfs` module implements a separate format1 ext4 manifest and local
 disk-content producer/store. It passes source-bound
-[component acceptance](evidence/m4-rootfs-store-acceptance-summary.json), with
+[component acceptance](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-rootfs-store-acceptance-summary.json), with
 actual local file/process checks and full Windows/Ubuntu/static musl CI. It
 has not yet been connected to the
 native manager's capture coordinator, actual isolated inspection transport,
@@ -88,7 +88,7 @@ syncs and checks size/digest before committing content. Closing an ingest keeps
 it resumable; abandoning it uses a separate operation. These are useful
 persistence boundaries, not a claim that containerd supplies GoldenHoop's guest
 barrier, source recovery or inode/producer receipts. Reviewed source hashes are
-retained in [the source record](evidence/m4-rootfs-store-upstream-source.json).
+retained in [the source record](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-rootfs-store-upstream-source.json).
 
 Linux [O_TMPFILE and linkat semantics](https://man7.org/linux/man-pages/man2/open.2.html)
 support filling and setting inode attributes before giving the file a name;

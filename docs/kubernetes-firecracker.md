@@ -22,7 +22,7 @@ registered Node UID and boot ID. A pending Pod supplies no placement. The
 configuration must protect Pod creation and binding through RBAC. The
 receipt is an observation for the local worker to recheck before dispatch.
 
-The [real scheduler fixture](evidence/m5-kubernetes-firecracker-placement-kind.json)
+The [real scheduler fixture](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m5-kubernetes-firecracker-placement-kind.json)
 uses a new two-node kind cluster named `gh-m5-vm-<unique>` with a dedicated
 kubeconfig and a digest-pinned image present on both nodes. Set
 `GH_VM_FIXTURE_CONTEXT` to `kind-gh-m5-vm-<unique>`,
@@ -63,7 +63,7 @@ after cancellation, reconciliation releases the exact held Pod without
 creating a native boot record. If binding committed first, the controller
 requires the native collection receipt before releasing that Pod.
 
-The [real reservation recovery fixture](evidence/m5-kubernetes-firecracker-create-kind.json)
+The [real reservation recovery fixture](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m5-kubernetes-firecracker-create-kind.json)
 runs against the same two-node kind setup and a disposable PostgreSQL
 database named `goldenhoop_fixture` on loopback. Set
 `GH_VM_FIXTURE_DATABASE_FILE` to a private file containing that fixture's
@@ -108,7 +108,7 @@ is gone. A same-name replacement is left untouched.
 The [private hardware workflow](https://github.com/mark0-cn/GoldenHoop/actions/workflows/kubernetes-firecracker-native.yml)
 exercises the scheduler, PostgreSQL journal, local KVM, guest command and
 files, original native process recovery and explicit/TTL collection.
-The [source-verified run](evidence/m5-kubernetes-firecracker-46597135198.json)
+The [source-verified run](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m5-kubernetes-firecracker-46597135198.json)
 passed on `7854a60`, including collection of the original native resources,
 kind cluster and fixture backends.
 
@@ -166,7 +166,7 @@ pools, VM snapshots or managed volumes. The
 [public hardware workflow](https://github.com/mark0-cn/GoldenHoop/actions/workflows/kubernetes-firecracker-public.yml)
 exercises this configuration with API and worker restarts, object
 retention, the guest's network boundary, and real cleanup. Its
-[source-verified run](evidence/m5-kubernetes-firecracker-public-46600573336.json)
+[source-verified run](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m5-kubernetes-firecracker-public-46600573336.json)
 passed on `bd3a8bf`, including original VM recovery without command replay,
 artifact retention, and explicit and TTL cleanup. The
 [combined M5 gate](m5-stage-acceptance.md) must also pass before merging.

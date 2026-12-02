@@ -1,9 +1,9 @@
 # Template publication reconciliation
 
-Private template publication reconciliation is [integrated on main](evidence/m4-template-worker-main-integration.json)
-at source d4eacd9. [Main CI 46211098327](evidence/m4-template-worker-main-ci-46211098327.json)
+Private template publication reconciliation is [integrated on main](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-worker-main-integration.json)
+at source d4eacd9. [Main CI 46211098327](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-worker-main-ci-46211098327.json)
 passes 959 Rust/72 SDK checks on the same 444 frozen inputs. Its
-[completed checkout and owner resources are positively absent](evidence/m4-template-worker-worktree-collection.json);
+[completed checkout and owner resources are positively absent](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-worker-worktree-collection.json);
 all 4003 tracked files remain in immutable main ancestry. The worker
 reuses original publication/close keys, requires fresh verification and bound
 native machine defaults, preserves uncertain source usage and closes losing
@@ -69,7 +69,7 @@ strand its original content reference.
 
 ## Validation scope
 
-[Matching frozen local checks](evidence/m4-template-worker-local-validation.json)
+[Matching frozen local checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-worker-local-validation.json)
 pass on 444 inputs: Windows 378 Rust/36 SDK and Linux 559 Rust, format
 and strict workspace/all-target Clippy. The owned test image is collected;
 original diagnostic failure evidence is retained.

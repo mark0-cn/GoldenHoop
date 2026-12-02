@@ -1,7 +1,7 @@
 # Public snapshot operation storage
 
 Current configured-baseline public memory acceptance is recorded in the
-[14-group actual KVM summary](evidence/m4-public-memory-acceptance-summary.json):
+[14-group actual KVM summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-public-memory-acceptance-summary.json):
 399 source inputs and Complete collection. The notes below retain this earlier
 increment's validation scope and historical pending states. Additional failure
 cuts and combined M4-M6 remain required; deployment support still needs its real
@@ -101,17 +101,17 @@ The first full Windows/GNU runs exposed legacy migration fixtures that rewrote
 the version without removing the new v18 tables. Ten downgrade statements now
 remove those test-only tables in dependency order, and six upgrade assertions
 expect v18. Production migrations still refuse duplicate table creation. The
-[diagnosis](evidence/m4-public-snapshot-migration-diagnosis.json) preserves both
+[diagnosis](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-public-snapshot-migration-diagnosis.json) preserves both
 failed runs, the actual SQLite error and the correction scope.
 
 A later Windows workspace run failed in the existing public network policy suite;
 its specific assertion was lost by the old diagnostic capture. The same-source
 focused13 and full295 rechecks pass after correcting stdout/stderr observation.
-The [observation report](evidence/m4-public-snapshot-validation-observation.json)
+The [observation report](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-public-snapshot-validation-observation.json)
 retains that failure and states that its cause remains unverified; no Rust source,
 assertion or production limit was changed for those rechecks.
 
 Actual profile probe/public KVM capture, restoration and deletion acceptance remain
 required before enabling the capability. Rootfs/volume snapshots, templates and
 combined M4-M6 remain separate required work. The upstream comparison is recorded
-in [the source review](evidence/m4-public-snapshot-upstream-review.json).
+in [the source review](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-public-snapshot-upstream-review.json).

@@ -1,8 +1,8 @@
 # Private rootfs cold boot
 
 This increment is accepted on source9e0b37c by
-[actual KVM/runsc46152336903](evidence/m4-rootfs-coldboot-46152336903-archive.json)
-and [full CI46152295297](evidence/m4-rootfs-coldboot-ci-46152295297.json).
+[actual KVM/runsc46152336903](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-rootfs-coldboot-46152336903-archive.json)
+and [full CI46152295297](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-rootfs-coldboot-ci-46152295297.json).
 The gate proves two fresh VMs, independent disk writes after source-content GC
 and original native/reference cleanup.
 Public rootfs APIs/SDKs, volume snapshots, templates and complete M4-M6 remain
@@ -49,7 +49,7 @@ fences, exact retry/refusal and two separate copies that survive source deletion
 They do not establish KVM behavior or death during actual cold-boot disk copying.
 The hardware fixture submits production Rust requests and observes real target
 VMs; Python does not implement their disk copies. The follow-up
-[actual KVM/runsc46154766048](evidence/m4-rootfs-copy-fault-46154766048-archive.json)
+[actual KVM/runsc46154766048](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-rootfs-copy-fault-46154766048-archive.json)
 passes33 groups on source e7a274f, including both copy-time death cuts. It observes
 a nonempty partial disk before its expected length and stops the original
 supervisor through pidfd before killing its manager or the supervisor. The

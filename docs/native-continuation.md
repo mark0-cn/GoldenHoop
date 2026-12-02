@@ -1,7 +1,7 @@
 # Private single-use memory continuation
 
 The strengthened actual gate46060867499 passes70 groups/384 source inputs with
-Complete collection. Its [external backing acceptance](evidence/m4-continuation-live-backing-acceptance.json)
+Complete collection. Its [external backing acceptance](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-continuation-live-backing-acceptance.json)
 binds a complete268,435,456-byte readonly RAM object to the actual live UID10000
 VMM PID/start, exactly matching Rust's authenticated process. The earlier partial
 copy sample and its limitation remain preserved separately.
@@ -10,7 +10,7 @@ Private same-host continuation at c7fbfce passes the actual70-group/384-input
 [gate46057014437](https://github.com/mark0-cn/GoldenHoop/actions/runs/46057014437)
 with Complete collection and passing CI. This includes retained manager capture64.
 Native-manager/public restore and memory templates remain separate work; M4-M6
-are incomplete. See the [acceptance](evidence/m4-continuation-acceptance-summary.json).
+are incomplete. See the [acceptance](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-continuation-acceptance-summary.json).
 
 A Ready capture reference remains immutable content. Its continuation is a
 separate mutable lifecycle, with a permanent inode/birth-bound witness pinning
@@ -78,12 +78,12 @@ restoration, manager/supervisor crash reconnect, public execution/session rebind
 cross-node/boot authority, multi-use templates, or complete M4-M6. Final current
 Windows290/GNU-root400 full checks and musl21/strict clippy/static4 releases pass
 on342 identical inputs. All3 owned check images are collected with positive
-absence; the [local summary](evidence/m4-continuation-implementation-summary.json)
+absence; the [local summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-continuation-implementation-summary.json)
 records exact evidence.
 
 The retained managed gate at26d845e passes capture, hold/refusal and actual manager
 SIGKILL/reconnect, then fails on source removal after41 groups with Unknown
-collection. Its original [archive](evidence/m4-managed-checkpoint-46051406682-archive.json)
+collection. Its original [archive](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-managed-checkpoint-46051406682-archive.json)
 is retained. The corrected c7fbfce continuation gate passes all70 groups with
 Complete collection, including the full retained manager contract. Independent
 full/live backing sampling remains a follow-up; native persistent/public

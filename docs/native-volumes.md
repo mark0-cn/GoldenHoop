@@ -77,7 +77,7 @@ not claim a guest mount, actual workload volume write, KVM drive or volume snaps
 The separate [workflow](../.github/workflows/native-volumes.yml) binds the exact
 source, native harness and isolated formatter and retains original raw evidence.
 
-The prior [OpenSandbox/Firecracker comparison](evidence/m4-managed-volume-upstream-review.json)
+The prior [OpenSandbox/Firecracker comparison](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-managed-volume-upstream-review.json)
 keeps volume/mount identities and caller-owned block files separate from rootfs
 snapshots. The new Linux unlink diagnostic records a fixture assumption that
 failed against real kernel semantics; its correction preserves the native
@@ -85,7 +85,7 @@ collection guard. Local root filesystem/lease fixtures use synthetic formatter
 observations explicitly, so their success alone grants no actual formatter or
 KVM acceptance.
 
-[Final frozen validation](evidence/m4-native-volume-final-validation.json) passes
+[Final frozen validation](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-volume-final-validation.json) passes
 444 Windows Rust/43 SDK and374 GNU component cases on502 matching product inputs.
 All16 native cases, original metadata process fault cases, workspace format,
 strict all-target lint and unchanged public/SQL schemas pass. Both exact owned
@@ -93,16 +93,16 @@ check images are collected; useful caches remain. Earlier passing and failed
 snapshots remain immutable. Full source CI and the separate actual provider
 contract remain required before component acceptance.
 
-[Original full CI46271846062](evidence/m4-native-volume-ci-46271846062.json) at98b7665 passes
+[Original full CI46271846062](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-volume-ci-46271846062.json) at98b7665 passes
 1131 Rust/86 SDK checks, strict all-target lint, format and
 static guest ABI/musl checks on502 Git-exact product inputs. The
-[accepted scope](evidence/m4-native-volume-software-acceptance.json) is private
+[accepted scope](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-volume-software-acceptance.json) is private
 software only. Actual native provider and KVM drive/mount acceptance are separate.
 
-[Original actual gate46272720630](evidence/m4-native-volume-46272720630-archive.json)
+[Original actual gate46272720630](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-volume-46272720630-archive.json)
 passes all10 groups on482 Git-exact inputs with seven product-collected native
 backings and complete original provider/host/fixture/image collection. The
-[component acceptance](evidence/m4-native-volume-actual-acceptance.json) accepts
+[component acceptance](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-volume-actual-acceptance.json) accepts
 the private file/quota/undispatched lease and runsc formatting contract only.
 Named VMM aliases, actual KVM drives, guest mounts and workload volume writes,
 independent volume snapshots/restores and public interfaces remain required.

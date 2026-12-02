@@ -10,10 +10,10 @@ that allocation/startup evidence.
 
 ## Catalog-only acceptance history
 
-Actual public catalog/native management is [accepted at source291d426](evidence/m4-template-catalog-native-acceptance.json).
-[Corrected KVM run46217757546](evidence/m4-template-catalog-native-46217757546-archive.json)
+Actual public catalog/native management is [accepted at source291d426](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-catalog-native-acceptance.json).
+[Corrected KVM run46217757546](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-catalog-native-46217757546-archive.json)
 passes all 15 groups, including nine public catalog groups, with 479 Git-exact
-hardware inputs and the same 455 runtime inputs as [CI977 Rust/80 SDK](evidence/m4-template-catalog-probe-main-ci-46217640264.json).
+hardware inputs and the same 455 runtime inputs as [CI977 Rust/80 SDK](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-catalog-probe-main-ci-46217640264.json).
 Native default preflight, public grants/retries/current CAS, original-key
 cancellation/retirement and worker/manager SIGKILL recovery after source/image
 GC are proven. Five original native pin keys remain permanently closed;
@@ -23,19 +23,19 @@ collection. The original failed gate remains retained. This accepts catalog
 management only: template allocation/startup, volumes and combined M4-M6
 remain required, with no template execution capability advertised.
 
-The [first actual gate](evidence/m4-template-catalog-native-46215771433-archive.json)
+The [first actual gate](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-catalog-native-46215771433-archive.json)
 passed six public groups before a recovery inventory assertion failed; physical
-collection completed. The [diagnosis](evidence/m4-template-catalog-probe-recovery-diagnosis.json)
-and [corrected preflight](evidence/m4-template-catalog-probe-recovery-preflight.json)
+collection completed. The [diagnosis](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-catalog-probe-recovery-diagnosis.json)
+and [corrected preflight](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-catalog-probe-recovery-preflight.json)
 preserve that failure and distinguish unchanged manager recovery from the one
 positively collected basic profile-probe VM created by worker startup with spare
 capacity. No production runtime input changed. That preflight predates the corrected native acceptance recorded above;
 this does not grant template allocation or startup authority.
 
-Public template catalog management is [integrated on main](evidence/m4-template-public-main-integration.json)
-at source 594ef5d. [Main CI 46215647833](evidence/m4-template-public-main-ci-46215647833.json)
+Public template catalog management is [integrated on main](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-public-main-integration.json)
+at source 594ef5d. [Main CI 46215647833](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-public-main-ci-46215647833.json)
 passes 977 Rust/80 SDK checks on the same 455 frozen inputs. Its
-[completed checkout and owner resources are positively absent](evidence/m4-template-public-worktree-collection.json);
+[completed checkout and owner resources are positively absent](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-public-worktree-collection.json);
 all 4032 tracked files remain in immutable main ancestry. Public DTOs,
 explicit global template grants, typed operation authorization, bounded pages,
 exact retries and REST/Rust/Python/CLI management are implemented. Five HTTP/
@@ -151,7 +151,7 @@ does not cancel the original operation.
 Targeted synthetic tests cover five actual HTTP/SQLite boundaries, three Rust
 SDK wire contracts, actual CLI refusal of unconfirmed closure, and four Python
 SDK contracts including lost replies and cancelled acceptance.
-[Matching frozen local checks](evidence/m4-template-public-local-validation.json)
+[Matching frozen local checks](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-public-local-validation.json)
 pass 387 Rust/40 SDK on Windows and 568 Rust on Linux, format and strict
 workspace/all-target Clippy on 455 inputs. The owned image is collected. The initial nonexistent sandbox-grant fixture,
 test-only missing import and accepted-stream mode diagnostics are retained and corrected.
@@ -163,7 +163,7 @@ The full M0-M6 roadmap remains unchanged, including independent template
 allocation/startup, volumes, combined M4 acceptance and M5-M6.
 
 The separate [native catalog workflow](../.github/workflows/firecracker-template-catalog.yml)
-has a [source-bound fixture preflight](evidence/m4-template-public-catalog-native-refined-preflight.json):
+has a [source-bound fixture preflight](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-template-public-catalog-native-refined-preflight.json):
 nine catalog cases plus the retained six basic guest groups. It drives the public
 API/SDK/CLI through native machine refusal, original pin publication, current
 comparison, cancellation, source/image GC, worker/manager SIGKILL and confirmed

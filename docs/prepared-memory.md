@@ -1,10 +1,10 @@
 # Prepared-image memory continuation
 
-[Main integration](evidence/m4-memory-prepared-main-integration.json) preserves all
+[Main integration](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-memory-prepared-main-integration.json) preserves all
 452 actual-gate inputs and passes897 Rust/72 SDK CI checks on428 runtime inputs.
 The completed candidate checkout and its owned local resources are collected.
 
-This increment is [accepted](evidence/m4-memory-prepared-acceptance-summary.json)
+This increment is [accepted](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-memory-prepared-acceptance-summary.json)
 on sourcedc67118 by17 actual KVM groups and897 Rust/72 SDK CI checks on428 runtime
 inputs. It covers direct and rootfs-derived prepared RAM continuation, original
 image/content GC, source absence, same-generation recovery, original nonce

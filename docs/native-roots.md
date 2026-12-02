@@ -35,12 +35,12 @@ observations, authorize resuming a partial deletion. They do not claim runtime
 absence by themselves. A failed collection remains unconfirmed. `Machine::Drop`
 uses the root and cgroup fences and cannot convert a failure into Complete.
 
-The [source review](evidence/m4-root-recovery-upstream-review.json) distinguishes
+The [source review](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-root-recovery-upstream-review.json) distinguishes
 cap-std's handle-based enumeration from its recursive removal, whose default does
 not supply the required mount-crossing guard. The code reuses the former and adds
 the required descriptor-resolution and caller-ownership checks.
 
-The [validation summary](evidence/m4-root-recovery-acceptance-summary.json) binds
+The [validation summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-root-recovery-acceptance-summary.json) binds
 Windows281/Linux-root357 full checks to 323 inputs. Earlier six actual Linux-root
 filesystem/process checks exercise real SIGKILL/reap before a marker and after its
 unlink, live/zombie refusal, same-inode resumption and copied/replaced/link refusal.
@@ -52,7 +52,7 @@ verified by the dedicated release gate below.
 supervisor/manager recovery or refusal groups, and all 41 retained groups. Pre-ack
 refusal is distinct from the observer's separately witnessed empty-fixture rollback.
 [Run45980384093](https://github.com/mark0-cn/GoldenHoop/actions/runs/45980384093)
-at 2038512 passes all 47 with Complete collection. Its [archive](evidence/m4-root-recovery-45980384093-archive.json)
+at 2038512 passes all 47 with Complete collection. Its [archive](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-root-recovery-45980384093-archive.json)
 verifies 355 runtime inputs; separate build-only evidence verifies 325 inputs and
 claims no runtime result. The ignored test binary binds 321 compiled inputs.
 The actual pre-ack case preserves its original root/reservation, refuses same-intent

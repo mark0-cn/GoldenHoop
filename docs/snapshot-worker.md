@@ -1,7 +1,7 @@
 # Worker-owned memory capture
 
 Current configured-baseline public memory acceptance is recorded in the
-[14-group actual KVM summary](evidence/m4-public-memory-acceptance-summary.json):
+[14-group actual KVM summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-public-memory-acceptance-summary.json):
 399 source inputs and Complete collection. The notes below retain this earlier
 increment's validation scope and historical pending states. Additional failure
 cuts and combined M4-M6 remain required; deployment support still needs its real

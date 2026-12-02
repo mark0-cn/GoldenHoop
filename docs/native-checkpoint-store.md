@@ -7,10 +7,10 @@ strict clippy and4 static guest release builds also pass. The4 targeted GNU-root
 storage tests use synthetic guest provenance and actual filesystem/process effects.
 All3 successful local check images are collected with positive absence; both
 earlier failed image tags are absent, with original failed reports retained. See
-the [implementation summary](evidence/m4-checkpoint-capture-implementation-summary.json).
+the [implementation summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-checkpoint-capture-implementation-summary.json).
 The [actual KVM capture gate46036731540](https://github.com/mark0-cn/GoldenHoop/actions/runs/46036731540)
 passes60 groups/377 source inputs with Complete collection at47ac2cc. Its
-[acceptance summary](evidence/m4-checkpoint-capture-acceptance-summary.json)
+[acceptance summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-checkpoint-capture-acceptance-summary.json)
 retains the immutable raw evidence. This is private capture infrastructure, not
 public snapshot/restore support, a restore claim or a template implementation.
 The earlier protocol3 same-VMM authority gate passes55 groups/371 inputs with

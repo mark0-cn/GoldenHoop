@@ -46,9 +46,9 @@ branch executes in the actual Linux Docker full check; an unprivileged test run
 instead verifies refusal before allocation. This is filesystem evidence, not a
 new KVM or SIGKILL recovery acceptance result.
 
-[Windows validation](evidence/m4-native-metadata-validation-windows.json) passes
+[Windows validation](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-metadata-validation-windows.json) passes
 format, strict workspace/all-target Clippy and 281 tests. The
-[Linux full check](evidence/m4-native-metadata-validation-linux-first.json) passes
+[Linux full check](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-metadata-validation-linux-first.json) passes
 the same checks and 338 tests, then builds the static musl guest/rootfs. Both bind
 312 exact Cargo/crate/SQL/JSON/image inputs in the feature checkout based on
 46845ed. Linux construction is cache-only, creating no service container or image
@@ -56,15 +56,15 @@ tag; all test-owned temporary directories are positively removed. Integration
 and actual native lifecycle checks are required before treating this as complete
 M4 ownership/recovery acceptance.
 
-Fresh combined canonical-main [Windows](evidence/m4-native-metadata-canonical-validation-windows.json)
-and [Linux](evidence/m4-native-metadata-canonical-validation-linux.json) checks
+Fresh combined canonical-main [Windows](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-metadata-canonical-validation-windows.json)
+and [Linux](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-metadata-canonical-validation-linux.json) checks
 pass 281/338 tests with format/strict lint and 313 exact source bindings, including
 the diagnostic parent and both Dockerfiles. Linux builds the actual optimized
 host service. These are canonical repository bytes; the separate newline review
 in the progress log qualifies earlier diagnostic-checkout evidence. Actual native
 KVM lifecycle verification of this ownership change now passes in
 [run 45926123930](https://github.com/mark0-cn/GoldenHoop/actions/runs/45926123930)
-at b3fa14d. The [archive](evidence/m4-native-45926123930-archive.json) verifies
+at b3fa14d. The [archive](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-native-45926123930-archive.json) verifies
 all 337 source inputs against that immutable commit and retains the raw report
 SHA256 `12b226603c1ef61f7717c2bbd61553e4ab0e729b503b6b79e4475e7cb97fca35`.
 All 23 retained bootstrap/private/public groups pass with Complete collection,
@@ -108,10 +108,10 @@ require a successful actual probe.
 
 This follows the reconnect/independent-runtime-parent pattern in the
 [pinned containerd shim loader](https://github.com/containerd/containerd/blob/59228e1af476a2b67cd80319e7e7249842413a05/core/runtime/v2/shim.go).
-The [upstream applicability review](evidence/m4-manager-recovery-upstream-review.json)
+The [upstream applicability review](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-manager-recovery-upstream-review.json)
 records the additional GoldenHoop ownership fences.
 
-The [current validation summary](evidence/m4-manager-recovery-acceptance-summary.json)
+The [current validation summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-manager-recovery-acceptance-summary.json)
 verifies Windows281/Linux-root348 tests with formatting, strict all-target
 workspace Clippy and 316 byte-exact inputs each. Root tests execute real socket
 replacement/refusal and PID kill/zombie/reap checks. An unacknowledged-reservation
@@ -130,7 +130,7 @@ snapshots/restore/templates/production placement, complete M4 and M5-M6 remain
 unaccepted.
 
 The first actual gate at d54ac1b is retained as Failed/Unknown in
-[its source-verified archive](evidence/m4-manager-recovery-45949925668-archive.json).
+[its source-verified archive](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-manager-recovery-45949925668-archive.json).
 Its fixture attempted cgroup-v2 rename, which Linux does not implement. The
 corrected fixture removes only the receipt-verified empty old group and creates
 a different real kernel inode at the same path, requiring refusal/preservation
@@ -140,8 +140,8 @@ old PID/start and scoped-path absence. Historical cleanup is not rewritten.
 
 Create-error cleanup also uses the same `remove_owned` fences as explicit stop;
 a rejected retry has no extra signalling authority over an adopted supervisor.
-The [corrective Windows281](evidence/m4-manager-recovery-validation-windows-signal-fenced.json)
-and [Linux-root348](evidence/m4-manager-recovery-validation-linux-signal-fenced.json)
+The [corrective Windows281](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-manager-recovery-validation-windows-signal-fenced.json)
+and [Linux-root348](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-manager-recovery-validation-linux-signal-fenced.json)
 full checks include a real unregistered sleep process preserved after rejection,
 then killed/waited by its fixture parent. This does not establish actual nonchild
 or KVM recovery by itself; the corrected dedicated hardware gate supplies that
@@ -149,7 +149,7 @@ separate evidence below.
 
 [Actual KVM run45951829900](https://github.com/mark0-cn/GoldenHoop/actions/runs/45951829900)
 passes all 32 groups with Complete collection. Its
-[archive](evidence/m4-manager-recovery-45951829900-archive.json) verifies 342 inputs
+[archive](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-manager-recovery-45951829900-archive.json) verifies 342 inputs
 against ef8c360 and preserves raw SHA256
 `0ba600dbaf4c48090a67920161d7ebe10488675029b48ea4c93940a891cdbfd7`.
 Three actual manager SIGKILLs preserve running-command identity/once semantics,
@@ -196,7 +196,7 @@ retains independently unconfirmed targets. Reads alone do not replay writes.
 Only a same-process failed-call retry can finish its own prior metadata publication
 while still live, after reacquiring the original per-target kernel mutex.
 
-The [source review](evidence/m4-metadata-recovery-upstream-review.json) applies
+The [source review](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-metadata-recovery-upstream-review.json) applies
 atomic-write-file, Linux and SQLite requirements to this single-file protocol.
 Actual local filesystem tests kill real writers at six initial/replacement cuts,
 recover original pending inodes, exercise copied/replaced object refusals and
@@ -205,13 +205,13 @@ and process checks, not a claim of hardware-backed lifecycle or host power-loss
 durability. The dedicated `firecracker-metadata-recovery.yml` release gate adds
 five syscall cuts in the actual manager plus the retained 32 real KVM groups;
 [run45965632592](https://github.com/mark0-cn/GoldenHoop/actions/runs/45965632592)
-at d45128f passes all 37 with Complete collection. Its [archive](evidence/m4-metadata-recovery-45965632592-archive.json)
+at d45128f passes all 37 with Complete collection. Its [archive](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-metadata-recovery-45965632592-archive.json)
 verifies 346 inputs. Lock/marker recovery retains the original pending inode;
 configuration/control recovery reports the completed target, followed by normal
 control drainage. Earlier failed reports remain unchanged. Earlier unacknowledged
 allocation effects and the full remaining M4-M6 scope are unchanged.
 
-The [validation summary](evidence/m4-metadata-recovery-acceptance-summary.json)
+The [validation summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-metadata-recovery-acceptance-summary.json)
 binds Windows281/Linux-root351 full checks to 318 inputs each, plus the targeted
 actual local filesystem checks. Owned check-image tags are collected. Earlier
 failed checks remain unchanged; the final tests use private 0700 fixture
