@@ -65,9 +65,12 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
         else:
             args += ['--runtime', 'firecracker', '--firecracker-config', str(config),
                      '--artifact-root', str(fixture / 'public-artifacts')]
+        process_env = env
+        if name == 'worker' and task_contract:
+            process_env = dict(env, GOLDENHOOP_TRACE_EXECUTION_DISPATCH='1')
         with logs[name].open('ab') as output:
             processes[name] = subprocess.Popen(args, stdin=subprocess.DEVNULL,
-                                               stdout=output, stderr=subprocess.STDOUT, env=env)
+                                               stdout=output, stderr=subprocess.STDOUT, env=process_env)
         until = time.monotonic() + (720 if memory_contract or rootfs_contract else 180)
         while len(event_lines(name, event)) <= before:
             assert processes[name].poll() is None, f'public {name} exited before readiness'
@@ -218,7 +221,7 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
 
         if task_contract:
             from firecracker_agent_task_contract import exercise
-            exercise(client, sid, report, manager, start, stop, record)
+            exercise(client, sid, report, manager, start, stop, record, logs['worker'])
             report['scope'] = ('Actual root-owned per-command guest task groups, same-UID concurrent commands, scoped cancellation/timeout, '
                 'pause and same-generation worker/manager recovery, positive original process/group collection and retained basic public lifecycle. '
                 'Template startup scheduling, volumes and complete M4-M6 remain unaccepted.')

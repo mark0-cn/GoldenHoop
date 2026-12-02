@@ -78,5 +78,5 @@ jobs:
           test "$DOCS" = success
           case "$SUITE:$CHECKS" in
             docs:skipped|rust:success|python:success|all:success) ;;
-            *) printf 'Unexpected selected check result: %s:%s\n' "$SUITE" "$SOFTWARE" >&2; exit 1 ;;
+            *) printf 'Unexpected selected check result: %s:%s\n' "$SUITE" "$CHECKS" >&2; exit 1 ;;
           esac
