@@ -234,6 +234,8 @@ impl KubernetesDriver {
         };
         if available && self.isolation == AllocationIsolation::Gvisor {
             profile.capabilities.insert(Capability::WarmPool);
+            // M6 merge status: physical NVIDIA GPU acceptance is pending.
+            // This installation's live probe does not replace signed release evidence.
             if gpu_ready && self.nvidia_acceptance_node.is_some() {
                 profile.capabilities.insert(Capability::Gpu);
             }

@@ -4,7 +4,9 @@ A Rust agent sandbox platform with explicit runtime capabilities, independent AP
 
 ## Project status
 
-**M0–M5 have passed the [stage gates](docs/roadmap.md) for the tested Linux configurations.** This covers the local Docker profiles, standalone Firecracker/KVM, and actual Kubernetes gVisor, Kata and Firecracker. See the [runtime capability matrix](docs/runtime-capabilities.md) for what each profile supports and [M6](docs/m6-release-gate.md) for the remaining installation, upgrade and release gate.
+**M0–M6 have passed their [stage checks](docs/roadmap.md) for the tested Linux configurations.** This covers local Docker profiles, standalone Firecracker/KVM, Kubernetes gVisor, Kata and Firecracker, and packaged installs and upgrades. See the [runtime capability matrix](docs/runtime-capabilities.md) for the verified scope.
+
+**NVIDIA GPU hardware acceptance is pending.** The Kubernetes GPU implementation is on `main` for validation. A signed real-device report is still required for the [stable v1.0 release](docs/m6-release-gate.md).
 
 Code contexts have durable public APIs and Rust/Python/CLI bindings. Python's existing runc/gVisor and S3-compatible loops pass, including restart recovery and cleanup. New Python, Java, Go, TypeScript, Bash and JavaScript adapters use [explicitly probed language support](docs/code-languages.md) from a cached kernel image; support is disabled by default. [Isolated child sandboxes](docs/isolated-sessions.md) add reserved resources, inherited lifecycle and immutable feature ceilings, behind a separate actual runtime probe. See [current verification](docs/progress.md).
 

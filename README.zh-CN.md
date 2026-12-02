@@ -2,7 +2,9 @@
 
 使用 Rust 实现的 Agent 沙箱平台：统一运行时接口、显式能力声明、独立 API，以及可审查的执行证据。
 
-M0–M5 已在实测 Linux 配置下通过[阶段验收](docs/roadmap.md)，包括本地 Docker、Firecracker/KVM，以及 Kubernetes 上的 gVisor、Kata 与 Firecracker。每种配置验证了哪些功能，见[运行时能力矩阵](docs/runtime-capabilities.md)。M6 的部署、升级和发布按[独立验收入口](docs/m6-release-gate.md)验证。
+M0–M6 已在实测 Linux 配置下通过[阶段检查](docs/roadmap.md)，包括本地 Docker、Firecracker/KVM、Kubernetes 上的 gVisor、Kata 与 Firecracker，以及安装包的部署和升级。已验证的功能范围见[运行时能力矩阵](docs/runtime-capabilities.md)。
+
+**NVIDIA GPU 实机尚未验收。** Kubernetes GPU 实现合入 `main` 供验证；[v1.0 稳定版发布](docs/m6-release-gate.md)仍须提供签名的实机验收报告。
 
 [Firecracker 本地运行时](docs/m4-delivery.md)须显式启用，并在真实部署探测通过后才发布相应能力。[M4 验收报告](docs/evidence/m4-stage-46451195398-report.json)记录了本地 KVM、来宾执行、恢复、镜像、快照、模板及原资源回收的验证范围。
 

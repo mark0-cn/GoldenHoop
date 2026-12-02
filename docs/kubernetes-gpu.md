@@ -1,9 +1,10 @@
 # Kubernetes GPU allocation
 
-The GPU development branch supports the request, durable record and
-Kubernetes admission shapes. The `gpu` capability stays unavailable
-until Kubernetes allocation, runtime isolation and physical device
-cleanup pass an actual NVIDIA GPU gate.
+**Physical NVIDIA GPU acceptance was pending at the M6 merge.** The
+request, durable record and Kubernetes admission paths are in `main`
+for validation. The worker advertises `gpu` only after its configured
+pool passes a live probe. Project-level acceptance and stable release
+also require [signed hardware evidence](#signed-evidence-for-release).
 
 [OpenSandbox at its pinned reference revision](https://github.com/opensandbox-group/OpenSandbox/blob/8af823ed83f71209772d334df73626f90dd72496/server/opensandbox_server/services/k8s/provider_common.py#L47-L119)
 translates a positive GPU count to the NVIDIA extended resource. GoldenHoop
