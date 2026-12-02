@@ -1,17 +1,23 @@
 # Contributing
 
-Read AGENTS.md and docs/design.md before changing execution, isolation, or public interfaces.
+## Make your first change
 
-Use Rust 1.99 or newer, Python 3.11 or newer, and Git. In a Python virtual
-environment, install the SDK and its dependencies with
-`python -m pip install ./sdk/python`. From the repository root run
-`python -B scripts/check.py` for the same basic checks as CI, or pass
-`docs`, `rust`, or `python` to run a subset. PR CI automatically selects suites
-that match the changed files, including real backend and installation checks.
-The [verification guide](docs/development/verification.md) explains what runs
-on a PR, in the weekly regression, and before a release.
+1. Set up Git, Python 3.11 or newer, and the [pinned Rust toolchain](rust-toolchain.toml).
+   For Python SDK checks or the full local check, install the SDK in a virtual
+   environment with `python -m pip install ./sdk/python` from the repository root.
+   To run the service from source, follow the [quickstart](docs/quickstart.md).
+2. Run the checks for your change from the repository root:
+   `python -B scripts/check.py docs`, `python -B scripts/check.py rust`,
+   or `python -B scripts/check.py python`. Run `python -B scripts/check.py`
+   to run all basic checks.
+3. Open a PR against `main`. Explain what changed, what you verified, and any
+   limitations. In the PR's **Checks** tab, start with **GoldenHoop PR gate**.
+   Use the [verification guide](docs/development/verification.md#read-a-pr-check)
+   to see why CI selected a case and where to find its result.
 
-Use focused commits. Include the behavior changed, meaningful validation, and material limitations. Add a real-runtime regression when a boundary depends on the runtime.
+Read the [engineering rules](AGENTS.md) and [architecture](docs/design.md)
+before changing execution, isolation, or public interfaces. Use focused commits
+and add a real backend regression when the behavior depends on the runtime.
 
 Merge to `main` only with maintainer authorization. The revision being merged
 must pass the required checks and reviews and satisfy branch protection.

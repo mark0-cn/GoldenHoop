@@ -105,7 +105,7 @@ The API write uses the original Pod UID and current resource version.
 Release is complete after a fresh API read establishes the original UID
 is gone. A same-name replacement is left untouched.
 
-The `kubernetes / firecracker` case in [Focused checks](development/verification.md#choose-a-ci-run)
+The `kubernetes-firecracker` case in [CI acceptance](development/verification.md#what-acceptance-covers)
 exercises the scheduler, PostgreSQL journal, local KVM, guest command and
 files, original native process recovery and explicit/TTL collection.
 The [source-verified run](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m5-kubernetes-firecracker-46597135198.json)
@@ -163,7 +163,7 @@ The profile provides commands, files and a guest without a network
 interface other than loopback. Artifacts require a verified backing
 store. It currently does not provide network policy changes, warm
 pools, VM snapshots or managed volumes. The
-`kubernetes / firecracker-public` case in [Focused checks](development/verification.md#choose-a-ci-run)
+`kubernetes-firecracker-public` case in [CI acceptance](development/verification.md#what-acceptance-covers)
 exercises this configuration with API and worker restarts, object
 retention, the guest's network boundary, and real cleanup. Its
 [source-verified run](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m5-kubernetes-firecracker-public-46600573336.json)

@@ -198,7 +198,7 @@ at the API endpoint with a token authorized to manage test sandboxes.
    original idempotency key; do not create a second installation or manually
    discard a placement journal to clear an unknown cleanup result.
 
-The [storage recovery check](development/verification.md#choose-a-ci-run)
+The [storage recovery check](development/verification.md#what-acceptance-covers)
 quiesces an API and worker, replaces PostgreSQL and S3, and verifies the
 original sandbox, operation and execution IDs, a non-duplicated command,
 retained bytes and cleanup. It uses an actual Docker sandbox. Rehearse your
@@ -207,11 +207,11 @@ recovery environment before promising their recovery.
 
 ## Tested configurations
 
-The `kubernetes / install` case in [Focused checks](development/verification.md#choose-a-ci-run)
+The `installed-foundation` case in [release acceptance](development/verification.md#what-acceptance-covers)
 checks scoped installation in a fresh Kind cluster. Runtime checks then
 run the packaged gVisor, Kata and Firecracker paths separately with
 PostgreSQL and RustFS. See the
-[release gate](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/development/release.md)
+[release gate](development/release.md#what-release-acceptance-verifies)
 for the configuration and evidence for each path.
 
 This ordering follows the separation between cluster prerequisites,

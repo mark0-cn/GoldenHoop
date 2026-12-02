@@ -1,32 +1,47 @@
 # Release GoldenHoop
 
+## Choose a version
+
+GoldenHoop uses `MAJOR.MINOR.PATCH` for its release number. Under
+[Semantic Versioning](https://semver.org/), major versions can break public API
+compatibility, minor versions add compatible features, and patch versions make
+compatible fixes. The public API may still change during `0.x` development.
+
+| Version input | Example Git tag | When to choose it |
+| --- | --- | --- |
+| `X.Y.Z-alpha.N` | `v0.1.0-alpha.3` | Give early users something to try while features and interfaces are still changing. |
+| `X.Y.Z-beta.N` | `v0.1.0-beta.1` | Invite broader testing of features and compatibility. |
+| `X.Y.Z-rc.N` | `v0.1.0-rc.1` | Test a candidate that could become the final release if no issue blocks it. |
+| `X.Y.Z` | `v0.1.0` | Publish without a prerelease suffix. From `1.0.0` onward this requires signed NVIDIA hardware evidence. |
+
+For the same `X.Y.Z`, the order is alpha, beta, rc, then the version without
+a suffix. The three suffixes all produce GitHub prereleases; you can skip
+stages. Use decimal digits, no leading zeros, and `N` of at least 1. The input
+does not include `v`, whitespace, or build metadata such as `+build.1`.
+Pick a version higher than the workspace version and every published or
+withdrawn version. Existing tags are refused.
+
+For example, `0.1.0-alpha.3` is the Rust package version, `0.1.0a3` is the
+corresponding Python package version, and `v0.1.0-alpha.3` is the Git tag.
+See [Tags](https://github.com/mark0-cn/GoldenHoop/tags) for tagged commits and
+[Releases](https://github.com/mark0-cn/GoldenHoop/releases) for public downloads.
+
 ## Start a release
 
 In GitHub, open [Actions → Release](https://github.com/mark0-cn/GoldenHoop/actions/workflows/release-linux.yml),
-select **Run workflow** on `main`, and enter `version`. For example,
-`0.1.0-alpha.3` creates the tag `v0.1.0-alpha.3` after acceptance passes.
-
-- Use `X.Y.Z` or `X.Y.Z-alpha.N`, `X.Y.Z-beta.N`, `X.Y.Z-rc.N`.
-- Use decimal digits, no leading zeros, and a prerelease number of at least 1.
-  Do not include a `v` prefix, whitespace, or build metadata such as `+build.1`.
-- Pick a version greater than the current workspace version and all published
-  or withdrawn versions. Existing tags are refused.
-- Select **Check the request without releasing** to validate the version and
-  metadata without starting acceptance or creating a branch, tag or release.
+select **Run workflow** on `main`, and enter `version` without the `v` prefix.
+Leave the Acceptance run ID and NVIDIA evidence empty for the initial request.
+Select **Check the request without releasing** to validate the version and
+metadata without starting Acceptance or creating a branch, tag or release.
 
 CI synchronizes Cargo and its lockfile, the Python SDK, and the OpenAPI
 version in a candidate commit derived from `main`. It generates release
 notes for the requested version in that commit.
-Follow the Acceptance link in the request summary. A passing run promotes the
-exact tested commit to a tag and a GitHub Release, then dispatches any enabled
-registry publishers. No version bump PR is needed. A regular merge or a
-standalone Acceptance run does not publish.
-
-Changes merged after the request stay out of that release. Fix failed
-acceptance before starting a new Release request. If a run fails while uploading a draft,
-retry the failed promotion job in the original run; it will only resume a
-matching tag and draft. Stable versions from `1.0.0` on also require
-[signed NVIDIA hardware evidence](../kubernetes-gpu.md#signed-evidence-for-release).
+Follow the Acceptance link in the request summary. After all required checks
+pass, **Release** tags the tested commit, publishes the GitHub Release, and
+starts any enabled registry publishers. A PR merge, a manual tag push, or a
+standalone Acceptance run does not start publication. Changes merged after the
+request stay out of that release.
 
 ## Publish to package registries
 
@@ -39,9 +54,20 @@ matching tag and draft. Stable versions from `1.0.0` on also require
 Set only the repository variables for the registries you intend to use.
 Each publisher checks the tag, signed release manifest and exact artifact
 before uploading. Docker Hub and crates.io appear as separate jobs in
-**Release**. PyPI runs in its bound workflow after GitHub publishes the
-release. Retry a failed publisher from its own run or job; acceptance
-does not need to run again.
+**Release**. After GitHub publishes the release, **Start PyPI trusted publishing**
+dispatches **Publish the accepted Python SDK** on `main`.
+
+## Retry a failed release
+
+| Where it stopped | What to do |
+| --- | --- |
+| Release Acceptance failed | Fix the failure and start a new **Release** request on `main` after the failed candidate is collected. Reuse the version only if it is still eligible and has no tag. |
+| GitHub promotion or upload failed | If the tag already points to the tested candidate, rerun the failed job in the original **Release** promotion run. Any existing draft must match that candidate. If the tag was never created and the candidate was collected, start a new request after fixing the cause. |
+| Docker Hub, PyPI, or crates.io failed after GitHub published the release | Rerun the failed registry job in **Release** or, for a failed PyPI upload, the job in **Publish the accepted Python SDK**. The registry retry uses the already published tag and does not repeat Acceptance. |
+
+Use GitHub's [job rerun controls](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+to retry the original revision. Keep the tag and the tested artifacts tied to
+the same candidate.
 
 ## What release acceptance verifies
 
@@ -107,7 +133,8 @@ Merging GPU support does not attest to hardware acceptance. A stable
 release starting at `1.0.0` waits after the automated checks. Use the
 same tested Kubernetes archive and attempt to collect the
 [signed NVIDIA report](../kubernetes-gpu.md#signed-evidence-for-release).
-Submit it to **Release** with the same version and Acceptance run ID.
+Submit the packed inputs from that guide to **Release** on `main`: the same
+`version` and `stage_run` and the signed evidence in `nvidia_evidence`.
 The verifier checks the lab signature, the hardware reports and the
 operator's live admission receipt. The signed evidence becomes part of
 the checksummed release.

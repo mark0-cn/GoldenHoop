@@ -4,29 +4,57 @@
 
 ## How checks run
 
-| Change or event | What GitHub runs |
-| --- | --- |
-| Open or update a PR to `main` | Documentation and the affected Rust, Python or real-backend cases. A pure documentation PR stays in the documentation job. |
-| Change the test catalog or shared CI recipes | The same PR workflow runs a full audit, including installation and package verification, with read-only repository permissions. |
-| Weekly on `main` | **Acceptance** runs the runtime and Kubernetes matrices, storage recovery and SQLite upgrade preflight. |
-| Enter a version in **Release** | Acceptance tests the exact release commit and reports before the publishing jobs can start. See [start a release](release.md#start-a-release). |
+| What you need | How it starts | Where to look |
+| --- | --- | --- |
+| Check a proposed change | Open or update a PR to `main`. **Pull request checks** selects cases from the changed files. | The PR's **Checks** tab. Start with **GoldenHoop PR gate**. |
+| Audit the CI catalog or a shared test recipe | Open or update the PR as usual. The same workflow runs the full audit, including package and install checks, with read-only permissions. | **Affected checks → Select cases** in the PR run. |
+| Check for regressions on `main` | **Acceptance** runs every Sunday at 18:19 UTC (Monday 02:19 UTC+8). | **Actions → Acceptance → Weekly regression**. |
+| Verify and publish a version | Start [**Release**](release.md#start-a-release) on `main`. It starts **Acceptance** on the exact release candidate. | Follow the Acceptance link in the Release request summary, then check the promotion run. |
+| Allow an eligible dependency patch to merge automatically | Opening, reopening, updating, or marking a Dependabot PR to `main` ready for review triggers **Merge eligible Dependabot updates**. | The auto-merge run and the PR's ordinary **Checks** tab. |
 
-The PR plans its work from the changed files. Examples: credential broker
-changes check both network profiles, a Firecracker snapshot change checks
-native recovery, and a Kubernetes installer change exercises the packaged
-cluster paths. Read **Select cases** in the run to see what was selected.
-The [case catalog](../../scripts/ci_cases.json) lists the validation cases.
-
-Each case is selected once, even if multiple changed paths affect it.
-A newer commit cancels the previous PR run, and a merge into `main` does
-not repeat the PR checks. **GoldenHoop PR gate** requires the checks
-selected for the change. Changes to workflows or actions also run
-workflow lint.
+CI selects each case once, even if several files match it. A new commit cancels
+the older run for the same PR, and merging into `main` does not repeat PR
+checks. Changes to workflows or actions also run workflow lint. The PR and
+weekly runs can test packages but do not publish them. The manual dispatch
+for **Acceptance** is reserved for release candidates started by **Release**.
 
 Dependabot goes through the same PR gate. Only an allowed single patch
 to `clap` or `httpx` can auto-merge; CI actions, compiler and base image
 changes require review. Change the [Rust toolchain pin](../../rust-toolchain.toml)
 and its pinned Docker build images together.
+
+## Read a PR check
+
+**GoldenHoop PR gate** tells you whether the applicable checks passed. In
+**Documentation and change scope**, find the documentation and scope checks.
+For code changes, open **Affected checks → Select cases → Build the test matrix**
+to see the job IDs and then open the relevant job log.
+
+| If the PR changes only … | What runs |
+| --- | --- |
+| `README.md` | Documentation checks. **Affected checks** is expected to be skipped. |
+| `crates/core/src/lib.rs` | Documentation plus `rust-linux` and `rust-windows`. |
+| `crates/firecracker/src/lib.rs` | Documentation, both Rust jobs, `kvm-prerequisites` and `kvm-core`. |
+
+If the code needs a fix, push it to the PR. For a transient failure on the same
+commit, [rerun the failed job](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
+Treat a skipped required real backend test as unverified. For release retries,
+use the [release procedure](release.md#retry-a-failed-release).
+
+## Add or change a CI case
+
+Extend an existing test or fixture if it can cover the change. If you need a new
+case, define its job ID, inputs, and phase in the [case catalog](../../scripts/ci_cases.json).
+Update the [PR planner](../../scripts/ci_plan.py) if changed paths should select
+it. Keep the weekly and release coverage in the catalog and planner.
+
+From the repository root, test the routing and preview the selection for the
+commits in your PR. Use the PR's base ref in place of `origin/main` if different:
+
+```sh
+python -B tests/test_ci_plan.py
+python -B scripts/ci_plan.py pr "$(git rev-parse origin/main)" "$(git rev-parse HEAD)"
+```
 
 ## Before running real-backend checks
 
@@ -45,10 +73,6 @@ Record the commit, runtime/image versions, operating environment, input,
 expected and observed outcome, and confirmed cleanup. Separate passed,
 failed, unknown, environment unavailable and capability unsupported.
 Mocks and skipped runtime jobs do not establish a real capability.
-
-Check the existing coverage before adding a test. Extend the relevant
-contract test or fixture when it can exercise the changed behavior. Add a
-separate runtime case when the behavior depends on a distinct runtime boundary.
 
 Use the same core create, execute, file, expiry and delete contract on
 actual runtime families. Test failure, recovery and collection at the
