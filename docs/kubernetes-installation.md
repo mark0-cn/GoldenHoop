@@ -31,7 +31,7 @@ workload namespace and choose one profile per installation.
 ### Verify the release bundle
 
 Download `goldenhoop-kubernetes-linux-amd64.tar.gz` and its `.sha256` file
-from the [release](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.1).
+from the [release](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.2).
 The bundle supplies the Linux x86-64 control and guest programs, guest
 image recipe, init configuration and SQL schemas. It also ships the
 image tool and unit for the [standalone native Firecracker installation](firecracker-installation.md).
@@ -164,6 +164,35 @@ at the API endpoint with a token authorized to manage test sandboxes.
 - **Cleanup is incomplete:** Keep the original worker and placement
   journal available. Debug the original Pod allocation or VM reservation
   before changing the runtime or deleting the namespace.
+
+## Back up and recover an installation
+
+1. Stop accepting new writes and allow in-flight operations to settle.
+   Record the original installation ID and any outstanding operation and
+   resource IDs. Stop the API and its worker before taking the backup cut.
+   Keep the placement journal and actual workloads available for reconciliation.
+2. Take a PostgreSQL custom-format dump with `pg_dump --format=custom`
+   and snapshot or export the S3 objects referenced by it, preserving their
+   keys and verifying checksums. Retain the matching placement and runtime
+   state, including Kubernetes scope and storage identity and any Firecracker
+   node journal and backing disks. Keep the service configuration, vault key
+   where used, and backup access credentials in the platform secret store.
+3. Restore into an empty PostgreSQL database with `pg_restore --exit-on-error`
+   and restore the S3 objects under their original endpoint and bucket. When
+   replacing S3 servers, keep the service address stable. The worker rejects
+   a changed artifact namespace. Start one worker with the restored configuration
+   and original scope, then restore API traffic after checking the installation
+   ID and runtime profiles. Look up outstanding operations and retained
+   artifacts by their original IDs. Retry an ambiguous request with its
+   original idempotency key; do not create a second installation or manually
+   discard a placement journal to clear an unknown cleanup result.
+
+The [storage recovery check](development/verification.md#choose-a-ci-run)
+quiesces an API and worker, replaces PostgreSQL and S3, and verifies the
+original sandbox, operation and execution IDs, a non-duplicated command,
+retained bytes and cleanup. It uses an actual Docker sandbox. Rehearse your
+Kubernetes placement journals, PVCs and Firecracker disks in your own
+recovery environment before promising their recovery.
 
 ## Tested configurations
 

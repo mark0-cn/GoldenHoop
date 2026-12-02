@@ -1,6 +1,7 @@
 """Run the API and worker against owned PostgreSQL and RustFS fixtures."""
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -87,6 +88,22 @@ class PostgresFixture:
         assert self.query(f"SELECT pg_catalog.pg_terminate_backend({int(owners[0])},5000);") == "t"
         return int(owners[0])
 
+    def backup(self):
+        assert self.container_id, "take a backup only from the owned fixture"
+        return subprocess.run(
+            ["docker", "exec", self.container_id, "pg_dump", "-Fc", "--no-owner",
+             "-U", "gh_control", "-d", "gh_control"],
+            capture_output=True, timeout=30, check=True,
+        ).stdout
+
+    def restore(self, backup):
+        assert backup.startswith(b"PGDMP") and self.container_id
+        subprocess.run(
+            ["docker", "exec", "-i", self.container_id, "pg_restore", "--exit-on-error",
+             "--single-transaction", "--no-owner", "-U", "gh_control", "-d", "gh_control"],
+            input=backup, timeout=30, check=True,
+        )
+
     def clean(self):
         identity = docker("ps", "-q", "--no-trunc", "--filter", self.label_filter,
                           "--filter", f"name=^/{self.name}$")
@@ -117,7 +134,8 @@ class Contract(ApiContract):
         self.postgres_file = self.root / "postgres.url"
 
     def worker_arguments(self):
-        return ["--agent-image", self.args.image, "--allow-runc-development"]
+        return ["--agent-image", getattr(self.args, "agent_image", None) or self.args.image,
+                "--allow-runc-development"]
 
     def launch_pg(self, role, name=None, refused=None, *, no_s3=False, use_environment=False,
                   startup_timeout=60):
@@ -266,6 +284,109 @@ class Contract(ApiContract):
             time.sleep(0.2)
         raise AssertionError(f"operation did not finish: {identity}")
 
+    def probe(self, path, *, authenticated=True):
+        headers = {"authorization": "Bearer " + self.token} if authenticated else {}
+        req = urllib.request.Request(self.base + path, headers=headers)
+        try:
+            response = self.client.open(req, timeout=10)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            return response.status, response.read(65_536)
+
+    def recover_backends(self):
+        self.start_backends()
+        self.launch_pg("api")
+        assert self.probe("/livez", authenticated=False) == (204, b"")
+        assert self.probe("/readyz") == (503, b"")
+        self.launch_pg("worker")
+        assert self.probe("/readyz") == (204, b"")
+
+        create_key = uuid4().hex
+        create = {"profile": "local-runc-dev", "image": self.args.image, "ttl_seconds": 600,
+                  "resources": {"cpu_millis": 1000, "memory_bytes": 268435456, "pids": 128}}
+        created = self.request("POST", "/v1/sandboxes", create, create_key)
+        self.primary = created["sandbox"]["id"]
+        operation = created["operation"]["id"]
+        self.wait_operation(operation)
+        resource = f"/v1/sandboxes/{self.primary}"
+        label = f"label=dev.goldenhoop.installation={self.installation}"
+        runtime = docker("ps", "-aq", "--no-trunc", "--filter", label)
+        assert re.fullmatch(r"[a-f0-9]{64}", runtime), runtime
+
+        # Replay has an observable side effect if the command runs twice.
+        argv = ["/bin/sh", "-c", "printf '%s\\n' recovered >> /workspace/receipt.txt"]
+        command_key = uuid4().hex
+        execution = self.execute(argv, key=command_key)["id"]
+        assert self.wait_execution(execution)["state"] == "succeeded"
+        payload = b"recovered\n"
+        captured = self.request("POST", resource + "/artifacts", {"path": "receipt.txt"}, uuid4().hex)
+        self.wait_operation(captured["operation"]["id"])
+        artifact = captured["artifact"]["id"]
+
+        self.stop("api")
+        self.stop("worker")
+        backup = self.pg.backup()
+        keys = self.bucket_keys()
+        assert len(keys) == 1, keys
+        key, = keys
+        data = self.artifact_fixture.admin("GET", key=key)
+        assert data == payload
+        original_db = self.pg.container_id
+        original_s3 = self.artifact_fixture.container
+        s3_endpoint, s3_bucket = self.artifact_fixture.endpoint, self.artifact_fixture.bucket
+        s3_port = int(s3_endpoint.rsplit(":", 1)[1])
+        self.artifact_fixture.cleanup()
+        self.artifact_fixture = None
+        self.pg.clean()
+
+        # Replace both services and credentials. Keep the S3 namespace bound
+        # in durable metadata: same endpoint and bucket, new physical storage.
+        self.pg = PostgresFixture()
+        self.pg.start()
+        assert original_db != self.pg.container_id
+        self.pg.restore(backup)
+        self.postgres_file.write_text(self.pg.url + "\n", encoding="utf-8")
+        self.artifact_fixture = S3Fixture(SimpleNamespace(remove_image=False), bucket=s3_bucket)
+        self.artifact_fixture.start(port=s3_port)
+        assert original_s3 != self.artifact_fixture.container
+        assert self.artifact_fixture.endpoint == s3_endpoint
+        assert self.bucket_keys() == []
+        self.artifact_fixture.admin("PUT", key=key, data=data)
+        assert self.bucket_keys() == [key]
+
+        self.launch_pg("worker")
+        self.launch_pg("api")
+        assert self.probe("/readyz") == (204, b"")
+        status, metrics = self.probe("/metrics")
+        assert status == 200 and b"goldenhoop_worker_ready 1\n" in metrics
+        assert self.request("GET", "/healthz")["installation_id"] == self.installation
+        again = self.request("POST", "/v1/sandboxes", create, create_key)
+        assert (again["sandbox"]["id"], again["operation"]["id"]) == (self.primary, operation)
+        assert self.execute(argv, key=command_key)["id"] == execution
+        self.wait_operation(operation)
+        assert self.wait_execution(execution)["state"] == "succeeded"
+        assert docker("ps", "-aq", "--no-trunc", "--filter", label) == runtime
+        written = self.request("GET", resource + "/files?path=receipt.txt")
+        assert base64.b64decode(written["data_base64"], validate=True) == payload
+
+        removed = self.request("DELETE", resource, key=uuid4().hex)
+        self.wait_operation(removed["id"])
+        assert self.request("GET", resource)["cleanup"] == "complete"
+        assert not docker("ps", "-aq", "--filter", label)
+        response, retained = self.probe(f"/v1/artifacts/{artifact}/content")
+        assert response == 200 and retained == payload
+        removed = self.request("DELETE", f"/v1/artifacts/{artifact}", key=uuid4().hex)
+        self.wait_operation(removed["id"])
+        assert self.bucket_keys() == []
+        self.artifact_fixture.admin("DELETE")
+        assert not self.database.exists() and not (self.root / "state").exists()
+        return {"installation_id": self.installation, "sandbox_id": self.primary,
+                "operation_id": operation, "execution_id": execution, "artifact_id": artifact,
+                "retained_sha256": hashlib.sha256(retained).hexdigest(),
+                "fresh_postgres_and_s3": True, "original_runtime_reused": True,
+                "command_ran_once": True, "sandbox_cleanup": "complete"}
+
     def close_backends(self):
         try:
             self.cleanup()
@@ -282,7 +403,7 @@ class Contract(ApiContract):
 
     def run_postgres(self):
         try:
-            result = self.lifecycle()
+            result = self.recover_backends() if self.args.recovery else self.lifecycle()
         finally:
             self.close_backends()
         print(json.dumps({**result, "fixtureCleanup": "complete"}))
@@ -293,6 +414,9 @@ if __name__ == "__main__":
     parser.add_argument("--binary", required=True)
     parser.add_argument("--work-dir", required=True)
     parser.add_argument("--image", default="goldenhoop-agent:test")
+    parser.add_argument("--agent-image", help="prebuilt trusted agent image; defaults to --image")
+    parser.add_argument("--recovery", action="store_true",
+                        help="restore metadata and retained objects into fresh backends")
     args = parser.parse_args()
     args.runtime = "runc"
     Contract(args).run_postgres()

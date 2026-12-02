@@ -9,6 +9,14 @@ the staged binaries from a fresh database. Require explicit lifecycle
 success, complete resource collection, and an exact source/run/attempt
 match before promoting those files with the Linux packages.
 
+The compatibility check selects the latest published version below the
+candidate from [the release catalog](../../packaging/releases.json). It
+installs that release's verified wheel and Cargo packages. Alpha 1 is the
+single source-only entry because it predates SDK assets. After publishing
+a new release, verify its attestation and add its tag commit and manifest
+SHA-256 to the catalog. If a public agent is available, record its registry
+manifest digest and update both Quickstart guides in the same PR.
+
 The agent inventory covers the exact tested image. The build-input
 inventory describes the locked Rust workspace inputs for the Linux
 packages, including build and test dependencies. The release workflow
@@ -22,10 +30,18 @@ crates.io after the GitHub release with the
 `CARGO_REGISTRY_TOKEN` repository secret first. It checks all four package
 bytes against the attested manifest before uploading.
 
+For PyPI, register `goldenhoop` as a [pending trusted publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
+for `mark0-cn/GoldenHoop`, `publish-python.yml` and the `pypi` environment.
+Run `gh workflow run publish-python.yml --ref main -f tag=<published-version-tag>`.
+It uploads the verified wheel without rebuilding it and checks the digest
+on PyPI. Download the wheel from GitHub Releases until the publisher is configured.
+
 Agent images are published to [Docker Hub](https://hub.docker.com/r/hlmark0/goldenhoop)
 under the exact GitHub release tag. The workflow consumes the attested image
 archive from the published release and reports the public pull digest. It
 refuses to overwrite a version tag pointing to a different image.
+Registry verification compares the image config digest from the release
+receipt. Docker's local image ID can differ depending on its storage backend.
 
 Set the repository variables `DOCKERHUB_NAMESPACE` and `DOCKERHUB_USERNAME`
 and store the registry credential as the Actions secret `DOCKERHUB_TOKEN`.

@@ -140,7 +140,7 @@ For an existing service, use its URL and your API token.
 the isolation you need. The guide links to the installation steps for
 Docker with gVisor, Firecracker on a KVM host, and Kubernetes.
 
-The published [Alpha](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.1)
+The published [Alpha](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.2)
 targets Linux x86-64 execution hosts and does not offer GPU support.
 The NVIDIA path on `main` has not passed hardware acceptance.
 

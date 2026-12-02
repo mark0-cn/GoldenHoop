@@ -32,7 +32,7 @@
 ## Reference
 
 - [SDKs and CLI](clients.md), [HTTP endpoints](control.md#rest-surface), and the [OpenAPI schema](../spec/domain.openapi.json).
-- [Service configuration](control.md), [runtime capabilities and tested platforms](runtime-capabilities.md), and [published Alpha release notes](releases/0.1.0-alpha.1.md).
+- [Service configuration](control.md), [runtime capabilities and tested platforms](runtime-capabilities.md), and [published Alpha release notes](releases/0.1.0-alpha.2.md).
 
 ## Architecture
 

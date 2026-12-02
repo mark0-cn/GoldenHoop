@@ -13,12 +13,15 @@ Keep using the same Bash shell so `$demo`, `GOLDENHOOP_ENDPOINT`, and
 
 ## Create the Cargo project
 
-The example uses `goldenhoop-client` from the matching release checkout
-in `$demo/source`. Create a separate project inside the temporary demo
-directory:
+Download the four matching SDK packages into the temporary demo. Cargo
+will fetch their external dependencies as usual.
 
 ```bash
-mkdir -p "$demo/rust-quickstart/src"
+mkdir -p "$demo/crates" "$demo/rust-quickstart/src"
+for package in goldenhoop-client goldenhoop-credentials goldenhoop-policy goldenhoop-protocol; do
+  asset="$package-${release#v}.crate"
+  fetch_asset "$asset" && tar -xzf "$demo/download/$asset" -C "$demo/crates" || break
+done
 ```
 
 Save this as `$demo/rust-quickstart/Cargo.toml`:
@@ -31,8 +34,14 @@ edition = "2024"
 rust-version = "1.99"
 
 [dependencies]
-goldenhoop-client = { path = "../source/crates/client" }
+goldenhoop-client = "=0.1.0-alpha.2"
 tokio = { version = "1.54", features = ["macros", "rt"] }
+
+[patch.crates-io]
+goldenhoop-client = { path = "../crates/goldenhoop-client-0.1.0-alpha.2" }
+goldenhoop-credentials = { path = "../crates/goldenhoop-credentials-0.1.0-alpha.2" }
+goldenhoop-policy = { path = "../crates/goldenhoop-policy-0.1.0-alpha.2" }
+goldenhoop-protocol = { path = "../crates/goldenhoop-protocol-0.1.0-alpha.2" }
 ```
 
 ## Create and use a sandbox

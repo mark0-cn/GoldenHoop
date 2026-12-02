@@ -10,7 +10,7 @@ use axum::{
 use chrono::Utc;
 use goldenhoop_control::api;
 use goldenhoop_protocol::*;
-use goldenhoop_store::Store;
+use goldenhoop_store::{Store, WorkerRegistration};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -70,6 +70,124 @@ async fn issue(
         )
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn liveness_readiness_and_metrics_keep_their_access_and_observation_boundaries() {
+    let store = Store::memory().await.unwrap();
+    let app = api::router(store.clone(), ADMIN).unwrap();
+    let response = app
+        .clone()
+        .oneshot(Request::get("/livez").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(to_bytes(response.into_body(), 0).await.unwrap().is_empty());
+    for (path, status) in [
+        ("/readyz", StatusCode::SERVICE_UNAVAILABLE),
+        ("/metrics", StatusCode::OK),
+    ] {
+        assert_eq!(
+            call(&app, "", "GET", path, None).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(call(&app, ADMIN, "GET", path, None).await.status(), status);
+    }
+
+    let stale = source(&store, "stale").await;
+    let missing = source(&store, "missing").await;
+    for (id, observed_at, cleanup) in [
+        (
+            stale,
+            Some(Utc::now() - chrono::Duration::minutes(6)),
+            CleanupState::Unknown,
+        ),
+        (missing, None, CleanupState::Pending),
+    ] {
+        store
+            .set_desired(id, DesiredState::Terminated, "terminate")
+            .await
+            .unwrap();
+        let mut record = store.sandbox(id).await.unwrap();
+        record.sandbox.observed_at = observed_at;
+        record.sandbox.cleanup = cleanup;
+        store.observe(record).await.unwrap();
+    }
+    let scoped = issue(
+        &store,
+        KeyResources::Sandboxes(BTreeSet::from([stale])),
+        [KeyPermission::Read],
+    )
+    .await;
+    let operator = issue(&store, KeyResources::All, [KeyPermission::Read]).await;
+    let mut worker = WorkerRegistration {
+        id: Uuid::new_v4(),
+        endpoint: "http://127.0.0.1:1234".into(),
+        token: "private-worker-token".into(),
+        heartbeat: Utc::now(),
+        profiles: Vec::new(),
+    };
+    store.register_worker(&worker).await.unwrap();
+    assert_eq!(
+        call(&app, &scoped.token, "GET", "/readyz", None)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(&app, &scoped.token, "GET", "/metrics", None)
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let create = call(
+        &app,
+        ADMIN,
+        "POST",
+        "/v1/sandboxes",
+        Some(json!({
+            "profile": "unknown", "image": "debian:bookworm-slim"
+        })),
+    )
+    .await;
+    assert!(create.status().is_client_error());
+
+    let response = call(&app, &operator.token, "GET", "/metrics", None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let metrics = std::str::from_utf8(&bytes).unwrap();
+    for sample in [
+        "goldenhoop_worker_ready 1",
+        "goldenhoop_cleanup_unknown 1",
+        "goldenhoop_termination_cleanup_pending 2",
+        "goldenhoop_termination_observation_stale 1",
+        "goldenhoop_termination_observation_missing 1",
+        "goldenhoop_create_request_duration_seconds_count 1",
+    ] {
+        assert!(
+            metrics.lines().any(|line| line == sample),
+            "{sample} missing from {metrics}"
+        );
+    }
+    for private in [&worker.token, &worker.endpoint, &stale.to_string()] {
+        assert!(!metrics.contains(private));
+    }
+
+    worker.heartbeat = Utc::now() - chrono::Duration::seconds(15);
+    store.register_worker(&worker).await.unwrap();
+    assert_eq!(
+        call(&app, ADMIN, "GET", "/readyz", None).await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let stale_metrics = call(&app, ADMIN, "GET", "/metrics", None).await;
+    let bytes = to_bytes(stale_metrics.into_body(), 4096).await.unwrap();
+    assert!(
+        std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains("\ngoldenhoop_worker_ready 0\n")
+    );
 }
 
 #[tokio::test]

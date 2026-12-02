@@ -1,0 +1,52 @@
+name: Merge eligible Dependabot updates
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+jobs:
+  patches:
+    if: >-
+      github.repository == 'mark0-cn/GoldenHoop' &&
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # No checkout or execution of anything from the pull request.
+      - uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        id: metadata
+      - name: Enable auto-merge for a single allowed patch
+        if: >-
+          steps.metadata.outputs.update-type == 'version-update:semver-patch' &&
+          steps.metadata.outputs.dependency-group == '' &&
+          steps.metadata.outputs.maintainer-changes == 'false'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_SHA: ${{ github.event.pull_request.head.sha }}
+          ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
+          DEPENDENCY: ${{ steps.metadata.outputs.dependency-names }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$PR_SHA" =~ ^[a-f0-9]{40}$ ]]
+          case "$ECOSYSTEM:$DEPENDENCY" in
+            cargo:clap) expected=Cargo.lock ;;
+            pip:httpx) expected=sdk/python/pyproject.toml ;;
+            *) exit 0 ;;
+          esac
+          files=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" \
+            --jq '[.[][] | [.status, .filename]] | sort')
+          if ! jq -e --arg name "$expected" '. == [["modified", $name]]' <<< "$files" >/dev/null; then
+            echo 'The changed files require manual review.'
+            exit 0
+          fi
+          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash --match-head-commit "$PR_SHA"

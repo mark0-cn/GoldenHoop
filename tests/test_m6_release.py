@@ -7,6 +7,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 from uuid import UUID
 
@@ -21,6 +22,44 @@ MILESTONE_RECEIPTS = Path(__file__).resolve().parent / "fixtures" / "milestone-r
 
 def snapshot(path, payload):
     path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+class CompatibilityBaseline(unittest.TestCase):
+    def test_candidates_use_the_latest_older_published_release(self):
+        with tempfile.TemporaryDirectory() as stage:
+            repo = Path(stage)
+            (repo / "packaging").mkdir()
+            entries = [{"version": "0.2.0-alpha.9", "source_commit": "1" * 40, "manifest_sha256": "2" * 64},
+                       {"version": "0.2.0-alpha.10", "source_commit": "3" * 40, "manifest_sha256": "4" * 64},
+                       {"version": "0.2.0", "source_commit": "5" * 40, "manifest_sha256": "6" * 64}]
+            history = repo / "packaging/releases.json"
+            snapshot(history, {"published": entries})
+            self.assertEqual(distribution.compatibility_baseline("0.2.0-alpha.10", repo), entries[0])
+            self.assertEqual(distribution.compatibility_baseline("0.2.0", repo), entries[1])
+            self.assertEqual(distribution.compatibility_baseline("0.2.1-alpha.1", repo), entries[2])
+            entries[2].pop("manifest_sha256")
+            snapshot(history, {"published": entries})
+            with self.assertRaisesRegex(ValueError, "invalid published release identity"):
+                distribution.compatibility_baseline("0.2.1-alpha.1", repo)
+
+    def test_a_substituted_published_wheel_is_rejected(self):
+        with tempfile.TemporaryDirectory() as stage:
+            folder = Path(stage)
+            version = "0.1.0-alpha.2"
+            revision = "a" * 40
+            name = distribution.wheel(version)
+            manifest = folder / "manifest.json"
+            snapshot(manifest, {"format": 2, "repository": "mark0-cn/GoldenHoop", "version": version,
+                                "source_commit": revision, "files": {name: {"sha256": "b" * 64}}})
+
+            def download(*args, **kwargs):
+                target = args[args.index("--output") + 1]
+                target.write_bytes(manifest.read_bytes() if target.suffix == ".json" else b"different wheel")
+
+            with patch.object(distribution, "run", side_effect=download), \
+                 self.assertRaisesRegex(ValueError, "previous SDK package digest changed"):
+                distribution.download_previous({"version": version, "source_commit": revision,
+                                                "manifest_sha256": release.disk_sha(manifest)}, folder)
 
 
 class GitHubFixture:
@@ -146,7 +185,8 @@ class ReleasePromotion(unittest.TestCase):
                 "format": 1, "source_commit": revision, "version": version,
                 "run_id": "71", "run_attempt": "2",
                 "host_archive_sha256": packages[release.HOST]["sha256"],
-                "previous_sdk_source": distribution.PREVIOUS, "profile": "local-runc-dev",
+                "previous_sdk_source": distribution.compatibility_baseline(version)["source_commit"],
+                "profile": "local-runc-dev",
                 "cleanup": "complete", "image_id": "sha256:" + "d" * 64,
                 "clients": ["python_previous", "python_candidate", "rust_previous", "rust_candidate"],
                 "files": {name: release.disk_sha(root / name) for name in assets},

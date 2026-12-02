@@ -1,19 +1,22 @@
 name: Artifact backend contract
 on:
   workflow_call:
+    inputs:
+      recovery:
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
   VALIDATE_WORKSPACE: '0'
 jobs:
   s3:
+    if: ${{ !inputs.recovery }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: "1.99.1"
+      - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo build --locked -p goldenhoop-artifacts --example s3_contract
       - name: Pull the pinned disposable S3 backend
@@ -33,13 +36,12 @@ jobs:
           name: artifact-s3
           path: evidence/
   api-s3:
+    if: ${{ !inputs.recovery }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: "1.99.1"
+      - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
@@ -105,3 +107,34 @@ jobs:
         with:
           name: api-s3
           path: evidence/
+  postgres-s3-recovery:
+    name: Restore PostgreSQL metadata and retained S3 objects
+    if: inputs.recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build the worker and pull the backends and released agent
+        run: |
+          set -euo pipefail
+          cargo build --locked -p goldenhoop-control --features postgres-metadata --bin goldenhoopd
+          docker pull postgres:17-bookworm
+          docker pull rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
+          digest=$(jq -er '[.published[] | .agent_manifest // empty] | last | select(test("^sha256:[a-f0-9]{64}$"))' packaging/releases.json)
+          agent="hlmark0/goldenhoop@$digest"
+          docker pull --platform linux/amd64 "$agent"
+          printf 'TEST_AGENT=%s\n' "$(docker image inspect --format '{{.Id}}' "$agent")" >> "$GITHUB_ENV"
+          docker pull debian:bookworm-slim
+      - name: Restore a backup and check replay, retained bytes and cleanup
+        run: python3 -B tests/postgres_metadata_contract.py --binary target/debug/goldenhoopd --work-dir .test-work --image debian:bookworm-slim --agent-image "$TEST_AGENT" --recovery
+      - name: Verify cleanup of the recovery fixture
+        if: always()
+        run: |
+          set -euo pipefail
+          test -z "$(docker ps -aq --filter label=dev.goldenhoop.installation)"
+          test -z "$(docker ps -aq --filter label=dev.goldenhoop.test-postgres)"
+          test -z "$(docker volume ls -q --filter label=dev.goldenhoop.installation)"

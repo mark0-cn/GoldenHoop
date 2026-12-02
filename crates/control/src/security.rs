@@ -100,7 +100,10 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn permission(pattern: &str, method: &Method) -> Option<KeyPermission> {
-    if pattern == "/healthz" || pattern == "/v1/profiles" {
+    if matches!(
+        pattern,
+        "/healthz" | "/readyz" | "/metrics" | "/v1/profiles"
+    ) {
         return Some(KeyPermission::Read);
     }
     if !pattern.starts_with("/v1/") || pattern.starts_with("/v1/api-keys") || pattern == "/v1/audit"
@@ -259,7 +262,13 @@ async fn authorize(
     {
         return Err(denied());
     }
-    if pattern == "/healthz" || pattern == "/v1/profiles" {
+    if pattern == "/metrics" && !matches!(key.resources, KeyResources::All) {
+        return Err(denied());
+    }
+    if matches!(
+        pattern,
+        "/healthz" | "/readyz" | "/metrics" | "/v1/profiles"
+    ) {
         return Ok((None, None));
     }
     let parts: Vec<_> = uri.path().split('/').filter(|v| !v.is_empty()).collect();

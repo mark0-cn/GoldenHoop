@@ -133,7 +133,7 @@ GoldenHoop 提供 [Python SDK](docs/clients.md#python)、[Rust SDK](docs/clients
 [按环境和隔离需求选择运行时](docs/choose-runtime.zh-CN.md)。选型页会带你前往对应的安装指南：
 单机 Docker 配合 gVisor、KVM 主机上的 Firecracker，或 Kubernetes 集群。
 
-已发布的 [Alpha 版](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.1)
+已发布的 [Alpha 版](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.2)
 面向 Linux x86-64 执行主机，不提供 GPU 支持。`main` 上的 NVIDIA 接入尚未通过实机验收。
 
 ## 参与贡献
