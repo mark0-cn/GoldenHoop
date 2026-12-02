@@ -257,8 +257,9 @@ jobs:
       installed_upgrade: ${{ needs.select.outputs.check == 'host-upgrade' }}
       release_distribution: ${{ needs.select.outputs.check == 'host-release' }}
       published_quickstart: ${{ needs.select.outputs.check == 'host-published' }}
-      benchmark_samples: ${{ inputs.benchmark_samples }}
-      benchmark_concurrency: ${{ inputs.benchmark_concurrency }}
+      # Dispatch defaults can arrive as text; workflow_call requires numbers.
+      benchmark_samples: ${{ fromJSON(format('{0}', inputs.benchmark_samples)) }}
+      benchmark_concurrency: ${{ fromJSON(format('{0}', inputs.benchmark_concurrency)) }}
   firecracker_namespace:
     needs: select
     if: needs.select.outputs.check == 'firecracker-install-namespace'
