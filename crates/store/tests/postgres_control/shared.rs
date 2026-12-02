@@ -16,7 +16,7 @@ fn profile() -> RuntimeProfile {
         placement: Placement::Local,
         isolation: Isolation::Gvisor,
         availability: Availability::Available,
-        capabilities: [Capability::NetworkIsolation].into(),
+        capabilities: [Capability::NetworkIsolation, Capability::Commands].into(),
         code_languages: Default::default(),
         max_resources: ResourceLimits {
             cpu_millis: 16000,
@@ -30,6 +30,47 @@ fn profile() -> RuntimeProfile {
 
 fn intent() -> CreateSandbox {
     CreateSandbox::new(profile().id, "fixture@sha256:shared")
+}
+
+async fn check_busy_worker(worker: &Store, inspection: &sqlx::PgPool, owner: i32) {
+    use std::time::Duration;
+
+    let registration = worker.worker().await.unwrap();
+    let mut blocker = inspection.begin().await.unwrap();
+    sqlx::query("LOCK TABLE goldenhoop_control.meta IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let writer = worker.clone();
+    let pending = tokio::spawn(async move { writer.register_worker(&registration).await });
+
+    // Confirm the writer actually reached the lock before probing it.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let blocked: bool =
+                sqlx::query_scalar("SELECT cardinality(pg_catalog.pg_blocking_pids($1)) > 0")
+                    .bind(owner)
+                    .fetch_one(inspection)
+                    .await
+                    .unwrap();
+            if blocked {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("worker never waited for the metadata lock");
+
+    // Span the watchdog deadline without borrowing or releasing the writer.
+    for _ in 0..6 {
+        worker.check_worker_ownership().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert!(!pending.is_finished());
+    blocker.rollback().await.unwrap();
+    pending.await.unwrap().unwrap();
+    worker.check_worker_ownership().await.unwrap();
 }
 
 async fn shared_contract(a: &Store, b: &Store) {
@@ -86,6 +127,35 @@ async fn shared_contract(a: &Store, b: &Store) {
         .await
         .unwrap();
     assert!(b.sandbox(id).await.unwrap().ever_running);
+    let mut command = a
+        .create_execution(id, &CommandSpec::new(["echo", "ok"]), "ack")
+        .await
+        .unwrap();
+    command.state = ExecutionState::Succeeded;
+    command.exit_code = Some(0);
+    command.cleanup = CleanupState::Complete;
+    command.finished_at = Some(Utc::now());
+    let final_event = ExecutionEvent {
+        execution_id: command.id,
+        sequence: 1,
+        timestamp: Utc::now(),
+        kind: EventKind::Completed,
+        data: serde_json::json!(command),
+    };
+    let ack = a
+        .persist_execution(&command, std::slice::from_ref(&final_event))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(b.pending_output_acks(id).await.unwrap(), [ack]);
+    b.confirm_output_ack(id, ack).await.unwrap();
+    assert!(
+        a.persist_execution(&command, &[final_event])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(a.pending_output_acks(id).await.unwrap().is_empty());
     assert_eq!(
         b.created(id).await.unwrap().operation.state,
         OperationState::Succeeded,
@@ -235,6 +305,7 @@ async fn postgres_shared_contract() {
     let [original] = owners.as_slice() else {
         panic!("expected one scoped worker session: {owners:?}");
     };
+    check_busy_worker(&a, &inspection, *original).await;
     assert!(
         sqlx::query_scalar::<_, bool>("SELECT pg_catalog.pg_terminate_backend($1,5000)")
             .bind(*original)
@@ -245,7 +316,10 @@ async fn postgres_shared_contract() {
     let replacement = Store::open_postgres_worker(&url).await.unwrap();
     replacement.check_worker_ownership().await.unwrap();
     assert_eq!(replacement.installation_id(), a.installation_id());
-    assert!(a.check_worker_ownership().await.is_err());
+    assert_eq!(
+        a.check_worker_ownership().await.unwrap_err().code,
+        ErrorCode::Conflict,
+    );
     assert!(
         a.create_sandbox(&profile(), &intent(), "old-session")
             .await

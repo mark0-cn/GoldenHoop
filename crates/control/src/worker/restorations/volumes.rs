@@ -18,7 +18,11 @@ impl Worker {
         require_capability(profile, Capability::ManagedVolumes)?;
         let (capture, reference) = self.store.volume_restore_source(id).await?;
         let provider = driver.bind_volume_restore(&capture, &reference).await?;
-        let limits = driver.managed_volume_limits().await?;
+        let limits = driver
+            .operations()
+            .managed_volumes()?
+            .managed_volume_limits()
+            .await?;
         self.store
             .create_volume_restoration(
                 profile,

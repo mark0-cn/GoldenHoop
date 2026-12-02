@@ -4,6 +4,42 @@ use serde_json::json;
 fn invalid(message: &str) -> ApiError {
     ApiError::new(ErrorCode::InvalidState, message)
 }
+
+/// Only a proven event contract violation warrants collecting a live sandbox.
+#[derive(Debug)]
+pub enum ContextEventError {
+    InvalidEvent(ApiError),
+    /// Metadata could not be read or committed under the current ownership.
+    /// Resume from the durable cursor on the next synchronization.
+    Store(ApiError),
+}
+
+impl std::fmt::Display for ContextEventError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidEvent(error) | Self::Store(error) => std::fmt::Display::fmt(error, f),
+        }
+    }
+}
+
+impl std::error::Error for ContextEventError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidEvent(error) | Self::Store(error) => Some(error),
+        }
+    }
+}
+
+impl From<ApiError> for ContextEventError {
+    fn from(error: ApiError) -> Self {
+        Self::Store(error)
+    }
+}
+
+fn invalid_event(message: &str) -> ContextEventError {
+    ContextEventError::InvalidEvent(invalid(message))
+}
+
 async fn emit(
     tx: &mut crate::MetadataTx<'_>,
     cursor: &mut u64,
@@ -49,14 +85,14 @@ async fn run_record(
     tx: &mut crate::MetadataTx<'_>,
     context: Uuid,
     id: Uuid,
-) -> Result<crate::MetadataRow, ApiError> {
+) -> Result<crate::MetadataRow, ContextEventError> {
     sqlx::query("SELECT * FROM code_runs WHERE context_id=$1 AND id=$2")
         .bind(context.to_string())
         .bind(id.to_string())
         .fetch_optional(&mut **tx)
         .await
         .map_err(db)?
-        .ok_or_else(|| invalid("context event refers to an unknown run"))
+        .ok_or_else(|| invalid_event("context event refers to an unknown run"))
 }
 fn proposal(raw: &serde_json::Value, stored: &StoredCodeRun) -> Result<CodeRun, ApiError> {
     let mut value: CodeRun = serde_json::from_value(raw.clone())
@@ -276,20 +312,23 @@ impl Store {
         &self,
         id: Uuid,
         events: &[CodeContextEvent],
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), ContextEventError> {
+        if events.is_empty() {
+            return Ok(());
+        }
         if events.len() > 256 {
-            return Err(invalid("context event batch exceeds limit"));
+            return Err(invalid_event("context event batch exceeds limit"));
         }
         let mut bytes = 0usize;
         for event in events {
             let size = encode(event)?.len();
             if size > 2 * 1024 * 1024 + 16 * 1024 {
-                return Err(invalid("context event exceeds size limit"));
+                return Err(invalid_event("context event exceeds size limit"));
             }
             bytes = bytes.checked_add(size).ok_or_else(internal)?;
         }
         if bytes > 24 * 1024 * 1024 {
-            return Err(invalid("context event batch exceeds byte limit"));
+            return Err(invalid_event("context event batch exceeds byte limit"));
         }
         let mut tx = self.begin_write().await?;
         let mut stored = load(&mut tx, id).await?;
@@ -303,17 +342,18 @@ impl Store {
                 .map_err(|_| internal())?;
         for event in events {
             if event.context_id != id || event.sequence == 0 || event.sequence > i64::MAX as u64 {
-                return Err(invalid("context event identity/sequence is invalid"));
+                return Err(invalid_event("context event identity/sequence is invalid"));
             }
             let hash = fingerprint(event)?;
             if event.sequence <= stored.cursor {
                 let existing:Option<String>=sqlx::query_scalar("SELECT fingerprint FROM code_context_sources WHERE context_id=$1 AND sequence=$2")
                     .bind(id.to_string()).bind(event.sequence as i64).fetch_optional(&mut *tx).await.map_err(db)?;
-                if existing.as_deref() != Some(&hash) {
-                    return Err(ApiError::new(
+                // A missing stored fingerprint is not proof the agent replayed different content.
+                if existing.ok_or_else(internal)? != hash {
+                    return Err(ContextEventError::InvalidEvent(ApiError::new(
                         ErrorCode::Conflict,
                         "context event sequence has different content",
-                    ));
+                    )));
                 }
                 continue;
             }
@@ -321,14 +361,14 @@ impl Store {
                 || stored.context.cleanup == CleanupState::Complete
                 || !stored.dispatched
             {
-                return Err(invalid(
+                return Err(invalid_event(
                     "context event has a gap or belongs to a retired/undispatched context",
                 ));
             }
             match event.kind {
                 CodeContextEventKind::Ready => {
                     let observed: CodeContext = serde_json::from_value(event.data.clone())
-                        .map_err(|_| invalid("invalid context readiness record"))?;
+                        .map_err(|_| invalid_event("invalid context readiness record"))?;
                     if stored.context.state != CodeContextState::Starting
                         || stored.context.cleanup != CleanupState::Pending
                         || event.run_id.is_some()
@@ -346,10 +386,10 @@ impl Store {
                             .is_none_or(|info| !info.is_object())
                         || stored.ever_ready
                     {
-                        return Err(invalid("context readiness observation is invalid"));
+                        return Err(invalid_event("context readiness observation is invalid"));
                     }
                     if encode(&observed.kernel_info)?.len() > 16 * 1024 {
-                        return Err(invalid("kernel info exceeds limit"));
+                        return Err(invalid_event("kernel info exceeds limit"));
                     }
                     stored.context.state = CodeContextState::Ready;
                     stored.context.ready_at = observed.ready_at;
@@ -369,11 +409,11 @@ impl Store {
                 CodeContextEventKind::RunStarted => {
                     let run_id = event
                         .run_id
-                        .ok_or_else(|| invalid("run start lacks run identity"))?;
+                        .ok_or_else(|| invalid_event("run start lacks run identity"))?;
                     let row = run_record(&mut tx, id, run_id).await?;
                     let previous = run_row(&row)?;
                     let mut run: CodeRun = serde_json::from_value(event.data.clone())
-                        .map_err(|_| invalid("invalid code start record"))?;
+                        .map_err(|_| invalid_event("invalid code start record"))?;
                     if !stored.ever_ready
                         || !previous.dispatched
                         || previous.run.state != CodeRunState::Pending
@@ -385,7 +425,7 @@ impl Store {
                         || run.finished_at.is_some()
                         || run.kernel_status.is_some()
                     {
-                        return Err(invalid("code start has invalid identity or state"));
+                        return Err(invalid_event("code start has invalid identity or state"));
                     }
                     run.created_at = previous.run.created_at;
                     run.events_after = previous.run.events_after;
@@ -404,7 +444,7 @@ impl Store {
                 CodeContextEventKind::RunCompleted => {
                     let run_id = event
                         .run_id
-                        .ok_or_else(|| invalid("run completion lacks run identity"))?;
+                        .ok_or_else(|| invalid_event("run completion lacks run identity"))?;
                     let row = run_record(&mut tx, id, run_id).await?;
                     let previous = run_row(&row)?;
                     if row.try_get::<crate::DbFlag, _>("settled").map_err(db)?.0
@@ -414,11 +454,12 @@ impl Store {
                             .is_some()
                         || !previous.dispatched
                     {
-                        return Err(invalid(
+                        return Err(invalid_event(
                             "completed/undispatched code run cannot accept a result",
                         ));
                     }
-                    let run = proposal(&event.data, &previous)?;
+                    let run = proposal(&event.data, &previous)
+                        .map_err(ContextEventError::InvalidEvent)?;
                     if matches!(
                         run.state,
                         CodeRunState::KernelSucceeded | CodeRunState::KernelFailed
@@ -447,7 +488,7 @@ impl Store {
                 }
                 CodeContextEventKind::Closed => {
                     let observed: CodeContext = serde_json::from_value(event.data.clone())
-                        .map_err(|_| invalid("invalid context close record"))?;
+                        .map_err(|_| invalid_event("invalid context close record"))?;
                     if event.run_id.is_some()
                         || observed.id != id
                         || (observed.sandbox_id != Uuid::nil()
@@ -462,7 +503,7 @@ impl Store {
                             .as_ref()
                             .is_some_and(|reason| reason.len() > 4096)
                     {
-                        return Err(invalid("context close identity/history is invalid"));
+                        return Err(invalid_event("context close identity/history is invalid"));
                     }
                     if observed.cleanup == CleanupState::Complete
                         && matches!(
@@ -523,12 +564,14 @@ impl Store {
                         )
                         .await?;
                     } else {
-                        return Err(invalid("context close lacks valid cleanup observations"));
+                        return Err(invalid_event(
+                            "context close lacks valid cleanup observations",
+                        ));
                     }
                 }
                 _ => {
                     if !stored.ever_ready {
-                        return Err(invalid("context output precedes readiness"));
+                        return Err(invalid_event("context output precedes readiness"));
                     }
                     let row = if let Some(run) = event.run_id {
                         Some(run_record(&mut tx, id, run).await?)
@@ -543,14 +586,16 @@ impl Store {
                             | CodeContextEventKind::Display
                             | CodeContextEventKind::KernelError
                     ) {
-                        let late = event.data["late"]
-                            .as_bool()
-                            .ok_or_else(|| invalid("kernel output lacks late-output provenance"))?;
+                        let late = event.data["late"].as_bool().ok_or_else(|| {
+                            invalid_event("kernel output lacks late-output provenance")
+                        })?;
                         let size = encode(&event.data)?.len() as u64;
                         if let Some(row) = &row
                             && run_row(row)?.run.started_at.is_none()
                         {
-                            return Err(invalid("output cannot be attributed to an unstarted run"));
+                            return Err(invalid_event(
+                                "output cannot be attributed to an unstarted run",
+                            ));
                         }
                         if let Some(row) = &row
                             && !late
@@ -565,7 +610,7 @@ impl Store {
                                     .is_some()
                                 || used as u64 + size > run.spec.max_output_bytes
                             {
-                                return Err(invalid(
+                                return Err(invalid_event(
                                     "run output exceeds its accepted budget or lifetime",
                                 ));
                             }
@@ -578,7 +623,9 @@ impl Store {
                             .await
                             .map_err(db)?;
                         } else if !late {
-                            return Err(invalid("unattributed output must be background output"));
+                            return Err(invalid_event(
+                                "unattributed output must be background output",
+                            ));
                         } else {
                             let used: i64 = sqlx::query_scalar(
                                 "SELECT background_bytes FROM code_contexts WHERE id=$1",
@@ -588,7 +635,9 @@ impl Store {
                             .await
                             .map_err(db)?;
                             if used as u64 + size > 1024 * 1024 {
-                                return Err(invalid("context background output exceeds budget"));
+                                return Err(invalid_event(
+                                    "context background output exceeds budget",
+                                ));
                             }
                             sqlx::query("UPDATE code_contexts SET background_bytes=background_bytes+$1 WHERE id=$2").bind(size as i64).bind(id.to_string()).execute(&mut *tx).await.map_err(db)?;
                         }
@@ -598,10 +647,10 @@ impl Store {
                     {
                         let row = row
                             .as_ref()
-                            .ok_or_else(|| invalid("run truncation lacks run identity"))?;
+                            .ok_or_else(|| invalid_event("run truncation lacks run identity"))?;
                         let mut run = run_row(row)?.run;
                         if row.try_get::<crate::DbFlag, _>("settled").map_err(db)?.0 {
-                            return Err(invalid("settled run output is immutable"));
+                            return Err(invalid_event("settled run output is immutable"));
                         }
                         run.output_truncated = true;
                         save_run(&mut tx, &run, false).await?;

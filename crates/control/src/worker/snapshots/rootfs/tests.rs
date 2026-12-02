@@ -124,9 +124,40 @@ impl Backend {
     }
 }
 #[async_trait]
-impl RuntimeDriver for Backend {
-    fn supports_rootfs_restore(&self) -> bool {
-        !self.unsupported.load(Ordering::SeqCst)
+impl RootfsCaptureOps for Backend {
+    fn validate_rootfs_capture(&self, request: &RootfsCaptureRequest) -> Result<(), ApiError> {
+        request.validate_identity()
+    }
+    async fn capture_rootfs(
+        &self,
+        r: &RootfsCaptureRequest,
+    ) -> Result<RootfsCaptureObservation, ApiError> {
+        self.captures.fetch_add(1, Ordering::SeqCst);
+        if self.lose_reply.swap(false, Ordering::SeqCst) {
+            return Err(error());
+        }
+        Ok(self.observation(r, self.mode.load(Ordering::SeqCst)))
+    }
+    async fn inspect_rootfs_capture(
+        &self,
+        r: &RootfsCaptureRequest,
+    ) -> Result<RootfsCaptureObservation, ApiError> {
+        self.inspections.fetch_add(1, Ordering::SeqCst);
+        Ok(self.observation(r, self.mode.load(Ordering::SeqCst)))
+    }
+    async fn collect_rootfs_capture(
+        &self,
+        r: &RootfsCaptureRequest,
+    ) -> Result<RootfsCaptureObservation, ApiError> {
+        self.collections.fetch_add(1, Ordering::SeqCst);
+        Ok(self.observation(r, self.collect_mode.load(Ordering::SeqCst)))
+    }
+}
+
+#[async_trait]
+impl RootfsRestoreOps for Backend {
+    fn validate_rootfs_restore(&self, request: &RootfsRestoreRequest) -> Result<(), ApiError> {
+        request.validate_identity()
     }
     async fn restore_rootfs(
         &self,
@@ -174,33 +205,18 @@ impl RuntimeDriver for Backend {
             .insert(request.target.id);
         Ok(())
     }
-    fn supports_rootfs_capture(&self) -> bool {
-        !self.unsupported.load(Ordering::SeqCst)
-    }
-    async fn capture_rootfs(
-        &self,
-        r: &RootfsCaptureRequest,
-    ) -> Result<RootfsCaptureObservation, ApiError> {
-        self.captures.fetch_add(1, Ordering::SeqCst);
-        if self.lose_reply.swap(false, Ordering::SeqCst) {
-            return Err(error());
+}
+
+#[async_trait]
+impl RuntimeDriver for Backend {
+    fn operations(&self) -> RuntimeOperations<'_> {
+        RuntimeOperations {
+            rootfs_capture: (!self.unsupported.load(Ordering::SeqCst)).then_some(self),
+            rootfs_restore: (!self.unsupported.load(Ordering::SeqCst)).then_some(self),
+            ..RuntimeOperations::default()
         }
-        Ok(self.observation(r, self.mode.load(Ordering::SeqCst)))
     }
-    async fn inspect_rootfs_capture(
-        &self,
-        r: &RootfsCaptureRequest,
-    ) -> Result<RootfsCaptureObservation, ApiError> {
-        self.inspections.fetch_add(1, Ordering::SeqCst);
-        Ok(self.observation(r, self.mode.load(Ordering::SeqCst)))
-    }
-    async fn collect_rootfs_capture(
-        &self,
-        r: &RootfsCaptureRequest,
-    ) -> Result<RootfsCaptureObservation, ApiError> {
-        self.collections.fetch_add(1, Ordering::SeqCst);
-        Ok(self.observation(r, self.collect_mode.load(Ordering::SeqCst)))
-    }
+
     async fn probe(&self) -> RuntimeProfile {
         profile()
     }

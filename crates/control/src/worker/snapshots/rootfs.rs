@@ -26,23 +26,24 @@ impl Worker {
     ) -> Result<(), ApiError> {
         let id = stored.snapshot.id;
         let capture = request(&stored, &source);
+        let rootfs = driver.operations().rootfs_capture()?;
         if matches!(
             stored.snapshot.state,
             SnapshotState::Failed | SnapshotState::Collecting
         ) {
-            return self.collect_rootfs_snapshot(stored, &capture, driver).await;
+            return self.collect_rootfs_snapshot(stored, &capture, rootfs).await;
         }
         if !stored.dispatched {
-            driver.validate_rootfs_capture(&capture)?;
+            rootfs.validate_rootfs_capture(&capture)?;
         }
         let dispatch = self
             .store
             .begin_snapshot_capture(id, &stored.source_handle)
             .await?;
         let observed = if dispatch.first_dispatch {
-            driver.capture_rootfs(&capture).await?
+            rootfs.capture_rootfs(&capture).await?
         } else {
-            driver.inspect_rootfs_capture(&capture).await?
+            rootfs.inspect_rootfs_capture(&capture).await?
         };
         matches(&observed, &stored)?;
         if observed.source_released {
@@ -78,7 +79,7 @@ impl Worker {
                 self.store
                     .snapshot_capture_failed(id, &stored.source_handle, &error)
                     .await?;
-                self.collect_rootfs_snapshot(self.store.snapshot(id).await?, &capture, driver)
+                self.collect_rootfs_snapshot(self.store.snapshot(id).await?, &capture, rootfs)
                     .await
             }
             RootfsCaptureState::Collected => {
@@ -105,10 +106,10 @@ impl Worker {
         &self,
         stored: StoredSnapshot,
         capture: &RootfsCaptureRequest,
-        driver: &dyn WorkerDriver,
+        rootfs: &dyn RootfsCaptureOps,
     ) -> Result<(), ApiError> {
         let id = stored.snapshot.id;
-        let observed = driver.collect_rootfs_capture(capture).await?;
+        let observed = rootfs.collect_rootfs_capture(capture).await?;
         matches(&observed, &stored)?;
         if observed.source_released {
             self.store

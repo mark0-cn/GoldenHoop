@@ -110,7 +110,7 @@ impl Worker {
         driver: &dyn WorkerDriver,
     ) -> Result<(), ApiError> {
         let id = stored.sandbox.id;
-        driver.protected_docker()?;
+        let protection_driver = driver.protected_network()?;
         let options = self.network_options.as_ref().ok_or_else(unavailable)?;
         let image = self
             .network_controller_image
@@ -230,8 +230,7 @@ impl Worker {
                 kind: NetworkCreateKind::Workload,
                 attempt: Mutex::new(None),
             };
-            let handle = driver
-                .protected_docker()?
+            let handle = protection_driver
                 .prepare_quarantined_observed(
                     &stored.sandbox,
                     &native_request,
@@ -244,12 +243,10 @@ impl Worker {
             stored.handle = Some(handle.clone());
             self.store.observe(stored.clone()).await?;
             self.admit_bootstrap(id).await?;
-            driver
-                .protected_docker()?
+            protection_driver
                 .start_quarantined(&handle, &runtime_network, &mut session)
                 .await?;
-            let source = driver
-                .protected_docker()?
+            let source = protection_driver
                 .bind_quarantined_source(&handle, &runtime_network, &mut session)
                 .await?;
             let protection = QuarantineProtection {
@@ -257,8 +254,7 @@ impl Worker {
                 private_exceptions: options.private_exceptions.clone(),
                 control_addresses: options.control_addresses.clone(),
             };
-            let protected = driver
-                .protected_docker()?
+            let protected = protection_driver
                 .protect_quarantined_network(
                     &handle,
                     &runtime_network,
@@ -316,7 +312,7 @@ impl Worker {
         {
             return Ok(());
         }
-        driver.protected_docker()?;
+        let protection_driver = driver.protected_network()?;
         let network = self.store.network_allocation(id).await?;
         let token = self
             .store
@@ -365,8 +361,7 @@ impl Worker {
             },
             network_id: native.network_id,
         };
-        driver
-            .protected_docker()?
+        protection_driver
             .validate_recovered_network_create(handle, &plan, &dispatch.request_sha256)
             .await?;
         self.store

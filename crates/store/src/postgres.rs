@@ -3,7 +3,7 @@
 mod boot;
 mod worker;
 pub use boot::{RootBoot, RootCollection, RootWork};
-pub(super) use worker::{acquire_worker_session, verify_worker_session};
+pub(super) use worker::{WorkerObserver, acquire_worker_session, verify_worker_session};
 
 use std::{net::IpAddr, str::FromStr};
 
@@ -22,7 +22,8 @@ use crate::lifecycle::{enforce_quota, pending_sandbox, root_envelope};
 const SCHEMA: &str = include_str!("postgres/schema.sql");
 const SCHEMA_LIFECYCLE: &str = include_str!("postgres/schema-v2.sql");
 const SCHEMA_RELATIONAL: &str = include_str!("postgres/schema-v3.sql");
-const SCHEMA_VERSION: i16 = 3;
+const SCHEMA_OUTPUT_ACKS: &str = include_str!("postgres/schema-v4.sql");
+const SCHEMA_VERSION: i16 = 4;
 pub(super) const CONTROL_WRITE_LOCK: i64 = 0x4748_4354_524c_0001;
 pub(super) const SHARED_MODE: &str = "shared-v1";
 const ROOT_CREATE: &str = "sandboxes:create";
@@ -92,7 +93,11 @@ impl PostgresControl {
         if installation_id.is_nil() || !(1..=SCHEMA_VERSION).contains(&version) {
             return Err(internal());
         }
-        for (target, migration) in [(2, SCHEMA_LIFECYCLE), (3, SCHEMA_RELATIONAL)] {
+        for (target, migration) in [
+            (2, SCHEMA_LIFECYCLE),
+            (3, SCHEMA_RELATIONAL),
+            (4, SCHEMA_OUTPUT_ACKS),
+        ] {
             if version >= target {
                 continue;
             }

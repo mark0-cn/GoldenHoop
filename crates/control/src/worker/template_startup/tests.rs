@@ -102,36 +102,9 @@ impl Backend {
     }
 }
 #[async_trait]
-impl RuntimeDriver for Backend {
-    fn supports_rootfs_restore(&self) -> bool {
-        true
-    }
-    fn supports_memory_restore(&self) -> bool {
-        true
-    }
-    async fn restore_memory(&self, r: &MemoryRestoreRequest) -> Result<RuntimeHandle, ApiError> {
-        r.validate_identity()?;
-        Ok(self
-            .memory
-            .lock()
-            .unwrap()
-            .entry(r.target.id)
-            .or_insert_with(|| RuntimeHandle {
-                sandbox_id: r.target.id,
-                profile: r.target.profile.clone(),
-                backend_ref: format!("synthetic-memory-{}", Uuid::new_v4()),
-            })
-            .clone())
-    }
-    async fn collect_memory_restore(&self, r: &MemoryRestoreRequest) -> Result<(), ApiError> {
-        self.closed.lock().unwrap().insert(r.target.id);
-        Ok(())
-    }
-    async fn probe(&self) -> RuntimeProfile {
-        profile()
-    }
-    async fn create(&self, _: &Sandbox, _: &CreateSandbox) -> Result<RuntimeHandle, ApiError> {
-        panic!("startup attempted ordinary sandbox create")
+impl RootfsRestoreOps for Backend {
+    fn validate_rootfs_restore(&self, request: &RootfsRestoreRequest) -> Result<(), ApiError> {
+        request.validate_identity()
     }
     async fn restore_rootfs(
         &self,
@@ -174,6 +147,50 @@ impl RuntimeDriver for Backend {
         self.closed.lock().unwrap().insert(r.target.id);
         Ok(())
     }
+}
+
+#[async_trait]
+impl MemoryRestoreOps for Backend {
+    fn validate_memory_restore(&self, request: &MemoryRestoreRequest) -> Result<(), ApiError> {
+        request.validate_identity()
+    }
+    async fn restore_memory(&self, r: &MemoryRestoreRequest) -> Result<RuntimeHandle, ApiError> {
+        r.validate_identity()?;
+        Ok(self
+            .memory
+            .lock()
+            .unwrap()
+            .entry(r.target.id)
+            .or_insert_with(|| RuntimeHandle {
+                sandbox_id: r.target.id,
+                profile: r.target.profile.clone(),
+                backend_ref: format!("synthetic-memory-{}", Uuid::new_v4()),
+            })
+            .clone())
+    }
+    async fn collect_memory_restore(&self, r: &MemoryRestoreRequest) -> Result<(), ApiError> {
+        self.closed.lock().unwrap().insert(r.target.id);
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl RuntimeDriver for Backend {
+    fn operations(&self) -> RuntimeOperations<'_> {
+        RuntimeOperations {
+            rootfs_restore: Some(self),
+            memory_restore: Some(self),
+            ..RuntimeOperations::default()
+        }
+    }
+
+    async fn probe(&self) -> RuntimeProfile {
+        profile()
+    }
+    async fn create(&self, _: &Sandbox, _: &CreateSandbox) -> Result<RuntimeHandle, ApiError> {
+        panic!("startup attempted ordinary sandbox create")
+    }
+
     async fn inspect(&self, h: &RuntimeHandle) -> Result<RuntimeObservation, ApiError> {
         assert!(
             self.copies

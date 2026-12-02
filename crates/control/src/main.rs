@@ -354,8 +354,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let result = if metadata.is_postgres() {
                 tokio::select! {
                     result = serving => result,
-                    () = metadata::wait_for_worker_session_loss(&store) => {
-                        eprintln!("PostgreSQL worker session lost; restart this worker");
+                    error = metadata::wait_for_worker_session_loss(&store) => {
+                        if error.code == goldenhoop_protocol::ErrorCode::Conflict {
+                            eprintln!("PostgreSQL worker session lost; restart this worker");
+                        } else {
+                            eprintln!("PostgreSQL worker ownership unverified; restart this worker");
+                        }
                         // Driver effects already sent to the runtime are reconciled
                         // by the next owner. Stop every local dispatch task now.
                         std::process::exit(1);

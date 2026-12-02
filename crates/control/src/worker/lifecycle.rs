@@ -112,7 +112,7 @@ impl Worker {
             Ok(_) => {}
             Err(error) if error.code == ErrorCode::NotFound => {
                 if self.network_options.is_some()
-                    && driver.protected_docker().is_ok()
+                    && driver.protected_network().is_ok()
                     && !stored.ever_running
                     && stored.sandbox.desired_state == DesiredState::Running
                     && !matches!(
@@ -327,6 +327,7 @@ impl Worker {
                 .finish_operations(id, "resume", OperationState::Succeeded, None)
                 .await?;
         }
+        self.retry_output_acks(&handle, driver).await;
         if !self.sync_contexts(&handle, driver).await? {
             return Ok(());
         }

@@ -101,19 +101,30 @@ impl Worker {
         })?;
         // Pure local validation, before either a source fence or dispatch marker.
         match intent.kind {
-            SnapshotKind::Rootfs => driver.validate_rootfs_capture(&RootfsCaptureRequest {
-                id: Uuid::new_v4(),
-                source: original.sandbox,
-                handle,
-                created_at: Utc::now(),
-            })?,
-            SnapshotKind::MemoryAndDisk => {
-                driver.validate_memory_capture(&MemoryCaptureRequest {
+            SnapshotKind::Rootfs => driver
+                .operations()
+                .rootfs_capture()?
+                .validate_rootfs_capture(&RootfsCaptureRequest {
                     id: Uuid::new_v4(),
                     source: original.sandbox,
                     handle,
                     created_at: Utc::now(),
-                })?
+                })?,
+            SnapshotKind::MemoryAndDisk => {
+                driver
+                    .operations()
+                    .memory_capture()?
+                    .validate_memory_capture(&MemoryCaptureRequest {
+                        id: Uuid::new_v4(),
+                        source: original.sandbox,
+                        handle: handle.clone(),
+                        created_at: Utc::now(),
+                    })?;
+                self.store.authorize_work(source, capability).await?;
+                while self
+                    .flush_output_ack_batch(&handle, driver.as_ref())
+                    .await?
+                {}
             }
             SnapshotKind::Volumes => {}
         }
@@ -228,11 +239,12 @@ impl Worker {
         if stored.snapshot.kind == SnapshotKind::Volumes {
             return self.reconcile_volume_snapshot(stored, driver).await;
         }
+        let memory = driver.operations().memory_capture()?;
         if stored.snapshot.state == SnapshotState::Collecting {
             self.store
                 .begin_snapshot_collection(id, &stored.source_handle)
                 .await?;
-            let observed = driver
+            let observed = memory
                 .collect_memory_capture(&request(&stored, &source))
                 .await?;
             observation_matches(&observed, &stored)?;
@@ -255,20 +267,22 @@ impl Worker {
             };
         }
         if stored.snapshot.state == SnapshotState::Failed {
-            return self.collect_failed_snapshot(stored, source, driver).await;
+            return self
+                .collect_failed_snapshot(stored, source, driver, memory)
+                .await;
         }
         let capture = request(&stored, &source);
         if !stored.dispatched {
-            driver.validate_memory_capture(&capture)?;
+            memory.validate_memory_capture(&capture)?;
         }
         let dispatch = self
             .store
             .begin_snapshot_capture(id, &stored.source_handle)
             .await?;
         let observation = if dispatch.first_dispatch {
-            driver.capture_memory(&capture).await?
+            memory.capture_memory(&capture).await?
         } else {
-            driver.inspect_memory_capture(&capture).await?
+            memory.inspect_memory_capture(&capture).await?
         };
         observation_matches(&observation, &stored)?;
         match observation.state {
@@ -335,7 +349,7 @@ impl Worker {
                 self.store
                     .snapshot_capture_failed(id, &stored.source_handle, &error)
                     .await?;
-                self.collect_failed_snapshot(self.store.snapshot(id).await?, source, driver)
+                self.collect_failed_snapshot(self.store.snapshot(id).await?, source, driver, memory)
                     .await
             }
             MemoryCaptureState::Collected => {
@@ -346,7 +360,7 @@ impl Worker {
                 self.store
                     .snapshot_capture_failed(id, &stored.source_handle, &error)
                     .await?;
-                self.collect_failed_snapshot(self.store.snapshot(id).await?, source, driver)
+                self.collect_failed_snapshot(self.store.snapshot(id).await?, source, driver, memory)
                     .await
             }
         }
@@ -357,6 +371,7 @@ impl Worker {
         stored: StoredSnapshot,
         mut source: StoredSandbox,
         driver: &dyn WorkerDriver,
+        memory: &dyn MemoryCaptureOps,
     ) -> Result<(), ApiError> {
         let capture = request(&stored, &source);
         if source.sandbox.cleanup != CleanupState::Complete {
@@ -384,7 +399,7 @@ impl Worker {
         {
             return Err(inconsistent());
         }
-        let observed = driver.collect_memory_capture(&capture).await?;
+        let observed = memory.collect_memory_capture(&capture).await?;
         observation_matches(&observed, &stored)?;
         if !matches!(observed.state, MemoryCaptureState::Collected) {
             return Err(inconsistent());

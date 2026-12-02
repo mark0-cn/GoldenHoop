@@ -1,5 +1,6 @@
 //! Shared work transport with an explicit boundary for Docker-only protection.
 use super::*;
+mod protected_network;
 use async_trait::async_trait;
 use goldenhoop_runtime::volume_snapshots::{
     VolumeCaptureAction, VolumeCaptureBinding, VolumeCaptureObservation, VolumeCaptureRequest,
@@ -7,6 +8,7 @@ use goldenhoop_runtime::volume_snapshots::{
     VolumeSnapshotReference,
 };
 use goldenhoop_runtime::volumes::ManagedVolumeAttachment;
+pub(super) use protected_network::ProtectedNetwork;
 use std::path::PathBuf;
 
 #[cfg(target_os = "linux")]
@@ -129,10 +131,10 @@ pub(super) trait WorkerDriver: SandboxRuntime {
     }
     async fn profile_snapshot(&self) -> RuntimeProfile;
     async fn reap_expired(&self) -> Result<Vec<Uuid>, ApiError>;
-    fn protected_docker(&self) -> Result<&DockerDriver, ApiError> {
+    fn protected_network(&self) -> Result<&dyn ProtectedNetwork, ApiError> {
         Err(ApiError::new(
             ErrorCode::UnsupportedCapability,
-            "this backend has no verified protected Docker network path",
+            "this backend has no verified protected network path",
         ))
     }
 }
@@ -145,7 +147,7 @@ impl WorkerDriver for DockerDriver {
     async fn reap_expired(&self) -> Result<Vec<Uuid>, ApiError> {
         DockerDriver::reap_expired(self).await
     }
-    fn protected_docker(&self) -> Result<&DockerDriver, ApiError> {
+    fn protected_network(&self) -> Result<&dyn ProtectedNetwork, ApiError> {
         Ok(self)
     }
 }

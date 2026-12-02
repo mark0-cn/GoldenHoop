@@ -195,7 +195,7 @@ impl Worker {
         id: Uuid,
         driver: Arc<dyn WorkerDriver>,
     ) -> Result<(), ApiError> {
-        driver.protected_docker()?;
+        driver.protected_network()?;
         let mut tasks = self.network_tasks.lock().await;
         if tasks.get(&id).is_some_and(|task| !task.task.is_finished()) {
             return Ok(());
@@ -236,7 +236,7 @@ impl Worker {
         mut stored: StoredSandbox,
         driver: Arc<dyn WorkerDriver>,
     ) -> Result<(), ApiError> {
-        driver.protected_docker()?;
+        driver.protected_network()?;
         let id = stored.sandbox.id;
         let desired = self.store.effective_desired(id).await?;
         if desired == DesiredState::Terminated
@@ -349,6 +349,7 @@ impl Worker {
                 .finish_operations(id, "resume", OperationState::Succeeded, None)
                 .await?;
         }
+        self.retry_output_acks(&handle, driver.as_ref()).await;
         if !self.sync_contexts(&handle, driver.as_ref()).await? {
             return Ok(());
         }
@@ -388,6 +389,7 @@ async fn hold(
     mut shutdown: watch::Receiver<bool>,
     credentials: Option<Arc<super::CredentialSetup>>,
 ) -> Result<(), ApiError> {
+    let protection_driver = driver.protected_network()?;
     let mut intent = store.network_policy(id).await?;
     if let Some(owner) = &intent.owner {
         store.fence_network_policy(id, owner).await?;
@@ -443,8 +445,7 @@ async fn hold(
                 .control_addresses
                 .clone(),
         };
-        let frozen = driver
-            .protected_docker()?
+        let frozen = protection_driver
             .recover_quarantined_network(
                 handle,
                 &network,
@@ -507,8 +508,7 @@ async fn hold(
                     .begin_network_policy_apply(id, intent.revision, &owner)
                     .await?;
                 let next = if let Some(previous) = &lease {
-                    driver
-                        .protected_docker()?
+                    protection_driver
                         .replace_protected_policy(
                             handle,
                             &network,
@@ -518,8 +518,7 @@ async fn hold(
                         )
                         .await?
                 } else {
-                    driver
-                        .protected_docker()?
+                    protection_driver
                         .apply_protected_policy(
                             handle,
                             &network,
@@ -570,8 +569,7 @@ async fn hold(
                 let previous_verified = lease.as_ref().ok_or_else(unavailable)?.remaining();
                 let previous_published_until = live.borrow().as_ref().map(|value| value.until);
                 let since_last_exchange = last.elapsed();
-                let result = driver
-                    .protected_docker()?
+                let result = protection_driver
                     .renew_protected_policy(
                         handle,
                         &network,

@@ -316,6 +316,12 @@ impl Store {
         if stored.sandbox.cleanup == CleanupState::Complete {
             super::networks::require_collected(&mut tx, stored.sandbox.id).await?;
             super::isolated::confirm_children_absent(&mut tx, stored.sandbox.id).await?;
+            // Destruction of the original runtime also destroys its event buffers.
+            sqlx::query("DELETE FROM execution_output_acks WHERE sandbox_id=$1")
+                .bind(stored.sandbox.id.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
         }
         self.require_sandbox_volume_state(&mut tx, &previous, &stored.sandbox)
             .await?;

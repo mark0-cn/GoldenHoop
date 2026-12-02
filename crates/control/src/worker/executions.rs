@@ -1,5 +1,5 @@
 use super::*;
-use goldenhoop_store::{RestoredExecutionBinding, StoredExecution};
+use goldenhoop_store::{ExecutionOutputAck, RestoredExecutionBinding, StoredExecution};
 
 fn trace_dispatch(handle: &RuntimeHandle, id: Uuid, phase: &'static str) {
     static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
@@ -50,6 +50,59 @@ fn unexpected() -> ApiError {
 }
 
 impl Worker {
+    async fn acknowledge_output(
+        &self,
+        handle: &RuntimeHandle,
+        driver: &dyn WorkerDriver,
+        ack: ExecutionOutputAck,
+    ) -> Result<(), ApiError> {
+        let reply = self
+            .rpc(
+                driver,
+                handle,
+                &AgentRequest::Events {
+                    id: ack.agent_id,
+                    after: ack.agent_cursor,
+                },
+            )
+            .await?;
+        if !matches!(reply, AgentResponse::Events(events) if events.is_empty()) {
+            return Err(unexpected());
+        }
+        self.store.confirm_output_ack(handle.sandbox_id, ack).await
+    }
+
+    /// Retry releases after worker restarts or lost replies without altering the
+    /// already published result or letting a receipt failure invalidate startup.
+    pub(super) async fn retry_output_acks(
+        &self,
+        handle: &RuntimeHandle,
+        driver: &dyn WorkerDriver,
+    ) {
+        if let Err(error) = self.flush_output_ack_batch(handle, driver).await {
+            report("execution_output_ack_deferred", &error);
+        }
+    }
+
+    /// The caller holds the sandbox lock, so complete batches will eventually
+    /// exhaust the queue. Ordinary reconciliation spends only one batch per pass.
+    pub(super) async fn flush_output_ack_batch(
+        &self,
+        handle: &RuntimeHandle,
+        driver: &dyn WorkerDriver,
+    ) -> Result<bool, ApiError> {
+        let acks = self.store.pending_output_acks(handle.sandbox_id).await?;
+        let had_work = !acks.is_empty();
+        for ack in acks {
+            if let Err(error) = self.acknowledge_output(handle, driver, ack).await {
+                // A transport outage could otherwise delay dispatch for every queued receipt.
+                self.store.defer_output_ack(handle.sandbox_id, ack).await?;
+                return Err(error);
+            }
+        }
+        Ok(had_work)
+    }
+
     pub(super) async fn sync_execution(
         &self,
         handle: &RuntimeHandle,
@@ -128,6 +181,22 @@ impl Worker {
                         "agent task ownership response differs",
                     ));
                 }
+            }
+            if stored.execution.state.is_terminal() {
+                // Activation can restart after the terminal commit, once the
+                // guest's final events have already been acknowledged and freed.
+                return if stored.execution.state == ExecutionState::Succeeded {
+                    self.store
+                        .acknowledge_template_startup(handle.sandbox_id, handle)
+                        .await
+                } else {
+                    self.fail_template_startup(
+                        handle,
+                        driver,
+                        "startup exited unsuccessfully; original target requires collection",
+                    )
+                    .await
+                };
             }
         }
         let binding = self.store.restored_execution_binding(id).await?;
@@ -432,7 +501,13 @@ impl Worker {
                 "startup changed its original start identity",
             ));
         }
-        self.store.persist_execution(&record, &events).await?;
+        if let Some(ack) = self.store.persist_execution(&record, &events).await?
+            && let Err(error) = self.acknowledge_output(handle, driver, ack).await
+        {
+            // Losing the reply leaves the durable cursor queued; the guest may
+            // already have freed it. Never route that failure into startup cleanup.
+            report("execution_output_ack_deferred", &error);
+        }
         if stored.execution.state != ExecutionState::Running
             && record.state == ExecutionState::Running
         {

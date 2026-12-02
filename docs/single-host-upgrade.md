@@ -6,8 +6,8 @@ an offline SQLite database and runs the included migrator on a private
 copy. It never switches the installed binary, changes the live database,
 or moves blobs or volume backings.
 
-The first checked format transition is schema 29 (the accepted M4
-revision `40cf9eb7b18b48330749566cff857c152911ba46`) to schema 31.
+The offline upgrade check starts at schema 29
+(revision `40cf9eb7b18b48330749566cff857c152911ba46`). The current target is schema 32.
 This is a metadata preparation check, not a promise of compatibility
 between released packages. The full [release gate](development/release.md)
 also requires a populated installed-runtime upgrade with actual artifact
@@ -34,7 +34,7 @@ and volume readback and fencing checks.
    sudo install -d -o root -g root -m 0700 /var/lib/goldenhoop-upgrade
    sudo /path/to/verified/goldenhoopd --database /var/lib/goldenhoop-api/control.db \
      prepare-sqlite-upgrade --installation <original-uuid> --from-schema 29 \
-     --output /var/lib/goldenhoop-upgrade/verify-29-to-31
+     --output /var/lib/goldenhoop-upgrade/verify-29-to-32
    ```
 
 The complete result contains `backup.sqlite3` (byte-identical to the

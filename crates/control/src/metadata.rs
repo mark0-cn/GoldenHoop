@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use goldenhoop_protocol::{ApiError, ErrorCode};
 use goldenhoop_store::Store;
 
 #[derive(clap::Args)]
@@ -111,14 +112,72 @@ async fn connect_postgres(_path: &Path, _worker: bool) -> Result<Store, Box<dyn 
     Err("this binary was built without postgres-metadata".into())
 }
 
-pub(crate) async fn wait_for_worker_session_loss(store: &Store) {
+pub(crate) async fn wait_for_worker_session_loss(store: &Store) -> ApiError {
+    monitor_ownership(
+        || store.check_worker_ownership(),
+        Duration::from_secs(1),
+        Duration::from_secs(5),
+    )
+    .await
+}
+
+async fn monitor_ownership<F: Future<Output = Result<(), ApiError>>>(
+    mut probe: impl FnMut() -> F,
+    interval: Duration,
+    grace: Duration,
+) -> ApiError {
+    // A negative proof fences immediately. A failed catalog read denies new
+    // work but can recover; bound how long in-flight work may keep running.
+    let mut deadline = tokio::time::Instant::now() + grace;
     loop {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        if !matches!(
-            tokio::time::timeout(Duration::from_secs(5), store.check_worker_ownership()).await,
-            Ok(Ok(()))
-        ) {
-            return;
+        let next_check = async {
+            tokio::time::sleep(interval).await;
+            probe().await
+        };
+        match tokio::time::timeout_at(deadline, next_check).await {
+            Ok(Ok(())) => deadline = tokio::time::Instant::now() + grace,
+            Ok(Err(error)) if error.code == ErrorCode::Conflict => return error,
+            Ok(Err(_)) if tokio::time::Instant::now() < deadline => {}
+            _ => {
+                return ApiError::new(
+                    ErrorCode::BackendUnavailable,
+                    "worker ownership could not be verified before its deadline",
+                );
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_probe_can_recover_before_confirmed_loss_fences_the_worker() {
+        let mut observations = [
+            Err(ApiError::new(ErrorCode::BackendUnavailable, "catalog busy")),
+            Ok(()),
+            Err(ApiError::new(ErrorCode::Conflict, "lock absent")),
+        ]
+        .into_iter();
+        let result = monitor_ownership(
+            || std::future::ready(observations.next().unwrap()),
+            Duration::ZERO,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(result.code, ErrorCode::Conflict);
+        assert_eq!(observations.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_never_answers_fences_with_unverified_ownership() {
+        let result = monitor_ownership(
+            std::future::pending,
+            Duration::ZERO,
+            Duration::from_millis(20),
+        )
+        .await;
+        assert_eq!(result.code, ErrorCode::BackendUnavailable);
     }
 }

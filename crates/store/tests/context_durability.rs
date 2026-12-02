@@ -235,14 +235,17 @@ async fn identities_dispatch_and_replay_keep_completed_code_immutable_but_allow_
             .unwrap();
         let mut tampered = output;
         tampered.data["content"]["text"] = json!("different");
-        assert_eq!(
+        assert!(matches!(
             store
                 .append_code_context_events(context.id, &[tampered])
-                .await
-                .unwrap_err()
-                .code,
-            ErrorCode::Conflict
-        );
+                .await,
+            Err(goldenhoop_store::ContextEventError::InvalidEvent(
+                ApiError {
+                    code: ErrorCode::Conflict,
+                    ..
+                }
+            ))
+        ));
         let late = event(
             context.id,
             5,
@@ -268,6 +271,15 @@ async fn identities_dispatch_and_replay_keep_completed_code_immutable_but_allow_
             1
         );
         assert!(store.code_context_events(context.id, 6).await.is_err());
+        store.close().await;
+        store
+            .append_code_context_events(context.id, &[])
+            .await
+            .unwrap();
+        assert!(matches!(
+            store.append_code_context_events(context.id, &[ready]).await,
+            Err(goldenhoop_store::ContextEventError::Store(_))
+        ));
     })
     .await;
 }
@@ -530,28 +542,16 @@ async fn event_identity_gaps_budgets_and_multi_event_failures_roll_back_atomical
         );
         let mut gap = small.clone();
         gap.sequence = 4;
-        assert!(
-            store
-                .append_code_context_events(agent.id, &[gap])
-                .await
-                .is_err()
-        );
         let mut wrong = small.clone();
         wrong.run_id = Some(Uuid::new_v4());
-        assert!(
-            store
-                .append_code_context_events(agent.id, &[wrong])
-                .await
-                .is_err()
-        );
         let mut other = small.clone();
         other.context_id = Uuid::new_v4();
-        assert!(
-            store
-                .append_code_context_events(agent.id, &[other])
-                .await
-                .is_err()
-        );
+        for invalid in [gap, wrong, other] {
+            assert!(matches!(
+                store.append_code_context_events(agent.id, &[invalid]).await,
+                Err(goldenhoop_store::ContextEventError::InvalidEvent(_))
+            ));
+        }
         store
             .append_code_context_events(agent.id, &[small])
             .await
@@ -815,7 +815,7 @@ async fn schema_three_migration_and_reopen_preserve_sessions_artifacts_and_ambig
     let result=AssertUnwindSafe(async {
         let (installation,sandbox,session,artifact,operation)=setup.unwrap();
         let mut connection=SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db_path)).await.unwrap();
-        let downgrading=sqlx::raw_sql("DROP TABLE sandbox_pool_slots;DROP TABLE sandbox_pools;DROP TABLE sandbox_batch_members;DROP TABLE sandbox_batches;DROP TRIGGER volume_snapshot_restore_lease_fence;DROP TRIGGER volume_snapshot_restore_source_fence;DROP TABLE volume_snapshot_restore_slots;DROP TABLE volume_snapshot_restorations;DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;DROP TRIGGER sandbox_startup_execution_identity;DROP TRIGGER sandbox_startup_execution_started;DROP TABLE sandbox_startups;DROP TRIGGER template_allocation_retirement_fence;DROP TRIGGER template_target_immutable;DROP TRIGGER template_target_release_permanent;DROP TABLE template_allocations;DROP TRIGGER template_source_collection_fence;DROP TABLE template_versions;DROP TABLE templates;DROP TRIGGER memory_restorations_separate_target;DROP TABLE rootfs_snapshot_restorations;DROP TABLE restored_execution_bindings;DROP TABLE snapshot_restorations;DROP TABLE snapshot_execution_candidates;DROP TABLE snapshots;DROP TABLE image_jobs;DROP TRIGGER credential_policy_fenced;DROP TRIGGER credential_controller_collecting;DROP TABLE credential_audit_deliveries;DROP TABLE credential_controller_history;DROP TABLE credential_epochs;DROP TABLE network_create_dispatches;DROP TABLE network_policy_applied_sources;DROP TABLE network_policy_changes;DROP TABLE network_policy_users;DROP TABLE network_policy_events;DROP TABLE network_policies;DROP TABLE network_controller_events;DROP TABLE network_controllers;DROP TABLE network_allocation_events;DROP TABLE network_allocations;DROP TABLE sandbox_scopes;DROP TABLE code_context_events;DROP TABLE code_context_sources;DROP TABLE code_runs;DROP TABLE code_contexts;UPDATE meta SET value='3' WHERE key='schema_version'").execute(&mut connection).await;
+        let downgrading=sqlx::raw_sql("DROP TABLE execution_output_acks;DROP TABLE sandbox_pool_slots;DROP TABLE sandbox_pools;DROP TABLE sandbox_batch_members;DROP TABLE sandbox_batches;DROP TRIGGER volume_snapshot_restore_lease_fence;DROP TRIGGER volume_snapshot_restore_source_fence;DROP TABLE volume_snapshot_restore_slots;DROP TABLE volume_snapshot_restorations;DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;DROP TRIGGER sandbox_startup_execution_identity;DROP TRIGGER sandbox_startup_execution_started;DROP TABLE sandbox_startups;DROP TRIGGER template_allocation_retirement_fence;DROP TRIGGER template_target_immutable;DROP TRIGGER template_target_release_permanent;DROP TABLE template_allocations;DROP TRIGGER template_source_collection_fence;DROP TABLE template_versions;DROP TABLE templates;DROP TRIGGER memory_restorations_separate_target;DROP TABLE rootfs_snapshot_restorations;DROP TABLE restored_execution_bindings;DROP TABLE snapshot_restorations;DROP TABLE snapshot_execution_candidates;DROP TABLE snapshots;DROP TABLE image_jobs;DROP TRIGGER credential_policy_fenced;DROP TRIGGER credential_controller_collecting;DROP TABLE credential_audit_deliveries;DROP TABLE credential_controller_history;DROP TABLE credential_epochs;DROP TABLE network_create_dispatches;DROP TABLE network_policy_applied_sources;DROP TABLE network_policy_changes;DROP TABLE network_policy_users;DROP TABLE network_policy_events;DROP TABLE network_policies;DROP TABLE network_controller_events;DROP TABLE network_controllers;DROP TABLE network_allocation_events;DROP TABLE network_allocations;DROP TABLE sandbox_scopes;DROP TABLE code_context_events;DROP TABLE code_context_sources;DROP TABLE code_runs;DROP TABLE code_contexts;UPDATE meta SET value='3' WHERE key='schema_version'").execute(&mut connection).await;
         connection.close().await.unwrap();downgrading.unwrap();
         let migrated=Store::open(&db_path).await.unwrap();
         let image_id=Uuid::new_v4();let image_generation=Uuid::new_v4();

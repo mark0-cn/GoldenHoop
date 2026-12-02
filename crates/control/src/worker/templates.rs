@@ -72,7 +72,11 @@ impl Worker {
                 "original template source driver is unavailable",
             )
         })?;
-        let observed = driver.close_rootfs_pin(&value.pin).await?;
+        let observed = driver
+            .operations()
+            .rootfs_pins()?
+            .close_rootfs_pin(&value.pin)
+            .await?;
         observed.require_closed(&value.pin)?;
         self.store
             .template_version_closed(value.pin.version, &observed)
@@ -125,26 +129,31 @@ impl Worker {
                 require_capability(&profile, Capability::TemplateStartup)?;
             }
             goldenhoop_core::validate_create(&profile, &value.definition.definition.defaults)?;
-            driver.validate_rootfs_pin(&value.pin)
+            let pins = driver.operations().rootfs_pins()?;
+            pins.validate_rootfs_pin(&value.pin)?;
+            Ok(pins)
         }
         .await;
-        if let Err(error) = preflight {
-            if error.code == ErrorCode::BackendUnavailable || error.retryable {
-                return Err(error);
+        let pins = match preflight {
+            Ok(pins) => pins,
+            Err(error) => {
+                if error.code == ErrorCode::BackendUnavailable || error.retryable {
+                    return Err(error);
+                }
+                self.store
+                    .fail_template_publication(version, &error)
+                    .await?;
+                value = self.store.template_version(version).await?;
+                return self.close_template_pin(&value).await;
             }
-            self.store
-                .fail_template_publication(version, &error)
-                .await?;
-            value = self.store.template_version(version).await?;
-            return self.close_template_pin(&value).await;
-        }
+        };
         value = self.store.begin_template_publication(version).await?;
         if value.phase == TemplateVersionPhase::Retiring {
             return self.close_template_pin(&value).await;
         }
         // A previously dispatched hold may already have a permanent closure.
         // Never treat NotFound as a closure, or an inspected Held as verified.
-        match driver.inspect_rootfs_pin(&value.pin).await {
+        match pins.inspect_rootfs_pin(&value.pin).await {
             Ok(observed) => {
                 observed.validate_for(&value.pin)?;
                 if observed.content_verified {
@@ -172,7 +181,7 @@ impl Worker {
             Err(error) if error.code == ErrorCode::NotFound => {}
             Err(error) => return Err(error),
         }
-        let observed = match driver.pin_rootfs(&value.pin).await {
+        let observed = match pins.pin_rootfs(&value.pin).await {
             Ok(observed) => observed,
             Err(error) => {
                 if matches!(

@@ -1,6 +1,7 @@
 use super::*;
 use goldenhoop_core::{validate_code_context, validate_code_run};
 mod events;
+pub use events::ContextEventError;
 
 fn context_row(row: &crate::MetadataRow) -> Result<StoredCodeContext, ApiError> {
     let mut context: CodeContext = decode(row.try_get("payload").map_err(db)?)?;

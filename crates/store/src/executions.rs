@@ -1,6 +1,49 @@
 use super::*;
 use goldenhoop_core::validate_command;
 
+/// Final guest cursor awaiting confirmation. A restored execution uses its
+/// original agent identity and an offset; the public replay cursor stays local.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExecutionOutputAck {
+    pub execution_id: Uuid,
+    pub agent_id: Uuid,
+    pub agent_cursor: u64,
+}
+
+async fn queue_output_ack(
+    tx: &mut crate::MetadataTx<'_>,
+    record: &Execution,
+    cursor: u64,
+) -> Result<ExecutionOutputAck, ApiError> {
+    let binding = sqlx::query("SELECT * FROM restored_execution_bindings WHERE execution_id=$1")
+        .bind(record.id.to_string())
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?
+        .as_ref()
+        .map(super::restorations::binding)
+        .transpose()?;
+    if binding
+        .as_ref()
+        .is_some_and(|b| b.target_id != record.sandbox_id)
+    {
+        return Err(internal());
+    }
+    let agent_id = binding.as_ref().map_or(record.id, |b| b.agent_id);
+    let agent_cursor = cursor
+        .checked_add(binding.map_or(0, |b| b.event_offset))
+        .and_then(|n| i64::try_from(n).ok())
+        .ok_or_else(internal)?;
+    sqlx::query("INSERT INTO execution_output_acks(execution_id,sandbox_id,agent_id,agent_cursor) VALUES($1,$2,$3,$4)")
+        .bind(record.id.to_string()).bind(record.sandbox_id.to_string()).bind(agent_id.to_string()).bind(agent_cursor)
+        .execute(&mut **tx).await.map_err(db)?;
+    Ok(ExecutionOutputAck {
+        execution_id: record.id,
+        agent_id,
+        agent_cursor: agent_cursor as u64,
+    })
+}
+
 fn execution_row(row: &crate::MetadataRow) -> Result<StoredExecution, ApiError> {
     Ok(StoredExecution {
         execution: decode(row.try_get("payload").map_err(db)?)?,
@@ -166,12 +209,22 @@ impl Store {
             .iter().map(|row| decode(row.try_get("payload").map_err(db)?)).collect()
     }
 
-    /// Events and their acknowledgement cursor commit atomically with the public result.
+    /// Commit observed guest events with the public result. The first terminal
+    /// commit also schedules an idempotent release of the guest's final output.
     pub async fn persist_execution(
         &self,
         record: &Execution,
         events: &[ExecutionEvent],
-    ) -> Result<(), ApiError> {
+    ) -> Result<Option<ExecutionOutputAck>, ApiError> {
+        self.persist_result(record, events, true).await
+    }
+
+    async fn persist_result(
+        &self,
+        record: &Execution,
+        events: &[ExecutionEvent],
+        guest_observed: bool,
+    ) -> Result<Option<ExecutionOutputAck>, ApiError> {
         let mut tx = self.begin_write().await?;
         let previous = execution_row(
             &sqlx::query("SELECT * FROM executions WHERE id=$1")
@@ -285,8 +338,57 @@ impl Store {
         if record.state.is_terminal() {
             super::sessions::finish_pending_controls(&mut tx, record.id).await?;
         }
+        let ack = if guest_observed
+            && record.state.is_terminal()
+            && !previous.execution.state.is_terminal()
+        {
+            Some(queue_output_ack(&mut tx, record, cursor).await?)
+        } else {
+            None
+        };
         tx.commit().await.map_err(db)?;
-        Ok(())
+        Ok(ack)
+    }
+
+    /// Work for a live agent only; these executions must never be dispatched again.
+    pub async fn pending_output_acks(
+        &self,
+        sandbox: Uuid,
+    ) -> Result<Vec<ExecutionOutputAck>, ApiError> {
+        // Bound each pass and let other receipts advance if one agent job keeps failing.
+        sqlx::query("SELECT execution_id,agent_id,agent_cursor FROM execution_output_acks WHERE sandbox_id=$1 ORDER BY attempts,execution_id LIMIT 16")
+            .bind(sandbox.to_string()).fetch_all(&self.pool).await.map_err(db)?
+            .iter().map(|row| Ok(ExecutionOutputAck {
+                execution_id: Uuid::parse_str(row.try_get("execution_id").map_err(db)?).map_err(|_| internal())?,
+                agent_id: Uuid::parse_str(row.try_get("agent_id").map_err(db)?).map_err(|_| internal())?,
+                agent_cursor: u64::try_from(row.try_get::<i64, _>("agent_cursor").map_err(db)?).map_err(|_| internal())?,
+            })).collect()
+    }
+
+    /// Forget a receipt after the target agent confirmed its exact final cursor.
+    pub async fn confirm_output_ack(
+        &self,
+        sandbox: Uuid,
+        ack: ExecutionOutputAck,
+    ) -> Result<(), ApiError> {
+        let mut tx = self.begin_write().await?;
+        sqlx::query("DELETE FROM execution_output_acks WHERE sandbox_id=$1 AND execution_id=$2 AND agent_id=$3 AND agent_cursor=$4")
+            .bind(sandbox.to_string()).bind(ack.execution_id.to_string()).bind(ack.agent_id.to_string())
+            .bind(i64::try_from(ack.agent_cursor).map_err(|_| internal())?).execute(&mut *tx).await.map_err(db)?;
+        tx.commit().await.map_err(db)
+    }
+
+    /// Move a failed receipt behind its peers so that a single bad reply cannot
+    /// indefinitely prevent other completed commands from releasing their output.
+    pub async fn defer_output_ack(
+        &self,
+        sandbox: Uuid,
+        ack: ExecutionOutputAck,
+    ) -> Result<(), ApiError> {
+        let mut tx = self.begin_write().await?;
+        sqlx::query("UPDATE execution_output_acks SET attempts=attempts+1 WHERE sandbox_id=$1 AND execution_id=$2")
+            .bind(sandbox.to_string()).bind(ack.execution_id.to_string()).execute(&mut *tx).await.map_err(db)?;
+        tx.commit().await.map_err(db)
     }
 
     pub async fn finish_execution(
@@ -320,6 +422,9 @@ impl Store {
             kind: EventKind::Completed,
             data: serde_json::to_value(&record).map_err(|_| internal())?,
         };
-        self.persist_execution(&record, &[event]).await
+        // The control plane synthesized this result; no guest event was observed.
+        self.persist_result(&record, &[event], false)
+            .await
+            .map(drop)
     }
 }

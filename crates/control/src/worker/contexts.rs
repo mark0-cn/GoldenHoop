@@ -191,20 +191,24 @@ impl Worker {
                 AgentReply::Error(error) => return Err(error),
                 _ => return Err(unexpected()),
             };
-            if self
-                .store
-                .append_code_context_events(id, &events)
-                .await
-                .is_err()
-            {
-                return self
-                    .context_stop(
-                        handle,
-                        driver,
-                        "code-context event identity, cursor, result or budget is invalid",
-                        ExecutionState::Failed,
-                    )
-                    .await;
+            match self.store.append_code_context_events(id, &events).await {
+                Ok(()) => {}
+                Err(goldenhoop_store::ContextEventError::InvalidEvent(_)) => {
+                    return self
+                        .context_stop(
+                            handle,
+                            driver,
+                            "code-context event identity, cursor, result or budget is invalid",
+                            ExecutionState::Failed,
+                        )
+                        .await;
+                }
+                Err(goldenhoop_store::ContextEventError::Store(error)) => {
+                    // An uncertain commit must be reconciled from the durable cursor.
+                    // It says nothing about the kernel or sandbox's observed state.
+                    report("context_event_commit_deferred", &error);
+                    return Ok(false);
+                }
             }
             if events.len() < 256 {
                 break;

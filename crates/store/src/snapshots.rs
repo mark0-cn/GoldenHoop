@@ -446,6 +446,23 @@ impl Store {
                 "snapshot capture requires settled command dispatch and cancellation",
             ));
         }
+        if request.kind == SnapshotKind::MemoryAndDisk {
+            let crate::DbFlag(pending) = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM execution_output_acks WHERE sandbox_id=$1)",
+            )
+            .bind(source.to_string())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+            if pending {
+                // Terminal executions have no restore binding; their buffered output
+                // could otherwise remain charged in every copy of this guest.
+                return Err(ApiError::new(
+                    ErrorCode::InvalidState,
+                    "memory snapshot requires confirmation of completed command output; retry after reconciliation",
+                ));
+            }
+        }
         let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM snapshots WHERE NOT(state IN('collected','failed') AND json_extract(payload,'$.cleanup')='complete')").fetch_one(&mut *tx).await.map_err(db)?;
         if count >= 256 {
             return Err(ApiError::new(

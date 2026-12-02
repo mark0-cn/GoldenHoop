@@ -259,7 +259,7 @@ impl Worker {
                 if profile.availability == Availability::Available
                     && drivers
                         .get(&profile.id)
-                        .is_some_and(|driver| driver.protected_docker().is_ok())
+                        .is_some_and(|driver| driver.protected_network().is_ok())
                 {
                     // Internal candidate only. The public registration remains
                     // unavailable until real application and cleanup succeed.
@@ -410,6 +410,14 @@ impl Worker {
                 break;
             }
             if let Err(error) = self.store.check_worker_ownership().await {
+                if error.code == ErrorCode::BackendUnavailable {
+                    report("worker_ownership_unverified", &error);
+                    tokio::select! {
+                        result = shutdown.changed() => { if result.is_err() { break; } }
+                        _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                    }
+                    continue;
+                }
                 report("worker_ownership_lost", &error);
                 tasks.shutdown().await;
                 return;
@@ -554,6 +562,10 @@ impl Worker {
         loop {
             for driver in self.drivers.values() {
                 if let Err(error) = self.store.check_worker_ownership().await {
+                    if error.code == ErrorCode::BackendUnavailable {
+                        report("worker_ownership_unverified", &error);
+                        break;
+                    }
                     report("worker_ownership_lost", &error);
                     return;
                 }
