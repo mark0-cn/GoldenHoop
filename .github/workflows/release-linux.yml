@@ -127,6 +127,8 @@ jobs:
     permissions:
       actions: read
       contents: write
+    outputs:
+      tag: ${{ steps.promote.outputs.tag }}
     steps:
       - name: Allocate an owned publication directory on main
         id: directory
@@ -149,6 +151,7 @@ jobs:
           name: goldenhoop-linux-release-verified
           path: ${{ steps.directory.outputs.path }}/verified
       - name: Publish only after readback confirms each draft asset and the exact tag
+        id: promote
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_MANIFEST_SHA256: ${{ needs.verify.outputs.manifest_sha256 }}
@@ -157,6 +160,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B tests/m6_release.py publish --payload "$GH_PUBLISH_ROOT/verified" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "tag=$(jq -er .tag "$GH_PUBLISH_ROOT/verified/GOLDENHOOP-RELEASE.json")" >> "$GITHUB_OUTPUT"
       - name: Collect the owned publication directory
         if: always() && env.GH_PUBLISH_ROOT != ''
         shell: bash
@@ -167,3 +171,15 @@ jobs:
           [[ "$root" == "$base"/gh-m6-publish.???????? && ! -L "$GH_PUBLISH_ROOT" ]]
           rm -rf -- "$root"
           test ! -e "$root"
+
+  dockerhub:
+    if: vars.DOCKERHUB_PUBLISH == 'true'
+    needs: publish
+    uses: ./.github/workflows/publish-agent-dockerhub.yml
+    permissions:
+      contents: read
+      attestations: read
+    with:
+      tag: ${{ needs.publish.outputs.tag }}
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

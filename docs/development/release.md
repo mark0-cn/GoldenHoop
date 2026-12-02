@@ -22,6 +22,20 @@ crates.io after the GitHub release with the
 `CARGO_REGISTRY_TOKEN` repository secret first. It checks all four package
 bytes against the attested manifest before uploading.
 
+Agent images are published to [Docker Hub](https://hub.docker.com/r/hlmark0/goldenhoop)
+under the exact GitHub release tag. The workflow consumes the attested image
+archive from the published release and reports the public pull digest. It
+refuses to overwrite a version tag pointing to a different image.
+
+Set the repository variables `DOCKERHUB_NAMESPACE` and `DOCKERHUB_USERNAME`
+and store the registry credential as the Actions secret `DOCKERHUB_TOKEN`.
+Set `DOCKERHUB_PUBLISH` to `true` to publish after successful GitHub releases.
+To publish an existing compatible release or retry a registry failure, run:
+
+```sh
+gh workflow run publish-agent-dockerhub.yml --ref main -f tag=<published-version-tag>
+```
+
 The release candidate must satisfy the [project design](../design.md) and
 the [milestone requirements](../roadmap.md), including the
 [retained M5 cluster coverage](verification.md#retained-acceptance-by-milestone)
