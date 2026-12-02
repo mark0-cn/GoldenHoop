@@ -39,6 +39,38 @@ pub(super) async fn fixture_kube_config() -> Config {
     config
 }
 
+pub(super) async fn finalize_unmanaged_fixture(pods: &Api<Pod>, name: &str, original_uid: &str) {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        // This cleanup is only for fixture Pods with no native manager. Refetch
+        // after a conflict: the kubelet can update status between GET and PATCH.
+        loop {
+            let pod = pods.get(name).await.unwrap();
+            assert_eq!(pod.uid().as_deref(), Some(original_uid));
+            assert!(pod.metadata.deletion_timestamp.is_some());
+            assert_eq!(pod.finalizers(), [RESERVATION_HOLD]);
+            let version = pod
+                .resource_version()
+                .expect("fixture has no resource version");
+            let patch = Patch::Merge(json!({"metadata": {
+                "uid": original_uid, "resourceVersion": version, "finalizers": []
+            }}));
+            match pods.patch(name, &PatchParams::default(), &patch).await {
+                Ok(_) => break,
+                Err(kube::Error::Api(error)) if error.code == 409 => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(error) => panic!("could not release the unmanaged fixture hold: {error}"),
+            }
+        }
+        while let Some(pod) = pods.get_opt(name).await.unwrap() {
+            assert_eq!(pod.uid().as_deref(), Some(original_uid));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("unmanaged fixture Pod still exists after cleanup");
+}
+
 async fn verify(client: Client) {
     let nodes = Api::<Node>::all(client.clone());
     let all = nodes.list(&ListParams::default()).await.unwrap();
@@ -155,17 +187,8 @@ async fn verify(client: Client) {
         Err(NodeVmPlacementError::Ownership)
     ));
     pods.delete(&pod, &DeleteParams::default()).await.unwrap();
-    let deleting = pods.get(&pod).await.unwrap();
-    assert_eq!(deleting.uid(), original.uid());
-    assert!(deleting.metadata.deletion_timestamp.is_some());
-    assert_eq!(deleting.finalizers(), [RESERVATION_HOLD]);
     // This placement-only fixture never calls a native manager.
-    pods.patch(&pod, &PatchParams::default(), &Patch::Merge(json!({
-        "metadata":{"uid":original.uid(), "resourceVersion":deleting.resource_version(), "finalizers":[]}
-    }))).await.unwrap();
-    while pods.get_opt(&pod).await.unwrap().is_some() {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    finalize_unmanaged_fixture(&pods, &pod, &original.uid().unwrap()).await;
     let mut changed_budget = template.clone();
     let larger_cpu = BTreeMap::from([("cpu".into(), Quantity("2".into()))]);
     changed_budget.spec.as_mut().unwrap().resources = Some(ResourceRequirements {

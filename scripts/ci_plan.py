@@ -224,7 +224,10 @@ def main():
     if not rows:
         raise SystemExit("CI plan selected no tests")
     for batch in BATCHES:
-        output(batch, compact([r for r in rows if r["batch"] == batch]))
+        # Start long installations and backend tests before the short cases
+        # take all slots in the matrix. This does not change the selected set.
+        jobs = sorted((r for r in rows if r["batch"] == batch), key=lambda r: -r["timeout"])
+        output(batch, compact(jobs))
     output("profile", args.profile)
     print("Selected tests:", ", ".join(row["id"] for row in rows))
 

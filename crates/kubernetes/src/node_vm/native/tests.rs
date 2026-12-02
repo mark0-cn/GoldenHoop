@@ -511,17 +511,12 @@ async fn request_holder_deletion(client: &Client, scope: &NodeVmScope, boot: &No
 async fn clean_unbound_fixture(client: &Client, scope: &NodeVmScope, boot: &NodeVmBoot) {
     let deleting = request_holder_deletion(client, scope, boot).await;
     let pods = Api::<Pod>::namespaced(client.clone(), &scope.namespace);
-    let name = deleting.name_any();
-    pods.patch(&name, &PatchParams::default(), &Patch::Merge(json!({
-        "metadata":{"uid":deleting.uid(), "resourceVersion":deleting.resource_version(), "finalizers":[]}
-    }))).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while pods.get_opt(&name).await.unwrap().is_some() {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .unwrap();
+    crate::node_vm::tests::finalize_unmanaged_fixture(
+        &pods,
+        &deleting.name_any(),
+        &boot.placement.pod_uid.to_string(),
+    )
+    .await;
 }
 
 async fn release(controller: &NodeVmController, sandbox: Uuid) {
