@@ -41,15 +41,43 @@ def original_present(item):
 
 
 class Tasks:
-    def __init__(self, client, sid, report, manager, start, stop, record):
+    def __init__(self, client, sid, report, manager, start, stop, record, worker_log):
         self.client, self.sid, self.report = client, sid, report
         self.manager, self.start, self.stop, self.record = manager, start, stop, record
+        self.worker_log = worker_log
         self.jobs = []
         self.observed = report['observations']['guest_task_ownership'] = {}
 
     def case(self, name):
         self.report['cases'].append(name)
         print(json.dumps({'guest_task_case_passed': name}), flush=True)
+
+    def snapshot_dispatch(self, trace, offset):
+        try:
+            with self.worker_log.open('rb') as log:
+                log.seek(offset)
+                data = log.read(65537)
+        except OSError as error:
+            trace['worker_log_error'] = type(error).__name__
+            return
+        trace['worker_log_truncated'] = len(data) > 65536
+        phases = trace['worker_phases'] = {}
+        for line in data[:65536].splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if (not isinstance(event, dict) or event.get('event') != 'execution_dispatch'
+                    or event.get('sandbox_id') != self.sid or event.get('execution_id') != trace['execution_id']):
+                continue
+            phase = event.get('phase')
+            if phase not in ('worker_selected', 'start_requested', 'guest_start_acknowledged', 'running_persisted'):
+                continue
+            timestamp = event.get('timestamp')
+            if not isinstance(timestamp, str):
+                continue
+            sample = phases.setdefault(phase, dict(first=timestamp, count=0))
+            sample.update(last=timestamp, count=sample['count'] + 1)
 
     def submit(self, program, seconds=20, key=None):
         command = Command(['python3', '-c', program], timeout_seconds=seconds, max_output_bytes=4096)
@@ -63,10 +91,16 @@ class Tasks:
         while True:
             if job:
                 current = self.client.execution(job['id'])
+                states = job['trace']['api_observations']
+                elapsed = round((time.monotonic() - job['submitted']) * 1000)
+                if not states or states[-1]['state'] != current['state']:
+                    states.append(dict(state=current['state'], started_at=current['started_at'],
+                        first_ms=elapsed))
+                states[-1]['last_ms'] = elapsed
                 assert current['state'] in ['pending', 'running'], (path, job['timeout_seconds'], current)
                 if current['state'] == 'pending':
                     # A guest file read takes the worker's sandbox lock.
-                    # Wait for actual dispatch before polling the marker.
+                    # Wait for public confirmation before polling the marker.
                     assert time.monotonic() < until, (path, current)
                     time.sleep(.05)
                     continue
@@ -98,9 +132,23 @@ save({root_path!r}, metadata())
 while not Path({release!r}).exists(): time.sleep(.03)
 print({nonce!r}, end='')
 '''
+        # Read only events emitted during this attempt, before cancellation in exercise().
+        offset = self.worker_log.stat().st_size
+        submitted = time.monotonic()
         job = self.submit(program, seconds=seconds)
-        root = self.read_json(root_path, job)
-        descendant = self.read_json(child_path, job)
+        trace = dict(role=role, sandbox_id=self.sid, execution_id=job['id'], api_observations=[])
+        job.update(submitted=submitted, trace=trace)
+        self.observed.setdefault('dispatch_observations', []).append(trace)
+        try:
+            root = self.read_json(root_path, job)
+            trace['root_marker_ms'] = round((time.monotonic() - submitted) * 1000)
+            descendant = self.read_json(child_path, job)
+            trace['child_marker_ms'] = round((time.monotonic() - submitted) * 1000)
+        finally:
+            trace['elapsed_ms'] = round((time.monotonic() - submitted) * 1000)
+            self.snapshot_dispatch(trace, offset)
+            if 'child_marker_ms' not in trace:
+                print(json.dumps({'guest_task_dispatch_at_failure': trace}), flush=True)
         assert root['group'] == descendant['group']
         assert Path(root['group']).name == 'task-' + job['id'].replace('-', '')
         assert root['uid'] == descendant['uid'] == 1000
@@ -227,5 +275,5 @@ result = dict(metadata=item, denied=denied, descriptors=links,
                 raise AssertionError('original task execution collection remains unconfirmed')
 
 
-def exercise(client, sid, report, manager, start, stop, record):
-    Tasks(client, sid, report, manager, start, stop, record).exercise()
+def exercise(client, sid, report, manager, start, stop, record, worker_log):
+    Tasks(client, sid, report, manager, start, stop, record, worker_log).exercise()

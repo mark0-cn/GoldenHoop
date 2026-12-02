@@ -30,6 +30,10 @@ class RoutingTest(unittest.TestCase):
         routes = {row["id"] for row in rows if row["action"] == "runtime"}
         self.assertEqual(routes, {"network-host", "network-runsc", "network-runc"})
 
+    def test_agent_task_fixture_runs_its_own_kvm_case(self):
+        rows = self.plan("tests/firecracker_agent_task_contract.py")
+        self.assertEqual([row["id"] for row in rows if row["action"] == "firecracker"], ["kvm-agent"])
+
     def test_install_checks_share_the_package_build(self):
         rows = self.plan("tests/kubernetes_installation_contract.py", "tests/firecracker_installed_upgrade_contract.py")
         self.assertEqual([row["id"] for row in rows if row["batch"] == "package"], ["kubernetes-package"])

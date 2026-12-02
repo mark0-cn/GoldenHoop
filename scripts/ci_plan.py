@@ -56,6 +56,7 @@ def pull_request(paths):
     for path in paths:
         fixture = path.removeprefix("tests/")
         specific = {
+            "firecracker_agent_task_contract.py": "kvm-agent",
             "firecracker_template_catalog_contract.py": "template-catalog",
             "firecracker_template_pins_contract.py": "template-pins",
             "firecracker_template_allocation_contract.py": "template-allocation",

@@ -59,6 +59,8 @@ struct Backend {
     starts: AtomicUsize,
     legacy: AtomicBool,
     pending: AtomicBool,
+    launch_before_reply: AtomicBool,
+    lose_inspect: AtomicBool,
     succeeded: AtomicBool,
     failed: AtomicBool,
     lose_start: AtomicBool,
@@ -236,13 +238,14 @@ impl AgentTransport for Backend {
                     }))
                 }
             }
-            AgentRequest::Inspect { id } => self
-                .jobs
-                .lock()
-                .unwrap()
-                .get(id)
-                .map(|v| AgentResponse::Execution(v.0.clone()))
-                .ok_or_else(missing),
+            AgentRequest::Inspect { id } => {
+                let jobs = self.jobs.lock().unwrap();
+                let (record, _) = jobs.get(id).ok_or_else(missing)?;
+                if self.lose_inspect.swap(false, Ordering::SeqCst) {
+                    return Err(lost());
+                }
+                Ok(AgentResponse::Execution(record.clone()))
+            }
             AgentRequest::Events { id, after } => self
                 .jobs
                 .lock()
@@ -308,9 +311,11 @@ impl AgentTransport for Backend {
                 if self.lose_start.swap(false, Ordering::SeqCst) {
                     return Err(lost());
                 }
-                Ok(AgentResponse::Execution(
-                    self.jobs.lock().unwrap().get(id).unwrap().0.clone(),
-                ))
+                let reply = self.jobs.lock().unwrap().get(id).unwrap().0.clone();
+                if self.launch_before_reply.swap(false, Ordering::SeqCst) {
+                    self.launch_pending(*id);
+                }
+                Ok(AgentResponse::Execution(reply))
             }
             AgentRequest::Cancel { id } => {
                 self.complete(*id, ExecutionState::Cancelled);
@@ -600,6 +605,54 @@ async fn lost_start_reply_reopens_same_execution_and_ordinary_command_finishes_b
         );
     })
     .await;
+}
+
+#[tokio::test]
+async fn started_event_and_exact_guest_start_time_are_published_in_the_same_sync() {
+    for lose_readback in [false, true] {
+        checked(|w, backend, _, _| async move {
+            let (_, id, _, handle) = target(&w, &backend).await;
+            w.reconcile(id).await.unwrap();
+            let command = w
+                .store
+                .create_execution(id, &CommandSpec::new(["long"]), "long")
+                .await
+                .unwrap();
+            let stored = w.store.execution(command.id).await.unwrap();
+            backend.pending.store(true, Ordering::SeqCst);
+            backend.launch_before_reply.store(true, Ordering::SeqCst);
+            backend.lose_inspect.store(lose_readback, Ordering::SeqCst);
+            let result = w.sync_execution(&handle, backend.as_ref(), stored).await;
+            if lose_readback {
+                assert_eq!(result.unwrap_err().code, ErrorCode::BackendUnavailable);
+                let retry = w.store.execution(command.id).await.unwrap();
+                assert_eq!(retry.cursor, 0);
+                assert_eq!(retry.execution.state, ExecutionState::Pending);
+                assert!(w.store.events(command.id, 0).await.unwrap().is_empty());
+                assert!(
+                    w.sync_execution(&handle, backend.as_ref(), retry)
+                        .await
+                        .unwrap()
+                );
+            } else {
+                assert!(result.unwrap());
+            }
+
+            let stored = w.store.execution(command.id).await.unwrap();
+            let events = w.store.events(command.id, 0).await.unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].kind, EventKind::Started);
+            assert_eq!(stored.cursor, events[0].sequence);
+            assert_eq!(stored.execution.state, ExecutionState::Running);
+            let original = backend.jobs.lock().unwrap()[&command.id]
+                .0
+                .started_at
+                .unwrap();
+            assert_eq!(stored.execution.started_at, Some(original));
+            assert_eq!(backend.starts.load(Ordering::SeqCst), 2); // startup + ordinary command
+        })
+        .await;
+    }
 }
 
 #[tokio::test]

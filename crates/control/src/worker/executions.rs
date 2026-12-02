@@ -1,6 +1,21 @@
 use super::*;
 use goldenhoop_store::{RestoredExecutionBinding, StoredExecution};
 
+fn trace_dispatch(handle: &RuntimeHandle, id: Uuid, phase: &'static str) {
+    static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var("GOLDENHOOP_TRACE_EXECUTION_DISPATCH").as_deref() == Ok("1")
+    });
+    if *ENABLED {
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "event": "execution_dispatch", "phase": phase, "timestamp": Utc::now(),
+                "sandbox_id": handle.sandbox_id, "execution_id": id,
+            })
+        );
+    }
+}
+
 pub(super) fn normalize(
     mut record: Execution,
     stored: &StoredExecution,
@@ -41,6 +56,9 @@ impl Worker {
         driver: &dyn WorkerDriver,
         stored: StoredExecution,
     ) -> Result<bool, ApiError> {
+        if stored.execution.state == ExecutionState::Pending {
+            trace_dispatch(handle, stored.execution.id, "worker_selected");
+        }
         let startup = self
             .store
             .template_startup(handle.sandbox_id)
@@ -236,9 +254,12 @@ impl Worker {
                         command: stored.spec.clone(),
                     }
                 };
+                trace_dispatch(handle, id, "start_requested");
                 match self.rpc(driver, handle, &start).await {
                     Ok(AgentResponse::Execution(record)) => {
-                        normalize(record, &stored, binding.as_ref())?
+                        let accepted = normalize(record, &stored, binding.as_ref())?;
+                        trace_dispatch(handle, id, "guest_start_acknowledged");
+                        accepted
                     }
                     Ok(_) => return Err(unexpected()),
                     Err(error)
@@ -357,6 +378,28 @@ impl Worker {
                 }
             }
         }
+        if actual.state == ExecutionState::Pending
+            && !escalate
+            && completion.is_none()
+            && events.iter().any(|event| event.kind == EventKind::Started)
+        {
+            // Start can reply Pending before the guest spawns the process. The event's
+            // timestamp is when it was queued, not the original process start time.
+            // Read the same execution before committing this batch and its cursor.
+            let AgentResponse::Execution(fresh) = self
+                .rpc(driver, handle, &AgentRequest::Inspect { id: agent_id })
+                .await?
+            else {
+                return Err(unexpected());
+            };
+            actual = normalize(fresh, &stored, binding.as_ref())?;
+            if actual.state == ExecutionState::Pending || actual.started_at.is_none() {
+                return Err(ApiError::new(
+                    ErrorCode::BackendUnavailable,
+                    "guest execution has a Started event but no confirmed start record",
+                ));
+            }
+        }
         let terminated = actual.state.is_terminal() && actual.cleanup == CleanupState::Complete;
         let mut record = completion.clone().unwrap_or(actual);
         if record.state.is_terminal() && completion.is_none() {
@@ -390,6 +433,11 @@ impl Worker {
             ));
         }
         self.store.persist_execution(&record, &events).await?;
+        if stored.execution.state != ExecutionState::Running
+            && record.state == ExecutionState::Running
+        {
+            trace_dispatch(handle, id, "running_persisted");
+        }
         if escalate {
             self.stop(
                 self.store.sandbox(handle.sandbox_id).await?,
