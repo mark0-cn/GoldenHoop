@@ -41,11 +41,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.release_acceptance && 95 || inputs.installed_upgrade && 75 || 55 }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: "1.99.1"
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
       - name: Build and package the exact candidate
@@ -214,25 +215,25 @@ jobs:
           fi
           sudo -n rm -rf -- "$root"
           test ! -e "$root"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && steps.exercise.outcome != 'skipped'
         with:
           name: single-host-install
           path: evidence/single-host-install.json
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && steps.exercise.outcome != 'skipped'
         with:
           name: single-host-benchmark
           path: evidence/single-host-benchmark.json
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && steps.upgrade.outcome != 'skipped'
         with:
           name: single-host-version-upgrade
           path: evidence/single-host-version-upgrade.json
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: success()
         with:
           name: goldenhoop-host-linux-amd64-candidate

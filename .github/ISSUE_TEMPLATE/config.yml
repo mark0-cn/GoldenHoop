@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security issue privately
+    url: https://github.com/mark0-cn/GoldenHoop/security/advisories/new
+    about: Use private reporting for isolation, data exposure, and other security findings.
