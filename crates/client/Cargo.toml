@@ -1,9 +1,11 @@
 [package]
 name = "goldenhoop-client"
+description = "Async Rust client for the GoldenHoop sandbox API"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 goldenhoop-protocol.workspace = true

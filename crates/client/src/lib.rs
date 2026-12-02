@@ -88,6 +88,14 @@ struct Inner {
 #[derive(Clone)]
 pub struct Client(Arc<Inner>);
 
+/// The API's current observation of its worker registration.
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct InstallationHealth {
+    pub version: String,
+    pub installation_id: Uuid,
+    pub worker_ready: bool,
+}
+
 impl Client {
     pub fn new(base: &str, token: &str) -> Result<Self> {
         let mut base = Url::parse(base).map_err(|_| Error::Protocol("invalid base URL"))?;
@@ -206,6 +214,10 @@ impl Client {
     }
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         Self::json(self.send(Method::GET, path, None, None).await?).await
+    }
+
+    pub async fn health(&self) -> Result<InstallationHealth> {
+        self.get("healthz").await
     }
 
     pub async fn profiles(&self) -> Result<Vec<RuntimeProfile>> {

@@ -2,7 +2,7 @@
 # CI can restore public Maven artifacts through this named build context.
 FROM scratch AS maven_seed
 
-FROM rust:1-bookworm AS toolchain
+FROM rust:1-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS toolchain
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
     && apt-get -o Acquire::Retries=3 update && apt-get -o Acquire::Retries=3 install -y --no-install-recommends maven openjdk-17-jdk-headless xz-utils \
     && rm -rf /var/lib/apt/lists/*
@@ -57,7 +57,7 @@ RUN node /opt/goldenhoop-tslab-patch/tslab-bind-ready.cjs /usr/local/lib/node_mo
 
 FROM goldenhoop-agent:test AS agent
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
 LABEL dev.goldenhoop.fixture="languages-interop"
 LABEL dev.goldenhoop.tslab.bind_ready_sha256="93cecbc505a5411dc815b5e2f8852fb8fd3c25dc63b4cc97545dcced90990cbd"
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \

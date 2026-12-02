@@ -18,6 +18,8 @@ from m6_stage_report import HOST, HOST_BIN, HOST_FILES, JOBS, KUBE, KUBE_BIN, KU
 from m6_stage_report import disk_sha, read_archive, verify_host
 from nvidia_stage_report import REPORT as NVIDIA_REPORT, SIGNATURE as NVIDIA_SIGNATURE, needs_nvidia
 from nvidia_stage_report import unpack_evidence, verify_signature, verify_report as verify_nvidia_report
+from release_distribution import ARTIFACT as DISTRIBUTION, RECEIPT as DISTRIBUTION_RECEIPT
+from release_distribution import files as distribution_files, read_receipt as read_distribution
 
 
 STAGE = ".github/workflows/stage-acceptance.yml"
@@ -59,11 +61,12 @@ def stage_identity(run, repository, revision, run_id):
     return attempt
 
 
-def stage_artifacts(items, run, revision):
+def stage_artifacts(items, run, revision, distribution=False):
     result = {}
+    required = ACKNOWLEDGED | ({DISTRIBUTION} if distribution else set())
     for item in items:
         name = item["name"]
-        if name not in ACKNOWLEDGED:
+        if name not in required:
             continue
         binding = item["workflow_run"]
         digest = item["digest"]
@@ -77,7 +80,7 @@ def stage_artifacts(items, run, revision):
         if name == "m6-stage-report":
             require(0 < item["size_in_bytes"] <= MAX_REPORT_ZIP, "stage report artifact exceeds its limit")
         result[name] = {"id": identifier, "sha256": digest[7:]}
-    require(set(result) == ACKNOWLEDGED and len({item["id"] for item in result.values()}) == len(result),
+    require(set(result) == required and len({item["id"] for item in result.values()}) == len(result),
             "stage artifacts missing or duplicated")
     return result
 
@@ -107,11 +110,15 @@ def verify_stage_report(receipt, revision, run_id, attempt, version):
     require(set(receipt["archives"]) == set(PACKAGE_SPECS), "M6 report omits a required tested archive")
 
 
-def checkout_version(root, revision):
+def checkout_metadata(root, revision):
     require(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, timeout=15).strip() == revision,
             "release checkout differs from the accepted revision")
     data = subprocess.check_output(["git", "show", f"{revision}:Cargo.toml"], cwd=root, timeout=15)
-    version = tomllib.loads(data.decode())["workspace"]["package"]["version"]
+    return tomllib.loads(data.decode())["workspace"]
+
+
+def checkout_version(root, revision):
+    version = checkout_metadata(root, revision)["package"]["version"]
     require(VERSION.fullmatch(version), "unsupported release version")
     return version
 
@@ -139,9 +146,15 @@ def checksum_text(entries):
     return "".join(f'{item["sha256"]}  {name}\n' for name, item in sorted(entries.items())).encode()
 
 
-def required_assets(version):
+def required_assets(version, distribution=False):
     content = CONTENT_NAMES | ({NVIDIA_REPORT, NVIDIA_SIGNATURE} if needs_nvidia(version) else set())
+    if distribution:
+        content |= distribution_files(version) | {DISTRIBUTION_RECEIPT}
     return content, content | {MANIFEST, SUMS}
+
+
+def requires_distribution(repo, revision):
+    return checkout_metadata(repo, revision).get("metadata", {}).get("goldenhoop", {}).get("distribution") == 2
 
 
 def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
@@ -149,10 +162,11 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
     run_id, attempt = index["stage_run_id"], index["stage_run_attempt"]
     identity(repository, revision, run_id)
     version = checkout_version(repo, revision)
+    distro = requires_distribution(repo, revision)
     require(bool(nvidia_packet) == needs_nvidia(version),
             "stable v1 and later require signed physical NVIDIA evidence")
     require(type(attempt) is int and attempt > 0, "invalid stage attempt")
-    require(set(index["artifacts"]) == ACKNOWLEDGED
+    require(set(index["artifacts"]) == ACKNOWLEDGED | ({DISTRIBUTION} if distro else set())
             and all(type(row["id"]) is int and row["id"] > 0 and valid_digest(row["sha256"])
                     for row in index["artifacts"].values()), "invalid verified run index")
     report_zip = incoming / "m6-stage-report.zip"
@@ -178,6 +192,10 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
             and bench["result"] == "passed" and bench["cleanup"] == "complete",
             "benchmark differs from the tested host archive or M6 report")
     verify_host("host-benchmark", bench, archives[HOST])
+    if distro:
+        read_distribution(incoming / DISTRIBUTION, version, revision, run_id, attempt, archives[HOST].sha256)
+        require(disk_sha(incoming / DISTRIBUTION / DISTRIBUTION_RECEIPT) == report.get("distribution_sha256"),
+                "distribution differs from the combined stage report")
     nvidia_raw, nvidia_sig, nvidia_summary = None, None, None
     if nvidia_packet:
         nvidia_raw, nvidia_sig = unpack_evidence(nvidia_packet)
@@ -196,20 +214,25 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
         root = incoming / (name + "-candidate")
         for filename in (archive.filename, archive.filename + ".sha256"):
             shutil.copyfile(root / filename, output / filename)
+    if distro:
+        for filename in sorted(distribution_files(version) | {DISTRIBUTION_RECEIPT}):
+            shutil.copyfile(incoming / DISTRIBUTION / filename, output / filename)
+        require(disk_sha(output / DISTRIBUTION_RECEIPT) == report["distribution_sha256"],
+                "release copy differs from the accepted distribution receipt")
     write(output / STAGE_REPORT, report_raw)
     shutil.copyfile(incoming / "single-host-benchmark" / BENCHMARK, output / BENCHMARK)
     source_url = f"https://github.com/{repository}/blob/{revision}/docs"
     trailer = (f"\n\nSource: `{revision}`. [M6 acceptance, attempt {attempt}]({stage_url}).\n\n"
                f"[Runtime capabilities]({source_url}/runtime-capabilities.md) · "
-               f"[Installation and upgrade]({source_url}/m6-release-gate.md).\n")
+               f"[Installation and upgrade]({source_url}/development/release.md).\n")
     if nvidia_raw is not None:
         write(output / NVIDIA_REPORT, nvidia_raw)
         write(output / NVIDIA_SIGNATURE, nvidia_sig)
         trailer += (f"\n[NVIDIA hardware acceptance](https://github.com/{repository}/releases/download/"
                     f"v{version}/{NVIDIA_REPORT}) and its lab signature are included.\n")
     write(output / NOTES, notes.rstrip() + trailer.encode())
-    manifest = {**index, "format": 1, "version": version, "tag": "v" + version,
-                "stage_url": stage_url, "files": digest_files(output, required_assets(version)[0])}
+    manifest = {**index, "format": 2 if distro else 1, "version": version, "tag": "v" + version,
+                "stage_url": stage_url, "files": digest_files(output, required_assets(version, distro)[0])}
     if nvidia_summary is not None:
         manifest["nvidia_pool"] = nvidia_summary
     write_json(output / MANIFEST, manifest)
@@ -228,13 +251,13 @@ def load_payload(root, revision, repository, manifest_sha):
             and disk_sha(file) == manifest_sha, "release manifest changed after verification")
     data = json.loads(file.read_bytes())
     version = data["version"]
-    require(data["format"] == 1 and data["source_commit"] == revision and data["repository"] == repository
+    require(data["format"] in (1, 2) and data["source_commit"] == revision and data["repository"] == repository
             and VERSION.fullmatch(version) and data["tag"] == "v" + version, "release identity mismatch")
     pool = data.get("nvidia_pool")
     require((pool is not None) == needs_nvidia(version), "missing or unexpected NVIDIA acceptance identity")
     if pool is not None:
         require(valid_digest(pool["signer_key_sha256"]), "invalid NVIDIA acceptance signer identity")
-    content, expected = required_assets(version)
+    content, expected = required_assets(version, data["format"] == 2)
     require({path.name for path in root.iterdir()} == expected, "unexpected release payload")
     assets = digest_files(root, expected)
     require(data["files"] == {name: assets[name] for name in content}
@@ -278,12 +301,12 @@ class GitHub:
                        check=True, timeout=600)
 
 
-def inspect(api, revision, run_id, incoming, index_path):
+def inspect(api, revision, run_id, incoming, index_path, distribution=False):
     identity(api.repository, revision, run_id)
     run = api.request(f"actions/runs/{run_id}")
     attempt = stage_identity(run, api.repository, revision, run_id)
     pages = api.request(f"actions/runs/{run_id}/artifacts?per_page=100", pages=True)
-    bindings = stage_artifacts((item for page in pages for item in page["artifacts"]), run, revision)
+    bindings = stage_artifacts((item for page in pages for item in page["artifacts"]), run, revision, distribution)
     report = bindings["m6-stage-report"]
     blob = api.report_zip(report["id"])
     report_from_zip(blob, report["sha256"])
@@ -292,7 +315,8 @@ def inspect(api, revision, run_id, incoming, index_path):
     index = {"repository": api.repository, "source_commit": revision, "stage_run_id": run_id,
              "stage_run_attempt": attempt, "artifacts": bindings}
     write_json(index_path, index)
-    return ",".join(str(bindings[name]["id"]) for name in sorted(DOWNLOADED))
+    downloads = DOWNLOADED | ({DISTRIBUTION} if distribution else set())
+    return ",".join(str(bindings[name]["id"]) for name in sorted(downloads))
 
 
 def require_ref(ref, name, revision):
@@ -391,7 +415,8 @@ def main():
         require(os.environ["GITHUB_REF"] == "refs/heads/main", "release runs must use main")
         require(GIT_SHA.fullmatch(revision) and REPO.fullmatch(repo), "invalid release source or repository")
         if args.mode == "inspect":
-            ids = inspect(GitHub(repo), revision, args.stage_run, args.incoming, args.index)
+            ids = inspect(GitHub(repo), revision, args.stage_run, args.incoming, args.index,
+                          requires_distribution(Path.cwd().resolve(), revision))
             print(f"download_ids={ids}")
         elif args.mode == "prepare":
             require(args.index.stat().st_size <= 64 * 1024, "stage index too large")

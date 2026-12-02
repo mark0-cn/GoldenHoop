@@ -28,6 +28,20 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: python3 -B scripts/check.py scope "$BASE" "$HEAD" >> "$GITHUB_OUTPUT"
       - run: python3 -B scripts/check.py docs
+      - name: Validate all GitHub Actions workflows
+        if: steps.scope.outputs.software == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive=$(mktemp "$RUNNER_TEMP/actionlint.XXXXXXXX")
+          lint=$(mktemp "$RUNNER_TEMP/actionlint-run.XXXXXXXX")
+          trap 'rm -f -- "$archive" "$lint"' EXIT
+          curl --fail --silent --show-error --location --retry 3 --max-time 30 \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$archive"
+          printf '%s  %s\n' 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 "$archive" | sha256sum --check
+          tar -xOzf "$archive" actionlint > "$lint"
+          chmod +x "$lint"
+          "$lint" -shellcheck= -pyflakes=
       - name: Review changed dependencies
         if: steps.scope.outputs.software == 'true'
         uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4

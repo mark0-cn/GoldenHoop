@@ -10,6 +10,8 @@ use futures_util::StreamExt;
 use goldenhoop_client::*;
 use uuid::Uuid;
 
+mod doctor;
+
 #[derive(Parser)]
 #[command(name = "goldenhoop", version, about = "GoldenHoop sandbox client")]
 struct Args {
@@ -80,6 +82,19 @@ impl ScopeArgs {
 #[derive(Subcommand)]
 enum Command {
     Profiles,
+    /// Read installation health and sandbox observations without changing state.
+    Doctor {
+        #[arg(long, conflicts_with = "after")]
+        sandbox: Option<Uuid>,
+        #[arg(long)]
+        operation: Option<Uuid>,
+        #[arg(long)]
+        after: Option<Uuid>,
+        #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        limit: u32,
+        #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u32).range(1..=86400))]
+        stale_seconds: u32,
+    },
     Batch {
         #[command(subcommand)]
         command: BatchCommand,
@@ -706,6 +721,46 @@ async fn run(args: Args) -> CliResult<u8> {
     let client = Client::new(&args.endpoint, &token)?;
     match args.command {
         Command::Profiles => print_json(&client.profiles().await?)?,
+        Command::Doctor {
+            sandbox,
+            operation,
+            after,
+            limit,
+            stale_seconds,
+        } => {
+            let health = client.health().await?;
+            let now = chrono::Utc::now();
+            let (items, next_cursor) = match sandbox {
+                Some(id) => (vec![client.sandbox(id).await?], None),
+                None => {
+                    let page = client.list(after, limit).await?;
+                    (page.items, page.next_cursor)
+                }
+            };
+            let operation = if let Some(id) = operation {
+                let op = client.operation(id).await?;
+                Some(serde_json::json!({
+                    "id": op.id,
+                    "resource_id": op.resource_id,
+                    "state": op.state,
+                    "error_code": op.error.as_ref().map(|error| &error.code),
+                }))
+            } else {
+                None
+            };
+            let sandboxes = items
+                .iter()
+                .filter_map(|item| doctor::sandbox(item, now, stale_seconds, sandbox.is_some()))
+                .collect::<Vec<_>>();
+            print_json(&serde_json::json!({
+                "health": health,
+                "checked_at": now,
+                "scanned": items.len(),
+                "next_cursor": next_cursor,
+                "sandboxes": sandboxes,
+                "operation": operation,
+            }))?;
+        }
         Command::Batch { command } => match command {
             BatchCommand::Create {
                 request,

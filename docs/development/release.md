@@ -1,5 +1,41 @@
 # M6 installation and release gate
 
+## SDK and agent packages
+
+Distribution format 2 adds a Docker load archive, a Python wheel, four
+Cargo packages, and two SPDX inventories. The host job reloads its tested
+agent image and runs the previous and current Python and Rust SDKs against
+the staged binaries from a fresh database. Require explicit lifecycle
+success, complete resource collection, and an exact source/run/attempt
+match before promoting those files with the Linux packages.
+
+The agent inventory covers the exact tested image. The build-input
+inventory describes the locked Rust workspace inputs for the Linux
+packages, including build and test dependencies. The release workflow
+attests the verified assets and manifest. Use
+`gh attestation verify FILE --repo mark0-cn/GoldenHoop` to verify an asset's
+release attestation. Its manifest ties it to the original stage build.
+
+The Rust SDK is available from the accepted `.crate` files. Publish to
+crates.io after the GitHub release with the
+`Publish the accepted Rust SDK` workflow. Configure a scoped
+`CARGO_REGISTRY_TOKEN` repository secret first. It checks all four package
+bytes against the attested manifest before uploading.
+
+Agent images are published to [Docker Hub](https://hub.docker.com/r/hlmark0/goldenhoop)
+under the exact GitHub release tag. The workflow consumes the attested image
+archive from the published release and reports the public pull digest. It
+refuses to overwrite a version tag pointing to a different image.
+
+Set the repository variables `DOCKERHUB_NAMESPACE` and `DOCKERHUB_USERNAME`
+and store the registry credential as the Actions secret `DOCKERHUB_TOKEN`.
+Set `DOCKERHUB_PUBLISH` to `true` to publish after successful GitHub releases.
+To publish an existing compatible release or retry a registry failure, run:
+
+```sh
+gh workflow run publish-agent-dockerhub.yml --ref main -f tag=<published-version-tag>
+```
+
 The release candidate must satisfy the [project design](../design.md) and
 the [milestone requirements](../roadmap.md), including the
 [retained M5 cluster coverage](verification.md#retained-acceptance-by-milestone)
@@ -57,6 +93,14 @@ artifact or previous release with different contents.
 ```sh
 gh workflow run release-linux.yml --ref main -f stage_run=<passing-m6-run>
 gh workflow run release-linux.yml --ref main -f stage_run=<passing-m6-run> -f publish=true
+```
+
+For an Alpha already on `main`, a maintainer can opt in to publication
+when dispatching M6. A failed stage or a change to `main` prevents
+publication from that run. Stable releases still use the manual path.
+
+```sh
+gh workflow run stage-acceptance.yml --ref main -f milestone=m6 -f publish_alpha=true
 ```
 
 The workflow binds the two tested archives, the stage report and the raw
