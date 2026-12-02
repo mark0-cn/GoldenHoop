@@ -414,7 +414,7 @@ def main():
     if args.source_commit:
         assert re.fullmatch(r"[0-9a-f]{40}", args.source_commit) and args.source_commit == head
     sources = [ROOT / name for name in ("Cargo.toml", "Cargo.lock", "tests/firecracker_install_mount_namespace.py",
-                                       ".github/workflows/firecracker-install-namespace.yml",
+                                       ".github/actions/ci-installation/action.yml",
                                        "tests/kubernetes_gvisor_stage.py",
                                        "packaging/systemd/goldenhoop-firecracker@.service")]
     sources += sorted((ROOT / "crates/firecracker").rglob("*.rs"))

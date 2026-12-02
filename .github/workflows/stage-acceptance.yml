@@ -1,261 +1,299 @@
 name: Acceptance
-run-name: 'Acceptance: ${{ inputs.suite }}'
+run-name: >-
+  ${{ github.event_name == 'schedule' && 'Weekly regression' || format('Acceptance: {0}', inputs.suite) }}
 on:
-  workflow_dispatch:
-    inputs:
-      suite:
-        type: choice
-        description: Scope to verify on this revision
-        options: [runtime, cluster, release]
-        default: runtime
+  schedule:
+    # Monday 02:19 in UTC+8, away from the busiest minute of the hour.
+    - cron: '19 18 * * 0'
   workflow_call:
     inputs:
       suite:
         type: string
-        default: runtime
+        required: true
+      cases:
+        type: string
+        default: '[]'
+      software:
+        type: string
+        default: all
+  # Internal event only: Release starts the bot-owned candidate branch so
+  # all test checkouts and receipts use the exact candidate as GITHUB_SHA.
+  workflow_dispatch:
+    inputs:
+      suite:
+        type: choice
+        options: [release]
+        required: true
 permissions:
   contents: read
-jobs:
-  software:
-    uses: ./.github/workflows/ci.yml
-  runtime:
-    uses: ./.github/workflows/agent-contract.yml
-  network:
-    uses: ./.github/workflows/network-contract.yml
-  artifacts:
-    uses: ./.github/workflows/storage-contract.yml
-  kvm_prerequisites:
-    uses: ./.github/workflows/firecracker-prerequisites.yml
-  # Includes driver, public lifecycle, manager, metadata, cgroup and root recovery.
-  kvm_core:
-    uses: ./.github/workflows/firecracker-continuation.yml
-  kvm_agent:
-    uses: ./.github/workflows/firecracker-agent-tasks.yml
-  image_prepare:
-    uses: ./.github/workflows/image-prepare.yml
-  image_recovery:
-    uses: ./.github/workflows/image-recovery.yml
-  image_boot:
-    uses: ./.github/workflows/image-prepared-guest.yml
-  image_placement:
-    uses: ./.github/workflows/firecracker-image-placement.yml
-  memory_restore:
-    uses: ./.github/workflows/firecracker-managed-restore.yml
-  memory_cut:
-    uses: ./.github/workflows/firecracker-restore-cut.yml
-  memory_public:
-    uses: ./.github/workflows/firecracker-memory-public.yml
-  memory_prepared:
-    uses: ./.github/workflows/firecracker-memory-prepared.yml
-  rootfs_inspection:
-    uses: ./.github/workflows/rootfs-inspection.yml
-  rootfs_barrier:
-    uses: ./.github/workflows/firecracker-rootfs-barrier.yml
-  rootfs_coldboot:
-    uses: ./.github/workflows/firecracker-rootfs-coldboot.yml
-  rootfs_public:
-    uses: ./.github/workflows/firecracker-rootfs-public.yml
-  rootfs_prepared:
-    uses: ./.github/workflows/firecracker-rootfs-prepared.yml
-  template_catalog:
-    uses: ./.github/workflows/firecracker-template-catalog.yml
-  template_pins:
-    uses: ./.github/workflows/firecracker-template-pins.yml
-  template_allocation:
-    uses: ./.github/workflows/firecracker-template-allocation.yml
-  template_startup:
-    uses: ./.github/workflows/firecracker-template-startup.yml
-  volume_formatter:
-    uses: ./.github/workflows/volume-format-parent.yml
-  volume_backing:
-    uses: ./.github/workflows/native-volumes.yml
-  volume_aliases:
-    uses: ./.github/workflows/native-volume-aliases.yml
-  volume_kvm:
-    uses: ./.github/workflows/firecracker-native-volumes.yml
-    with:
-      scope: full
 
-  m4_evidence:
-    name: Verify runtime acceptance
-    if: ${{ always() }}
-    needs:
-      - software
-      - runtime
-      - network
-      - artifacts
-      - kvm_prerequisites
-      - kvm_core
-      - kvm_agent
-      - image_prepare
-      - image_recovery
-      - image_boot
-      - image_placement
-      - memory_restore
-      - memory_cut
-      - memory_public
-      - memory_prepared
-      - rootfs_inspection
-      - rootfs_barrier
-      - rootfs_coldboot
-      - rootfs_public
-      - rootfs_prepared
-      - template_catalog
-      - template_pins
-      - template_allocation
-      - template_startup
-      - volume_formatter
-      - volume_backing
-      - volume_aliases
-      - volume_kvm
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+concurrency:
+  group: acceptance-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  plan:
+    name: Select cases
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      (github.repository == 'mark0-cn/GoldenHoop' && github.actor == 'github-actions[bot]' &&
+      startsWith(github.ref, 'refs/heads/release-candidates/') && inputs.suite == 'release')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      profile: ${{ steps.plan.outputs.profile }}
+      checks: ${{ steps.plan.outputs.checks }}
+      guest: ${{ steps.plan.outputs.guest }}
+      package: ${{ steps.plan.outputs.package }}
+      installed: ${{ steps.plan.outputs.installed }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          python-version: '3.11'
-      - name: Select retained evidence without downloading release packages
-        id: index
+          persist-credentials: false
+      - name: Build the test matrix
+        id: plan
+        shell: bash
         env:
-          PYTHONPATH: tests
+          PROFILE: ${{ github.event_name == 'schedule' && 'weekly' || inputs.suite }}
+          CASES: ${{ inputs.cases || '[]' }}
+          SOFTWARE: ${{ inputs.software || 'all' }}
+        run: python3 -B scripts/ci_plan.py matrix "$PROFILE" --cases "$CASES" --software "$SOFTWARE"
+
+
+  checks:
+    name: ${{ matrix.id }}
+    needs: [plan]
+    if: needs.plan.outputs.checks != '[]'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.checks) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-software
+        if: matrix.action == 'software'
+        with:
+          variant: ${{ matrix.variant }}
+          params: ${{ toJSON(matrix.params || fromJSON('{}')) }}
+          options: ${{ toJSON(matrix.options || fromJSON('{}')) }}
+      - uses: ./.github/actions/ci-runtime
+        if: matrix.action == 'runtime'
+        with:
+          variant: ${{ matrix.variant }}
+          params: ${{ toJSON(matrix.params || fromJSON('{}')) }}
+          options: ${{ toJSON(matrix.options || fromJSON('{}')) }}
+      - uses: ./.github/actions/ci-firecracker
+        if: matrix.action == 'firecracker'
+        with:
+          variant: ${{ matrix.variant }}
+          params: ${{ toJSON(matrix.params || fromJSON('{}')) }}
+          options: ${{ toJSON(matrix.options || fromJSON('{}')) }}
+      - uses: ./.github/actions/ci-images
+        if: matrix.action == 'images'
+        with:
+          variant: ${{ matrix.variant }}
+          params: ${{ toJSON(matrix.params || fromJSON('{}')) }}
+          options: ${{ toJSON(matrix.options || fromJSON('{}')) }}
+      - uses: ./.github/actions/ci-volumes
+        if: matrix.action == 'volumes'
+        with:
+          variant: ${{ matrix.variant }}
+          params: ${{ toJSON(matrix.params || fromJSON('{}')) }}
+          options: ${{ toJSON(matrix.options || fromJSON('{}')) }}
+      - uses: ./.github/actions/ci-cluster
+        if: matrix.action == 'cluster'
+        with:
+          variant: ${{ matrix.variant }}
+          params: ${{ toJSON(matrix.params || fromJSON('{}')) }}
+          options: ${{ toJSON(matrix.options || fromJSON('{}')) }}
+      - uses: ./.github/actions/ci-installation
+        if: matrix.action == 'installation'
+        with:
+          variant: ${{ matrix.variant }}
+          params: ${{ toJSON(matrix.params || fromJSON('{}')) }}
+          options: ${{ toJSON(matrix.options || fromJSON('{}')) }}
+      - uses: ./.github/actions/ci-verdict
+        if: ${{ !cancelled() && needs.plan.outputs.profile != 'pr' }}
+        with:
+          case: ${{ matrix.id }}
+          result: ${{ job.status }}
+
+  guest_assets:
+    name: Build shared Firecracker guest assets
+    needs: plan
+    if: needs.plan.outputs.guest != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CI_GUEST_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
+      CI_GUEST_IMAGE: goldenhoop-ci-guest:${{ github.run_id }}-${{ github.run_attempt }}
+      CI_INSPECTOR_IMAGE: goldenhoop-ci-inspector:${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-guest-build
+
+  guest:
+    name: ${{ matrix.id }}
+    needs: [plan, guest_assets]
+    if: needs.plan.outputs.guest != '[]'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.guest) }}
+    env:
+      CI_GUEST_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
+      CI_GUEST_IMAGE: goldenhoop-ci-guest:${{ github.run_id }}-${{ github.run_attempt }}
+      CI_INSPECTOR_IMAGE: goldenhoop-ci-inspector:${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-guest
+        with:
+          case: ${{ matrix.case }}
+      - uses: ./.github/actions/ci-verdict
+        if: ${{ !cancelled() && needs.plan.outputs.profile != 'pr' }}
+        with:
+          case: ${{ matrix.id }}
+          result: ${{ job.status }}
+
+  package:
+    name: ${{ matrix.id }}
+    needs: [plan]
+    if: needs.plan.outputs.package != '[]'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.package) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-installation
+        with:
+          variant: ${{ matrix.variant }}
+          params: ${{ toJSON(matrix.params || fromJSON('{}')) }}
+          options: ${{ toJSON(matrix.options || fromJSON('{}')) }}
+      - uses: ./.github/actions/ci-verdict
+        if: ${{ !cancelled() && needs.plan.outputs.profile != 'pr' }}
+        with:
+          case: ${{ matrix.id }}
+          result: ${{ job.status }}
+
+  installed:
+    name: ${{ matrix.id }}
+    needs: [plan, package]
+    if: needs.plan.outputs.installed != '[]'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.installed) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-cluster
+        if: matrix.action == 'cluster'
+        with:
+          variant: ${{ matrix.variant }}
+          params: ${{ toJSON(matrix.params || fromJSON('{}')) }}
+          options: ${{ toJSON(matrix.options || fromJSON('{}')) }}
+      - uses: ./.github/actions/ci-installation
+        if: matrix.action == 'installation'
+        with:
+          variant: ${{ matrix.variant }}
+          params: ${{ toJSON(matrix.params || fromJSON('{}')) }}
+          options: ${{ toJSON(matrix.options || fromJSON('{}')) }}
+      - uses: ./.github/actions/ci-volumes
+        if: matrix.action == 'volumes'
+        with:
+          variant: ${{ matrix.variant }}
+          params: ${{ toJSON(matrix.params || fromJSON('{}')) }}
+          options: ${{ toJSON(matrix.options || fromJSON('{}')) }}
+      - uses: ./.github/actions/ci-verdict
+        if: ${{ !cancelled() && needs.plan.outputs.profile != 'pr' }}
+        with:
+          case: ${{ matrix.id }}
+          result: ${{ job.status }}
+
+  evidence:
+    name: Verify selected checks and acceptance reports
+    needs: [plan, checks, guest_assets, guest, package, installed]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    env:
+      CI_PROFILE: ${{ needs.plan.outputs.profile }}
+      CI_CASES: ${{ inputs.cases || '[]' }}
+      CI_SOFTWARE: ${{ inputs.software || 'all' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Allocate an owned evidence directory
+        id: directory
+        shell: bash
         run: |
-          python3 -B -c 'from m4_stage_report import REPORTS; print("pattern=@(" + "|".join(sorted({receipt.artifact for group in REPORTS.values() for receipt in group})) + ")")' >> "$GITHUB_OUTPUT"
-      - name: Collect same-run artifacts
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/gh-ci-evidence.XXXXXXXX")
+          printf 'path=%s\n' "$scratch" >> "$GITHUB_OUTPUT"
+          printf 'CI_EVIDENCE_DIR=%s\n' "$scratch" >> "$GITHUB_ENV"
+      - name: Select exact-attempt case outcomes and expected reports
+        id: index
+        if: env.CI_PROFILE != 'pr'
+        run: python3 -B scripts/ci_evidence.py pattern
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: env.CI_PROFILE != 'pr'
         id: receipts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         continue-on-error: true
         with:
-          path: stage-receipts
+          path: ${{ steps.directory.outputs.path }}/receipts
           pattern: ${{ steps.index.outputs.pattern }}
-      - name: Verify required jobs, source fingerprints and cleanup
+      - name: Require every selected case and verify the scoped reports
         env:
-          M4_JOB_RESULTS: ${{ toJSON(needs) }}
-          M4_DOWNLOAD_RESULT: ${{ steps.receipts.outcome }}
-        run: python3 -B tests/m4_stage_report.py --receipts stage-receipts --output runtime-acceptance-report.json
+          CI_DOWNLOAD_RESULT: ${{ steps.receipts.outcome }}
+          CI_JOB_RESULTS: ${{ toJSON(needs) }}
+        run: python3 -B scripts/ci_evidence.py verify
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
+        if: always() && env.CI_PROFILE != 'pr'
         with:
           name: runtime-acceptance-report
-          path: runtime-acceptance-report.json
+          path: ${{ steps.directory.outputs.path }}/reports/runtime-acceptance-report.json
           if-no-files-found: error
-
-  gvisor:
-    if: inputs.suite == 'cluster' || inputs.suite == 'release'
-    uses: ./.github/workflows/kubernetes-gvisor-stage.yml
-  kata:
-    if: inputs.suite == 'cluster' || inputs.suite == 'release'
-    uses: ./.github/workflows/kubernetes-kata-native.yml
-    with:
-      public_gateway: true
-  firecracker_node:
-    if: inputs.suite == 'cluster' || inputs.suite == 'release'
-    uses: ./.github/workflows/kubernetes-firecracker-native.yml
-  firecracker_public:
-    if: inputs.suite == 'cluster' || inputs.suite == 'release'
-    uses: ./.github/workflows/kubernetes-firecracker-native.yml
-    with:
-      public_gateway: true
-  m5_evidence:
-    name: Verify cluster acceptance
-    if: ${{ always() && (inputs.suite == 'cluster' || inputs.suite == 'release') }}
-    needs: [m4_evidence, gvisor, kata, firecracker_node, firecracker_public]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.11'
-      - name: Select only the retained and source-built cluster receipts
-        id: index
-        env:
-          PYTHONPATH: tests
-        run: |
-          python3 -B -c 'from m5_stage_report import RECEIPTS; print("pattern=@(runtime-acceptance-report|" + "|".join(sorted(artifact for artifact, _, _ in RECEIPTS.values())) + ")")' >> "$GITHUB_OUTPUT"
-      - id: receipts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        continue-on-error: true
-        with:
-          path: stage-receipts
-          pattern: ${{ steps.index.outputs.pattern }}
-      - name: Verify the retained gate and Kubernetes recovery and cleanup receipts
-        env:
-          M5_JOB_RESULTS: ${{ toJSON(needs) }}
-          M5_DOWNLOAD_RESULT: ${{ steps.receipts.outcome }}
-        run: python3 -B tests/m5_stage_report.py --receipts stage-receipts --output cluster-acceptance-report.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
+        if: always() && env.CI_PROFILE != 'pr'
         with:
           name: cluster-acceptance-report
-          path: cluster-acceptance-report.json
+          path: ${{ steps.directory.outputs.path }}/reports/cluster-acceptance-report.json
           if-no-files-found: error
-
-  m6_package:
-    name: Package Kubernetes and native runtimes
-    if: inputs.suite == 'release'
-    uses: ./.github/workflows/kubernetes-package.yml
-  m6_host:
-    name: Verify the packaged single-host release
-    if: inputs.suite == 'release'
-    uses: ./.github/workflows/single-host-install.yml
-    with:
-      release_acceptance: true
-  m6_kubernetes:
-    name: Verify the packaged Kubernetes installation
-    if: inputs.suite == 'release'
-    needs: m6_package
-    uses: ./.github/workflows/kubernetes-installation.yml
-    with:
-      provided_bundle: true
-  m6_namespace:
-    name: Verify namespace ownership
-    if: inputs.suite == 'release'
-    uses: ./.github/workflows/firecracker-install-namespace.yml
-  m6_native_install:
-    name: Verify native installation
-    if: inputs.suite == 'release'
-    needs: m6_package
-    uses: ./.github/workflows/firecracker-native-volumes.yml
-    with:
-      scope: installed
-      installation_bundle: true
-  m6_native_upgrade:
-    name: Verify native upgrade
-    if: inputs.suite == 'release'
-    needs: m6_package
-    uses: ./.github/workflows/firecracker-native-volumes.yml
-    with:
-      scope: installed-upgrade
-      installation_bundle: true
-  m6_evidence:
-    name: Verify release acceptance
-    if: ${{ always() && inputs.suite == 'release' }}
-    needs: [m5_evidence, m6_package, m6_host, m6_kubernetes, m6_namespace, m6_native_install, m6_native_upgrade]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 22
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.11'
-      - name: Select installation, upgrade and release artifacts for this run
-        id: index
-        run: python3 -B tests/m6_stage_report.py --artifact-pattern >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        id: receipts
-        continue-on-error: true
-        with:
-          path: stage-receipts
-          pattern: ${{ steps.index.outputs.pattern }}
-      - name: Verify recovery observations, exact packaged bytes and the retained stage
-        env:
-          M6_JOB_RESULTS: ${{ toJSON(needs) }}
-          M6_DOWNLOAD_RESULT: ${{ steps.receipts.outcome }}
-        run: python3 -B tests/m6_stage_report.py --receipts stage-receipts --output release-acceptance-report.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
+        if: always() && (env.CI_PROFILE == 'audit' || env.CI_PROFILE == 'release')
         with:
           name: release-acceptance-report
-          path: release-acceptance-report.json
+          path: ${{ steps.directory.outputs.path }}/reports/release-acceptance-report.json
           if-no-files-found: error
+      - name: Remove the temporary evidence directory
+        if: always() && env.CI_EVIDENCE_DIR != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=$(realpath -- "$CI_EVIDENCE_DIR")
+          [[ "$scratch" == "$(realpath -- "$RUNNER_TEMP")"/gh-ci-evidence.???????? && ! -L "$CI_EVIDENCE_DIR" ]]
+          rm -rf -- "$scratch"
+          test ! -e "$scratch"

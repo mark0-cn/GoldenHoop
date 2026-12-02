@@ -6,14 +6,11 @@ archive, installs its API and worker as systemd services, and runs the
 the public API on actual `local-gvisor` sandboxes using the same installed
 binaries. Failed attempts and cleanup observations stay in the raw report.
 
-Run the workflow on the revision being evaluated. For example:
+For the full sample set, use the `single-host-benchmark` artifact from
+release acceptance for the revision being evaluated. PRs affecting the
+installed host run a smaller sample set to verify the lifecycle.
 
-```sh
-gh workflow run focused-checks.yml --ref <candidate> -f area=host -f case=install \
-  -f benchmark_samples=20 -f benchmark_concurrency=4
-```
-
-Download `single-host-benchmark` from that run. Retain its raw samples,
+Retain the raw samples,
 revision, bundle hashes, image digest, host CPU and memory, OS, kernel,
 Docker and runsc versions with any reported measurements. The same runner
 also publishes the separate `single-host-install` functional receipt.

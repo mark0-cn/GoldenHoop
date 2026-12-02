@@ -733,7 +733,7 @@ def main():
         "git", "ls-files", "-z", "--", "Cargo.toml", "Cargo.lock", "crates", "tests/kubernetes_kata_*.py",
         "tests/kubernetes_kata_net_probe.rs", "tests/artifact_contract.py", "tests/api_contract.py",
         "tests/postgres_metadata_contract.py", "tests/kubernetes_bundle.py",
-        ".github/workflows/kubernetes-kata-native.yml", ".github/workflows/kubernetes-installation.yml",
+        ".github/actions/ci-cluster/action.yml", ".github/actions/ci-installation/action.yml",
     ).split("\0")
     report = {
         "sourceCommit": args.source_commit, "binarySha256": sha256(args.binary),

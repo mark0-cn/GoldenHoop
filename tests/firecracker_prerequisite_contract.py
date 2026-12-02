@@ -21,7 +21,7 @@ def main():
         parser.error('source commit must be the immutable job commit')
     root = Path(__file__).resolve().parent.parent
     sources = [root / 'Cargo.toml', root / 'Cargo.lock', Path(__file__).resolve(),
-               root / '.github/workflows/firecracker-prerequisites.yml']
+               root / '.github/actions/ci-firecracker/action.yml']
     sources += sorted((root / 'crates/firecracker').rglob('*.rs'))
     sources += [root / 'crates/firecracker/Cargo.toml']
     sources += sorted((root / 'crates/protocol/src').rglob('*.rs'))

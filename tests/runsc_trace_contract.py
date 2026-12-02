@@ -20,7 +20,7 @@ def main():
     assert args.root.parent == Path('/var/lib') and re.fullmatch(r'gh-runsc-[0-9]+-[0-9]+', args.root.name)
     assert not args.output.exists()
     repository = Path(__file__).resolve().parents[1]
-    sources = [Path(__file__).resolve(), repository / '.github/workflows/image-prepare.yml']
+    sources = [Path(__file__).resolve(), repository / '.github/actions/ci-images/action.yml']
     report = dict(suite='actual-runsc-file-syscall-diagnostics', source_commit=args.source_commit,
                   source_files_sha256={p.relative_to(repository).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources},
                   scope='diagnostic only; no conversion or KVM capability acceptance',

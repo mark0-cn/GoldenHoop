@@ -1,51 +1,32 @@
 # Verify GoldenHoop
 
-## Choose a CI run
+<a name="choose-a-ci-run"></a>
 
-| When | Use |
+## How checks run
+
+| Change or event | What GitHub runs |
 | --- | --- |
-| Open or update a PR | **Pull request checks** runs automatically. Documentation-only changes run link and example checks. Python SDK changes run the SDK suite; internal Rust and Cargo changes run the Linux and Windows Rust suite. Shared or mixed changes run both suites. Changes to Actions also lint the workflows. The required **GoldenHoop PR gate** checks the selected result. |
-| Change a runtime, image, install or upgrade path | Run **Focused checks** on the candidate branch and select the specific area and case. |
-| Verify a candidate | Run [Acceptance](../../.github/workflows/stage-acceptance.yml) on the exact branch. Choose `runtime`, `cluster` or `release` for the checks you need. |
-| Publish packages | Enter a version in [Release](release.md#start-a-release). It starts acceptance and promotes the tested commit. |
+| Open or update a PR to `main` | Documentation and the affected Rust, Python or real-backend cases. A pure documentation PR stays in the documentation job. |
+| Change the test catalog or shared CI recipes | The same PR workflow runs a full audit, including installation and package verification, with read-only repository permissions. |
+| Weekly on `main` | **Acceptance** runs the runtime and Kubernetes matrices, storage recovery and SQLite upgrade preflight. |
+| Enter a version in **Release** | Acceptance tests the exact release commit and reports before the publishing jobs can start. See [start a release](release.md#start-a-release). |
 
-A newer update to the same PR supersedes the running checks for its older
-commit. Merging a checked PR into `main` does not launch a second test run.
-The same PR gate applies to Dependabot. Auto-merge is limited to a single
-verified patch to `clap` (`Cargo.lock`) or `httpx` (the Python SDK manifest).
-Other changes require review. Run the affected focused check for updates
-to CI actions or runtime base images. Update the [Rust toolchain pin](../../rust-toolchain.toml)
-and its two pinned Docker build images in the same PR when changing the compiler.
+The PR plans its work from the changed files. Examples: credential broker
+changes check both network profiles, a Firecracker snapshot change checks
+native recovery, and a Kubernetes installer change exercises the packaged
+cluster paths. Read **Select cases** in the run to see what was selected.
+The [case catalog](../../scripts/ci_cases.json) lists the validation cases.
 
-In GitHub Actions, select [**Focused checks**](../../.github/workflows/focused-checks.yml),
-pick a branch and area, then set a case if needed. The first case in each row
-is the default. A new run for the same branch and case cancels the older
-focused run; other areas and cases can run independently.
+Each case is selected once, even if multiple changed paths affect it.
+A newer commit cancels the previous PR run, and a merge into `main` does
+not repeat the PR checks. **GoldenHoop PR gate** requires the checks
+selected for the change. Changes to workflows or actions also run
+workflow lint.
 
-| Area | Cases |
-| --- | --- |
-| `software` | `rust`, `python` |
-| `agent` | `full`, `kernel` |
-| `network` | `full`, `creation`, `credentials` |
-| `storage` | `artifacts`, `recovery` |
-| `firecracker` | `core` (boot, driver, lifecycle, recovery and checkpoint), `prerequisites`, `agent`, `restore`, `restore-cut`, `memory-public`, `memory-prepared` |
-| `image` | `prepare`, `recovery`, `boot`, `placement` |
-| `rootfs` | `inspection`, `barrier`, `producer`, `inspector`, `coldboot`, `public`, `prepared` |
-| `template` | `catalog`, `pins`, `allocation`, `startup` |
-| `volume` | `kvm`, `public`, `format`, `backing`, `aliases` |
-| `kubernetes` | `gvisor`, `gvisor-volumes`, `kata`, `kata-public`, `firecracker`, `firecracker-public`, `install`, `package` |
-| `host` | `install`, `release`, `upgrade`, `quickstart` (Python, Rust and CLI from source) |
-| `firecracker-install` | `volumes`, `upgrade`, `namespace`, `packaged` |
-| `sqlite` | `upgrade` |
-
-For example, check the credential broker and native convergence on your branch:
-
-```sh
-gh workflow run focused-checks.yml --ref <candidate-branch> -f area=network -f case=credentials
-```
-
-Use a focused run to verify the changed behavior. Acceptance still
-requires a report for the same revision with all required receipts.
+Dependabot goes through the same PR gate. Only an allowed single patch
+to `clap` or `httpx` can auto-merge; CI actions, compiler and base image
+changes require review. Change the [Rust toolchain pin](../../rust-toolchain.toml)
+and its pinned Docker build images together.
 
 ## What makes a run acceptable
 
@@ -76,14 +57,17 @@ from optional capabilities that need a deployment probe.
 required for the stable release. Keep generated reports in CI artifacts;
 keep a raw fixture in Git only if a test reads it.
 
-## Choose an acceptance suite
+## What acceptance covers
 
-| Suite | Coverage |
-| --- | --- |
-| `runtime` | Full software checks and real runtime, network, storage, KVM and recovery cases. |
-| `cluster` | Runtime coverage plus Kubernetes workloads on gVisor, Kata and Firecracker. |
-| `release` | Cluster coverage plus installation, upgrade, benchmark and SDK package checks. |
+The weekly job runs real runtime, network, storage, KVM, recovery and
+Kubernetes cases on the scheduled revision of `main`. Release acceptance
+tests those core runtime and cluster paths and adds packaged install,
+upgrade, benchmark and SDK compatibility checks on the exact release
+candidate. The separate NVIDIA hardware gate still applies to stable
+releases from 1.0.0.
 
-Each suite runs on the selected revision and verifies its own evidence.
-Use [Release](release.md#start-a-release) when the verified version should
-be tagged and published.
+The Firecracker guest cases load shared binaries and images from the
+same run, check their digests and use separate runtime fixtures. Installed
+Kubernetes and native upgrade jobs use the archive verified in that run.
+The final check rejects missing or mismatched case results, and keeps
+acceptance reports in Actions artifacts.

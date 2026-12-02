@@ -1,0 +1,636 @@
+name: GoldenHoop runtime checks
+description: GoldenHoop runtime checks
+inputs:
+  variant:
+    description: Test recipe from the CI plan
+    required: true
+  params:
+    description: Recipe options in JSON
+    default: '{}'
+  options:
+    description: Matrix parameters in JSON
+    default: '{}'
+runs:
+  using: composite
+  steps:
+    - name: Set inputs for network-contract-host-netfilter
+      if: ${{ inputs.variant == 'network-contract-host-netfilter' }}
+      shell: bash
+      env:
+        VALIDATE_WORKSPACE: '0'
+      run: |
+        printf '%s=%s\n'  \
+          'VALIDATE_WORKSPACE' "$VALIDATE_WORKSPACE" >> "$GITHUB_ENV"
+    - name: Set inputs for network-contract-routed-ipv4
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' }}
+      shell: bash
+      env:
+        VALIDATE_WORKSPACE: '0'
+      run: |
+        printf '%s=%s\n'  \
+          'VALIDATE_WORKSPACE' "$VALIDATE_WORKSPACE" >> "$GITHUB_ENV"
+    - name: Validate focused contract selection
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' }}
+      shell: bash
+      run: |
+        if [ "${{ fromJSON(inputs.params).creation_only }}" = true ] && [ "${{ fromJSON(inputs.params).credential_only }}" = true ]; then
+          echo "::error::Choose at most one focused contract."
+          exit 1
+        fi
+    - name: Install gVisor on the disposable CI runner
+      if: ${{ contains(fromJSON('["agent-contract","network-contract-routed-ipv4"]'), inputs.variant) && (fromJSON(inputs.options).runtime ==
+        'runsc') }}
+      uses: ./.github/actions/setup-runsc
+    - name: Build the agent for the runtime contract
+      if: ${{ inputs.variant == 'agent-contract' }}
+      run: docker build --build-arg VALIDATE_WORKSPACE=0 --label dev.goldenhoop.build=ci-agent -f images/agent/Dockerfile -t goldenhoop-agent:test
+        .
+      shell: bash
+    - name: Exercise the actual runtime
+      if: ${{ inputs.variant == 'agent-contract' && (!fromJSON(inputs.params).kernel_only) }}
+      run: python3 -B tests/agent_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --output evidence/agent-${{ fromJSON(inputs.options).runtime
+        }}.json
+      shell: bash
+    - uses: ./.github/actions/setup-rust
+      if: ${{ inputs.variant == 'agent-contract' && (!fromJSON(inputs.params).kernel_only) }}
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      if: ${{ inputs.variant == 'agent-contract' && (!fromJSON(inputs.params).kernel_only) }}
+    - name: Exercise the Rust Docker driver and worker recovery
+      if: ${{ inputs.variant == 'agent-contract' && (!fromJSON(inputs.params).kernel_only) }}
+      env:
+        GOLDENHOOP_TEST_RUNTIME: ${{ fromJSON(inputs.options).runtime }}
+        GOLDENHOOP_EVIDENCE: evidence/driver-${{ fromJSON(inputs.options).runtime }}.json
+        GOLDENHOOP_WORKLOAD_IMAGE: goldenhoop-image-policy:test
+        GOLDENHOOP_TEST_BACKEND_DIAGNOSTICS: '1'
+      run: |
+        docker pull debian:bookworm-slim
+        docker build -f tests/fixtures/image-policy.Dockerfile -t goldenhoop-image-policy:test .
+        cargo run --locked --quiet -p goldenhoop-docker --example contract
+      shell: bash
+    - name: Build independent API and worker services
+      if: ${{ inputs.variant == 'agent-contract' && (!fromJSON(inputs.params).kernel_only) }}
+      run: |
+        cargo build --locked -p goldenhoop-control --bin goldenhoopd
+        cargo build --locked -p goldenhoop-cli
+        cargo build --locked -p goldenhoop-client --example sdk_contract
+      shell: bash
+    - name: Verify actual separate-runtime isolation without advertising native hierarchy
+      if: ${{ inputs.variant == 'agent-contract' && (!fromJSON(inputs.params).kernel_only) }}
+      env:
+        GOLDENHOOP_TEST_RUNTIME: ${{ fromJSON(inputs.options).runtime }}
+        GOLDENHOOP_EVIDENCE: evidence/isolated-probe-${{ fromJSON(inputs.options).runtime }}.json
+        GOLDENHOOP_TEST_BACKEND_DIAGNOSTICS: '1'
+      run: cargo run --locked --quiet -p goldenhoop-docker --example isolated_probe
+      shell: bash
+    - name: Restore exact focused credential prerequisite images
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (fromJSON(inputs.params).credential_only) }}
+      id: network-contract-routed-ipv4-credential-images
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: .test-work/credential-prerequisites.tar
+        key: ${{ runner.os }}-${{ runner.arch }}-credential-prerequisites-v1-${{ hashFiles('.dockerignore', 'Cargo.toml', 'Cargo.lock', 'crates/**',
+          'images/agent/Dockerfile', 'tests/fixtures/network.Dockerfile') }}
+    - name: Load the exact cached prerequisite images
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (fromJSON(inputs.params).credential_only && steps.network-contract-routed-ipv4-credential-images.outputs.cache-hit
+        == 'true') }}
+      run: docker load --input .test-work/credential-prerequisites.tar
+      shell: bash
+    - name: Build the actual agent base and public network fixture
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).credential_only || steps.network-contract-routed-ipv4-credential-images.outputs.cache-hit
+        != 'true') }}
+      run: |
+        docker build --build-arg VALIDATE_WORKSPACE --label dev.goldenhoop.build=network-prototype -f images/agent/Dockerfile -t goldenhoop-agent:test .
+        docker build --build-arg VALIDATE_WORKSPACE --target host-egress -f images/agent/Dockerfile -t goldenhoop-egress:test .
+        docker build -f tests/fixtures/network.Dockerfile -t goldenhoop-network-fixture:test .
+      shell: bash
+    - name: Export verified focused prerequisites before functional tests
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (fromJSON(inputs.params).credential_only && steps.network-contract-routed-ipv4-credential-images.outputs.cache-hit
+        != 'true') }}
+      run: |
+        mkdir -p .test-work
+        docker save --output .test-work/credential-prerequisites.tar goldenhoop-agent:test goldenhoop-egress:test goldenhoop-network-fixture:test
+      shell: bash
+    - name: Save exact focused prerequisites independently of functional results
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (fromJSON(inputs.params).credential_only && steps.network-contract-routed-ipv4-credential-images.outputs.cache-hit
+        != 'true') }}
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: .test-work/credential-prerequisites.tar
+        key: ${{ steps.network-contract-routed-ipv4-credential-images.outputs.cache-primary-key }}
+    - name: Set inputs for storage-contract-s3
+      if: ${{ inputs.variant == 'storage-contract-s3' }}
+      shell: bash
+      env:
+        VALIDATE_WORKSPACE: '0'
+      run: |
+        printf '%s=%s\n'  \
+          'VALIDATE_WORKSPACE' "$VALIDATE_WORKSPACE" >> "$GITHUB_ENV"
+    - name: Set inputs for storage-contract-api-s3
+      if: ${{ inputs.variant == 'storage-contract-api-s3' }}
+      shell: bash
+      env:
+        VALIDATE_WORKSPACE: '0'
+      run: |
+        printf '%s=%s\n'  \
+          'VALIDATE_WORKSPACE' "$VALIDATE_WORKSPACE" >> "$GITHUB_ENV"
+    - name: Set inputs for storage-contract-postgres-s3-recovery
+      if: ${{ inputs.variant == 'storage-contract-postgres-s3-recovery' }}
+      shell: bash
+      env:
+        VALIDATE_WORKSPACE: '0'
+        CARGO_BUILD_JOBS: 2
+      run: |
+        printf '%s=%s\n'  \
+          'VALIDATE_WORKSPACE' "$VALIDATE_WORKSPACE" \
+          'CARGO_BUILD_JOBS' "$CARGO_BUILD_JOBS" >> "$GITHUB_ENV"
+    - uses: ./.github/actions/setup-rust
+      if: ${{ contains(fromJSON('["network-contract-host-netfilter","network-contract-routed-ipv4","storage-contract-s3","storage-contract-api-s3","storage-contract-postgres-s3-recovery"]'),
+        inputs.variant) }}
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      if: ${{ contains(fromJSON('["network-contract-host-netfilter","network-contract-routed-ipv4","storage-contract-s3","storage-contract-api-s3","storage-contract-postgres-s3-recovery"]'),
+        inputs.variant) }}
+    - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+      if: ${{ contains(fromJSON('["agent-contract","storage-contract-api-s3"]'), inputs.variant) }}
+      with:
+        python-version: '3.11'
+    - run: python -m pip install httpx==0.28.1
+      if: ${{ inputs.variant == 'agent-contract' && (!fromJSON(inputs.params).kernel_only) }}
+      shell: bash
+    - name: Build the disposable actual-kernel fixture
+      if: ${{ inputs.variant == 'agent-contract' }}
+      run: docker build --build-arg VALIDATE_WORKSPACE=0 -f images/kernel/Dockerfile -t goldenhoop-kernel-fixture:test .
+      shell: bash
+    - name: Verify the driver's explicit optional kernel capability probe
+      if: ${{ inputs.variant == 'agent-contract' && (!fromJSON(inputs.params).kernel_only) }}
+      env:
+        GOLDENHOOP_TEST_RUNTIME: ${{ fromJSON(inputs.options).runtime }}
+        GOLDENHOOP_EVIDENCE: evidence/context-probe-${{ fromJSON(inputs.options).runtime }}.json
+        GOLDENHOOP_TEST_BACKEND_DIAGNOSTICS: '1'
+      run: cargo run --locked --quiet -p goldenhoop-docker --example context_probe
+      shell: bash
+    - name: Refuse missing kernel dependencies without fallback
+      if: ${{ inputs.variant == 'agent-contract' && (!fromJSON(inputs.params).kernel_only) }}
+      run: python -B tests/context_contract.py --image goldenhoop-agent:test --missing-kernel --runtime ${{ fromJSON(inputs.options).runtime }}
+        --output evidence/contexts-missing-${{ fromJSON(inputs.options).runtime }}.json
+      shell: bash
+    - name: Exercise actual agent code contexts and scoped collection
+      if: ${{ inputs.variant == 'agent-contract' && (!fromJSON(inputs.params).kernel_only) }}
+      run: python -B tests/context_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --output evidence/contexts-${{ fromJSON(inputs.options).runtime
+        }}.json
+      shell: bash
+    - name: Exercise Rust IPC against an actual Jupyter kernel
+      if: ${{ inputs.variant == 'agent-contract' }}
+      run: python -B tests/kernel_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --remove-image --output evidence/kernel-${{ fromJSON(inputs.options).runtime
+        }}.json
+      shell: bash
+    - name: Restore public Maven fixture dependencies
+      if: ${{ inputs.variant == 'agent-contract' && (!fromJSON(inputs.params).kernel_only) }}
+      id: agent-contract-maven-cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: .test-work/maven-cache
+        key: ${{ runner.os }}-goldenhoop-fixture-maven-v1-${{ hashFiles('images/languages/Dockerfile') }}
+        restore-keys: ${{ runner.os }}-goldenhoop-fixture-maven-v1-
+    - name: Build the disposable six-language fixture
+      if: ${{ inputs.variant == 'agent-contract' && (!fromJSON(inputs.params).kernel_only) }}
+      shell: bash
+      env:
+        MAVEN_CACHE_HIT: ${{ steps.agent-contract-maven-cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        mkdir -p .test-work/maven-cache
+        options=(--build-context maven_seed=.test-work/maven-cache)
+        if [[ "$MAVEN_CACHE_HIT" == true ]]; then
+          test -s .test-work/maven-cache/cache.tar
+          options+=(--build-arg MAVEN_OFFLINE=1)
+        fi
+        docker build "${options[@]}" -f images/languages/Dockerfile -t goldenhoop-languages-fixture:test .
+        docker build "${options[@]}" -f images/languages/Dockerfile --target maven-cache-export --output type=local,dest=.test-work/maven-cache-export .
+        mv .test-work/maven-cache-export/cache.tar .test-work/maven-cache/cache.tar
+        rmdir .test-work/maven-cache-export
+    - name: Save public Maven dependencies before runtime tests
+      if: ${{ inputs.variant == 'agent-contract' && (!fromJSON(inputs.params).kernel_only && steps.agent-contract-maven-cache.outputs.cache-hit
+        != 'true') }}
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: .test-work/maven-cache
+        key: ${{ steps.agent-contract-maven-cache.outputs.cache-primary-key }}
+    - name: Verify each language's state, failure and descendant collection
+      if: ${{ inputs.variant == 'agent-contract' && (!fromJSON(inputs.params).kernel_only) }}
+      run: python -B tests/language_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --startup-observations --output evidence/languages-${{
+        fromJSON(inputs.options).runtime }}.json
+      shell: bash
+    - name: Verify the explicit six-language capability probe
+      if: ${{ inputs.variant == 'agent-contract' && (!fromJSON(inputs.params).kernel_only) }}
+      env:
+        GOLDENHOOP_TEST_RUNTIME: ${{ fromJSON(inputs.options).runtime }}
+        GOLDENHOOP_KERNEL_IMAGE: goldenhoop-languages-fixture:test
+        GOLDENHOOP_TEST_CODE_LANGUAGES: python,java,go,typescript,bash,javascript
+        GOLDENHOOP_EVIDENCE: evidence/language-probe-${{ fromJSON(inputs.options).runtime }}.json
+        GOLDENHOOP_TEST_BACKEND_DIAGNOSTICS: '1'
+      run: cargo run --locked --quiet -p goldenhoop-docker --example context_probe
+      shell: bash
+    - name: Exercise API recovery, all language bindings and cleanup
+      if: ${{ inputs.variant == 'agent-contract' && (!fromJSON(inputs.params).kernel_only) }}
+      env:
+        GOLDENHOOP_TEST_BACKEND_DIAGNOSTICS: '1'
+      run: timeout 25m python -B tests/api_contract.py --binary target/debug/goldenhoopd --rust-client target/debug/examples/sdk_contract --cli
+        target/debug/goldenhoop --runtime ${{ fromJSON(inputs.options).runtime }} --kernel-image goldenhoop-languages-fixture:test --code-languages
+        python java go typescript bash javascript --context-startup-observations --work-dir .test-work --output evidence/api-${{ fromJSON(inputs.options).runtime
+        }}.json
+      shell: bash
+    - name: Verify no test containers remain
+      if: ${{ inputs.variant == 'agent-contract' && (always()) }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        remaining=$(docker ps -a --filter label=dev.goldenhoop.test=agent-contract --format '{{.ID}}')
+        test -z "$remaining"
+        remaining=$(docker ps -a --filter label=dev.goldenhoop.test=kernel-contract --format '{{.ID}}')
+        test -z "$remaining"
+        remaining=$(docker ps -a --filter label=dev.goldenhoop.installation --format '{{.ID}}')
+        test -z "$remaining"
+        remaining=$(docker volume ls --filter label=dev.goldenhoop.installation --format '{{.Name}}')
+        test -z "$remaining"
+        if docker image inspect goldenhoop-kernel-fixture:test >/dev/null 2>&1; then
+          label=$(docker image inspect goldenhoop-kernel-fixture:test --format '{{index .Config.Labels "dev.goldenhoop.fixture"}}')
+          test "$label" = kernel-interop
+          remaining=$(docker ps -a --filter ancestor=goldenhoop-kernel-fixture:test --format '{{.ID}}')
+          test -z "$remaining"
+          docker image rm goldenhoop-kernel-fixture:test
+        fi
+        if docker image inspect goldenhoop-image-policy:test >/dev/null 2>&1; then
+          label=$(docker image inspect goldenhoop-image-policy:test --format '{{index .Config.Labels "dev.goldenhoop.fixture"}}')
+          test "$label" = image-policy
+          docker image rm goldenhoop-image-policy:test
+        fi
+        if docker image inspect goldenhoop-languages-fixture:test >/dev/null 2>&1; then
+          label=$(docker image inspect goldenhoop-languages-fixture:test --format '{{index .Config.Labels "dev.goldenhoop.fixture"}}')
+          test "$label" = languages-interop
+          remaining=$(docker ps -a --filter ancestor=goldenhoop-languages-fixture:test --format '{{.ID}}')
+          test -z "$remaining"
+          docker image rm goldenhoop-languages-fixture:test
+        fi
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: ${{ inputs.variant == 'agent-contract' && (always()) }}
+      with:
+        name: agent-${{ fromJSON(inputs.options).runtime }}
+        path: evidence/
+    - name: Build the trusted base and disposable network fixture
+      if: ${{ inputs.variant == 'network-contract-host-netfilter' }}
+      run: |
+        docker build --build-arg VALIDATE_WORKSPACE --label dev.goldenhoop.build=network-prerequisites -f images/agent/Dockerfile -t goldenhoop-agent:test .
+        docker build --build-arg VALIDATE_WORKSPACE --target host-egress -f images/agent/Dockerfile -t goldenhoop-egress:test .
+        docker build -f tests/fixtures/network.Dockerfile -t goldenhoop-network-fixture:test .
+      shell: bash
+    - name: Check host packet-filter primitives without publishing a policy
+      if: ${{ inputs.variant == 'network-contract-host-netfilter' }}
+      run: python3 -B tests/network_capabilities.py --output evidence/network-prerequisites.json
+      shell: bash
+    - name: Verify actual Rust unreferenced DNS set expiry and collection
+      if: ${{ inputs.variant == 'network-contract-host-netfilter' }}
+      run: python3 -B tests/dns_set_probe.py --rust --output evidence/dns-set-staging.json
+      shell: bash
+    - name: Build the production worker and private allocation contract
+      if: ${{ inputs.variant == 'network-contract-host-netfilter' }}
+      run: |
+        cargo build --locked -p goldenhoop-control --bin goldenhoopd --example network_allocation
+        cargo build --locked -p goldenhoop-egress --example quarantine_readback --example policy_readback --example credential_redirect --example destination_plan
+      shell: bash
+    - name: Verify actual owned credential redirect semantics and weakened-rule refusal
+      if: ${{ inputs.variant == 'network-contract-host-netfilter' }}
+      run: python3 -B tests/credential_redirect_contract.py --binary target/debug/examples/credential_redirect --manager --output evidence/credential-redirect-readback.json
+      shell: bash
+    - name: Verify actual private TCP redirection and original destination through inet floors
+      if: ${{ inputs.variant == 'network-contract-host-netfilter' }}
+      run: python3 -B tests/credential_packet_contract.py --redirect-binary target/debug/examples/credential_redirect --policy-binary target/debug/examples/policy_readback
+        --destination-binary target/debug/examples/destination_plan --output evidence/credential-packet-path.json
+      shell: bash
+    - name: Verify actual owned quarantine semantics and weakened-rule refusal
+      if: ${{ inputs.variant == 'network-contract-host-netfilter' }}
+      run: python3 -B tests/quarantine_readback_contract.py --binary target/debug/examples/network_allocation --readback-binary target/debug/examples/quarantine_readback
+        --work-dir .test-work --output evidence/quarantine-readback.json
+      shell: bash
+    - name: Verify durable controller epochs, dispatch recovery, native binding and collection
+      if: ${{ inputs.variant == 'network-contract-host-netfilter' }}
+      run: python3 -B tests/controller_provider_contract.py --binary target/debug/examples/network_allocation --work-dir .test-work --output evidence/network-provider.json
+      shell: bash
+    - name: Verify pre-native probe process loss and read-only worker collection
+      if: ${{ inputs.variant == 'network-contract-host-netfilter' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        for mode in reserve create-loss start-loss table-blocked; do
+          python3 -B tests/native_probe_contract.py --binary target/debug/examples/network_allocation --worker-binary target/debug/goldenhoopd --work-dir .test-work --mode "$mode" --output "evidence/native-probe-$mode.json"
+        done
+    - name: Verify actual effective policy and finite lease readback without host access
+      if: ${{ inputs.variant == 'network-contract-host-netfilter' }}
+      run: python3 -B tests/policy_readback_contract.py --binary target/debug/examples/policy_readback --output evidence/policy-readback.json
+      shell: bash
+    - name: Verify production worker collection of actual expired owned rules
+      if: ${{ inputs.variant == 'network-contract-host-netfilter' }}
+      run: python3 -B tests/worker_network_recovery_contract.py --binary target/debug/examples/network_allocation --worker-binary target/debug/goldenhoopd
+        --work-dir .test-work --output evidence/worker-network-recovery.json --remove-image
+      shell: bash
+    - name: Verify all owned prerequisite resources are absent
+      if: ${{ inputs.variant == 'network-contract-host-netfilter' && (always()) }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        test -z "$(docker ps -a --filter label=dev.goldenhoop.test=credential-broker-fixture --format '{{.ID}}')"
+        test -z "$(docker ps -a --filter label=dev.goldenhoop.test=credential-packet-observer --format '{{.ID}}')"
+        test -z "$(docker network ls --filter label=dev.goldenhoop.test=credential-broker-fixture --format '{{.ID}}')"
+        test -z "$(docker ps -a --filter label=dev.goldenhoop.test=credential-redirect-readback --format '{{.ID}}')"
+        test -z "$(docker ps -a --filter label=dev.goldenhoop.test=credential-packet-path --format '{{.ID}}')"
+        test -z "$(docker network ls --filter label=dev.goldenhoop.test=credential-packet-path --format '{{.ID}}')"
+        remaining=$(docker ps -a --filter label=dev.goldenhoop.test=network-contract --format '{{.ID}}')
+        test -z "$remaining"
+        test -z "$(docker ps -a --filter label=dev.goldenhoop.test=network-provider --format '{{.ID}}')"
+        test -z "$(docker ps -a --filter label=dev.goldenhoop.role=egress-controller --format '{{.ID}}')"
+        test -z "$(docker ps -a --filter label=dev.goldenhoop.role=native-probe --format '{{.ID}}')"
+        test -z "$(docker network ls --filter label=dev.goldenhoop.role=egress-network --format '{{.ID}}')"
+        test -z "$(docker volume ls --filter label=dev.goldenhoop.role=agent-bundle --format '{{.Name}}')"
+        if docker image inspect goldenhoop-network-fixture:test >/dev/null 2>&1; then
+          label=$(docker image inspect goldenhoop-network-fixture:test --format '{{index .Config.Labels "dev.goldenhoop.fixture"}}')
+          test "$label" = network-interop
+          remaining=$(docker ps -a --filter ancestor=goldenhoop-network-fixture:test --format '{{.ID}}')
+          test -z "$remaining"
+          docker image rm --no-prune goldenhoop-network-fixture:test
+        fi
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: ${{ inputs.variant == 'network-contract-host-netfilter' && (always()) }}
+      with:
+        name: network-prerequisites
+        path: evidence/
+    - name: Build the production driver bootstrap and recovery contract
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' }}
+      run: |
+        cargo build --locked -p goldenhoop-control --bin goldenhoopd --example network_allocation --example network_policy
+        cargo build --locked -p goldenhoop-egress --example quarantine_readback
+        cargo build --locked -p goldenhoop-cli
+        cargo build --locked -p goldenhoop-client --example credential_contract
+      shell: bash
+    - name: Verify guarded source, DNS, destination binding and owned worker collection
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+        }}
+      run: python3 -B tests/guarded_bootstrap_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --binary target/debug/examples/network_allocation
+        --worker-binary target/debug/goldenhoopd --work-dir .test-work --output evidence/guarded-bootstrap-${{ fromJSON(inputs.options).runtime
+        }}.json
+      shell: bash
+    - name: Verify collection after actual process exit before trusted-agent start
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+        }}
+      run: python3 -B tests/guarded_bootstrap_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --mode prepared-exit --binary target/debug/examples/network_allocation
+        --worker-binary target/debug/goldenhoopd --work-dir .test-work --output evidence/guarded-prepared-exit-${{ fromJSON(inputs.options).runtime
+        }}.json
+      shell: bash
+    - name: Verify exact DNS recovery after controller replacement and occupied-port refusal
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+        }}
+      run: python3 -B tests/dns_recovery_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --binary target/debug/examples/network_allocation
+        --worker-binary target/debug/goldenhoopd --readback-binary target/debug/examples/quarantine_readback --work-dir .test-work --output evidence/dns-recovery-${{
+        fromJSON(inputs.options).runtime }}.json
+      shell: bash
+    - name: Verify full protected policy readback, renewal, tightening and expiry
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+        }}
+      run: python3 -B tests/effective_policy_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --binary target/debug/examples/network_allocation
+        --worker-binary target/debug/goldenhoopd --readback-binary target/debug/examples/quarantine_readback --work-dir .test-work --output evidence/effective-policy-${{
+        fromJSON(inputs.options).runtime }}.json
+      shell: bash
+    - name: Verify worker-held policies, Ready gating, renewal and crash recovery
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+        }}
+      run: python3 -B tests/worker_network_policy_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --binary target/debug/examples/network_allocation
+        --worker-binary target/debug/goldenhoopd --policy-binary target/debug/examples/network_policy --work-dir .test-work --output evidence/worker-network-policy-${{
+        fromJSON(inputs.options).runtime }}.json
+      shell: bash
+    - name: Verify public policy API, Rust SDK, native acknowledgement and paused replay
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+        }}
+      run: python3 -B tests/public_network_policy_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --binary target/debug/examples/network_allocation
+        --worker-binary target/debug/goldenhoopd --policy-binary target/debug/examples/network_policy --cli-binary target/debug/goldenhoop --work-dir
+        .test-work --output evidence/public-network-policy-${{ fromJSON(inputs.options).runtime }}.json
+      shell: bash
+    - name: Verify public protected creation, actual availability and five-level policy recovery
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).credential_only) }}
+      run: python3 -B tests/public_network_create_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --binary target/debug/goldenhoopd
+        --cli target/debug/goldenhoop --work-dir .test-work --output evidence/public-network-create-${{ fromJSON(inputs.options).runtime }}.json
+      shell: bash
+    - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only) }}
+      with:
+        python-version: '3.11'
+    - name: Install the credential SDK test dependency
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only) }}
+      run: python -m pip install httpx==0.28.1
+      shell: bash
+    - name: Verify production HTTP TLS credentials audit rotation and native collection
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only) }}
+      run: python -B tests/credential_broker_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --binary target/debug/goldenhoopd --cli
+        target/debug/goldenhoop --sdk-binary target/debug/examples/credential_contract --work-dir .test-work --output evidence/credential-broker-${{
+        fromJSON(inputs.options).runtime }}.json
+      shell: bash
+    - name: Verify the IPv4 routed-filter mechanism and scoped collection
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+        }}
+      run: python3 -B tests/network_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --receiver-publication routed --ci-host-diagnostics
+        --output evidence/network-ipv4-${{ fromJSON(inputs.options).runtime }}.json
+      shell: bash
+    - name: Verify workload DNS interception, grants, source expiry and controller loss
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+        }}
+      run: python3 -B tests/frontend_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --receiver-publication routed --resolver-path
+        owned --ci-host-diagnostics --output evidence/egress-${{ fromJSON(inputs.options).runtime }}.json
+      shell: bash
+    - name: Verify Docker embedded resolver compatibility on runc
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only
+        && fromJSON(inputs.options).runtime == 'runc') }}
+      run: python3 -B tests/frontend_contract.py --runtime runc --receiver-publication routed --resolver-path embedded --ci-host-diagnostics --output
+        evidence/egress-embedded-runc.json
+      shell: bash
+    - name: Verify immutable Ethernet isolation and raw-frame controls
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+        }}
+      run: python3 -B tests/ethernet_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --receiver-publication routed --resolver-path
+        owned --ci-host-diagnostics --output evidence/ethernet-${{ fromJSON(inputs.options).runtime }}.json
+      shell: bash
+    - name: Verify actual dual-stack packet grants and DNS interception
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+        }}
+      run: python3 -B tests/ipv6_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --receiver-publication routed --ci-host-diagnostics
+        --output evidence/ipv6-${{ fromJSON(inputs.options).runtime }}.json
+      shell: bash
+    - name: Verify endpoint source binding and ARP/neighbor integrity
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+        }}
+      run: python3 -B tests/source_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --receiver-publication routed --ci-host-diagnostics
+        --output evidence/source-${{ fromJSON(inputs.options).runtime }}.json
+      shell: bash
+    - name: Verify protected destinations before and after translation and DNS grants
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+        }}
+      run: python3 -B tests/destination_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --receiver-publication routed --ci-host-diagnostics
+        --output evidence/destination-${{ fromJSON(inputs.options).runtime }}.json
+      shell: bash
+    - name: Verify owned containers and networks are absent
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (always()) }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        test -z "$(docker ps -a --filter label=dev.goldenhoop.test=credential-broker-fixture --format '{{.ID}}')"
+        test -z "$(docker ps -a --filter label=dev.goldenhoop.test=credential-packet-observer --format '{{.ID}}')"
+        test -z "$(docker network ls --filter label=dev.goldenhoop.test=credential-broker-fixture --format '{{.ID}}')"
+        test -z "$(docker ps -a --filter label=dev.goldenhoop.test=credential-redirect-readback --format '{{.ID}}')"
+        remaining=$(docker ps -a --filter label=dev.goldenhoop.test=network-contract --format '{{.ID}}')
+        test -z "$remaining"
+        remaining=$(docker network ls --filter label=dev.goldenhoop.test=network-contract --format '{{.ID}}')
+        test -z "$remaining"
+        if docker image inspect goldenhoop-network-fixture:test >/dev/null 2>&1; then
+          label=$(docker image inspect goldenhoop-network-fixture:test --format '{{index .Config.Labels "dev.goldenhoop.fixture"}}')
+          test "$label" = network-interop
+          remaining=$(docker ps -a --filter ancestor=goldenhoop-network-fixture:test --format '{{.ID}}')
+          test -z "$remaining"
+          docker image rm --no-prune goldenhoop-network-fixture:test
+        fi
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (always()) }}
+      with:
+        name: network-ipv4-${{ fromJSON(inputs.options).runtime }}
+        path: evidence/
+    - name: Collect the disposable host controller image
+      if: ${{ contains(fromJSON('["network-contract-host-netfilter","network-contract-routed-ipv4"]'), inputs.variant) && (always()) }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        if docker image inspect goldenhoop-egress:test >/dev/null 2>&1; then
+          test "$(docker image inspect goldenhoop-egress:test --format '{{index .Config.Labels "dev.goldenhoop.egress"}}')" = host-netfilter
+          test -z "$(docker ps -a --filter ancestor=goldenhoop-egress:test --format '{{.ID}}')"
+          docker image rm --no-prune goldenhoop-egress:test
+        fi
+    - run: cargo build --locked -p goldenhoop-artifacts --example s3_contract
+      if: ${{ inputs.variant == 'storage-contract-s3' }}
+      shell: bash
+    - name: Pull the pinned disposable S3 backend
+      if: ${{ inputs.variant == 'storage-contract-s3' }}
+      run: docker pull rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
+      shell: bash
+    - name: Exercise actual conditional writes, integrity and removal
+      if: ${{ inputs.variant == 'storage-contract-s3' }}
+      run: python3 -B tests/artifact_contract.py --binary target/debug/examples/s3_contract --output evidence/artifact-s3.json --remove-image
+      shell: bash
+    - name: Verify no storage test containers remain
+      if: ${{ inputs.variant == 'storage-contract-s3' && (always()) }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        remaining=$(docker ps -a --filter label=dev.goldenhoop.test=artifact-contract --format '{{.ID}}')
+        test -z "$remaining"
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: ${{ inputs.variant == 'storage-contract-s3' && (always()) }}
+      with:
+        name: artifact-s3
+        path: evidence/
+    - run: python -m pip install httpx==0.28.1
+      if: ${{ inputs.variant == 'storage-contract-api-s3' }}
+      shell: bash
+    - name: Build the actual agent, API and clients
+      if: ${{ inputs.variant == 'storage-contract-api-s3' }}
+      run: |
+        docker build --build-arg VALIDATE_WORKSPACE -f images/agent/Dockerfile -t goldenhoop-agent:test .
+        cargo build --locked -p goldenhoop-control -p goldenhoop-cli
+        cargo build --locked -p goldenhoop-client --example sdk_contract
+      shell: bash
+    - name: Restore public Maven fixture dependencies
+      if: ${{ inputs.variant == 'storage-contract-api-s3' }}
+      id: storage-contract-api-s3-maven-cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: .test-work/maven-cache
+        key: ${{ runner.os }}-goldenhoop-fixture-maven-v1-${{ hashFiles('images/languages/Dockerfile') }}
+        restore-keys: ${{ runner.os }}-goldenhoop-fixture-maven-v1-
+    - name: Build the disposable six-language fixture
+      if: ${{ inputs.variant == 'storage-contract-api-s3' }}
+      shell: bash
+      env:
+        MAVEN_CACHE_HIT: ${{ steps.storage-contract-api-s3-maven-cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        mkdir -p .test-work/maven-cache
+        options=(--build-context maven_seed=.test-work/maven-cache)
+        if [[ "$MAVEN_CACHE_HIT" == true ]]; then
+          test -s .test-work/maven-cache/cache.tar
+          options+=(--build-arg MAVEN_OFFLINE=1)
+        fi
+        docker build "${options[@]}" -f images/languages/Dockerfile -t goldenhoop-languages-fixture:test .
+        docker build "${options[@]}" -f images/languages/Dockerfile --target maven-cache-export --output type=local,dest=.test-work/maven-cache-export .
+        mv .test-work/maven-cache-export/cache.tar .test-work/maven-cache/cache.tar
+        rmdir .test-work/maven-cache-export
+    - name: Save public Maven dependencies before runtime tests
+      if: ${{ inputs.variant == 'storage-contract-api-s3' && (steps.storage-contract-api-s3-maven-cache.outputs.cache-hit != 'true') }}
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: .test-work/maven-cache
+        key: ${{ steps.storage-contract-api-s3-maven-cache.outputs.cache-primary-key }}
+    - run: docker pull rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
+      if: ${{ inputs.variant == 'storage-contract-api-s3' }}
+      shell: bash
+    - name: Exercise S3-backed API, clients and actual worker crashes
+      if: ${{ inputs.variant == 'storage-contract-api-s3' }}
+      env:
+        GOLDENHOOP_TEST_BACKEND_DIAGNOSTICS: '1'
+      run: python -B tests/api_contract.py --binary target/debug/goldenhoopd --rust-client target/debug/examples/sdk_contract --cli target/debug/goldenhoop
+        --artifact-backend s3 --remove-artifact-fixture-image --runtime runc --kernel-image goldenhoop-languages-fixture:test --code-languages
+        python java go typescript bash javascript --context-startup-observations --work-dir .test-work --output evidence/api-s3.json
+      shell: bash
+    - name: Verify all owned test resources are absent
+      if: ${{ inputs.variant == 'storage-contract-api-s3' && (always()) }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        remaining=$(docker ps -a --filter label=dev.goldenhoop.installation --format '{{.ID}}')
+        test -z "$remaining"
+        remaining=$(docker volume ls --filter label=dev.goldenhoop.installation --format '{{.Name}}')
+        test -z "$remaining"
+        if docker image inspect goldenhoop-languages-fixture:test >/dev/null 2>&1; then
+          label=$(docker image inspect goldenhoop-languages-fixture:test --format '{{index .Config.Labels "dev.goldenhoop.fixture"}}')
+          test "$label" = languages-interop
+          remaining=$(docker ps -a --filter ancestor=goldenhoop-languages-fixture:test --format '{{.ID}}')
+          test -z "$remaining"
+          docker image rm goldenhoop-languages-fixture:test
+        fi
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: ${{ inputs.variant == 'storage-contract-api-s3' && (always()) }}
+      with:
+        name: api-s3
+        path: evidence/
+    - name: Build the worker and agent from this checkout and pull the fixtures
+      if: ${{ inputs.variant == 'storage-contract-postgres-s3-recovery' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        cargo build --locked -p goldenhoop-control --features postgres-metadata --bin goldenhoopd
+        docker pull postgres:17-bookworm
+        docker pull rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
+        agent="goldenhoop-storage-agent:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        docker build --build-arg VALIDATE_WORKSPACE=0 --label "dev.goldenhoop.test=$agent" \
+          -f images/agent/Dockerfile -t "$agent" .
+        printf 'TEST_AGENT=%s\nTEST_AGENT_TAG=%s\n' "$(docker image inspect --format '{{.Id}}' "$agent")" "$agent" >> "$GITHUB_ENV"
+        docker pull debian:bookworm-slim
+    - name: Restore a backup and check replay, retained bytes and cleanup
+      if: ${{ inputs.variant == 'storage-contract-postgres-s3-recovery' }}
+      run: python3 -B tests/postgres_metadata_contract.py --binary target/debug/goldenhoopd --work-dir .test-work --image debian:bookworm-slim
+        --agent-image "$TEST_AGENT" --recovery
+      shell: bash
+    - name: Verify cleanup of the recovery fixture
+      if: ${{ inputs.variant == 'storage-contract-postgres-s3-recovery' && (always()) }}
+      run: |
+        set -euo pipefail
+        test -z "$(docker ps -aq --filter label=dev.goldenhoop.installation)"
+        test -z "$(docker ps -aq --filter label=dev.goldenhoop.test-postgres)"
+        test -z "$(docker volume ls -q --filter label=dev.goldenhoop.installation)"
+        if [[ -n "${TEST_AGENT_TAG:-}" ]]; then
+          [[ "$(docker image inspect --format '{{index .Config.Labels "dev.goldenhoop.test"}}' "$TEST_AGENT_TAG")" == "$TEST_AGENT_TAG" ]]
+          docker image rm "$TEST_AGENT_TAG"
+        fi
+      shell: bash

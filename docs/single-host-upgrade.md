@@ -74,11 +74,8 @@ served bytes, and an old create request that returns its original identity
 without allocating a runtime. A new command for the collected sandbox
 must be refused. A fresh sandbox must run and collect on the candidate.
 
-Run this case independently while developing the install:
-
-```sh
-gh workflow run focused-checks.yml --ref <candidate> -f area=host -f case=upgrade
-```
+A PR affecting the upgrade path runs the installed upgrade check
+automatically. Open the PR's checks to find its same-run receipt.
 
 The receipt covers the SQLite/local artifact installation. Actual volume
 backing preservation through a native version change and Kubernetes

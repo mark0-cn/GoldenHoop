@@ -1,0 +1,65 @@
+name: Build shared Firecracker test assets
+description: Build the candidate binaries and isolated guest and inspector images once
+runs:
+  using: composite
+  steps:
+    - name: Allocate an owned asset directory
+      id: directory
+      shell: bash
+      run: bash scripts/ci_guest_assets.sh directory
+    - uses: ./.github/actions/setup-rust
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      with:
+        key: ci-guest-assets
+    - name: Build the binaries used by the guest matrix
+      shell: bash
+      env:
+        CARGO_BUILD_JOBS: '2'
+        CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+        CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
+      run: cargo build --locked --release -p goldenhoop-firecracker -p goldenhoop-control -p goldenhoop-cli -p goldenhoop-images
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+    - name: Build the pinned guest
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: .
+        file: images/agent/Dockerfile
+        target: microvm-rootfs
+        build-args: VALIDATE_WORKSPACE=0
+        load: true
+        tags: ${{ env.CI_GUEST_IMAGE }}
+        labels: |
+          dev.goldenhoop.task=m4-guest
+          dev.goldenhoop.run=${{ env.CI_GUEST_OWNER }}
+        cache-from: type=gha,scope=goldenhoop-m4-coldboot-guest-v1
+        cache-to: type=gha,scope=goldenhoop-m4-coldboot-guest-v1,mode=max,timeout=2m,ignore-error=true
+    - name: Build the pinned inspector
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: .
+        file: images/agent/Dockerfile
+        target: image-builder
+        build-args: VALIDATE_WORKSPACE=0
+        load: true
+        tags: ${{ env.CI_INSPECTOR_IMAGE }}
+        labels: |
+          dev.goldenhoop.task=m4-image-builder-fixture
+          dev.goldenhoop.owner=${{ env.CI_GUEST_OWNER }}
+        cache-from: |
+          type=gha,scope=goldenhoop-m4-coldboot-guest-v1
+          type=gha,scope=goldenhoop-m4-coldboot-inspector-v1
+        cache-to: type=gha,scope=goldenhoop-m4-coldboot-inspector-v1,mode=max,timeout=2m,ignore-error=true
+    - name: Pack and checksum the shared assets
+      shell: bash
+      run: bash scripts/ci_guest_assets.sh pack
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: ci-guest-assets-${{ github.run_attempt }}
+        path: ${{ steps.directory.outputs.path }}/*
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 1
+    - name: Remove the assets from the builder
+      if: always()
+      shell: bash
+      run: bash scripts/ci_guest_assets.sh clean

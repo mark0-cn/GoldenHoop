@@ -231,7 +231,7 @@ def tracked_sources():
             "tests/api_contract.py", "tests/artifact_contract.py", "tests/postgres_metadata_contract.py",
             "tests/kubernetes_postgres_contract.py", "tests/kubernetes_gvisor_stage.py",
             "tests/kubernetes_stage_csi.py", "tests/kubernetes_bundle.py",
-            ".github/workflows/kubernetes-gvisor-stage.yml", ".github/workflows/kubernetes-installation.yml"]
+            ".github/actions/ci-cluster/action.yml", ".github/actions/ci-installation/action.yml"]
     names = call(args, timeout=60).split("\0")
     return {name: digest_file(SOURCE / name) for name in names if name}
 

@@ -17,7 +17,9 @@ concurrency:
 
 jobs:
   publish:
-    if: github.repository == 'mark0-cn/GoldenHoop' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'mark0-cn/GoldenHoop' && github.ref == 'refs/heads/main' &&
+      github.actor == 'github-actions[bot]' && vars.PYPI_PUBLISH == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: pypi
@@ -26,6 +28,9 @@ jobs:
       attestations: read
       id-token: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Verify the published wheel and check for an existing upload
         id: verify
         shell: bash
@@ -38,24 +43,8 @@ jobs:
           scratch=$(mktemp -d "$GITHUB_WORKSPACE/.gh-pypi.XXXXXXXX")
           echo "GH_PYPI_SCRATCH=$scratch" >> "$GITHUB_ENV"
           mkdir "$scratch/dist"
-          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft | grep -Fx false
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$scratch" \
-            --pattern GOLDENHOOP-RELEASE.json --pattern 'goldenhoop-*.whl'
+          bash scripts/ci_published_release.sh "$scratch" --pattern 'goldenhoop-*.whl' >/dev/null
           manifest="$scratch/GOLDENHOOP-RELEASE.json"
-          revision=$(jq -er --arg tag "$RELEASE_TAG" --arg repo "$GITHUB_REPOSITORY" \
-            'select(.format == 2 and .tag == $tag and .repository == $repo) | .source_commit' "$manifest")
-          base=$(jq -er '.base_commit // .source_commit' "$manifest")
-          approval=$(jq -er '.approval_commit // .base_commit // .source_commit' "$manifest")
-          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$base" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$approval" =~ ^[0-9a-f]{40}$ ]]
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq '.object | select(.type == "commit") | .sha')" = "$revision"
-          if [[ "$base" != "$revision" ]]; then
-            test "$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$revision" --jq '[.parents[].sha] | join(",")')" = "$base"
-          fi
-          gh attestation verify "$manifest" --repo "$GITHUB_REPOSITORY" \
-            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-linux.yml" \
-            --signer-digest "$approval" --source-ref refs/heads/main --source-digest "$approval"
           shopt -s nullglob
           wheels=("$scratch"/goldenhoop-*.whl)
           test "${#wheels[@]}" = 1

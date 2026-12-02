@@ -6,6 +6,9 @@ The old Alpha downloads have been withdrawn. Future releases start in
 [GitHub Actions](development/release.md#start-a-release) with a version number
 and run acceptance on the exact candidate before tagging.
 
+[CI](development/verification.md) selects affected checks automatically for
+PRs. A weekly run covers the deeper runtime and Kubernetes matrix.
+
 | Area | Historical acceptance result |
 | --- | --- |
 | Local workloads | [M3](https://github.com/mark0-cn/GoldenHoop/blob/dd52799debc599c98d040f22080080a898cf4158/docs/evidence/m3-native-45839996451-archive.json) passed the tested Docker runc and gVisor profiles and S3-compatible storage contracts. |

@@ -37,14 +37,10 @@ matching tag and draft. Stable versions from `1.0.0` on also require
 
 Set only the repository variables for the registries you intend to use.
 Each publisher checks the tag, signed release manifest and exact artifact
-before uploading. Outcomes appear in their own jobs or workflow runs.
-To retry a registry without running M6 again:
-
-```sh
-gh workflow run publish-agent-dockerhub.yml --ref main -f tag=<tag>
-gh workflow run publish-python.yml --ref main -f tag=<tag>
-gh workflow run publish-rust.yml --ref main -f tag=<tag>
-```
+before uploading. Docker Hub and crates.io appear as separate jobs in
+**Release**. PyPI runs in its bound workflow after GitHub publishes the
+release. Retry a failed publisher from its own run or job; acceptance
+does not need to run again.
 
 ## What release acceptance verifies
 
@@ -78,40 +74,17 @@ The release candidate must satisfy the [project design](../design.md) and
 the [release gates](../roadmap.md#v10-gates), including the
 [retained cluster coverage](verification.md#retained-acceptance-by-milestone)
 on the exact candidate revision.
-Run the retained stage only for acceptance; use the affected fixture
-while developing individual features.
+PRs that change the installation or upgrade paths automatically run the
+affected cases. Changes to the CI test catalog or shared recipes also
+run a full package audit with publishing disabled.
 
-To verify packages on a branch without promoting a release, select the
-`release` suite in **Acceptance**:
-
-```sh
-gh workflow run stage-acceptance.yml --ref <candidate-branch> -f suite=release
-```
-
-Require the `release-acceptance-report` from the same run and attempt, with
-`result: passed`, the exact candidate `source_commit`, both archive
-digests and no failures. The runtime and cluster verifiers download only
-their own reports. The fresh single-host install, benchmark and populated
-upgrade share one host archive. The separately built Kubernetes and native
-archive feeds the four Kubernetes workload jobs and both installed native KVM
-jobs independently; those jobs do not wait for each other. The final
-verifier rehashes both archives, their individual members and the source
-inputs. If a candidate changes or an attempt has mixed evidence, start a
-fresh stage run for the candidate. A successful individual job is not a
-combined result.
-
-While developing an installation or expiry fix for either Firecracker
-path, use the focused packaged check. It builds one exact archive and
-runs only the native supervisor upgrade and Kubernetes Firecracker gates.
-Push a candidate under `codex/m6-firecracker-*` to trigger it, or dispatch
-it after the workflow is present on the default branch:
-
-```sh
-gh workflow run focused-checks.yml --ref <candidate-branch> -f area=firecracker-install -f case=packaged
-```
-
-The focused run deliberately emits no combined stage report. A repaired
-candidate still needs the full release acceptance before it can ship.
+Require the `release-acceptance-report` from the same run and attempt,
+with `result: passed`, the exact candidate `source_commit`, both archive
+digests and no failures. The fresh single-host install, benchmark and
+populated upgrade share one host archive. The Kubernetes and native
+installation cases use a separate archive built once in the same run.
+The verifier rehashes both archives, their members and the source inputs.
+An individual passing job is insufficient evidence for release.
 
 Use the report's version, revision and exact archive digests in the
 release notes and asset manifest. Publish the two tested archive files and
@@ -149,14 +122,14 @@ the checksummed release.
 | Release provenance | Publish versioned artifacts, their digests, source revision, release notes and the successful gate report. Verify clean installation and the documented upgrade against those exact artifacts. |
 
 The [single-host installation](../single-host-installation.md) documents the
-SQLite and gVisor package. The `single-host-install` workflow checks an
+SQLite and gVisor package. The single-host installation case checks an
 installed copy of the checksummed candidate archive. An API-only smoke
 result does not satisfy the workload or upgrade requirements.
 The [installed gVisor benchmark](../lifecycle-benchmark.md) records the
 separate create, readiness, command and collection timings on that copy.
 The [Kubernetes installation guide](../kubernetes-installation.md) gives
 the order for applying verified, scoped components from a candidate
-archive. The package workflow verifies the administrative foundation.
+archive. The package checks verify the administrative foundation.
 It also installs the same archive on four fresh clusters with PostgreSQL
 and S3: gVisor lifecycle, gVisor CSI, Kata QEMU and native Firecracker.
 Require a same-run package digest, all four workload receipts, the
@@ -168,7 +141,7 @@ hardware use.
 The [offline upgrade preparation](../single-host-upgrade.md) checks the
 SQLite copy and original identity before a live upgrade. It is separate
 from the installed upgrade and actual data preservation gate. The
-`single-host-version-upgrade` workflow exercises the populated SQLite and
+`single-host-version-upgrade` receipt records a check of the populated SQLite and
 gVisor package with a pinned earlier binary and a bounded rollback before
 new API admissions. Native backing bytes and release-version provenance
 require their own observations.
@@ -178,22 +151,14 @@ provides the mount namespace ownership and explicit retirement path. Its
 independent fixture exercises the real systemd descriptor store and a
 private kernel mount. The release gate still requires the same lifecycle
 with a real volume-bearing KVM VM and original native leases.
-Run that hardware case separately while developing the installation:
-
-```sh
-gh workflow run focused-checks.yml --ref <candidate-branch> -f area=firecracker-install -f case=volumes
-```
+A PR changing the native service or its installed volume path runs the affected hardware case automatically.
 
 Require the `firecracker-installed-native-volumes` receipt with the
 candidate's source hashes, original namespace and mount IDs after
 manager recovery, continued guest I/O, closed original mount leases,
 actual descriptor removal and complete fixture collection.
 
-For the [stopped supervisor upgrade](../firecracker-installation.md#upgrade-the-installed-supervisor):
-
-```sh
-gh workflow run focused-checks.yml --ref <candidate-branch> -f area=firecracker-install -f case=upgrade
-```
+For the [stopped supervisor upgrade](../firecracker-installation.md#upgrade-the-installed-supervisor):, check the native upgrade job on the PR.
 
 Require `firecracker-installed-supervisor-upgrade` on the candidate branch.
 It builds the earlier and candidate supervisor from their exact revisions.

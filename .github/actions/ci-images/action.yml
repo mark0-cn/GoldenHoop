@@ -1,0 +1,502 @@
+name: GoldenHoop images checks
+description: GoldenHoop images checks
+inputs:
+  variant:
+    description: Test recipe from the CI plan
+    required: true
+  params:
+    description: Recipe options in JSON
+    default: '{}'
+  options:
+    description: Matrix parameters in JSON
+    default: '{}'
+runs:
+  using: composite
+  steps:
+    - name: Set inputs for image-prepare
+      if: ${{ inputs.variant == 'image-prepare' }}
+      shell: bash
+      env:
+        GH_IMAGE_OWNER: image-prepare-${{ github.run_id }}-${{ github.run_attempt }}
+        GH_HOST_IMAGE: goldenhoop-image-host:${{ github.run_id }}-${{ github.run_attempt }}
+        GH_BUILDER_IMAGE: goldenhoop-image-builder:${{ github.run_id }}-${{ github.run_attempt }}
+        GH_TRACE_ROOT: /var/lib/gh-runsc-${{ github.run_id }}-${{ github.run_attempt }}
+      run: |
+        printf '%s=%s\n'  \
+          'GH_IMAGE_OWNER' "$GH_IMAGE_OWNER" \
+          'GH_HOST_IMAGE' "$GH_HOST_IMAGE" \
+          'GH_BUILDER_IMAGE' "$GH_BUILDER_IMAGE" \
+          'GH_TRACE_ROOT' "$GH_TRACE_ROOT" >> "$GITHUB_ENV"
+    - name: Set inputs for image-recovery
+      if: ${{ inputs.variant == 'image-recovery' }}
+      shell: bash
+      env:
+        GH_IMAGE_OWNER: image-recovery-${{ github.run_id }}-${{ github.run_attempt }}
+        GH_HOST_IMAGE: goldenhoop-image-recovery-host:${{ github.run_id }}-${{ github.run_attempt }}
+        GH_BUILDER_IMAGE: goldenhoop-image-recovery-builder:${{ github.run_id }}-${{ github.run_attempt }}
+        GH_PROXY_IMAGE: goldenhoop-image-recovery-proxy:${{ github.run_id }}-${{ github.run_attempt }}
+      run: |
+        printf '%s=%s\n'  \
+          'GH_IMAGE_OWNER' "$GH_IMAGE_OWNER" \
+          'GH_HOST_IMAGE' "$GH_HOST_IMAGE" \
+          'GH_BUILDER_IMAGE' "$GH_BUILDER_IMAGE" \
+          'GH_PROXY_IMAGE' "$GH_PROXY_IMAGE" >> "$GITHUB_ENV"
+    - name: Set inputs for image-prepared-guest
+      if: ${{ inputs.variant == 'image-prepared-guest' }}
+      shell: bash
+      env:
+        CARGO_BUILD_JOBS: 2
+        CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+        CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
+        GH_IMAGE_OWNER: image-guest-${{ github.run_id }}-${{ github.run_attempt }}
+        GH_HOST_IMAGE: goldenhoop-image-host:${{ github.run_id }}-${{ github.run_attempt }}
+        GH_BUILDER_IMAGE: goldenhoop-image-builder:${{ github.run_id }}-${{ github.run_attempt }}
+        GH_SOURCE_BASE: goldenhoop-image-guest-source:${{ github.run_id }}-${{ github.run_attempt }}
+      run: |
+        printf '%s=%s\n'  \
+          'CARGO_BUILD_JOBS' "$CARGO_BUILD_JOBS" \
+          'CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS' "$CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS" \
+          'CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS' "$CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS" \
+          'GH_IMAGE_OWNER' "$GH_IMAGE_OWNER" \
+          'GH_HOST_IMAGE' "$GH_HOST_IMAGE" \
+          'GH_BUILDER_IMAGE' "$GH_BUILDER_IMAGE" \
+          'GH_SOURCE_BASE' "$GH_SOURCE_BASE" >> "$GITHUB_ENV"
+    - name: Set inputs for rootfs-inspection
+      if: ${{ inputs.variant == 'rootfs-inspection' }}
+      shell: bash
+      env:
+        GH_BUILDER_OWNER: rootfs-inspection-${{ github.run_id }}-${{ github.run_attempt }}
+        GH_BUILDER_IMAGE: goldenhoop-rootfs-inspector:${{ github.run_id }}-${{ github.run_attempt }}
+        GH_PREFLIGHT_IMAGE: goldenhoop-rootfs-preflight:${{ github.run_id }}-${{ github.run_attempt }}
+      run: |
+        printf '%s=%s\n'  \
+          'GH_BUILDER_OWNER' "$GH_BUILDER_OWNER" \
+          'GH_BUILDER_IMAGE' "$GH_BUILDER_IMAGE" \
+          'GH_PREFLIGHT_IMAGE' "$GH_PREFLIGHT_IMAGE" >> "$GITHUB_ENV"
+    - name: Set inputs for firecracker-rootfs-barrier
+      if: ${{ inputs.variant == 'firecracker-rootfs-barrier' }}
+      shell: bash
+      env:
+        CARGO_BUILD_JOBS: 2
+        CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+        CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
+        M4_IMAGE: goldenhoop-rootfs-barrier-guest:${{ github.run_id }}-${{ github.run_attempt }}
+        M4_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
+        M4_INSPECTOR: goldenhoop-rootfs-barrier-inspector:${{ github.run_id }}-${{ github.run_attempt }}
+      run: |
+        printf '%s=%s\n'  \
+          'CARGO_BUILD_JOBS' "$CARGO_BUILD_JOBS" \
+          'CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS' "$CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS" \
+          'CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS' "$CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS" \
+          'M4_IMAGE' "$M4_IMAGE" \
+          'M4_OWNER' "$M4_OWNER" \
+          'M4_INSPECTOR' "$M4_INSPECTOR" >> "$GITHUB_ENV"
+    - name: Set inputs for firecracker-rootfs-coldboot
+      if: ${{ inputs.variant == 'firecracker-rootfs-coldboot' }}
+      shell: bash
+      env:
+        CARGO_BUILD_JOBS: 2
+        CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+        CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
+        M4_IMAGE: goldenhoop-rootfs-coldboot-guest:${{ github.run_id }}-${{ github.run_attempt }}
+        M4_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
+        M4_INSPECTOR: goldenhoop-rootfs-coldboot-inspector:${{ github.run_id }}-${{ github.run_attempt }}
+      run: |
+        printf '%s=%s\n'  \
+          'CARGO_BUILD_JOBS' "$CARGO_BUILD_JOBS" \
+          'CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS' "$CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS" \
+          'CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS' "$CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS" \
+          'M4_IMAGE' "$M4_IMAGE" \
+          'M4_OWNER' "$M4_OWNER" \
+          'M4_INSPECTOR' "$M4_INSPECTOR" >> "$GITHUB_ENV"
+    - name: Set inputs for firecracker-rootfs-producer
+      if: ${{ inputs.variant == 'firecracker-rootfs-producer' }}
+      shell: bash
+      env:
+        CARGO_BUILD_JOBS: 2
+        CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+        CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
+        M4_IMAGE: goldenhoop-rootfs-producer-guest:${{ github.run_id }}-${{ github.run_attempt }}
+        M4_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
+        M4_INSPECTOR: goldenhoop-rootfs-producer-inspector:${{ github.run_id }}-${{ github.run_attempt }}
+      run: |
+        printf '%s=%s\n'  \
+          'CARGO_BUILD_JOBS' "$CARGO_BUILD_JOBS" \
+          'CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS' "$CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS" \
+          'CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS' "$CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS" \
+          'M4_IMAGE' "$M4_IMAGE" \
+          'M4_OWNER' "$M4_OWNER" \
+          'M4_INSPECTOR' "$M4_INSPECTOR" >> "$GITHUB_ENV"
+    - name: Set inputs for firecracker-rootfs-inspector-parent
+      if: ${{ inputs.variant == 'firecracker-rootfs-inspector-parent' }}
+      shell: bash
+      env:
+        CARGO_BUILD_JOBS: 2
+        CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+        CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
+        M4_IMAGE: goldenhoop-rootfs-inspector-parent-guest:${{ github.run_id }}-${{ github.run_attempt }}
+        M4_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
+        M4_INSPECTOR: goldenhoop-rootfs-inspector-parent-inspector:${{ github.run_id }}-${{ github.run_attempt }}
+      run: |
+        printf '%s=%s\n'  \
+          'CARGO_BUILD_JOBS' "$CARGO_BUILD_JOBS" \
+          'CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS' "$CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS" \
+          'CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS' "$CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS" \
+          'M4_IMAGE' "$M4_IMAGE" \
+          'M4_OWNER' "$M4_OWNER" \
+          'M4_INSPECTOR' "$M4_INSPECTOR" >> "$GITHUB_ENV"
+    - uses: ./.github/actions/setup-rust
+      if: ${{ contains(fromJSON('["image-prepared-guest","firecracker-rootfs-barrier","firecracker-rootfs-coldboot","firecracker-rootfs-producer","firecracker-rootfs-inspector-parent"]'),
+        inputs.variant) }}
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      if: ${{ inputs.variant == 'image-prepared-guest' }}
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      if: ${{ contains(fromJSON('["firecracker-rootfs-barrier","firecracker-rootfs-coldboot","firecracker-rootfs-producer","firecracker-rootfs-inspector-parent"]'),
+        inputs.variant) }}
+      with:
+        cache-on-failure: true
+    - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+      with:
+        python-version: '3.11'
+    - name: Install gVisor on this disposable runner
+      if: ${{ inputs.variant == 'image-prepare' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        scratch=$(mktemp -d)
+        trap 'rm -rf "$scratch"' EXIT
+        base="https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)"
+        cd "$scratch"
+        curl --fail --location --retry 3 "$base/gvisor.tar.zstd" -o gvisor.tar.zstd
+        curl --fail --location --retry 3 "$base/gvisor.tar.zstd.sha512" -o gvisor.tar.zstd.sha512
+        sha512sum -c gvisor.tar.zstd.sha512
+        sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
+        sudo mkdir -m 0700 "$GH_TRACE_ROOT"
+        printf '%s\n' "$GITHUB_SHA" | sudo tee "$GH_TRACE_ROOT/source-commit" >/dev/null
+        sudo /usr/local/bin/runsc install -- --debug --strace --strace-syscalls=openat,openat2,newfstatat,statx,fstat,statfs,fstatfs,fchown,fchownat,chmod,fchmod,fchmodat,utimensat,fsync,fdatasync,mkdir,mkdirat,renameat,renameat2,readlink,readlinkat,symlinkat,link,linkat,unlink,unlinkat,lseek,ftruncate,copy_file_range,sendfile,getcwd,fcntl,execve,clone,clone3,setxattr --debug-log="$GH_TRACE_ROOT/trace.%ID%.%TIMESTAMP%.%COMMAND%.log"
+        sudo systemctl reload docker
+        runsc --version
+        docker version
+    - name: Build the actual trusted host service and static converter
+      if: ${{ inputs.variant == 'image-prepare' }}
+      run: |
+        docker build --build-arg VALIDATE_WORKSPACE=0 --label dev.goldenhoop.task=m4-image-source-export-fixture --label dev.goldenhoop.owner="$GH_IMAGE_OWNER" --tag "$GH_HOST_IMAGE" --file images/host/Dockerfile .
+        docker build --build-arg VALIDATE_WORKSPACE=0 --target image-builder --label dev.goldenhoop.task=m4-image-builder-fixture --label dev.goldenhoop.owner="$GH_IMAGE_OWNER" --tag "$GH_BUILDER_IMAGE" --file images/agent/Dockerfile .
+      shell: bash
+    - name: Require actual default-runsc image preparation and collection
+      if: ${{ inputs.variant == 'image-prepare' }}
+      run: python -B tests/image_prepare_contract.py --source-commit "$GITHUB_SHA" --image "$GH_HOST_IMAGE" --image-owner "$GH_IMAGE_OWNER" --builder-image
+        "$GH_BUILDER_IMAGE" --builder-owner "$GH_IMAGE_OWNER" --remove-image --output evidence/image-prepare-runsc.json
+      shell: bash
+    - name: Retain bounded actual file-syscall diagnostics and collect fenced logs
+      if: ${{ inputs.variant == 'image-prepare' && (always()) }}
+      run: sudo -n "$pythonLocation/bin/python3" -B tests/runsc_trace_contract.py --root "$GH_TRACE_ROOT" --source-commit "$GITHUB_SHA" --primary-report
+        "$PWD/evidence/image-prepare-runsc.json" --output "$PWD/evidence/image-prepare-runsc-trace.json"
+      shell: bash
+    - name: Collect exact owned images and confirm absence
+      if: ${{ inputs.variant == 'image-prepare' && (always()) }}
+      shell: python
+      run: |
+        import json, os, subprocess
+        for image in [os.environ['GH_HOST_IMAGE'], os.environ['GH_BUILDER_IMAGE']]:
+            def listed():
+                return subprocess.check_output(['docker','image','ls','--quiet','--filter','reference='+image]).strip()
+            if listed():
+                observed=json.loads(subprocess.check_output(['docker','image','inspect',image]))[0]
+                assert observed['Config']['Labels']['dev.goldenhoop.owner']==os.environ['GH_IMAGE_OWNER']
+                subprocess.run(['docker','image','rm',image],check=True)
+            assert not listed()
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: ${{ inputs.variant == 'image-prepare' && (always()) }}
+      with:
+        name: image-prepare-runsc
+        path: evidence/*.json
+        if-no-files-found: error
+    - name: Install the actual gVisor runtime on this disposable runner
+      if: ${{ inputs.variant == 'image-recovery' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        scratch=$(mktemp -d)
+        trap 'rm -rf "$scratch"' EXIT
+        base="https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)"
+        cd "$scratch"
+        curl --fail --location --retry 3 "$base/gvisor.tar.zstd" -o gvisor.tar.zstd
+        curl --fail --location --retry 3 "$base/gvisor.tar.zstd.sha512" -o gvisor.tar.zstd.sha512
+        sha512sum -c gvisor.tar.zstd.sha512
+        sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
+        sudo /usr/local/bin/runsc install
+        sudo systemctl reload docker
+        runsc --version
+        docker version
+    - name: Build the exact Rust host, converter and trusted Python fault fixture
+      if: ${{ inputs.variant == 'image-recovery' }}
+      run: |
+        docker build --build-arg VALIDATE_WORKSPACE=0 --label dev.goldenhoop.task=m4-image-source-export-fixture --label dev.goldenhoop.owner="$GH_IMAGE_OWNER" --tag "$GH_HOST_IMAGE" --file images/host/Dockerfile .
+        docker build --build-arg VALIDATE_WORKSPACE=0 --target image-builder --label dev.goldenhoop.task=m4-image-builder-fixture --label dev.goldenhoop.owner="$GH_IMAGE_OWNER" --tag "$GH_BUILDER_IMAGE" --file images/agent/Dockerfile .
+        docker build --build-arg VALIDATE_WORKSPACE=0 --target agent-base --label dev.goldenhoop.task=m4-image-fault-proxy-fixture --label dev.goldenhoop.owner="$GH_IMAGE_OWNER" --tag "$GH_PROXY_IMAGE" --file images/agent/Dockerfile .
+      shell: bash
+    - name: Require actual default-runsc same-generation crash recovery and collection
+      if: ${{ inputs.variant == 'image-recovery' }}
+      run: python -B tests/image_recovery_contract.py --source-commit "$GITHUB_SHA" --image "$GH_HOST_IMAGE" --image-owner "$GH_IMAGE_OWNER" --builder-image
+        "$GH_BUILDER_IMAGE" --builder-owner "$GH_IMAGE_OWNER" --proxy-image "$GH_PROXY_IMAGE" --remove-image --output evidence/image-recovery-runsc.json
+      shell: bash
+    - name: Collect exact owned fixture tags and confirm absence
+      if: ${{ inputs.variant == 'image-recovery' && (always()) }}
+      shell: python
+      run: |
+        import json, os, subprocess
+        for image in [os.environ['GH_HOST_IMAGE'], os.environ['GH_BUILDER_IMAGE'], os.environ['GH_PROXY_IMAGE']]:
+            def listed():
+                return subprocess.check_output(['docker','image','ls','--quiet','--filter','reference='+image]).strip()
+            if listed():
+                observed=json.loads(subprocess.check_output(['docker','image','inspect',image]))[0]
+                assert observed['Config']['Labels']['dev.goldenhoop.owner']==os.environ['GH_IMAGE_OWNER']
+                subprocess.run(['docker','image','rm',image],check=True)
+            assert not listed()
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: ${{ inputs.variant == 'image-recovery' && (always()) }}
+      with:
+        name: image-recovery-runsc
+        path: evidence/*.json
+        if-no-files-found: error
+    - name: Install gVisor on this disposable runner
+      if: ${{ inputs.variant == 'image-prepared-guest' }}
+      uses: ./.github/actions/setup-runsc
+    - name: Build the actual checked native Rust host
+      if: ${{ inputs.variant == 'image-prepared-guest' }}
+      run: cargo build --locked --release -p goldenhoop-firecracker
+      shell: bash
+    - name: Build the trusted parent converter and workload fixture base
+      if: ${{ inputs.variant == 'image-prepared-guest' }}
+      run: |
+        docker build --build-arg VALIDATE_WORKSPACE=0 --label dev.goldenhoop.task=m4-image-source-export-fixture --label dev.goldenhoop.owner="$GH_IMAGE_OWNER" --tag "$GH_HOST_IMAGE" --file images/host/Dockerfile .
+        docker build --build-arg VALIDATE_WORKSPACE=0 --target image-builder --label dev.goldenhoop.task=m4-image-builder-fixture --label dev.goldenhoop.owner="$GH_IMAGE_OWNER" --tag "$GH_BUILDER_IMAGE" --file images/agent/Dockerfile .
+        docker build --build-arg VALIDATE_WORKSPACE=0 --target agent-base --label dev.goldenhoop.task=m4-image-guest-source-fixture --label dev.goldenhoop.owner="$GH_IMAGE_OWNER" --tag "$GH_SOURCE_BASE" --file images/agent/Dockerfile .
+      shell: bash
+    - name: Require default-runsc conversion and actual jailed execution of that disk
+      if: ${{ inputs.variant == 'image-prepared-guest' }}
+      run: sudo -n "$pythonLocation/bin/python3" -B tests/image_prepared_guest_contract.py --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker"
+        --image "$GH_HOST_IMAGE" --image-owner "$GH_IMAGE_OWNER" --builder-image "$GH_BUILDER_IMAGE" --builder-owner "$GH_IMAGE_OWNER" --source-base-image
+        "$GH_SOURCE_BASE" --source-base-owner "$GH_IMAGE_OWNER" --remove-image --output "$PWD/evidence/image-prepared-guest.json"
+      shell: bash
+    - name: Collect only exact owned build images and confirm absence
+      if: ${{ inputs.variant == 'image-prepared-guest' && (always()) }}
+      shell: python
+      run: |
+        import json, os, subprocess
+        for key, task in [('GH_HOST_IMAGE','m4-image-source-export-fixture'), ('GH_BUILDER_IMAGE','m4-image-builder-fixture'), ('GH_SOURCE_BASE','m4-image-guest-source-fixture')]:
+            image = os.environ[key]
+            def listed():
+                return subprocess.check_output(['docker','image','ls','--quiet','--filter','reference='+image]).strip()
+            if listed():
+                observed=json.loads(subprocess.check_output(['docker','image','inspect',image]))[0]
+                assert observed['Config']['Labels']['dev.goldenhoop.owner']==os.environ['GH_IMAGE_OWNER']
+                assert observed['Config']['Labels']['dev.goldenhoop.task']==task
+                subprocess.run(['docker','image','rm',image],check=True)
+            assert not listed()
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: ${{ inputs.variant == 'image-prepared-guest' && (always()) }}
+      with:
+        name: image-prepared-guest
+        path: evidence/*.json
+        if-no-files-found: error
+    - name: Install the production isolation runtime on this disposable runner
+      if: ${{ inputs.variant == 'rootfs-inspection' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        scratch=$(mktemp -d)
+        trap 'rm -rf "$scratch"' EXIT
+        base="https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)"
+        cd "$scratch"
+        curl --fail --location --retry 3 "$base/gvisor.tar.zstd" -o gvisor.tar.zstd
+        curl --fail --location --retry 3 "$base/gvisor.tar.zstd.sha512" -o gvisor.tar.zstd.sha512
+        sha512sum -c gvisor.tar.zstd.sha512
+        sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
+        sudo /usr/local/bin/runsc install
+        sudo systemctl reload docker
+        runsc --version
+        echo "GH_TEST_OWNER=$(python -c 'import uuid; print(uuid.uuid4().hex)')" >> "$GITHUB_ENV"
+    - name: Verify actual placement, host limits and private transport before compilation
+      if: ${{ inputs.variant == 'rootfs-inspection' }}
+      run: |
+        docker build --label dev.goldenhoop.task=m4-image-builder-fixture --label dev.goldenhoop.owner="$GH_BUILDER_OWNER" --tag "$GH_PREFLIGHT_IMAGE" --file tests/fixtures/rootfs-preflight.Dockerfile .
+        python -B tests/rootfs_inspection_contract.py --preflight --source-commit "$GITHUB_SHA" --owner "$GH_TEST_OWNER" --image "$GH_PREFLIGHT_IMAGE" --image-owner "$GH_BUILDER_OWNER" --remove-image --output evidence/rootfs-inspection-preflight.json
+      shell: bash
+    - name: Build the source-frozen static Rust inspector and pinned guest assets
+      if: ${{ inputs.variant == 'rootfs-inspection' }}
+      run: docker build --build-arg VALIDATE_WORKSPACE=0 --target image-builder --label dev.goldenhoop.task=m4-image-builder-fixture --label dev.goldenhoop.owner="$GH_BUILDER_OWNER"
+        --tag "$GH_BUILDER_IMAGE" --file images/agent/Dockerfile .
+      shell: bash
+    - name: Inspect actual ext4 under runsc with physical host limit observations
+      if: ${{ inputs.variant == 'rootfs-inspection' }}
+      run: python -B tests/rootfs_inspection_contract.py --source-commit "$GITHUB_SHA" --owner "$GH_TEST_OWNER" --image "$GH_BUILDER_IMAGE" --image-owner
+        "$GH_BUILDER_OWNER" --remove-image --output evidence/rootfs-inspection-runsc.json
+      shell: bash
+    - name: Collect exact fixture resources and confirm absence
+      if: ${{ inputs.variant == 'rootfs-inspection' && (always()) }}
+      shell: python
+      run: |
+        import json, os, subprocess
+        def docker(*args):
+            return subprocess.check_output(['docker', *args]).decode().strip()
+        owner = os.environ.get('GH_TEST_OWNER')
+        if owner:
+            for cid in docker('ps', '-aq', '--filter', 'label=dev.goldenhoop.owner='+owner).splitlines():
+                value=json.loads(docker('inspect',cid))[0]
+                assert value['Config']['Labels']['dev.goldenhoop.task']=='m4-image-builder-contract'
+                assert value['Config']['Labels']['dev.goldenhoop.owner']==owner
+                docker('rm','--force',cid)
+            assert not docker('ps','-aq','--filter','label=dev.goldenhoop.owner='+owner)
+            for volume in docker('volume','ls','--quiet','--filter','label=dev.goldenhoop.owner='+owner).splitlines():
+                value=json.loads(docker('volume','inspect',volume))[0]
+                assert value['Labels']['dev.goldenhoop.task']=='m4-image-builder-contract' and value['Labels']['dev.goldenhoop.owner']==owner
+                docker('volume','rm',volume)
+            assert not docker('volume','ls','--quiet','--filter','label=dev.goldenhoop.owner='+owner)
+        for image in [os.environ['GH_BUILDER_IMAGE'], os.environ['GH_PREFLIGHT_IMAGE']]:
+            if docker('image','ls','--quiet','--filter','reference='+image):
+                value=json.loads(docker('image','inspect',image))[0]
+                assert value['Config']['Labels']['dev.goldenhoop.owner']==os.environ['GH_BUILDER_OWNER']
+                docker('image','rm',image)
+            assert not docker('image','ls','--quiet','--filter','reference='+image)
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: ${{ inputs.variant == 'rootfs-inspection' && (always()) }}
+      with:
+        name: rootfs-inspection-runsc
+        path: evidence/*.json
+        if-no-files-found: error
+    - name: Install the actual isolated disk inspector runtime
+      if: ${{ contains(fromJSON('["firecracker-rootfs-barrier","firecracker-rootfs-coldboot","firecracker-rootfs-producer","firecracker-rootfs-inspector-parent"]'),
+        inputs.variant) }}
+      uses: ./.github/actions/setup-runsc
+    - name: Build the checked native driver, supervisor and manager
+      if: ${{ contains(fromJSON('["firecracker-rootfs-barrier","firecracker-rootfs-coldboot","firecracker-rootfs-producer","firecracker-rootfs-inspector-parent"]'),
+        inputs.variant) }}
+      run: cargo build --locked --release -p goldenhoop-firecracker
+      shell: bash
+    - name: Build identical pinned guest assets for KVM and isolated inspection
+      if: ${{ contains(fromJSON('["firecracker-rootfs-barrier","firecracker-rootfs-producer","firecracker-rootfs-inspector-parent"]'), inputs.variant)
+        }}
+      run: |
+        docker build --build-arg VALIDATE_WORKSPACE=0 --target microvm-rootfs --label dev.goldenhoop.task=m4-guest --label dev.goldenhoop.run="$M4_OWNER" --tag "$M4_IMAGE" --file images/agent/Dockerfile .
+        docker build --build-arg VALIDATE_WORKSPACE=0 --target image-builder --label dev.goldenhoop.task=m4-image-builder-fixture --label dev.goldenhoop.owner="$M4_OWNER" --tag "$M4_INSPECTOR" --file images/agent/Dockerfile .
+      shell: bash
+    - name: Require actual rootfs freeze, independent disk, source thaw and runsc inspection
+      if: ${{ inputs.variant == 'firecracker-rootfs-barrier' }}
+      run: sudo -n "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --driver-contract --rootfs-barrier-contract --source-commit
+        "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --image "$M4_IMAGE" --owner "$M4_OWNER" --builder-image "$M4_INSPECTOR"
+        --builder-owner "$M4_OWNER" --output "$PWD/evidence/firecracker-rootfs-barrier.json"
+      shell: bash
+    - name: Collect the exact owned images and confirm absence
+      if: ${{ inputs.variant == 'firecracker-rootfs-barrier' && (always()) }}
+      shell: python
+      run: |
+        import json, os, subprocess
+        for image, label in [(os.environ['M4_IMAGE'],'dev.goldenhoop.run'),(os.environ['M4_INSPECTOR'],'dev.goldenhoop.owner')]:
+            def listed():
+                return subprocess.check_output(['docker','image','ls','--quiet','--filter','reference='+image]).strip()
+            if listed():
+                value=json.loads(subprocess.check_output(['docker','image','inspect',image]))[0]
+                assert value['Config']['Labels'][label]==os.environ['M4_OWNER']
+                subprocess.run(['docker','image','rm',image],check=True)
+            assert not listed()
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: ${{ inputs.variant == 'firecracker-rootfs-barrier' && (always()) }}
+      with:
+        name: firecracker-rootfs-barrier
+        path: evidence/*.json
+        if-no-files-found: error
+    - name: Set up the owned cached image builder
+      if: ${{ inputs.variant == 'firecracker-rootfs-coldboot' }}
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+    - name: Build the identical pinned KVM guest assets
+      if: ${{ inputs.variant == 'firecracker-rootfs-coldboot' }}
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+      with:
+        context: .
+        file: images/agent/Dockerfile
+        target: microvm-rootfs
+        build-args: VALIDATE_WORKSPACE=0
+        load: true
+        tags: ${{ env.M4_IMAGE }}
+        labels: |
+          dev.goldenhoop.task=m4-guest
+          dev.goldenhoop.run=${{ env.M4_OWNER }}
+        cache-from: type=gha,scope=goldenhoop-m4-coldboot-guest-v1
+        cache-to: type=gha,scope=goldenhoop-m4-coldboot-guest-v1,mode=max,timeout=2m,ignore-error=true
+    - name: Build the identical pinned isolated inspector assets
+      if: ${{ inputs.variant == 'firecracker-rootfs-coldboot' }}
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+      with:
+        context: .
+        file: images/agent/Dockerfile
+        target: image-builder
+        build-args: VALIDATE_WORKSPACE=0
+        load: true
+        tags: ${{ env.M4_INSPECTOR }}
+        labels: |
+          dev.goldenhoop.task=m4-image-builder-fixture
+          dev.goldenhoop.owner=${{ env.M4_OWNER }}
+        cache-from: |
+          type=gha,scope=goldenhoop-m4-coldboot-guest-v1
+          type=gha,scope=goldenhoop-m4-coldboot-inspector-v1
+        cache-to: type=gha,scope=goldenhoop-m4-coldboot-inspector-v1,mode=max,timeout=2m,ignore-error=true
+    - name: Require two actual fresh KVM rootfs boots, original references and physical collection
+      if: ${{ inputs.variant == 'firecracker-rootfs-coldboot' }}
+      run: sudo -n "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --driver-contract --rootfs-producer-contract --rootfs-inspector-parent-contract
+        --rootfs-coldboot-contract --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --image "$M4_IMAGE" --owner
+        "$M4_OWNER" --builder-image "$M4_INSPECTOR" --builder-owner "$M4_OWNER" --output "$PWD/evidence/firecracker-rootfs-coldboot.json"
+      shell: bash
+    - name: Require actual Rust capture, producer SIGKILL recovery and isolated disk validation
+      if: ${{ inputs.variant == 'firecracker-rootfs-producer' }}
+      run: sudo -n "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --driver-contract --rootfs-producer-contract --source-commit
+        "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --image "$M4_IMAGE" --owner "$M4_OWNER" --builder-image "$M4_INSPECTOR"
+        --builder-owner "$M4_OWNER" --output "$PWD/evidence/firecracker-rootfs-producer.json"
+      shell: bash
+    - name: Require actual Rust inspector parent, original producer SIGKILL and physical collection
+      if: ${{ inputs.variant == 'firecracker-rootfs-inspector-parent' }}
+      run: sudo -n "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --driver-contract --rootfs-producer-contract --rootfs-inspector-parent-contract
+        --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --image "$M4_IMAGE" --owner "$M4_OWNER" --builder-image
+        "$M4_INSPECTOR" --builder-owner "$M4_OWNER" --output "$PWD/evidence/firecracker-rootfs-inspector-parent.json"
+      shell: bash
+    - name: Collect the exact owned images and confirm absence
+      if: ${{ contains(fromJSON('["firecracker-rootfs-coldboot","firecracker-rootfs-producer","firecracker-rootfs-inspector-parent"]'), inputs.variant)
+        && (always()) }}
+      shell: python
+      run: |
+        import json, os, subprocess
+        owner=os.environ['M4_OWNER']
+        candidates=subprocess.check_output(['docker','ps','-aq','--no-trunc','--filter','label=dev.goldenhoop.owner='+owner,'--filter','label=dev.goldenhoop.task=m4-rootfs-policy-fixture']).decode().splitlines()
+        for cid in candidates:
+            value=json.loads(subprocess.check_output(['docker','inspect',cid]))[0]
+            assert value['Config']['Labels']['dev.goldenhoop.owner']==owner and value['Config']['Labels']['dev.goldenhoop.task']=='m4-rootfs-policy-fixture'
+            assert value['State']['Status']=='created'
+            subprocess.run(['docker','rm',cid],check=True)
+        assert not subprocess.check_output(['docker','ps','-aq','--filter','label=dev.goldenhoop.owner='+owner,'--filter','label=dev.goldenhoop.task=m4-rootfs-policy-fixture']).strip()
+        for image, label in [(os.environ['M4_IMAGE'],'dev.goldenhoop.run'),(os.environ['M4_INSPECTOR'],'dev.goldenhoop.owner')]:
+            def listed():
+                return subprocess.check_output(['docker','image','ls','--quiet','--filter','reference='+image]).strip()
+            if listed():
+                value=json.loads(subprocess.check_output(['docker','image','inspect',image]))[0]
+                assert value['Config']['Labels'][label]==os.environ['M4_OWNER']
+                subprocess.run(['docker','image','rm',image],check=True)
+            assert not listed()
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: ${{ inputs.variant == 'firecracker-rootfs-coldboot' && (always()) }}
+      with:
+        name: firecracker-rootfs-coldboot
+        path: evidence/*.json
+        if-no-files-found: error
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: ${{ inputs.variant == 'firecracker-rootfs-producer' && (always()) }}
+      with:
+        name: firecracker-rootfs-producer
+        path: evidence/*.json
+        if-no-files-found: error
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: ${{ inputs.variant == 'firecracker-rootfs-inspector-parent' && (always()) }}
+      with:
+        name: firecracker-rootfs-inspector-parent
+        path: evidence/*.json
+        if-no-files-found: error

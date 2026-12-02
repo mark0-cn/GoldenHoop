@@ -381,7 +381,7 @@ def main():
     tracked = ("Cargo.lock", "Cargo.toml", "crates/control/src/main.rs", "crates/control/src/service.rs",
                "packaging/systemd/goldenhoop-api.service", "packaging/systemd/goldenhoop-worker.service",
                "packaging/sysusers.d/goldenhoop.conf", "tests/single_host_install_contract.py",
-               "tests/single_host_benchmark_contract.py", ".github/workflows/single-host-install.yml",
+               "tests/single_host_benchmark_contract.py", ".github/actions/ci-installation/action.yml",
                "docs/single-host-installation.md", "docs/lifecycle-benchmark.md")
     report["source_files_sha256"] = {name: digest(REPO / name) for name in tracked}
     benchmark_report = None

@@ -46,7 +46,7 @@ assert binary.is_file() and destination.suffix == '.json' and not destination.ex
 assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root).decode().strip() == args.source_commit
 paths = [root / p for p in ['Cargo.toml', 'Cargo.lock', 'images/agent/Dockerfile', 'images/host/Dockerfile',
     'spec/domain.openapi.json', 'tests/native_volume_contract.py', 'tests/image_fault_proxy.py',
-    'tests/rootfs_host_fixture.py', '.github/workflows/native-volume-aliases.yml' if args.prepare_mounts else '.github/workflows/native-volumes.yml']]
+    'tests/rootfs_host_fixture.py', '.github/actions/ci-volumes/action.yml']]
 paths += sorted(p for p in (root / 'crates').rglob('*') if p.is_file() and '__pycache__' not in p.parts)
 inputs = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 objects = subprocess.check_output(['git', 'cat-file', '--batch'], cwd=root,

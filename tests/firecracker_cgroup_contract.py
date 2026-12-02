@@ -34,7 +34,7 @@ def build(destination, owner, root_recovery=False):
     before = inputs()
     command = ['cargo','test','--locked','--release','-p','goldenhoop-firecracker','--lib','--no-run','--message-format=json']
     sources = dict(before)
-    for name in ['tests/firecracker_cgroup_contract.py','.github/workflows/firecracker-continuation.yml']:
+    for name in ['tests/firecracker_cgroup_contract.py','.github/actions/ci-firecracker/action.yml']:
         sources[name]=digest(ROOT/name)
     if root_recovery:
         name = 'tests/firecracker_root_contract.py'
