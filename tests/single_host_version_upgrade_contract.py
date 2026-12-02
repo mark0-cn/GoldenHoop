@@ -286,7 +286,7 @@ def main():
     files = ('Cargo.lock','crates/control/src/main.rs','crates/control/src/upgrade.rs','crates/store/src/lib.rs',
              'packaging/systemd/goldenhoop-api.service','packaging/systemd/goldenhoop-worker.service',
              'tests/single_host_install_contract.py','tests/single_host_version_upgrade_contract.py',
-             '.github/workflows/single-host-version-upgrade.yml','.github/workflows/single-host-install.yml')
+             '.github/workflows/single-host-install.yml')
     report = dict(result='failed',cleanup='unknown',scope='real installed gVisor versioned-source upgrade; local artifacts',
                   baseline_source=BASELINE,baseline_binary_sha256=args.baseline_sha256,source_commit=args.source_commit,
                   source_files_sha256={name:digest(REPO/name) for name in files})

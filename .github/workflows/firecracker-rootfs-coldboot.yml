@@ -1,6 +1,5 @@
 name: Firecracker durable independent rootfs cold boots
 on:
-  workflow_dispatch:
   workflow_call:
 permissions:
   contents: read

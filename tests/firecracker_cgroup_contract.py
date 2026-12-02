@@ -34,11 +34,11 @@ def build(destination, owner, root_recovery=False):
     before = inputs()
     command = ['cargo','test','--locked','--release','-p','goldenhoop-firecracker','--lib','--no-run','--message-format=json']
     sources = dict(before)
-    for name in ['tests/firecracker_cgroup_contract.py','.github/workflows/firecracker-cgroup-receipts.yml']:
+    for name in ['tests/firecracker_cgroup_contract.py','.github/workflows/firecracker-continuation.yml']:
         sources[name]=digest(ROOT/name)
     if root_recovery:
-        for name in ['tests/firecracker_root_contract.py','.github/workflows/firecracker-root-recovery.yml']:
-            sources[name]=digest(ROOT/name)
+        name = 'tests/firecracker_root_contract.py'
+        sources[name]=digest(ROOT/name)
     report = {'suite':'source-fenced release cgroup test compilation','source_commit':os.environ['GITHUB_SHA'],
               'source_files_sha256':sources,'result':'failed','cleanup':'not_applicable','cases':[],
               'runtime_started':False,'scope':'compilation and executable discovery only; no actual cgroup or KVM result',

@@ -6,29 +6,6 @@ on:
         description: Use the package already verified and uploaded in this run
         type: boolean
         default: false
-  workflow_dispatch:
-  push:
-    branches:
-      - 'codex/m6-installation-*'
-    paths:
-      - '.github/workflows/kubernetes-installation.yml'
-      - '.github/workflows/kubernetes-gvisor-stage.yml'
-      - '.github/workflows/kubernetes-kata-native.yml'
-      - '.github/workflows/kubernetes-firecracker-native.yml'
-      - 'Cargo.lock'
-      - 'crates/agent/**'
-      - 'crates/guest-init/**'
-      - 'crates/kubernetes/**'
-      - 'docs/kubernetes-installation.md'
-      - 'images/agent/Dockerfile'
-      - 'images/microvm/guest.json'
-      - 'tests/kubernetes_bundle.py'
-      - 'tests/kubernetes_gvisor_stage.py'
-      - 'tests/kubernetes_installation_contract.py'
-      - 'tests/kubernetes_postgres_contract.py'
-      - 'tests/kubernetes_kata_*.py'
-      - 'tests/kubernetes_firecracker_*.py'
-      - 'tests/firecracker_guest_contract.py'
 permissions:
   contents: read
 jobs:

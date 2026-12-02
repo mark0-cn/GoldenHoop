@@ -1,6 +1,5 @@
 name: Firecracker private rootfs filesystem barrier
 on:
-  workflow_dispatch:
   workflow_call:
 permissions:
   contents: read

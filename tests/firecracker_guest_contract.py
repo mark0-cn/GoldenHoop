@@ -224,9 +224,9 @@ def main():
     assert re.fullmatch(r'[0-9]+-[0-9]+', args.owner)
     root = Path(__file__).resolve().parent.parent
     sources = [root / 'Cargo.toml', root / 'Cargo.lock', Path(__file__).resolve(),
-               root / '.github/workflows/firecracker-guest.yml', root / 'images/agent/Dockerfile']
+               root / 'images/agent/Dockerfile']
     if args.driver_contract:
-        sources += [root / 'tests/firecracker_driver_contract.py', root / 'tests/firecracker_manager_fixture.py', root / '.github/workflows/firecracker-driver.yml']
+        sources += [root / 'tests/firecracker_driver_contract.py', root / 'tests/firecracker_manager_fixture.py']
     if kubernetes_firecracker:
         sources += [root / 'tests' / name for name in [
             'kubernetes_firecracker_node_contract.py', 'firecracker_manager_fixture.py',
@@ -234,7 +234,6 @@ def main():
         sources.append(root / '.github/workflows/kubernetes-firecracker-native.yml')
         sources += sorted(p for p in (root / 'crates/kubernetes').rglob('*') if p.is_file())
         if args.kubernetes_public_node:
-            sources.append(root / '.github/workflows/kubernetes-firecracker-public.yml')
             sources.append(root / 'tests/kubernetes_firecracker_gateway.py')
             for crate in ('control', 'core', 'store', 'artifacts'):
                 sources += sorted(p for p in (root / 'crates' / crate).rglob('*') if p.is_file())
@@ -244,7 +243,7 @@ def main():
         sources += sorted((root / f'crates/{crate}').rglob('*.rs'))
         sources.append(root / f'crates/{crate}/Cargo.toml')
     if args.public_contract:
-        sources += [root / 'tests/firecracker_public_contract.py', root / 'tests/firecracker_manager_fixture.py', root / '.github/workflows/firecracker-public.yml']
+        sources += [root / 'tests/firecracker_public_contract.py', root / 'tests/firecracker_manager_fixture.py']
         # Production control embeds SQL migrations; full workspace tests also
         # compile fixture JSON. Bind every crate input rather than Rust alone.
         sources += sorted(p for p in (root / 'crates').rglob('*') if p.is_file() and '__pycache__' not in p.parts)
@@ -266,7 +265,7 @@ def main():
                     root/'images/microvm/guest.json', root/'tests/fixtures/rootfs-preflight.Dockerfile']
     if args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract or args.template_startup_contract:
         sources += [root/'tests/firecracker_rootfs_prepared_contract.py', root/'tests/firecracker_image_placement_contract.py',
-                    root/'.github/workflows/firecracker-rootfs-prepared.yml', root/'.github/workflows/firecracker-guest-barrier.yml']
+                    root/'.github/workflows/firecracker-rootfs-prepared.yml']
     if args.memory_prepared_contract:
         sources += [root/'tests/firecracker_memory_prepared_contract.py',root/'tests/firecracker_memory_public_contract.py',
                     root/'.github/workflows/firecracker-memory-prepared.yml']
@@ -285,22 +284,22 @@ def main():
         sources += [root/'.github/workflows/firecracker-template-startup.yml',
                     root/'.github/workflows/firecracker-template-allocation.yml']
     if args.manager_recovery_contract:
-        sources += [root/'tests/firecracker_manager_recovery_contract.py',root/'.github/workflows/firecracker-manager-recovery.yml']
+        sources.append(root/'tests/firecracker_manager_recovery_contract.py')
     if args.metadata_recovery_contract:
-        sources += [root/'tests/firecracker_metadata_contract.py',root/'.github/workflows/firecracker-metadata-recovery.yml']
+        sources.append(root/'tests/firecracker_metadata_contract.py')
     if args.cgroup_test_manifest:
-        sources += [root/'tests/firecracker_cgroup_contract.py',root/'.github/workflows/firecracker-cgroup-receipts.yml']
+        sources.append(root/'tests/firecracker_cgroup_contract.py')
     if args.root_recovery_contract:
-        sources += [root/'tests/firecracker_root_contract.py',root/'.github/workflows/firecracker-root-recovery.yml']
+        sources.append(root/'tests/firecracker_root_contract.py')
     if args.prepared_image_placement:
         sources += [root/'tests/firecracker_image_placement_contract.py',root/'.github/workflows/firecracker-image-placement.yml',root/'images/host/Dockerfile']
     if args.guest_barrier_contract:
-        sources += [root/'tests/firecracker_barrier_contract.py',root/'.github/workflows/firecracker-guest-barrier.yml']
+        sources.append(root/'tests/firecracker_barrier_contract.py')
     if args.rootfs_barrier_contract or args.rootfs_producer_contract:
         sources += [root/'tests/firecracker_rootfs_barrier_contract.py', root/'tests/firecracker_barrier_contract.py',
                     root/'tests/rootfs_inspection_contract.py', root/'tests/rootfs_host_fixture.py', root/'tests/image_builder_contract.py',
                     root/'tests/fixtures/rootfs-preflight.Dockerfile', root/'.github/workflows/firecracker-rootfs-barrier.yml',
-                    root/'.github/workflows/firecracker-guest-barrier.yml', root/'images/host/Dockerfile']
+                    root/'images/host/Dockerfile']
         sources += sorted(p for p in (root/'crates').rglob('*') if p.is_file() and '__pycache__' not in p.parts)
         if args.rootfs_producer_contract:
             sources += [root/'tests/firecracker_rootfs_producer_contract.py',root/'.github/workflows/firecracker-rootfs-producer.yml']
@@ -311,11 +310,11 @@ def main():
         if args.rootfs_producer_contract:
             sources += [root/'tests/firecracker_rootfs_unused_contract.py']
     if args.guest_authority_contract:
-        sources += [root/'tests/firecracker_authority_contract.py',root/'.github/workflows/firecracker-guest-authority.yml']
+        sources.append(root/'tests/firecracker_authority_contract.py')
     if args.checkpoint_contract:
-        sources += [root/'tests/firecracker_checkpoint_contract.py',root/'.github/workflows/firecracker-checkpoint-capture.yml']
+        sources.append(root/'tests/firecracker_checkpoint_contract.py')
     if args.managed_checkpoint_contract:
-        sources += [root/'tests/firecracker_managed_checkpoint_contract.py',root/'.github/workflows/firecracker-managed-checkpoint.yml']
+        sources.append(root/'tests/firecracker_managed_checkpoint_contract.py')
     if args.continuation_contract:
         sources += [root/'tests/firecracker_continuation_contract.py',root/'.github/workflows/firecracker-continuation.yml']
     if args.managed_restore_contract:

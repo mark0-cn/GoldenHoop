@@ -1,6 +1,5 @@
 name: Firecracker public template catalog native lifecycle
 on:
-  workflow_dispatch:
   workflow_call:
 permissions:
   contents: read

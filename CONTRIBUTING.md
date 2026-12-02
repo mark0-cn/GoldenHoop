@@ -3,12 +3,13 @@
 Read AGENTS.md and docs/design.md before changing execution, isolation, or public interfaces.
 
 Use Rust 1.99 or newer, Python 3.11 or newer, and Git. In a Python virtual
-environment, install the SDK's development dependency with
-`python -m pip install httpx==0.28.1`. From the repository root run
+environment, install the SDK and its dependencies with
+`python -m pip install ./sdk/python`. From the repository root run
 `python -B scripts/check.py` for the same basic checks as CI, or pass
-`docs`, `rust`, or `python` to run a subset. Pull requests that only
-change Markdown guides run the documentation checks. Runtime and hardware
-coverage is handled by the [stage workflow](docs/development/verification.md).
+`docs`, `rust`, or `python` to run a subset. PR checks select the suites
+that match the changed files. For a runtime or install change, run the matching
+[focused check](docs/development/verification.md#choose-a-ci-run) on the
+branch. Run stage acceptance when accepting a milestone or preparing a release.
 
 Use focused commits. Include the behavior changed, meaningful validation, and material limitations. Add a real-runtime regression when a boundary depends on the runtime.
 

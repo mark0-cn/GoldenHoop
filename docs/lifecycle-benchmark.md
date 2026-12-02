@@ -9,7 +9,7 @@ binaries. Failed attempts and cleanup observations stay in the raw report.
 Run the workflow on the revision being evaluated. For example:
 
 ```sh
-gh workflow run single-host-install.yml --ref <candidate> \
+gh workflow run focused-checks.yml --ref <candidate> -f area=host -f case=install \
   -f benchmark_samples=20 -f benchmark_concurrency=4
 ```
 
