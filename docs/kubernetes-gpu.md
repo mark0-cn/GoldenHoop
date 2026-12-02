@@ -35,7 +35,7 @@ the original scope before changing the runtime class or its GPU policy.
 The generated Pod and allocation policies must be installed with the
 matching PodAllocation CRD before admission.
 
-The [Kind API receipt](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/kubernetes-nvidia-admission-kind.json)
+The [Kind API receipt](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/kubernetes-nvidia-admission-kind.json)
 records the packaged operator check's shared verifier against v1.36.4.
 It admits the exact gated GPU Pod and the zero-device Pod. The API
 rejects counts above scope and a device assigned to the init guard.
@@ -60,7 +60,7 @@ docker build --platform linux/amd64 --target nvidia-agent \
   -t "$GOLDENHOOP_NVIDIA_IMAGE" .
 ```
 
-The [CPU packaging check](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/gpu-nvidia-image-cpu-validation.json)
+The [CPU packaging check](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/gpu-nvidia-image-cpu-validation.json)
 ran the image as UID/GID 1000 on a read-only runc container with no network
 or GPU device. The image returned a zero-device receipt and refused a
 one-device request. Its local image tag and test containers were removed.

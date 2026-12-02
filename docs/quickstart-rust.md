@@ -13,15 +13,10 @@ Keep using the same Bash shell so `$demo`, `GOLDENHOOP_ENDPOINT`, and
 
 ## Create the Cargo project
 
-Download the four matching SDK packages into the temporary demo. Cargo
-will fetch their external dependencies as usual.
+Use the Rust client from the same source tree as the running service.
 
 ```bash
-mkdir -p "$demo/crates" "$demo/rust-quickstart/src"
-for package in goldenhoop-client goldenhoop-credentials goldenhoop-policy goldenhoop-protocol; do
-  asset="$package-${release#v}.crate"
-  fetch_asset "$asset" && tar -xzf "$demo/download/$asset" -C "$demo/crates" || break
-done
+mkdir -p "$demo/rust-quickstart/src"
 ```
 
 Save this as `$demo/rust-quickstart/Cargo.toml`:
@@ -34,14 +29,8 @@ edition = "2024"
 rust-version = "1.99"
 
 [dependencies]
-goldenhoop-client = "=0.1.0-alpha.2"
+goldenhoop-client = { path = "../source/crates/client" }
 tokio = { version = "1.54", features = ["macros", "rt"] }
-
-[patch.crates-io]
-goldenhoop-client = { path = "../crates/goldenhoop-client-0.1.0-alpha.2" }
-goldenhoop-credentials = { path = "../crates/goldenhoop-credentials-0.1.0-alpha.2" }
-goldenhoop-policy = { path = "../crates/goldenhoop-policy-0.1.0-alpha.2" }
-goldenhoop-protocol = { path = "../crates/goldenhoop-protocol-0.1.0-alpha.2" }
 ```
 
 ## Create and use a sandbox

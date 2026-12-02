@@ -6,47 +6,31 @@
 [English](quickstart.md) · [Rust 快速开始](quickstart-rust.zh-CN.md)
 
 **开始前：**使用 x86-64 的 Ubuntu 24.04，安装 Docker Engine，并确认当前用户
-能运行 Docker 命令。另需 Bash、curl、jq 和 OpenSSL。发布包要求
-glibc 2.38 或更新版本。请保证本机端口 `18080` 空闲，并在同一个 Bash
-终端执行下列命令。直接使用发布包，无需克隆仓库或构建镜像。
+能运行 Docker 命令。另需 Bash、Git、curl、jq 和 OpenSSL。用 rustup 安装 Rust，并准备 C 编译器和链接器
+（Ubuntu 上可安装 `build-essential`）。请保证本机端口 `18080` 空闲，并在同一个
+Bash 终端执行下列命令。
 
 ## 1. 启动本机服务
 
 <a name="1-下载发布包并构建-agent-镜像"></a>
 
-### 加载发布的主机包和 Agent 镜像
+### 从源码构建主机程序和 Agent 镜像
 
-校验主机包，并按 digest 从 Docker Hub 拉取 Agent 镜像。命令都成功后再继续。
-离线加载镜像和签名校验见
-[Alpha 2 发布说明](releases/0.1.0-alpha.2.md#try-the-published-packages)。
+API、CLI 和 Docker Agent 均从同一份源码构建。命令全部成功后再继续。
+需要其他隔离运行时时，参见[运行时选型](choose-runtime.zh-CN.md)。
 
 ```bash
-release=v0.1.0-alpha.2
-manifest_sha256=adaa234d8b98d18ee7cef116878d59a2a5f49d88cb7989c5823f8825062d147b
 demo=$(mktemp -d /tmp/goldenhoop-demo.XXXXXXXX)
-mkdir "$demo/download" "$demo/bundle"
-url="https://github.com/mark0-cn/GoldenHoop/releases/download/$release"
+git clone --no-local --depth 1 --no-tags \
+  "${GOLDENHOOP_QUICKSTART_SOURCE:-https://github.com/mark0-cn/GoldenHoop.git}" "$demo/source"
+(cd "$demo/source" && cargo build --locked --target-dir "$demo/target" \
+  -p goldenhoop-control --bin goldenhoopd -p goldenhoop-cli --bin goldenhoop)
 
-curl -fsSL --retry 2 --proto '=https' --proto-redir '=https' "$url/GOLDENHOOP-RELEASE.json" -o "$demo/download/GOLDENHOOP-RELEASE.json"
-printf '%s  %s\n' "$manifest_sha256" "$demo/download/GOLDENHOOP-RELEASE.json" | sha256sum --check
-
-fetch_asset() {
-  local name=$1 digest
-  printf '%s  %s\n' "$manifest_sha256" "$demo/download/GOLDENHOOP-RELEASE.json" | sha256sum --status --check &&
-    digest=$(jq -er --arg name "$name" '.files[$name].sha256 | select(test("^[a-f0-9]{64}$"))' \
-    "$demo/download/GOLDENHOOP-RELEASE.json") &&
-    curl -fsSL --retry 2 --proto '=https' --proto-redir '=https' "$url/$name" -o "$demo/download/$name" &&
-    printf '%s  %s\n' "$digest" "$demo/download/$name" | sha256sum --check
-}
-
-fetch_asset goldenhoop-host-linux-amd64.tar.gz &&
-  tar -xzf "$demo/download/goldenhoop-host-linux-amd64.tar.gz" -C "$demo/bundle" &&
-  (cd "$demo/bundle" && sha256sum --strict --check SHA256SUMS)
-
-agent_ref=hlmark0/goldenhoop@sha256:d7fbbfb632124bd3d403ae4e0cb05d1c6a49fb4069ede392be1b212946d8d8df
-docker pull --platform linux/amd64 "$agent_ref" &&
-  agent_image=$(docker image inspect --format '{{.Id}}' "$agent_ref") &&
-  docker pull debian:bookworm-slim
+agent_ref="goldenhoop-quickstart:${demo##*.}"
+docker build --build-arg VALIDATE_WORKSPACE=0 --label "dev.goldenhoop.quickstart=$demo" \
+  -f "$demo/source/images/agent/Dockerfile" -t "$agent_ref" "$demo/source"
+agent_image=$(docker image inspect --format '{{.Id}}' "$agent_ref")
+docker pull debian:bookworm-slim
 ```
 
 <a name="2-启动-api-和-worker"></a>
@@ -57,7 +41,8 @@ API 在本机接收带认证的请求，Worker 负责运行沙箱。两者共用
 演示的数据库、日志和制品都放在临时目录。
 
 ```bash
-export PATH="$demo/bundle/bin:$PATH"
+demo_original_path=$PATH
+export PATH="$demo/target/debug:$PATH"
 export GOLDENHOOP_API_TOKEN="$(openssl rand -hex 32)"
 export GOLDENHOOP_ENDPOINT=http://127.0.0.1:18080
 
@@ -88,13 +73,11 @@ goldenhoop profiles | jq '.[] | {id, availability, reason}'
 ## 2. 安装 Python SDK
 
 使用带 `venv` 的 Python 3.11 或更新版本（Ubuntu 上安装 `python3-venv`）。
-在演示目录的虚拟环境中安装通过校验的 wheel。
+在演示目录的虚拟环境中安装同一份源码中的 SDK。
 
 ```bash
-wheel=goldenhoop-0.1.0a2-py3-none-any.whl
-fetch_asset "$wheel" &&
-  python3 -m venv "$demo/venv" &&
-  "$demo/venv/bin/python" -m pip install "$demo/download/$wheel"
+python3 -m venv "$demo/venv" &&
+  "$demo/venv/bin/python" -m pip install "$demo/source/sdk/python"
 ```
 
 ## 3. 创建并使用沙箱
@@ -163,7 +146,7 @@ goldenhoop get "$sandbox_id" | jq -r '.cleanup'
 
 ## 结束演示
 
-确认回收后，停止进程，仅删除本次演示的文件和卷。发布镜像留在 Docker 缓存中。
+确认回收后，停止进程，删除本次演示的文件、卷和 Agent 镜像。共享的工作负载镜像留在 Docker 缓存中。
 
 ```bash
 kill "$api_pid" "$worker_pid"
@@ -177,8 +160,13 @@ if [ -n "$installation_id" ]; then
     fi
   done
 fi
+if [ -n "$agent_ref" ] &&
+  [ "$(docker image inspect --format '{{index .Config.Labels "dev.goldenhoop.quickstart"}}' "$agent_ref" 2>/dev/null)" = "$demo" ]; then
+  docker image rm "$agent_ref"
+fi
+export PATH="$demo_original_path"
 case "$demo" in /tmp/goldenhoop-demo.????????) rm -rf -- "$demo";; esac
-unset GOLDENHOOP_API_TOKEN GOLDENHOOP_ENDPOINT
+unset GOLDENHOOP_API_TOKEN GOLDENHOOP_ENDPOINT demo_original_path
 ```
 
 下一步：[查看场景示例](examples.zh-CN.md)、[使用其他客户端](clients.md)，

@@ -5,7 +5,7 @@ permissions:
   contents: read
 env:
   CARGO_BUILD_JOBS: 2
-  M6_BASELINE: dc4a263a4be00a7456a02911f14e927c36972f9a
+  M6_BASELINE: 40cf9eb7b18b48330749566cff857c152911ba46
 jobs:
   sqlite:
     runs-on: ubuntu-24.04

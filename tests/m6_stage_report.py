@@ -19,8 +19,8 @@ from m5_stage_report import loaded, true_fields, verify_firecracker, verify_gvis
 
 HOST = "goldenhoop-host-linux-amd64"
 KUBE = "goldenhoop-kubernetes-linux-amd64"
-HOST_BASELINE = "dc4a263a4be00a7456a02911f14e927c36972f9a"
-NATIVE_BASELINE = "85761d5e1ed5bcc7075ef0b823aa5f192eb52d70"
+HOST_BASELINE = "40cf9eb7b18b48330749566cff857c152911ba46"
+NATIVE_BASELINE = "bb9f10039c11e5a16acd9dc469c9df91e2ec3622"
 JOBS = {"m5_evidence", "m6_package", "m6_host", "m6_kubernetes", "m6_namespace",
         "m6_native_install", "m6_native_upgrade"}
 REPORTS = {

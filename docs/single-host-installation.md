@@ -8,36 +8,45 @@ and local artifact storage.
 ## Prerequisites
 
 - A Linux x86-64 host with systemd, Docker Engine, and glibc 2.38 or newer
-  for the published alpha. The published bundle was tested on Ubuntu 24.04.
+  for the tested Ubuntu 24.04 setup. Building from source also needs Git,
+  rustup and a C compiler and linker.
 - [gVisor installed for Docker](https://gvisor.dev/docs/user_guide/install/),
   with `runsc` registered as a Docker runtime. The worker does not fall back
   to `runc`.
-- A GoldenHoop agent image built from the same release, and a workload
+- A GoldenHoop agent image built from the same source, and a workload
   image already cached in Docker on the execution host.
 
 ## Install and configure
 
-Download `goldenhoop-host-linux-amd64.tar.gz` and its `.sha256` file from
-the [release](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.2).
-Follow the [download and checksum steps](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/quickstart.md#1-get-the-release-and-build-its-agent-image),
-then run the following from the freshly extracted bundle directory. For an
-existing installation, use the [offline upgrade procedure](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/single-host-upgrade.md).
+Use a fresh checkout on the execution host. Build the programs from that
+checkout; the matching service definitions are under `packaging/`.
+For an existing installation, see the [offline upgrade procedure](single-host-upgrade.md).
 
 ```sh
-sha256sum --check SHA256SUMS
-sudo systemd-sysusers "$PWD/sysusers.d/goldenhoop.conf"
+git clone --depth 1 https://github.com/mark0-cn/GoldenHoop.git
+cd GoldenHoop
+cargo build --locked --release -p goldenhoop-control --bin goldenhoopd -p goldenhoop-cli --bin goldenhoop
+bin_dir=$PWD/target/release
+service_dir=$PWD/packaging
+```
+
+If you already have a tested host bundle, run `sha256sum --strict --check SHA256SUMS`
+from its extracted directory and set `bin_dir=$PWD/bin` and `service_dir=$PWD` instead.
+Then install:
+
+```sh
+sudo systemd-sysusers "$service_dir/sysusers.d/goldenhoop.conf"
 sudo install -d -o root -g root -m 0755 /usr/local/libexec/goldenhoop
 sudo install -d -o root -g root -m 0700 /etc/goldenhoop
-sudo install -m 0755 bin/goldenhoopd /usr/local/libexec/goldenhoop/goldenhoopd
-sudo install -m 0755 bin/goldenhoop /usr/local/bin/goldenhoop
-sudo install -m 0644 systemd/goldenhoop-api.service systemd/goldenhoop-worker.service /etc/systemd/system/
+sudo install -m 0755 "$bin_dir/goldenhoopd" /usr/local/libexec/goldenhoop/goldenhoopd
+sudo install -m 0755 "$bin_dir/goldenhoop" /usr/local/bin/goldenhoop
+sudo install -m 0644 "$service_dir/systemd/goldenhoop-api.service" "$service_dir/systemd/goldenhoop-worker.service" /etc/systemd/system/
 openssl rand -hex 32 | sudo sh -ec 'set -C; umask 077; cat > /etc/goldenhoop/bootstrap-token'
 ```
 
-The alpha archive includes the binaries and service files. Build the
-agent image from the matching release tag as shown in the
-[quickstart](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/quickstart.md#1-get-the-release-and-build-its-agent-image), or use
-an equivalent image built and verified for that release. Put its
+Build the agent image from the same checkout using the
+[agent build steps](quickstart.md#build-the-host-binaries-and-agent-from-source),
+or use an equivalent image verified for the same source. Put its
 registry digest reference or verified local image ID in the root-owned
 `0600` `/etc/goldenhoop/worker.env`:
 

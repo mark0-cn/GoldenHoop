@@ -1,56 +1,63 @@
 # M6 installation and release gate
 
-## SDK and agent packages
+## Prepare and publish a version
 
-Distribution format 2 adds a Docker load archive, a Python wheel, four
-Cargo packages, and two SPDX inventories. The host job reloads its tested
-agent image and runs the previous and current Python and Rust SDKs against
-the staged binaries from a fresh database. Require explicit lifecycle
-success, complete resource collection, and an exact source/run/attempt
-match before promoting those files with the Linux packages.
-
-The compatibility check selects the latest published version below the
-candidate from [the release catalog](../../packaging/releases.json). It
-installs that release's verified wheel and Cargo packages. Alpha 1 is the
-single source-only entry because it predates SDK assets. After publishing
-a new release, verify its attestation and add its tag commit and manifest
-SHA-256 to the catalog. If a public agent is available, record its registry
-manifest digest and update both Quickstart guides in the same PR.
-
-The agent inventory covers the exact tested image. The build-input
-inventory describes the locked Rust workspace inputs for the Linux
-packages, including build and test dependencies. The release workflow
-attests the verified assets and manifest. Use
-`gh attestation verify FILE --repo mark0-cn/GoldenHoop` to verify an asset's
-release attestation. Its manifest ties it to the original stage build.
-
-The Rust SDK is available from the accepted `.crate` files. Publish to
-crates.io after the GitHub release with the
-`Publish the accepted Rust SDK` workflow. Configure a scoped
-`CARGO_REGISTRY_TOKEN` repository secret first. It checks all four package
-bytes against the attested manifest before uploading.
-
-For PyPI, register `goldenhoop` as a [pending trusted publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
-for `mark0-cn/GoldenHoop`, `publish-python.yml` and the `pypi` environment.
-Run `gh workflow run publish-python.yml --ref main -f tag=<published-version-tag>`.
-It uploads the verified wheel without rebuilding it and checks the digest
-on PyPI. Download the wheel from GitHub Releases until the publisher is configured.
-
-Agent images are published to [Docker Hub](https://hub.docker.com/r/hlmark0/goldenhoop)
-under the exact GitHub release tag. The workflow consumes the attested image
-archive from the published release and reports the public pull digest. It
-refuses to overwrite a version tag pointing to a different image.
-Registry verification compares the image config digest from the release
-receipt. Docker's local image ID can differ depending on its storage backend.
-
-Set the repository variables `DOCKERHUB_NAMESPACE` and `DOCKERHUB_USERNAME`
-and store the registry credential as the Actions secret `DOCKERHUB_TOKEN`.
-Set `DOCKERHUB_PUBLISH` to `true` to publish after successful GitHub releases.
-To publish an existing compatible release or retry a registry failure, run:
+On a clean, up-to-date `main`, run the version tool with the next version
+without the `v` prefix. It updates the Cargo workspace, internal dependencies,
+lockfile, Python SDK, API specification and release notes, then opens a
+release preparation PR. The native image builder keeps its independent
+on-disk tool version. The tool verifies and records the previous GitHub
+release manifest for the SDK compatibility test when one is available.
 
 ```sh
-gh workflow run publish-agent-dockerhub.yml --ref main -f tag=<published-version-tag>
+python3 -B scripts/release_version.py prepare <new-version> --pr
 ```
+
+Merge that PR after its required checks pass. To ship an Alpha, Beta, RC or
+pre-v1 release, run Stage acceptance on `main` with publication enabled:
+
+```sh
+gh workflow run stage-acceptance.yml --ref main -f milestone=m6 -f publish=true
+```
+
+One run builds and tests the candidate. The release workflow verifies
+and signs those exact packages, creates `v<version>` on the accepted
+commit, checks the uploaded assets, then publishes the GitHub Release.
+A regular merge, or an M6 run without `publish=true`, does not ship.
+Withdrawn versions are blocked from reuse. Stable v1 and later follow
+the signed hardware procedure below.
+
+## Publish to package registries
+
+| Destination | Switch for automatic publication after GitHub | Required setup |
+| --- | --- | --- |
+| Docker Hub | `DOCKERHUB_PUBLISH=true` | `DOCKERHUB_NAMESPACE`, `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` |
+| PyPI | `PYPI_PUBLISH=true` | Trusted publishing for `mark0-cn/GoldenHoop`, `publish-python.yml`, environment `pypi` |
+| crates.io | `CRATES_IO_PUBLISH=true` | `CARGO_REGISTRY_TOKEN` scoped to the four SDK crates; first publication needs permission to create them |
+
+Set only the repository variables for the registries you intend to use.
+Each publisher checks the tag, signed release manifest and exact artifact
+before uploading. Outcomes appear in their own jobs or workflow runs.
+To retry a registry without running M6 again:
+
+```sh
+gh workflow run publish-agent-dockerhub.yml --ref main -f tag=<tag>
+gh workflow run publish-python.yml --ref main -f tag=<tag>
+gh workflow run publish-rust.yml --ref main -f tag=<tag>
+```
+
+## What the M6 release gate verifies
+
+The host job exports and reloads the tested agent image, builds the SDK
+packages, and runs both earlier and candidate SDKs against the staged host
+binaries. It installs the earlier wheel and crates from the verified
+release when available. For withdrawn versions, it uses exact mapped source
+revisions from the [catalog](../../packaging/releases.json).
+The workflow verifies the package checksums and requires complete cleanup.
+
+Distribution includes the Linux bundles, Docker image archive, Python wheel,
+four Cargo packages, SPDX inventories and a signed release manifest.
+Use `gh attestation verify FILE --repo mark0-cn/GoldenHoop` to verify an asset.
 
 The release candidate must satisfy the [project design](../design.md) and
 the [milestone requirements](../roadmap.md), including the
@@ -109,14 +116,6 @@ artifact or previous release with different contents.
 ```sh
 gh workflow run release-linux.yml --ref main -f stage_run=<passing-m6-run>
 gh workflow run release-linux.yml --ref main -f stage_run=<passing-m6-run> -f publish=true
-```
-
-For an Alpha already on `main`, a maintainer can opt in to publication
-when dispatching M6. A failed stage or a change to `main` prevents
-publication from that run. Stable releases still use the manual path.
-
-```sh
-gh workflow run stage-acceptance.yml --ref main -f milestone=m6 -f publish_alpha=true
 ```
 
 The workflow binds the two tested archives, the stage report and the raw

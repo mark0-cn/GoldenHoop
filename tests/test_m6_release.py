@@ -25,6 +25,18 @@ def snapshot(path, payload):
 
 
 class CompatibilityBaseline(unittest.TestCase):
+    def test_withdrawn_baseline_uses_source_until_a_newer_release_exists(self):
+        with tempfile.TemporaryDirectory() as stage:
+            repo = Path(stage)
+            (repo / "packaging").mkdir()
+            history = repo / "packaging/releases.json"
+            retired = {"version": "0.2.0-alpha.1", "source_commit": "1" * 40}
+            published = {"version": "0.2.0-alpha.2", "source_commit": "2" * 40, "manifest_sha256": "3" * 64}
+            snapshot(history, {"published": [], "retired": [retired]})
+            self.assertEqual(distribution.compatibility_baseline("0.2.0-alpha.2", repo), retired)
+            snapshot(history, {"published": [published], "retired": [retired]})
+            self.assertEqual(distribution.compatibility_baseline("0.2.0-alpha.3", repo), published)
+
     def test_candidates_use_the_latest_older_published_release(self):
         with tempfile.TemporaryDirectory() as stage:
             repo = Path(stage)

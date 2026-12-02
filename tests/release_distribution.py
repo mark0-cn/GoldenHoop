@@ -41,17 +41,20 @@ def release_order(version):
 
 
 def compatibility_baseline(version, repo=REPOSITORY):
-    published = json.loads((repo / "packaging/releases.json").read_bytes())["published"]
-    ordered = [release_order(entry["version"]) for entry in published]
+    catalog = json.loads((repo / "packaging/releases.json").read_bytes())
+    published, retired = catalog["published"], catalog.get("retired", [])
     candidate = release_order(version)
-    require(ordered == sorted(set(ordered)), "published release history must be unique and sorted")
-    for index, entry in enumerate(published):
+    entries = sorted(published + retired, key=lambda entry: release_order(entry["version"]))
+    require(len({entry["version"] for entry in entries}) == len(entries), "release versions must be unique")
+    for entry in published:
         require(SHA.fullmatch(entry["source_commit"])
-                and (re.fullmatch(r"[a-f0-9]{64}", entry.get("manifest_sha256", ""))
-                     or (index == 0 and entry["version"] == "0.1.0-alpha.1" and "manifest_sha256" not in entry)),
+                and re.fullmatch(r"[a-f0-9]{64}", entry.get("manifest_sha256", "")),
                 "invalid published release identity")
-    older = [entry for entry, order in zip(published, ordered, strict=True) if order < candidate]
-    require(older, "no prior published SDK baseline")
+    for entry in retired:
+        require(set(entry) == {"source_commit", "version"} and SHA.fullmatch(entry["source_commit"]),
+                "invalid retired source baseline")
+    older = [entry for entry in entries if release_order(entry["version"]) < candidate]
+    require(older, "no earlier SDK compatibility baseline")
     return older[-1]
 
 
@@ -183,7 +186,7 @@ def prepare_sdks(repo, stage, out, version, revision):
             run("git", "-C", str(repo), "show", f"{previous}:Cargo.lock", stdout=lock, timeout=30)
         previous_python = old / wheel(previous_version)
     else:
-        # The first Alpha did not have standalone SDK packages.
+        # Withdrawn releases are tested from their exact source, without downloading packages.
         with (stage / "previous.tar").open("xb") as archive:
             run("git", "-C", str(repo), "archive", previous, stdout=archive, timeout=30)
         with tarfile.open(stage / "previous.tar", "r") as archive:

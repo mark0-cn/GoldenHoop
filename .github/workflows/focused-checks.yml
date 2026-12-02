@@ -66,8 +66,8 @@ jobs:
             rootfs) choices='inspection barrier producer inspector coldboot public prepared' ;;
             template) choices='catalog pins allocation startup' ;;
             volume) choices='kvm public format backing aliases' ;;
-            kubernetes) choices='gvisor gvisor-volumes kata kata-public firecracker firecracker-public install' ;;
-            host) choices='install release upgrade published' ;;
+            kubernetes) choices='gvisor gvisor-volumes kata kata-public firecracker firecracker-public install package' ;;
+            host) choices='install release upgrade quickstart' ;;
             firecracker-install) choices='volumes upgrade namespace packaged' ;;
             sqlite) choices='upgrade' ;;
             *) printf 'Unknown check area: %q\n' "$AREA" >&2; exit 1 ;;
@@ -251,12 +251,12 @@ jobs:
   # Installation and upgrades
   host:
     needs: select
-    if: needs.select.outputs.check == 'host-install' || needs.select.outputs.check == 'host-release' || needs.select.outputs.check == 'host-upgrade' || needs.select.outputs.check == 'host-published'
+    if: needs.select.outputs.check == 'host-install' || needs.select.outputs.check == 'host-release' || needs.select.outputs.check == 'host-upgrade' || needs.select.outputs.check == 'host-quickstart'
     uses: ./.github/workflows/single-host-install.yml
     with:
       installed_upgrade: ${{ needs.select.outputs.check == 'host-upgrade' }}
       release_distribution: ${{ needs.select.outputs.check == 'host-release' }}
-      published_quickstart: ${{ needs.select.outputs.check == 'host-published' }}
+      source_quickstart: ${{ needs.select.outputs.check == 'host-quickstart' }}
       # Dispatch defaults can arrive as text; workflow_call requires numbers.
       benchmark_samples: ${{ fromJSON(format('{0}', inputs.benchmark_samples)) }}
       benchmark_concurrency: ${{ fromJSON(format('{0}', inputs.benchmark_concurrency)) }}
@@ -270,7 +270,7 @@ jobs:
     uses: ./.github/workflows/sqlite-upgrade-preflight.yml
   package:
     needs: select
-    if: needs.select.outputs.check == 'firecracker-install-packaged'
+    if: needs.select.outputs.check == 'firecracker-install-packaged' || needs.select.outputs.check == 'kubernetes-package'
     uses: ./.github/workflows/kubernetes-package.yml
   native_upgrade:
     needs: [select, package]

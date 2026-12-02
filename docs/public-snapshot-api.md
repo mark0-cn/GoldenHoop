@@ -1,7 +1,7 @@
 # Public snapshots and durable deletion
 
 Current configured-baseline public memory acceptance is recorded in the
-[14-group actual KVM summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-public-memory-acceptance-summary.json):
+[14-group actual KVM summary](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-public-memory-acceptance-summary.json):
 399 source inputs and Complete collection. The notes below retain this earlier
 increment's validation scope and historical pending states. Additional failure
 cuts and combined M4-M6 remain required; deployment support still needs its real
@@ -113,19 +113,19 @@ are synthetic. Native KVM public capture/restore/delete, profile advertisement,
 retained execution/event/cancel binding and the complete M4 stage remain unverified
 until their actual backend gates pass.
 
-The [Windows workspace report](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-snapshot-api-validation-windows.json)
-passes316 Rust and33 Python SDK tests; the [GNU-root workspace report](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-snapshot-api-validation-linux.json)
+The [Windows workspace report](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-api-validation-windows.json)
+passes316 Rust and33 Python SDK tests; the [GNU-root workspace report](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-api-validation-linux.json)
 passes438 executions and the host release build. Formatting and strict all-target
-workspace clippy pass. The [source/index audit](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-snapshot-api-source-index-audit.json)
+workspace clippy pass. The [source/index audit](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-api-source-index-audit.json)
 binds the same383 Rust/manifest/Docker/Python inputs. Focused Windows/GNU suites
-each pass27 Rust tests and Windows Python33. The [diagnosis](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-snapshot-api-development-diagnosis.json)
+each pass27 Rust tests and Windows Python33. The [diagnosis](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-api-development-diagnosis.json)
 retains the missing test dependency and the original first-Store.open GNU failure;
 its underlying startup category was not captured. Same-source targeted and full
 runs pass without relaxing a production timeout, pool limit or ownership rule.
 
-The [musl report](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-snapshot-api-validation-musl.json) passes21 scoped
+The [musl report](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-api-validation-musl.json) passes21 scoped
 tests, strict firecracker/init all-target clippy and four static component release
-builds on the same383 inputs. The [implementation summary](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m4-snapshot-api-implementation-summary.json)
+builds on the same383 inputs. The [implementation summary](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-api-implementation-summary.json)
 binds all successful checks, retained development failures and positive collection
 receipts for the three owned check images. Actual public KVM acceptance remains
 separate.

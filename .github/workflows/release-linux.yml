@@ -37,7 +37,7 @@ jobs:
        github.event.workflow_run.head_repository.full_name == github.repository &&
        github.event.workflow_run.head_branch == 'main' &&
        github.event.workflow_run.head_sha == github.sha &&
-       github.event.workflow_run.display_title == 'M6 acceptance and Alpha publication')
+       github.event.workflow_run.display_title == 'M6 acceptance and publication')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -64,12 +64,14 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.11'
-      - name: Keep automatic publication limited to an Alpha
-        if: github.event_name == 'workflow_run'
+      - name: Check version metadata and publication eligibility
         shell: bash
         run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]
+          set -euo pipefail
+          version=$(python3 -B scripts/release_version.py check --eligible)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            PYTHONPATH=tests python3 -B -c 'from nvidia_stage_report import needs_nvidia; import sys; sys.exit("Stable v1 and later must provide signed NVIDIA evidence via the release dispatch." if needs_nvidia(sys.argv[1]) else 0)' "$version"
+          fi
       - name: Require the successful run and identify its exact release archives
         id: inspect
         env:
@@ -183,3 +185,33 @@ jobs:
       tag: ${{ needs.publish.outputs.tag }}
     secrets:
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+  sdk_registries:
+    if: vars.PYPI_PUBLISH == 'true' || vars.CRATES_IO_PUBLISH == 'true'
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Dispatch the selected SDK publishers for the verified tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.publish.outputs.tag }}
+          PUBLISH_PYPI: ${{ vars.PYPI_PUBLISH }}
+          PUBLISH_CRATES: ${{ vars.CRATES_IO_PUBLISH }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
+          result=0
+          if [[ "$PUBLISH_PYPI" == true ]]; then
+            # PyPI binds to the standalone workflow, not a reusable caller.
+            gh workflow run publish-python.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$RELEASE_TAG" || result=1
+          fi
+          if [[ "$PUBLISH_CRATES" == true ]]; then
+            gh workflow run publish-rust.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$RELEASE_TAG" || result=1
+          fi
+          exit "$result"

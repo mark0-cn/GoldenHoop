@@ -2,7 +2,7 @@ name: Installed Linux API and gVisor worker
 on:
   workflow_call:
     inputs:
-      published_quickstart:
+      source_quickstart:
         type: boolean
         default: false
       release_distribution:
@@ -27,10 +27,10 @@ env:
   CARGO_BUILD_JOBS: 2
   GH_HOST_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
   GH_HOST_IMAGE: goldenhoop-host-install-agent:${{ github.run_id }}-${{ github.run_attempt }}
-  GH_HOST_BASELINE: dc4a263a4be00a7456a02911f14e927c36972f9a
+  GH_HOST_BASELINE: 40cf9eb7b18b48330749566cff857c152911ba46
 jobs:
   installed:
-    if: ${{ !inputs.published_quickstart }}
+    if: ${{ !inputs.source_quickstart }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.release_acceptance && 95 || inputs.installed_upgrade && 75 || 55 }}
     steps:
@@ -259,13 +259,13 @@ jobs:
           compression-level: 0
   published:
     name: Run the public Quickstart with released packages
-    if: inputs.published_quickstart
+    if: inputs.source_quickstart
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
-      - name: Run the Python, Rust and CLI examples without building an agent
-        run: python3 -B scripts/check.py published-quickstart
+      - name: Build from source and run the Python, Rust and CLI examples
+        run: python3 -B scripts/check.py source-quickstart

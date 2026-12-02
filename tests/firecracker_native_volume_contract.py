@@ -33,7 +33,7 @@ from firecracker_public_volume_contract import volume_root_binding
 from rootfs_host_fixture import absent as host_absent, identity as host_identity, observe as host_observe
 
 
-LEGACY_VOLUME_SOURCE = '8cd6820eae018027e276aaca21e24757ebb1cf42'
+LEGACY_VOLUME_SOURCE = '21c17ae78f042876552cef715e644a116d849e41'
 
 
 def migration_inventory(store, installation, volumes):
@@ -214,7 +214,7 @@ def main():
     installed = args.scope in ('installed', 'installed-upgrade')
     upgrade = None
     if args.scope == 'installed-upgrade':
-        assert args.previous_manager_source == '85761d5e1ed5bcc7075ef0b823aa5f192eb52d70' and args.previous_manager_binary
+        assert args.previous_manager_source == 'bb9f10039c11e5a16acd9dc469c9df91e2ec3622' and args.previous_manager_binary
         upgrade = (args.previous_manager_binary.resolve(strict=True), args.previous_manager_source)
     else:
         assert args.previous_manager_binary is None and args.previous_manager_source is None

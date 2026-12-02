@@ -63,7 +63,7 @@ The pinned Gophernotes interpreter loads Go type metadata before establishing IP
 
 For diagnosis, `tests/language_contract.py --startup-observations` samples actual Go startup in the owned test container at two-second intervals. Each context retains at most 20 snapshots, each containing at most 64 context-UID processes with names, IDs, CPU ticks, resident bytes and bounded cgroup counters. Sampling latency, missing counters and failures are recorded. The original readiness and cleanup assertions and absolute wait deadline still apply. This complements the public API's separate mixed-language resource observations.
 
-Context UIDs need not have passwd entries. The inspected old Java UnixSystem helper returned default identity fields while `/proc/self/status` showed UID 20000, GID 1000, empty supplementary groups, zero effective capabilities and no-new-privileges. The identity probe therefore checks actual proc credentials. The [diagnostic](https://github.com/mark0-cn/GoldenHoop/blob/4bf66f1ff7c18eeb5dc9825eee62db912f629534/docs/evidence/m2-java-identity-diagnostic-runc-windows-docker.json) preserves both observations.
+Context UIDs need not have passwd entries. The inspected old Java UnixSystem helper returned default identity fields while `/proc/self/status` showed UID 20000, GID 1000, empty supplementary groups, zero effective capabilities and no-new-privileges. The identity probe therefore checks actual proc credentials. The [diagnostic](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m2-java-identity-diagnostic-runc-windows-docker.json) preserves both observations.
 
 ## Clients and acceptance
 
