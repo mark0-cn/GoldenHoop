@@ -10,7 +10,7 @@ GoldenHoop 是一个可自托管的 AI Agent 沙箱。它给 Agent 分配独立�
 
 ## 跑第一条命令
 
-按[快速开始](docs/quickstart.zh-CN.md)启动本机 Docker 演示。服务启动后，
+按 [Docker 快速开始](docs/quickstart.zh-CN.md)在 Linux 主机上启动演示。服务启动后，
 创建一个沙箱、执行命令，再删除它：
 
 ```bash
@@ -21,14 +21,19 @@ goldenhoop delete "$sandbox_id"
 
 命令会输出 `Hello from GoldenHoop`。Docker 开发模式用于运行本机的可信任务。
 
+## 接入已有服务
+
+有服务地址和 API 令牌后，可通过[命令行](docs/clients.md#cli)、
+[Python SDK](docs/clients.md#python)、[Rust SDK](docs/clients.md#rust)
+或 [HTTP API](docs/control.md#rest-surface)接入。
+
 ## 部署 GoldenHoop
 
-- **单台 Linux 主机**：[使用 Docker 和 gVisor 安装](docs/single-host-installation.md)，或在支持 KVM 的主机上[部署 Firecracker](docs/firecracker-installation.md)。
-- **集群**：[部署到 Kubernetes](docs/kubernetes-installation.md)。已验证的 gVisor、Kata 和 Firecracker 配置见[运行时能力表](docs/runtime-capabilities.md)。
-- **已有 GoldenHoop 服务**：查看 [Python、Rust 和命令行示例](docs/clients.md)或 [HTTP API](docs/control.md#rest-surface)。
+[按环境和隔离需求选择运行时](docs/choose-runtime.zh-CN.md)。选型页会带你前往对应的安装指南：
+单机 Docker 配合 gVisor、KVM 主机上的 Firecracker，或 Kubernetes 集群。
 
-当前[发布版](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.1)
-是面向 Linux x86-64 执行主机的 Alpha 版本。**NVIDIA GPU 实机尚未验收。**
+已发布的 [Alpha 版](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.1)
+面向 Linux x86-64 执行主机，不提供 GPU 支持。`main` 上的 NVIDIA 接入尚未通过实机验收。
 
 ## 参与贡献
 

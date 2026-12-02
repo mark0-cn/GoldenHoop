@@ -1,7 +1,9 @@
 # 运行第一个沙箱
 
 创建一个沙箱，执行一条命令，再确认沙箱已回收。这个本机演示使用 Docker 的
-`runc` 运行可信任务。部署正式服务时，参见[单机 gVisor 安装指南](single-host-installation.md)。
+`runc` 运行可信任务。要部署服务，请先[选择运行时](choose-runtime.zh-CN.md)。
+
+[English](quickstart.md)
 
 **开始前：**使用 x86-64 的 Ubuntu 24.04，安装 Docker Engine，并确认当前用户
 能运行 Docker 命令。另需 Bash、Git、curl、jq 和 OpenSSL。发布包要求
@@ -103,4 +105,4 @@ case "$demo" in /tmp/goldenhoop-demo.????????) rm -rf -- "$demo";; esac
 unset GOLDENHOOP_API_TOKEN GOLDENHOOP_ENDPOINT
 ```
 
-下一步：[使用 Python、Rust 或命令行](clients.md)，或者[选择部署方式](README.md)。
+下一步：[接入客户端](clients.md)，或[选择运行时并部署](choose-runtime.zh-CN.md)。

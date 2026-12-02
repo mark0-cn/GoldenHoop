@@ -1,10 +1,11 @@
 # Runtime capabilities and tested platforms
 
-The accepted stages cover Linux x86-64 execution. The table describes the
-published profile capabilities in the tested configurations, before the
-final candidate is released. At deployment, check the actual
-[profile API](control.md) for availability and enabled features. A failed,
-skipped or unexecuted probe leaves that deployment unavailable or
+Start with [runtime selection](choose-runtime.md) if you need to decide
+what to install. This reference describes the tested Linux x86-64
+configurations; see the [Alpha release notes](releases/0.1.0-alpha.1.md)
+for the published bundle. Check the actual [profile API](control.md#rest-surface)
+for an installation's availability and enabled features. A failed,
+skipped, or unexecuted probe leaves the profile or feature unavailable or
 unverified. The workload does not move to another runtime.
 
 | Profile | Tested platform and required configuration | Runtime evidence |
