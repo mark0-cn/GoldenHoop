@@ -41,7 +41,9 @@ def read(path):
 
 
 def write(path, content):
-    (ROOT / path).write_text(content, encoding="utf-8", newline="\n")
+    destination = ROOT / path
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(content, encoding="utf-8", newline="\n")
 
 
 def run(*args, capture=False, **kwargs):
@@ -88,9 +90,9 @@ def check(eligible=False):
     known = [assert_record(record, source_only) for section, source_only in (("retired", True), ("published", False))
              for record in catalog[section]]
     require(len(known) == len(set(known)), "duplicate release catalog version")
-    require((ROOT / "docs/releases" / f"{version}.md").is_file(), "missing release notes")
     if eligible:
         require(all(order > previous for previous in known), "candidate version has already been published or retired")
+        require((ROOT / "docs/releases" / f"{version}.md").is_file(), "missing release notes")
     return version, inherited, catalog
 
 

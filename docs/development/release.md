@@ -14,8 +14,9 @@ select **Run workflow** on `main`, and enter `version`. For example,
 - Select **Check the request without releasing** to validate the version and
   metadata without starting acceptance or creating a branch, tag or release.
 
-CI synchronizes Cargo and its lockfile, the Python SDK, the OpenAPI
-version, and release notes in a candidate commit derived from `main`.
+CI synchronizes Cargo and its lockfile, the Python SDK, and the OpenAPI
+version in a candidate commit derived from `main`. It generates release
+notes for the requested version in that commit.
 Follow the Acceptance link in the request summary. A passing run promotes the
 exact tested commit to a tag and a GitHub Release, then dispatches any enabled
 registry publishers. No version bump PR is needed. A regular merge or a

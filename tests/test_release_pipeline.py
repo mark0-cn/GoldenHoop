@@ -59,16 +59,22 @@ class ReleaseCandidate(unittest.TestCase):
             write("crates/example/Cargo.toml", '[package]\nname = "example"\nversion.workspace = true\n')
             write("sdk/python/pyproject.toml", '[project]\nname = "example"\nversion = "0.1.0a2"\n')
             write("spec/domain.openapi.json", '{"info": {"version": "0.1.0-alpha.2"}}\n')
-            write("docs/releases/0.1.0-alpha.2.md", "# Withdrawn\n")
             write("packaging/releases.json", json.dumps({"published": [], "retired": [
                 {"version": "0.1.0-alpha.2", "source_commit": retired}]}, indent=2) + "\n")
             base = commit("Protected source")
+            self.assertEqual(release.check()[0], "0.1.0-alpha.2")
             with self.assertRaisesRegex(ValueError, "must be greater"):
                 release.prepare("0.1.0-alpha.2")
             version = "0.1.0-alpha.3"
             release.prepare(version)
             self.assertIn('version = "0.1.0a3"', release.read("sdk/python/pyproject.toml"))
+            notes = Path(f"docs/releases/{version}.md")
+            self.assertIn(f"# GoldenHoop {version}\n", release.read(notes))
             candidate = commit("Update the version")
+            (root / notes).unlink()
+            with self.assertRaisesRegex(ValueError, "missing release notes"):
+                release.check(eligible=True)
+            git("restore", "--", notes.as_posix())
             write(".github/workflows/modified.yml", "name: unexpected\n")
             git("add", ".")
             git("commit", "--amend", "--no-edit", "-q")
