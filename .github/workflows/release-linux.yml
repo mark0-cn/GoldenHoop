@@ -1,43 +1,98 @@
-name: GoldenHoop Linux release
+name: Release
+run-name: ${{ github.event_name == 'workflow_run' && format('Promote acceptance run {0}', github.event.workflow_run.id) || (inputs.validate_only && format('Check v{0}', inputs.version) || format('Release v{0}', inputs.version)) }}
 on:
-  workflow_run:
-    workflows: [Stage acceptance]
-    branches: [main]
-    types: [completed]
   workflow_dispatch:
     inputs:
-      stage_run:
-        description: Successful M6 Stage acceptance run for the current main commit
+      version:
+        description: 'Version without v: X.Y.Z or X.Y.Z-{alpha,beta,rc}.N'
         type: string
         required: true
-      nvidia_evidence:
-        description: Signed NVIDIA hardware evidence packet for a stable v1 or later candidate
-        type: string
-        required: false
-      publish:
-        description: Publish the verified GitHub release
+      validate_only:
+        description: Check the request without releasing
         type: boolean
         default: false
+      stage_run:
+        description: Acceptance run ID (only for stable NVIDIA continuation)
+        type: string
+        required: false
+      nvidia_evidence:
+        description: Signed NVIDIA evidence (only for stable v1 or later)
+        type: string
+        required: false
+  workflow_run:
+    workflows: [Acceptance]
+    branches: ['release-candidates/**']
+    types: [completed]
 
 permissions:
   contents: read
 
-concurrency:
-  group: goldenhoop-linux-release
-  cancel-in-progress: false
-
 jobs:
-  verify:
-    # Only a maintainer's explicit opt-in on the same, still-current main
-    # revision may start publication from a successful stage.
+  request:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.event == 'workflow_dispatch' &&
-       github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_repository.full_name == github.repository &&
-       github.event.workflow_run.head_branch == 'main' &&
-       github.event.workflow_run.head_sha == github.sha &&
-       github.event.workflow_run.display_title == 'M6 acceptance and publication')
+      github.repository == 'mark0-cn/GoldenHoop' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && inputs.stage_run == '' && inputs.nvidia_evidence == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: goldenhoop-release-request
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: write
+      attestations: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: ${{ !inputs.validate_only }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - name: Validate the version and start acceptance on its exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_DRY_RUN: ${{ inputs.validate_only }}
+        run: python3 -B scripts/release_pipeline.py start
+
+  route:
+    if: >-
+      github.repository == 'mark0-cn/GoldenHoop' && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_run' && github.event.workflow_run.event == 'workflow_dispatch' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.actor.login == 'github-actions[bot]') ||
+       (github.event_name == 'workflow_dispatch' && (inputs.stage_run != '' || inputs.nvidia_evidence != '')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      branch: ${{ steps.route.outputs.branch }}
+      revision: ${{ steps.route.outputs.revision }}
+      base: ${{ steps.route.outputs.base }}
+      version: ${{ steps.route.outputs.version }}
+      ready: ${{ steps.route.outputs.ready }}
+      failed: ${{ steps.route.outputs.failed }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Match the acceptance run to the original release request
+        id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_STAGE_RUN: ${{ inputs.stage_run || github.event.workflow_run.id }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_HAS_EVIDENCE: ${{ inputs.nvidia_evidence != '' }}
+        run: python3 -B scripts/release_pipeline.py route
+
+  verify:
+    needs: route
+    if: needs.route.outputs.ready == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -45,34 +100,39 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+    env:
+      RELEASE_BRANCH: ${{ needs.route.outputs.branch }}
+      RELEASE_REVISION: ${{ needs.route.outputs.revision }}
+      RELEASE_BASE: ${{ needs.route.outputs.base }}
+      RELEASE_VERSION: ${{ needs.route.outputs.version }}
     outputs:
       manifest_sha256: ${{ steps.prepare.outputs.manifest_sha256 }}
     steps:
-      - name: Allocate an owned release directory on main
+      - name: Allocate an owned verification directory
         id: directory
         shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/main
-          root=$(mktemp -d "$RUNNER_TEMP/gh-m6-release.XXXXXXXX")
+          root=$(mktemp -d "$RUNNER_TEMP/gh-release-verify.XXXXXXXX")
           echo "path=$root" >> "$GITHUB_OUTPUT"
           echo "GH_RELEASE_ROOT=$root" >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.11'
-      - name: Check version metadata and publication eligibility
-        shell: bash
+      - name: Check the candidate contains only the requested version changes
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version=$(python3 -B scripts/release_version.py check --eligible)
-          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
-            PYTHONPATH=tests python3 -B -c 'from nvidia_stage_report import needs_nvidia; import sys; sys.exit("Stable v1 and later must provide signed NVIDIA evidence via the release dispatch." if needs_nvidia(sys.argv[1]) else 0)' "$version"
-          fi
-      - name: Require the successful run and identify its exact release archives
+          python3 -B scripts/release_pipeline.py verify
+          git switch --detach "$RELEASE_REVISION"
+          python3 -B scripts/release_version.py check --eligible
+      - name: Identify the receipts and packages from the exact acceptance attempt
         id: inspect
         env:
           GH_TOKEN: ${{ github.token }}
@@ -95,123 +155,144 @@ jobs:
         run: |
           python3 -B tests/m6_release.py prepare --incoming "$GH_RELEASE_ROOT/incoming" \
             --index "$GH_RELEASE_ROOT/index.json" --output "$GH_RELEASE_ROOT/verified" >> "$GITHUB_OUTPUT"
-      - name: Attest the exact release assets after stage verification
+      - name: Attest the manifest generated by this workflow
+        if: '!inputs.validate_only'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
+          subject-path: ${{ steps.directory.outputs.path }}/verified/GOLDENHOOP-RELEASE.json
+      - name: Attest the accepted artifacts and their actual build revision
+        if: '!inputs.validate_only'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          predicate-type: https://github.com/mark0-cn/GoldenHoop/attestations/release-acceptance/v1
+          predicate-path: ${{ steps.directory.outputs.path }}/verified/GOLDENHOOP-RELEASE.json
           subject-path: |
             ${{ steps.directory.outputs.path }}/verified/goldenhoop-*.tar.gz
             ${{ steps.directory.outputs.path }}/verified/*.whl
             ${{ steps.directory.outputs.path }}/verified/*.crate
             ${{ steps.directory.outputs.path }}/verified/*.spdx.json
-            ${{ steps.directory.outputs.path }}/verified/GOLDENHOOP-RELEASE.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: '!inputs.validate_only'
         with:
           name: goldenhoop-linux-release-verified
           path: ${{ steps.directory.outputs.path }}/verified/*
           if-no-files-found: error
           retention-days: 7
-      - name: Collect the owned release verification directory
+      - name: Remove the owned verification directory
         if: always() && env.GH_RELEASE_ROOT != ''
         shell: bash
         run: |
           set -euo pipefail
           base=$(realpath -- "$RUNNER_TEMP")
           root=$(realpath -- "$GH_RELEASE_ROOT")
-          [[ "$root" == "$base"/gh-m6-release.???????? && ! -L "$GH_RELEASE_ROOT" ]]
+          [[ "$root" == "$base"/gh-release-verify.???????? && ! -L "$GH_RELEASE_ROOT" ]]
           rm -rf -- "$root"
           test ! -e "$root"
 
   publish:
-    if: inputs.publish || github.event_name == 'workflow_run'
-    needs: verify
+    needs: [route, verify]
+    if: '!inputs.validate_only'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    concurrency:
+      group: goldenhoop-release-publication
+      cancel-in-progress: false
     permissions:
       actions: read
       contents: write
     outputs:
       tag: ${{ steps.promote.outputs.tag }}
     steps:
-      - name: Allocate an owned publication directory on main
+      - name: Allocate an owned publication directory
         id: directory
         shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/main
-          root=$(mktemp -d "$RUNNER_TEMP/gh-m6-publish.XXXXXXXX")
+          root=$(mktemp -d "$RUNNER_TEMP/gh-release-publish.XXXXXXXX")
           echo "path=$root" >> "$GITHUB_OUTPUT"
           echo "GH_PUBLISH_ROOT=$root" >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.11'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: goldenhoop-linux-release-verified
           path: ${{ steps.directory.outputs.path }}/verified
-      - name: Publish only after readback confirms each draft asset and the exact tag
+      - name: Tag the tested commit and publish after checking every draft asset
         id: promote
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_MANIFEST_SHA256: ${{ needs.verify.outputs.manifest_sha256 }}
           RELEASE_NVIDIA_PUBLIC_KEY: ${{ vars.GOLDENHOOP_NVIDIA_LAB_PUBLIC_KEY }}
+          RELEASE_BRANCH: ${{ needs.route.outputs.branch }}
+          RELEASE_REVISION: ${{ needs.route.outputs.revision }}
         shell: bash
         run: |
           set -euo pipefail
           python3 -B tests/m6_release.py publish --payload "$GH_PUBLISH_ROOT/verified" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "tag=$(jq -er .tag "$GH_PUBLISH_ROOT/verified/GOLDENHOOP-RELEASE.json")" >> "$GITHUB_OUTPUT"
-      - name: Collect the owned publication directory
+      - name: Remove the owned publication directory
         if: always() && env.GH_PUBLISH_ROOT != ''
         shell: bash
         run: |
           set -euo pipefail
           base=$(realpath -- "$RUNNER_TEMP")
           root=$(realpath -- "$GH_PUBLISH_ROOT")
-          [[ "$root" == "$base"/gh-m6-publish.???????? && ! -L "$GH_PUBLISH_ROOT" ]]
+          [[ "$root" == "$base"/gh-release-publish.???????? && ! -L "$GH_PUBLISH_ROOT" ]]
           rm -rf -- "$root"
           test ! -e "$root"
 
-  dockerhub:
-    if: vars.DOCKERHUB_PUBLISH == 'true'
+  registries:
     needs: publish
-    uses: ./.github/workflows/publish-agent-dockerhub.yml
-    permissions:
-      contents: read
-      attestations: read
-    with:
-      tag: ${{ needs.publish.outputs.tag }}
-    secrets:
-      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-
-  sdk_registries:
-    if: vars.PYPI_PUBLISH == 'true' || vars.CRATES_IO_PUBLISH == 'true'
-    needs: publish
+    if: vars.DOCKERHUB_PUBLISH == 'true' || vars.PYPI_PUBLISH == 'true' || vars.CRATES_IO_PUBLISH == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: write
       contents: read
     steps:
-      - name: Dispatch the selected SDK publishers for the verified tag
-        shell: bash
+      - name: Dispatch the enabled registries for the published tag
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.publish.outputs.tag }}
-          PUBLISH_PYPI: ${{ vars.PYPI_PUBLISH }}
-          PUBLISH_CRATES: ${{ vars.CRATES_IO_PUBLISH }}
+          DOCKERHUB: ${{ vars.DOCKERHUB_PUBLISH }}
+          PYPI: ${{ vars.PYPI_PUBLISH }}
+          CRATES: ${{ vars.CRATES_IO_PUBLISH }}
+        shell: bash
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF" == refs/heads/main ]]
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
-          result=0
-          if [[ "$PUBLISH_PYPI" == true ]]; then
-            # PyPI binds to the standalone workflow, not a reusable caller.
-            gh workflow run publish-python.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$RELEASE_TAG" || result=1
-          fi
-          if [[ "$PUBLISH_CRATES" == true ]]; then
-            gh workflow run publish-rust.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$RELEASE_TAG" || result=1
-          fi
-          exit "$result"
+          status=0
+          dispatch() {
+            if [[ "$1" == true ]]; then
+              gh workflow run "$2" --repo "$GITHUB_REPOSITORY" --ref main -f tag="$RELEASE_TAG" || status=1
+            fi
+          }
+          dispatch "$DOCKERHUB" publish-agent-dockerhub.yml
+          dispatch "$PYPI" publish-python.yml
+          dispatch "$CRATES" publish-rust.yml
+          exit "$status"
+
+  cleanup:
+    needs: [route, verify, publish]
+    if: >-
+      always() && needs.route.result == 'success' &&
+      (needs.route.outputs.failed == 'true' || needs.publish.result == 'success' ||
+       (github.event_name == 'workflow_run' &&
+        (needs.verify.result == 'failure' || needs.publish.result == 'failure')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Remove only the candidate ref owned by this request
+        env:
+          RELEASE_VERSION: ${{ needs.route.outputs.version }}
+          RELEASE_REVISION: ${{ needs.route.outputs.revision }}
+          RELEASE_BRANCH: ${{ needs.route.outputs.branch }}
+          RELEASE_PUBLISHED: ${{ needs.publish.result == 'success' }}
+        run: python3 -B scripts/release_pipeline.py cleanup

@@ -2,9 +2,11 @@
 
 Use the [quickstart](quickstart.md) to build from source, or check the
 [runtime matrix](runtime-capabilities.md) before deploying on Linux x86-64.
-The old Alpha downloads have been withdrawn.
+The old Alpha downloads have been withdrawn. Future releases start in
+[GitHub Actions](development/release.md#start-a-release) with a version number
+and run acceptance on the exact candidate before tagging.
 
-| Area | Latest stage result |
+| Area | Historical acceptance result |
 | --- | --- |
 | Local workloads | [M3](https://github.com/mark0-cn/GoldenHoop/blob/dd52799debc599c98d040f22080080a898cf4158/docs/evidence/m3-native-45839996451-archive.json) passed the tested Docker runc and gVisor profiles and S3-compatible storage contracts. |
 | Firecracker | [M4](https://github.com/mark0-cn/GoldenHoop/blob/dd52799debc599c98d040f22080080a898cf4158/docs/evidence/m4-stage-46451195398-report.json) passed its combined Firecracker/KVM stage and retained runtime checks. |

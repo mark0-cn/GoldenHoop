@@ -6,14 +6,6 @@ on:
         description: Already published GoldenHoop release tag
         required: true
         type: string
-  workflow_call:
-    inputs:
-      tag:
-        required: true
-        type: string
-    secrets:
-      DOCKERHUB_TOKEN:
-        required: true
 
 permissions:
   contents: read
@@ -25,7 +17,7 @@ concurrency:
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: github.repository == 'mark0-cn/GoldenHoop' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -51,12 +43,18 @@ jobs:
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft | grep -Fx false
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$scratch" \
             --pattern GOLDENHOOP-RELEASE.json --pattern "$image" --pattern "$receipt"
-          revision=$(jq -er --arg tag "$RELEASE_TAG" 'select(.format == 2 and .tag == $tag) | .source_commit' "$manifest")
+          revision=$(jq -er --arg tag "$RELEASE_TAG" --arg repo "$GITHUB_REPOSITORY" \
+            'select(.format == 2 and .tag == $tag and .repository == $repo) | .source_commit' "$manifest")
+          base=$(jq -er '.base_commit // .source_commit' "$manifest")
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$base" =~ ^[0-9a-f]{40}$ ]]
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq '.object | select(.type == "commit") | .sha')" = "$revision"
+          if [[ "$base" != "$revision" ]]; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$revision" --jq '[.parents[].sha] | join(",")')" = "$base"
+          fi
           gh attestation verify "$manifest" --repo "$GITHUB_REPOSITORY" \
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-linux.yml" \
-            --source-ref refs/heads/main --source-digest "$revision"
+            --signer-digest "$base" --source-ref refs/heads/main --source-digest "$base"
           for file in "$image" "$receipt"; do
             digest=$(jq -er --arg file "$file" '.files[$file].sha256' "$manifest")
             [[ "$digest" =~ ^[0-9a-f]{64}$ ]]

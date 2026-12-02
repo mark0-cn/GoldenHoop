@@ -153,7 +153,7 @@ def software(kind):
         run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "sdk/python/tests", "-v", env=env)
     if kind in {"all", "python"}:
         for check in ("test_ci_scope", "test_m4_stage_report", "test_m5_stage_report",
-                      "test_m6_stage_report", "test_m6_release"):
+                      "test_m6_stage_report", "test_m6_release", "test_release_pipeline"):
             run(sys.executable, "-B", f"tests/{check}.py", "-v")
 
 

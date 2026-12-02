@@ -44,11 +44,16 @@ jobs:
           manifest="$scratch/GOLDENHOOP-RELEASE.json"
           revision=$(jq -er --arg tag "$RELEASE_TAG" --arg repo "$GITHUB_REPOSITORY" \
             'select(.format == 2 and .tag == $tag and .repository == $repo) | .source_commit' "$manifest")
+          base=$(jq -er '.base_commit // .source_commit' "$manifest")
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$base" =~ ^[0-9a-f]{40}$ ]]
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq '.object | select(.type == "commit") | .sha')" = "$revision"
+          if [[ "$base" != "$revision" ]]; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$revision" --jq '[.parents[].sha] | join(",")')" = "$base"
+          fi
           gh attestation verify "$manifest" --repo "$GITHUB_REPOSITORY" \
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-linux.yml" \
-            --source-ref refs/heads/main --source-digest "$revision"
+            --signer-digest "$base" --source-ref refs/heads/main --source-digest "$base"
           shopt -s nullglob
           wheels=("$scratch"/goldenhoop-*.whl)
           test "${#wheels[@]}" = 1
