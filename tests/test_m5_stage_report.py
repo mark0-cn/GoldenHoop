@@ -55,7 +55,7 @@ class StageEvidence(unittest.TestCase):
 
             # A current job can finish green even if the evidence was produced
             # by a stale helper binary, or this run downloaded the old report.
-            save("m4-stage-report", "m4-stage-report.json", {
+            save("runtime-acceptance-report", "runtime-acceptance-report.json", {
                 "source_commit": revision, "run_id": "30", "run_attempt": "1", "result": "passed",
             })
             fake = {

@@ -141,7 +141,7 @@ def verify(repo, revision, receipts, jobs, download, run_id, attempt):
             failed.append(f"{name}: {verdict}")
 
     try:
-        data, digest = loaded(receipts, "m4-stage-report", "m4-stage-report.json")
+        data, digest = loaded(receipts, "runtime-acceptance-report", "runtime-acceptance-report.json")
         require(data["source_commit"] == revision and data["run_id"] == run_id and data["run_attempt"] == attempt,
                 "retained report belongs to a different source, run or attempt")
         require(data["result"] == "passed" and not data["failures"] and set(data["required_jobs"]) == M4_JOBS

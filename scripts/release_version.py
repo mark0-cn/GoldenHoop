@@ -12,9 +12,11 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "mark0-cn/GoldenHoop"
-VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta|rc)\.([1-9][0-9]*))?")
+VERSION = re.compile(r"(0|[1-9][0-9]{0,19})\.(0|[1-9][0-9]{0,19})\.(0|[1-9][0-9]{0,19})(?:-(alpha|beta|rc)\.([1-9][0-9]{0,19}))?")
 QUALIFIERS = {"alpha": (0, "a"), "beta": (1, "b"), "rc": (2, "rc"), None: (3, "")}
 CATALOG = Path("packaging/releases.json")
+SHA = re.compile(r"[a-f0-9]{40}")
+SIGNER = f"{REPO}/.github/workflows/release-linux.yml"
 
 
 def require(condition, message):
@@ -24,10 +26,12 @@ def require(condition, message):
 
 def parse(version):
     match = VERSION.fullmatch(version)
-    require(match, f"unsupported version: {version}")
+    require(match, "enter X.Y.Z or X.Y.Z-alpha.N, -beta.N or -rc.N without v, spaces or leading zeros (N >= 1)")
     major, minor, patch, label, number = match.groups()
     sequence, qualifier = QUALIFIERS[label]
-    return (int(major), int(minor), int(patch), sequence, int(number or 0)), (
+    parts = tuple(map(int, (major, minor, patch, number or "0")))
+    require(all(part < 2**64 for part in parts), "version components must fit an unsigned 64-bit integer")
+    return (*parts[:3], sequence, parts[3]), (
         f"{major}.{minor}.{patch}{qualifier}{number or ''}"
     )
 
@@ -105,17 +109,24 @@ def record_latest_release(catalog, target):
     revision = ref["object"]["sha"]
     require(ref["ref"] == "refs/tags/" + tag and ref["object"]["type"] == "commit"
             and re.fullmatch(r"[a-f0-9]{40}", revision), "unexpected SDK baseline tag")
-    run("git", "merge-base", "--is-ancestor", revision, "HEAD")
     with tempfile.TemporaryDirectory(prefix="goldenhoop-release-catalog-") as scratch:
         manifest = Path(scratch) / "GOLDENHOOP-RELEASE.json"
         run("gh", "release", "download", tag, "--repo", REPO, "--pattern", manifest.name, "--output", str(manifest))
-        run("gh", "attestation", "verify", str(manifest), "--repo", REPO,
-            "--signer-workflow", f"{REPO}/.github/workflows/release-linux.yml",
-            "--source-ref", "refs/heads/main", "--source-digest", revision)
         raw = manifest.read_bytes()
         identity = json.loads(raw)
         require((identity["format"], identity["repository"], identity["version"], identity["tag"],
                  identity["source_commit"]) == (2, REPO, version, tag, revision), "SDK baseline identity differs")
+        base = identity.get("base_commit", revision)
+        approval = identity.get("approval_commit", base)
+        require(SHA.fullmatch(base) and SHA.fullmatch(approval), "invalid SDK baseline base or approval revision")
+        run("gh", "attestation", "verify", str(manifest), "--repo", REPO,
+            "--signer-workflow", SIGNER, "--signer-digest", approval,
+            "--source-ref", "refs/heads/main", "--source-digest", approval)
+        if "base_commit" in identity:
+            require(capture("git", "rev-list", "--parents", "-n1", revision).split() == [revision, base],
+                    "SDK baseline is not a direct release commit")
+            run("git", "merge-base", "--is-ancestor", base, approval)
+        run("git", "merge-base", "--is-ancestor", base, "HEAD")
         record = {"version": version, "source_commit": revision, "manifest_sha256": hashlib.sha256(raw).hexdigest()}
     existing = [row for row in catalog["published"] if row["version"] == version]
     require(not existing or existing == [record], "published SDK baseline changed")
@@ -161,41 +172,42 @@ def edits(current, version, names, catalog):
     return {path: update for path, update in updates.items() if not (ROOT / path).exists() or read(path) != update}
 
 
-def prepare(version, pr):
+def planned_edits(version):
+    order, _ = parse(version)
     current, names, catalog = check()
-    require(parse(version)[0] > max(parse(v)[0] for v in [current] + [
+    require(order > max(parse(v)[0] for v in [current] + [
         entry["version"] for section in ("retired", "published") for entry in catalog[section]
     ]), "new version must be greater than the workspace and catalog versions")
-    require(not capture("git", "status", "--porcelain"), "prepare the release in a clean checkout")
-    if pr:
-        require(capture("git", "branch", "--show-current") == "main", "prepare the release PR from main")
-        official = {f"https://github.com/{REPO.lower()}", f"git@github.com:{REPO.lower()}",
-                    f"ssh://git@github.com/{REPO.lower()}"}
-        require(capture("git", "remote", "get-url", "origin").lower().removesuffix(".git") in official,
-                "origin must be the GoldenHoop GitHub repository")
-        run("git", "fetch", "--no-tags", "origin", "main")
-        require(capture("git", "rev-parse", "HEAD") == capture("git", "rev-parse", "FETCH_HEAD"),
-                "local main differs from the GitHub branch")
     record_latest_release(catalog, version)
-    updates = edits(current, version, names, catalog)
-    branch = f"release/v{version}"
-    if pr:
-        require(not capture("git", "ls-remote", "--heads", "origin", "refs/heads/" + branch),
-                "a release branch for this version already exists")
-        run("git", "switch", "-c", branch)
+    return edits(current, version, names, catalog)
+
+
+def prepare(version):
+    parse(version)
+    require(not capture("git", "status", "--porcelain"), "prepare the release in a clean checkout")
+    updates = planned_edits(version)
     for path, update in updates.items():
         write(path, update)
     check(eligible=True)
     run("git", "diff", "--check")
     print(f"Prepared v{version}: " + ", ".join(str(path) for path in updates))
-    if pr:
-        run("git", "add", "--", *map(str, updates))
-        title = f"Prepare GoldenHoop v{version}"
-        run("git", "commit", "-m", title)
-        run("git", "push", "-u", "origin", branch)
-        run("gh", "pr", "create", "--repo", REPO, "--base", "main", "--head", branch, "--title", title,
-            "--body-file", "-", input="Synchronizes the Rust workspace, SDK, API version and release notes.\n"
-                                     "Merge after the PR gate passes; publication is a separate CI dispatch.\n")
+    return updates
+
+
+def verify_candidate(version, revision, base):
+    require(SHA.fullmatch(revision) and SHA.fullmatch(base) and capture("git", "rev-parse", "HEAD") == base,
+            "verify the candidate from its protected main base")
+    require(capture("git", "rev-list", "--parents", "-n1", revision).split() == [revision, base],
+            "candidate must be one commit directly on top of main")
+    updates = planned_edits(version)
+    expected = {path.as_posix(): content.encode("utf-8") for path, content in updates.items()}
+    paths = capture("git", "diff", "--name-only", "--no-renames", "-z", base, revision).split("\0")
+    require(set(paths[:-1]) == expected.keys(), "candidate changes files outside the version update")
+    for path, content in expected.items():
+        entry = capture("git", "ls-tree", revision, "--", path)
+        require(entry.startswith("100644 blob "), f"invalid candidate file mode: {path}")
+        actual = subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=ROOT, timeout=15)
+        require(actual == content, f"candidate version update differs: {path}")
 
 
 def main():
@@ -205,14 +217,13 @@ def main():
     verify.add_argument("--eligible", action="store_true")
     bump = modes.add_parser("prepare")
     bump.add_argument("version")
-    bump.add_argument("--pr", action="store_true", help="also open a release preparation pull request")
     args = cli.parse_args()
     try:
         if args.mode == "check":
             version, _, _ = check(args.eligible)
             print(version)
         else:
-            prepare(args.version, args.pr)
+            prepare(args.version)
     except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
         cli.exit(1, f"Release version refused: {error}\n")
 

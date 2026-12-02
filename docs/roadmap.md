@@ -1,6 +1,9 @@
-# Milestones and acceptance
+# Roadmap and release gates
 
-The objective is the complete platform described in design.md. An early milestone does not redefine v1.0 completion.
+The objective is the complete platform described in [the design](design.md).
+New releases follow the [versioned release process](development/release.md).
+
+## Historical milestones
 
 M0-M3 have accepted evidence for the tested Linux runc-development/gVisor profiles and retained S3-compatible regression. [M3 Stage acceptance](https://github.com/mark0-cn/GoldenHoop/blob/dd52799debc599c98d040f22080080a898cf4158/docs/evidence/m3-native-45839996451-archive.json) passed seven jobs and 63 source-verified reports. [M4 Stage acceptance](https://github.com/mark0-cn/GoldenHoop/blob/dd52799debc599c98d040f22080080a898cf4158/docs/evidence/m4-stage-46451195398-report.json) passed 28 required jobs and 91 source-verified reports for Firecracker/KVM and the retained runtime, network and storage contracts. [M5 Stage acceptance](../tests/fixtures/milestone-receipts/m5-stage-46636319506-verified.json) added five real Kubernetes reports and passed the retained stage on `eb8588d`.
 
@@ -27,7 +30,7 @@ Volume-bearing Firecracker installations also require durable ownership and
 recovery of their private mount namespace across installation-service failure,
 with positive original VM/mount/lease collection before namespace teardown.
 A hardware fixture that holds a private namespace is only runtime evidence;
-it does not satisfy this M6 installation requirement.
+it does not satisfy release acceptance for the installed runtime.
 
 ## v1.0 gates
 

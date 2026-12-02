@@ -1,4 +1,4 @@
-"""Verify a completed M6 run and publish its exact Linux release payload."""
+"""Verify release acceptance and publish its exact Linux payload."""
 import argparse
 import io
 import json
@@ -24,13 +24,15 @@ from release_distribution import files as distribution_files, read_receipt as re
 
 STAGE = ".github/workflows/stage-acceptance.yml"
 PACKAGE_SPECS = {HOST: (HOST_FILES, HOST_BIN), KUBE: (KUBE_FILES, KUBE_BIN)}
-STAGE_REPORT = "m6-stage-report.json"
+STAGE_ARTIFACT = "release-acceptance-report"
+STAGE_REPORT = STAGE_ARTIFACT + ".json"
+STAGE_ZIP = STAGE_ARTIFACT + ".zip"
 BENCHMARK = "single-host-benchmark.json"
 NOTES = "RELEASE-NOTES.md"
 MANIFEST = "GOLDENHOOP-RELEASE.json"
 SUMS = "SHA256SUMS"
-ACKNOWLEDGED = {"m6-stage-report", "single-host-benchmark", *(name + "-candidate" for name in PACKAGE_SPECS)}
-DOWNLOADED = ACKNOWLEDGED - {"m6-stage-report"}
+ACKNOWLEDGED = {STAGE_ARTIFACT, "single-host-benchmark", *(name + "-candidate" for name in PACKAGE_SPECS)}
+DOWNLOADED = ACKNOWLEDGED - {STAGE_ARTIFACT}
 ARCHIVE_ASSETS = {name + ".tar.gz" + suffix for name in PACKAGE_SPECS for suffix in ("", ".sha256")}
 CONTENT_NAMES = {STAGE_REPORT, BENCHMARK, NOTES, *ARCHIVE_ASSETS}
 SEAL_NAMES = CONTENT_NAMES | {MANIFEST, SUMS}
@@ -49,13 +51,16 @@ def identity(repo, revision, run_id):
             "invalid repository, source revision or stage run")
 
 
-def stage_identity(run, repository, revision, run_id):
+def stage_identity(run, repository, revision, run_id, branch=None):
     identity(repository, revision, run_id)
     require(str(run["id"]) == run_id and run["path"] == STAGE
             and run["repository"]["full_name"] == repository == run["head_repository"]["full_name"]
             and run["event"] == "workflow_dispatch" and run["head_sha"] == revision
             and run["status"] == "completed" and run["conclusion"] == "success",
-            "expected a successful Stage acceptance run for this exact repository and revision")
+            "expected a successful Acceptance run for this exact repository and revision")
+    if branch:
+        require(run["head_branch"] == branch and run["display_title"] == "Acceptance: release"
+                and run["actor"]["login"] == "github-actions[bot]", "acceptance does not belong to this release candidate")
     attempt = run["run_attempt"]
     require(type(attempt) is int and attempt > 0, "missing exact stage attempt")
     return attempt
@@ -77,7 +82,7 @@ def stage_artifacts(items, run, revision, distribution=False):
                 and binding["id"] == run["id"] and binding["head_sha"] == revision
                 and binding["repository_id"] == binding["head_repository_id"] == run["repository"]["id"],
                 f"invalid artifact identity for {name}")
-        if name == "m6-stage-report":
+        if name == STAGE_ARTIFACT:
             require(0 < item["size_in_bytes"] <= MAX_REPORT_ZIP, "stage report artifact exceeds its limit")
         result[name] = {"id": identifier, "sha256": digest[7:]}
     require(set(result) == required and len({item["id"] for item in result.values()}) == len(result),
@@ -100,14 +105,14 @@ def verify_stage_report(receipt, revision, run_id, attempt, version):
             and receipt["run_attempt"] == str(attempt) and receipt["release_version"] == version
             and receipt["result"] == "passed" and receipt["failures"] == []
             and receipt["jobs"] == dict.fromkeys(JOBS, "success"),
-            "M6 report did not pass for this version, source, run and attempt")
+            "acceptance report did not pass for this version, source, run and attempt")
     reports = receipt["reports"]
     require(reports.keys() == REPORTS.keys() and all(valid_digest(proof["sha256"]) for proof in reports.values())
             and reports["retained"]["verified_kubernetes_receipts"] == len(M5_RECEIPTS)
             and all(type(proof.get("verified_source_inputs")) is int and proof["verified_source_inputs"] > 0
                     for name, proof in reports.items() if name != "retained"),
-            "M6 report omits a required runtime result")
-    require(set(receipt["archives"]) == set(PACKAGE_SPECS), "M6 report omits a required tested archive")
+            "acceptance report omits a required runtime result")
+    require(set(receipt["archives"]) == set(PACKAGE_SPECS), "acceptance report omits a required tested archive")
 
 
 def checkout_metadata(root, revision):
@@ -169,11 +174,11 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
     require(set(index["artifacts"]) == ACKNOWLEDGED | ({DISTRIBUTION} if distro else set())
             and all(type(row["id"]) is int and row["id"] > 0 and valid_digest(row["sha256"])
                     for row in index["artifacts"].values()), "invalid verified run index")
-    report_zip = incoming / "m6-stage-report.zip"
+    report_zip = incoming / STAGE_ZIP
     require(report_zip.is_file() and not report_zip.is_symlink() and report_zip.stat().st_size <= MAX_REPORT_ZIP,
             "invalid stage report download")
     report_raw = report_from_zip(report_zip.read_bytes(),
-                                index["artifacts"]["m6-stage-report"]["sha256"])
+                                index["artifacts"][STAGE_ARTIFACT]["sha256"])
     report = json.loads(report_raw)
     verify_stage_report(report, revision, run_id, attempt, version)
 
@@ -182,7 +187,7 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
     for name, (files, binaries) in PACKAGE_SPECS.items():
         archive = read_archive(incoming, name, revision, files, binaries)
         actual = {"filename": archive.filename, "sha256": archive.sha256, "files_sha256": archive.files}
-        require(actual == report["archives"][name], f"{name} differs from the archive tested in M6")
+        require(actual == report["archives"][name], f"{name} differs from the archive tested in acceptance")
         require(all(archive.files[member] == source[path] for member, path in files.items()),
                 f"{name} differs from the accepted source tree")
         archives[name] = archive
@@ -190,7 +195,7 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
     bench, digest = loaded(incoming, "single-host-benchmark", BENCHMARK)
     require(digest == report["reports"]["host-benchmark"]["sha256"] and bench["source_commit"] == revision
             and bench["result"] == "passed" and bench["cleanup"] == "complete",
-            "benchmark differs from the tested host archive or M6 report")
+            "benchmark differs from the tested host archive or acceptance report")
     verify_host("host-benchmark", bench, archives[HOST])
     if distro:
         read_distribution(incoming / DISTRIBUTION, version, revision, run_id, attempt, archives[HOST].sha256)
@@ -222,7 +227,7 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
     write(output / STAGE_REPORT, report_raw)
     shutil.copyfile(incoming / "single-host-benchmark" / BENCHMARK, output / BENCHMARK)
     source_url = f"https://github.com/{repository}/blob/{revision}/docs"
-    trailer = (f"\n\nSource: `{revision}`. [M6 acceptance, attempt {attempt}]({stage_url}).\n\n"
+    trailer = (f"\n\nSource: `{revision}`. [Release acceptance, attempt {attempt}]({stage_url}).\n\n"
                f"[Runtime capabilities]({source_url}/runtime-capabilities.md) · "
                f"[Installation and upgrade]({source_url}/development/release.md).\n")
     if nvidia_raw is not None:
@@ -301,19 +306,23 @@ class GitHub:
                        check=True, timeout=600)
 
 
-def inspect(api, revision, run_id, incoming, index_path, distribution=False):
+def inspect(api, revision, run_id, incoming, index_path, distribution=False, base=None, branch=None, approval=None):
     identity(api.repository, revision, run_id)
     run = api.request(f"actions/runs/{run_id}")
-    attempt = stage_identity(run, api.repository, revision, run_id)
+    attempt = stage_identity(run, api.repository, revision, run_id, branch)
     pages = api.request(f"actions/runs/{run_id}/artifacts?per_page=100", pages=True)
     bindings = stage_artifacts((item for page in pages for item in page["artifacts"]), run, revision, distribution)
-    report = bindings["m6-stage-report"]
+    report = bindings[STAGE_ARTIFACT]
     blob = api.report_zip(report["id"])
     report_from_zip(blob, report["sha256"])
     incoming.mkdir()
-    write(incoming / "m6-stage-report.zip", blob)
+    write(incoming / STAGE_ZIP, blob)
     index = {"repository": api.repository, "source_commit": revision, "stage_run_id": run_id,
              "stage_run_attempt": attempt, "artifacts": bindings}
+    if base is not None:
+        index["base_commit"] = base
+        index["candidate_branch"] = branch
+        index["approval_commit"] = approval
     write_json(index_path, index)
     downloads = DOWNLOADED | ({DISTRIBUTION} if distribution else set())
     return ",".join(str(bindings[name]["id"]) for name in sorted(downloads))
@@ -342,15 +351,37 @@ def release_assets(release, expected, notes, tag, prerelease):
     return missing
 
 
-def publish(api, root, revision, manifest_sha, nvidia_key=None):
+def version_rank(version):
+    core, _, suffix = version.partition("-")
+    kind, _, number = suffix.partition(".")
+    return (*map(int, core.split(".")), ("alpha", "beta", "rc", "").index(kind), int(number or "0"))
+
+
+def publish(api, root, revision, manifest_sha, nvidia_key=None, base=None, branch=None, approval=None):
     data, assets = load_payload(root, revision, api.repository, manifest_sha)
+    require((data.get("base_commit"), data.get("candidate_branch"), data.get("approval_commit"))
+            == (base, branch, approval), "release manifest differs from the verified release identity")
     run_id, attempt = data["stage_run_id"], data["stage_run_attempt"]
-    require(stage_identity(api.request(f"actions/runs/{run_id}"), api.repository, revision, run_id) == attempt,
+    require(stage_identity(api.request(f"actions/runs/{run_id}"), api.repository, revision, run_id, branch) == attempt,
             "stage run attempt changed after release preparation")
     if needs_nvidia(data["version"]):
         signer = verify_signature((root / NVIDIA_REPORT).read_bytes(), (root / NVIDIA_SIGNATURE).read_bytes(), nvidia_key)
         require(signer == data["nvidia_pool"]["signer_key_sha256"], "NVIDIA lab key changed after release preparation")
-    require_ref(api.request("git/ref/heads/main"), "refs/heads/main", revision)
+    def require_source_refs():
+        main = api.request("git/ref/heads/main")
+        current = main["object"]["sha"]
+        require_ref(main, "refs/heads/main", current)
+        require(GIT_SHA.fullmatch(current), "invalid main revision")
+        if not approval:
+            require_ref(main, "refs/heads/main", base or revision)
+        elif current != approval:
+            compare = api.request(f"compare/{approval}...{current}?per_page=1")
+            require(compare["status"] == "ahead" and compare["merge_base_commit"]["sha"] == approval,
+                    "main no longer contains the release approval revision")
+        if branch:
+            require_ref(api.request(f"git/ref/heads/{branch}"), "refs/heads/" + branch, revision)
+
+    require_source_refs()
 
     tag = data["tag"]
     path = f"git/ref/tags/{tag}"
@@ -358,7 +389,12 @@ def publish(api, root, revision, manifest_sha, nvidia_key=None):
     expected_url = f"https://github.com/{api.repository}/releases/tag/{tag}"
     notes, prerelease = (root / NOTES).read_text(encoding="utf-8"), "-" in data["version"]
     pages = api.request("releases?per_page=100", pages=True)
-    matches = [value for page in pages for value in page if value["tag_name"] == tag]
+    releases = [value for page in pages for value in page]
+    require(not any(not value["draft"] and value["tag_name"].startswith("v")
+                    and VERSION.fullmatch(value["tag_name"][1:])
+                    and version_rank(value["tag_name"][1:]) > version_rank(data["version"]) for value in releases),
+            "a newer GoldenHoop version has already been published")
+    matches = [value for value in releases if value["tag_name"] == tag]
     require(len(matches) <= 1, "ambiguous existing release tag")
     release = matches[0] if matches else None
     ref = api.request(path, missing_ok=True)
@@ -386,7 +422,7 @@ def publish(api, root, revision, manifest_sha, nvidia_key=None):
     require(draft["id"] == release_id and draft["draft"] and not release_assets(draft, assets, notes, tag, prerelease),
             "draft attachments are not complete")
     require_ref(api.request(path), label, revision)
-    require_ref(api.request("git/ref/heads/main"), "refs/heads/main", revision)
+    require_source_refs()
     api.request(release_path, method="PATCH", data={"draft": False, "make_latest": "false" if prerelease else "true"})
     published = api.request(release_path)
     require(published["id"] == release_id and not published["draft"]
@@ -411,24 +447,31 @@ def main():
     publish_cmd.add_argument("--payload", required=True, type=Path)
     args = parser.parse_args()
     try:
-        revision, repo = os.environ["GITHUB_SHA"], os.environ["GITHUB_REPOSITORY"]
-        require(os.environ["GITHUB_REF"] == "refs/heads/main", "release runs must use main")
-        require(GIT_SHA.fullmatch(revision) and REPO.fullmatch(repo), "invalid release source or repository")
+        approval, repo = os.environ["GITHUB_SHA"], os.environ["GITHUB_REPOSITORY"]
+        base = os.environ["RELEASE_BASE"]
+        revision, branch = os.environ["RELEASE_REVISION"], os.environ["RELEASE_BRANCH"]
+        require(os.environ["GITHUB_REF"] == "refs/heads/main", "release approval must run from main")
+        require(all(GIT_SHA.fullmatch(sha) for sha in (base, approval, revision)) and REPO.fullmatch(repo)
+                and re.fullmatch(r"release-candidates/v[0-9a-z.-]+/[1-9][0-9]{0,19}-[1-9][0-9]{0,19}", branch),
+                "invalid release source, branch or repository")
         if args.mode == "inspect":
             ids = inspect(GitHub(repo), revision, args.stage_run, args.incoming, args.index,
-                          requires_distribution(Path.cwd().resolve(), revision))
+                          requires_distribution(Path.cwd().resolve(), revision), base, branch, approval)
             print(f"download_ids={ids}")
         elif args.mode == "prepare":
             require(args.index.stat().st_size <= 64 * 1024, "stage index too large")
             index = json.loads(args.index.read_bytes())
-            require(index["repository"] == repo and index["source_commit"] == revision, "stage index identity differs")
+            require(index["repository"] == repo and index["source_commit"] == revision
+                    and index["base_commit"] == base and index["candidate_branch"] == branch
+                    and index["approval_commit"] == approval,
+                    "stage index identity differs")
             digest = prepare(Path.cwd().resolve(), args.incoming, index, args.output,
                              os.environ.get("RELEASE_NVIDIA_EVIDENCE", ""), os.environ.get("RELEASE_NVIDIA_PUBLIC_KEY"))
             print(f"manifest_sha256={digest}")
         else:
             require(os.environ.get("GITHUB_ACTIONS") == "true", "publication requires the GitHub Actions release job")
             print(publish(GitHub(repo), args.payload, revision, os.environ["RELEASE_MANIFEST_SHA256"],
-                          os.environ.get("RELEASE_NVIDIA_PUBLIC_KEY")))
+                          os.environ.get("RELEASE_NVIDIA_PUBLIC_KEY"), base, branch, approval))
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, EOFError, subprocess.SubprocessError,
             tarfile.TarError, zipfile.BadZipFile) as error:
         print(f"Release refused: {error}", file=sys.stderr)

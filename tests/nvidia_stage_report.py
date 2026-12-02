@@ -244,13 +244,14 @@ def main():
     parser = argparse.ArgumentParser(description="Pack a signed lab report into release dispatch inputs.")
     parser.add_argument("--report", required=True, type=Path)
     parser.add_argument("--signature", required=True, type=Path)
+    parser.add_argument("--version", required=True)
     args = parser.parse_args()
     raw, sig = read_bounded(args.report, MAX_REPORT), read_bounded(args.signature, MAX_SIGNATURE)
     report = json.loads(raw)
     require(report["contract"] == "goldenhoop-nvidia-stage" and report["result"] == "passed"
             and re.fullmatch(r"[1-9][0-9]{0,19}", report["m6_stage_run"]), "invalid NVIDIA report")
-    print(json.dumps({"stage_run": report["m6_stage_run"], "nvidia_evidence": pack_evidence(raw, sig),
-                      "publish": False}, separators=(",", ":")))
+    print(json.dumps({"version": args.version, "stage_run": report["m6_stage_run"],
+                      "nvidia_evidence": pack_evidence(raw, sig), "validate_only": True}, separators=(",", ":")))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Verify the same-run M6 evidence and release archive bytes."""
+"""Verify same-run acceptance reports and the exact release archives."""
 import argparse
 from dataclasses import dataclass
 import hashlib
@@ -24,7 +24,7 @@ NATIVE_BASELINE = "bb9f10039c11e5a16acd9dc469c9df91e2ec3622"
 JOBS = {"m5_evidence", "m6_package", "m6_host", "m6_kubernetes", "m6_namespace",
         "m6_native_install", "m6_native_upgrade"}
 REPORTS = {
-    "retained": ("m5-stage-report", "m5-stage-report.json", ()),
+    "retained": ("cluster-acceptance-report", "cluster-acceptance-report.json", ()),
     "host-install": ("single-host-install", "single-host-install.json", ("tests/single_host_install_contract.py",)),
     "host-benchmark": ("single-host-benchmark", "single-host-benchmark.json",
                        ("tests/single_host_benchmark_contract.py",)),
@@ -155,7 +155,7 @@ def verify_retained(receipt, revision, run_id, attempt):
             "retained stage belongs to a different revision, run or attempt")
     require(receipt["result"] == "passed" and not receipt["failures"]
             and receipt["jobs"] == dict.fromkeys(M5_JOBS, "success")
-            and set(receipt["reports"]) == {"retained", *M5_RECEIPTS}, "retained M5 stage did not pass")
+            and set(receipt["reports"]) == {"retained", *M5_RECEIPTS}, "cluster acceptance did not pass")
     require(receipt["reports"]["retained"]["verified_reports"] == sum(map(len, M4_REPORTS.values()))
             and all(SHA256.fullmatch(r["sha256"]) for r in receipt["reports"].values())
             and all(receipt["reports"][name]["verified_source_inputs"] > 0 for name in M5_RECEIPTS),
@@ -478,7 +478,7 @@ def main():
     with args.output.open("x", encoding="utf-8", newline="\n") as file:
         json.dump(result, file, indent=2, sort_keys=True)
         file.write("\n")
-    print(f'M6 stage: {result["result"]}')
+    print(f'Release acceptance: {result["result"]}')
     for failure in result["failures"]:
         print(failure)
     return 0 if result["result"] == "passed" else 1

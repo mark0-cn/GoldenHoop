@@ -1,31 +1,31 @@
-# M6 installation and release gate
+# Release GoldenHoop
 
-## Prepare and publish a version
+## Start a release
 
-On a clean, up-to-date `main`, run the version tool with the next version
-without the `v` prefix. It updates the Cargo workspace, internal dependencies,
-lockfile, Python SDK, API specification and release notes, then opens a
-release preparation PR. The native image builder keeps its independent
-on-disk tool version. The tool verifies and records the previous GitHub
-release manifest for the SDK compatibility test when one is available.
+In GitHub, open [Actions → Release](https://github.com/mark0-cn/GoldenHoop/actions/workflows/release-linux.yml),
+select **Run workflow** on `main`, and enter `version`. For example,
+`0.1.0-alpha.3` creates the tag `v0.1.0-alpha.3` after acceptance passes.
 
-```sh
-python3 -B scripts/release_version.py prepare <new-version> --pr
-```
+- Use `X.Y.Z` or `X.Y.Z-alpha.N`, `X.Y.Z-beta.N`, `X.Y.Z-rc.N`.
+- Use decimal digits, no leading zeros, and a prerelease number of at least 1.
+  Do not include a `v` prefix, whitespace, or build metadata such as `+build.1`.
+- Pick a version greater than the current workspace version and all published
+  or withdrawn versions. Existing tags are refused.
+- Select **Check the request without releasing** to validate the version and
+  metadata without starting acceptance or creating a branch, tag or release.
 
-Merge that PR after its required checks pass. To ship an Alpha, Beta, RC or
-pre-v1 release, run Stage acceptance on `main` with publication enabled:
+CI synchronizes Cargo and its lockfile, the Python SDK, the OpenAPI
+version, and release notes in a candidate commit derived from `main`.
+Follow the Acceptance link in the request summary. A passing run promotes the
+exact tested commit to a tag and a GitHub Release, then dispatches any enabled
+registry publishers. No version bump PR is needed. A regular merge or a
+standalone Acceptance run does not publish.
 
-```sh
-gh workflow run stage-acceptance.yml --ref main -f milestone=m6 -f publish=true
-```
-
-One run builds and tests the candidate. The release workflow verifies
-and signs those exact packages, creates `v<version>` on the accepted
-commit, checks the uploaded assets, then publishes the GitHub Release.
-A regular merge, or an M6 run without `publish=true`, does not ship.
-Withdrawn versions are blocked from reuse. Stable v1 and later follow
-the signed hardware procedure below.
+Changes merged after the request stay out of that release. Fix failed
+acceptance before starting a new Release request. If a run fails while uploading a draft,
+retry the failed promotion job in the original run; it will only resume a
+matching tag and draft. Stable versions from `1.0.0` on also require
+[signed NVIDIA hardware evidence](../kubernetes-gpu.md#signed-evidence-for-release).
 
 ## Publish to package registries
 
@@ -46,7 +46,7 @@ gh workflow run publish-python.yml --ref main -f tag=<tag>
 gh workflow run publish-rust.yml --ref main -f tag=<tag>
 ```
 
-## What the M6 release gate verifies
+## What release acceptance verifies
 
 The host job exports and reloads the tested agent image, builds the SDK
 packages, and runs both earlier and candidate SDKs against the staged host
@@ -57,24 +57,40 @@ The workflow verifies the package checksums and requires complete cleanup.
 
 Distribution includes the Linux bundles, Docker image archive, Python wheel,
 four Cargo packages, SPDX inventories and a signed release manifest.
-Use `gh attestation verify FILE --repo mark0-cn/GoldenHoop` to verify an asset.
+Verify the manifest and check the downloaded files against its digests:
+
+```sh
+approval=$(jq -r .approval_commit GOLDENHOOP-RELEASE.json)
+gh attestation verify GOLDENHOOP-RELEASE.json --repo mark0-cn/GoldenHoop \
+  --signer-workflow mark0-cn/GoldenHoop/.github/workflows/release-linux.yml \
+  --signer-digest "$approval" --source-ref refs/heads/main --source-digest "$approval"
+jq -r '.files | to_entries[] | "\(.value.sha256)  \(.key)"' GOLDENHOOP-RELEASE.json |
+  sha256sum --strict --check -
+```
+
+To verify a bundle, wheel, crate or SPDX inventory directly, pass its file
+to `gh attestation verify` with
+`--predicate-type https://github.com/mark0-cn/GoldenHoop/attestations/release-acceptance/v1`
+and the same signer and approval checks. The manifest names the tested build
+commit separately from the protected commit that signed its verification.
 
 The release candidate must satisfy the [project design](../design.md) and
-the [milestone requirements](../roadmap.md), including the
-[retained M5 cluster coverage](verification.md#retained-acceptance-by-milestone)
+the [release gates](../roadmap.md#v10-gates), including the
+[retained cluster coverage](verification.md#retained-acceptance-by-milestone)
 on the exact candidate revision.
 Run the retained stage only for acceptance; use the affected fixture
 while developing individual features.
 
-Run the combined runtime and package acceptance on the candidate branch:
+To verify packages on a branch without promoting a release, select the
+`release` suite in **Acceptance**:
 
 ```sh
-gh workflow run stage-acceptance.yml --ref <candidate-branch> -f milestone=m6
+gh workflow run stage-acceptance.yml --ref <candidate-branch> -f suite=release
 ```
 
-Require the `m6-stage-report` from the same run and attempt, with
+Require the `release-acceptance-report` from the same run and attempt, with
 `result: passed`, the exact candidate `source_commit`, both archive
-digests and no failures. The retained M4 and M5 verifiers download only
+digests and no failures. The runtime and cluster verifiers download only
 their own reports. The fresh single-host install, benchmark and populated
 upgrade share one host archive. The separately built Kubernetes and native
 archive feeds the four Kubernetes workload jobs and both installed native KVM
@@ -95,8 +111,7 @@ gh workflow run focused-checks.yml --ref <candidate-branch> -f area=firecracker-
 ```
 
 The focused run deliberately emits no combined stage report. A repaired
-candidate still needs the full M6 stage before it can be merged and
-released.
+candidate still needs the full release acceptance before it can ship.
 
 Use the report's version, revision and exact archive digests in the
 release notes and asset manifest. Publish the two tested archive files and
@@ -107,48 +122,21 @@ of one release identity and an artifact manifest shared by the validation
 and publication steps.
 
 
-Once the accepted commit is on `main`, prepare immutable release inputs
-with the read-only workflow job. To publish, select `publish=true` on
-the release dispatch; it repeats verification before using a token with
-write access. Refuse a mismatched version, revision, attempt, missing
-artifact or previous release with different contents.
+The tag points to the tested version commit, one commit above its
+`main` base. Match `git rev-parse v<version>^{commit}` to `source_commit`
+in both `GOLDENHOOP-RELEASE.json` and `release-acceptance-report.json`.
+The manifest also links to the exact Acceptance run and attempt. The
+publication job reads back the digest and size of every asset before
+making the draft public and checks them again afterward.
 
-```sh
-gh workflow run release-linux.yml --ref main -f stage_run=<passing-m6-run>
-gh workflow run release-linux.yml --ref main -f stage_run=<passing-m6-run> -f publish=true
-```
-
-The workflow binds the two tested archives, the stage report and the raw
-benchmark to the version in `Cargo.toml` and to the notes in
-`docs/releases/<version>.md`. The published tag points to the accepted
-source. The workflow checks server-reported size and SHA-256 for every
-asset on the draft before it can publish; it reads those facts back after
-publication. A matching incomplete draft can receive missing assets on a
-repeat run. A mismatched tag or attachment is not overwritten.
-
-To verify a release after downloading its assets:
-
-```sh
-sha256sum --strict --check SHA256SUMS
-git rev-parse v<version>^{commit}
-```
-
-Match that commit against `GOLDENHOOP-RELEASE.json` and the
-`source_commit` field of `m6-stage-report.json`. Review the run referenced
-by the manifest, the installation scope and the benchmark before making
-a support or performance claim.
-
-Merging the M6 source to `main` does not attest to NVIDIA hardware acceptance.
-Stable v1 and later also require the [signed NVIDIA lab evidence](../kubernetes-gpu.md#signed-evidence-for-release)
-for the same candidate archive and the same M6 run and attempt. Pass the
-packed receipt as `nvidia_evidence` to the Linux release workflow. The
-verifier checks the lab signature, both hardware reports and the exact
-packaged operator's live admission receipt. It also checks their source
-fingerprints, running binary hashes, and original device and collection
-identities. The publish job rechecks the signature and the
-sealed payload before making a release public. The verified report and
-signature become checksummed release assets. Pre-v1 and prerelease
-payloads retain their original asset set.
+Merging GPU support does not attest to hardware acceptance. A stable
+release starting at `1.0.0` waits after the automated checks. Use the
+same tested Kubernetes archive and attempt to collect the
+[signed NVIDIA report](../kubernetes-gpu.md#signed-evidence-for-release).
+Submit it to **Release** with the same version and Acceptance run ID.
+The verifier checks the lab signature, the hardware reports and the
+operator's live admission receipt. The signed evidence becomes part of
+the checksummed release.
 
 | Required outcome | Evidence for acceptance |
 | --- | --- |
@@ -209,7 +197,7 @@ gh workflow run focused-checks.yml --ref <candidate-branch> -f area=firecracker-
 
 Require `firecracker-installed-supervisor-upgrade` on the candidate branch.
 It builds the earlier and candidate supervisor from their exact revisions.
-The M6 combined run uses the packaged candidate supervisor, other installed
+Release acceptance uses the packaged candidate supervisor, other installed
 programs, unit template and guest assets for both installed KVM cases.
 The previous supervisor must boot a KVM guest, write and flush the original
 volume, collect its VM and drain. Confirm the replacement admits work only

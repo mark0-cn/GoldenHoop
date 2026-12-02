@@ -6,8 +6,8 @@
 | --- | --- |
 | Open or update a PR | **Pull request checks** runs automatically. Documentation-only changes run link and example checks. Python SDK changes run the SDK suite; internal Rust and Cargo changes run the Linux and Windows Rust suite. Shared or mixed changes run both suites. Changes to Actions also lint the workflows. The required **GoldenHoop PR gate** checks the selected result. |
 | Change a runtime, image, install or upgrade path | Run **Focused checks** on the candidate branch and select the specific area and case. |
-| Accept a milestone | Run [Stage acceptance](../../.github/workflows/stage-acceptance.yml) on the exact candidate. It runs the full software suite and the runtime and installation checks required by the chosen stage. |
-| Verify or publish packages | Follow the [release procedure](release.md) using a passing M6 run for that revision. |
+| Verify a candidate | Run [Acceptance](../../.github/workflows/stage-acceptance.yml) on the exact branch. Choose `runtime`, `cluster` or `release` for the checks you need. |
+| Publish packages | Enter a version in [Release](release.md#start-a-release). It starts acceptance and promotes the tested commit. |
 
 A newer update to the same PR supersedes the running checks for its older
 commit. Merging a checked PR into `main` does not launch a second test run.
@@ -44,8 +44,8 @@ For example, check the credential broker and native convergence on your branch:
 gh workflow run focused-checks.yml --ref <candidate-branch> -f area=network -f case=credentials
 ```
 
-Use a focused run to verify the changed behavior. Formal acceptance still
-requires the same-revision stage report with all required receipts.
+Use a focused run to verify the changed behavior. Acceptance still
+requires a report for the same revision with all required receipts.
 
 ## What makes a run acceptable
 
@@ -56,7 +56,7 @@ Mocks and skipped runtime jobs do not establish a real capability.
 
 Use the same core create, execute, file, expiry and delete contract on
 actual runtime families. Test failure, recovery and collection at the
-relevant boundary. Stage verifiers check required jobs, run and attempt,
+relevant boundary. Acceptance verifiers check required jobs, run and attempt,
 source fingerprints and actual observations. Missing reports, mixed
 attempts, stale source and unconfirmed collection fail the gate.
 
@@ -76,21 +76,14 @@ from optional capabilities that need a deployment probe.
 required for the stable release. Keep generated reports in CI artifacts;
 keep a raw fixture in Git only if a test reads it.
 
-## Run the retained stages
+## Choose an acceptance suite
 
-Run M4 after the focused volume contract passes. Supply actual KVM
-evidence for image, volume, snapshot, restore and template paths. Keep
-the retained software, runc-development, gVisor, network and S3 cases.
-Verify native VM and fixture collection independently; a diagnostic trace
-is not an extra passing capability.
+| Suite | Coverage |
+| --- | --- |
+| `runtime` | Full software checks and real runtime, network, storage, KVM and recovery cases. |
+| `cluster` | Runtime coverage plus Kubernetes workloads on gVisor, Kata and Firecracker. |
+| `release` | Cluster coverage plus installation, upgrade, benchmark and SDK package checks. |
 
-For M5 select the same Stage acceptance workflow with the M5 input:
-
-```sh
-gh workflow run stage-acceptance.yml --ref <candidate-branch> -f milestone=m5
-```
-
-Use independent fixture jobs where runtime dependencies differ. The final
-report must bind the retained M4 and all Kubernetes reports to the same
-source and run attempt, with actual VM, backing and fixture collection.
-For M6 and post-install verification see [release](release.md).
+Each suite runs on the selected revision and verifies its own evidence.
+Use [Release](release.md#start-a-release) when the verified version should
+be tagged and published.

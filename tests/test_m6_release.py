@@ -79,6 +79,9 @@ class GitHubFixture:
 
     def __init__(self, revision, corrupt_upload=False):
         self.revision = revision
+        self.base = revision
+        self.branch = ""
+        self.main_comparison = None
         self.run = {
             "id": 71, "path": release.STAGE, "repository": {"full_name": self.repository},
             "head_repository": {"full_name": self.repository}, "event": "workflow_dispatch",
@@ -95,7 +98,11 @@ class GitHubFixture:
         if path == "actions/runs/71":
             return deepcopy(self.run)
         if path == "git/ref/heads/main":
-            return {"ref": "refs/heads/main", "object": {"sha": self.revision, "type": "commit"}}
+            return {"ref": "refs/heads/main", "object": {"sha": self.base, "type": "commit"}}
+        if self.branch and path == "git/ref/heads/" + self.branch:
+            return {"ref": "refs/heads/" + self.branch, "object": {"sha": self.revision, "type": "commit"}}
+        if path.startswith("compare/") and self.main_comparison:
+            return self.main_comparison
         if path.startswith("git/ref/tags/"):
             return deepcopy(self.tag)
         if path == "git/refs" and method == "POST":
@@ -205,10 +212,10 @@ class ReleasePromotion(unittest.TestCase):
             })
             receipt["distribution_sha256"] = release.disk_sha(root / distribution.RECEIPT)
             index["artifacts"][distribution.ARTIFACT] = {"id": 555, "sha256": "5" * 64}
-        path = incoming / "m6-stage-report.zip"
+        path = incoming / release.STAGE_ZIP
         with zipfile.ZipFile(path, "w") as archive:
             archive.writestr(release.STAGE_REPORT, json.dumps(receipt))
-        index["artifacts"]["m6-stage-report"]["sha256"] = release.disk_sha(path)
+        index["artifacts"][release.STAGE_ARTIFACT]["sha256"] = release.disk_sha(path)
         return repo, incoming, index
 
     def test_distribution_binds_the_exact_cold_install_to_promotion(self):
@@ -267,12 +274,35 @@ class ReleasePromotion(unittest.TestCase):
             self.assertTrue(corrupt.record["draft"])
             self.assertNotIn("PATCH releases/113", corrupt.writes)
 
+    def test_promotion_tags_only_the_verified_candidate_even_after_main_advances(self):
+        with tempfile.TemporaryDirectory(prefix="gh-candidate-release-") as folder:
+            root = Path(folder)
+            repo, incoming, index = self.prepare_fixture(root)
+            revision = index["source_commit"]
+            base, approval = "a" * 40, "b" * 40
+            branch = "release-candidates/v0.1.0-alpha.1/33-1"
+            index.update(base_commit=base, candidate_branch=branch, approval_commit=approval)
+            output = root / "release"
+            digest = release.prepare(repo, incoming, index, output)
+            api = GitHubFixture(revision)
+            api.branch = branch
+            api.base = "c" * 40  # main is newer than both the candidate base and its approval
+            api.run.update(head_branch=branch, display_title="Acceptance: release", actor={"login": "github-actions[bot]"})
+            api.main_comparison = {"status": "diverged", "merge_base_commit": {"sha": base}}
+            with self.assertRaisesRegex(ValueError, "no longer contains"):
+                release.publish(api, output, revision, digest, base=base, branch=branch, approval=approval)
+            self.assertEqual(api.writes, [])
+            api.main_comparison = {"status": "ahead", "merge_base_commit": {"sha": approval}}
+            release.publish(api, output, revision, digest, base=base, branch=branch, approval=approval)
+            self.assertEqual(api.tag["object"]["sha"], revision)
+            self.assertNotEqual(api.base, revision)
+
     def test_previous_attempt_and_changed_download_are_refused(self):
         with tempfile.TemporaryDirectory(prefix="gh-release-contract-") as folder:
             root = Path(folder)
             repo, incoming, index = self.prepare_fixture(root)
             earlier = {**index, "stage_run_attempt": 3}
-            with self.assertRaisesRegex(ValueError, "M6 report did not pass"):
+            with self.assertRaisesRegex(ValueError, "acceptance report did not pass"):
                 release.prepare(repo, incoming, earlier, root / "wrong-attempt")
             self.assertFalse((root / "wrong-attempt").exists())
             benchmark = incoming / "single-host-benchmark" / release.BENCHMARK
@@ -290,7 +320,7 @@ class ReleasePromotion(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "require signed physical NVIDIA"):
                 release.prepare(repo, incoming, index, root / "no-hardware")
             self.assertFalse((root / "no-hardware").exists())
-            with zipfile.ZipFile(incoming / "m6-stage-report.zip") as archive:
+            with zipfile.ZipFile(incoming / release.STAGE_ZIP) as archive:
                 candidate = json.loads(archive.read(release.STAGE_REPORT))["archives"][release.KUBE]
             report = synthetic_nvidia_report(repo, index, candidate)
             lab = signing_key(root / "lab")

@@ -153,7 +153,7 @@ def software(kind):
         run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "sdk/python/tests", "-v", env=env)
     if kind in {"all", "python"}:
         for check in ("test_ci_scope", "test_m4_stage_report", "test_m5_stage_report",
-                      "test_m6_stage_report", "test_m6_release"):
+                      "test_m6_stage_report", "test_m6_release", "test_release_pipeline"):
             run(sys.executable, "-B", f"tests/{check}.py", "-v")
 
 
@@ -228,7 +228,7 @@ def check_scope(paths):
     workflow_changed = False
     for path in paths:
         workflow_changed |= path.startswith((".github/workflows/", ".github/actions/"))
-        if (path in {"README.md", "README.zh-CN.md", "CONTRIBUTING.md", "SECURITY.md"}
+        if (path in {"README.md", "README.zh-CN.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md"}
                 or (path.startswith("docs/") and path.endswith(".md"))):
             continue
         if path.startswith("sdk/python/"):
