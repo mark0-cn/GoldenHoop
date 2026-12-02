@@ -31,12 +31,12 @@ def docker(*args):
 
 
 class Contract:
-    def __init__(self, args):
+    def __init__(self, args, *, bucket=None):
         self.args = args
         self.installation = str(uuid.uuid4())
         self.name = "goldenhoop-artifacts-" + self.installation
         self.access, self.secret = secrets.token_hex(12), secrets.token_urlsafe(32)
-        self.bucket = "goldenhoop-" + uuid.uuid4().hex
+        self.bucket = bucket or "goldenhoop-" + uuid.uuid4().hex
         self.container = self.endpoint = self.image_id = None
         self.client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
         self.volumes = []
@@ -66,11 +66,12 @@ class Contract:
         with self.client.open(request, timeout=20) as response:
             return response.read(1024 * 1024)
 
-    def start(self, *, network_node=None):
+    def start(self, *, network_node=None, port=None):
+        assert port is None or (network_node is None and 0 < port <= 65535)
         self.image_id = docker("image", "inspect", IMAGE, "--format", "{{.Id}}")
         environment = dict(os.environ, RUSTFS_ACCESS_KEY=self.access, RUSTFS_SECRET_KEY=self.secret)
         transport = (["--network", f"container:{network_node}"] if network_node
-                     else ["--publish", "127.0.0.1::9000"])
+                     else ["--publish", f"127.0.0.1:{port or ''}:9000"])
         command = ["docker", "run", "--detach", "--name", self.name,
                    "--label", "dev.goldenhoop.test=artifact-contract",
                    "--label", f"dev.goldenhoop.installation={self.installation}",

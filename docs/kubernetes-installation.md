@@ -178,7 +178,9 @@ at the API endpoint with a token authorized to manage test sandboxes.
    node journal and backing disks. Keep the service configuration, vault key
    where used, and backup access credentials in the platform secret store.
 3. Restore into an empty PostgreSQL database with `pg_restore --exit-on-error`
-   and matching S3 objects. Start one worker with the restored configuration
+   and restore the S3 objects under their original endpoint and bucket. When
+   replacing S3 servers, keep the service address stable. The worker rejects
+   a changed artifact namespace. Start one worker with the restored configuration
    and original scope, then restore API traffic after checking the installation
    ID and runtime profiles. Look up outstanding operations and retained
    artifacts by their original IDs. Retry an ambiguous request with its
