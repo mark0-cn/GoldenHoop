@@ -8,7 +8,7 @@ version = "0.1.0a2"
 description = "Synchronous and asynchronous clients for GoldenHoop agent sandboxes"
 requires-python = ">=3.11"
 license = {text = "Apache-2.0"}
-dependencies = ["httpx>=0.28,<0.29"]
+dependencies = ["httpx>=0.28,<0.30"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
