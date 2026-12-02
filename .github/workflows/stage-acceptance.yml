@@ -26,12 +26,8 @@ jobs:
     uses: ./.github/workflows/agent-contract.yml
   network:
     uses: ./.github/workflows/network-contract.yml
-    with:
-      workspace_validated_in_stage: true
   artifacts:
     uses: ./.github/workflows/storage-contract.yml
-    with:
-      workspace_validated_in_stage: true
   kvm_prerequisites:
     uses: ./.github/workflows/firecracker-prerequisites.yml
   # Includes driver, public lifecycle, manager, metadata, cgroup and root recovery.
@@ -41,8 +37,6 @@ jobs:
     uses: ./.github/workflows/firecracker-agent-tasks.yml
   image_prepare:
     uses: ./.github/workflows/image-prepare.yml
-    with:
-      component: prepare
   image_recovery:
     uses: ./.github/workflows/image-recovery.yml
   image_boot:
@@ -73,8 +67,6 @@ jobs:
     uses: ./.github/workflows/firecracker-template-pins.yml
   template_allocation:
     uses: ./.github/workflows/firecracker-template-allocation.yml
-    with:
-      contract: allocation
   template_startup:
     uses: ./.github/workflows/firecracker-template-startup.yml
   volume_formatter:

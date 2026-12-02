@@ -1,15 +1,10 @@
 name: Artifact backend contract
 on:
-  workflow_dispatch:
   workflow_call:
-    inputs:
-      workspace_validated_in_stage:
-        type: boolean
-        default: false
 permissions:
   contents: read
 env:
-  VALIDATE_WORKSPACE: ${{ inputs.workspace_validated_in_stage && '0' || '1' }}
+  VALIDATE_WORKSPACE: '0'
 jobs:
   s3:
     runs-on: ubuntu-latest

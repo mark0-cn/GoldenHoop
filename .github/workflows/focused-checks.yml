@@ -1,0 +1,284 @@
+name: Focused checks
+run-name: "Focused: ${{ inputs.area }} / ${{ inputs.case || 'default' }}"
+on:
+  workflow_dispatch:
+    inputs:
+      area:
+        description: Component or operation to check
+        type: choice
+        required: true
+        options:
+          - software
+          - agent
+          - network
+          - storage
+          - firecracker
+          - image
+          - rootfs
+          - template
+          - volume
+          - kubernetes
+          - host
+          - firecracker-install
+          - sqlite
+      case:
+        description: Optional case for this area (see the verification guide)
+        type: string
+      benchmark_samples:
+        description: Number of measured samples per group (host install or release)
+        type: number
+        default: 20
+      benchmark_concurrency:
+        description: Concurrent clients (host install or release)
+        type: number
+        default: 4
+
+permissions:
+  contents: read
+
+concurrency:
+  group: focused-checks-${{ github.ref }}-${{ inputs.area }}-${{ inputs.case || fromJSON('{"software":"rust","agent":"full","network":"full","storage":"artifacts","firecracker":"core","image":"prepare","rootfs":"inspection","template":"catalog","volume":"kvm","kubernetes":"gvisor","host":"install","firecracker-install":"volumes","sqlite":"upgrade"}')[inputs.area] }}
+  cancel-in-progress: true
+
+jobs:
+  select:
+    name: Select the requested case
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      check: ${{ steps.select.outputs.check }}
+      case: ${{ steps.select.outputs.case }}
+    steps:
+      - id: select
+        env:
+          AREA: ${{ inputs.area }}
+          REQUESTED: ${{ inputs.case }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$AREA" in
+            software) choices='rust python' ;;
+            agent) choices='full kernel' ;;
+            network) choices='full creation credentials' ;;
+            storage) choices='artifacts' ;;
+            firecracker) choices='core prerequisites agent restore restore-cut memory-public memory-prepared' ;;
+            image) choices='prepare recovery boot placement' ;;
+            rootfs) choices='inspection barrier producer inspector coldboot public prepared' ;;
+            template) choices='catalog pins allocation startup' ;;
+            volume) choices='kvm public format backing aliases' ;;
+            kubernetes) choices='gvisor gvisor-volumes kata kata-public firecracker firecracker-public install' ;;
+            host) choices='install release upgrade' ;;
+            firecracker-install) choices='volumes upgrade namespace packaged' ;;
+            sqlite) choices='upgrade' ;;
+            *) printf 'Unknown check area: %q\n' "$AREA" >&2; exit 1 ;;
+          esac
+          selected=${REQUESTED:-${choices%% *}}
+          case " $choices " in
+            *" $selected "*)
+              # A case is a single word from the list, never a list of cases.
+              if [[ "$selected" != *[[:space:]]* ]]; then
+                printf 'check=%s-%s\ncase=%s\n' "$AREA" "$selected" "$selected" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              ;;
+          esac
+          printf 'Unknown case for %s: %q. Choose one of: %s\n' "$AREA" "$selected" "$choices" >&2
+          exit 1
+
+  # Software
+  software:
+    needs: select
+    if: needs.select.outputs.check == 'software-rust' || needs.select.outputs.check == 'software-python'
+    uses: ./.github/workflows/ci.yml
+    with:
+      suite: ${{ needs.select.outputs.case }}
+
+  # Runtime boundaries
+  agent:
+    needs: select
+    if: needs.select.outputs.check == 'agent-full' || needs.select.outputs.check == 'agent-kernel'
+    uses: ./.github/workflows/agent-contract.yml
+    with:
+      kernel_only: ${{ needs.select.outputs.check == 'agent-kernel' }}
+  network:
+    needs: select
+    if: needs.select.outputs.check == 'network-full' || needs.select.outputs.check == 'network-creation' || needs.select.outputs.check == 'network-credentials'
+    uses: ./.github/workflows/network-contract.yml
+    with:
+      creation_only: ${{ needs.select.outputs.check == 'network-creation' }}
+      credential_only: ${{ needs.select.outputs.check == 'network-credentials' }}
+  storage:
+    needs: select
+    if: needs.select.outputs.check == 'storage-artifacts'
+    uses: ./.github/workflows/storage-contract.yml
+
+  # Firecracker lifecycle
+  prerequisites:
+    needs: select
+    if: needs.select.outputs.check == 'firecracker-prerequisites'
+    uses: ./.github/workflows/firecracker-prerequisites.yml
+  core:
+    needs: select
+    if: needs.select.outputs.check == 'firecracker-core'
+    uses: ./.github/workflows/firecracker-continuation.yml
+  firecracker_agent:
+    needs: select
+    if: needs.select.outputs.check == 'firecracker-agent'
+    uses: ./.github/workflows/firecracker-agent-tasks.yml
+  restore:
+    needs: select
+    if: needs.select.outputs.check == 'firecracker-restore'
+    uses: ./.github/workflows/firecracker-managed-restore.yml
+  restore_cut:
+    needs: select
+    if: needs.select.outputs.check == 'firecracker-restore-cut'
+    uses: ./.github/workflows/firecracker-restore-cut.yml
+  memory_public:
+    needs: select
+    if: needs.select.outputs.check == 'firecracker-memory-public'
+    uses: ./.github/workflows/firecracker-memory-public.yml
+  memory_prepared:
+    needs: select
+    if: needs.select.outputs.check == 'firecracker-memory-prepared'
+    uses: ./.github/workflows/firecracker-memory-prepared.yml
+
+  # Images and disks
+  image_prepare:
+    needs: select
+    if: needs.select.outputs.check == 'image-prepare'
+    uses: ./.github/workflows/image-prepare.yml
+  image_recovery:
+    needs: select
+    if: needs.select.outputs.check == 'image-recovery'
+    uses: ./.github/workflows/image-recovery.yml
+  image_boot:
+    needs: select
+    if: needs.select.outputs.check == 'image-boot'
+    uses: ./.github/workflows/image-prepared-guest.yml
+  image_placement:
+    needs: select
+    if: needs.select.outputs.check == 'image-placement'
+    uses: ./.github/workflows/firecracker-image-placement.yml
+  rootfs_inspection:
+    needs: select
+    if: needs.select.outputs.check == 'rootfs-inspection'
+    uses: ./.github/workflows/rootfs-inspection.yml
+  rootfs_barrier:
+    needs: select
+    if: needs.select.outputs.check == 'rootfs-barrier'
+    uses: ./.github/workflows/firecracker-rootfs-barrier.yml
+  rootfs_producer:
+    needs: select
+    if: needs.select.outputs.check == 'rootfs-producer'
+    uses: ./.github/workflows/firecracker-rootfs-producer.yml
+  rootfs_inspector:
+    needs: select
+    if: needs.select.outputs.check == 'rootfs-inspector'
+    uses: ./.github/workflows/firecracker-rootfs-inspector-parent.yml
+  rootfs_coldboot:
+    needs: select
+    if: needs.select.outputs.check == 'rootfs-coldboot'
+    uses: ./.github/workflows/firecracker-rootfs-coldboot.yml
+  rootfs_public:
+    needs: select
+    if: needs.select.outputs.check == 'rootfs-public'
+    uses: ./.github/workflows/firecracker-rootfs-public.yml
+  rootfs_prepared:
+    needs: select
+    if: needs.select.outputs.check == 'rootfs-prepared'
+    uses: ./.github/workflows/firecracker-rootfs-prepared.yml
+  template_catalog:
+    needs: select
+    if: needs.select.outputs.check == 'template-catalog'
+    uses: ./.github/workflows/firecracker-template-catalog.yml
+  template_pins:
+    needs: select
+    if: needs.select.outputs.check == 'template-pins'
+    uses: ./.github/workflows/firecracker-template-pins.yml
+  template_allocation:
+    needs: select
+    if: needs.select.outputs.check == 'template-allocation'
+    uses: ./.github/workflows/firecracker-template-allocation.yml
+  template_startup:
+    needs: select
+    if: needs.select.outputs.check == 'template-startup'
+    uses: ./.github/workflows/firecracker-template-startup.yml
+  volume_format:
+    needs: select
+    if: needs.select.outputs.check == 'volume-format'
+    uses: ./.github/workflows/volume-format-parent.yml
+  volume_backing:
+    needs: select
+    if: needs.select.outputs.check == 'volume-backing'
+    uses: ./.github/workflows/native-volumes.yml
+  volume_aliases:
+    needs: select
+    if: needs.select.outputs.check == 'volume-aliases'
+    uses: ./.github/workflows/native-volume-aliases.yml
+  volume_kvm:
+    needs: select
+    if: needs.select.outputs.check == 'volume-kvm' || needs.select.outputs.check == 'volume-public' || needs.select.outputs.check == 'firecracker-install-volumes' || needs.select.outputs.check == 'firecracker-install-upgrade'
+    uses: ./.github/workflows/firecracker-native-volumes.yml
+    with:
+      scope: ${{ needs.select.outputs.check == 'volume-public' && 'public' || needs.select.outputs.check == 'firecracker-install-volumes' && 'installed' || needs.select.outputs.check == 'firecracker-install-upgrade' && 'installed-upgrade' || 'full' }}
+
+  # Cluster runtimes
+  gvisor:
+    needs: select
+    if: needs.select.outputs.check == 'kubernetes-gvisor' || needs.select.outputs.check == 'kubernetes-gvisor-volumes'
+    uses: ./.github/workflows/kubernetes-gvisor-stage.yml
+    with:
+      volumes_only: ${{ needs.select.outputs.check == 'kubernetes-gvisor-volumes' }}
+  kata:
+    needs: select
+    if: needs.select.outputs.check == 'kubernetes-kata' || needs.select.outputs.check == 'kubernetes-kata-public'
+    uses: ./.github/workflows/kubernetes-kata-native.yml
+    with:
+      public_gateway: ${{ needs.select.outputs.check == 'kubernetes-kata-public' }}
+  firecracker:
+    needs: select
+    if: needs.select.outputs.check == 'kubernetes-firecracker' || needs.select.outputs.check == 'kubernetes-firecracker-public'
+    uses: ./.github/workflows/kubernetes-firecracker-native.yml
+    with:
+      public_gateway: ${{ needs.select.outputs.check == 'kubernetes-firecracker-public' }}
+  kubernetes_install:
+    needs: select
+    if: needs.select.outputs.check == 'kubernetes-install'
+    uses: ./.github/workflows/kubernetes-installation.yml
+
+  # Installation and upgrades
+  host:
+    needs: select
+    if: needs.select.outputs.check == 'host-install' || needs.select.outputs.check == 'host-release' || needs.select.outputs.check == 'host-upgrade'
+    uses: ./.github/workflows/single-host-install.yml
+    with:
+      installed_upgrade: ${{ needs.select.outputs.check == 'host-upgrade' }}
+      release_distribution: ${{ needs.select.outputs.check == 'host-release' }}
+      benchmark_samples: ${{ inputs.benchmark_samples }}
+      benchmark_concurrency: ${{ inputs.benchmark_concurrency }}
+  firecracker_namespace:
+    needs: select
+    if: needs.select.outputs.check == 'firecracker-install-namespace'
+    uses: ./.github/workflows/firecracker-install-namespace.yml
+  sqlite_upgrade:
+    needs: select
+    if: needs.select.outputs.check == 'sqlite-upgrade'
+    uses: ./.github/workflows/sqlite-upgrade-preflight.yml
+  package:
+    needs: select
+    if: needs.select.outputs.check == 'firecracker-install-packaged'
+    uses: ./.github/workflows/kubernetes-package.yml
+  native_upgrade:
+    needs: [select, package]
+    if: needs.select.outputs.check == 'firecracker-install-packaged'
+    uses: ./.github/workflows/firecracker-native-volumes.yml
+    with:
+      scope: installed-upgrade
+      installation_bundle: true
+  packaged_firecracker:
+    needs: [select, package]
+    if: needs.select.outputs.check == 'firecracker-install-packaged'
+    uses: ./.github/workflows/kubernetes-firecracker-native.yml
+    with:
+      installation_bundle: true
+      public_gateway: true

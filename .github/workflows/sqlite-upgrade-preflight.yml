@@ -1,13 +1,6 @@
 name: Offline SQLite upgrade preflight
 on:
-  workflow_dispatch:
-  push:
-    branches:
-      - 'codex/m6-installation-*'
-    paths:
-      - '.github/workflows/sqlite-upgrade-preflight.yml'
-      - 'crates/control/src/upgrade.rs'
-      - 'tests/sqlite_upgrade_contract.py'
+  workflow_call:
 permissions:
   contents: read
 env:

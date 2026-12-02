@@ -60,7 +60,7 @@ applied revocation and effective cleanup.
 
 ## Verification
 
-Use the focused [network contract workflow](../../.github/workflows/network-contract.yml)
+Use the `network` area in [Focused checks](verification.md#choose-a-ci-run)
 or the [Ethernet fixture](../../tests/ethernet_contract.py) for a focused
 boundary test. Confirm a live positive control, actual policy denial and the
 absence of owned resources after cleanup. The credential deployment probe

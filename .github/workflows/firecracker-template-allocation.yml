@@ -1,23 +1,6 @@
 name: Firecracker public template allocation native lifecycle
 on:
-  push:
-    branches:
-      - 'codex/m5-kubernetes-lifecycle-*'
-    paths:
-      - 'tests/firecracker_guest_contract.py'
-      - 'tests/test_firecracker_fixture_download.py'
-  workflow_dispatch:
-    inputs:
-      contract:
-        description: Targeted native contract
-        type: choice
-        default: allocation
-        options: [allocation, startup]
   workflow_call:
-    inputs:
-      contract:
-        type: string
-        default: allocation
 permissions:
   contents: read
 env:
@@ -28,11 +11,7 @@ env:
   M4_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
   M4_INSPECTOR: goldenhoop-template-allocation-inspector:${{ github.run_id }}-${{ github.run_attempt }}
 jobs:
-  startup:
-    if: inputs.contract == 'startup'
-    uses: ./.github/workflows/firecracker-template-startup.yml
   rootfs:
-    if: inputs.contract != 'startup'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
