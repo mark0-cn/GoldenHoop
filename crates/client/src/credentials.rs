@@ -1,6 +1,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
+/// Public certificate a workload can trust for this sandbox's credential-injection proxy.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CredentialCa {
     pub sandbox_id: Uuid,
@@ -26,6 +27,8 @@ fn validate(
     Ok(record)
 }
 impl Client {
+    /// List credential binding metadata and revisions for this sandbox. Binding records omit
+    /// stored secret values.
     pub async fn credentials(&self, sandbox: Uuid) -> Result<Vec<CredentialBinding>> {
         let records: Vec<CredentialBinding> = Self::json(
             self.send(
@@ -48,6 +51,7 @@ impl Client {
             })
             .collect()
     }
+    /// Read a single binding and compare its requested and applied revisions to check activation.
     pub async fn credential(&self, sandbox: Uuid, id: Uuid) -> Result<CredentialBinding> {
         let record = Self::json(
             self.send(
@@ -61,8 +65,11 @@ impl Client {
         .await?;
         validate(sandbox, Some(id), record)
     }
-    /// Expected-revision CAS is replayable using exactly the same input. The
-    /// client performs no automatic retry or promotion of Pending intent.
+    /// Create or replace a credential binding at the expected revision in `input`.
+    ///
+    /// After an interrupted request, read [`Client::credential`] before retrying
+    /// with the identical input. [`CredentialState::Pending`] means the requested
+    /// revision has yet to be confirmed by the runtime.
     pub async fn put_credential(
         &self,
         sandbox: Uuid,
@@ -83,6 +90,7 @@ impl Client {
         .await?;
         validate(sandbox, Some(id), record)
     }
+    /// Request revocation of a credential binding and return its observed revision and state.
     pub async fn revoke_credential(&self, sandbox: Uuid, id: Uuid) -> Result<CredentialBinding> {
         let record = Self::json(
             self.send(
@@ -96,6 +104,7 @@ impl Client {
         .await?;
         validate(sandbox, Some(id), record)
     }
+    /// Fetch the public proxy CA certificate for this sandbox's credential injections.
     pub async fn credential_ca(&self, sandbox: Uuid) -> Result<CredentialCa> {
         let ca: CredentialCa = Self::json(
             self.send(

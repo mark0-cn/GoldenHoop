@@ -647,6 +647,7 @@
     "schemas": {
       "AllocateTemplateVersion": {
         "type": "object",
+        "description": "Allocate a new sandbox from the exact immutable version specified.",
         "required": [
           "version_id"
         ],
@@ -661,6 +662,7 @@
       },
       "ApiError": {
         "type": "object",
+        "description": "Structured error returned by GoldenHoop. Branch on the code and retain the request ID when\nreporting an issue.",
         "required": [
           "code",
           "message",
@@ -671,22 +673,26 @@
             "$ref": "#/components/schemas/ErrorCode"
           },
           "message": {
-            "type": "string"
+            "type": "string",
+            "description": "Human-readable explanation. Its wording can change between releases."
           },
           "request_id": {
             "type": [
               "string",
               "null"
             ],
-            "format": "uuid"
+            "format": "uuid",
+            "description": "Request correlation identifier assigned by the service, when available."
           },
           "retryable": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Whether retrying may help. Reuse the original idempotency key when replaying a mutation."
           }
         }
       },
       "Artifact": {
         "type": "object",
+        "description": "Delete the artifact explicitly when the retained bytes are no longer needed. Source sandbox\ncleanup does not remove its artifacts.",
         "required": [
           "id",
           "sandbox_id",
@@ -699,7 +705,8 @@
         ],
         "properties": {
           "cleanup": {
-            "$ref": "#/components/schemas/CleanupState"
+            "$ref": "#/components/schemas/CleanupState",
+            "description": "Collection status of the backing storage object."
           },
           "created_at": {
             "type": "string",
@@ -740,7 +747,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Hexadecimal SHA-256 digest of the retained bytes, once recorded."
           },
           "size_bytes": {
             "type": [
@@ -769,7 +777,8 @@
             "$ref": "#/components/schemas/Artifact"
           },
           "operation": {
-            "$ref": "#/components/schemas/Operation"
+            "$ref": "#/components/schemas/Operation",
+            "description": "Operation tracking the copy from the workspace to storage."
           }
         }
       },
@@ -814,6 +823,7 @@
       },
       "Availability": {
         "type": "string",
+        "description": "Readiness of the selected profile on this installation. Only `Available` confirms it can\ncurrently be selected; `Unverified` records the absence of verification.",
         "enum": [
           "available",
           "unavailable",
@@ -822,6 +832,7 @@
       },
       "Capability": {
         "type": "string",
+        "description": "Feature a client may require when selecting a runtime profile.",
         "enum": [
           "commands",
           "files",
@@ -846,6 +857,7 @@
       },
       "CleanupState": {
         "type": "string",
+        "description": "What GoldenHoop knows about collection of the resources owned by an operation or workload.",
         "enum": [
           "not_required",
           "pending",
@@ -865,7 +877,8 @@
         ],
         "properties": {
           "cleanup": {
-            "$ref": "#/components/schemas/CleanupState"
+            "$ref": "#/components/schemas/CleanupState",
+            "description": "Whether resources owned by this context have been collected."
           },
           "created_at": {
             "type": "string",
@@ -885,7 +898,9 @@
             "type": "string",
             "format": "uuid"
           },
-          "kernel_info": {},
+          "kernel_info": {
+            "description": "Kernel-reported metadata from startup, when available."
+          },
           "ready_at": {
             "type": [
               "string",
@@ -913,6 +928,7 @@
       },
       "CodeContextDesiredState": {
         "type": "string",
+        "description": "Lifecycle requested by the caller and reconciled by the worker.",
         "enum": [
           "open",
           "closed"
@@ -941,11 +957,13 @@
               "string",
               "null"
             ],
-            "format": "uuid"
+            "format": "uuid",
+            "description": "Associated run, or `None` for context-level events."
           },
           "sequence": {
             "type": "integer",
             "format": "int64",
+            "description": "Cursor within this context; request events after this value to resume.",
             "minimum": 0
           },
           "timestamp": {
@@ -987,24 +1005,29 @@
               "string",
               "null"
             ],
-            "format": "uuid"
+            "format": "uuid",
+            "description": "Exclusive context ID cursor for the next page, if any."
           }
         }
       },
       "CodeContextSpec": {
         "type": "object",
+        "description": "Settings for a kernel whose state persists across code runs.",
         "properties": {
           "cwd": {
-            "type": "string"
+            "type": "string",
+            "description": "Working directory inside the sandbox, defaulting to `/workspace`."
           },
           "language": {
-            "$ref": "#/components/schemas/CodeLanguage"
+            "$ref": "#/components/schemas/CodeLanguage",
+            "description": "Kernel language, defaulting to Python."
           }
         },
         "additionalProperties": false
       },
       "CodeContextState": {
         "type": "string",
+        "description": "Observed kernel lifecycle, separate from the requested [`CodeContextDesiredState`].",
         "enum": [
           "starting",
           "ready",
@@ -1016,6 +1039,7 @@
       },
       "CodeLanguage": {
         "type": "string",
+        "description": "Language requested for a stateful kernel. Check the profile and workload image for available kernels.",
         "enum": [
           "python",
           "java",
@@ -1105,7 +1129,8 @@
               "string",
               "null"
             ],
-            "format": "uuid"
+            "format": "uuid",
+            "description": "Exclusive run ID cursor for the next page, if any."
           }
         }
       },
@@ -1121,11 +1146,13 @@
           "max_output_bytes": {
             "type": "integer",
             "format": "int64",
+            "description": "Output byte budget for the run. The default is 1 MiB.",
             "minimum": 0
           },
           "timeout_seconds": {
             "type": "integer",
             "format": "int64",
+            "description": "Run deadline in seconds. The default is 60.",
             "minimum": 0
           }
         },
@@ -1147,6 +1174,7 @@
       },
       "CommandSpec": {
         "type": "object",
+        "description": "Run a process from literal arguments. To interpret shell syntax, invoke a shell explicitly.",
         "required": [
           "argv"
         ],
@@ -1155,13 +1183,16 @@
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Executable followed by its arguments; at least the executable must be supplied."
           },
           "cwd": {
-            "type": "string"
+            "type": "string",
+            "description": "Working directory inside the sandbox, defaulting to `/workspace`."
           },
           "env": {
             "type": "object",
+            "description": "Additional environment variables for the process; defaults to an empty map.",
             "additionalProperties": {
               "type": "string"
             },
@@ -1172,11 +1203,13 @@
           "max_output_bytes": {
             "type": "integer",
             "format": "int64",
+            "description": "Combined output retention limit, in bytes. Defaults to 4 MiB.",
             "minimum": 0
           },
           "timeout_seconds": {
             "type": "integer",
             "format": "int64",
+            "description": "Execution time budget in seconds. Defaults to 300.",
             "minimum": 0
           }
         },
@@ -1184,21 +1217,25 @@
       },
       "CreateArtifact": {
         "type": "object",
+        "description": "Copy a workspace file to independently retained storage. Once the artifact becomes\navailable, terminating the source sandbox leaves the copy intact.",
         "required": [
           "path"
         ],
         "properties": {
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "Public name for the retained file. Defaults to `artifact.bin`."
           },
           "path": {
-            "type": "string"
+            "type": "string",
+            "description": "Source file inside the sandbox workspace, for example `results/output.bin`."
           }
         },
         "additionalProperties": false
       },
       "CreateIsolatedSession": {
         "type": "object",
+        "description": "Allocate a separate child sandbox using its parent's profile and reserved resources.",
         "properties": {
           "child_budget": {
             "oneOf": [
@@ -1206,7 +1243,8 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/ResourceLimits"
+                "$ref": "#/components/schemas/ResourceLimits",
+                "description": "Extra resources this child reserves for its own children."
               }
             ]
           },
@@ -1218,13 +1256,15 @@
             "items": {
               "$ref": "#/components/schemas/Capability"
             },
+            "description": "Optional subset of the parent's callable features. The effective ceiling is fixed at\ncreation.",
             "uniqueItems": true
           },
           "image": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Child image reference. If omitted, the child uses the parent's image."
           },
           "metadata": {
             "type": "object",
@@ -1241,7 +1281,8 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/NetworkPolicy"
+                "$ref": "#/components/schemas/NetworkPolicy",
+                "description": "Child network policy. When omitted, the parent's creation policy supplies the default;\nancestor constraints still apply."
               }
             ]
           },
@@ -1250,10 +1291,12 @@
             "items": {
               "$ref": "#/components/schemas/Capability"
             },
+            "description": "Features that must be available within the child's effective ceiling.",
             "uniqueItems": true
           },
           "resources": {
-            "$ref": "#/components/schemas/ResourceLimits"
+            "$ref": "#/components/schemas/ResourceLimits",
+            "description": "Workload limits drawn from the parent's child budget. Defaults to\n[`ResourceLimits::default`]."
           },
           "ttl_seconds": {
             "type": [
@@ -1261,6 +1304,7 @@
               "null"
             ],
             "format": "int64",
+            "description": "Requested lifetime in seconds. The child's expiry cannot exceed the parent's absolute\ndeadline.",
             "minimum": 0
           }
         },
@@ -1268,6 +1312,7 @@
       },
       "CreateSandbox": {
         "type": "object",
+        "description": "Provision a sandbox using an explicit runtime profile and image.",
         "required": [
           "profile",
           "image"
@@ -1306,7 +1351,8 @@
             "minimum": 1
           },
           "image": {
-            "type": "string"
+            "type": "string",
+            "description": "Image reference accepted by the selected profile (some require a pinned digest)."
           },
           "metadata": {
             "type": "object",
@@ -1318,24 +1364,29 @@
             }
           },
           "network": {
-            "$ref": "#/components/schemas/NetworkPolicy"
+            "$ref": "#/components/schemas/NetworkPolicy",
+            "description": "Requested outbound network policy. Defaults to deny with no exceptions."
           },
           "profile": {
-            "type": "string"
+            "type": "string",
+            "description": "Exact configured runtime profile. An unavailable selection does not fall back to another\nruntime."
           },
           "required_capabilities": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Capability"
             },
+            "description": "Reject creation if any requested feature is unavailable. Defaults to the empty set.",
             "uniqueItems": true
           },
           "resources": {
-            "$ref": "#/components/schemas/ResourceLimits"
+            "$ref": "#/components/schemas/ResourceLimits",
+            "description": "Workload limits. Omitting this field uses [`ResourceLimits::default`]."
           },
           "ttl_seconds": {
             "type": "integer",
             "format": "int64",
+            "description": "Lifetime from creation in seconds, including paused time. Defaults to 1,800.",
             "minimum": 0
           },
           "volumes": {
@@ -1359,6 +1410,7 @@
           "replicas": {
             "type": "integer",
             "format": "int32",
+            "description": "Number of members, from 1 through [`MAX_SANDBOX_BATCH_REPLICAS`].",
             "maximum": 16,
             "minimum": 1
           },
@@ -1380,6 +1432,7 @@
           "idle_replicas": {
             "type": "integer",
             "format": "int32",
+            "description": "Target idle inventory, from 1 through [`MAX_SANDBOX_POOL_IDLE`].",
             "maximum": 8,
             "minimum": 1
           },
@@ -1402,13 +1455,15 @@
         ],
         "properties": {
           "kind": {
-            "$ref": "#/components/schemas/SnapshotKind"
+            "$ref": "#/components/schemas/SnapshotKind",
+            "description": "State to capture; the source profile must support this kind."
           }
         },
         "additionalProperties": false
       },
       "CreateTemplate": {
         "type": "object",
+        "description": "Create a named template catalog entry before publishing its first version.",
         "required": [
           "name"
         ],
@@ -1429,6 +1484,7 @@
           "capacity_bytes": {
             "type": "integer",
             "format": "int64",
+            "description": "Requested size in bytes, aligned to 4 KiB and within the managed-volume bounds.",
             "minimum": 0
           },
           "profile": {
@@ -1439,6 +1495,7 @@
       },
       "DesiredState": {
         "type": "string",
+        "description": "Target lifecycle used by the worker when reconciling the sandbox.",
         "enum": [
           "running",
           "paused",
@@ -1447,6 +1504,7 @@
       },
       "ErrorCode": {
         "type": "string",
+        "description": "Stable category for API errors. For instance, refresh a stale revision on [`Self::Conflict`]\nor select a different profile on [`Self::UnsupportedCapability`].",
         "enum": [
           "invalid_request",
           "unauthorized",
@@ -1474,6 +1532,7 @@
       },
       "Execution": {
         "type": "object",
+        "description": "The same ID identifies a command or interactive session across polling, cancellation and\nevent replay.",
         "required": [
           "id",
           "sandbox_id",
@@ -1484,7 +1543,8 @@
         ],
         "properties": {
           "cleanup": {
-            "$ref": "#/components/schemas/CleanupState"
+            "$ref": "#/components/schemas/CleanupState",
+            "description": "Collection status of resources owned by this execution."
           },
           "created_at": {
             "type": "string",
@@ -1509,7 +1569,8 @@
             "format": "uuid"
           },
           "output_truncated": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "If true, stdout and stderr events contain only part of the process output."
           },
           "reason": {
             "type": [
@@ -1529,7 +1590,8 @@
             "format": "date-time"
           },
           "state": {
-            "$ref": "#/components/schemas/ExecutionState"
+            "$ref": "#/components/schemas/ExecutionState",
+            "description": "Wait for a terminal state and check for [`ExecutionState::Succeeded`] before using the\noutput as a successful result."
           }
         }
       },
@@ -1543,7 +1605,9 @@
           "data"
         ],
         "properties": {
-          "data": {},
+          "data": {
+            "description": "For stdout and stderr the payload is `{\"encoding\":\"base64\",\"data\":\"…\"}`. Decode `data`\nas bytes before interpreting it as text."
+          },
           "execution_id": {
             "type": "string",
             "format": "uuid"
@@ -1554,6 +1618,7 @@
           "sequence": {
             "type": "integer",
             "format": "int64",
+            "description": "Execution-local sequence number. Resume after the last number consumed.",
             "minimum": 0
           },
           "timestamp": {
@@ -1564,6 +1629,7 @@
       },
       "ExecutionState": {
         "type": "string",
+        "description": "The process outcome is independent of request acceptance. Event-stream EOF alone does not\nestablish a terminal state.",
         "enum": [
           "pending",
           "running",
@@ -1602,6 +1668,7 @@
           "size": {
             "type": "integer",
             "format": "int64",
+            "description": "Logical size in bytes for a regular file; zero for other kinds.",
             "minimum": 0
           }
         }
@@ -1637,6 +1704,7 @@
       },
       "IsolatedSessionCreated": {
         "type": "object",
+        "description": "Use `sandbox.id` with the regular sandbox APIs to operate on the child; `scope` records its\nparent and resource reservation.",
         "required": [
           "sandbox",
           "scope",
@@ -1672,6 +1740,7 @@
       },
       "NetworkPolicy": {
         "type": "object",
+        "description": "Requested outbound access. The default has no rules and denies unmatched traffic.",
         "required": [
           "default_action"
         ],
@@ -1683,7 +1752,8 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/NetworkRule"
-            }
+            },
+            "description": "Destination rules; a matching deny takes precedence over an allow in this policy."
           }
         },
         "additionalProperties": false
@@ -1696,7 +1766,8 @@
         ],
         "properties": {
           "operation": {
-            "$ref": "#/components/schemas/Operation"
+            "$ref": "#/components/schemas/Operation",
+            "description": "Track this operation to determine whether the change was applied."
           },
           "policy": {
             "$ref": "#/components/schemas/NetworkPolicyState"
@@ -1719,6 +1790,7 @@
           "revision": {
             "type": "integer",
             "format": "int64",
+            "description": "Version to quote when replacing this policy.",
             "minimum": 0
           },
           "sandbox_id": {
@@ -1740,7 +1812,8 @@
             "$ref": "#/components/schemas/NetworkAction"
           },
           "destination": {
-            "type": "string"
+            "type": "string",
+            "description": "IP address, CIDR, DNS name, wildcard domain or the all-targets wildcard `*`."
           },
           "ports": {
             "type": "array",
@@ -1748,13 +1821,15 @@
               "type": "integer",
               "format": "int32",
               "minimum": 0
-            }
+            },
+            "description": "TCP destination ports for an IP, CIDR or `*` target. An empty list adds no port\nrestriction."
           }
         },
         "additionalProperties": false
       },
       "Operation": {
         "type": "object",
+        "description": "Poll the ID returned by a mutation until [`OperationState::is_terminal`] is true. On failure\nconsult `error` for the API error code.",
         "required": [
           "id",
           "resource_id",
@@ -1815,6 +1890,7 @@
       },
       "PublishTemplateVersion": {
         "type": "object",
+        "description": "Publish a definition backed by a snapshot, conditional on the current version.",
         "required": [
           "snapshot_id",
           "definition"
@@ -1833,13 +1909,15 @@
           },
           "snapshot_id": {
             "type": "string",
-            "format": "uuid"
+            "format": "uuid",
+            "description": "Source snapshot supplying the version's filesystem content."
           }
         },
         "additionalProperties": false
       },
       "ResourceLimits": {
         "type": "object",
+        "description": "Limits apply to the workload itself. For a root sandbox, [`CreateSandbox::child_budget`]\nreserves additional capacity for descendants.",
         "required": [
           "cpu_millis",
           "memory_bytes",
@@ -1849,16 +1927,19 @@
           "cpu_millis": {
             "type": "integer",
             "format": "int32",
+            "description": "CPU allowance in thousandths of a core (1,000 is one core by default).",
             "minimum": 0
           },
           "memory_bytes": {
             "type": "integer",
             "format": "int64",
+            "description": "Memory allowance in bytes (defaults to 1 GiB).",
             "minimum": 0
           },
           "pids": {
             "type": "integer",
             "format": "int32",
+            "description": "Maximum number of tasks (defaults to 256).",
             "minimum": 0
           }
         },
@@ -1877,6 +1958,7 @@
               "null"
             ],
             "format": "int64",
+            "description": "Cumulative CPU time in nanoseconds, when available.",
             "minimum": 0
           },
           "host_tasks": {
@@ -1885,6 +1967,7 @@
               "null"
             ],
             "format": "int64",
+            "description": "Number of host tasks charged to this workload, when available.",
             "minimum": 0
           },
           "memory_bytes": {
@@ -1909,13 +1992,15 @@
         ],
         "properties": {
           "target": {
-            "$ref": "#/components/schemas/CreateSandbox"
+            "$ref": "#/components/schemas/CreateSandbox",
+            "description": "Creation parameters for the new sandbox; they must be compatible with the captured\nsnapshot."
           }
         },
         "additionalProperties": false
       },
       "RestoredExecution": {
         "type": "object",
+        "description": "Use the new execution ID to inspect a process retained through a memory-and-disk restore.",
         "required": [
           "source_execution_id",
           "execution"
@@ -1932,6 +2017,7 @@
       },
       "RuntimeDiagnostics": {
         "type": "object",
+        "description": "Host-side observation of the runtime itself. An absent optional counter means it was not\nreported; it does not count as a zero sample.",
         "required": [
           "sandbox_id",
           "observed_at"
@@ -1942,7 +2028,8 @@
               "integer",
               "null"
             ],
-            "format": "int64"
+            "format": "int64",
+            "description": "Exit code for the runtime itself. See [`Execution::exit_code`] for an individual\ncommand."
           },
           "observed_at": {
             "type": "string",
@@ -1994,6 +2081,7 @@
       },
       "RuntimeProfile": {
         "type": "object",
+        "description": "A configured combination of placement, isolation, capabilities and resource ceilings.",
         "required": [
           "id",
           "placement",
@@ -2012,6 +2100,7 @@
             "items": {
               "$ref": "#/components/schemas/Capability"
             },
+            "description": "Features the installation advertises. Request a subset through\n[`CreateSandbox::required_capabilities`].",
             "uniqueItems": true
           },
           "code_languages": {
@@ -2023,7 +2112,8 @@
             "uniqueItems": true
           },
           "id": {
-            "type": "string"
+            "type": "string",
+            "description": "Exact profile name to pass to [`CreateSandbox::new`]."
           },
           "isolation": {
             "$ref": "#/components/schemas/Isolation"
@@ -2049,6 +2139,7 @@
       },
       "Sandbox": {
         "type": "object",
+        "description": "A sandbox record with separate requested, observed and cleanup states.",
         "required": [
           "id",
           "profile",
@@ -2062,18 +2153,21 @@
         ],
         "properties": {
           "cleanup": {
-            "$ref": "#/components/schemas/CleanupState"
+            "$ref": "#/components/schemas/CleanupState",
+            "description": "Status of resource collection; check for [`CleanupState::Complete`] after termination."
           },
           "created_at": {
             "type": "string",
             "format": "date-time"
           },
           "desired_state": {
-            "$ref": "#/components/schemas/DesiredState"
+            "$ref": "#/components/schemas/DesiredState",
+            "description": "Lifecycle the worker is asked to reconcile towards."
           },
           "expires_at": {
             "type": "string",
-            "format": "date-time"
+            "format": "date-time",
+            "description": "Absolute UTC expiry; collection may finish later."
           },
           "gpu_count": {
             "type": [
@@ -2127,6 +2221,7 @@
       },
       "SandboxBatch": {
         "type": "object",
+        "description": "Member requests are recorded together. Provisioning and collection can still succeed or fail\nseparately for each member.",
         "required": [
           "id",
           "created_at",
@@ -2164,6 +2259,7 @@
       },
       "SandboxBatchMember": {
         "type": "object",
+        "description": "Inspect the member's own create and termination operations to determine its outcome.",
         "required": [
           "sandbox",
           "create_operation"
@@ -2210,6 +2306,7 @@
       },
       "SandboxCreated": {
         "type": "object",
+        "description": "Allocation creates a record before provisioning finishes. Wait for the operation and\ninspect the sandbox's observed state before submitting a command.",
         "required": [
           "sandbox",
           "operation"
@@ -2268,6 +2365,7 @@
       },
       "SandboxPool": {
         "type": "object",
+        "description": "A claim transfers a running sandbox to the caller. It never returns to idle inventory; the\npool replenishes it with a fresh allocation.",
         "required": [
           "id",
           "spec",
@@ -2281,11 +2379,13 @@
           "claimed": {
             "type": "integer",
             "format": "int64",
+            "description": "Total number of instances assigned from this pool.",
             "minimum": 0
           },
           "collecting": {
             "type": "integer",
             "format": "int32",
+            "description": "Unclaimed inventory being removed or past its usable lifetime.",
             "minimum": 0
           },
           "created_at": {
@@ -2299,6 +2399,7 @@
           "ready": {
             "type": "integer",
             "format": "int32",
+            "description": "Claimable inventory with a recent readiness observation and enough lifetime left.",
             "minimum": 0
           },
           "refill_error": {
@@ -2330,6 +2431,7 @@
       },
       "SandboxPoolClaim": {
         "type": "object",
+        "description": "An existing pool member assigned to a caller without restarting its expiry clock.",
         "required": [
           "pool_id",
           "claimed_at",
@@ -2372,6 +2474,7 @@
       },
       "SandboxScope": {
         "type": "object",
+        "description": "Use the envelope and child reservations to account for a subtree. A child continues to\nconsume its reservation until collection is confirmed.",
         "required": [
           "sandbox_id",
           "root_id",
@@ -2391,13 +2494,15 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/ResourceLimits"
+                "$ref": "#/components/schemas/ResourceLimits",
+                "description": "Extra capacity reserved for direct children and their own reservations."
               }
             ]
           },
           "depth": {
             "type": "integer",
             "format": "int32",
+            "description": "Number of parent edges to the root, starting at zero for the root.",
             "minimum": 0
           },
           "envelope": {
@@ -2412,6 +2517,7 @@
             "items": {
               "$ref": "#/components/schemas/Capability"
             },
+            "description": "Fixed at child creation, even if additional features later become available on its\nprofile.",
             "uniqueItems": true
           },
           "observed_at": {
@@ -2423,7 +2529,8 @@
               "string",
               "null"
             ],
-            "format": "uuid"
+            "format": "uuid",
+            "description": "Direct parent; absent for the root."
           },
           "root_id": {
             "type": "string",
@@ -2437,6 +2544,7 @@
       },
       "SandboxState": {
         "type": "string",
+        "description": "Observed sandbox lifecycle, recorded separately from its desired state and cleanup.",
         "enum": [
           "pending",
           "starting",
@@ -2452,6 +2560,7 @@
       },
       "Session": {
         "type": "object",
+        "description": "An interactive process and its observed execution. Use the execution ID to send input or resume events.",
         "required": [
           "execution",
           "spec"
@@ -2487,6 +2596,7 @@
           },
           {
             "type": "object",
+            "description": "Close the input pipe to deliver EOF. A PTY does not support half-close.",
             "required": [
               "kind"
             ],
@@ -2501,6 +2611,7 @@
           },
           {
             "type": "object",
+            "description": "Resize an attached PTY. Pipe sessions cannot be resized.",
             "required": [
               "size",
               "kind"
@@ -2532,6 +2643,7 @@
           "sequence": {
             "type": "integer",
             "format": "int64",
+            "description": "Consecutive per-session number starting at 1. Replay only with the original action and content.",
             "minimum": 0
           }
         },
@@ -2601,7 +2713,8 @@
               "string",
               "null"
             ],
-            "format": "uuid"
+            "format": "uuid",
+            "description": "Exclusive cursor for the next page, or `None` at the end."
           }
         }
       },
@@ -2609,6 +2722,7 @@
         "oneOf": [
           {
             "type": "object",
+            "description": "Submit or replay an ordered control for the attached process.",
             "required": [
               "value",
               "kind"
@@ -2621,7 +2735,8 @@
                 ]
               },
               "value": {
-                "$ref": "#/components/schemas/SessionControl"
+                "$ref": "#/components/schemas/SessionControl",
+                "description": "Submit or replay an ordered control for the attached process."
               }
             }
           }
@@ -2631,6 +2746,7 @@
         "oneOf": [
           {
             "type": "object",
+            "description": "Current session metadata on attachment.",
             "required": [
               "value",
               "kind"
@@ -2643,7 +2759,8 @@
                 ]
               },
               "value": {
-                "$ref": "#/components/schemas/Session"
+                "$ref": "#/components/schemas/Session",
+                "description": "Current session metadata on attachment."
               }
             }
           },
@@ -2719,7 +2836,8 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/TerminalSize"
+                "$ref": "#/components/schemas/TerminalSize",
+                "description": "Initial PTY size. `None` uses pipes with separate stdout and stderr."
               }
             ]
           }
@@ -2728,6 +2846,7 @@
       },
       "SetNetworkPolicy": {
         "type": "object",
+        "description": "Replace a sandbox's desired policy only if its revision still matches.",
         "required": [
           "expected_revision",
           "policy"
@@ -2736,16 +2855,19 @@
           "expected_revision": {
             "type": "integer",
             "format": "int64",
+            "description": "Revision returned by the last policy read. Refresh it after a conflict.",
             "minimum": 0
           },
           "policy": {
-            "$ref": "#/components/schemas/NetworkPolicy"
+            "$ref": "#/components/schemas/NetworkPolicy",
+            "description": "The entire desired policy, including rules to retain from the previous revision."
           }
         },
         "additionalProperties": false
       },
       "Snapshot": {
         "type": "object",
+        "description": "Inspect `state` for restore readiness and `cleanup` for collection. An absent manifest\ncannot establish compatibility.",
         "required": [
           "id",
           "source_sandbox_id",
@@ -2785,7 +2907,8 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/SnapshotManifest"
+                "$ref": "#/components/schemas/SnapshotManifest",
+                "description": "Description of the captured content and restore requirements, when available."
               }
             ]
           },
@@ -2830,6 +2953,7 @@
       },
       "SnapshotManifest": {
         "type": "object",
+        "description": "Public compatibility and content information for a completed snapshot.",
         "required": [
           "format_version",
           "id",
@@ -2863,13 +2987,15 @@
             "format": "uuid"
           },
           "image_digest": {
-            "type": "string"
+            "type": "string",
+            "description": "Source image identity used in restore compatibility checks."
           },
           "kind": {
             "$ref": "#/components/schemas/SnapshotKind"
           },
           "objects": {
             "type": "object",
+            "description": "Content identities keyed by logical object names, such as a disk.",
             "additionalProperties": {
               "type": "string"
             },
@@ -2909,6 +3035,7 @@
       },
       "SnapshotRestored": {
         "type": "object",
+        "description": "The new target has its own sandbox ID. Inspect the restore operation before using the target\nor its returned resources.",
         "required": [
           "snapshot_id",
           "sandbox",
@@ -2977,7 +3104,8 @@
               "string",
               "null"
             ],
-            "format": "uuid"
+            "format": "uuid",
+            "description": "Version currently selected by the catalog; allocation still takes an explicit version\nID."
           },
           "id": {
             "type": "string",
@@ -3034,7 +3162,8 @@
             "format": "uuid"
           },
           "version_sha256": {
-            "type": "string"
+            "type": "string",
+            "description": "Digest of the immutable version bound to this allocation, even if the catalog later\nselects another version."
           }
         }
       },
@@ -3076,6 +3205,7 @@
       },
       "TemplateSpec": {
         "type": "object",
+        "description": "The service uses these defaults unchanged for each allocation from the same version. Select\na different version to change them.",
         "required": [
           "defaults"
         ],
@@ -3089,7 +3219,8 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/CommandSpec"
+                "$ref": "#/components/schemas/CommandSpec",
+                "description": "Command to run in the new sandbox when configured; inspect its execution for the\noutcome."
               }
             ]
           }
@@ -3106,6 +3237,7 @@
       },
       "TemplateVersion": {
         "type": "object",
+        "description": "A version binds its sandbox defaults to snapshot content. Only a `Ready` version can be\nselected for new allocations.",
         "required": [
           "id",
           "template_id",
@@ -3139,11 +3271,13 @@
               "string",
               "null"
             ],
-            "format": "uuid"
+            "format": "uuid",
+            "description": "Catalog version expected by the publication request."
           },
           "id": {
             "type": "string",
-            "format": "uuid"
+            "format": "uuid",
+            "description": "Immutable identifier to supply in [`AllocateTemplateVersion`]."
           },
           "publication_operation": {
             "type": "string",
@@ -3222,6 +3356,7 @@
       },
       "TerminalSize": {
         "type": "object",
+        "description": "Dimensions of a session's pseudoterminal, in character cells.",
         "required": [
           "rows",
           "columns"
@@ -3242,6 +3377,7 @@
       },
       "Volume": {
         "type": "object",
+        "description": "Provisioning and cleanup record for persistent storage independent of a sandbox.",
         "required": [
           "id",
           "profile",
@@ -3277,17 +3413,19 @@
       },
       "VolumeMount": {
         "type": "object",
-        "description": "Mount a provisioned resource at /workspace/volumes/<mount_name>.",
+        "description": "Mount a provisioned volume at `/workspace/volumes/<mount_name>`.",
         "required": [
           "volume_id",
           "mount_name"
         ],
         "properties": {
           "mount_name": {
-            "type": "string"
+            "type": "string",
+            "description": "Single path component below `/workspace/volumes/`; see [`valid_volume_mount_name`]."
           },
           "read_only": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Mount without write access. Defaults to false."
           },
           "volume_id": {
             "type": "string",
@@ -3336,10 +3474,12 @@
         ],
         "properties": {
           "data_base64": {
-            "type": "string"
+            "type": "string",
+            "description": "File contents encoded with standard Base64."
           },
           "path": {
-            "type": "string"
+            "type": "string",
+            "description": "Path inside the sandbox workspace, either relative or prefixed with `/workspace/`."
           }
         },
         "additionalProperties": false

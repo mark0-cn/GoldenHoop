@@ -6,6 +6,8 @@ use tokio_tungstenite::{
 };
 
 impl Client {
+    /// Start an interactive execution in a sandbox. Use its execution ID with
+    /// [`Client::session_socket`] to send input and receive events.
     pub async fn create_session(
         &self,
         sandbox: Uuid,
@@ -33,6 +35,7 @@ impl Client {
         }
         Ok(session)
     }
+    /// Read an interactive session and its execution state by execution ID.
     pub async fn session(&self, id: Uuid) -> Result<Session> {
         let session: Session = self.get(&format!("v1/sessions/{id}")).await?;
         if session.execution.id != id {
@@ -40,6 +43,7 @@ impl Client {
         }
         Ok(session)
     }
+    /// List sessions after an optional cursor, optionally restricted to one sandbox.
     pub async fn list_sessions(
         &self,
         sandbox: Option<Uuid>,
@@ -55,6 +59,11 @@ impl Client {
         }
         self.get(&path).await
     }
+    /// Submit one sequenced control, such as writing stdin or resizing the terminal.
+    ///
+    /// A receipt may be pending. Use [`Client::wait_session_control`] to learn its
+    /// outcome. After [`Error::SessionControl`], query the same sequence and only replay
+    /// identical content.
     pub async fn session_control(
         &self,
         id: Uuid,
@@ -80,6 +89,8 @@ impl Client {
         .await;
         result.map_err(|error| Error::SessionControl(id, control.sequence, Box::new(error)))
     }
+    /// Look up the original receipt after a dropped connection, using the same execution ID and
+    /// control sequence.
     pub async fn session_control_status(
         &self,
         id: Uuid,
@@ -91,7 +102,10 @@ impl Client {
         validate_receipt(id, sequence, &receipt)?;
         Ok(receipt)
     }
-    /// Final receipts can be Applied, Rejected or Unknown. Inspect the state.
+    /// Wait for a control receipt to leave [`SessionControlState::Pending`].
+    ///
+    /// Inspect the returned state for `Applied`, `Rejected`, or `Unknown`. On timeout
+    /// [`Error::SessionControl`] retains the sequence so observation can resume.
     pub async fn wait_session_control(
         &self,
         id: Uuid,
@@ -111,7 +125,10 @@ impl Client {
             .await
             .map_err(|_| Error::SessionControl(id, sequence, Box::new(Error::Timeout(id))))?
     }
-    /// Opens an observer/control channel. Dropping it does not cancel the session.
+    /// Attach a WebSocket for session events and controls, resuming after sequence `after`
+    /// (zero to start).
+    ///
+    /// Closing or dropping the channel detaches the observer. The underlying execution continues.
     pub async fn session_socket(&self, id: Uuid, after: u64) -> Result<SessionSocket> {
         let mut url = self.url(&format!("v1/sessions/{id}/socket?after={after}"))?;
         let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
@@ -161,6 +178,7 @@ fn validate_receipt(id: Uuid, sequence: u64, receipt: &SessionControlReceipt) ->
     Ok(())
 }
 
+/// An attached interactive session channel with an execution-event cursor for reconnection.
 pub struct SessionSocket {
     stream: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
     id: Uuid,
@@ -170,9 +188,13 @@ pub struct SessionSocket {
     sandbox: Option<Uuid>,
 }
 impl SessionSocket {
+    /// Return the last execution-event sequence received, or the initial cursor before the
+    /// first event.
     pub fn cursor(&self) -> u64 {
         self.cursor
     }
+    /// Send one sequenced control over the socket. Check the receipt with [`Self::recv`] or
+    /// [`Client::wait_session_control`] to confirm application.
     pub async fn control(&mut self, control: &SessionControl) -> Result<()> {
         if self.closed {
             return Err(Error::Protocol("session socket is closed"));
@@ -196,6 +218,11 @@ impl SessionSocket {
             )),
         }
     }
+    /// Receive the next session record, event, or control receipt.
+    ///
+    /// `Ok(None)` means the channel has closed after a verified execution completion.
+    /// Inspect the completion's state for command success. A connection loss before
+    /// completion is an error; use [`Self::cursor`] to reattach.
     pub async fn recv(&mut self) -> Result<Option<SessionSocketServerMessage>> {
         if self.closed {
             return if self.completed {
@@ -239,14 +266,11 @@ impl SessionSocket {
                                     })?;
                                 if execution.id != self.id
                                     || Some(execution.sandbox_id) != self.sandbox
-                                    || !execution.state.is_terminal()
-                                    || execution.cleanup != CleanupState::Complete
                                     || execution.finished_at.is_none()
-                                    || (execution.state == ExecutionState::Succeeded
-                                        && execution.exit_code != Some(0))
                                 {
                                     return Err(Error::Protocol("invalid socket terminal result"));
                                 }
+                                validate_terminal_execution(&execution)?;
                                 self.completed = true;
                             }
                             self.cursor = event.sequence;
@@ -282,6 +306,7 @@ impl SessionSocket {
             }
         }
     }
+    /// Close the WebSocket connection. The server-side session has its own lifecycle.
     pub async fn close(&mut self) -> Result<()> {
         self.closed = true;
         tokio::time::timeout(Duration::from_secs(5), self.stream.close(None))

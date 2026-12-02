@@ -5,12 +5,14 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Operation classes granted to a scoped API key. Resource scope and route-specific checks also apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KeyPermission {
     Read,
     Write,
     Execute,
+    /// Update the network policy of a permitted sandbox.
     Network,
     /// Explicit catalog management authority; public routes also require All
     /// resources and ordinary Read/Write. Does not grant sandbox allocation.
@@ -27,6 +29,7 @@ pub enum KeyResources {
 }
 
 impl KeyResources {
+    /// Return whether the sandbox is in scope. Callers must also check the required permission and key validity.
     pub fn permits(&self, sandbox: Uuid) -> bool {
         match self {
             Self::All => true,
@@ -40,12 +43,15 @@ impl KeyResources {
 pub struct CreateApiKey {
     pub permissions: BTreeSet<KeyPermission>,
     pub resources: KeyResources,
+    /// UTC instant at which the key must stop authorizing requests.
     pub expires_at: DateTime<Utc>,
 }
 
+/// Inspectable grant metadata. The bearer token is returned separately at issuance.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiKey {
     pub id: Uuid,
+    /// Operation classes granted to the key.
     pub permissions: BTreeSet<KeyPermission>,
     pub resources: KeyResources,
     pub created_at: DateTime<Utc>,
@@ -57,6 +63,7 @@ pub struct ApiKey {
 #[derive(Serialize, Deserialize)]
 pub struct ApiKeyIssued {
     pub key: ApiKey,
+    /// Secret bearer token for authentication. Store it securely at issuance.
     pub token: String,
 }
 
@@ -96,10 +103,12 @@ pub enum AuditAction {
 pub enum AuditPhase {
     RequestStarted,
     AuthorizationDenied,
+    /// An HTTP response was returned; the resource may still be changing.
     HttpReturned,
     Observed,
     Created,
     Revoked,
+    /// An existing stream lost authorization.
     StreamRevoked,
 }
 
@@ -125,9 +134,11 @@ pub struct AuditRecord {
     pub observation: Option<serde_json::Value>,
 }
 
+/// A page of the audit log with a fixed upper sequence bound.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditPage {
     pub items: Vec<AuditRecord>,
+    /// Exclusive lower cursor for the next page, or `None` at the end.
     pub next_after: Option<u64>,
     /// Freeze this bound on subsequent pages, including audit-read events.
     pub through_sequence: u64,

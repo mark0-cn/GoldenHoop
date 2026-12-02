@@ -1,3 +1,5 @@
+//! Wire messages exchanged by the trusted worker and the agent inside a sandbox.
+
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -14,6 +16,7 @@ pub const AGENT_RPC_FRAME_LIMIT: usize = 24 * 1024 * 1024;
 /// Keep it stable across product releases that retain this wire contract.
 pub const AGENT_WIRE_ID: &str = "0.1.0-alpha.1";
 
+/// A method on the private agent RPC channel. Public SDK callers use the service API instead.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentRequest {
@@ -40,6 +43,7 @@ pub enum AgentRequest {
     },
     Events {
         id: Uuid,
+        /// Highest execution sequence already persisted by the worker. The agent can discard events through this cursor.
         after: u64,
     },
     Cancel {
@@ -57,6 +61,7 @@ pub enum AgentRequest {
     },
     CodeContextEvents {
         id: Uuid,
+        /// Highest context event sequence already acknowledged by the worker.
         after: u64,
     },
     CodeRunStart {
@@ -78,6 +83,7 @@ pub enum AgentRequest {
     },
     ReadFile {
         path: String,
+        /// Maximum file size the caller will accept, in decoded bytes.
         max_bytes: u64,
     },
     ListFiles {
@@ -91,7 +97,10 @@ pub enum AgentRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum AgentResponse {
-    Pong { version: String },
+    Pong {
+        /// Wire contract identifier compared against [`AGENT_WIRE_ID`].
+        version: String,
+    },
     TaskOwnership(TaskOwnershipInfo),
     Execution(Execution),
     Events(Vec<ExecutionEvent>),
@@ -99,7 +108,9 @@ pub enum AgentResponse {
     CodeContext(CodeContext),
     CodeRun(CodeRun),
     CodeContextEvents(Vec<CodeContextEvent>),
-    File { data_base64: String },
+    File {
+        data_base64: String,
+    },
     Files(Vec<FileInfo>),
     Ok,
 }
@@ -114,6 +125,11 @@ pub struct TaskOwnershipInfo {
 }
 
 impl TaskOwnershipInfo {
+    /// Check for v1 rooted cgroup v2 ownership with four independent command slots.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::ErrorCode::UnsupportedCapability`] if any required property is absent.
     pub fn require_independent(&self) -> Result<(), ApiError> {
         if self.protocol != 1 || !self.rooted_cgroup2 || self.max_parallel_commands != 4 {
             return Err(ApiError::new(
@@ -145,6 +161,7 @@ impl AgentReply {
 pub struct FileInfo {
     pub path: String,
     pub kind: FileKind,
+    /// Logical size in bytes for a regular file; zero for other kinds.
     pub size: u64,
 }
 

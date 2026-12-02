@@ -80,6 +80,54 @@ fn explicit_master_key_provisioning_never_replaces_existing_or_invalid_files() {
     assert!(!root.exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn unix_private_files_refuse_links_shared_permissions_and_fifos_without_a_writer() {
+    use std::{
+        ffi::CString,
+        os::unix::{
+            ffi::OsStrExt,
+            fs::{OpenOptionsExt, PermissionsExt},
+        },
+        sync::mpsc,
+        time::Duration,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("master.key");
+    VaultKey::create(&path).unwrap();
+    assert_eq!(read_private_config(&path).unwrap().len(), 32);
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert!(VaultKey::open(&link).is_err());
+    assert!(read_private_config(&link).is_err());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    assert!(VaultKey::open(&path).is_err());
+    assert!(read_private_config(&path).is_err());
+
+    let fifo = dir.path().join("fifo");
+    let fifo_name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    // SAFETY: fifo_name is a live NUL-terminated path inside the private test directory.
+    assert_eq!(unsafe { libc::mkfifo(fifo_name.as_ptr(), 0o600) }, 0);
+    let (tx, rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let fifo = &fifo;
+        let reader = scope.spawn(move || tx.send(VaultKey::open(fifo).is_err()).unwrap());
+        let result = rx.recv_timeout(Duration::from_secs(5));
+        if result.is_err() {
+            // Release a reader blocked by a regression before joining the worker.
+            let _writer = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(fifo)
+                .unwrap();
+            reader.join().unwrap();
+        }
+        assert!(matches!(result, Ok(true)));
+    });
+}
+
 fn spec() -> BindingSpec {
     BindingSpec {
         scheme: Scheme::Https,

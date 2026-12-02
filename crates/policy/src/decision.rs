@@ -3,6 +3,7 @@
 use super::*;
 use goldenhoop_protocol::NetworkRule;
 
+/// Transport of a candidate packet, used to interpret its destination port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
     Tcp,
@@ -10,6 +11,7 @@ pub enum Transport {
     Other,
 }
 
+/// The destination address and transport metadata needed for a policy decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Packet {
     address: IpAddr,
@@ -18,6 +20,12 @@ pub struct Packet {
 }
 
 impl Packet {
+    /// Construct a candidate, normalizing an IPv4-mapped address to IPv4.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorCode::InvalidRequest`] unless TCP or UDP has a nonzero
+    /// destination port, or [`Transport::Other`] has no port.
     pub fn new(address: IpAddr, transport: Transport, port: Option<u16>) -> Result<Self, ApiError> {
         if matches!(transport, Transport::Tcp | Transport::Udp) != port.is_some() || port == Some(0)
         {
@@ -29,6 +37,7 @@ impl Packet {
             port,
         })
     }
+    /// Return the canonical destination address.
     pub fn address(&self) -> IpAddr {
         self.address
     }
@@ -40,21 +49,34 @@ impl Packet {
     }
 }
 
+/// Identifies the layer and rule responsible for a decision. Indices are zero-based.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecisionOrigin {
+    /// The TCP destination port was outside the operator's permitted port set.
     PortFloor,
+    /// An operator deny rule matched, at the given index in the deny list.
     DenyAlways(usize),
+    /// An operator allow rule matched, at the given index in the allow list.
     AllowAlways(usize),
-    UserDeny { level: usize, rule: Option<usize> },
+    /// A user layer refused the candidate.
+    UserDeny {
+        /// Position of the layer in the policy vector passed to [`Model::new`].
+        level: usize,
+        /// Matching deny rule index, or `None` if the layer's default denied the candidate.
+        rule: Option<usize>,
+    },
+    /// Every user layer allowed the candidate and no operator override decided it.
     UserAgreement,
 }
 
+/// A candidate action and the rule or default that produced it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Decision {
     pub action: NetworkAction,
     pub origin: DecisionOrigin,
 }
 
+/// Operator-owned rules evaluated before user policies. The default has no overrides.
 #[derive(Debug, Clone, Default)]
 pub struct Overlays {
     deny: Vec<Rule>,
@@ -63,8 +85,14 @@ pub struct Overlays {
 }
 
 impl Overlays {
-    /// Operator-owned lists, not caller-controlled user policy. Empty/missing
-    /// TCP caps mean no floor, matching the pinned platform file semantics.
+    /// Compile the operator deny and allow lists and an optional set of permitted TCP ports.
+    /// A missing or empty port set leaves TCP unrestricted by this overlay.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorCode::QuotaExceeded`] for oversized lists or entries.
+    /// Invalid rules, a rule whose action disagrees with its list, or port zero
+    /// in the operator port set return [`ErrorCode::InvalidRequest`].
     pub fn compile(
         deny: &[NetworkRule],
         allow: &[NetworkRule],
@@ -130,6 +158,13 @@ pub struct Model {
 }
 
 impl Model {
+    /// Combine one to five compiled user layers in the order supplied.
+    /// An operator port restriction takes precedence over deny and allow lists.
+    /// Without an operator override, a deny from any user layer wins.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorCode::InvalidRequest`] if the number of layers is outside this range.
     pub fn new(policies: Vec<Policy>, overlays: Overlays) -> Result<Self, ApiError> {
         if policies.is_empty() || policies.len() > 5 {
             return Err(invalid(
@@ -139,11 +174,17 @@ impl Model {
         Ok(Self { policies, overlays })
     }
 
+    /// Evaluate a canonical DNS name against wildcard and domain rules before resolution.
     pub fn dns_candidate(&self, name: &Domain) -> Decision {
         self.decide(|rule| rule.matches_name(name), None)
     }
 
+    /// Evaluate a destination using its address and transport, without a DNS grant.
     pub fn address_candidate(&self, packet: &Packet) -> Decision {
+        self.decide_address(packet, None)
+    }
+
+    fn decide_address(&self, packet: &Packet, source: Option<DecisionOrigin>) -> Decision {
         if packet.transport == Transport::Tcp
             && self
                 .overlays
@@ -156,11 +197,17 @@ impl Model {
                 origin: DecisionOrigin::PortFloor,
             };
         }
-        self.decide(|rule| rule.matches_address(packet), None)
+        self.decide(|rule| rule.matches_address(packet), source)
     }
 
-    /// Combine a separately authenticated name-source grant with static IP
-    /// denies. This is still a candidate; the kernel installer confirms I/O.
+    /// Evaluate an address using the origin of a separately authenticated DNS grant.
+    /// The caller must verify the grant applies to this address and is still valid.
+    /// The TCP port restriction and operator address rules still take precedence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ErrorCode::InvalidRequest`] unless `source` is
+    /// [`DecisionOrigin::UserAgreement`] or [`DecisionOrigin::AllowAlways`].
     pub fn leased_address_candidate(
         &self,
         packet: &Packet,
@@ -172,13 +219,7 @@ impl Model {
         ) {
             return Err(invalid("DNS source has no grant authority"));
         }
-        if self.address_candidate(packet).origin == DecisionOrigin::PortFloor {
-            return Ok(Decision {
-                action: NetworkAction::Deny,
-                origin: DecisionOrigin::PortFloor,
-            });
-        }
-        Ok(self.decide(|rule| rule.matches_address(packet), Some(source)))
+        Ok(self.decide_address(packet, Some(source)))
     }
 
     fn decide(&self, matches: impl Fn(&Rule) -> bool, source: Option<DecisionOrigin>) -> Decision {

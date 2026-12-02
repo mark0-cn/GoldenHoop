@@ -1,3 +1,5 @@
+//! State, results and replay cursors for stateful kernel sessions inside a sandbox.
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -5,6 +7,7 @@ use uuid::Uuid;
 
 use crate::CleanupState;
 
+/// Language requested for a stateful kernel. Check the profile and workload image for available kernels.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema,
 )]
@@ -32,6 +35,7 @@ impl CodeLanguage {
         }
     }
 
+    /// All language identifiers recognized by this protocol revision.
     pub const ALL: [Self; 6] = [
         Self::Python,
         Self::Java,
@@ -42,11 +46,14 @@ impl CodeLanguage {
     ];
 }
 
+/// Settings for a kernel whose state persists across code runs.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CodeContextSpec {
+    /// Kernel language, defaulting to Python.
     #[serde(default)]
     pub language: CodeLanguage,
+    /// Working directory inside the sandbox, defaulting to `/workspace`.
     #[serde(default = "cwd")]
     pub cwd: String,
 }
@@ -62,17 +69,20 @@ impl Default for CodeContextSpec {
     }
 }
 
+/// Observed kernel lifecycle, separate from the requested [`CodeContextDesiredState`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CodeContextState {
     Starting,
     Ready,
     Closing,
+    /// The context has closed. Consult its cleanup field for resource collection.
     Closed,
     Failed,
     Unknown,
 }
 
+/// Lifecycle requested by the caller and reconciled by the worker.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CodeContextDesiredState {
@@ -89,10 +99,12 @@ pub struct CodeContext {
     pub state: CodeContextState,
     #[serde(default)]
     pub desired_state: CodeContextDesiredState,
+    /// Whether resources owned by this context have been collected.
     pub cleanup: CleanupState,
     pub created_at: DateTime<Utc>,
     pub ready_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
+    /// Kernel-reported metadata from startup, when available.
     pub kernel_info: Option<serde_json::Value>,
     pub reason: Option<String>,
 }
@@ -100,12 +112,14 @@ pub struct CodeContext {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CodeContextPage {
     pub items: Vec<CodeContext>,
+    /// Exclusive context ID cursor for the next page, if any.
     pub next_after: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CodeRunPage {
     pub items: Vec<CodeRun>,
+    /// Exclusive run ID cursor for the next page, if any.
     pub next_after: Option<Uuid>,
 }
 
@@ -113,8 +127,10 @@ pub struct CodeRunPage {
 #[serde(deny_unknown_fields)]
 pub struct CodeRunSpec {
     pub code: String,
+    /// Run deadline in seconds. The default is 60.
     #[serde(default = "timeout")]
     pub timeout_seconds: u64,
+    /// Output byte budget for the run. The default is 1 MiB.
     #[serde(default = "output_limit")]
     pub max_output_bytes: u64,
 }
@@ -125,6 +141,7 @@ fn output_limit() -> u64 {
     1024 * 1024
 }
 impl CodeRunSpec {
+    /// Create a run with a 60-second timeout and a 1 MiB output budget.
     pub fn new(code: impl Into<String>) -> Self {
         Self {
             code: code.into(),
@@ -148,6 +165,7 @@ pub enum CodeRunState {
     Unknown,
 }
 impl CodeRunState {
+    /// Return whether a final run outcome has been recorded. An unknown outcome remains unsettled.
     pub fn is_terminal(self) -> bool {
         matches!(
             self,
@@ -184,7 +202,9 @@ pub enum CodeContextEventKind {
     RunStarted,
     Stdout,
     Stderr,
+    /// A kernel execution result, potentially carrying MIME data.
     Result,
+    /// Display data or a display update from the kernel.
     Display,
     KernelError,
     OutputTruncated,
@@ -195,8 +215,10 @@ pub enum CodeContextEventKind {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CodeContextEvent {
+    /// Cursor within this context; request events after this value to resume.
     pub sequence: u64,
     pub context_id: Uuid,
+    /// Associated run, or `None` for context-level events.
     pub run_id: Option<Uuid>,
     pub timestamp: DateTime<Utc>,
     pub kind: CodeContextEventKind,

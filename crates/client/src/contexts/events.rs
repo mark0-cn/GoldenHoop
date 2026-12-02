@@ -2,11 +2,15 @@ use super::*;
 use futures_util::Stream;
 use std::pin::Pin;
 
+/// A sequence of interpreter lifecycle and run events from [`Client::code_context_events`].
 pub type CodeContextEventStream = Pin<Box<dyn Stream<Item = Result<CodeContextEvent>> + Send>>;
 const FRAME_LIMIT: usize = 2 * 1024 * 1024 + 16384;
 
 impl Client {
-    /// Dropping this observer never closes or cancels its context.
+    /// Subscribe to this context's events after `after`, the last processed sequence (zero to start).
+    ///
+    /// Dropping the stream ends observation. Reconnect using the last processed
+    /// sequence; the context and its queued runs have independent lifetimes.
     pub async fn code_context_events(
         &self,
         id: Uuid,

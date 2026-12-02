@@ -28,24 +28,28 @@ for that installation; see [runtime selection](choose-runtime.md).
 The [Rust Quick Start](quickstart-rust.md) includes a complete Cargo project
 that runs against the local demo. The client reexports the protocol models.
 
-Install `goldenhoop-client` from the [published Cargo packages](quickstart-rust.md#create-the-cargo-project)
-for the version your service runs.
+Use the SDK from the [same checkout as the service](quickstart-rust.md#create-the-cargo-project).
+To browse the API for that revision, run `cargo doc --locked --no-deps -p goldenhoop-client --open`.
 
-```rust,no_run
-use goldenhoop_client::{Client, CommandSpec, CreateSandbox};
+```rust
+use goldenhoop_client::{Client, CommandSpec, CreateSandbox, ExecutionState};
 
-# async fn example() -> Result<(), Box<dyn std::error::Error>> {
-let client = Client::new("http://127.0.0.1:8080", &std::env::var("GOLDENHOOP_API_TOKEN")?)?;
-let mut lease = client.lease(&CreateSandbox::new("local-gvisor", "python:3.12-slim")).await?;
-let output = client.run(lease.id(), &CommandSpec::new(["python3", "-c", "print(42)"])).await;
-// Await cleanup before propagating a command/observation error.
-lease.close().await?;
-let output = output?;
-assert_eq!(output.stdout, b"42\n");
-# Ok(()) }
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let token = std::env::var("GOLDENHOOP_API_TOKEN")?;
+    let client = Client::new("http://127.0.0.1:8080", &token)?;
+    let mut lease = client.lease(&CreateSandbox::new("local-gvisor", "python:3.12-slim")).await?;
+    let output = client.run(lease.id(), &CommandSpec::new(["python3", "-c", "print(42)"])).await;
+    // Close the sandbox even if observing the command failed.
+    lease.close().await?;
+    let output = output?;
+    assert_eq!(output.execution.state, ExecutionState::Succeeded);
+    assert_eq!(output.stdout, b"42\n");
+    Ok(())
+}
 ```
 
-`close().await` confirms termination and cleanup. Rust cannot await in Drop: dropping a lease only schedules a best-effort cleanup when a Tokio runtime is still alive. Keep the runtime alive and explicitly close leases when confirmation is required. Create-wait failures attempt confirmed cleanup and preserve the resource ID if that cleanup fails. The workload image must already be cached on the execution host.
+`close().await` confirms that the sandbox is in a terminal state (`Terminated` or `Failed`) and its cleanup is `Complete`. Dropping a lease only schedules best-effort cleanup when a Tokio runtime is still alive. If setup fails after creation, the SDK attempts cleanup and returns the sandbox ID if it cannot confirm collection.
 
 ## Python
 
