@@ -1,0 +1,484 @@
+name: GoldenHoop volumes checks
+description: GoldenHoop volumes checks
+inputs:
+  variant:
+    description: Test recipe from the CI plan
+    required: true
+  params:
+    description: Recipe options in JSON
+    default: '{}'
+  options:
+    description: Matrix parameters in JSON
+    default: '{}'
+runs:
+  using: composite
+  steps:
+    - name: Set inputs for volume-format-parent
+      if: ${{ inputs.variant == 'volume-format-parent' }}
+      shell: bash
+      env:
+        GH_VOLUME_FORMAT_OWNER: volume-parent-${{ github.run_id }}-${{ github.run_attempt }}
+        GH_VOLUME_FORMAT_IMAGE: goldenhoop-volume-parent:${{ github.run_id }}-${{ github.run_attempt }}
+      run: |
+        printf '%s=%s\n'  \
+          'GH_VOLUME_FORMAT_OWNER' "$GH_VOLUME_FORMAT_OWNER" \
+          'GH_VOLUME_FORMAT_IMAGE' "$GH_VOLUME_FORMAT_IMAGE" >> "$GITHUB_ENV"
+    - name: Set inputs for native-volumes
+      if: ${{ inputs.variant == 'native-volumes' }}
+      shell: bash
+      env:
+        GH_NATIVE_VOLUME_OWNER: native-volume-${{ github.run_id }}-${{ github.run_attempt }}
+        GH_NATIVE_VOLUME_IMAGE: goldenhoop-native-volume:${{ github.run_id }}-${{ github.run_attempt }}
+      run: |
+        printf '%s=%s\n'  \
+          'GH_NATIVE_VOLUME_OWNER' "$GH_NATIVE_VOLUME_OWNER" \
+          'GH_NATIVE_VOLUME_IMAGE' "$GH_NATIVE_VOLUME_IMAGE" >> "$GITHUB_ENV"
+    - name: Set inputs for native-volume-aliases
+      if: ${{ inputs.variant == 'native-volume-aliases' }}
+      shell: bash
+      env:
+        GH_NATIVE_VOLUME_OWNER: native-preparation-${{ github.run_id }}-${{ github.run_attempt }}
+        GH_NATIVE_VOLUME_IMAGE: goldenhoop-native-preparation:${{ github.run_id }}-${{ github.run_attempt }}
+      run: |
+        printf '%s=%s\n'  \
+          'GH_NATIVE_VOLUME_OWNER' "$GH_NATIVE_VOLUME_OWNER" \
+          'GH_NATIVE_VOLUME_IMAGE' "$GH_NATIVE_VOLUME_IMAGE" >> "$GITHUB_ENV"
+    - name: Set inputs for firecracker-native-volumes
+      if: ${{ inputs.variant == 'firecracker-native-volumes' }}
+      shell: bash
+      env:
+        CARGO_BUILD_JOBS: 2
+        CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+        CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
+        M4_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
+        M4_IMAGE: goldenhoop-native-volume-guest:${{ github.run_id }}-${{ github.run_attempt }}
+        M4_BUILDER: goldenhoop-native-volume-builder:${{ github.run_id }}-${{ github.run_attempt }}
+        M4_LEGACY_VOLUME_SOURCE: 21c17ae78f042876552cef715e644a116d849e41
+        PREVIOUS_MANAGER_SOURCE: bb9f10039c11e5a16acd9dc469c9df91e2ec3622
+        M4_TEST_SCOPE: ${{ fromJSON(inputs.params).scope }}
+      run: |
+        printf '%s=%s\n'  \
+          'CARGO_BUILD_JOBS' "$CARGO_BUILD_JOBS" \
+          'CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS' "$CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS" \
+          'CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS' "$CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS" \
+          'M4_OWNER' "$M4_OWNER" \
+          'M4_IMAGE' "$M4_IMAGE" \
+          'M4_BUILDER' "$M4_BUILDER" \
+          'M4_LEGACY_VOLUME_SOURCE' "$M4_LEGACY_VOLUME_SOURCE" \
+          'PREVIOUS_MANAGER_SOURCE' "$PREVIOUS_MANAGER_SOURCE" \
+          'M4_TEST_SCOPE' "$M4_TEST_SCOPE" >> "$GITHUB_ENV"
+    - uses: ./.github/actions/setup-rust
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      if: ${{ contains(fromJSON('["volume-format-parent","native-volumes","native-volume-aliases"]'), inputs.variant) }}
+      with:
+        cache-on-failure: true
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      if: ${{ inputs.variant == 'firecracker-native-volumes' }}
+      with:
+        cache-on-failure: true
+        cache-workspace-crates: true
+        key: native-volume-workspace-v1
+    - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+      with:
+        python-version: '3.11'
+    - name: Install actual isolation runtime on this disposable runner
+      if: ${{ contains(fromJSON('["volume-format-parent","native-volumes","native-volume-aliases"]'), inputs.variant) }}
+      run: |
+        set -euo pipefail
+        scratch_dir=$(mktemp -d)
+        trap 'rm -rf "$scratch_dir"' EXIT
+        release_base="https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)"
+        cd "$scratch_dir"
+        curl --fail --location --retry 3 "$release_base/gvisor.tar.zstd" -o gvisor.tar.zstd
+        curl --fail --location --retry 3 "$release_base/gvisor.tar.zstd.sha512" -o gvisor.tar.zstd.sha512
+        sha512sum -c gvisor.tar.zstd.sha512
+        sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
+        sudo /usr/local/bin/runsc install
+        sudo systemctl reload docker
+        runsc --version
+      shell: bash
+    - name: Build original trusted Rust parent contract
+      if: ${{ inputs.variant == 'volume-format-parent' }}
+      run: cargo build --locked --release -p goldenhoop-images --example volume_format_parent
+      shell: bash
+    - name: Build pinned isolated formatter from the same source
+      if: ${{ inputs.variant == 'volume-format-parent' }}
+      run: |
+        docker build --build-arg VALIDATE_WORKSPACE=0 --target image-builder \
+          --label dev.goldenhoop.task=m4-volume-format-parent-fixture \
+          --label dev.goldenhoop.owner="$GH_VOLUME_FORMAT_OWNER" \
+          --label dev.goldenhoop.source="$GITHUB_SHA" \
+          --tag "$GH_VOLUME_FORMAT_IMAGE" --file images/agent/Dockerfile .
+      shell: bash
+    - name: Require actual runsc, original producer cuts, lost create ACK and physical collection
+      if: ${{ inputs.variant == 'volume-format-parent' }}
+      run: |
+        mkdir -p "$PWD/evidence"
+        image_id=$(docker image inspect --format '{{.Id}}' "$GH_VOLUME_FORMAT_IMAGE")
+        sudo -n "$pythonLocation/bin/python3" -B tests/volume_format_parent_contract.py \
+          --binary "$PWD/target/release/examples/volume_format_parent" \
+          --image "$image_id" --image-owner "$GH_VOLUME_FORMAT_OWNER" \
+          --source-commit "$GITHUB_SHA" --output "$PWD/evidence/volume-format-parent-runsc.json"
+      shell: bash
+    - name: Collect only original fixture resources and formatter image
+      if: ${{ inputs.variant == 'volume-format-parent' && (always()) }}
+      shell: python
+      run: |
+        import json, os, pathlib, subprocess, datetime, re
+        def docker(*args):
+            return subprocess.check_output(['docker',*args]).decode().strip()
+        root=pathlib.Path('evidence');root.mkdir(exist_ok=True)
+        report=root/'volume-format-parent-runsc.json'
+        if report.exists():
+            value=json.loads(report.read_bytes());owner=value['owner']
+            import uuid
+            assert str(uuid.UUID(owner))==owner
+            intents={v['intent']['volume']['generation']:v['intent']['volume'] for v in value['operations']}
+            for cid in docker('ps','-aq','--filter','label=dev.goldenhoop.installation='+owner).splitlines():
+                item=json.loads(docker('inspect',cid))[0];labels=item['Config']['Labels'];intent=intents[labels['dev.goldenhoop.generation']]
+                assert labels['dev.goldenhoop.role']=='volume-format' and labels['dev.goldenhoop.installation']==owner
+                assert labels['dev.goldenhoop.creation']==intent['creation'] and labels['dev.goldenhoop.volume']==intent['volume']
+                docker('rm','--force',cid)
+            for name in docker('volume','ls','-q','--filter','label=dev.goldenhoop.installation='+owner).splitlines():
+                item=json.loads(docker('volume','inspect',name))[0];labels=item['Labels'];intent=intents[labels['dev.goldenhoop.generation']]
+                assert labels['dev.goldenhoop.role']=='volume-format' and labels['dev.goldenhoop.installation']==owner
+                assert labels['dev.goldenhoop.creation']==intent['creation'] and labels['dev.goldenhoop.volume']==intent['volume']
+                docker('volume','rm',name)
+            for cid in docker('ps','-aq','--filter','label=dev.goldenhoop.owner='+owner).splitlines():
+                item=json.loads(docker('inspect',cid))[0]
+                assert item['Config']['Labels']['dev.goldenhoop.owner']==owner and item['Config']['Labels']['dev.goldenhoop.task']=='m4-volume-format-parent-fixture'
+                docker('rm','--force',cid)
+            assert not docker('ps','-aq','--filter','label=dev.goldenhoop.installation='+owner)
+            assert not docker('volume','ls','-q','--filter','label=dev.goldenhoop.installation='+owner)
+            assert not docker('ps','-aq','--filter','label=dev.goldenhoop.owner='+owner)
+        image=os.environ['GH_VOLUME_FORMAT_IMAGE'];found=docker('image','ls','-q','--filter','reference='+image)
+        if found:
+            actual=json.loads(docker('image','inspect',image))[0]
+            assert actual['Config']['Labels']['dev.goldenhoop.owner']==os.environ['GH_VOLUME_FORMAT_OWNER']
+            assert actual['Config']['Labels']['dev.goldenhoop.source']==os.environ['GITHUB_SHA']
+            docker('image','rm',actual['Id'])
+            absent=subprocess.run(['docker','image','inspect',actual['Id']],capture_output=True)
+            assert absent.returncode and re.search(rb'no such (?:object|image)',absent.stderr,re.I)
+        assert not docker('image','ls','-q','--filter','reference='+image)
+        (root/'volume-format-parent-fixture-collection.json').write_text(json.dumps(dict(timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(),result='collected',source_commit=os.environ['GITHUB_SHA'],formatter_image_tag_absent=True,original_report_not_rewritten=True),indent=2)+'\n')
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: ${{ inputs.variant == 'volume-format-parent' && (always()) }}
+      with:
+        name: volume-format-parent-runsc
+        path: evidence/*.json
+        if-no-files-found: error
+    - name: Build original Rust native provider conformance harness
+      if: ${{ contains(fromJSON('["native-volumes","native-volume-aliases"]'), inputs.variant) }}
+      run: cargo build --locked --release -p goldenhoop-firecracker --example native_volumes
+      shell: bash
+    - name: Build pinned isolated formatter from the same source
+      if: ${{ contains(fromJSON('["native-volumes","native-volume-aliases"]'), inputs.variant) }}
+      run: |
+        docker build --build-arg VALIDATE_WORKSPACE=0 --target image-builder \
+          --label dev.goldenhoop.task=m4-native-volume-fixture \
+          --label dev.goldenhoop.owner="$GH_NATIVE_VOLUME_OWNER" \
+          --label dev.goldenhoop.source="$GITHUB_SHA" \
+          --tag "$GH_NATIVE_VOLUME_IMAGE" --file images/agent/Dockerfile .
+      shell: bash
+    - name: Require actual native ownership quota leases original cuts and physical collection
+      if: ${{ inputs.variant == 'native-volumes' }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$PWD/evidence"
+        image_id=$(docker image inspect --format '{{.Id}}' "$GH_NATIVE_VOLUME_IMAGE")
+        sudo -n "$pythonLocation/bin/python3" -B tests/native_volume_contract.py \
+          --binary "$PWD/target/release/examples/native_volumes" \
+          --image "$image_id" --image-owner "$GH_NATIVE_VOLUME_OWNER" \
+          --source-commit "$GITHUB_SHA" --output "$PWD/evidence/native-volume-runsc.json"
+      shell: bash
+    - name: Require actual detached mount protections lease guards original process death and collection
+      if: ${{ inputs.variant == 'native-volume-aliases' }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$PWD/evidence"
+        image_id=$(docker image inspect --format '{{.Id}}' "$GH_NATIVE_VOLUME_IMAGE")
+        sudo -n "$pythonLocation/bin/python3" -B tests/native_volume_contract.py \
+          --binary "$PWD/target/release/examples/native_volumes" \
+          --image "$image_id" --image-owner "$GH_NATIVE_VOLUME_OWNER" \
+          --prepare-mounts --source-commit "$GITHUB_SHA" --output "$PWD/evidence/native-volume-runsc.json"
+      shell: bash
+    - name: Collect only original fixture resources and formatter image
+      if: ${{ contains(fromJSON('["native-volumes","native-volume-aliases"]'), inputs.variant) && (always()) }}
+      shell: python
+      run: |
+        import datetime, json, os, pathlib, re, subprocess, uuid
+        def docker(*args):
+            return subprocess.check_output(['docker',*args]).decode().strip()
+        root=pathlib.Path('evidence');root.mkdir(exist_ok=True)
+        report=root/'native-volume-runsc.json'
+        if report.exists():
+            value=json.loads(report.read_bytes());owner=value['owner']
+            assert str(uuid.UUID(owner))==owner and value['source_commit']==os.environ['GITHUB_SHA']
+            requests={v['request']['generation']:v['request'] for v in value['volumes']}
+            for cid in docker('ps','-aq','--filter','label=dev.goldenhoop.installation='+owner).splitlines():
+                item=json.loads(docker('inspect',cid))[0];labels=item['Config']['Labels'];request=requests[labels['dev.goldenhoop.generation']]
+                assert labels['dev.goldenhoop.role']=='volume-format' and labels['dev.goldenhoop.installation']==owner
+                assert labels['dev.goldenhoop.creation']==request['creation'] and labels['dev.goldenhoop.volume']==request['volume']
+                docker('rm','--force',cid)
+            for name in docker('volume','ls','-q','--filter','label=dev.goldenhoop.installation='+owner).splitlines():
+                item=json.loads(docker('volume','inspect',name))[0];labels=item['Labels'];request=requests[labels['dev.goldenhoop.generation']]
+                assert labels['dev.goldenhoop.role']=='volume-format' and labels['dev.goldenhoop.installation']==owner
+                assert labels['dev.goldenhoop.creation']==request['creation'] and labels['dev.goldenhoop.volume']==request['volume']
+                docker('volume','rm',name)
+            for cid in docker('ps','-aq','--filter','label=dev.goldenhoop.owner='+owner).splitlines():
+                item=json.loads(docker('inspect',cid))[0]
+                assert item['Config']['Labels']['dev.goldenhoop.owner']==owner and item['Config']['Labels']['dev.goldenhoop.task']=='m4-native-volume-fixture'
+                docker('rm','--force',cid)
+            assert not docker('ps','-aq','--filter','label=dev.goldenhoop.installation='+owner)
+            assert not docker('volume','ls','-q','--filter','label=dev.goldenhoop.installation='+owner)
+            assert not docker('ps','-aq','--filter','label=dev.goldenhoop.owner='+owner)
+        image=os.environ['GH_NATIVE_VOLUME_IMAGE'];found=docker('image','ls','-q','--filter','reference='+image)
+        if found:
+            actual=json.loads(docker('image','inspect',image))[0]
+            assert actual['Config']['Labels']['dev.goldenhoop.owner']==os.environ['GH_NATIVE_VOLUME_OWNER']
+            assert actual['Config']['Labels']['dev.goldenhoop.source']==os.environ['GITHUB_SHA']
+            assert actual['Config']['Labels']['dev.goldenhoop.task']=='m4-native-volume-fixture'
+            assert actual.get('RepoTags')==[image]
+            assert not docker('ps','-aq','--filter','ancestor='+actual['Id'])
+            docker('image','rm',actual['Id'])
+            absent=subprocess.run(['docker','image','inspect',actual['Id']],capture_output=True)
+            assert absent.returncode and re.search(rb'no such (?:object|image)',absent.stderr,re.I)
+        assert not docker('image','ls','-q','--filter','reference='+image)
+        (root/'native-volume-fixture-collection.json').write_text(json.dumps(dict(timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(),result='collected',source_commit=os.environ['GITHUB_SHA'],formatter_image_tag_absent=True,original_report_not_rewritten=True),indent=2)+'\n')
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: ${{ inputs.variant == 'native-volumes' && (always()) }}
+      with:
+        name: native-volume-runsc
+        path: evidence/*.json
+        if-no-files-found: error
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: ${{ inputs.variant == 'native-volume-aliases' && (always()) }}
+      with:
+        name: native-volume-prepared-mounts
+        path: evidence/*.json
+        if-no-files-found: error
+    - name: Verify the installed fixture can see its checkout from systemd's namespace
+      if: ${{ inputs.variant == 'firecracker-native-volumes' && (env.M4_TEST_SCOPE == 'installed' || env.M4_TEST_SCOPE == 'installed-upgrade')
+        }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        checkout=$(pwd -P)
+        sudo -n nsenter --mount=/proc/1/ns/mnt --wdns="$checkout" -- /bin/sh -ec '
+          test "$(pwd -P)" = "$1"
+          test -r "$1/tests/firecracker_native_volume_contract.py"
+          test -r "$1/packaging/systemd/goldenhoop-firecracker@.service"
+        ' fixture "$checkout"
+    - name: Install the actual isolated volume formatter runtime
+      if: ${{ inputs.variant == 'firecracker-native-volumes' }}
+      uses: ./.github/actions/setup-runsc
+    - name: Build the original format 1 volume producer
+      if: ${{ inputs.variant == 'firecracker-native-volumes' && (env.M4_TEST_SCOPE == 'full') }}
+      run: |
+        set -euo pipefail
+        git fetch --no-tags --depth=1 origin "$M4_LEGACY_VOLUME_SOURCE"
+        test "$(git rev-parse FETCH_HEAD)" = "$M4_LEGACY_VOLUME_SOURCE"
+        scratch=$(mktemp -d "$RUNNER_TEMP/gh-native-format1-src.XXXXXXXX")
+        trap 'rm -rf -- "$scratch"' EXIT
+        git archive "$M4_LEGACY_VOLUME_SOURCE" | tar -x -C "$scratch"
+        legacy="$RUNNER_TEMP/gh-native-format1-$M4_OWNER"
+        test ! -e "$legacy" && test ! -L "$legacy"
+        cargo build --locked --release --manifest-path "$scratch/Cargo.toml" \
+          --target-dir "$scratch/target" -p goldenhoop-firecracker --example native_volumes
+        install -m 0500 "$scratch/target/release/examples/native_volumes" "$legacy"
+        sha256sum "$legacy"
+      shell: bash
+    - name: Allocate an owned directory for the release archive
+      if: ${{ inputs.variant == 'firecracker-native-volumes' && (fromJSON(inputs.params).installation_bundle) }}
+      id: firecracker-native-volumes-package_directory
+      shell: bash
+      run: |
+        set -euo pipefail
+        [[ "$M4_TEST_SCOPE" == installed || "$M4_TEST_SCOPE" == installed-upgrade ]]
+        root=$(mktemp -d "$RUNNER_TEMP/gh-m6-native-bundle.XXXXXXXX")
+        echo "path=$root" >> "$GITHUB_OUTPUT"
+        echo "GH_NATIVE_PACKAGE_ROOT=$root" >> "$GITHUB_ENV"
+        mkdir "$root/verified"
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      if: ${{ inputs.variant == 'firecracker-native-volumes' && (fromJSON(inputs.params).installation_bundle) }}
+      with:
+        name: goldenhoop-kubernetes-linux-amd64-candidate
+        path: ${{ steps.firecracker-native-volumes-package_directory.outputs.path }}/candidate
+    - name: Unpack the exact installed release programs and guest assets
+      if: ${{ inputs.variant == 'firecracker-native-volumes' && (fromJSON(inputs.params).installation_bundle) }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        root="$GH_NATIVE_PACKAGE_ROOT"
+        name=goldenhoop-kubernetes-linux-amd64.tar.gz
+        (cd "$root/candidate"; sha256sum --strict --check "$name.sha256")
+        tar --no-same-owner -xzf "$root/candidate/$name" -C "$root/verified"
+        (cd "$root/verified"; test "$(cat SOURCE_REVISION)" = "$GITHUB_SHA"; sha256sum --strict --check SHA256SUMS)
+    - name: Build the backing harness and optional development supervisor
+      if: ${{ inputs.variant == 'firecracker-native-volumes' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        targets=(--example native_volumes --example native_volume_barrier)
+        if [[ -z "${GH_NATIVE_PACKAGE_ROOT:-}" ]]; then targets+=(--bin goldenhoop-firecracker); fi
+        cargo build --locked --release -p goldenhoop-firecracker "${targets[@]}"
+    - name: Build the original installed supervisor from its verified source revision
+      if: ${{ inputs.variant == 'firecracker-native-volumes' && (env.M4_TEST_SCOPE == 'installed-upgrade') }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        git fetch --no-tags --depth=1 origin "$PREVIOUS_MANAGER_SOURCE"
+        test "$(git rev-parse FETCH_HEAD)" = "$PREVIOUS_MANAGER_SOURCE"
+        scratch=$(mktemp -d "$RUNNER_TEMP/gh-m6-supervisor-src.XXXXXXXX")
+        trap 'root=$(realpath -- "$RUNNER_TEMP"); target=$(realpath -- "$scratch"); [[ "$target" == "$root"/gh-m6-supervisor-src.???????? && ! -L "$scratch" ]] && rm -rf -- "$target"' EXIT
+        git archive "$PREVIOUS_MANAGER_SOURCE" Cargo.toml Cargo.lock crates | tar -x -C "$scratch"
+        target="$scratch/target"
+        cargo build --locked --release --manifest-path "$scratch/Cargo.toml" \
+          --target-dir "$target" -p goldenhoop-firecracker --bin goldenhoop-firecracker
+        previous="$RUNNER_TEMP/gh-m6-supervisor-$M4_OWNER"
+        test ! -e "$previous" && test ! -L "$previous"
+        install -m 0500 "$target/release/goldenhoop-firecracker" "$previous"
+        bin="${GH_NATIVE_PACKAGE_ROOT:-}/verified/bin"
+        if [[ -z "${GH_NATIVE_PACKAGE_ROOT:-}" ]]; then bin=target/release; fi
+        candidate="$bin/goldenhoop-firecracker"
+        test -x "$candidate"
+        ! cmp -s "$previous" "$candidate"
+        sha256sum "$previous" "$candidate"
+    - name: Build the real REST gateway, native worker and prepared image producer
+      if: ${{ inputs.variant == 'firecracker-native-volumes' && (!fromJSON(inputs.params).installation_bundle) }}
+      run: cargo build --locked --release -p goldenhoop-control -p goldenhoop-images --bin goldenhoopd --bin goldenhoop-images
+      shell: bash
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      if: ${{ inputs.variant == 'firecracker-native-volumes' }}
+    - name: Build identical pinned guest assets
+      if: ${{ inputs.variant == 'firecracker-native-volumes' }}
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+      with:
+        context: ${{ fromJSON(inputs.params).installation_bundle && format('{0}/verified', steps.firecracker-native-volumes-package_directory.outputs.path)
+          || '.' }}
+        file: ${{ fromJSON(inputs.params).installation_bundle && format('{0}/verified/config/agent.dockerfile', steps.firecracker-native-volumes-package_directory.outputs.path)
+          || 'images/agent/Dockerfile' }}
+        target: ${{ fromJSON(inputs.params).installation_bundle && 'packaged-microvm-rootfs' || 'microvm-rootfs' }}
+        build-contexts: ${{ fromJSON(inputs.params).installation_bundle && format('goldenhoop_bundle={0}/verified', steps.firecracker-native-volumes-package_directory.outputs.path)
+          || '' }}
+        build-args: VALIDATE_WORKSPACE=0
+        load: true
+        tags: ${{ env.M4_IMAGE }}
+        labels: |
+          dev.goldenhoop.task=m4-guest
+          dev.goldenhoop.run=${{ env.M4_OWNER }}
+        cache-from: type=gha,scope=goldenhoop-m4-coldboot-guest-v1
+        cache-to: type=gha,scope=goldenhoop-m4-coldboot-guest-v1,mode=max,timeout=2m,ignore-error=true
+    - name: Build identical pinned isolated volume formatter
+      if: ${{ inputs.variant == 'firecracker-native-volumes' }}
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+      with:
+        context: .
+        file: images/agent/Dockerfile
+        target: image-builder
+        build-args: VALIDATE_WORKSPACE=0
+        load: true
+        tags: ${{ env.M4_BUILDER }}
+        labels: |
+          dev.goldenhoop.task=m4-native-volume-boot-builder
+          dev.goldenhoop.owner=${{ env.M4_OWNER }}
+          dev.goldenhoop.source=${{ github.sha }}
+        cache-from: |
+          type=gha,scope=goldenhoop-m4-coldboot-guest-v1
+          type=gha,scope=goldenhoop-m4-coldboot-inspector-v1
+        cache-to: type=gha,scope=goldenhoop-m4-coldboot-inspector-v1,mode=max,timeout=2m,ignore-error=true
+    - name: Require actual KVM data access readonly denial same-boot recovery and collection
+      if: ${{ inputs.variant == 'firecracker-native-volumes' }}
+      run: |
+        set -euo pipefail
+        parent_namespace=$(readlink /proc/self/ns/mnt)
+        original_namespace=$parent_namespace
+        runner=(sudo -n unshare --mount --propagation private)
+        upgrade=()
+        package=()
+        bin="$PWD/target/release"
+        if [[ "$M4_TEST_SCOPE" == installed || "$M4_TEST_SCOPE" == installed-upgrade ]]; then
+          original_namespace=$(sudo -n readlink /proc/1/ns/mnt)
+          runner=(sudo -n nsenter --mount=/proc/1/ns/mnt --wdns="$PWD" --)
+        fi
+        if [[ "$M4_TEST_SCOPE" == installed-upgrade ]]; then
+          upgrade=(--previous-manager-binary "$RUNNER_TEMP/gh-m6-supervisor-$M4_OWNER"
+                   --previous-manager-source "$PREVIOUS_MANAGER_SOURCE")
+        fi
+        if [[ -n "${GH_NATIVE_PACKAGE_ROOT:-}" ]]; then
+          bin="$GH_NATIVE_PACKAGE_ROOT/verified/bin"
+          package=(--bundle-dir "$GH_NATIVE_PACKAGE_ROOT/verified"
+            --bundle-archive "$GH_NATIVE_PACKAGE_ROOT/candidate/goldenhoop-kubernetes-linux-amd64.tar.gz")
+        fi
+        "${runner[@]}" "$pythonLocation/bin/python3" -B "$PWD/tests/firecracker_native_volume_contract.py" \
+          --binary "$bin/goldenhoop-firecracker" \
+          --volumes-binary "$PWD/target/release/examples/native_volumes" \
+          --volume-barrier-binary "$PWD/target/release/examples/native_volume_barrier" \
+          --control-binary "$bin/goldenhoopd" \
+          --images-binary "$bin/goldenhoop-images" \
+          --legacy-volumes-binary "$RUNNER_TEMP/gh-native-format1-$M4_OWNER" \
+          --legacy-volumes-source "$M4_LEGACY_VOLUME_SOURCE" \
+          --scope "$M4_TEST_SCOPE" "${upgrade[@]}" "${package[@]}" \
+          --image "$M4_IMAGE" --builder-image "$M4_BUILDER" --owner "$M4_OWNER" \
+          --original-mount-namespace "$original_namespace" \
+          --source-commit "$GITHUB_SHA" --output "$PWD/evidence/firecracker-native-volumes.json"
+        test "$(readlink /proc/self/ns/mnt)" = "$parent_namespace"
+      shell: bash
+    - name: Collect the original format 1 fixture binary
+      if: ${{ inputs.variant == 'firecracker-native-volumes' && (always() && env.M4_TEST_SCOPE == 'full') }}
+      run: |
+        set -euo pipefail
+        legacy="$RUNNER_TEMP/gh-native-format1-$M4_OWNER"
+        if [ -e "$legacy" ]; then
+          test -f "$legacy" && test ! -L "$legacy"
+          rm -- "$legacy"
+        fi
+        test ! -e "$legacy" && test ! -L "$legacy"
+      shell: bash
+    - name: Collect the exact previous installed supervisor fixture binary
+      if: ${{ inputs.variant == 'firecracker-native-volumes' && (always() && env.M4_TEST_SCOPE == 'installed-upgrade') }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        previous="$RUNNER_TEMP/gh-m6-supervisor-$M4_OWNER"
+        if [[ -e "$previous" ]]; then
+          [[ -f "$previous" && ! -L "$previous" ]]
+          rm -- "$previous"
+        fi
+        [[ ! -e "$previous" && ! -L "$previous" ]]
+    - name: Collect the owned release directory
+      if: ${{ inputs.variant == 'firecracker-native-volumes' && (always() && env.GH_NATIVE_PACKAGE_ROOT != '') }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        root=$(realpath -- "$GH_NATIVE_PACKAGE_ROOT")
+        runner=$(realpath -- "$RUNNER_TEMP")
+        [[ "$root" == "$runner"/gh-m6-native-bundle.???????? && ! -L "$GH_NATIVE_PACKAGE_ROOT" ]]
+        rm -rf -- "$root"
+        test ! -e "$root"
+    - name: Collect exact owned images and verify absence
+      if: ${{ inputs.variant == 'firecracker-native-volumes' && (always()) }}
+      shell: python
+      run: |
+        import json, os, subprocess
+        for tag, field, task in [(os.environ['M4_IMAGE'],'dev.goldenhoop.run','m4-guest'),
+                                 (os.environ['M4_BUILDER'],'dev.goldenhoop.owner','m4-native-volume-boot-builder')]:
+            def listed():
+                return subprocess.check_output(['docker','image','ls','-q','--filter','reference='+tag]).strip()
+            if listed():
+                item=json.loads(subprocess.check_output(['docker','image','inspect',tag]))[0]
+                labels=item['Config']['Labels']
+                assert labels[field]==os.environ['M4_OWNER'] and labels['dev.goldenhoop.task']==task
+                assert item.get('RepoTags')==[tag]
+                assert not subprocess.check_output(['docker','ps','-aq','--filter','ancestor='+item['Id']]).strip()
+                subprocess.run(['docker','image','rm',item['Id']],check=True)
+                absent=subprocess.run(['docker','image','inspect',item['Id']],capture_output=True)
+                assert absent.returncode and b'No such image' in absent.stderr
+            assert not listed()
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: ${{ inputs.variant == 'firecracker-native-volumes' && (always()) }}
+      with:
+        name: ${{ env.M4_TEST_SCOPE == 'installed-upgrade' && 'firecracker-installed-supervisor-upgrade' || env.M4_TEST_SCOPE == 'installed' &&
+          'firecracker-installed-native-volumes' || 'firecracker-native-volumes' }}
+        path: evidence/*.json
+        if-no-files-found: error

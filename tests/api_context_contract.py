@@ -21,6 +21,7 @@ def docker(*args):
 class ContextCases:
     context_cases = (
         "code_state_replays_and_actual_service_restarts",
+        "code_event_store_failure_preserves_live_work",
         "code_cancel_and_timeout_collect_escaped_descendants",
         "code_kernel_failure_limits_and_missing_dependencies",
         "code_runtime_loss_never_replays_queued_work",
@@ -267,6 +268,47 @@ assert not [child for parent in Path('/tmp').glob('ghctx-*') for child in parent
         assert events[-1]["kind"] == "closed"
         self.no_context_processes(sandbox)
         self.stop_code_box(sandbox)
+
+    def code_event_store_failure_preserves_live_work(self):
+        sandbox = self.code_box()
+        try:
+            context = str(uuid.UUID(self.new_code_context(sandbox)["id"]))
+            self.code(context, "counter = 40")
+            original = self.container(sandbox)
+            # This independent task finishes only when the original interpreter resumes.
+            other = self.request("POST", f"/v1/sandboxes/{sandbox}/commands", {
+                "argv": ["sh", "-c", "touch /workspace/sibling-ready; "
+                         "until test -f /workspace/context-resumed; do sleep 0.1; done"],
+                "timeout_seconds": 60,
+            }, str(uuid.uuid4()))
+            self.wait_code_file(sandbox, "sibling-ready")
+            log = next(p for p in reversed(self.logs) if p.name.startswith("worker-"))
+            start = log.stat().st_size
+            with closing(sqlite3.connect(self.database, isolation_level=None)) as db:
+                db.execute(f"""CREATE TRIGGER fail_context_append BEFORE INSERT ON code_context_sources
+                               WHEN NEW.context_id = '{context}' BEGIN
+                               SELECT RAISE(ABORT, 'fixture event storage failure'); END""")
+                try:
+                    run = self.start_code(context, "counter += 1; print(counter)")
+                    deadline = time.monotonic() + 20
+                    with log.open("rb") as stream:
+                        stream.seek(start)
+                        seen = b""
+                        while b"context_event_commit_deferred" not in seen:
+                            seen += stream.read()
+                            assert time.monotonic() < deadline, "worker did not encounter the injected failure"
+                            time.sleep(.05)
+                    assert self.request("GET", f"/v1/sandboxes/{sandbox}")["state"] == "running"
+                finally:
+                    db.execute("DROP TRIGGER fail_context_append")
+            result, events = self.wait_code(run)
+            assert result["state"] == "kernel_succeeded" and self.code_stdout(events) == "41\n"
+            result, events = self.code(context, "print(counter); open('/workspace/context-resumed','w').close()")
+            assert result["state"] == "kernel_succeeded" and self.code_stdout(events) == "41\n"
+            assert self.wait_execution(other["id"])["state"] == "succeeded"
+            assert self.container(sandbox) == original
+        finally:
+            self.stop_code_box(sandbox)
 
     @staticmethod
     def escaped_code(marker):

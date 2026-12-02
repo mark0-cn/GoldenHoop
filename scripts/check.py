@@ -152,7 +152,7 @@ def software(kind):
         env = {**os.environ, "PYTHONPATH": str(ROOT / "sdk/python/src")}
         run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "sdk/python/tests", "-v", env=env)
     if kind in {"all", "python"}:
-        for check in ("test_ci_scope", "test_m4_stage_report", "test_m5_stage_report",
+        for check in ("test_ci_scope", "test_ci_plan", "test_m4_stage_report", "test_m5_stage_report",
                       "test_m6_stage_report", "test_m6_release", "test_release_pipeline"):
             run(sys.executable, "-B", f"tests/{check}.py", "-v")
 
@@ -246,13 +246,16 @@ def check_scope(paths):
     return next(iter(suites), "docs"), workflow_changed
 
 
-def scope(base, head):
+def changed_paths(base, head):
     for revision in (base, head):
         need(re.fullmatch(r"[a-f0-9]{40}", revision), "expected full Git object IDs")
     raw = run("git", "diff", "--name-only", "--no-renames", "-z",
               f"{base}...{head}", capture_output=True).stdout
-    paths = [p.decode("utf-8") for p in raw.split(b"\0") if p]
-    suite, workflow_changed = check_scope(paths)
+    return [p.decode("utf-8") for p in raw.split(b"\0") if p]
+
+
+def scope(base, head):
+    suite, workflow_changed = check_scope(changed_paths(base, head))
     print(f"suite={suite}")
     print(f"workflows={str(workflow_changed).lower()}")
 

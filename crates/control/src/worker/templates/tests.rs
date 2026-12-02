@@ -29,6 +29,7 @@ struct Backend {
     closes: AtomicUsize,
     lose_pin: AtomicBool,
     lose_close: AtomicBool,
+    pins_offline: AtomicBool,
     foreign: AtomicBool,
     inspected_verified: AtomicBool,
     unverified_hold: AtomicBool,
@@ -80,13 +81,7 @@ impl Backend {
     }
 }
 #[async_trait]
-impl RuntimeDriver for Backend {
-    fn validate_rootfs_restore(&self, request: &RootfsRestoreRequest) -> Result<(), ApiError> {
-        request.validate_identity()
-    }
-    fn supports_rootfs_pins(&self) -> bool {
-        true
-    }
+impl RootfsPinOps for Backend {
     fn validate_rootfs_pin(&self, request: &RootfsPinRequest) -> Result<(), ApiError> {
         request.validate_identity()?;
         let defaults = request.defaults.as_ref().ok_or_else(|| {
@@ -171,6 +166,34 @@ impl RuntimeDriver for Backend {
         }
         Ok(self.observation(request, RootfsPinPhase::Closed, false))
     }
+}
+
+#[async_trait]
+impl RootfsRestoreOps for Backend {
+    fn validate_rootfs_restore(&self, request: &RootfsRestoreRequest) -> Result<(), ApiError> {
+        request.validate_identity()
+    }
+    async fn restore_rootfs(
+        &self,
+        _: &RootfsRestoreRequest,
+    ) -> Result<RootfsRestoreObservation, ApiError> {
+        panic!("template admission must not dispatch a target restoration")
+    }
+    async fn collect_rootfs_restore(&self, _: &RootfsRestoreRequest) -> Result<(), ApiError> {
+        panic!("template admission must not dispatch a target restoration")
+    }
+}
+
+#[async_trait]
+impl RuntimeDriver for Backend {
+    fn operations(&self) -> RuntimeOperations<'_> {
+        RuntimeOperations {
+            rootfs_pins: (!self.pins_offline.load(Ordering::SeqCst)).then_some(self),
+            rootfs_restore: Some(self),
+            ..RuntimeOperations::default()
+        }
+    }
+
     async fn probe(&self) -> RuntimeProfile {
         profile()
     }
@@ -485,6 +508,33 @@ async fn lost_pin_reply_reopens_original_version_and_requires_fresh_reverificati
         );
         assert_eq!(backend.reservations.load(Ordering::SeqCst), 1);
         assert_eq!(backend.verifications.load(Ordering::SeqCst), 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn retiring_template_retains_source_when_its_pin_provider_is_no_longer_configured() {
+    checked(|w, backend, _, _| async move {
+        let value = version(&w.store).await;
+        let id = value.pin.version;
+        w.reconcile_template(id).await.unwrap();
+        w.store.retire_template_version(id, "retire").await.unwrap();
+        backend.pins_offline.store(true, Ordering::SeqCst);
+        assert_eq!(
+            w.reconcile_template(id).await.unwrap_err().code,
+            ErrorCode::UnsupportedCapability
+        );
+        let pending = w.store.template_version(id).await.unwrap();
+        assert!(pending.source_reserved);
+        assert_eq!(pending.phase, TemplateVersionPhase::Retiring);
+        assert_eq!(backend.closes.load(Ordering::SeqCst), 0);
+
+        backend.pins_offline.store(false, Ordering::SeqCst);
+        w.reconcile_template(id).await.unwrap();
+        let closed = w.store.template_version(id).await.unwrap();
+        assert!(!closed.source_reserved);
+        assert_eq!(closed.phase, TemplateVersionPhase::Closed);
+        assert_eq!(backend.closes.load(Ordering::SeqCst), 1);
     })
     .await;
 }

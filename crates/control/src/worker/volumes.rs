@@ -89,7 +89,11 @@ impl Worker {
             .into_iter()
             .map(|v| v.request)
             .collect::<Vec<_>>();
-        let proofs = driver.observe_volume_mounts(handle, &original).await?;
+        let proofs = driver
+            .operations()
+            .managed_volumes()?
+            .observe_volume_mounts(handle, &original)
+            .await?;
         self.store
             .acknowledge_sandbox_volume_boot(stored.sandbox.id, &stored.request, &proofs)
             .await
@@ -106,7 +110,11 @@ impl Worker {
                 .close_sandbox_volume_mounts(stored.sandbox.id)
                 .await?
             {
-                let proof = driver.collect_volume_mount(&attachment).await?;
+                let proof = driver
+                    .operations()
+                    .managed_volumes()?
+                    .collect_volume_mount(&attachment)
+                    .await?;
                 self.store
                     .managed_volume_attachment_collected(attachment.attachment, &proof)
                     .await?;
@@ -137,7 +145,11 @@ impl Worker {
             .drivers
             .get(&spec.profile)
             .ok_or_else(goldenhoop_runtime::volumes::managed_volumes_unsupported)?;
-        let limit = provider.managed_volume_limits().await?;
+        let limit = provider
+            .operations()
+            .managed_volumes()?
+            .managed_volume_limits()
+            .await?;
         Ok(self
             .store
             .create_managed_volume(
@@ -188,6 +200,7 @@ impl Worker {
             .drivers
             .get(&stored.request.spec.profile)
             .ok_or_else(goldenhoop_runtime::volumes::managed_volumes_unsupported)?;
+        let provider = provider.operations().managed_volumes()?;
         if stored.delete_requested {
             let request = if stored.delete_dispatched {
                 stored.request

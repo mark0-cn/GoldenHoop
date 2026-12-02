@@ -84,7 +84,7 @@ that exact-context receipt can establish support without allocating another VM.
 No earlier receipt or no authenticated live VM means no such recovery. Other
 probe failures remain unavailable.
 
-The `image / placement` case in [Focused checks](development/verification.md#choose-a-ci-run)
+The `image-placement` case in [CI acceptance](development/verification.md#what-acceptance-covers)
 retains the root47 suite, then prepares two real runsc disks and selects them
 through public requests on one profile. It requires distinct guest markers,
 input block release, wrong/unready/collected refusal, shared disk quota, actual

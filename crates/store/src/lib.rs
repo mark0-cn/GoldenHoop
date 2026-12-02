@@ -3,9 +3,11 @@ mod artifacts;
 mod batches;
 pub use batches::BATCH_CREATE_SCOPE;
 mod contexts;
+pub use contexts::ContextEventError;
 mod controllers;
 pub use controllers::{ControllerAbsence, ControllerPhase, NetworkController};
 mod executions;
+pub use executions::ExecutionOutputAck;
 mod image_jobs;
 mod isolated;
 pub use image_jobs::ImageJob;
@@ -71,13 +73,13 @@ type MetadataPool = sqlx::Pool<MetadataDb>;
 type MetadataRow = sqlx::any::AnyRow;
 type MetadataTx<'c> = sqlx::Transaction<'c, MetadataDb>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 enum MetadataBackend {
     Sqlite,
     #[cfg(feature = "postgres")]
     Postgres,
     #[cfg(feature = "postgres")]
-    PostgresWorker,
+    PostgresWorker(postgres::WorkerObserver),
 }
 
 #[derive(Clone)]
@@ -271,7 +273,7 @@ async fn reserve(
 }
 
 /// Latest SQLite metadata format written by this build.
-pub const SQLITE_SCHEMA_VERSION: u32 = 31;
+pub const SQLITE_SCHEMA_VERSION: u32 = 32;
 
 impl Store {
     pub async fn open(path: &Path) -> Result<Self, ApiError> {
@@ -466,14 +468,21 @@ impl Store {
             pool.close().await;
             return Err(actual.err().unwrap_or_else(internal));
         }
+        let backend = if worker {
+            match postgres::WorkerObserver::open(&pool, url).await {
+                Ok(observer) => MetadataBackend::PostgresWorker(observer),
+                Err(error) => {
+                    pool.close().await;
+                    return Err(error);
+                }
+            }
+        } else {
+            MetadataBackend::Postgres
+        };
         let store = Self {
             pool,
             installation_id,
-            backend: if worker {
-                MetadataBackend::PostgresWorker
-            } else {
-                MetadataBackend::Postgres
-            },
+            backend,
         };
         if let Err(error) = store.claim_shared_postgres().await {
             store.close().await;
@@ -482,10 +491,11 @@ impl Store {
         Ok(store)
     }
 
-    /// Verify the live worker session. The local worker holds its existing
-    /// filesystem lock for the process lifetime.
+    /// Check the original worker's session lock independently of its writer
+    /// connection. A conflict means the lock is absent; a backend error means
+    /// ownership could not be verified. SQLite uses a process-lifetime file lock.
     pub async fn check_worker_ownership(&self) -> Result<(), ApiError> {
-        match self.backend {
+        match &self.backend {
             MetadataBackend::Sqlite => Ok(()),
             #[cfg(feature = "postgres")]
             MetadataBackend::Postgres => Err(ApiError::new(
@@ -493,10 +503,7 @@ impl Store {
                 "PostgreSQL worker ownership is required",
             )),
             #[cfg(feature = "postgres")]
-            MetadataBackend::PostgresWorker => {
-                let mut connection = self.pool.acquire().await.map_err(db)?;
-                postgres::verify_worker_session(&mut connection).await
-            }
+            MetadataBackend::PostgresWorker(observer) => observer.check().await,
         }
     }
 
@@ -593,6 +600,7 @@ impl Store {
             (29, include_str!("schema-v29.sql")),
             (30, include_str!("schema-v30.sql")),
             (31, include_str!("schema-v31.sql")),
+            (32, include_str!("schema-v32.sql")),
         ];
         for (target, migration) in migrations {
             if version < target {
@@ -623,6 +631,10 @@ impl Store {
         self.installation_id
     }
     pub async fn close(&self) {
+        #[cfg(feature = "postgres")]
+        if let MetadataBackend::PostgresWorker(observer) = &self.backend {
+            observer.close().await;
+        }
         self.pool.close().await;
     }
 
@@ -630,13 +642,13 @@ impl Store {
         match self.backend {
             MetadataBackend::Sqlite => self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db),
             #[cfg(feature = "postgres")]
-            MetadataBackend::Postgres | MetadataBackend::PostgresWorker => {
+            MetadataBackend::Postgres | MetadataBackend::PostgresWorker(_) => {
                 let mut tx = self
                     .pool
                     .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
                     .await
                     .map_err(db)?;
-                if self.backend == MetadataBackend::PostgresWorker {
+                if matches!(self.backend, MetadataBackend::PostgresWorker(_)) {
                     postgres::verify_worker_session(&mut tx).await?;
                 }
                 sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock($1) IS NULL")
@@ -651,7 +663,7 @@ impl Store {
 
     pub async fn register_worker(&self, worker: &WorkerRegistration) -> Result<(), ApiError> {
         #[cfg(feature = "postgres")]
-        if self.backend == MetadataBackend::Postgres {
+        if matches!(self.backend, MetadataBackend::Postgres) {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
                 "PostgreSQL worker ownership is required",
@@ -713,7 +725,7 @@ impl Store {
                        json_extract(payload, '$.observed_at') IS NULL THEN 1 END)
                  FROM sandboxes WHERE cleanup IN ('pending','unknown')",
             #[cfg(feature = "postgres")]
-            MetadataBackend::Postgres | MetadataBackend::PostgresWorker => {
+            MetadataBackend::Postgres | MetadataBackend::PostgresWorker(_) => {
                 "SELECT COUNT(CASE WHEN cleanup='unknown' THEN 1 END),
                  COUNT(CASE WHEN desired='terminated' THEN 1 END),
                  COUNT(CASE WHEN desired='terminated' AND

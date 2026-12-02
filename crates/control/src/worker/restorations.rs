@@ -127,25 +127,28 @@ impl Worker {
             reason: None,
         };
         if rootfs {
-            driver.validate_rootfs_restore(&RootfsRestoreRequest {
-                snapshot_id: id,
-                restoration: Uuid::new_v4(),
-                source: snapshot.source_handle,
-                target: provisional,
-                request: request.target.clone(),
-                manifest: snapshot.snapshot.manifest.ok_or_else(|| {
-                    ApiError::new(
-                        ErrorCode::InvalidState,
-                        "rootfs snapshot has no Ready manifest",
-                    )
-                })?,
-                reference: snapshot.runtime_reference.ok_or_else(|| {
-                    ApiError::new(
-                        ErrorCode::InvalidState,
-                        "rootfs snapshot has no retained content",
-                    )
-                })?,
-            })?;
+            driver
+                .operations()
+                .rootfs_restore()?
+                .validate_rootfs_restore(&RootfsRestoreRequest {
+                    snapshot_id: id,
+                    restoration: Uuid::new_v4(),
+                    source: snapshot.source_handle,
+                    target: provisional,
+                    request: request.target.clone(),
+                    manifest: snapshot.snapshot.manifest.ok_or_else(|| {
+                        ApiError::new(
+                            ErrorCode::InvalidState,
+                            "rootfs snapshot has no Ready manifest",
+                        )
+                    })?,
+                    reference: snapshot.runtime_reference.ok_or_else(|| {
+                        ApiError::new(
+                            ErrorCode::InvalidState,
+                            "rootfs snapshot has no retained content",
+                        )
+                    })?,
+                })?;
             return self
                 .store
                 .create_rootfs_restoration(profile, id, request, key)
@@ -170,7 +173,10 @@ impl Worker {
                 "memory continuation resources must match the source",
             ));
         }
-        driver.validate_memory_restore(&preflight)?;
+        driver
+            .operations()
+            .memory_restore()?
+            .validate_memory_restore(&preflight)?;
         self.store
             .create_restoration(profile, id, request, key)
             .await
@@ -182,7 +188,11 @@ impl Worker {
     ) -> Result<(), ApiError> {
         if let Some(r) = self.store.rootfs_restoration(id).await? {
             if !r.collected {
-                driver.collect_rootfs_restore(&r.request).await?;
+                driver
+                    .operations()
+                    .rootfs_restore()?
+                    .collect_rootfs_restore(&r.request)
+                    .await?;
                 self.store.rootfs_restoration_collected(id).await?;
             }
             return Ok(());
@@ -192,6 +202,8 @@ impl Worker {
         };
         if !r.collected {
             driver
+                .operations()
+                .memory_restore()?
                 .collect_memory_restore(&self.restoration_request(&r).await?)
                 .await?;
             self.store.restoration_collected(id).await?;
@@ -237,7 +249,13 @@ impl Worker {
             let request = self.restoration_request(&r).await?;
             let handle = match &r.handle {
                 Some(handle) => handle.clone(),
-                None => driver.restore_memory(&request).await?,
+                None => {
+                    driver
+                        .operations()
+                        .memory_restore()?
+                        .restore_memory(&request)
+                        .await?
+                }
             };
             self.store.bind_restoration_handle(id, &handle).await?;
             if driver.inspect(&handle).await?.state != ObservedState::Running {

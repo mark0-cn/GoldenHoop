@@ -42,7 +42,11 @@ impl Worker {
                 None,
             )
             .await?;
-            let observed = driver.restore_rootfs(&r.request).await?;
+            let observed = driver
+                .operations()
+                .rootfs_restore()?
+                .restore_rootfs(&r.request)
+                .await?;
             observed.validate_for(&r.request)?;
             self.store
                 .record_rootfs_materialization(id, &observed)

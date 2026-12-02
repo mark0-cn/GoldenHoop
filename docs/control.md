@@ -46,9 +46,11 @@ mode `0600` on Unix. Use `sslmode=verify-full` for remote databases.
 This selection is exclusive with `--database` and `GOLDENHOOP_DATABASE`.
 
 Configure an explicit [S3 artifact backend](artifacts.md) on the worker.
-Use a direct PostgreSQL connection or a connection pinned to one database
-session. A second worker is refused while the first owns the session lock.
-If the session is lost, restart the worker so it can recover the installation.
+Use direct or session-pinned PostgreSQL connections. The worker keeps one writer
+session and one read-only connection that checks the writer's lock. A second
+worker cannot take over while the original writer holds that lock. If a check
+cannot reach PostgreSQL, new dispatch waits; the worker exits if it loses the
+lock or cannot verify ownership for five seconds. Restart it to recover.
 Both processes still need access to the same loopback interface for their
 private handoff. Local Firecracker image coordination still requires SQLite.
 See [implementation progress](progress.md) for the verified scope.

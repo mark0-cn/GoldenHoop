@@ -425,7 +425,7 @@ class Contract(ApiContract):
             repository = Path(__file__).resolve().parents[1]
             paths = [repository / 'Cargo.toml', repository / 'Cargo.lock', Path(__file__).resolve(),
                 repository / 'tests/api_contract.py', repository / 'tests/guarded_bootstrap_samples.py',
-                repository / '.github/workflows/network-contract.yml']
+                repository / '.github/actions/ci-runtime/action.yml']
             paths.extend((repository / 'crates').rglob('*.rs'))
             paths.extend((repository / 'crates').rglob('*.sql'))
             paths.extend((repository / 'crates').rglob('Cargo.toml'))

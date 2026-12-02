@@ -168,7 +168,7 @@ def exercise(args, directory, report):
     assert after.returncode==0, (after.stdout, after.stderr)
     result = json.loads(after.stdout)
     assert result==json.loads((final/'upgrade.json').read_bytes())
-    assert result['installation']==installation and result['from_schema']==BASELINE_SCHEMA and result['to_schema']==31
+    assert result['installation']==installation and result['from_schema']==BASELINE_SCHEMA and result['to_schema']==32
     assert result['source_sha256']==result['backup_sha256']==sha(source)==sha(final/'backup.sqlite3')
     assert result['migrated_sha256']==sha(final/'migrated.sqlite3')!=result['backup_sha256']
     assert retained(source)==retained(final/'backup.sqlite3')==retained(final/'migrated.sqlite3')

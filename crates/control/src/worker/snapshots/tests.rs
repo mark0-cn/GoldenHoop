@@ -10,6 +10,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
     panic::AssertUnwindSafe,
+    sync::Mutex as StdMutex,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use tokio::sync::Notify;
@@ -78,6 +79,7 @@ struct Backend {
     entered_rpc: Notify,
     release_rpc: Notify,
     rpc_finished: AtomicBool,
+    output_acks: StdMutex<Vec<(Uuid, u64)>>,
 }
 impl Backend {
     fn observation(&self, request: &MemoryCaptureRequest) -> MemoryCaptureObservation {
@@ -124,7 +126,7 @@ impl Backend {
     }
 }
 #[async_trait]
-impl RuntimeDriver for Backend {
+impl ManagedVolumeOps for Backend {
     async fn managed_volume_limits(
         &self,
     ) -> Result<goldenhoop_runtime::volumes::ManagedVolumeLimits, ApiError> {
@@ -132,6 +134,13 @@ impl RuntimeDriver for Backend {
             count: 16,
             capacity_bytes: 64 * 1024 * 1024,
         })
+    }
+    async fn managed_volume(
+        &self,
+        _: &goldenhoop_runtime::volumes::ManagedVolumeRequest,
+        _: goldenhoop_runtime::volumes::ManagedVolumeAction,
+    ) -> Result<goldenhoop_runtime::volumes::ManagedVolumeObservation, ApiError> {
+        panic!("snapshot reconciliation must not provision or collect the source volume")
     }
     async fn observe_volume_mounts(
         &self,
@@ -170,8 +179,12 @@ impl RuntimeDriver for Backend {
             serde_json::json!({"synthetic_closed_mount": attachment.attachment}),
         )
     }
-    fn supports_memory_capture(&self) -> bool {
-        !self.unsupported.load(Ordering::SeqCst)
+}
+
+#[async_trait]
+impl MemoryCaptureOps for Backend {
+    fn validate_memory_capture(&self, request: &MemoryCaptureRequest) -> Result<(), ApiError> {
+        request.validate_identity()
     }
     async fn capture_memory(
         &self,
@@ -226,6 +239,18 @@ impl RuntimeDriver for Backend {
             state: MemoryCaptureState::Collected,
         })
     }
+}
+
+#[async_trait]
+impl RuntimeDriver for Backend {
+    fn operations(&self) -> RuntimeOperations<'_> {
+        RuntimeOperations {
+            managed_volumes: Some(self),
+            memory_capture: (!self.unsupported.load(Ordering::SeqCst)).then_some(self),
+            ..RuntimeOperations::default()
+        }
+    }
+
     async fn probe(&self) -> RuntimeProfile {
         profile()
     }
@@ -277,6 +302,10 @@ impl AgentTransport for Backend {
             self.release_rpc.notified().await;
         }
         self.rpc_finished.store(true, Ordering::SeqCst);
+        if let AgentRequest::Events { id, after } = request {
+            self.output_acks.lock().unwrap().push((*id, *after));
+            return Ok(AgentResponse::Events(Vec::new()));
+        }
         Ok(AgentResponse::Ok)
     }
 }
@@ -469,6 +498,62 @@ async fn step(worker: &Worker, id: Uuid) -> Result<(), ApiError> {
         worker.snapshot_error(id, error).await.unwrap();
     }
     result
+}
+
+#[tokio::test]
+async fn memory_admission_drains_all_completed_output_before_freezing() {
+    checked(|worker, backend, _| async move {
+        let (src, _) = source(&worker).await;
+        let mut expected = Vec::new();
+        for index in 0..17 {
+            let mut record = worker
+                .store
+                .create_execution(src.id, &CommandSpec::new(["true"]), &index.to_string())
+                .await
+                .unwrap();
+            record.state = ExecutionState::Succeeded;
+            record.exit_code = Some(0);
+            record.cleanup = CleanupState::Complete;
+            record.finished_at = Some(Utc::now());
+            let event = ExecutionEvent {
+                execution_id: record.id,
+                sequence: 1,
+                timestamp: Utc::now(),
+                kind: EventKind::Completed,
+                data: serde_json::json!(record),
+            };
+            worker
+                .store
+                .persist_execution(&record, &[event])
+                .await
+                .unwrap();
+            expected.push((record.id, 1));
+        }
+        worker
+            .admit_snapshot(
+                src.id,
+                &CreateSnapshot {
+                    kind: SnapshotKind::MemoryAndDisk,
+                },
+                "after-output",
+            )
+            .await
+            .unwrap();
+        let mut actual = backend.output_acks.lock().unwrap().clone();
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected);
+        assert!(
+            worker
+                .store
+                .pending_output_acks(src.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(worker.store.snapshot_source_fenced(src.id).await.unwrap());
+    })
+    .await;
 }
 
 #[tokio::test]

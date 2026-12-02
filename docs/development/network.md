@@ -60,9 +60,10 @@ applied revocation and effective cleanup.
 
 ## Verification
 
-Use the `network` area in [Focused checks](verification.md#choose-a-ci-run)
-or the [Ethernet fixture](../../tests/ethernet_contract.py) for a focused
-boundary test. Confirm a live positive control, actual policy denial and the
+See the [CI verification guide](verification.md#read-a-pr-check) for the
+network cases selected by PR changes. Use the
+[Ethernet fixture](../../tests/ethernet_contract.py) for a local boundary test.
+Confirm a live positive control, actual policy denial and the
 absence of owned resources after cleanup. The credential deployment probe
 separately requires HTTP and TLS success from a normal workload UID against
 the approved receiver, followed by confirmed collection. Packet prerequisites

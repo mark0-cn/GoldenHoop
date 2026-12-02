@@ -165,7 +165,7 @@ async fn postgres_control_authority() {
             .fetch_one(&inspection)
             .await
             .unwrap(),
-        3
+        4
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM goldenhoop_control.audit")

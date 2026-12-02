@@ -162,7 +162,7 @@ manager IPC, content inspection or KVM guest acceptance is claimed here.
 The full M0-M6 roadmap remains unchanged, including independent template
 allocation/startup, volumes, combined M4 acceptance and M5-M6.
 
-The `template / catalog` case in [Focused checks](development/verification.md#choose-a-ci-run)
+The `template-catalog` case in [CI acceptance](development/verification.md#what-acceptance-covers)
 has a [source-bound fixture preflight](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-template-public-catalog-native-refined-preflight.json):
 nine catalog cases plus the retained six basic guest groups. It drives the public
 API/SDK/CLI through native machine refusal, original pin publication, current

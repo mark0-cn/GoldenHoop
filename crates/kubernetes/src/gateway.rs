@@ -14,7 +14,8 @@ use goldenhoop_protocol::{
     ErrorCode, Isolation, Placement, ResourceLimits, RuntimeProfile, Sandbox,
 };
 use goldenhoop_runtime::{
-    AgentTransport, ObservedState, RuntimeDriver, RuntimeHandle, RuntimeObservation,
+    AgentTransport, ManagedVolumeOps, ObservedState, RuntimeDriver, RuntimeHandle,
+    RuntimeObservation, RuntimeOperations,
     volumes::{
         ManagedVolumeAction, ManagedVolumeAttachment, ManagedVolumeAttachmentObservation,
         ManagedVolumeLimits, ManagedVolumeObservation, ManagedVolumeRequest,
@@ -638,7 +639,48 @@ impl KubernetesDriver {
 }
 
 #[async_trait]
+impl ManagedVolumeOps for KubernetesDriver {
+    async fn managed_volume_limits(&self) -> Result<ManagedVolumeLimits, ApiError> {
+        if !self
+            .snapshot()
+            .capabilities
+            .contains(&Capability::ManagedVolumes)
+        {
+            return Err(managed_volumes_unsupported());
+        }
+        Ok(self.volume_access()?.limits)
+    }
+    async fn managed_volume(
+        &self,
+        request: &ManagedVolumeRequest,
+        action: ManagedVolumeAction,
+    ) -> Result<ManagedVolumeObservation, ApiError> {
+        self.volume_access()?.advance(request, action).await
+    }
+    async fn observe_volume_mounts(
+        &self,
+        handle: &RuntimeHandle,
+        attachments: &[ManagedVolumeAttachment],
+    ) -> Result<Vec<ManagedVolumeAttachmentObservation>, ApiError> {
+        Box::pin(self.observe_managed_mounts(handle, attachments)).await
+    }
+    async fn collect_volume_mount(
+        &self,
+        attachment: &ManagedVolumeAttachment,
+    ) -> Result<ManagedVolumeAttachmentObservation, ApiError> {
+        Box::pin(self.confirm_managed_mount_closed(attachment)).await
+    }
+}
+
+#[async_trait]
 impl RuntimeDriver for KubernetesDriver {
+    fn operations(&self) -> RuntimeOperations<'_> {
+        RuntimeOperations {
+            managed_volumes: self.volumes.is_some().then_some(self),
+            ..RuntimeOperations::default()
+        }
+    }
+
     async fn probe(&self) -> RuntimeProfile {
         self.advertised
             .get_or_init(|| async {
@@ -671,40 +713,6 @@ impl RuntimeDriver for KubernetesDriver {
             return Err(invalid("original managed volume bindings are required"));
         }
         Box::pin(self.launch(sandbox, request, Vec::new())).await
-    }
-
-    async fn managed_volume_limits(&self) -> Result<ManagedVolumeLimits, ApiError> {
-        if !self
-            .snapshot()
-            .capabilities
-            .contains(&Capability::ManagedVolumes)
-        {
-            return Err(managed_volumes_unsupported());
-        }
-        Ok(self.volume_access()?.limits)
-    }
-
-    async fn managed_volume(
-        &self,
-        request: &ManagedVolumeRequest,
-        action: ManagedVolumeAction,
-    ) -> Result<ManagedVolumeObservation, ApiError> {
-        self.volume_access()?.advance(request, action).await
-    }
-
-    async fn observe_volume_mounts(
-        &self,
-        handle: &RuntimeHandle,
-        attachments: &[ManagedVolumeAttachment],
-    ) -> Result<Vec<ManagedVolumeAttachmentObservation>, ApiError> {
-        Box::pin(self.observe_managed_mounts(handle, attachments)).await
-    }
-
-    async fn collect_volume_mount(
-        &self,
-        attachment: &ManagedVolumeAttachment,
-    ) -> Result<ManagedVolumeAttachmentObservation, ApiError> {
-        Box::pin(self.confirm_managed_mount_closed(attachment)).await
     }
 
     async fn inspect(&self, handle: &RuntimeHandle) -> Result<RuntimeObservation, ApiError> {

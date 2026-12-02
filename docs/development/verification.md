@@ -1,51 +1,71 @@
 # Verify GoldenHoop
 
-## Choose a CI run
+<a name="choose-a-ci-run"></a>
 
-| When | Use |
+## How checks run
+
+| What you need | How it starts | Where to look |
+| --- | --- | --- |
+| Check a proposed change | Open or update a PR to `main`. **Pull request checks** selects cases from the changed files. | The PR's **Checks** tab. Start with **GoldenHoop PR gate**. |
+| Audit the CI catalog or a shared test recipe | Open or update the PR as usual. The same workflow runs the full audit, including package and install checks, with read-only permissions. | **Affected checks → Select cases** in the PR run. |
+| Check for regressions on `main` | **Acceptance** runs every Sunday at 18:19 UTC (Monday 02:19 UTC+8). | **Actions → Acceptance → Weekly regression**. |
+| Verify and publish a version | Start [**Release**](release.md#start-a-release) on `main`. It starts **Acceptance** on the exact release candidate. | Follow the Acceptance link in the Release request summary, then check the promotion run. |
+| Allow an eligible dependency patch to merge automatically | Opening, reopening, updating, or marking a Dependabot PR to `main` ready for review triggers **Merge eligible Dependabot updates**. | The auto-merge run and the PR's ordinary **Checks** tab. |
+
+CI selects each case once, even if several files match it. A new commit cancels
+the older run for the same PR, and merging into `main` does not repeat PR
+checks. Changes to workflows or actions also run workflow lint. The PR and
+weekly runs can test packages but do not publish them. The manual dispatch
+for **Acceptance** is reserved for release candidates started by **Release**.
+
+Dependabot goes through the same PR gate. Only an allowed single patch
+to `clap` or `httpx` can auto-merge; CI actions, compiler and base image
+changes require review. Change the [Rust toolchain pin](../../rust-toolchain.toml)
+and its pinned Docker build images together.
+
+## Read a PR check
+
+**GoldenHoop PR gate** tells you whether the applicable checks passed. In
+**Documentation and change scope**, find the documentation and scope checks.
+For code changes, open **Affected checks → Select cases → Build the test matrix**
+to see the job IDs and then open the relevant job log.
+
+| If the PR changes only … | What runs |
 | --- | --- |
-| Open or update a PR | **Pull request checks** runs automatically. Documentation-only changes run link and example checks. Python SDK changes run the SDK suite; internal Rust and Cargo changes run the Linux and Windows Rust suite. Shared or mixed changes run both suites. Changes to Actions also lint the workflows. The required **GoldenHoop PR gate** checks the selected result. |
-| Change a runtime, image, install or upgrade path | Run **Focused checks** on the candidate branch and select the specific area and case. |
-| Verify a candidate | Run [Acceptance](../../.github/workflows/stage-acceptance.yml) on the exact branch. Choose `runtime`, `cluster` or `release` for the checks you need. |
-| Publish packages | Enter a version in [Release](release.md#start-a-release). It starts acceptance and promotes the tested commit. |
+| `README.md` | Documentation checks. **Affected checks** is expected to be skipped. |
+| `crates/core/src/lib.rs` | Documentation plus `rust-linux` and `rust-windows`. |
+| `crates/firecracker/src/lib.rs` | Documentation, both Rust jobs, `kvm-prerequisites` and `kvm-core`. |
 
-A newer update to the same PR supersedes the running checks for its older
-commit. Merging a checked PR into `main` does not launch a second test run.
-The same PR gate applies to Dependabot. Auto-merge is limited to a single
-verified patch to `clap` (`Cargo.lock`) or `httpx` (the Python SDK manifest).
-Other changes require review. Run the affected focused check for updates
-to CI actions or runtime base images. Update the [Rust toolchain pin](../../rust-toolchain.toml)
-and its two pinned Docker build images in the same PR when changing the compiler.
+If the code needs a fix, push it to the PR. For a transient failure on the same
+commit, [rerun the failed job](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
+Treat a skipped required real backend test as unverified. For release retries,
+use the [release procedure](release.md#retry-a-failed-release).
 
-In GitHub Actions, select [**Focused checks**](../../.github/workflows/focused-checks.yml),
-pick a branch and area, then set a case if needed. The first case in each row
-is the default. A new run for the same branch and case cancels the older
-focused run; other areas and cases can run independently.
+## Add or change a CI case
 
-| Area | Cases |
-| --- | --- |
-| `software` | `rust`, `python` |
-| `agent` | `full`, `kernel` |
-| `network` | `full`, `creation`, `credentials` |
-| `storage` | `artifacts`, `recovery` |
-| `firecracker` | `core` (boot, driver, lifecycle, recovery and checkpoint), `prerequisites`, `agent`, `restore`, `restore-cut`, `memory-public`, `memory-prepared` |
-| `image` | `prepare`, `recovery`, `boot`, `placement` |
-| `rootfs` | `inspection`, `barrier`, `producer`, `inspector`, `coldboot`, `public`, `prepared` |
-| `template` | `catalog`, `pins`, `allocation`, `startup` |
-| `volume` | `kvm`, `public`, `format`, `backing`, `aliases` |
-| `kubernetes` | `gvisor`, `gvisor-volumes`, `kata`, `kata-public`, `firecracker`, `firecracker-public`, `install`, `package` |
-| `host` | `install`, `release`, `upgrade`, `quickstart` (Python, Rust and CLI from source) |
-| `firecracker-install` | `volumes`, `upgrade`, `namespace`, `packaged` |
-| `sqlite` | `upgrade` |
+Extend an existing test or fixture if it can cover the change. If you need a new
+case, define its job ID, inputs, and phase in the [case catalog](../../scripts/ci_cases.json).
+Update the [PR planner](../../scripts/ci_plan.py) if changed paths should select
+it. Keep the weekly and release coverage in the catalog and planner.
 
-For example, check the credential broker and native convergence on your branch:
+From the repository root, test the routing and preview the selection for the
+commits in your PR. Use the PR's base ref in place of `origin/main` if different:
 
 ```sh
-gh workflow run focused-checks.yml --ref <candidate-branch> -f area=network -f case=credentials
+python -B tests/test_ci_plan.py
+python -B scripts/ci_plan.py pr "$(git rev-parse origin/main)" "$(git rev-parse HEAD)"
 ```
 
-Use a focused run to verify the changed behavior. Acceptance still
-requires a report for the same revision with all required receipts.
+## Before running real-backend checks
+
+Use the PR's selected cases for routine changes. For a local investigation,
+start with the existing fixture for the affected runtime or installation path.
+
+Before running a fixture locally, confirm the Docker context or daemon and,
+for Kubernetes, the cluster and namespace. Use a dedicated kubeconfig for a
+disposable cluster. Run checks that install or upgrade services or change
+host configuration in CI or on an explicitly authorized test target. If no
+suitable environment is available, record the case as unverified.
 
 ## What makes a run acceptable
 
@@ -76,14 +96,17 @@ from optional capabilities that need a deployment probe.
 required for the stable release. Keep generated reports in CI artifacts;
 keep a raw fixture in Git only if a test reads it.
 
-## Choose an acceptance suite
+## What acceptance covers
 
-| Suite | Coverage |
-| --- | --- |
-| `runtime` | Full software checks and real runtime, network, storage, KVM and recovery cases. |
-| `cluster` | Runtime coverage plus Kubernetes workloads on gVisor, Kata and Firecracker. |
-| `release` | Cluster coverage plus installation, upgrade, benchmark and SDK package checks. |
+The weekly job runs real runtime, network, storage, KVM, recovery and
+Kubernetes cases on the scheduled revision of `main`. Release acceptance
+tests those core runtime and cluster paths and adds packaged install,
+upgrade, benchmark and SDK compatibility checks on the exact release
+candidate. The separate NVIDIA hardware gate still applies to stable
+releases from 1.0.0.
 
-Each suite runs on the selected revision and verifies its own evidence.
-Use [Release](release.md#start-a-release) when the verified version should
-be tagged and published.
+The Firecracker guest cases load shared binaries and images from the
+same run, check their digests and use separate runtime fixtures. Installed
+Kubernetes and native upgrade jobs use the archive verified in that run.
+The final check rejects missing or mismatched case results, and keeps
+acceptance reports in Actions artifacts.

@@ -1,31 +1,47 @@
 # Release GoldenHoop
 
+## Choose a version
+
+GoldenHoop uses `MAJOR.MINOR.PATCH` for its release number. Under
+[Semantic Versioning](https://semver.org/), major versions can break public API
+compatibility, minor versions add compatible features, and patch versions make
+compatible fixes. The public API may still change during `0.x` development.
+
+| Version input | Example Git tag | When to choose it |
+| --- | --- | --- |
+| `X.Y.Z-alpha.N` | `v0.1.0-alpha.3` | Give early users something to try while features and interfaces are still changing. |
+| `X.Y.Z-beta.N` | `v0.1.0-beta.1` | Invite broader testing of features and compatibility. |
+| `X.Y.Z-rc.N` | `v0.1.0-rc.1` | Test a candidate that could become the final release if no issue blocks it. |
+| `X.Y.Z` | `v0.1.0` | Publish without a prerelease suffix. From `1.0.0` onward this requires signed NVIDIA hardware evidence. |
+
+For the same `X.Y.Z`, the order is alpha, beta, rc, then the version without
+a suffix. The three suffixes all produce GitHub prereleases; you can skip
+stages. Use decimal digits, no leading zeros, and `N` of at least 1. The input
+does not include `v`, whitespace, or build metadata such as `+build.1`.
+Pick a version higher than the workspace version and every published or
+withdrawn version. Existing tags are refused.
+
+For example, `0.1.0-alpha.3` is the Rust package version, `0.1.0a3` is the
+corresponding Python package version, and `v0.1.0-alpha.3` is the Git tag.
+See [Tags](https://github.com/mark0-cn/GoldenHoop/tags) for tagged commits and
+[Releases](https://github.com/mark0-cn/GoldenHoop/releases) for public downloads.
+
 ## Start a release
 
 In GitHub, open [Actions → Release](https://github.com/mark0-cn/GoldenHoop/actions/workflows/release-linux.yml),
-select **Run workflow** on `main`, and enter `version`. For example,
-`0.1.0-alpha.3` creates the tag `v0.1.0-alpha.3` after acceptance passes.
+select **Run workflow** on `main`, and enter `version` without the `v` prefix.
+Leave the Acceptance run ID and NVIDIA evidence empty for the initial request.
+Select **Check the request without releasing** to validate the version and
+metadata without starting Acceptance or creating a branch, tag or release.
 
-- Use `X.Y.Z` or `X.Y.Z-alpha.N`, `X.Y.Z-beta.N`, `X.Y.Z-rc.N`.
-- Use decimal digits, no leading zeros, and a prerelease number of at least 1.
-  Do not include a `v` prefix, whitespace, or build metadata such as `+build.1`.
-- Pick a version greater than the current workspace version and all published
-  or withdrawn versions. Existing tags are refused.
-- Select **Check the request without releasing** to validate the version and
-  metadata without starting acceptance or creating a branch, tag or release.
-
-CI synchronizes Cargo and its lockfile, the Python SDK, the OpenAPI
-version, and release notes in a candidate commit derived from `main`.
-Follow the Acceptance link in the request summary. A passing run promotes the
-exact tested commit to a tag and a GitHub Release, then dispatches any enabled
-registry publishers. No version bump PR is needed. A regular merge or a
-standalone Acceptance run does not publish.
-
-Changes merged after the request stay out of that release. Fix failed
-acceptance before starting a new Release request. If a run fails while uploading a draft,
-retry the failed promotion job in the original run; it will only resume a
-matching tag and draft. Stable versions from `1.0.0` on also require
-[signed NVIDIA hardware evidence](../kubernetes-gpu.md#signed-evidence-for-release).
+CI synchronizes Cargo and its lockfile, the Python SDK, and the OpenAPI
+version in a candidate commit derived from `main`. It generates release
+notes for the requested version in that commit.
+Follow the Acceptance link in the request summary. After all required checks
+pass, **Release** tags the tested commit, publishes the GitHub Release, and
+starts any enabled registry publishers. A PR merge, a manual tag push, or a
+standalone Acceptance run does not start publication. Changes merged after the
+request stay out of that release.
 
 ## Publish to package registries
 
@@ -37,14 +53,21 @@ matching tag and draft. Stable versions from `1.0.0` on also require
 
 Set only the repository variables for the registries you intend to use.
 Each publisher checks the tag, signed release manifest and exact artifact
-before uploading. Outcomes appear in their own jobs or workflow runs.
-To retry a registry without running M6 again:
+before uploading. Docker Hub and crates.io appear as separate jobs in
+**Release**. After GitHub publishes the release, **Start PyPI trusted publishing**
+dispatches **Publish the accepted Python SDK** on `main`.
 
-```sh
-gh workflow run publish-agent-dockerhub.yml --ref main -f tag=<tag>
-gh workflow run publish-python.yml --ref main -f tag=<tag>
-gh workflow run publish-rust.yml --ref main -f tag=<tag>
-```
+## Retry a failed release
+
+| Where it stopped | What to do |
+| --- | --- |
+| Release Acceptance failed | Fix the failure and start a new **Release** request on `main` after the failed candidate is collected. Reuse the version only if it is still eligible and has no tag. |
+| GitHub promotion or upload failed | If the tag already points to the tested candidate, rerun the failed job in the original **Release** promotion run. Any existing draft must match that candidate. If the tag was never created and the candidate was collected, start a new request after fixing the cause. |
+| Docker Hub, PyPI, or crates.io failed after GitHub published the release | Rerun the failed registry job in **Release** or, for a failed PyPI upload, the job in **Publish the accepted Python SDK**. The registry retry uses the already published tag and does not repeat Acceptance. |
+
+Use GitHub's [job rerun controls](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+to retry the original revision. Keep the tag and the tested artifacts tied to
+the same candidate.
 
 ## What release acceptance verifies
 
@@ -78,40 +101,17 @@ The release candidate must satisfy the [project design](../design.md) and
 the [release gates](../roadmap.md#v10-gates), including the
 [retained cluster coverage](verification.md#retained-acceptance-by-milestone)
 on the exact candidate revision.
-Run the retained stage only for acceptance; use the affected fixture
-while developing individual features.
+PRs that change the installation or upgrade paths automatically run the
+affected cases. Changes to the CI test catalog or shared recipes also
+run a full package audit with publishing disabled.
 
-To verify packages on a branch without promoting a release, select the
-`release` suite in **Acceptance**:
-
-```sh
-gh workflow run stage-acceptance.yml --ref <candidate-branch> -f suite=release
-```
-
-Require the `release-acceptance-report` from the same run and attempt, with
-`result: passed`, the exact candidate `source_commit`, both archive
-digests and no failures. The runtime and cluster verifiers download only
-their own reports. The fresh single-host install, benchmark and populated
-upgrade share one host archive. The separately built Kubernetes and native
-archive feeds the four Kubernetes workload jobs and both installed native KVM
-jobs independently; those jobs do not wait for each other. The final
-verifier rehashes both archives, their individual members and the source
-inputs. If a candidate changes or an attempt has mixed evidence, start a
-fresh stage run for the candidate. A successful individual job is not a
-combined result.
-
-While developing an installation or expiry fix for either Firecracker
-path, use the focused packaged check. It builds one exact archive and
-runs only the native supervisor upgrade and Kubernetes Firecracker gates.
-Push a candidate under `codex/m6-firecracker-*` to trigger it, or dispatch
-it after the workflow is present on the default branch:
-
-```sh
-gh workflow run focused-checks.yml --ref <candidate-branch> -f area=firecracker-install -f case=packaged
-```
-
-The focused run deliberately emits no combined stage report. A repaired
-candidate still needs the full release acceptance before it can ship.
+Require the `release-acceptance-report` from the same run and attempt,
+with `result: passed`, the exact candidate `source_commit`, both archive
+digests and no failures. The fresh single-host install, benchmark and
+populated upgrade share one host archive. The Kubernetes and native
+installation cases use a separate archive built once in the same run.
+The verifier rehashes both archives, their members and the source inputs.
+An individual passing job is insufficient evidence for release.
 
 Use the report's version, revision and exact archive digests in the
 release notes and asset manifest. Publish the two tested archive files and
@@ -133,7 +133,8 @@ Merging GPU support does not attest to hardware acceptance. A stable
 release starting at `1.0.0` waits after the automated checks. Use the
 same tested Kubernetes archive and attempt to collect the
 [signed NVIDIA report](../kubernetes-gpu.md#signed-evidence-for-release).
-Submit it to **Release** with the same version and Acceptance run ID.
+Submit the packed inputs from that guide to **Release** on `main`: the same
+`version` and `stage_run` and the signed evidence in `nvidia_evidence`.
 The verifier checks the lab signature, the hardware reports and the
 operator's live admission receipt. The signed evidence becomes part of
 the checksummed release.
@@ -149,14 +150,14 @@ the checksummed release.
 | Release provenance | Publish versioned artifacts, their digests, source revision, release notes and the successful gate report. Verify clean installation and the documented upgrade against those exact artifacts. |
 
 The [single-host installation](../single-host-installation.md) documents the
-SQLite and gVisor package. The `single-host-install` workflow checks an
+SQLite and gVisor package. The single-host installation case checks an
 installed copy of the checksummed candidate archive. An API-only smoke
 result does not satisfy the workload or upgrade requirements.
 The [installed gVisor benchmark](../lifecycle-benchmark.md) records the
 separate create, readiness, command and collection timings on that copy.
 The [Kubernetes installation guide](../kubernetes-installation.md) gives
 the order for applying verified, scoped components from a candidate
-archive. The package workflow verifies the administrative foundation.
+archive. The package checks verify the administrative foundation.
 It also installs the same archive on four fresh clusters with PostgreSQL
 and S3: gVisor lifecycle, gVisor CSI, Kata QEMU and native Firecracker.
 Require a same-run package digest, all four workload receipts, the
@@ -168,7 +169,7 @@ hardware use.
 The [offline upgrade preparation](../single-host-upgrade.md) checks the
 SQLite copy and original identity before a live upgrade. It is separate
 from the installed upgrade and actual data preservation gate. The
-`single-host-version-upgrade` workflow exercises the populated SQLite and
+`single-host-version-upgrade` receipt records a check of the populated SQLite and
 gVisor package with a pinned earlier binary and a bounded rollback before
 new API admissions. Native backing bytes and release-version provenance
 require their own observations.
@@ -178,22 +179,14 @@ provides the mount namespace ownership and explicit retirement path. Its
 independent fixture exercises the real systemd descriptor store and a
 private kernel mount. The release gate still requires the same lifecycle
 with a real volume-bearing KVM VM and original native leases.
-Run that hardware case separately while developing the installation:
-
-```sh
-gh workflow run focused-checks.yml --ref <candidate-branch> -f area=firecracker-install -f case=volumes
-```
+A PR changing the native service or its installed volume path runs the affected hardware case automatically.
 
 Require the `firecracker-installed-native-volumes` receipt with the
 candidate's source hashes, original namespace and mount IDs after
 manager recovery, continued guest I/O, closed original mount leases,
 actual descriptor removal and complete fixture collection.
 
-For the [stopped supervisor upgrade](../firecracker-installation.md#upgrade-the-installed-supervisor):
-
-```sh
-gh workflow run focused-checks.yml --ref <candidate-branch> -f area=firecracker-install -f case=upgrade
-```
+For the [stopped supervisor upgrade](../firecracker-installation.md#upgrade-the-installed-supervisor):, check the native upgrade job on the PR.
 
 Require `firecracker-installed-supervisor-upgrade` on the candidate branch.
 It builds the earlier and candidate supervisor from their exact revisions.

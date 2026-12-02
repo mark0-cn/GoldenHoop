@@ -27,7 +27,7 @@ class CiScopeTest(unittest.TestCase):
                 self.assertEqual(check_scope(paths), ("all", False))
 
     def test_workflow_and_composite_action_changes(self):
-        for path in (".github/workflows/pr-checks.yml", ".github/actions/build/action.yml"):
+        for path in (".github/workflows/ci.yml", ".github/actions/build/action.yml"):
             with self.subTest(path=path):
                 self.assertEqual(check_scope([path]), ("all", True))
 

@@ -123,7 +123,7 @@ class VersionUpgrade(Install):
             api = self.ready(API,'api')
         worker = self.ready(WORKER,'worker',legacy=legacy)
         actual = on_disk_metadata()
-        assert actual==dict(installation_id=self.installation,schema_version='29' if legacy else '31')
+        assert actual==dict(installation_id=self.installation,schema_version='29' if legacy else '32')
         assert self.request('GET','/v1/profiles',status=401,auth=False)['code']=='unauthorized'
         self.poll('/v1/profiles',lambda value:any(p['id']=='local-gvisor' and p['availability']=='available' for p in value),
                   'gVisor did not become available')
@@ -174,7 +174,7 @@ class VersionUpgrade(Install):
         result = json.loads(text(binary,'--database',DATABASE,'prepare-sqlite-upgrade','--installation',self.installation,
                                  '--from-schema',29,'--output',output,timeout=75))
         assert result==json.loads((output/'upgrade.json').read_bytes())
-        assert result['installation']==self.installation and result['from_schema']==29 and result['to_schema']==31
+        assert result['installation']==self.installation and result['from_schema']==29 and result['to_schema']==32
         assert result['source_sha256']==result['backup_sha256']==original==digest(DATABASE)==digest(output/'backup.sqlite3')
         assert result['migrated_sha256']==digest(output/'migrated.sqlite3')
         assert min(result['retained_rows'][k] for k in ('sandboxes','operations','executions','idempotency_keys','artifacts'))>0
@@ -228,7 +228,7 @@ class VersionUpgrade(Install):
 
         self.set_database(output/'migrated.sqlite3',first['migrated_sha256'])
         self.set_services(legacy=False)
-        assert on_disk_metadata(offline=True)==dict(installation_id=self.installation,schema_version='31')
+        assert on_disk_metadata(offline=True)==dict(installation_id=self.installation,schema_version='32')
         # The candidate hasn't served any requests. Restore the exact original
         # backup and service binary before allowing the old instance to start.
         self.set_database(output/'backup.sqlite3',first['backup_sha256'])
@@ -286,7 +286,7 @@ def main():
     files = ('Cargo.lock','crates/control/src/main.rs','crates/control/src/upgrade.rs','crates/store/src/lib.rs',
              'packaging/systemd/goldenhoop-api.service','packaging/systemd/goldenhoop-worker.service',
              'tests/single_host_install_contract.py','tests/single_host_version_upgrade_contract.py',
-             '.github/workflows/single-host-install.yml')
+             '.github/actions/ci-installation/action.yml')
     report = dict(result='failed',cleanup='unknown',scope='real installed gVisor versioned-source upgrade; local artifacts',
                   baseline_source=BASELINE,baseline_binary_sha256=args.baseline_sha256,source_commit=args.source_commit,
                   source_files_sha256={name:digest(REPO/name) for name in files})

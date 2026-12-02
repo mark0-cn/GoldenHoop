@@ -82,19 +82,23 @@ impl Worker {
             require_capability(&profile, Capability::TemplateStartup)?;
         }
         goldenhoop_core::validate_create(&profile, request)?;
-        if profile.availability != Availability::Available || !driver.supports_rootfs_pins() {
-            return Err(ApiError::new(
-                ErrorCode::BackendUnavailable,
-                "original template driver is unavailable",
-            ));
-        }
+        let operations = driver.operations();
+        let pins = operations
+            .rootfs_pins
+            .filter(|_| profile.availability == Availability::Available)
+            .ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::BackendUnavailable,
+                    "original template driver is unavailable",
+                )
+            })?;
         if !(1..=86400).contains(&request.ttl_seconds) {
             return Err(ApiError::new(
                 ErrorCode::QuotaExceeded,
                 "template target lifetime quota exceeded",
             ));
         }
-        driver.validate_rootfs_pin(&value.pin)?;
+        pins.validate_rootfs_pin(&value.pin)?;
         let now = Utc::now();
         let provisional = RootfsRestoreRequest {
             snapshot_id: value.pin.snapshot_id,
@@ -119,8 +123,10 @@ impl Worker {
             manifest: value.pin.manifest.clone(),
             reference: value.pin.reference.clone(),
         };
-        driver.validate_rootfs_restore(&provisional)?;
-        let inspected = driver
+        operations
+            .rootfs_restore()?
+            .validate_rootfs_restore(&provisional)?;
+        let inspected = pins
             .inspect_rootfs_pin(&value.pin)
             .await
             .inspect_err(|error| report("template_allocation_pin_inspection_failed", error))?;
@@ -131,7 +137,7 @@ impl Worker {
                 "original template pin is not held",
             ));
         }
-        let verified = driver
+        let verified = pins
             .pin_rootfs(&value.pin)
             .await
             .inspect_err(|error| report("template_allocation_pin_verification_failed", error))?;
@@ -174,7 +180,11 @@ impl Worker {
         }
         if !r.materialized {
             let version = self.store.template_version(value.version).await?;
-            let observed = driver.inspect_rootfs_pin(&version.pin).await?;
+            let observed = driver
+                .operations()
+                .rootfs_pins()?
+                .inspect_rootfs_pin(&version.pin)
+                .await?;
             observed.validate_for(&version.pin)?;
             if observed.phase != RootfsPinPhase::Held || observed.content_verified {
                 return Err(ApiError::new(

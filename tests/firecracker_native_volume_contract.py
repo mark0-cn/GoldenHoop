@@ -255,7 +255,7 @@ def main():
         'tests/firecracker_native_volume_contract.py', 'tests/firecracker_guest_contract.py',
         'tests/firecracker_manager_fixture.py', 'tests/rootfs_host_fixture.py',
         'tests/firecracker_public_volume_contract.py', 'tests/firecracker_prepared_volume_fixture.py',
-        '.github/workflows/firecracker-native-volumes.yml']]
+        '.github/actions/ci-volumes/action.yml']]
     if installed:
         sources += [repo / name for name in ['tests/firecracker_installed_volume_manager.py',
                                              'packaging/systemd/goldenhoop-firecracker@.service']]

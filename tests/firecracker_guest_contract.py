@@ -224,21 +224,22 @@ def main():
     assert re.fullmatch(r'[0-9]+-[0-9]+', args.owner)
     root = Path(__file__).resolve().parent.parent
     sources = [root / 'Cargo.toml', root / 'Cargo.lock', Path(__file__).resolve(),
-               root / 'images/agent/Dockerfile']
+               root / 'images/agent/Dockerfile', root / '.github/workflows/stage-acceptance.yml',
+               root / 'scripts/ci_cases.json']
     if args.driver_contract:
         sources += [root / 'tests/firecracker_driver_contract.py', root / 'tests/firecracker_manager_fixture.py']
     if kubernetes_firecracker:
         sources += [root / 'tests' / name for name in [
-            'kubernetes_firecracker_node_contract.py', 'firecracker_manager_fixture.py',
+            'kubernetes_firecracker_node_contract.py', 'kubernetes_cri.py', 'firecracker_manager_fixture.py',
             'postgres_metadata_contract.py', 'artifact_contract.py', 'api_contract.py']]
-        sources.append(root / '.github/workflows/kubernetes-firecracker-native.yml')
+        sources.append(root / '.github/actions/ci-cluster/action.yml')
         sources += sorted(p for p in (root / 'crates/kubernetes').rglob('*') if p.is_file())
         if args.kubernetes_public_node:
             sources.append(root / 'tests/kubernetes_firecracker_gateway.py')
             for crate in ('control', 'core', 'store', 'artifacts'):
                 sources += sorted(p for p in (root / 'crates' / crate).rglob('*') if p.is_file())
         if args.kubernetes_bundle_archive:
-            sources += [root / 'tests/kubernetes_bundle.py', root / '.github/workflows/kubernetes-installation.yml']
+            sources += [root / 'tests/kubernetes_bundle.py', root / '.github/actions/ci-installation/action.yml']
     for crate in ['firecracker', 'guest-init', 'agent', 'protocol', 'runtime']:
         sources += sorted((root / f'crates/{crate}').rglob('*.rs'))
         sources.append(root / f'crates/{crate}/Cargo.toml')
@@ -252,37 +253,34 @@ def main():
         sources += [root / 'spec/domain.openapi.json']
     if args.agent_task_contract:
         sources += [root/'tests/firecracker_agent_task_contract.py', root/'images/host/Dockerfile',
-                    root/'.github/workflows/firecracker-agent-tasks.yml']
+                    root/'.github/actions/ci-firecracker/action.yml']
     if args.memory_public_contract:
-        sources += [root / 'tests/firecracker_memory_public_contract.py', root / '.github/workflows/firecracker-memory-public.yml']
+        sources += [root / 'tests/firecracker_memory_public_contract.py', root / '.github/actions/ci-firecracker/action.yml']
     if args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract or args.template_startup_contract:
         sources += [root/'tests'/name for name in [
             'firecracker_rootfs_public_contract.py', 'firecracker_rootfs_producer_contract.py',
             'firecracker_rootfs_inspector_parent_contract.py', 'firecracker_rootfs_coldboot_contract.py',
             'firecracker_rootfs_barrier_contract.py', 'firecracker_barrier_contract.py',
             'rootfs_inspection_contract.py', 'rootfs_host_fixture.py', 'image_builder_contract.py']]
-        sources += [root/'.github/workflows/firecracker-rootfs-public.yml', root/'images/host/Dockerfile',
+        sources += [root/'.github/actions/ci-guest/action.yml', root/'.github/actions/ci-guest-build/action.yml',
+                    root/'scripts/ci_guest_assets.sh', root/'.github/actions/setup-runsc/action.yml', root/'images/host/Dockerfile',
                     root/'images/microvm/guest.json', root/'tests/fixtures/rootfs-preflight.Dockerfile']
     if args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract or args.template_startup_contract:
-        sources += [root/'tests/firecracker_rootfs_prepared_contract.py', root/'tests/firecracker_image_placement_contract.py',
-                    root/'.github/workflows/firecracker-rootfs-prepared.yml']
+        sources += [root/'tests/firecracker_rootfs_prepared_contract.py', root/'tests/firecracker_image_placement_contract.py']
     if args.memory_prepared_contract:
-        sources += [root/'tests/firecracker_memory_prepared_contract.py',root/'tests/firecracker_memory_public_contract.py',
-                    root/'.github/workflows/firecracker-memory-prepared.yml']
+        sources += [root/'tests/firecracker_memory_prepared_contract.py',root/'tests/firecracker_memory_public_contract.py']
     if args.template_pins_contract:
-        sources += [root/'tests/firecracker_template_pins_contract.py',root/'.github/workflows/firecracker-template-pins.yml']
+        sources += [root/'tests/firecracker_template_pins_contract.py']
     if args.template_catalog_contract:
-        sources += [root/'tests/firecracker_template_catalog_contract.py',root/'.github/workflows/firecracker-template-catalog.yml']
+        sources += [root/'tests/firecracker_template_catalog_contract.py']
     if args.template_allocation_contract:
         sources += [root/'tests/firecracker_template_allocation_contract.py',
-                    root/'tests/firecracker_template_catalog_contract.py',
-                    root/'.github/workflows/firecracker-template-allocation.yml']
+                    root/'tests/firecracker_template_catalog_contract.py']
     if args.template_startup_contract:
         sources += [root/'tests'/name for name in ['firecracker_template_startup_contract.py',
             'firecracker_template_catalog_contract.py', 'firecracker_template_allocation_contract.py',
             'firecracker_memory_prepared_contract.py', 'firecracker_memory_public_contract.py']]
-        sources += [root/'.github/workflows/firecracker-template-startup.yml',
-                    root/'.github/workflows/firecracker-template-allocation.yml']
+        sources += [root/'.github/actions/ci-guest/action.yml']
     if args.manager_recovery_contract:
         sources.append(root/'tests/firecracker_manager_recovery_contract.py')
     if args.metadata_recovery_contract:
@@ -292,21 +290,21 @@ def main():
     if args.root_recovery_contract:
         sources.append(root/'tests/firecracker_root_contract.py')
     if args.prepared_image_placement:
-        sources += [root/'tests/firecracker_image_placement_contract.py',root/'.github/workflows/firecracker-image-placement.yml',root/'images/host/Dockerfile']
+        sources += [root/'tests/firecracker_image_placement_contract.py',root/'.github/actions/ci-firecracker/action.yml',root/'images/host/Dockerfile']
     if args.guest_barrier_contract:
         sources.append(root/'tests/firecracker_barrier_contract.py')
     if args.rootfs_barrier_contract or args.rootfs_producer_contract:
         sources += [root/'tests/firecracker_rootfs_barrier_contract.py', root/'tests/firecracker_barrier_contract.py',
                     root/'tests/rootfs_inspection_contract.py', root/'tests/rootfs_host_fixture.py', root/'tests/image_builder_contract.py',
-                    root/'tests/fixtures/rootfs-preflight.Dockerfile', root/'.github/workflows/firecracker-rootfs-barrier.yml',
+                    root/'tests/fixtures/rootfs-preflight.Dockerfile', root/'.github/actions/ci-images/action.yml',
                     root/'images/host/Dockerfile']
         sources += sorted(p for p in (root/'crates').rglob('*') if p.is_file() and '__pycache__' not in p.parts)
         if args.rootfs_producer_contract:
-            sources += [root/'tests/firecracker_rootfs_producer_contract.py',root/'.github/workflows/firecracker-rootfs-producer.yml']
+            sources += [root/'tests/firecracker_rootfs_producer_contract.py',root/'.github/actions/ci-images/action.yml']
         if args.rootfs_inspector_parent_contract:
-            sources += [root/'tests/firecracker_rootfs_inspector_parent_contract.py',root/'.github/workflows/firecracker-rootfs-inspector-parent.yml']
+            sources += [root/'tests/firecracker_rootfs_inspector_parent_contract.py',root/'.github/actions/ci-images/action.yml']
         if args.rootfs_coldboot_contract:
-            sources += [root/'tests/firecracker_rootfs_coldboot_contract.py',root/'tests/firecracker_rootfs_copy_fault_contract.py',root/'.github/workflows/firecracker-rootfs-coldboot.yml']
+            sources += [root/'tests/firecracker_rootfs_coldboot_contract.py',root/'tests/firecracker_rootfs_copy_fault_contract.py',root/'.github/actions/ci-images/action.yml']
         if args.rootfs_producer_contract:
             sources += [root/'tests/firecracker_rootfs_unused_contract.py']
     if args.guest_authority_contract:
@@ -316,11 +314,11 @@ def main():
     if args.managed_checkpoint_contract:
         sources.append(root/'tests/firecracker_managed_checkpoint_contract.py')
     if args.continuation_contract:
-        sources += [root/'tests/firecracker_continuation_contract.py',root/'.github/workflows/firecracker-continuation.yml']
+        sources += [root/'tests/firecracker_continuation_contract.py',root/'.github/actions/ci-firecracker/action.yml']
     if args.managed_restore_contract:
-        sources += [root/'tests/firecracker_driver_contract.py',root/'tests/firecracker_manager_fixture.py',root/'tests/firecracker_managed_restore_contract.py',root/'.github/workflows/firecracker-managed-restore.yml']
+        sources += [root/'tests/firecracker_driver_contract.py',root/'tests/firecracker_manager_fixture.py',root/'tests/firecracker_managed_restore_contract.py',root/'.github/actions/ci-firecracker/action.yml']
     if args.managed_restore_cut_contract:
-        sources += [root/'tests/firecracker_driver_contract.py',root/'tests/firecracker_manager_fixture.py',root/'tests/firecracker_restore_cut_contract.py',root/'.github/workflows/firecracker-restore-cut.yml']
+        sources += [root/'tests/firecracker_driver_contract.py',root/'tests/firecracker_manager_fixture.py',root/'tests/firecracker_restore_cut_contract.py',root/'.github/actions/ci-firecracker/action.yml']
     sources += sorted((root / 'images/microvm').glob('*.json'))
     report = {
         'suite': 'actual jailed Firecracker guest bootstrap',

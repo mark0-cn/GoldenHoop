@@ -7,6 +7,8 @@ import json
 import tarfile
 from uuid import uuid4
 
+from kubernetes_cri import inspect_pin
+
 
 GUARD = "goldenhoop-kata-start-guard"
 GUARD_COMMAND = "/goldenhoop-kube-guard"
@@ -156,7 +158,7 @@ def import_oci(cluster, copy_to_node, name, repository, user, entrypoint, progra
     if image not in refs:
         assert tag in refs, refs
         cluster.node("ctr", "-n", "k8s.io", "images", "tag", tag, image)
-    status = json.loads(cluster.node("crictl", "inspecti", image))["status"]
+    status = inspect_pin(cluster.node, image)
     assert status["id"] == config["digest"], status
     cluster.node("rm", "--", inside)
     path.unlink()

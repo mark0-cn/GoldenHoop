@@ -1,22 +1,34 @@
 # Contributing
 
-Read AGENTS.md and docs/design.md before changing execution, isolation, or public interfaces.
+## Make your first change
 
-Use Rust 1.99 or newer, Python 3.11 or newer, and Git. In a Python virtual
-environment, install the SDK and its dependencies with
-`python -m pip install ./sdk/python`. From the repository root run
-`python -B scripts/check.py` for the same basic checks as CI, or pass
-`docs`, `rust`, or `python` to run a subset. PR checks select the suites
-that match the changed files. For a runtime or install change, run the matching
-[focused check](docs/development/verification.md#choose-a-ci-run) on the
-branch. Run stage acceptance when accepting a milestone or preparing a release.
+1. Set up Git, Python 3.11 or newer, and the [pinned Rust toolchain](rust-toolchain.toml).
+   For Python SDK checks or the full local check, install the SDK in a virtual
+   environment with `python -m pip install ./sdk/python` from the repository root.
+   To run the service from source, follow the [quickstart](docs/quickstart.md).
+2. Run the checks for your change from the repository root:
+   `python -B scripts/check.py docs`, `python -B scripts/check.py rust`,
+   or `python -B scripts/check.py python`. Run `python -B scripts/check.py`
+   to run all basic checks.
+3. Open a PR against `main`. Explain what changed, what you verified, and any
+   limitations. In the PR's **Checks** tab, start with **GoldenHoop PR gate**.
+   Use the [verification guide](docs/development/verification.md#read-a-pr-check)
+   to see why CI selected a case and where to find its result.
 
-Use focused commits. Include the behavior changed, meaningful validation, and material limitations. Add a real-runtime regression when a boundary depends on the runtime.
+Read the [engineering rules](AGENTS.md) and [architecture](docs/design.md)
+before changing execution, isolation, or public interfaces. Use focused commits
+and add a real backend regression when the behavior depends on the runtime.
+
+Merge to `main` only with maintainer authorization. The revision being merged
+must pass the required checks and reviews and satisfy branch protection.
 
 Write user guides around a task. State the prerequisites, show the commands
 and expected output, and test the example. Keep the English and Chinese
-quickstarts in sync. Update the existing topic in the
+quickstarts in sync. Update the affected guide when user-visible behavior or
+deployment prerequisites change. Update the existing topic in the
 [maintainer documentation](docs/development/README.md) when a contract changes.
+Update the [project status](docs/progress.md) when stage acceptance or hardware
+support changes.
 Record a one-off investigation in its issue or commit.
 
 Link stage summaries and CI runs from documentation. Keep generated reports,

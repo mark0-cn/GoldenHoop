@@ -1,13 +1,38 @@
-# Engineering requirements
+# GoldenHoop engineering rules
 
-- Preserve the historical scope in docs/roadmap.md. Name new work and acceptance by capability and publish versions by version number.
-- Keep production code in Rust, except the Python SDK and workload dependencies.
-- Never advertise an unavailable or unimplemented capability. Never fall back to a weaker runtime.
-- A process launch or stream EOF is not execution success. A failed operation is not completed cleanup.
-- Do not place host secrets, daemon sockets, or API credentials inside a workload.
-- Use actual runtime observations for recovery and cleanup evidence.
-- Scope Docker resources with GoldenHoop ownership labels. Never delete unrelated resources.
-- Clean task-owned temporary files, containers and failed-run leftovers promptly, including failure paths. Verify their absence; retain source, useful development caches and validation evidence.
-- Run cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings, and cargo test --workspace for Rust changes.
-- Real-backend tests are separate release gates. Skipped hardware tests must remain unverified.
-- Keep docs/progress.md current with concrete implementation and validation evidence.
+## Isolation and cleanup
+
+- Report unavailable or unimplemented capabilities explicitly. Never fall back to a weaker runtime.
+- Keep host secrets, daemon sockets, and API credentials out of workloads.
+- Require a successful execution result; process launch or stream EOF is insufficient. Confirm
+  recovery and completed cleanup from actual runtime observations, including after failures.
+- Label Docker resources with GoldenHoop ownership. On success or failure, promptly remove only
+  verified task-owned temporary files, containers, and other leftovers. Confirm their absence
+  and retain source, useful caches, and validation evidence.
+
+## Rust code
+
+- Keep production code in Rust, except the Python SDK and workload dependencies. Follow existing
+  module and naming conventions and use rustfmt and Clippy through the repository checks. Return
+  typed errors for invalid inputs and backend failures in production paths.
+- Use `//!` for crate and module responsibilities that are not obvious from the code. Use `///`
+  to explain public API behavior: what success proves, caller preconditions, side effects, and
+  retry, timeout, or cancellation behavior where applicable. Omit field comments that only
+  restate the name; document units, limits, or defaults if callers cannot infer them. Use
+  `# Errors` when callers need to distinguish failure cases.
+- Use `//` for non-obvious decisions and invariants, especially around isolation, ordering, resource
+  ownership, and recovery. Keep comments in sync with behavior and omit comments that repeat code.
+- Put a `// SAFETY:` comment immediately above each new or changed `unsafe` block or implementation.
+  Identify the checks, ownership, or type invariants that make it sound. Document caller obligations
+  under `# Safety` on unsafe APIs.
+- Preserve public compatibility unless a breaking change is explicitly approved. Verify affected
+  SDKs, CLI behavior, and examples. For changes to the documented core HTTP contract, regenerate
+  OpenAPI from the Rust source as described in the [HTTP reference](docs/control.md).
+
+## Validation
+
+- Follow the [verification guide](docs/development/verification.md) to select checks and confirm
+  that PR CI covered the required cases. Verify the target before running real-backend checks.
+  Keep skipped or unavailable runtime and hardware checks marked unverified.
+- When a substantial runtime or integration problem arises, inspect comparable open-source
+  implementations and fixes early. Verify the chosen approach locally.

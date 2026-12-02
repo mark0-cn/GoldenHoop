@@ -223,6 +223,13 @@ async fn terminal_result_requires_atomic_completion_and_confirmed_cleanup() {
         ErrorCode::Conflict
     );
     assert!(store.events(record.id, 0).await.unwrap().is_empty());
+    assert!(
+        store
+            .pending_output_acks(sandbox.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let events = vec![
         event(&record, 1, EventKind::Started),
         event(&record, 2, EventKind::Completed),
@@ -285,6 +292,13 @@ async fn unknown_is_not_completion_and_worker_progress_preserves_cancellation() 
         )
         .await
         .unwrap();
+    assert!(
+        store
+            .pending_output_acks(sandbox.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         store
             .events(record.id, 0)

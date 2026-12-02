@@ -13,6 +13,33 @@ import httpx
 from goldenhoop import ApiError, Client, Command
 
 
+def capture_failure_state(client, root, operation, snapshot):
+    """Read each layer before teardown can change the state of this capture."""
+    record = root / 'checkpoints' / f'capture-{snapshot}.json'
+    samples = {}
+    for name, read, fields in (
+        ('native', lambda: json.loads(record.read_bytes()),
+         ('phase', 'outcome', 'producer_settled', 'reserved_bytes')),
+        ('operation', lambda: client.operation(operation),
+         ('id', 'resource_id', 'state', 'created_at', 'finished_at')),
+        ('snapshot', lambda: client.snapshot(snapshot),
+         ('id', 'source_sandbox_id', 'state', 'cleanup', 'created_at', 'observed_at')),
+    ):
+        try:
+            value = read()
+            sample = {key: value[key] for key in fields if key in value}
+            # Native errors can contain host paths. Public error codes suffice
+            # to correlate the report with the worker log.
+            error = value.get('error')
+            sample['error_present'] = error is not None
+            if isinstance(error, dict):
+                sample['error_code'] = error.get('code')
+            samples[name] = sample
+        except Exception as error:
+            samples[name] = {'inspection_error': type(error).__name__}
+    return samples
+
+
 def check_reconnection(previous, current, before, after, kernel):
     assert current['ready'] and previous['ready']
     assert current['installation_id'] == previous['installation_id'] == after['owner']['installation_id']
@@ -53,6 +80,14 @@ def exercise(client, endpoint, token, cli, native, config, fixture, root,
         result = client.wait_operation(operation['id'], timeout=150)
         assert result['state'] == 'succeeded', result
         return result
+
+    def complete_capture(admission, observations):
+        try:
+            complete(admission['operation'])
+        except Exception:
+            observations['capture_wait_failure'] = capture_failure_state(
+                client, root, admission['operation']['id'], admission['snapshot']['id'])
+            raise
 
     def record(sid):
         return json.loads((root / 'records' / f'{sid}.json').read_text())
@@ -144,7 +179,7 @@ def exercise(client, endpoint, token, cli, native, config, fixture, root,
     captured = client.create_snapshot(sid, {'kind': 'memory_and_disk'}, 'public-capture')
     observed['capture_admission'] = captured
     snapshot = captured['snapshot']['id']; snapshots.append(snapshot)
-    complete(captured['operation'])
+    complete_capture(captured, observed)
     ready = client.snapshot(snapshot)
     observed['capture_ready'] = ready
     assert ready['state'] == 'ready' and ready['manifest']['source_sandbox_id'] == sid, ready
@@ -299,7 +334,7 @@ def exercise(client, endpoint, token, cli, native, config, fixture, root,
     capture_cancel = client.create_snapshot(cancel_source, {'kind': 'memory_and_disk'}, 'cancel-public-capture')
     cancel_snapshot = capture_cancel['snapshot']['id']; snapshots.append(cancel_snapshot)
     cancel_observed['capture_admission'] = capture_cancel
-    complete(capture_cancel['operation'])
+    complete_capture(capture_cancel, cancel_observed)
     cancel_source_native = record(cancel_source)
     terminate(cancel_source)
     cancel_source_after = manager.observe(cancel_source_native)

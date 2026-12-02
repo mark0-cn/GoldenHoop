@@ -23,11 +23,16 @@ from api_context_contract import ContextCases
 from api_isolated_contract import IsolatedCases
 
 
-def docker(*args):
+def docker(*args, missing_container=None):
     result = subprocess.run(["docker", *args], capture_output=True, text=True,
                             encoding="utf-8", timeout=20)
     if result.returncode:
-        raise RuntimeError(f"Docker {args[0]} failed: {result.stderr.strip()}")
+        message = result.stderr.strip()
+        reason = message.lower().removeprefix("error response from daemon: ").removeprefix("error: ")
+        if missing_container and reason in (f"no such object: {missing_container}",
+                                            f"no such container: {missing_container}"):
+            return None
+        raise RuntimeError(f"Docker {args[0]} failed: {message}")
     return result.stdout.strip()
 
 
@@ -331,6 +336,28 @@ class Contract(ContextCases, IsolatedCases):
         assert self.output(first + rest) == b"before\nafter\n"
         data = self.request("GET", f"/v1/sandboxes/{self.primary}/files?path=restart-count")
         assert base64.b64decode(data["data_base64"]) == b"once\n"
+
+    def completed_commands_release_output_budget(self):
+        created = self.create(ttl=300)
+        sid = created["sandbox"]["id"]
+        try:
+            self.wait_operation(created["operation"]["id"])
+            size = 1024 * 1024
+            for index in range(18):
+                # Each command fits its own limit, but their cumulative output
+                # exceeds the guest's 16 MiB budget. Re-read via public SSE.
+                byte = bytes([index])
+                command = self.request("POST", f"/v1/sandboxes/{sid}/commands", {
+                    "argv": ["python3", "-c", f"import sys;sys.stdout.buffer.write(bytes([{index}])*{size})"],
+                    "max_output_bytes": size, "timeout_seconds": 20,
+                }, str(uuid.uuid4()))
+                result = self.wait_execution(command["id"])
+                assert result["state"] == "succeeded" and not result["output_truncated"], (index, result)
+                assert self.output(self.events(command["id"])) == byte * size, index
+        finally:
+            operation = self.request("DELETE", f"/v1/sandboxes/{sid}", key=str(uuid.uuid4()))
+            self.wait_operation(operation["id"])
+            assert self.request("GET", f"/v1/sandboxes/{sid}")["cleanup"] == "complete"
 
     def api_restart_keeps_results_and_private_worker_route_is_restricted(self):
         self.stop("api")
@@ -781,15 +808,23 @@ time.sleep(30)
         finally:
             self.primary = original
         time.sleep(1)
-        # The worker may have observed a runtime crash and already removed it.
-        remaining = docker("ps", "-a", "--filter", f"id={container}", "--format", "{{.ID}}")
-        observed = json.loads(docker("inspect", container))[0] if remaining else None
+        # The worker may remove this exact container between any two observations.
+        raw = docker("inspect", container, missing_container=container)
+        observed = json.loads(raw)[0] if raw is not None else None
         self.pid_pressure["before_cancel_state"] = observed["State"] if observed else "absent"
         self.pid_pressure["before_cancel_execution"] = self.request("GET", f"/v1/executions/{command['id']}")
         if observed and observed["State"]["Running"]:
-            self.pid_pressure["before_cancel_stats"] = json.loads(docker("stats", "--no-stream", "--format", "{{json .}}", container))
+            sample = docker("stats", "--no-stream", "--format", "{{json .}}", container,
+                            missing_container=container)
+            if sample == "":
+                # Some daemon versions end the stats stream without a sample on removal.
+                assert docker("inspect", container, missing_container=container) is None, (
+                    "no stats for a container that still exists", container)
+                sample = None
+            self.pid_pressure["before_cancel_stats"] = json.loads(sample) if sample is not None else None
         if self.args.runtime == "runc":
-            assert int(self.pid_pressure["before_cancel_stats"]["PIDs"]) >= 120, self.pid_pressure
+            stats = self.pid_pressure.get("before_cancel_stats")
+            assert stats is not None and int(stats["PIDs"]) >= 120, self.pid_pressure
         self.request("POST", f"/v1/executions/{command['id']}/cancel")
         wait_started = time.monotonic()
         wait_deadline = wait_started + 40
@@ -917,7 +952,8 @@ assert not alive,alive
                          "shell_state_survives_api_worker_restart_and_input_replay",
                          "pty_public_controls_resize_binary_input_and_half_close_refusal",
                          "lost_runtime_never_replays_queued_session_input",
-                         "paused_interactive_session_expires_while_api_is_down")
+                         "paused_interactive_session_expires_while_api_is_down",
+                         "completed_commands_release_output_budget")
             for name in (() if self.args.clients_only or self.args.contexts_only or self.args.isolated_only else cases):
                 self.check(name, getattr(self, name))
             if self.args.kernel_image and not self.args.clients_only and not self.args.isolated_only:

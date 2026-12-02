@@ -68,9 +68,19 @@ async fn paused_resident_startup_expires_at_original_sandbox_deadline_and_is_nev
 
 #[tokio::test]
 async fn finite_success_before_activation_keeps_a_terminal_result_and_original_target() {
-    checked(|w, backend, _, _| async move {
-        let (_, id, startup, _) = target(&w, &backend).await;
+    checked(|w, backend, path, pools| async move {
+        let (_, id, startup, handle) = target(&w, &backend).await;
         backend.succeeded.store(true, Ordering::SeqCst);
+        assert!(
+            w.sync_template_startup(&handle, backend.as_ref())
+                .await
+                .unwrap()
+        );
+        assert!(w.store.pending_output_acks(id).await.unwrap().is_empty());
+        w.store.close().await;
+        let reopened = Store::open(&path).await.unwrap();
+        pools.lock().unwrap().push(reopened.clone());
+        let w = worker(reopened, backend.clone(), w.artifacts.clone());
         w.reconcile(id).await.unwrap();
         let execution = w.store.execution(startup).await.unwrap().execution;
         assert_eq!(execution.state, ExecutionState::Succeeded);

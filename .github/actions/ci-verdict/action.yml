@@ -1,0 +1,29 @@
+name: Record a CI case outcome
+description: Bind the executed case to this commit and workflow attempt
+inputs:
+  case:
+    description: Case ID from the CI plan
+    required: true
+  result:
+    description: GitHub Actions job status
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Record the case outcome
+      shell: bash
+      env:
+        CI_CASE: ${{ inputs.case }}
+        CI_CASE_RESULT: ${{ inputs.result }}
+        CI_VERDICT_PATH: ${{ runner.temp }}/verdict.json
+      run: python -B scripts/ci_evidence.py verdict
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: ci-verdict-${{ github.run_attempt }}-${{ inputs.case }}
+        path: ${{ runner.temp }}/verdict.json
+        if-no-files-found: error
+        retention-days: 2
+    - name: Remove the temporary record
+      if: always()
+      shell: bash
+      run: rm -f -- "$RUNNER_TEMP/verdict.json"

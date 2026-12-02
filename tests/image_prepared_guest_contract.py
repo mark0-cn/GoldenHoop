@@ -30,7 +30,7 @@ class Contract(PreparationContract):
         self.guest_collected = True
         self.sources += [Path(__file__).resolve(), self.root / 'tests/firecracker_guest_contract.py',
                          self.root / 'images/microvm/upstream.json',
-                         self.root / '.github/workflows/image-prepared-guest.yml']
+                         self.root / '.github/actions/ci-images/action.yml']
         self.hashes = self.fingerprints()
         self.report.update(suite='actual-runsc-prepared-disk-jailed-KVM-guest',
                            scope='private verified image-to-KVM handoff; interrupted allocation recovery, snapshots, templates and complete M4 remain unaccepted',

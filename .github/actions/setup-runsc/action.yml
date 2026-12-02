@@ -1,0 +1,20 @@
+name: Install gVisor
+description: Install and check runsc on a disposable Linux CI runner
+runs:
+  using: composite
+  steps:
+    - name: Install gVisor on the disposable CI runner
+      shell: bash
+      run: |
+        set -euo pipefail
+        scratch=$(mktemp -d "$RUNNER_TEMP/gh-runsc.XXXXXXXX")
+        trap 'rm -rf -- "$scratch"' EXIT
+        base="https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)"
+        cd "$scratch"
+        curl --fail --location --retry 3 --max-time 120 "$base/gvisor.tar.zstd" -o gvisor.tar.zstd
+        curl --fail --location --retry 3 --max-time 30 "$base/gvisor.tar.zstd.sha512" -o gvisor.tar.zstd.sha512
+        sha512sum -c gvisor.tar.zstd.sha512
+        sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
+        sudo /usr/local/bin/runsc install
+        sudo systemctl reload docker
+        runsc --version

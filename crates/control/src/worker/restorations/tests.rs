@@ -29,14 +29,17 @@ struct Backend {
     lose_close: AtomicBool,
     allocations: AtomicUsize,
     starts: AtomicUsize,
+    inspections: AtomicUsize,
     closes: AtomicUsize,
     cancellations: StdMutex<Vec<Uuid>>,
     event_cursors: StdMutex<Vec<u64>>,
+    fail_before_output_ack: AtomicBool,
+    lose_output_ack_reply: AtomicBool,
 }
 #[async_trait]
-impl RuntimeDriver for Backend {
-    fn supports_memory_restore(&self) -> bool {
-        true
+impl MemoryRestoreOps for Backend {
+    fn validate_memory_restore(&self, request: &MemoryRestoreRequest) -> Result<(), ApiError> {
+        request.validate_identity()
     }
     async fn restore_memory(&self, r: &MemoryRestoreRequest) -> Result<RuntimeHandle, ApiError> {
         r.validate_identity()?;
@@ -81,6 +84,17 @@ impl RuntimeDriver for Backend {
         }
         Ok(())
     }
+}
+
+#[async_trait]
+impl RuntimeDriver for Backend {
+    fn operations(&self) -> RuntimeOperations<'_> {
+        RuntimeOperations {
+            memory_restore: Some(self),
+            ..RuntimeOperations::default()
+        }
+    }
+
     async fn probe(&self) -> RuntimeProfile {
         profile()
     }
@@ -133,6 +147,7 @@ impl AgentTransport for Backend {
         let mut job = self.execution.lock().unwrap();
         match request {
             AgentRequest::Inspect { id } => {
+                self.inspections.fetch_add(1, Ordering::SeqCst);
                 let job = job.as_ref().filter(|job| job.id == *id).ok_or_else(|| {
                     ApiError::new(ErrorCode::NotFound, "retained execution missing")
                 })?;
@@ -158,10 +173,20 @@ impl AgentTransport for Backend {
             AgentRequest::Events { id, after } => {
                 assert_eq!(job.as_ref().unwrap().id, *id);
                 self.event_cursors.lock().unwrap().push(*after);
+                let mut events = self.events.lock().unwrap();
+                if job.as_ref().unwrap().state.is_terminal()
+                    && events.last().is_none_or(|event| event.sequence <= *after)
+                {
+                    if self.fail_before_output_ack.swap(false, Ordering::SeqCst) {
+                        return Err(uncertain());
+                    }
+                    events.clear();
+                    if self.lose_output_ack_reply.swap(false, Ordering::SeqCst) {
+                        return Err(uncertain());
+                    }
+                }
                 Ok(AgentResponse::Events(
-                    self.events
-                        .lock()
-                        .unwrap()
+                    events
                         .iter()
                         .filter(|e| e.sequence > *after)
                         .cloned()
@@ -487,6 +512,8 @@ async fn lost_restore_reply_reopens_the_same_target_and_maps_retained_events_and
             (1, eid, EventKind::Stdout)
         );
         w.store.cancel_execution(eid).await.unwrap();
+        b.fail_before_output_ack.store(true, Ordering::SeqCst);
+        b.lose_output_ack_reply.store(true, Ordering::SeqCst);
         step(&w, target).await.unwrap();
         assert_eq!(*b.cancellations.lock().unwrap(), vec![old.id]);
         let events = w.store.events(eid, 0).await.unwrap();
@@ -512,7 +539,66 @@ async fn lost_restore_reply_reopens_the_same_target_and_maps_retained_events_and
             ExecutionState::Cancelled
         );
         assert!(!w.store.execution(old.id).await.unwrap().cancel_requested);
-        assert_eq!(*b.event_cursors.lock().unwrap(), vec![1, 2]);
+        assert_eq!(*b.event_cursors.lock().unwrap(), vec![1, 2, 3]);
+        let inspections_before_ack = b.inspections.load(Ordering::SeqCst);
+        let published_events = serde_json::to_vec(&events).unwrap();
+        let published_result =
+            serde_json::to_vec(&w.store.execution(eid).await.unwrap().execution).unwrap();
+        let receipt = w.store.pending_output_acks(target).await.unwrap();
+        assert_eq!(receipt.len(), 1);
+        assert_eq!(
+            (
+                receipt[0].execution_id,
+                receipt[0].agent_id,
+                receipt[0].agent_cursor
+            ),
+            (eid, old.id, 3)
+        );
+        assert!(!b.events.lock().unwrap().is_empty());
+        let capture = CreateSnapshot {
+            kind: SnapshotKind::MemoryAndDisk,
+        };
+        assert_eq!(
+            w.store
+                .create_snapshot(&profile(), target, &capture, "capture-after-ack")
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidState
+        );
+        // Reopen after the terminal commit, then again after the guest released
+        // the data but before its reply reached the worker.
+        for lost_reply in [true, false] {
+            w.store.close().await;
+            let reopened = Store::open(&path).await.unwrap();
+            pools.lock().unwrap().push(reopened.clone());
+            w = worker(reopened, b.clone(), w.artifacts.clone());
+            step(&w, target).await.unwrap();
+            assert!(b.events.lock().unwrap().is_empty());
+            assert_eq!(
+                w.store
+                    .pending_output_acks(target)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                !lost_reply
+            );
+            assert_eq!(b.inspections.load(Ordering::SeqCst), inspections_before_ack);
+            assert_eq!(
+                serde_json::to_vec(&w.store.events(eid, 0).await.unwrap()).unwrap(),
+                published_events
+            );
+            assert_eq!(
+                serde_json::to_vec(&w.store.execution(eid).await.unwrap().execution).unwrap(),
+                published_result
+            );
+        }
+        assert_eq!(*b.event_cursors.lock().unwrap(), vec![1, 2, 3, 3, 3]);
+        assert_eq!(*b.cancellations.lock().unwrap(), vec![old.id]);
+        w.store
+            .create_snapshot(&profile(), target, &capture, "capture-after-ack")
+            .await
+            .unwrap();
         assert_eq!(b.starts.load(Ordering::SeqCst), 0);
     })
     .await;

@@ -358,7 +358,7 @@ async fn completed_finite_startup_is_historical_and_is_not_replayed_by_memory_co
         execution.exit_code = Some(0);
         execution.finished_at = Some(Utc::now());
         execution.cleanup = CleanupState::Complete;
-        store
+        let ack = store
             .persist_execution(
                 &execution,
                 &[ExecutionEvent {
@@ -369,6 +369,12 @@ async fn completed_finite_startup_is_historical_and_is_not_replayed_by_memory_co
                     data: serde_json::to_value(&execution).unwrap(),
                 }],
             )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((ack.agent_id, ack.agent_cursor), (execution.id, 2));
+        store
+            .confirm_output_ack(handle.sandbox_id, ack)
             .await
             .unwrap();
         let request = store.sandbox(handle.sandbox_id).await.unwrap().request;
@@ -430,7 +436,7 @@ async fn schema25_upgrade_preserves_fresh_uuids_and_original_v1_binding_hash() {
         let version=ready(&store).await;
         let value=store.create_template_allocation(version.pin.template,version.pin.version,&startup_profile(),"legacy25").await.unwrap();
         let original=value.startup.unwrap();
-        sqlx::raw_sql("CREATE TEMP TABLE kept_startup AS SELECT target_id,origin_target_id,version_id,execution_id,version_sha256,command_sha256,binding_sha256,dispatched,acknowledged,created_at FROM sandbox_startups;DROP TABLE sandbox_pool_slots;DROP TABLE sandbox_pools;DROP TABLE sandbox_batch_members;DROP TABLE sandbox_batches;DROP TRIGGER volume_snapshot_restore_lease_fence;DROP TRIGGER volume_snapshot_restore_source_fence;DROP TABLE volume_snapshot_restore_slots;DROP TABLE volume_snapshot_restorations;DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;DROP TRIGGER sandbox_startup_execution_identity;DROP TRIGGER sandbox_startup_execution_started;DROP TABLE sandbox_startups;").execute(&store.pool).await.unwrap();
+        sqlx::raw_sql("CREATE TEMP TABLE kept_startup AS SELECT target_id,origin_target_id,version_id,execution_id,version_sha256,command_sha256,binding_sha256,dispatched,acknowledged,created_at FROM sandbox_startups;DROP TABLE execution_output_acks;DROP TABLE sandbox_pool_slots;DROP TABLE sandbox_pools;DROP TABLE sandbox_batch_members;DROP TABLE sandbox_batches;DROP TRIGGER volume_snapshot_restore_lease_fence;DROP TRIGGER volume_snapshot_restore_source_fence;DROP TABLE volume_snapshot_restore_slots;DROP TABLE volume_snapshot_restorations;DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;DROP TRIGGER sandbox_startup_execution_identity;DROP TRIGGER sandbox_startup_execution_started;DROP TABLE sandbox_startups;").execute(&store.pool).await.unwrap();
         sqlx::raw_sql(include_str!("../../schema-v25.sql")).execute(&store.pool).await.unwrap();
         sqlx::raw_sql("INSERT INTO sandbox_startups SELECT * FROM kept_startup;DROP TABLE kept_startup;").execute(&store.pool).await.unwrap();
         store.close().await;

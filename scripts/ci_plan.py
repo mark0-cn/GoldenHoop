@@ -1,0 +1,237 @@
+"""Route GitHub Actions to a single catalog of test cases."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+
+from check import changed_paths, check_scope
+
+
+CATALOG_PATH = Path(__file__).with_name("ci_cases.json")
+BATCHES = ("checks", "guest", "package", "installed")
+PHASES = {
+    "weekly": {"runtime", "cluster", "weekly"},
+    "release": {"runtime", "cluster", "release"},
+    "audit": {"runtime", "cluster", "release", "weekly"},
+}
+# This group is fed by the same uploaded Kubernetes package build.
+PACKAGED_CLUSTER = {
+    "installed-foundation", "installed-gvisor", "installed-kata", "installed-firecracker",
+}
+ROUTING_INPUTS = {
+    ".github/workflows/stage-acceptance.yml", "scripts/ci_cases.json",
+    "scripts/ci_plan.py", "scripts/ci_evidence.py", "scripts/ci_guest_assets.sh",
+    ".github/actions/setup-runsc/action.yml",
+}
+
+
+def catalog():
+    rows = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    ids = {row["id"] for row in rows}
+    routes = {
+        "checks": {"software", "runtime", "firecracker", "images", "volumes", "cluster", "installation"},
+        "guest": {"guest"},
+        "package": {"installation"},
+        "installed": {"cluster", "installation", "volumes"},
+    }
+    if len(ids) != len(rows) or any(row["action"] not in routes.get(row["batch"], ()) for row in rows):
+        raise ValueError("CI case IDs must be unique and use a known action and runner group")
+    return rows
+
+
+def pull_request(paths):
+    software, lint = check_scope(paths)
+    chosen = set()
+    if software in {"all", "rust"}:
+        chosen.add("rust")
+    if software in {"all", "python"}:
+        chosen.add("python")
+    if software == "docs":
+        return software, lint, "pr", chosen
+
+    if any(p in ROUTING_INPUTS for p in paths):
+        return software, lint, "audit", chosen
+
+    for path in paths:
+        fixture = path.removeprefix("tests/")
+        specific = {
+            "firecracker_agent_task_contract.py": "kvm-agent",
+            "firecracker_template_catalog_contract.py": "template-catalog",
+            "firecracker_template_pins_contract.py": "template-pins",
+            "firecracker_template_allocation_contract.py": "template-allocation",
+            "firecracker_template_startup_contract.py": "template-startup",
+            "firecracker_rootfs_producer_contract.py": "rootfs-producer",
+            "firecracker_rootfs_inspector_parent_contract.py": "rootfs-inspector",
+            "firecracker_rootfs_coldboot_contract.py": "rootfs-coldboot",
+            "firecracker_rootfs_barrier_contract.py": "rootfs-barrier",
+            "firecracker_rootfs_prepared_contract.py": "rootfs-prepared",
+            "firecracker_rootfs_public_contract.py": "rootfs-public",
+            "firecracker_memory_prepared_contract.py": "memory-prepared",
+            "firecracker_memory_public_contract.py": "memory-public",
+            "firecracker_managed_restore_contract.py": "memory-restore",
+            "firecracker_restore_cut_contract.py": "memory-cut",
+            "firecracker_native_volume_contract.py": "volume-kvm",
+            "firecracker_install_mount_namespace.py": "namespace",
+            "firecracker_installed_upgrade_contract.py": "native-upgrade",
+            "sqlite_upgrade_preflight.py": "sqlite-upgrade",
+            "single_host_install_contract.py": "host-install",
+            "single_host_version_upgrade_contract.py": "host-upgrade",
+            "release_distribution.py": "host-release",
+            "native_volume_contract.py": "volume-backing",
+            "image_prepare_contract.py": "image-prepare",
+            "image_recovery_contract.py": "image-recovery",
+            "image_prepared_guest_contract.py": "image-boot",
+            "public_network_create_contract.py": "network-creation",
+            "firecracker_public_volume_contract.py": "volume-public",
+        }
+        if path.startswith("tests/") and fixture in specific:
+            chosen.add(specific[fixture])
+        elif path.startswith("crates/firecracker/") or fixture.startswith("firecracker_"):
+            chosen.update({"kvm-prerequisites", "kvm-core"})
+            if any(word in path for word in ("template", "rootfs", "prepared")):
+                chosen.update({"rootfs-prepared", "template-startup"})
+            if any(word in path for word in ("volume", "storage")):
+                chosen.add("volume-kvm")
+            if any(word in path for word in ("snapshot", "restore", "checkpoint")):
+                chosen.add("memory-restore")
+        elif path.startswith(("crates/credentials/", "tests/credential_", "tests/fixtures/credential_")):
+            chosen.add("network-credentials")
+        elif path.startswith(("crates/egress/", "crates/policy/", "tests/network_", "tests/fixtures/network.")):
+            chosen.add("network")
+        elif path.startswith(("crates/agent/", "images/kernel/", "tests/kernel_")):
+            chosen.add("agent-kernel")
+        elif path.startswith(("crates/docker/", "images/languages/", "tests/agent_", "tests/language_")):
+            chosen.add("agent")
+        elif path.startswith(("crates/images/", "crates/image-builder/", "tests/rootfs_", "tests/image_")):
+            chosen.update({"image-prepare", "rootfs-inspection"})
+        elif path.startswith("images/agent/"):
+            chosen.update({"agent-kernel", "network-creation", "image-boot"})
+        elif path.startswith(("images/microvm/", "crates/init/")):
+            chosen.update({"kvm-core", "rootfs-coldboot"})
+        elif path.startswith(("crates/kubernetes/", "images/kubernetes-guard/", "tests/kubernetes_")):
+            if "kata" in path:
+                chosen.add("kubernetes-kata-public")
+            elif "firecracker" in path:
+                chosen.add("kubernetes-firecracker-public")
+            elif "gvisor" in path or "csi" in path:
+                chosen.add("kubernetes-gvisor")
+            elif "install" in path or "bundle" in path:
+                chosen.update(PACKAGED_CLUSTER)
+            else:
+                chosen.update({"kubernetes-gvisor", "kubernetes-kata-public", "kubernetes-firecracker-public"})
+        elif path.startswith(("packaging/", "images/host/", "scripts/release_")):
+            chosen.add("host-install")
+            if "firecracker" in path:
+                chosen.update({"namespace", "native-install", "native-upgrade"})
+            if "kubernetes" in path:
+                chosen.update(PACKAGED_CLUSTER)
+            if "upgrade" in path or "releases.json" in path:
+                chosen.update({"host-upgrade", "sqlite-upgrade"})
+        elif "artifact" in path or path.startswith("tests/postgres_"):
+            chosen.add("storage-recovery" if "recovery" in path or "postgres" in path else "artifacts")
+        elif "sqlite" in path or "migration" in path:
+            chosen.add("sqlite-upgrade")
+            if "upgrade" in path or "migration" in path:
+                chosen.add("host-upgrade")
+        elif path.startswith(("crates/control/", "crates/worker/", "crates/client/", "crates/protocol/", "crates/cli/", "spec/")):
+            chosen.add("host-quickstart")
+        elif path.startswith(".github/actions/ci-"):
+            # A recipe change is validated against every case it can affect, including
+            # the release variants. No publishing jobs are available to PRs.
+            return software, lint, "audit", chosen
+        elif path == ".github/actions/setup-rust/action.yml" or path == "rust-toolchain.toml":
+            chosen.update({"host-quickstart", "kvm-prerequisites"})
+
+    return software, lint, "pr", squash_overlap(chosen)
+
+
+def squash_overlap(chosen):
+    chosen = set(chosen)
+    if "agent" in chosen:
+        chosen.discard("agent-kernel")
+    if {"network-credentials", "network-creation"} <= chosen:
+        chosen.add("network")
+    if "network" in chosen:
+        chosen -= {"network-credentials", "network-creation"}
+    if "rootfs-coldboot" in chosen:
+        chosen -= {"rootfs-producer", "rootfs-inspector"}
+    if "rootfs-inspector" in chosen:
+        chosen.discard("rootfs-producer")
+    if "volume-kvm" in chosen:
+        chosen.discard("volume-public")
+    if {"host-install", "host-upgrade"} <= chosen:
+        chosen.add("host-release")
+    if "host-release" in chosen:
+        chosen -= {"host-install", "host-upgrade"}
+    return chosen
+
+
+def select(profile, requested=(), software="all"):
+    rows = catalog()
+    requested = set(requested)
+    if requested - {row["case"] for row in rows}:
+        raise ValueError("unknown test case in CI plan")
+    if profile == "pr":
+        requested = squash_overlap(requested)
+        selected = [row for row in rows if row["case"] in requested]
+        if any(row["batch"] == "installed" for row in selected) and "kubernetes-package" not in requested:
+            selected.extend(row for row in rows if row["batch"] == "package")
+        for row in selected:
+            if row["case"] == "host-release":
+                row["params"].update(benchmark_samples=3, benchmark_concurrency=2)
+    elif profile in PHASES:
+        selected = [row for row in rows if row.get("phase") in PHASES[profile]]
+    else:
+        raise ValueError("unknown CI profile")
+    for row in selected:
+        if row["case"] == "python":
+            row["params"]["suite"] = software if profile == "pr" else "all"
+    return selected
+
+
+def output(name, value):
+    entry = f"{name}={value}\n"
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8", newline="\n") as f:
+            f.write(entry)
+    else:
+        print(entry, end="")
+
+
+def compact(value):
+    return json.dumps(value, separators=(",", ":"))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    pr = sub.add_parser("pr")
+    pr.add_argument("base")
+    pr.add_argument("head")
+    matrix = sub.add_parser("matrix")
+    matrix.add_argument("profile", choices=["pr", *PHASES])
+    matrix.add_argument("--cases", default="[]")
+    matrix.add_argument("--software", default="all", choices=["all", "rust", "python", "docs"])
+    args = parser.parse_args()
+    if args.cmd == "pr":
+        software, lint, profile, cases = pull_request(changed_paths(args.base, args.head))
+        output("suite", software)
+        output("workflows", str(lint).lower())
+        output("profile", profile)
+        output("cases", compact(sorted(cases)))
+        return
+    rows = select(args.profile, json.loads(args.cases), args.software)
+    if not rows:
+        raise SystemExit("CI plan selected no tests")
+    for batch in BATCHES:
+        # Start long installations and backend tests before the short cases
+        # take all slots in the matrix. This does not change the selected set.
+        jobs = sorted((r for r in rows if r["batch"] == batch), key=lambda r: -r["timeout"])
+        output(batch, compact(jobs))
+    output("profile", args.profile)
+    print("Selected tests:", ", ".join(row["id"] for row in rows))
+
+
+if __name__ == "__main__":
+    main()

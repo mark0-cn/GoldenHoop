@@ -968,13 +968,12 @@ impl FirecrackerDriver {
 }
 
 #[async_trait]
-impl RuntimeDriver for FirecrackerDriver {
+impl ManagedVolumeOps for FirecrackerDriver {
     async fn managed_volume_limits(
         &self,
     ) -> std::result::Result<goldenhoop_runtime::volumes::ManagedVolumeLimits, ApiError> {
         self.call(DriverCall::ManagedVolumeLimits).await
     }
-
     async fn managed_volume(
         &self,
         request: &goldenhoop_runtime::volumes::ManagedVolumeRequest,
@@ -1016,7 +1015,6 @@ impl RuntimeDriver for FirecrackerDriver {
             _ => Err(unavailable()),
         }
     }
-
     async fn observe_volume_mounts(
         &self,
         handle: &RuntimeHandle,
@@ -1050,7 +1048,6 @@ impl RuntimeDriver for FirecrackerDriver {
             })
             .collect()
     }
-
     async fn collect_volume_mount(
         &self,
         attachment: &goldenhoop_runtime::volumes::ManagedVolumeAttachment,
@@ -1074,10 +1071,10 @@ impl RuntimeDriver for FirecrackerDriver {
             attachment, true, receipt,
         )
     }
+}
 
-    fn supports_rootfs_pins(&self) -> bool {
-        self.supports_rootfs_capture()
-    }
+#[async_trait]
+impl RootfsPinOps for FirecrackerDriver {
     fn validate_rootfs_pin(&self, request: &RootfsPinRequest) -> std::result::Result<(), ApiError> {
         super::rootfs_pins::validate_defaults(&self.cfg, request)
     }
@@ -1122,48 +1119,10 @@ impl RuntimeDriver for FirecrackerDriver {
             .await?;
         super::rootfs_pins::project(&self.cfg, request, super::rootfs_pins::Action::Close, value)
     }
-    fn supports_rootfs_restore(&self) -> bool {
-        self.supports_rootfs_capture()
-    }
-    fn validate_rootfs_restore(
-        &self,
-        request: &RootfsRestoreRequest,
-    ) -> std::result::Result<(), ApiError> {
-        super::rootfs_snapshots::restore_request(&self.cfg, request).map(|_| ())
-    }
-    async fn restore_rootfs(
-        &self,
-        request: &RootfsRestoreRequest,
-    ) -> std::result::Result<RootfsRestoreObservation, ApiError> {
-        let boot = super::rootfs_snapshots::restore_request(&self.cfg, request)?;
-        let handle: RuntimeHandle = self
-            .call(DriverCall::RootfsBoot {
-                boot: Box::new(boot.clone()),
-            })
-            .await?;
-        let value = self
-            .call(DriverCall::RootfsBootObservation {
-                boot: Box::new(boot),
-            })
-            .await?;
-        super::rootfs_snapshots::project_restore(&self.cfg, request, &handle, value)
-    }
-    async fn collect_rootfs_restore(
-        &self,
-        request: &RootfsRestoreRequest,
-    ) -> std::result::Result<(), ApiError> {
-        let boot = super::rootfs_snapshots::restore_request(&self.cfg, request)?;
-        self.call(DriverCall::RootfsBootCollect {
-            boot: Box::new(boot),
-        })
-        .await
-    }
-    fn supports_rootfs_capture(&self) -> bool {
-        self.cfg
-            .rootfs
-            .as_ref()
-            .is_some_and(|p| p.inspector_image.is_some())
-    }
+}
+
+#[async_trait]
+impl RootfsCaptureOps for FirecrackerDriver {
     fn validate_rootfs_capture(
         &self,
         request: &RootfsCaptureRequest,
@@ -1247,32 +1206,47 @@ impl RuntimeDriver for FirecrackerDriver {
             }
         }
     }
-    fn supports_memory_restore(&self) -> bool {
-        self.cfg.checkpoints.is_some()
-    }
-    fn validate_memory_restore(
+}
+
+#[async_trait]
+impl RootfsRestoreOps for FirecrackerDriver {
+    fn validate_rootfs_restore(
         &self,
-        request: &MemoryRestoreRequest,
+        request: &RootfsRestoreRequest,
     ) -> std::result::Result<(), ApiError> {
-        super::snapshots::restore_request(&self.cfg, request).map(|_| ())
+        super::rootfs_snapshots::restore_request(&self.cfg, request).map(|_| ())
     }
-    async fn restore_memory(
+    async fn restore_rootfs(
         &self,
-        request: &MemoryRestoreRequest,
-    ) -> std::result::Result<RuntimeHandle, ApiError> {
-        self.checkpoint_restore(&super::snapshots::restore_request(&self.cfg, request)?)
-            .await
+        request: &RootfsRestoreRequest,
+    ) -> std::result::Result<RootfsRestoreObservation, ApiError> {
+        let boot = super::rootfs_snapshots::restore_request(&self.cfg, request)?;
+        let handle: RuntimeHandle = self
+            .call(DriverCall::RootfsBoot {
+                boot: Box::new(boot.clone()),
+            })
+            .await?;
+        let value = self
+            .call(DriverCall::RootfsBootObservation {
+                boot: Box::new(boot),
+            })
+            .await?;
+        super::rootfs_snapshots::project_restore(&self.cfg, request, &handle, value)
     }
-    async fn collect_memory_restore(
+    async fn collect_rootfs_restore(
         &self,
-        request: &MemoryRestoreRequest,
+        request: &RootfsRestoreRequest,
     ) -> std::result::Result<(), ApiError> {
-        self.checkpoint_restore_collect(&super::snapshots::restore_request(&self.cfg, request)?)
-            .await
+        let boot = super::rootfs_snapshots::restore_request(&self.cfg, request)?;
+        self.call(DriverCall::RootfsBootCollect {
+            boot: Box::new(boot),
+        })
+        .await
     }
-    fn supports_memory_capture(&self) -> bool {
-        self.cfg.checkpoints.is_some()
-    }
+}
+
+#[async_trait]
+impl MemoryCaptureOps for FirecrackerDriver {
     fn validate_memory_capture(
         &self,
         request: &MemoryCaptureRequest,
@@ -1324,6 +1298,50 @@ impl RuntimeDriver for FirecrackerDriver {
         };
         super::snapshots::project(&self.cfg, request, value)
     }
+}
+
+#[async_trait]
+impl MemoryRestoreOps for FirecrackerDriver {
+    fn validate_memory_restore(
+        &self,
+        request: &MemoryRestoreRequest,
+    ) -> std::result::Result<(), ApiError> {
+        super::snapshots::restore_request(&self.cfg, request).map(|_| ())
+    }
+    async fn restore_memory(
+        &self,
+        request: &MemoryRestoreRequest,
+    ) -> std::result::Result<RuntimeHandle, ApiError> {
+        self.checkpoint_restore(&super::snapshots::restore_request(&self.cfg, request)?)
+            .await
+    }
+    async fn collect_memory_restore(
+        &self,
+        request: &MemoryRestoreRequest,
+    ) -> std::result::Result<(), ApiError> {
+        self.checkpoint_restore_collect(&super::snapshots::restore_request(&self.cfg, request)?)
+            .await
+    }
+}
+
+#[async_trait]
+impl RuntimeDriver for FirecrackerDriver {
+    fn operations(&self) -> RuntimeOperations<'_> {
+        let rootfs = self
+            .cfg
+            .rootfs
+            .as_ref()
+            .is_some_and(|config| config.inspector_image.is_some());
+        RuntimeOperations {
+            managed_volumes: self.cfg.native_volumes.is_some().then_some(self),
+            rootfs_pins: rootfs.then_some(self),
+            rootfs_capture: rootfs.then_some(self),
+            rootfs_restore: rootfs.then_some(self),
+            memory_capture: self.cfg.checkpoints.is_some().then_some(self),
+            memory_restore: self.cfg.checkpoints.is_some().then_some(self),
+        }
+    }
+
     async fn probe(&self) -> RuntimeProfile {
         let result: std::result::Result<RuntimeProfile, ApiError> =
             self.call(DriverCall::Probe).await;
