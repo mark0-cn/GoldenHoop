@@ -2,6 +2,10 @@ name: Installed Linux API and gVisor worker
 on:
   workflow_dispatch:
     inputs:
+      release_distribution:
+        description: Run the clean release and SDK check without the combined stage
+        type: boolean
+        default: false
       benchmark_samples:
         description: Measured attempts per serial and concurrent group
         type: number
@@ -161,6 +165,27 @@ jobs:
             --scratch "$GH_HOST_SCRATCH" --baseline-binary "$GH_HOST_SCRATCH/baseline-goldenhoopd" \
             --baseline-source "$GH_HOST_BASELINE" --baseline-sha256 "$GH_HOST_BASELINE_SHA256" \
             --output "$PWD/evidence/single-host-version-upgrade.json"
+      - name: Inventory the exact tested agent image
+        if: inputs.release_acceptance || inputs.release_distribution
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          image: ${{ env.GH_HOST_IMAGE }}
+          format: spdx-json
+          syft-version: v1.57.2
+          output-file: ${{ env.GH_HOST_SCRATCH }}/agent.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Cold install the release assets and check previous and current SDKs
+        if: inputs.release_acceptance || inputs.release_distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B tests/release_distribution.py \
+            --bundle "$GH_HOST_SCRATCH/verified" --scratch "$GH_HOST_SCRATCH" \
+            --host-archive "$PWD/evidence/goldenhoop-host-linux-amd64.tar.gz" \
+            --image-sbom "$GH_HOST_SCRATCH/agent.spdx.json" \
+            --output "$PWD/evidence/distribution" --tag "$GH_HOST_IMAGE" --owner "$GH_HOST_OWNER" \
+            --revision "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
       - name: Restore the original engine config and remove owned staging and image
         if: always() && env.GH_HOST_SCRATCH != ''
         shell: bash
@@ -239,3 +264,10 @@ jobs:
           name: goldenhoop-host-linux-amd64-candidate
           path: evidence/goldenhoop-host-linux-amd64.tar.gz*
           if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: success() && (inputs.release_acceptance || inputs.release_distribution)
+        with:
+          name: goldenhoop-distribution-candidate
+          path: evidence/distribution/*
+          if-no-files-found: error
+          compression-level: 0

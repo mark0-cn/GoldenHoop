@@ -13,6 +13,7 @@ from uuid import UUID
 import nvidia_stage_report as nvidia
 
 import m6_release as release
+import release_distribution as distribution
 
 
 MILESTONE_RECEIPTS = Path(__file__).resolve().parent / "fixtures" / "milestone-receipts"
@@ -72,12 +73,14 @@ class GitHubFixture:
 
 
 class ReleasePromotion(unittest.TestCase):
-    def prepare_fixture(self, root, version="0.1.0-alpha.1"):
+    def prepare_fixture(self, root, version="0.1.0-alpha.1", ship_sdks=False):
         repo, incoming = root / "checkout", root / "incoming"
         for folder in (repo, incoming):
             folder.mkdir()
         files = {"Cargo.toml": f'[workspace.package]\nversion = "{version}"\n'.encode(),
                  f"docs/releases/{version}.md": b"# Release notes for fixture\n"}
+        if ship_sdks:
+            files["Cargo.toml"] += b"\n[workspace.metadata.goldenhoop]\ndistribution = 2\n"
         for assets, _ in release.PACKAGE_SPECS.values():
             files.update({path: (path + "\n").encode() for path in assets.values()})
         if nvidia.needs_nvidia(version):
@@ -129,11 +132,54 @@ class ReleasePromotion(unittest.TestCase):
         receipt = {"source_commit": revision, "release_version": version, "run_id": "71", "run_attempt": "2",
                    "result": "passed", "failures": [], "jobs": dict.fromkeys(release.JOBS, "success"),
                    "archives": packages, "reports": claims}
+        if ship_sdks:
+            root = incoming / distribution.ARTIFACT
+            root.mkdir()
+            assets = distribution.files(version)
+            for name in assets:
+                item = root / name
+                if name.endswith(".spdx.json"):
+                    snapshot(item, {"spdxVersion": "SPDX-2.3", "packages": [{"name": "fixture"}]})
+                else:
+                    item.write_bytes((name + "\n").encode())
+            snapshot(root / distribution.RECEIPT, {
+                "format": 1, "source_commit": revision, "version": version,
+                "run_id": "71", "run_attempt": "2",
+                "host_archive_sha256": packages[release.HOST]["sha256"],
+                "previous_sdk_source": distribution.PREVIOUS, "profile": "local-runc-dev",
+                "cleanup": "complete", "image_id": "sha256:" + "d" * 64,
+                "clients": ["python_previous", "python_candidate", "rust_previous", "rust_candidate"],
+                "files": {name: release.disk_sha(root / name) for name in assets},
+            })
+            receipt["distribution_sha256"] = release.disk_sha(root / distribution.RECEIPT)
+            index["artifacts"][distribution.ARTIFACT] = {"id": 555, "sha256": "5" * 64}
         path = incoming / "m6-stage-report.zip"
         with zipfile.ZipFile(path, "w") as archive:
             archive.writestr(release.STAGE_REPORT, json.dumps(receipt))
         index["artifacts"]["m6-stage-report"]["sha256"] = release.disk_sha(path)
         return repo, incoming, index
+
+    def test_distribution_binds_the_exact_cold_install_to_promotion(self):
+        with tempfile.TemporaryDirectory(prefix="gh-distribution-contract-") as folder:
+            root = Path(folder)
+            version = "0.1.0-alpha.2"
+            repo, incoming, index = self.prepare_fixture(root, version, ship_sdks=True)
+            output = root / "release"
+            digest = release.prepare(repo, incoming, index, output)
+            manifest, assets = release.load_payload(output, index["source_commit"], index["repository"], digest)
+            self.assertEqual(manifest["format"], 2)
+            self.assertEqual(set(assets), release.required_assets(version, True)[1])
+
+            bundle = incoming / distribution.ARTIFACT
+            changed = bundle / distribution.wheel(version)
+            changed.write_bytes(b"new wheel bytes")
+            cut = bundle / distribution.RECEIPT
+            spoofed = json.loads(cut.read_bytes())
+            spoofed["files"][changed.name] = release.disk_sha(changed)
+            snapshot(cut, spoofed)
+            with self.assertRaisesRegex(ValueError, "differs from the combined stage report"):
+                release.prepare(repo, incoming, index, root / "spoofed")
+            self.assertFalse((root / "spoofed").exists())
 
     def test_exact_archive_and_benchmark_are_promoted_after_draft_readback(self):
         with tempfile.TemporaryDirectory(prefix="gh-release-contract-") as folder:

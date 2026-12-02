@@ -1,4 +1,5 @@
 name: Stage acceptance
+run-name: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.milestone == 'm6' && inputs.publish_alpha && 'M6 acceptance and Alpha publication' || 'Stage acceptance' }}
 on:
   workflow_dispatch:
     inputs:
@@ -7,6 +8,10 @@ on:
         description: Stage to validate on this source revision
         options: [m4, m5, m6]
         default: m4
+      publish_alpha:
+        type: boolean
+        description: Publish this Alpha only if the complete M6 run passes on main
+        default: false
   workflow_call:
     inputs:
       milestone:
