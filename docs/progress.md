@@ -4,6 +4,11 @@ The public release is [v0.1.0-alpha.1](https://github.com/mark0-cn/GoldenHoop/re
 Use the [quickstart](quickstart.md) to try it, or check the
 [runtime matrix](runtime-capabilities.md) before deploying it on Linux x86-64.
 
+The Alpha 2 candidate adds a [tested-distribution gate](development/release.md#sdk-and-agent-packages)
+for the prebuilt agent and SDK packages. Cargo's standalone package verification
+and the release verifier's mismatched-distribution rejection tests pass.
+The combined stage verifies the exact candidate before publication.
+
 | Area | Latest stage result |
 | --- | --- |
 | Local workloads | [M3](https://github.com/mark0-cn/GoldenHoop/blob/d22cdb990116217247ffe43b8f883a42a0ccce6b/docs/evidence/m3-native-45839996451-archive.json) passed the tested Docker runc and gVisor profiles and S3-compatible storage contracts. |

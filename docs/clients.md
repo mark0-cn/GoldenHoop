@@ -1,5 +1,15 @@
 # Clients and command line
 
+## Compatibility
+
+For an Alpha update, preserve the previous public SDK's core `/v1` flow:
+authentication, sandbox creation, command execution, file round trip and
+confirmed cleanup. The release check exercises the previous public Python
+and Rust SDKs against the candidate service. New optional capabilities
+require profile discovery. Keep existing request defaults, idempotency
+semantics and response variants used by published clients; announce any
+planned incompatible change in the release notes with a migration path.
+
 Clients use the GoldenHoop REST API; they do not need access to Docker. Configure a loopback HTTP endpoint or an HTTPS endpoint behind the deployment's TLS proxy. Embedded URL credentials, remote plaintext HTTP, redirects and implicit environment proxies are refused. Tokens are supplied in the Authorization header.
 
 To connect to an existing service, use its API URL and the token issued

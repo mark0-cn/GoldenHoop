@@ -1,5 +1,6 @@
 [package]
 name = "goldenhoop-protocol"
+description = "Wire models for the GoldenHoop sandbox API"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

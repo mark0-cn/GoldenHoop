@@ -1,5 +1,27 @@
 # Runtime diagnostics
 
+## Check an installation
+
+With an Alpha 2 or newer CLI, run `goldenhoop doctor` with a read key that
+can list sandboxes. The result
+reports the API's worker registration, the number of sandboxes scanned,
+and a cursor for the next page. If the worker is unavailable, inspect the
+worker service logs and its database connection before retrying a create.
+
+- For a failed create, use the original IDs printed by the CLI:
+  `goldenhoop doctor --sandbox ID --operation OPERATION_ID`.
+  Check the operation state and error code; a retry uses the original
+  idempotency key. With a resource-scoped key, name its sandbox explicitly.
+- For collection, look at `cleanup`. `cleanup_unknown` requires an actual
+  runtime observation. `cleanup_observation_stale` means the sandbox is
+  retiring and its last observation is at least `--stale-seconds` old
+  (default 300); that age is not the time spent in cleanup.
+  Leave the worker and store in place until the original resources are
+  confirmed absent. A missing observation is reported separately.
+
+The command is read only. An empty page or a successful command exit does
+not prove the installation is healthy or that other pages are clean.
+
 `GET /v1/sandboxes/{id}/diagnostics` returns the durable sandbox record together with a fresh worker observation. The Rust/Python SDKs provide `diagnostics(id)`; the CLI provides `goldenhoop diagnostics <uuid>`. Authentication and ownership checks also apply to diagnostics. The API does not open a Docker connection.
 
 `runtime` is null only after the worker confirms that no owned runtime exists. A stale/unreachable worker returns BackendUnavailable; it does not return a zero resource sample or claim the sandbox is gone. Runtime inspection and usage collection have separate timestamps because they are separate observations.

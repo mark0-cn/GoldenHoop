@@ -29,6 +29,8 @@ jobs:
     permissions:
       actions: read
       contents: read
+      id-token: write
+      attestations: write
     outputs:
       manifest_sha256: ${{ steps.prepare.outputs.manifest_sha256 }}
     steps:
@@ -71,6 +73,15 @@ jobs:
         run: |
           python3 -B tests/m6_release.py prepare --incoming "$GH_RELEASE_ROOT/incoming" \
             --index "$GH_RELEASE_ROOT/index.json" --output "$GH_RELEASE_ROOT/verified" >> "$GITHUB_OUTPUT"
+      - name: Attest the exact release assets after stage verification
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: |
+            ${{ steps.directory.outputs.path }}/verified/goldenhoop-*.tar.gz
+            ${{ steps.directory.outputs.path }}/verified/*.whl
+            ${{ steps.directory.outputs.path }}/verified/*.crate
+            ${{ steps.directory.outputs.path }}/verified/*.spdx.json
+            ${{ steps.directory.outputs.path }}/verified/GOLDENHOOP-RELEASE.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: goldenhoop-linux-release-verified

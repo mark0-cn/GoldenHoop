@@ -372,7 +372,8 @@ def verify(repo, revision, receipts, jobs, download, run_id, attempt):
     actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True, timeout=30).strip()
     require(actual == revision, "verifier checkout differs from release revision")
     source = subprocess.check_output(["git", "show", f"{revision}:Cargo.toml"], cwd=repo, timeout=20)
-    version = tomllib.loads(source.decode())["workspace"]["package"]["version"]
+    workspace = tomllib.loads(source.decode())["workspace"]
+    version = workspace["package"]["version"]
     failed, archives, claims, inputs = [], {}, {}, {}
     result = {"release_version": version, "source_commit": revision, "run_id": run_id, "run_attempt": attempt,
               "result": "failed", "jobs": {name: jobs.get(name, {}).get("result", "missing") for name in sorted(JOBS)},
@@ -436,6 +437,15 @@ def verify(repo, revision, receipts, jobs, download, run_id, attempt):
         else:
             result["archives"][name] = {"filename": archive.filename, "sha256": archive.sha256,
                                         "files_sha256": archive.files}
+    if workspace.get("metadata", {}).get("goldenhoop", {}).get("distribution") == 2:
+        from release_distribution import ARTIFACT, RECEIPT, read_receipt
+
+        try:
+            root = receipts / ARTIFACT
+            read_receipt(root, version, revision, run_id, attempt, archives[HOST].sha256)
+            result["distribution_sha256"] = disk_sha(root / RECEIPT)
+        except (KeyError, TypeError, ValueError, OSError) as error:
+            failed.append(f"release distribution: {error}")
     if not failed:
         result["result"] = "passed"
     return result
@@ -451,6 +461,9 @@ def main():
         if args.receipts or args.output:
             parser.error("--artifact-pattern cannot be combined with verification")
         names = {artifact for artifact, _, _ in REPORTS.values()} | {HOST + "-candidate", KUBE + "-candidate"}
+        from release_distribution import ARTIFACT
+
+        names.add(ARTIFACT)
         print("pattern=@(" + "|".join(sorted(names)) + ")")
         return 0
     if not args.receipts or not args.output:
