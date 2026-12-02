@@ -11,8 +11,11 @@
 
 A newer update to the same PR supersedes the running checks for its older
 commit. Merging a checked PR into `main` does not launch a second test run.
-For Dependabot, use the same PR gate; obtain focused validation for major
-Actions updates and runtime base image changes before merging.
+The same PR gate applies to Dependabot. Auto-merge is limited to a single
+verified patch to `clap` (`Cargo.lock`) or `httpx` (the Python SDK manifest).
+Other changes require review. Run the affected focused check for updates
+to CI actions or runtime base images. Update the [Rust toolchain pin](../../rust-toolchain.toml)
+and its two pinned Docker build images in the same PR when changing the compiler.
 
 In GitHub Actions, select [**Focused checks**](../../.github/workflows/focused-checks.yml),
 pick a branch and area, then set a case if needed. The first case in each row
@@ -24,14 +27,14 @@ focused run; other areas and cases can run independently.
 | `software` | `rust`, `python` |
 | `agent` | `full`, `kernel` |
 | `network` | `full`, `creation`, `credentials` |
-| `storage` | `artifacts` |
+| `storage` | `artifacts`, `recovery` |
 | `firecracker` | `core` (boot, driver, lifecycle, recovery and checkpoint), `prerequisites`, `agent`, `restore`, `restore-cut`, `memory-public`, `memory-prepared` |
 | `image` | `prepare`, `recovery`, `boot`, `placement` |
 | `rootfs` | `inspection`, `barrier`, `producer`, `inspector`, `coldboot`, `public`, `prepared` |
 | `template` | `catalog`, `pins`, `allocation`, `startup` |
 | `volume` | `kvm`, `public`, `format`, `backing`, `aliases` |
 | `kubernetes` | `gvisor`, `gvisor-volumes`, `kata`, `kata-public`, `firecracker`, `firecracker-public`, `install` |
-| `host` | `install`, `release`, `upgrade` |
+| `host` | `install`, `release`, `upgrade`, `published` (public Python, Rust and CLI Quickstart) |
 | `firecracker-install` | `volumes`, `upgrade`, `namespace`, `packaged` |
 | `sqlite` | `upgrade` |
 
@@ -64,7 +67,7 @@ attempts, stale source and unconfirmed collection fail the gate.
 | M3 | The tested Linux Docker runc-development and gVisor, policy and credential enforcement, and S3 baselines; seven jobs and 63 source-verified reports. | [Combined run](https://github.com/mark0-cn/GoldenHoop/actions/runs/45839996451) · [report](https://github.com/mark0-cn/GoldenHoop/blob/d22cdb990116217247ffe43b8f883a42a0ccce6b/docs/evidence/m3-native-45839996451-archive.json) · [summary](https://github.com/mark0-cn/GoldenHoop/blob/d22cdb990116217247ffe43b8f883a42a0ccce6b/docs/evidence/m3-stage-acceptance-final-summary.json) |
 | M4 | 28 required jobs and 91 reports. Real KVM guest and lifecycle recovery, prepared images, memory/rootfs, templates and volume capture/restore with retained runtime, network and S3 checks. | [Combined report](https://github.com/mark0-cn/GoldenHoop/blob/d22cdb990116217247ffe43b8f883a42a0ccce6b/docs/evidence/m4-stage-46451195398-report.json) · [verifier](../../tests/m4_stage_report.py) |
 | M5 | Retained M4 plus actual cluster reports: gVisor public lifecycle and CSI, Kata QEMU, and private plus public Firecracker node paths. | [Verified report fixture](../../tests/fixtures/milestone-receipts/m5-stage-46636319506-verified.json) · [verifier](../../tests/m5_stage_report.py) |
-| M6 | Packaged runtime, installation, upgrade and benchmark checks. The published Alpha contains the accepted packages from an earlier candidate. | [Candidate run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46766771277) · [published Alpha report](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-alpha.1/m6-stage-report.json) |
+| M6 | Packaged runtime, installation, upgrade, SDK compatibility and benchmark checks for Alpha 2. | [Candidate run](https://github.com/mark0-cn/GoldenHoop/actions/runs/46806726710) · [published report](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-alpha.2/m6-stage-report.json) |
 
 The [roadmap](../roadmap.md) defines the complete scope. The
 [runtime matrix](../runtime-capabilities.md) distinguishes platform tests

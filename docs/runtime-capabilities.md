@@ -2,7 +2,7 @@
 
 Start with [runtime selection](choose-runtime.md) if you need to decide
 what to install. This reference describes the tested Linux x86-64
-configurations; see the [Alpha release notes](releases/0.1.0-alpha.1.md)
+configurations; see the [Alpha release notes](releases/0.1.0-alpha.2.md)
 for the published bundle. Check the actual [profile API](control.md#rest-surface)
 for an installation's availability and enabled features. A failed,
 skipped, or unexecuted probe leaves the profile or feature unavailable or

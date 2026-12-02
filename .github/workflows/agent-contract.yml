@@ -39,9 +39,7 @@ jobs:
       - name: Exercise the actual runtime
         if: ${{ !inputs.kernel_only }}
         run: python3 -B tests/agent_contract.py --runtime ${{ matrix.runtime }} --output evidence/agent-${{ matrix.runtime }}.json
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: "1.99.1"
+      - uses: ./.github/actions/setup-rust
         if: ${{ !inputs.kernel_only }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: ${{ !inputs.kernel_only }}

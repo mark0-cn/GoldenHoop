@@ -2,6 +2,9 @@ name: Installed Linux API and gVisor worker
 on:
   workflow_call:
     inputs:
+      published_quickstart:
+        type: boolean
+        default: false
       release_distribution:
         type: boolean
         default: false
@@ -27,14 +30,12 @@ env:
   GH_HOST_BASELINE: dc4a263a4be00a7456a02911f14e927c36972f9a
 jobs:
   installed:
+    if: ${{ !inputs.published_quickstart }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.release_acceptance && 95 || inputs.installed_upgrade && 75 || 55 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: "1.99.1"
-          components: clippy
+      - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
@@ -256,3 +257,15 @@ jobs:
           path: evidence/distribution/*
           if-no-files-found: error
           compression-level: 0
+  published:
+    name: Run the public Quickstart with released packages
+    if: inputs.published_quickstart
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+      - name: Run the Python, Rust and CLI examples without building an agent
+        run: python3 -B scripts/check.py published-quickstart

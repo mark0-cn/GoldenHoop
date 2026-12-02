@@ -18,7 +18,7 @@ and local artifact storage.
 ## Install and configure
 
 Download `goldenhoop-host-linux-amd64.tar.gz` and its `.sha256` file from
-the [release](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.1).
+the [release](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.2).
 Follow the [download and checksum steps](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/quickstart.md#1-get-the-release-and-build-its-agent-image),
 then run the following from the freshly extracted bundle directory. For an
 existing installation, use the [offline upgrade procedure](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/single-host-upgrade.md).

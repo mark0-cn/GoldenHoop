@@ -28,7 +28,8 @@ for that installation; see [runtime selection](choose-runtime.md).
 The [Rust Quick Start](quickstart-rust.md) includes a complete Cargo project
 that runs against the local demo. The client reexports the protocol models.
 
-Add `goldenhoop-client` from the GoldenHoop checkout that matches your service.
+Install `goldenhoop-client` from the [published Cargo packages](quickstart-rust.md#create-the-cargo-project)
+for the version your service runs.
 
 ```rust,no_run
 use goldenhoop_client::{Client, CommandSpec, CreateSandbox};
@@ -67,7 +68,7 @@ For direct streaming use `with contextlib.closing(client.events(id)) as events` 
 
 ## CLI
 
-Use `bin/goldenhoop` from the [Linux release bundle](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.1), build with `cargo build -p goldenhoop-cli`, or install with `cargo install --path crates/cli`. Set `GOLDENHOOP_API_TOKEN` and optionally `GOLDENHOOP_ENDPOINT` in the client environment.
+Use `bin/goldenhoop` from the [Linux release bundle](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-alpha.2), build with `cargo build -p goldenhoop-cli`, or install with `cargo install --path crates/cli`. Set `GOLDENHOOP_API_TOKEN` and optionally `GOLDENHOOP_ENDPOINT` in the client environment.
 
 ```text
 goldenhoop profiles

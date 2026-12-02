@@ -1,0 +1,99 @@
+name: Publish the accepted Python SDK
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Already published GoldenHoop release tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  attestations: read
+
+concurrency:
+  group: goldenhoop-python-sdk-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'mark0-cn/GoldenHoop' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      contents: read
+      attestations: read
+      id-token: write
+    steps:
+      - name: Verify the published wheel and check for an existing upload
+        id: verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
+          scratch=$(mktemp -d "$GITHUB_WORKSPACE/.gh-pypi.XXXXXXXX")
+          echo "GH_PYPI_SCRATCH=$scratch" >> "$GITHUB_ENV"
+          mkdir "$scratch/dist"
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft | grep -Fx false
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$scratch" \
+            --pattern GOLDENHOOP-RELEASE.json --pattern 'goldenhoop-*.whl'
+          manifest="$scratch/GOLDENHOOP-RELEASE.json"
+          revision=$(jq -er --arg tag "$RELEASE_TAG" --arg repo "$GITHUB_REPOSITORY" \
+            'select(.format == 2 and .tag == $tag and .repository == $repo) | .source_commit' "$manifest")
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq '.object | select(.type == "commit") | .sha')" = "$revision"
+          gh attestation verify "$manifest" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-linux.yml" \
+            --source-ref refs/heads/main --source-digest "$revision"
+          shopt -s nullglob
+          wheels=("$scratch"/goldenhoop-*.whl)
+          test "${#wheels[@]}" = 1
+          filename=${wheels[0]##*/}
+          [[ "$filename" =~ ^goldenhoop-([0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?)-py3-none-any\.whl$ ]]
+          version=${BASH_REMATCH[1]}
+          hash=$(jq -er --arg name "$filename" '.files[$name].sha256 | select(test("^[a-f0-9]{64}$"))' "$manifest")
+          printf '%s  %s\n' "$hash" "${wheels[0]}" | sha256sum --check
+          status=$(curl --silent --show-error --retry 3 --max-time 20 \
+            --output "$scratch/pypi.json" --write-out '%{http_code}' "https://pypi.org/pypi/goldenhoop/$version/json")
+          case "$status" in
+            200)
+              jq -e --arg file "$filename" --arg hash "$hash" \
+                'any(.urls[]; .filename == $file and .digests.sha256 == $hash and .yanked == false)' "$scratch/pypi.json"
+              echo "The matching wheel is already on PyPI."
+              ;;
+            404)
+              mv -- "${wheels[0]}" "$scratch/dist/"
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *) echo "PyPI returned HTTP $status" >&2; exit 1 ;;
+          esac
+          printf 'version=%s\nfilename=%s\nsha256=%s\npackages=%s/dist/\n' \
+            "$version" "$filename" "$hash" "${scratch##*/}" >> "$GITHUB_OUTPUT"
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        if: steps.verify.outputs.publish == 'true'
+        with:
+          packages-dir: ${{ steps.verify.outputs.packages }}
+      - name: Verify the public PyPI wheel
+        shell: bash
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
+          FILE: ${{ steps.verify.outputs.filename }}
+          DIGEST: ${{ steps.verify.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --retry 4 --retry-all-errors --max-time 20 "https://pypi.org/pypi/goldenhoop/$VERSION/json" |
+            jq -e --arg file "$FILE" --arg hash "$DIGEST" \
+              'any(.urls[]; .filename == $file and .digests.sha256 == $hash and .yanked == false)'
+          printf 'Verified PyPI wheel: `%s`\n' "$FILE" >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove staging files
+        if: always() && env.GH_PYPI_SCRATCH != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=$(realpath -- "$GH_PYPI_SCRATCH")
+          [[ "$scratch" == "$(realpath -- "$GITHUB_WORKSPACE")"/.gh-pypi.???????? && ! -L "$GH_PYPI_SCRATCH" ]]
+          rm -rf -- "$scratch"

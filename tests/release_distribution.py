@@ -3,6 +3,7 @@ import argparse
 from contextlib import ExitStack
 from datetime import datetime, timezone
 import gzip
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -27,9 +28,31 @@ IMAGE = "goldenhoop-agent-linux-amd64.tar.gz"
 IMAGE_SBOM = "goldenhoop-agent.spdx.json"
 BUILD_SBOM = "goldenhoop-build-inputs.spdx.json"
 SDK_CRATES = ("goldenhoop-protocol", "goldenhoop-policy", "goldenhoop-credentials", "goldenhoop-client")
-PREVIOUS = "9d2fcce12ef77815e62173f54e6a191328b18fa3"
 CONTENT_ID = re.compile(r"sha256:[a-f0-9]{64}")
 SHA = re.compile(r"[a-f0-9]{40}")
+REPOSITORY = Path(__file__).resolve().parents[1]
+
+
+def release_order(version):
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.([1-9][0-9]*))?", version)
+    require(match, "invalid compatibility release version")
+    return (*map(int, match.group(1, 2, 3)), {"alpha": 0, "beta": 1, "rc": 2, None: 3}[match[4]],
+            int(match[5] or 0))
+
+
+def compatibility_baseline(version, repo=REPOSITORY):
+    published = json.loads((repo / "packaging/releases.json").read_bytes())["published"]
+    ordered = [release_order(entry["version"]) for entry in published]
+    candidate = release_order(version)
+    require(ordered == sorted(set(ordered)), "published release history must be unique and sorted")
+    for index, entry in enumerate(published):
+        require(SHA.fullmatch(entry["source_commit"])
+                and (re.fullmatch(r"[a-f0-9]{64}", entry.get("manifest_sha256", ""))
+                     or (index == 0 and entry["version"] == "0.1.0-alpha.1" and "manifest_sha256" not in entry)),
+                "invalid published release identity")
+    older = [entry for entry, order in zip(published, ordered, strict=True) if order < candidate]
+    require(older, "no prior published SDK baseline")
+    return older[-1]
 
 
 def run(*args, **kwargs):
@@ -94,7 +117,8 @@ def read_receipt(path, version, revision, run_id, attempt, host_sha):
     data = json.loads(receipt.read_bytes())
     expected = {"format": 1, "source_commit": revision, "version": version, "run_id": str(run_id),
                 "run_attempt": str(attempt), "host_archive_sha256": host_sha,
-                "previous_sdk_source": PREVIOUS, "profile": "local-runc-dev", "cleanup": "complete",
+                "previous_sdk_source": compatibility_baseline(version)["source_commit"],
+                "profile": "local-runc-dev", "cleanup": "complete",
                 "clients": ["python_previous", "python_candidate", "rust_previous", "rust_candidate"]}
     require(all(data.get(k) == value for k, value in expected.items())
             and CONTENT_ID.fullmatch(data.get("image_id", "")), "distribution identity or cleanup differs")
@@ -111,6 +135,35 @@ def read_receipt(path, version, revision, run_id, attempt, host_sha):
     return data
 
 
+def extract_crates(directory, version, packages):
+    directory.mkdir()
+    for package in SDK_CRATES:
+        path = packages / f"{package}-{version}.crate"
+        with tarfile.open(path, "r:gz") as blob:
+            blob.extractall(directory, filter="data")
+
+
+def download_previous(baseline, destination):
+    version = baseline["version"]
+    origin = f"https://github.com/mark0-cn/GoldenHoop/releases/download/v{version}"
+
+    def download(name, expected, limit):
+        file = destination / name
+        run("curl", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https",
+            "--silent", "--show-error", "--retry", "2", "--max-time", "50", "--max-filesize",
+            str(limit), "--output", file, f"{origin}/{name}", timeout=160)
+        require(0 < file.stat().st_size <= limit and disk_sha(file) == expected,
+                f"previous SDK package digest changed: {name}")
+        return file
+
+    release = json.loads(download("GOLDENHOOP-RELEASE.json", baseline["manifest_sha256"], 64 * 1024).read_bytes())
+    require(release["format"] == 2 and release["version"] == version
+            and release["source_commit"] == baseline["source_commit"]
+            and release["repository"] == "mark0-cn/GoldenHoop", "previous release identity differs")
+    for name in (wheel(version), *(f"{package}-{version}.crate" for package in SDK_CRATES)):
+        download(name, release["files"][name]["sha256"], 8 * 1024**2)
+
+
 def prepare_sdks(repo, stage, out, version, revision):
     target = repo / "target"
     env = {**os.environ, "CARGO_TARGET_DIR": str(target),
@@ -118,13 +171,26 @@ def prepare_sdks(repo, stage, out, version, revision):
            "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_CACHE_DIR": "1"}
     old = stage / "previous"
     old.mkdir()
-    run("git", "-C", str(repo), "fetch", "--no-tags", "--depth=1", "origin", PREVIOUS, timeout=120)
-    with (stage / "previous.tar").open("xb") as archive:
-        run("git", "-C", str(repo), "archive", PREVIOUS, stdout=archive, timeout=30)
-    with tarfile.open(stage / "previous.tar", "r") as archive:
-        archive.extractall(old, filter="data")
-    require(tomllib.loads((old / "Cargo.toml").read_text())["workspace"]["package"]["version"] == "0.1.0-alpha.1",
-            "unexpected previous SDK version")
+    baseline = compatibility_baseline(version, repo)
+    previous = baseline["source_commit"]
+    previous_version = baseline["version"]
+    run("git", "-C", str(repo), "fetch", "--no-tags", "--depth=1", "origin", previous, timeout=120)
+    previous_lock = old / "Cargo.lock"
+    if "manifest_sha256" in baseline:
+        download_previous(baseline, old)
+        extract_crates(old / "crates", previous_version, old)
+        with previous_lock.open("xb") as lock:
+            run("git", "-C", str(repo), "show", f"{previous}:Cargo.lock", stdout=lock, timeout=30)
+        previous_python = old / wheel(previous_version)
+    else:
+        # The first Alpha did not have standalone SDK packages.
+        with (stage / "previous.tar").open("xb") as archive:
+            run("git", "-C", str(repo), "archive", previous, stdout=archive, timeout=30)
+        with tarfile.open(stage / "previous.tar", "r") as archive:
+            archive.extractall(old, filter="data")
+        require(tomllib.loads((old / "Cargo.toml").read_text())["workspace"]["package"]["version"] == previous_version,
+                "unexpected previous SDK version")
+        previous_python = old / "sdk/python"
     tokio = next(item["version"] for item in tomllib.loads((repo / "Cargo.lock").read_text())["package"]
                  if item["name"] == "tokio")
 
@@ -137,7 +203,7 @@ def prepare_sdks(repo, stage, out, version, revision):
     run(builder, "-m", "build", "--wheel", "--no-isolation", "--outdir", out, py, env=env, timeout=90)
     require((out / wheel(version)).is_file(), "unexpected Python wheel version")
     python = []
-    for kind, spec, ver in (("previous", old / "sdk/python", "0.1.0a1"),
+    for kind, spec, ver in (("previous", previous_python, python_version(previous_version)),
                             ("candidate", out / wheel(version), python_version(version))):
         prefix = stage / f"python-{kind}"
         run(sys.executable, "-m", "venv", prefix, timeout=60)
@@ -148,13 +214,11 @@ def prepare_sdks(repo, stage, out, version, revision):
     args = [arg for package in SDK_CRATES for arg in ("-p", package)]
     run("cargo", "package", "--locked", *args, env=env, cwd=repo, timeout=900)
     local_packages = stage / "crates"
-    local_packages.mkdir()
     for package in SDK_CRATES:
         name = f"{package}-{version}.crate"
         path = out / name
         shutil.copyfile(target / "package" / name, path)
-        with tarfile.open(path, "r:gz") as blob:
-            blob.extractall(local_packages, filter="data")
+    extract_crates(local_packages, version, out)
     rust = []
     for kind in ("previous", "candidate"):
         project = stage / f"rust-{kind}"
@@ -162,14 +226,14 @@ def prepare_sdks(repo, stage, out, version, revision):
         shutil.copyfile(repo / "tests/release_sdk_smoke.rs", project / "src/main.rs")
         manifest = (f'[package]\nname = "release-sdk-{kind}"\nversion = "0.0.0"\nedition = "2024"\n'
                     f'[dependencies]\ntokio = {{ version = "={tokio}", features = ["macros", "rt"] }}\n')
-        if kind == "previous":
+        if kind == "previous" and "manifest_sha256" not in baseline:
             manifest += f'goldenhoop-client = {{ path = {json.dumps(str(old / "crates/client"))} }}\n'
-            shutil.copyfile(old / "Cargo.lock", project / "Cargo.lock")
         else:
-            manifest += f'goldenhoop-client = "={version}"\n[patch.crates-io]\n'
-            manifest += "".join(f'{name} = {{ path = {json.dumps(str(local_packages / (name + "-" + version)))} }}\n'
+            selected, packages = (previous_version, old / "crates") if kind == "previous" else (version, local_packages)
+            manifest += f'goldenhoop-client = "={selected}"\n[patch.crates-io]\n'
+            manifest += "".join(f'{name} = {{ path = {json.dumps(str(packages / (name + "-" + selected)))} }}\n'
                                 for name in SDK_CRATES)
-            shutil.copyfile(repo / "Cargo.lock", project / "Cargo.lock")
+        shutil.copyfile(previous_lock if kind == "previous" else repo / "Cargo.lock", project / "Cargo.lock")
         (project / "Cargo.toml").write_text(manifest, encoding="utf-8")
         run("cargo", "build", "--manifest-path", project / "Cargo.toml", env=env, cwd=project, timeout=900)
         binary = stage / f"release-sdk-{kind}"
@@ -188,14 +252,35 @@ def reimport_image(out, tag, owner):
     with tempfile.TemporaryFile() as stream:
         run("docker", "image", "save", tag, stdout=stream, timeout=180)
         stream.seek(0)
+        config = agent_config(stream, tag)
+        stream.seek(0)
         with (out / IMAGE).open("xb") as dest, gzip.GzipFile(filename="", mode="wb", fileobj=dest, mtime=0) as compress:
             shutil.copyfileobj(stream, compress)
     run("docker", "image", "rm", tag, timeout=60)
     with (out / IMAGE).open("rb") as stream:
         run("docker", "image", "load", stdin=stream, timeout=180)
-    require(text("docker", "image", "inspect", "--format", "{{.Id}}", tag) == image,
-            "loaded archive differs from tested agent image")
-    return image
+    loaded = text("docker", "image", "inspect", "--format", "{{.Id}}", tag)
+    require(CONTENT_ID.fullmatch(loaded), "loaded image has no local identity")
+    if loaded != image:
+        # The classic store exposes the config digest; containerd exposes its
+        # stored descriptor. Compare OCI config content across storage formats.
+        with tempfile.TemporaryFile() as stream:
+            run("docker", "image", "save", tag, stdout=stream, timeout=180)
+            stream.seek(0)
+            require(agent_config(stream, tag) == config, "loaded archive differs from tested agent image")
+    return loaded, config
+
+
+def agent_config(stream, tag):
+    with tarfile.open(fileobj=stream, mode="r:*") as archive:
+        images = json.load(archive.extractfile("manifest.json"))
+        require(len(images) == 1 and images[0]["RepoTags"] == [tag], "expected the one tagged agent image")
+        member = archive.getmember(images[0]["Config"])
+        require(member.isfile() and 0 < member.size <= 128 * 1024, "unexpected agent config size")
+        config = archive.extractfile(member).read()
+        image = json.loads(config)
+        require(image["os"] == "linux" and image["architecture"] == "amd64", "unexpected agent platform")
+        return "sha256:" + hashlib.sha256(config).hexdigest()
 
 
 def stop(proc):
@@ -300,11 +385,12 @@ def main():
         (payload / BUILD_SBOM).write_text(json.dumps(build_sbom(repo, args.revision), indent=2) + "\n",
                                            encoding="utf-8")
         clients = prepare_sdks(repo, stage, payload, version, args.revision)
-        image = reimport_image(payload, args.tag, args.owner)
+        image, config = reimport_image(payload, args.tag, args.owner)
         smoke(stage, args.bundle.resolve(), image, clients)
         data = {"format": 1, "source_commit": args.revision, "version": version,
                 "run_id": args.run_id, "run_attempt": args.run_attempt, "host_archive_sha256": host_sha,
-                "previous_sdk_source": PREVIOUS, "profile": "local-runc-dev", "image_id": image,
+                "previous_sdk_source": compatibility_baseline(version, repo)["source_commit"],
+                "profile": "local-runc-dev", "image_id": config,
                 "cleanup": "complete",
                 "clients": ["python_previous", "python_candidate", "rust_previous", "rust_candidate"],
                 "files": {name: disk_sha(payload / name) for name in sorted(files(version))}}
