@@ -117,8 +117,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.11'
       - name: Select retained evidence without downloading release packages
@@ -129,7 +129,7 @@ jobs:
           python3 -B -c 'from m4_stage_report import REPORTS; print("pattern=@(" + "|".join(sorted({receipt.artifact for group in REPORTS.values() for receipt in group})) + ")")' >> "$GITHUB_OUTPUT"
       - name: Collect same-run artifacts
         id: receipts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         continue-on-error: true
         with:
           path: stage-receipts
@@ -139,7 +139,7 @@ jobs:
           M4_JOB_RESULTS: ${{ toJSON(needs) }}
           M4_DOWNLOAD_RESULT: ${{ steps.receipts.outcome }}
         run: python3 -B tests/m4_stage_report.py --receipts stage-receipts --output m4-stage-report.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: m4-stage-report
@@ -168,8 +168,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.11'
       - name: Select only the retained and source-built cluster receipts
@@ -179,7 +179,7 @@ jobs:
         run: |
           python3 -B -c 'from m5_stage_report import RECEIPTS; print("pattern=@(m4-stage-report|" + "|".join(sorted(artifact for artifact, _, _ in RECEIPTS.values())) + ")")' >> "$GITHUB_OUTPUT"
       - id: receipts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         continue-on-error: true
         with:
           path: stage-receipts
@@ -189,7 +189,7 @@ jobs:
           M5_JOB_RESULTS: ${{ toJSON(needs) }}
           M5_DOWNLOAD_RESULT: ${{ steps.receipts.outcome }}
         run: python3 -B tests/m5_stage_report.py --receipts stage-receipts --output m5-stage-report.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: m5-stage-report
@@ -233,14 +233,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.11'
       - name: Select installation, upgrade and release artifacts for this run
         id: index
         run: python3 -B tests/m6_stage_report.py --artifact-pattern >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         id: receipts
         continue-on-error: true
         with:
@@ -251,7 +251,7 @@ jobs:
           M6_JOB_RESULTS: ${{ toJSON(needs) }}
           M6_DOWNLOAD_RESULT: ${{ steps.receipts.outcome }}
         run: python3 -B tests/m6_stage_report.py --receipts stage-receipts --output m6-stage-report.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: m6-stage-report
