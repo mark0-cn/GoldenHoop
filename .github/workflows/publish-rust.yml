@@ -26,17 +26,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: "1.99.1"
-      - name: Match the four verified packages and publish in dependency order
+      - name: Rebuild and match the four verified packages
+        id: verify
         env:
           GH_TOKEN: ${{ github.token }}
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
-          test -n "${CARGO_REGISTRY_TOKEN:-}" || { echo 'Configure the crates.io registry publisher first' >&2; exit 1; }
           scratch=$(mktemp -d "$RUNNER_TEMP/gh-rust-sdk.XXXXXXXX")
           trap 'if [[ "$scratch" == "$RUNNER_TEMP"/gh-rust-sdk.???????? && -d "$scratch" && ! -L "$scratch" ]]; then rm -rf -- "$scratch"; fi' EXIT
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' | grep -Fx false
@@ -49,6 +48,7 @@ jobs:
           test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$revision"
           git switch --detach "$revision"
           unset GH_TOKEN
+          export SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
           crates=(goldenhoop-protocol goldenhoop-policy goldenhoop-credentials goldenhoop-client)
           args=()
           for name in "${crates[@]}"; do args+=(-p "$name"); done
@@ -59,4 +59,38 @@ jobs:
             printf '%s  %s\n' "$gh_digest" "$scratch/$file" | sha256sum --check
             cmp "$scratch/$file" "target/package/$file"
           done
-          for name in "${crates[@]}"; do cargo publish --locked -p "$name"; done
+          printf 'version=%s\nrevision=%s\n' "$version" "$revision" >> "$GITHUB_OUTPUT"
+      - name: Publish in dependency order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          RELEASE_VERSION: ${{ steps.verify.outputs.version }}
+          RELEASE_REVISION: ${{ steps.verify.outputs.revision }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          upload_token=${CARGO_REGISTRY_TOKEN:?Configure the crates.io registry publisher first}
+          unset CARGO_REGISTRY_TOKEN
+          test "$(git rev-parse HEAD)" = "$RELEASE_REVISION"
+          export SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
+          for name in goldenhoop-protocol goldenhoop-policy goldenhoop-credentials goldenhoop-client; do
+            file="target/package/$name-$RELEASE_VERSION.crate"
+            before=$(sha256sum "$file")
+            # An interrupted publish can resume only if crates.io already has these exact bytes.
+            response=$(curl --silent --show-error --retry 3 --max-time 30 --write-out $'\n%{http_code}' "https://index.crates.io/go/ld/$name")
+            status=${response##*$'\n'}
+            case "$status" in
+              200)
+                entry=$(jq -cs --arg name "$name" --arg version "$RELEASE_VERSION" '[.[] | select(.name == $name and .vers == $version)] | first // empty' <<< "${response%$'\n'*}")
+                if [[ -n "$entry" ]]; then
+                  jq -e --arg digest "${before%% *}" '.cksum == $digest and .yanked == false' <<< "$entry" >/dev/null
+                  echo "$name $RELEASE_VERSION is already published and matches"
+                  continue
+                fi
+                ;;
+              404) ;;
+              *) echo "crates.io index returned HTTP $status for $name" >&2; exit 1 ;;
+            esac
+            # The previous step already built and verified the package without publish credentials.
+            CARGO_REGISTRY_TOKEN="$upload_token" cargo publish --registry crates-io --locked --no-verify -p "$name"
+            test "$(sha256sum "$file")" = "$before"
+          done
