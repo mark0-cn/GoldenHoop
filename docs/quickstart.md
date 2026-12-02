@@ -1,18 +1,23 @@
 # Run your first sandbox
 
-Create a sandbox, run a command in it, and confirm that GoldenHoop
-collects it. This local demo uses Docker's `runc` runtime for trusted
-workloads. See [runtime selection](choose-runtime.md) to choose a deployment.
+Start GoldenHoop locally, then use the Python SDK to create a sandbox,
+write a file, run a command, and verify cleanup. The local demo uses
+Docker's `runc` runtime for trusted workloads.
 
 [简体中文](quickstart.zh-CN.md)
 
 **Before you start:** Use Ubuntu 24.04 on x86-64 with Docker Engine and a
-user who can run Docker commands. You'll need Bash, Git, curl, jq, and
-OpenSSL. The release binaries require glibc 2.38 or newer. Leave localhost
+user who can run Docker commands. You'll need Bash, Git, curl, jq,
+OpenSSL, and Python 3.11 or newer with `venv` (`python3-venv` on Ubuntu).
+The release binaries require glibc 2.38 or newer. Leave localhost
 port `18080` free and run the commands in the same Bash shell. The first
 Docker build downloads dependencies and may take a few minutes.
 
-## 1. Get the release and build its agent image
+## 1. Start the local service
+
+<a name="1-get-the-release-and-build-its-agent-image"></a>
+
+### Get the release and build its agent image
 
 Download the alpha binaries and verify both the archive and its contents:
 
@@ -35,14 +40,16 @@ Docker needs the agent and workload images locally before it can start a sandbox
 ```bash
 git -c advice.detachedHead=false clone --depth 1 --filter=blob:none --sparse --branch "$release" \
   https://github.com/mark0-cn/GoldenHoop.git "$demo/source"
-git -C "$demo/source" sparse-checkout set crates images/agent
+git -C "$demo/source" sparse-checkout set crates images/agent sdk/python
 agent_image="goldenhoop-agent:$(basename "$demo")"
 docker build --build-arg VALIDATE_WORKSPACE=0 \
   -f "$demo/source/images/agent/Dockerfile" -t "$agent_image" "$demo/source"
 docker pull debian:bookworm-slim
 ```
 
-## 2. Start the API and worker
+<a name="2-start-the-api-and-worker"></a>
+
+### Start the API and worker
 
 The API accepts authenticated requests on localhost. The worker runs the
 sandboxes and uses a private SQLite database shared with the API.
@@ -76,7 +83,70 @@ check `$demo/api.log`. If the profile stays unavailable, check
 goldenhoop profiles | jq '.[] | {id, availability, reason}'
 ```
 
-## 3. Create, run and delete
+## 2. Install the Python SDK
+
+Install from the same release checkout in a virtual environment inside
+the demo directory. The SDK and its dependencies stay in that environment.
+
+```bash
+python3 -m venv "$demo/venv"
+"$demo/venv/bin/python" -m pip install "$demo/source/sdk/python"
+```
+
+## 3. Create and use a sandbox
+
+In the demo directory (`$demo`), save this as `quickstart.py`:
+
+```python
+import os
+
+from goldenhoop import Client, Command, CreateSandbox
+
+with Client(
+    os.environ["GOLDENHOOP_ENDPOINT"],
+    os.environ["GOLDENHOOP_API_TOKEN"],
+) as client:
+    spec = CreateSandbox("local-runc-dev", "debian:bookworm-slim", ttl_seconds=300)
+    with client.lease(spec) as sandbox:
+        sandbox_id = sandbox.id
+        message = b"Hello from GoldenHoop\n"
+        client.write_file(sandbox_id, "hello.txt", message)
+
+        result = client.run(sandbox_id, Command(["/bin/cat", "/workspace/hello.txt"]))
+        if result.execution["state"] != "succeeded" or result.stdout != message:
+            raise RuntimeError("The sandbox command did not return the expected output")
+        if client.read_file(sandbox_id, "hello.txt") != message:
+            raise RuntimeError("The sandbox file did not match")
+        print(result.stdout.decode(), end="")
+
+    record = client.sandbox(sandbox_id)
+    if record["state"] != "terminated" or record["cleanup"] != "complete":
+        raise RuntimeError(f"Cleanup has not completed for sandbox {sandbox_id}")
+    print("Sandbox cleanup: complete")
+```
+
+In the same Bash shell, run it:
+
+```bash
+"$demo/venv/bin/python" "$demo/quickstart.py"
+```
+
+Expected output:
+
+```text
+Hello from GoldenHoop
+Sandbox cleanup: complete
+```
+
+The lease waits for sandbox cleanup on exit, even if the code in it raises
+an error. If the SDK reports `CleanupError`, use its sandbox ID to check
+cleanup and leave the worker and database in place until it is confirmed.
+
+<a name="3-create-run-and-delete"></a>
+
+## 4. Try the CLI (optional)
+
+With the same service running, create and delete a separate test sandbox:
 
 ```bash
 sandbox_id=$(goldenhoop create --profile local-runc-dev --image debian:bookworm-slim --ttl 300 | jq -er '.sandbox.id')
@@ -111,4 +181,5 @@ case "$demo" in /tmp/goldenhoop-demo.????????) rm -rf -- "$demo";; esac
 unset GOLDENHOOP_API_TOKEN GOLDENHOOP_ENDPOINT
 ```
 
-Next: [connect a client](clients.md) or [choose a runtime and deploy it](choose-runtime.md).
+Next: [explore examples](examples.md), [use the other clients](clients.md),
+or [choose a runtime for deployment](choose-runtime.md).

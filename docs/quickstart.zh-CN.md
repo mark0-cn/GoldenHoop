@@ -1,16 +1,21 @@
 # 运行第一个沙箱
 
-创建一个沙箱，执行一条命令，再确认沙箱已回收。这个本机演示使用 Docker 的
-`runc` 运行可信任务。要部署服务，请先[选择运行时](choose-runtime.zh-CN.md)。
+在本机启动 GoldenHoop，再用 Python SDK 创建沙箱、写入文件、执行命令并确认回收。
+本机演示使用 Docker 的 `runc` 运行可信任务。
 
 [English](quickstart.md)
 
 **开始前：**使用 x86-64 的 Ubuntu 24.04，安装 Docker Engine，并确认当前用户
-能运行 Docker 命令。另需 Bash、Git、curl、jq 和 OpenSSL。发布包要求
+能运行 Docker 命令。另需 Bash、Git、curl、jq、OpenSSL，以及带 `venv` 的
+Python 3.11 或更新版本（Ubuntu 上安装 `python3-venv`）。发布包要求
 glibc 2.38 或更新版本。请保证本机端口 `18080` 空闲，并在同一个 Bash
 终端执行下列命令。首次构建镜像需要下载依赖，可能花几分钟。
 
-## 1. 下载发布包并构建 Agent 镜像
+## 1. 启动本机服务
+
+<a name="1-下载发布包并构建-agent-镜像"></a>
+
+### 下载发布包并构建 Agent 镜像
 
 下载 Alpha 版二进制，校验压缩包及其文件：
 
@@ -33,14 +38,16 @@ curl -fL "$url/$archive.sha256" -o "$demo/bundle/$archive.sha256"
 ```bash
 git -c advice.detachedHead=false clone --depth 1 --filter=blob:none --sparse --branch "$release" \
   https://github.com/mark0-cn/GoldenHoop.git "$demo/source"
-git -C "$demo/source" sparse-checkout set crates images/agent
+git -C "$demo/source" sparse-checkout set crates images/agent sdk/python
 agent_image="goldenhoop-agent:$(basename "$demo")"
 docker build --build-arg VALIDATE_WORKSPACE=0 \
   -f "$demo/source/images/agent/Dockerfile" -t "$agent_image" "$demo/source"
 docker pull debian:bookworm-slim
 ```
 
-## 2. 启动 API 和 Worker
+<a name="2-启动-api-和-worker"></a>
+
+### 启动 API 和 Worker
 
 API 在本机接收带认证的请求，Worker 负责运行沙箱。两者共用 SQLite 数据库；
 演示的数据库、日志和制品都放在临时目录。
@@ -72,7 +79,69 @@ API 启动失败时查看 `$demo/api.log`；运行时一直不可用时查看
 goldenhoop profiles | jq '.[] | {id, availability, reason}'
 ```
 
-## 3. 创建、执行、删除
+## 2. 安装 Python SDK
+
+在演示目录里创建虚拟环境，并从同一发布标签的源码安装 SDK。
+SDK 和依赖都留在该虚拟环境中。
+
+```bash
+python3 -m venv "$demo/venv"
+"$demo/venv/bin/python" -m pip install "$demo/source/sdk/python"
+```
+
+## 3. 创建并使用沙箱
+
+把下面的代码保存为演示目录（`$demo`）中的 `quickstart.py`：
+
+```python
+import os
+
+from goldenhoop import Client, Command, CreateSandbox
+
+with Client(
+    os.environ["GOLDENHOOP_ENDPOINT"],
+    os.environ["GOLDENHOOP_API_TOKEN"],
+) as client:
+    spec = CreateSandbox("local-runc-dev", "debian:bookworm-slim", ttl_seconds=300)
+    with client.lease(spec) as sandbox:
+        sandbox_id = sandbox.id
+        message = b"Hello from GoldenHoop\n"
+        client.write_file(sandbox_id, "hello.txt", message)
+
+        result = client.run(sandbox_id, Command(["/bin/cat", "/workspace/hello.txt"]))
+        if result.execution["state"] != "succeeded" or result.stdout != message:
+            raise RuntimeError("The sandbox command did not return the expected output")
+        if client.read_file(sandbox_id, "hello.txt") != message:
+            raise RuntimeError("The sandbox file did not match")
+        print(result.stdout.decode(), end="")
+
+    record = client.sandbox(sandbox_id)
+    if record["state"] != "terminated" or record["cleanup"] != "complete":
+        raise RuntimeError(f"Cleanup has not completed for sandbox {sandbox_id}")
+    print("Sandbox cleanup: complete")
+```
+
+回到同一个 Bash 终端执行：
+
+```bash
+"$demo/venv/bin/python" "$demo/quickstart.py"
+```
+
+预期输出：
+
+```text
+Hello from GoldenHoop
+Sandbox cleanup: complete
+```
+
+退出沙箱租约时，SDK 会等待回收完成，即使租约内的代码抛出了异常。
+若 SDK 报 `CleanupError`，用错误里携带的沙箱 ID 查回收状态，保留 Worker 和数据库，直到可以确认回收完成。
+
+<a name="3-创建执行删除"></a>
+
+## 4. 试用命令行（可选）
+
+保持服务运行，再创建并删除一个独立的测试沙箱：
 
 ```bash
 sandbox_id=$(goldenhoop create --profile local-runc-dev --image debian:bookworm-slim --ttl 300 | jq -er '.sandbox.id')
@@ -105,4 +174,5 @@ case "$demo" in /tmp/goldenhoop-demo.????????) rm -rf -- "$demo";; esac
 unset GOLDENHOOP_API_TOKEN GOLDENHOOP_ENDPOINT
 ```
 
-下一步：[接入客户端](clients.md)，或[选择运行时并部署](choose-runtime.zh-CN.md)。
+下一步：[查看场景示例](examples.zh-CN.md)、[使用其他客户端](clients.md)，
+或[选择部署用的运行时](choose-runtime.zh-CN.md)。
