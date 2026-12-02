@@ -135,6 +135,58 @@ fn stage(
     .unwrap()
 }
 
+fn while_reader_holds<T: Send + std::fmt::Debug>(
+    store: &CheckpointStore,
+    commit: impl FnOnce() -> Result<T> + Send,
+) -> T {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+
+    let reader = store.root.quota(false).unwrap();
+    std::thread::scope(|scope| {
+        let (started, starting) = channel();
+        let (done, result) = channel();
+        scope.spawn(move || {
+            started.send(()).unwrap();
+            done.send(commit()).unwrap();
+        });
+        starting.recv().unwrap();
+        let early = result.recv_timeout(Duration::from_millis(150));
+        drop(reader);
+        assert!(
+            matches!(early, Err(RecvTimeoutError::Timeout)),
+            "producer finished with a live reader: {early:?}"
+        );
+        result.recv().unwrap().unwrap()
+    })
+}
+
+#[test]
+fn capture_producer_commits_after_a_concurrent_quota_reader_releases() {
+    // SAFETY: geteuid takes no arguments and has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    let mut f = Fixture::new();
+    let store = f.store();
+    let mut session = store.reserve(f.intent.clone()).unwrap();
+
+    while_reader_holds(&store, || session.begin());
+    assert_eq!(store.inspect(f.cfg.capture).unwrap()["phase"], "capturing");
+    let staged = f.staged();
+    let reference = while_reader_holds(&store, || session.publish(staged));
+    let ready = store.inspect(f.cfg.capture).unwrap();
+    assert_eq!(ready["phase"], "ready");
+    assert_eq!(ready["content_verified"], true);
+    assert_eq!(reference, f.manifest.reference().unwrap());
+    assert_eq!(ready["reference"], serde_json::to_value(reference).unwrap());
+    f.collect_source();
+    let collected = store.collect(f.cfg.capture).unwrap();
+    assert_eq!(collected["capture_outcome"], "ready");
+    assert_eq!(collected["objects_absent"], true);
+    assert_eq!(store.reserved_bytes().unwrap(), 0);
+    f.close();
+}
+
 #[test]
 fn busy_checkpoint_observation_keeps_the_original_capture_until_publication_settles() {
     if unsafe { libc::geteuid() } != 0 {
@@ -220,7 +272,7 @@ fn owned_session_reports_pending_and_settled_failure_still_requires_source_colle
         store.collect(f.cfg.capture).is_err(),
         "active job lease is required"
     );
-    session.fail("positively settled worker failure").unwrap();
+    while_reader_holds(&store, || session.fail("positively settled worker failure"));
     drop(session);
     assert!(
         store.collect(f.cfg.capture).is_err(),
