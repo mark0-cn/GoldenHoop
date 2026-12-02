@@ -28,12 +28,27 @@ to `clap` or `httpx` can auto-merge; CI actions, compiler and base image
 changes require review. Change the [Rust toolchain pin](../../rust-toolchain.toml)
 and its pinned Docker build images together.
 
+## Before running real-backend checks
+
+Use the PR's selected cases for routine changes. For a local investigation,
+start with the existing fixture for the affected runtime or installation path.
+
+Before running a fixture locally, confirm the Docker context or daemon and,
+for Kubernetes, the cluster and namespace. Use a dedicated kubeconfig for a
+disposable cluster. Run checks that install or upgrade services or change
+host configuration in CI or on an explicitly authorized test target. If no
+suitable environment is available, record the case as unverified.
+
 ## What makes a run acceptable
 
 Record the commit, runtime/image versions, operating environment, input,
 expected and observed outcome, and confirmed cleanup. Separate passed,
 failed, unknown, environment unavailable and capability unsupported.
 Mocks and skipped runtime jobs do not establish a real capability.
+
+Check the existing coverage before adding a test. Extend the relevant
+contract test or fixture when it can exercise the changed behavior. Add a
+separate runtime case when the behavior depends on a distinct runtime boundary.
 
 Use the same core create, execute, file, expiry and delete contract on
 actual runtime families. Test failure, recovery and collection at the
