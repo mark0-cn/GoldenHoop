@@ -8,10 +8,15 @@ containers as a fallback. See [Install gVisor for Docker](https://gvisor.dev/doc
 and [native Firecracker installation](firecracker-installation.md) for the
 distinct runtime prerequisites.
 
-On a fresh Linux x86-64 host with systemd, Docker and gVisor, verify the
-archive against the SHA-256 published with the trusted release. Extract
-into a new directory, then run the following from that directory. The
-candidate CI workflow produces the same layout and checksum manifest.
+Use an x86-64 host with systemd, Docker and gVisor. The published alpha
+binaries require glibc 2.38 or newer and were tested on Ubuntu 24.04.
+On a fresh installation, verify the
+single-host archive against the SHA-256 published with the
+[release](https://github.com/mark0-cn/GoldenHoop/releases). The
+[quickstart download steps](quickstart.md#1-get-the-release-and-build-its-agent-image)
+show how to download and verify the alpha bundle. Extract into a new
+directory, then run the following from that directory. The candidate CI
+workflow produces the same layout and checksum manifest.
 
 ```sh
 sha256sum --check SHA256SUMS
@@ -24,9 +29,12 @@ sudo install -m 0644 systemd/goldenhoop-api.service systemd/goldenhoop-worker.se
 openssl rand -hex 32 | sudo sh -ec 'set -C; umask 077; cat > /etc/goldenhoop/bootstrap-token'
 ```
 
-Load the trusted release's agent image, and put its immutable reference in
-the root-owned `0600` `/etc/goldenhoop/worker.env`. Use an image name with a
-digest or an already verified local image ID:
+The alpha archive includes the binaries and service files. Build the
+agent image from the matching release tag as shown in the
+[quickstart](quickstart.md#1-get-the-release-and-build-its-agent-image), or use
+an equivalent image built and verified for that release. Put its
+registry digest reference or verified local image ID in the root-owned
+`0600` `/etc/goldenhoop/worker.env`:
 
 ```text
 GOLDENHOOP_AGENT_IMAGE=registry.example/goldenhoop-agent@sha256:<verified-agent-digest>
@@ -37,9 +45,9 @@ Start the services and check the actual API:
 ```sh
 sudo systemctl daemon-reload
 sudo systemctl enable --now goldenhoop-api.service goldenhoop-worker.service
-curl --fail http://127.0.0.1:8080/healthz
 sudo sh -ec 'printf "header = \"Authorization: Bearer %s\"\n" "$(cat /etc/goldenhoop/bootstrap-token)"' \
-  | curl --config - --fail http://127.0.0.1:8080/v1/profiles
+  | curl --config - --fail --noproxy 127.0.0.1 --write-out '\n' \
+    http://127.0.0.1:8080/healthz http://127.0.0.1:8080/v1/profiles
 ```
 
 By default, the API listens on `127.0.0.1:8080`. A root-owned
