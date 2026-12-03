@@ -31,6 +31,23 @@ Update the [project status](docs/progress.md) when stage acceptance or hardware
 support changes.
 Record a one-off investigation in its issue or commit.
 
+## Preview the documentation site
+
+Edit the guides in [docs](docs/README.md) or the homepage templates in
+[`docs/site/`](docs/site/). From the repository root, with a Python virtual
+environment active, build into an empty directory and check the result:
+
+```bash
+python -m pip install --require-hashes -r scripts/pages-requirements.txt
+python -B scripts/build_pages.py --output _site
+python -B tests/test_pages.py _site
+python -m http.server 8000 --bind 127.0.0.1 --directory _site
+```
+
+Open `http://127.0.0.1:8000/` for English or `/zh/` for Chinese. Stop the
+preview with Ctrl+C. GitHub Actions deploys the site when a change to its
+sources reaches `main`; generated HTML stays out of Git.
+
 Link stage summaries and CI runs from documentation. Keep generated reports,
 logs and bundles in CI artifacts or the local `artifacts/` directory. Put
 reports that a test actually reads in its fixtures directory.

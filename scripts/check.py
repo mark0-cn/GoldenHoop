@@ -21,6 +21,9 @@ HTML_ANCHOR = re.compile(r'<a[^>]*\b(?:name|id)=["\x27]([^"\x27]+)')
 FENCE = re.compile(r"^\s*(\x60{3,}|~{3,})(.*)$")
 QUICKSTART = ("docs/quickstart.md", "docs/quickstart.zh-CN.md")
 RUST_QUICKSTART = ("docs/quickstart-rust.md", "docs/quickstart-rust.zh-CN.md")
+PAGES_TOOLS = {"scripts/build_pages.py", "scripts/pages-requirements.txt", "tests/test_pages.py"}
+PAGES_INPUTS = PAGES_TOOLS | {"README.md", "README.zh-CN.md", "spec/domain.openapi.json",
+                              ".github/workflows/ci.yml"}
 
 
 def run(*args, **kwargs):
@@ -223,12 +226,18 @@ test -z "$(docker ps -aq --filter "label=dev.goldenhoop.installation=$installati
     run("bash", "-s", input=script.encode("utf-8"), env=env)
 
 
+def pages_changed(paths):
+    """Match the Pages push paths in ci.yml, including deleted site inputs."""
+    return any(path in PAGES_INPUTS or path.startswith("docs/") for path in paths)
+
+
 def check_scope(paths):
     suites = set()
     workflow_changed = False
     for path in paths:
         workflow_changed |= path.startswith((".github/workflows/", ".github/actions/"))
         if (path in {"README.md", "README.zh-CN.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md"}
+                or path in PAGES_TOOLS or path.startswith("docs/site/")
                 or (path.startswith("docs/") and path.endswith(".md"))):
             continue
         if path.startswith("sdk/python/"):

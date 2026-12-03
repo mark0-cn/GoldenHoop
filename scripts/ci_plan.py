@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-from check import changed_paths, check_scope
+from check import changed_paths, check_scope, pages_changed
 
 
 CATALOG_PATH = Path(__file__).with_name("ci_cases.json")
@@ -215,8 +215,10 @@ def main():
     matrix.add_argument("--software", default="all", choices=["all", "rust", "python", "docs"])
     args = parser.parse_args()
     if args.cmd == "pr":
-        software, lint, profile, cases = pull_request(changed_paths(args.base, args.head))
+        paths = changed_paths(args.base, args.head)
+        software, lint, profile, cases = pull_request(paths)
         output("suite", software)
+        output("pages", str(pages_changed(paths)).lower())
         output("workflows", str(lint).lower())
         output("profile", profile)
         output("cases", compact(sorted(cases)))

@@ -1,0 +1,62 @@
+<section class="gh-hero" aria-labelledby="home-title">
+  <div>
+    <p class="gh-kicker">GoldenHoop / 项目文档</p>
+    <h1 id="home-title">给 AI Agent 一个独立的 Linux 工作环境。</h1>
+    <p class="gh-intro">在自己的基础设施上运行沙箱，用 Rust 或 Python 为任务设置时限、执行命令、读写文件，并在结束后确认工作环境已回收。</p>
+    <div class="gh-actions">
+      <a class="gh-button" href="{{root}}docs/quickstart-rust.zh-CN.html">Rust 快速开始 <span aria-hidden="true">→</span></a>
+      <a class="gh-button gh-secondary" href="{{root}}docs/quickstart.zh-CN.html">Python 快速开始</a>
+    </div>
+  </div>
+  <figure class="gh-console">
+    <figcaption><span class="gh-light" aria-hidden="true"></span> 快速开始 · 示例输出</figcaption>
+    <div class="gh-grid" aria-hidden="true"><span class="gh-hoop"></span><span class="gh-profile">local-runc-dev</span></div>
+    <pre><samp>Hello from GoldenHoop
+Sandbox cleanup: <strong>complete</strong></samp></pre>
+  </figure>
+</section>
+
+<section class="gh-section" aria-labelledby="guides-title">
+  <h2 id="guides-title">你想从哪里开始？</h2>
+  <div class="gh-paths">
+    <a class="gh-path" href="{{root}}docs/quickstart-rust.zh-CN.html">
+      <span class="gh-step" aria-hidden="true">01 / 本机试用</span>
+      <h3>运行第一个沙箱</h3>
+      <p>在 Linux 上用 Docker 启动本机服务，运行一个可信任务，检查输出并回收沙箱。</p>
+      <span class="gh-path-link">开始试用 <span aria-hidden="true">→</span></span>
+    </a>
+    <a class="gh-path" href="{{root}}docs/clients.html">
+      <span class="gh-step" aria-hidden="true">02 / 客户端</span>
+      <h3>接入已有服务</h3>
+      <p>已有服务地址和 API 令牌？选择 Rust 或 Python SDK、命令行，或直接调用 HTTP API。</p>
+      <span class="gh-path-link">查看客户端指南（英文）<span aria-hidden="true">→</span></span>
+    </a>
+    <a class="gh-path" href="{{root}}docs/choose-runtime.zh-CN.html">
+      <span class="gh-step" aria-hidden="true">03 / 部署</span>
+      <h3>选择隔离运行时</h3>
+      <p>比较 gVisor、Kata 和 Firecracker 的主机要求，按部署环境选择单机或集群安装指南。</p>
+      <span class="gh-path-link">比较运行时 <span aria-hidden="true">→</span></span>
+    </a>
+  </div>
+</section>
+
+<section class="gh-section gh-examples" aria-labelledby="sdk-title">
+  <div class="gh-example-intro">
+    <p class="gh-kicker">SDK 示例</p>
+    <h2 id="sdk-title">用两种语言运行同一个任务</h2>
+    <p>写入 <code>hello.txt</code>，在沙箱内用 <code>/bin/cat</code> 读回文件，再确认资源已回收。两个示例连接的是同一个本机服务。</p>
+    <a href="{{root}}docs/examples.zh-CN.html">更多场景示例 <span aria-hidden="true">→</span></a>
+  </div>
+  <div class="gh-excerpts">
+    <details name="sdk-example">
+      <summary><strong>Rust</strong> <code>src/main.rs</code></summary>
+      <p>运行前，请先<a href="{{root}}docs/quickstart-rust.zh-CN.html">启动服务并创建 Cargo 项目</a>。</p>
+      <pre tabindex="0" aria-label="Rust 示例"><code>{{rust_example}}</code></pre>
+    </details>
+    <details name="sdk-example">
+      <summary><strong>Python</strong> <code>quickstart.py</code></summary>
+      <p>运行前，请先<a href="{{root}}docs/quickstart.zh-CN.html">启动服务并安装 Python SDK</a>。</p>
+      <pre tabindex="0" aria-label="Python 示例"><code>{{python_example}}</code></pre>
+    </details>
+  </div>
+</section>

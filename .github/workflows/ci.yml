@@ -1,13 +1,24 @@
-name: Pull request checks
+name: Checks and documentation
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - 'README.md'
+      - 'README.zh-CN.md'
+      - 'spec/domain.openapi.json'
+      - 'scripts/build_pages.py'
+      - 'scripts/pages-requirements.txt'
+      - 'tests/test_pages.py'
+      - '.github/workflows/ci.yml'
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-checks-${{ github.event.pull_request.number }}
+  group: checks-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -26,11 +37,25 @@ jobs:
           persist-credentials: false
       - name: Classify the pull request
         id: scope
+        if: github.event_name == 'pull_request'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: python3 -B scripts/ci_plan.py pr "$BASE" "$HEAD"
       - run: python3 -B scripts/check.py docs
+        if: github.event_name == 'pull_request'
+      - name: Build and check GitHub Pages
+        if: github.event_name == 'push' || steps.scope.outputs.pages == 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pages"
+          "$RUNNER_TEMP/pages/bin/python" -m pip install --require-hashes -r scripts/pages-requirements.txt
+          "$RUNNER_TEMP/pages/bin/python" -B scripts/build_pages.py --output _site
+          "$RUNNER_TEMP/pages/bin/python" -B tests/test_pages.py _site
+      - name: Upload the checked site
+        if: github.event_name == 'push'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
       - name: Validate all GitHub Actions workflows
         if: steps.scope.outputs.workflows == 'true'
         shell: bash
@@ -46,7 +71,7 @@ jobs:
           chmod +x "$lint"
           "$lint" -shellcheck= -pyflakes=
       - name: Review changed dependencies
-        if: steps.scope.outputs.suite != 'docs'
+        if: github.event_name == 'pull_request' && steps.scope.outputs.suite != 'docs'
         uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4
         with:
           fail-on-severity: high
@@ -54,7 +79,7 @@ jobs:
   checks:
     name: Affected checks
     needs: docs
-    if: needs.docs.outputs.suite != 'docs'
+    if: github.event_name == 'pull_request' && needs.docs.outputs.suite != 'docs'
     uses: ./.github/workflows/stage-acceptance.yml
     with:
       suite: ${{ needs.docs.outputs.profile }}
@@ -64,7 +89,7 @@ jobs:
   gate:
     name: GoldenHoop PR gate
     needs: [docs, checks]
-    if: always()
+    if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -80,3 +105,20 @@ jobs:
             docs:skipped|rust:success|python:success|all:success) ;;
             *) printf 'Unexpected selected check result: %s:%s\n' "$SUITE" "$CHECKS" >&2; exit 1 ;;
           esac
+
+  pages:
+    name: Deploy documentation
+    if: github.event_name == 'push'
+    needs: docs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
