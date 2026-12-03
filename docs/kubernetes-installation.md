@@ -11,7 +11,7 @@ workload namespace and choose one profile per installation.
 | Sandbox profile | What to prepare | Installer `--profile` value |
 | --- | --- | --- |
 | `kubernetes-gvisor` | Approved gVisor RuntimeClass and trusted agent and guard images. See [Pod reservation](kubernetes-reservation.md#public-gvisor-profile). | `pod` |
-| `kubernetes-kata` | Approved Kata RuntimeClass, KVM/QEMU nodes, and the detached CNI and guard setup. See [Pod reservation](kubernetes-reservation.md#public-gvisor-profile). | `pod` |
+| `kubernetes-kata` | Approved Kata RuntimeClass, KVM/QEMU nodes, and the detached CNI and guard setup. See [Kata profile configuration](kubernetes-reservation.md#public-kata-profile). | `pod` |
 | `kubernetes-firecracker` | Registered KVM node pool, trusted node manager, pinned guest assets, and an inert reservation image. See [Firecracker placement](kubernetes-firecracker.md). | `firecracker` |
 
 - A certificate-verified `kubectl` context, a CNI that enforces ingress
@@ -67,8 +67,10 @@ Use `config` for the administrator's kubeconfig path, `context` for the
 target Kubernetes context, `scope` for the runtime's scope file, and
 `manifest` for the rendered declarations.
 
-**gVisor or Kata:** Configure and verify the RuntimeClass on the target
-nodes. Register the CRD before applying any scoped grants:
+#### RuntimeClass for gVisor and Kata
+
+Configure and verify the RuntimeClass on the target nodes. Register the CRD
+before applying any scoped grants:
 
 ```sh
 "$install/bin/goldenhoop-kube-operator" crd |
@@ -83,13 +85,17 @@ volumes, also pin the storage class and CSI driver UIDs and use the
 `Delete` reclaim policy. See [managed volumes](kubernetes-managed-volumes.md)
 for the storage journals and node prerequisites.
 
-**Firecracker:** Configure the trusted node manager and label the registered
+#### Firecracker KVM node pool
+
+Configure the trusted node manager and label the registered
 KVM pool from an administrator identity. Use the original namespace and
 Node UIDs, isolated journal, and inert reservation image from
 [Firecracker placement](kubernetes-firecracker.md). This path does not use
 PodAllocation or a RuntimeClass.
 
-**Prepare trusted assets.** For Kata, use the supplied static agent and
+#### Prepare trusted assets
+
+For Kata, use the supplied static agent and
 guard in trusted, digest-pinned images selected by the scope. For gVisor
 or Firecracker, set `target` to `packaged-agent` for the gVisor image or
 `packaged-microvm-rootfs` for the Firecracker guest filesystem. Set
@@ -141,7 +147,8 @@ Start the packaged operator and node routing services for a
 a [Firecracker scope](kubernetes-firecracker.md). Run the API and worker
 with the same metadata configuration. Set the worker runtime to `kubernetes`
 and use the worker configuration for
-[gVisor or Kata](kubernetes-reservation.md#public-gvisor-profile) or
+[gVisor](kubernetes-reservation.md#public-gvisor-profile),
+[Kata](kubernetes-reservation.md#public-kata-profile) or
 [Firecracker](kubernetes-firecracker.md#public-worker).
 
 ## Verify the installation

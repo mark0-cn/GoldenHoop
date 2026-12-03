@@ -18,11 +18,26 @@ DOCS = ROOT / "docs"
 TEMPLATES = DOCS / "site"
 REPOSITORY = "https://github.com/mark0-cn/GoldenHoop"
 OPENAPI = ROOT / "spec/domain.openapi.json"
+ASSETS = {
+    TEMPLATES / "site.css": Path("assets/style.css"),
+    TEMPLATES / "site.js": Path("assets/site.js"),
+    TEMPLATES / "icon.svg": Path("assets/icon.svg"),
+    TEMPLATES / "api-worker.svg": Path("assets/api-worker.svg"),
+    OPENAPI: OPENAPI.relative_to(ROOT),
+}
+QUICKSTARTS = {"quickstart.md", "quickstart.zh-CN.md", "quickstart-rust.md", "quickstart-rust.zh-CN.md"}
+SHARED_ANCHORS = {"start-local-service", "finish-local-demo"}
+SHARED_CHAPTER = re.compile(r"^<!-- pages:shared (start|finish) -->\n(.*?)^<!-- /pages:shared -->$", re.M | re.S)
+CODE = re.compile(r'<pre><code(?: class="language-([\w.+-]+)")?>(.*?)</code></pre>', re.S)
+CODE_LANGUAGES = {"bash": "Bash", "sh": "Shell", "json": "JSON", "rust": "Rust", "python": "Python",
+                  "toml": "TOML", "yaml": "YAML", "sql": "SQL", "mermaid": "Mermaid"}
 
 
 def doc_path(source):
     path = source.relative_to(ROOT)
-    return path.with_name("index.html") if path.name == "README.md" else path.with_suffix(".html")
+    if path.name in {"README.md", "README.zh-CN.md"}:
+        return path.with_name(path.name.replace("README", "index")).with_suffix(".html")
+    return path.with_suffix(".html")
 
 
 def relative(page, target):
@@ -42,6 +57,10 @@ def site_link(url, source, page, routes, image=False):
         target = (source.parent / unquote(parts.path)).resolve()
     if not target.is_relative_to(ROOT) or not target.exists():
         raise ValueError(f"{source.relative_to(ROOT)}: invalid repository link: {url}")
+    if (source.name in QUICKSTARTS and "-rust" in source.name
+            and target == source.with_name(source.name.replace("-rust", "", 1))
+            and parts.fragment in SHARED_ANCHORS and not parts.query):
+        return "#" + parts.fragment
     if target in routes:
         path = quote(relative(page, routes[target]))
     else:
@@ -82,16 +101,71 @@ def github_slugs():
     return slugify
 
 
+def localized_doc(stem, chinese):
+    return Path(f"docs/{stem}{'.zh-CN' if chinese else ''}.html")
+
+
+def nav_link(page, target, label, fragment=""):
+    current = ' aria-current="page"' if page == target and not fragment else ""
+    href = relative(page, target) + ("#" + quote(fragment) if fragment else "")
+    return f'<a href="{href}"{current}>{escape(label)}</a>'
+
+
+def doc_navigation(page, chinese):
+    index = localized_doc("index", chinese)
+    if chinese:
+        entries = [
+            (index, "文档首页", ""),
+            (localized_doc("quickstart-rust", True), "快速开始", ""),
+            (index, "接入已有服务", "接入已有服务"),
+            (localized_doc("choose-runtime", True), "运行时与部署", ""),
+            (localized_doc("examples", True), "场景示例", ""),
+            (Path("docs/control.html"), "API 参考（英文）", "rest-surface"),
+            (Path("docs/development/index.html"), "开发与维护（英文）", ""),
+        ]
+    else:
+        entries = [
+            (index, "Documentation", ""),
+            (localized_doc("quickstart-rust", False), "Quick start", ""),
+            (Path("docs/clients.html"), "Connect to a service", ""),
+            (localized_doc("choose-runtime", False), "Runtimes and deployment", ""),
+            (localized_doc("examples", False), "Examples", ""),
+            (Path("docs/control.html"), "API reference", "rest-surface"),
+            (Path("docs/development/index.html"), "Development", ""),
+        ]
+    title = "文档导航" if chinese else "Documentation navigation"
+    links = "".join(f"<li>{nav_link(page, *entry)}</li>" for entry in entries)
+    return (f'<aside class="doc-sidebar"><details class="doc-menu" open><summary>{title}</summary>'
+            f'<nav aria-label="{title}"><ul>{links}</ul></nav></details></aside>')
+
+
+def code_block(code_html, language, chinese, label=None):
+    name = label or CODE_LANGUAGES.get(language, language) or ("文本" if chinese else "Plain text")
+    copy, copied = ("复制", "已复制") if chinese else ("Copy", "Copied")
+    wrap = "自动换行" if chinese else "Wrap lines"
+    verb = f"复制 {name}" if chinese else f"Copy {name}"
+    failure = "请手动复制代码。" if chinese else "Use your browser's copy command."
+    syntax = f' class="language-{escape(language)}"' if language else ""
+    return (
+        f'<div class="code-block"><div class="code-toolbar"><span class="code-name">{escape(name)}</span>'
+        '<span class="code-status" role="status"></span>'
+        f'<button type="button" class="code-wrap" hidden aria-pressed="true">{wrap}</button>'
+        f'<button type="button" class="code-copy" hidden aria-label="{escape(verb)}" '
+        f'data-copied="{escape(copied)}" data-copy-failed="{escape(failure)}">{copy}</button>'
+        f'</div><pre><code{syntax}>{code_html}</code></pre></div>'
+    )
+
+
 def layout(page, title, body, chinese, alternate, home=False):
     root = relative(page, Path(".")) + "/"
     docs_label, examples_label = ("文档", "示例") if chinese else ("Docs", "Examples")
     home_page = "zh/index.html" if chinese else "index.html"
-    examples = "docs/examples.zh-CN.html" if chinese else "docs/examples.html"
     alt_lang, alt_label = ("en", "English") if chinese else ("zh-CN", "中文")
     if alternate:
         alt = f'<a href="{relative(page, alternate)}" hreflang="{alt_lang}" lang="{alt_lang}">{alt_label}</a>'
     else:
-        alt = f'<a href="{root}zh/index.html" hreflang="zh-CN" lang="zh-CN">中文首页</a>'
+        alt = f'<a href="{root}docs/index.zh-CN.html" hreflang="zh-CN" lang="zh-CN">中文文档</a>'
+    edition = ("<code>main</code> 分支文档" if chinese else "Docs for <code>main</code>")
     return f"""<!doctype html>
 <html lang="{'zh-CN' if chinese else 'en'}">
 <head>
@@ -100,19 +174,55 @@ def layout(page, title, body, chinese, alternate, home=False):
 <title>{escape(title)} · GoldenHoop</title>
 <link rel="icon" href="{root}assets/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="{root}assets/style.css">
+<script src="{root}assets/site.js" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main">{'跳至正文' if chinese else 'Skip to content'}</a>
 <header class="site-header"><div class="site-bar">
+<div class="site-identity">
 <a class="brand" href="{root}{home_page}"><span class="brand-mark" aria-hidden="true">G</span><span class="brand-name">GoldenHoop</span></a>
+<span class="site-edition">{edition}</span></div>
 <nav class="site-nav" aria-label="{'主导航' if chinese else 'Main navigation'}">
-<a href="{root}docs/index.html">{docs_label}</a><a href="{root}{examples}">{examples_label}</a>
+{nav_link(page, localized_doc("index", chinese), docs_label)}{nav_link(page, localized_doc("examples", chinese), examples_label)}
+<a href="{REPOSITORY}/releases">{'发布版本' if chinese else 'Releases'}</a>
 <a href="{REPOSITORY}">GitHub</a>{alt}</nav></div></header>
 <main id="main" class="{'home' if home else 'doc-shell'}">{body}</main>
 <footer class="site-footer"><span>GoldenHoop</span> · <a href="{REPOSITORY}/blob/main/LICENSE">Apache-2.0</a></footer>
 </body>
 </html>
 """
+
+
+def quickstart_content(source, content):
+    if source.name not in QUICKSTARTS or "-rust" not in source.name:
+        return content
+    shared_source = source.with_name(source.name.replace("-rust", "", 1))
+    chapters = SHARED_CHAPTER.findall(shared_source.read_text(encoding="utf-8"))
+    if sorted(name for name, _ in chapters) != ["finish", "start"]:
+        raise ValueError(f"{shared_source}: expected one shared start and finish chapter")
+    shared = dict(chapters)
+    intro, heading, steps = content.partition("\n## ")
+    if not heading:
+        raise ValueError(f"{source}: missing Rust quickstart steps")
+    return f"{intro.rstrip()}\n\n{shared['start'].strip()}\n\n## {steps.rstrip()}\n\n{shared['finish'].strip()}\n"
+
+
+def quickstart_navigation(page, chinese):
+    title = "选择 SDK 语言" if chinese else "Choose an SDK language"
+    rust_link = nav_link(page, localized_doc("quickstart-rust", chinese), "Rust")
+    python_link = nav_link(page, localized_doc("quickstart", chinese), "Python")
+    return f'<nav class="sdk-choice" aria-label="{title}"><span>{title}</span>{rust_link}{python_link}</nav>'
+
+
+def outline(nodes):
+    if not nodes:
+        return ""
+    links = "".join(
+        f'<li><a href="#{escape(node["id"])}">{escape(unescape(node["name"]))}</a>'
+        f'{outline([child for child in node["children"] if child["level"] <= 3])}</li>'
+        for node in nodes
+    )
+    return f"<ul>{links}</ul>"
 
 
 def document(source, page, routes):
@@ -123,30 +233,64 @@ def document(source, page, routes):
         extension_configs={"toc": {"slugify": github_slugs()}},
     )
     md.treeprocessors.register(DocumentLinks(source, page, routes), "site_links", 1)
-    article = md.convert(source.read_text(encoding="utf-8"))
+    article = md.convert(quickstart_content(source, source.read_text(encoding="utf-8")))
     if not md.toc_tokens or md.toc_tokens[0]["level"] != 1:
         raise ValueError(f"{source}: document needs an H1 title")
     heading = md.toc_tokens[0]
     title = heading["name"]
+    under_title = quickstart_navigation(page, chinese) if source.name in QUICKSTARTS else ""
     sections = [node for node in heading["children"] if node["level"] == 2]
-    if len(sections) >= 3:
-        links = "".join(
-            f'<li><a href="#{escape(node["id"])}">{escape(unescape(node["name"]))}</a></li>'
-            for node in sections
+    if len(sections) >= 2:
+        toc_label = "本页目录" if chinese else "On this page"
+        under_title += (
+            f'<nav class="on-this-page" aria-label="{toc_label}">'
+            f'<p class="toc-title">{toc_label}</p>{outline(sections)}</nav>'
         )
-        toc = f'<details class="on-this-page"><summary>{"本页目录" if chinese else "On this page"}</summary><ul>{links}</ul></details>'
-        article = article.replace("</h1>", f"</h1>\n{toc}", 1)
+    if under_title:
+        article = article.replace("</h1>", f"</h1>\n{under_title}", 1)
     diagram = '<pre><code class="language-mermaid">'
     if diagram in article:
         diagram_url = f"{REPOSITORY}/blob/main/{quote(source.relative_to(ROOT).as_posix())}"
         caption = "在 GitHub 上查看关系图" if chinese else "View the rendered diagram on GitHub"
         article = article.replace(diagram, f'<p><a href="{diagram_url}">{caption}</a></p>\n{diagram}')
+    article = CODE.sub(lambda match: code_block(match[2], match[1], chinese), article)
+    table_label = "可横向滚动的表格" if chinese else "Scrollable table"
+    article = article.replace("<table>", f'<div class="table-scroll" role="region" aria-label="{table_label}" tabindex="0"><table>')
+    article = article.replace("</table>", "</table></div>")
     home = Path("zh/index.html" if chinese else "index.html")
     crumbs = f'<a href="{relative(page, home)}">{"首页" if chinese else "Home"}</a>'
-    if source != DOCS / "README.md":
-        crumbs += f' / <a href="{relative(page, Path("docs/index.html"))}">{"文档" if chinese else "Docs"}</a>'
-    body = f'<nav class="breadcrumbs" aria-label="{"面包屑" if chinese else "Breadcrumb"}">{crumbs}</nav>\n<article class="prose">{article}</article>'
+    index = localized_doc("index", chinese)
+    if page != index:
+        crumbs += " / " + nav_link(page, index, "文档" if chinese else "Docs")
+    body = (
+        doc_navigation(page, chinese)
+        + f'<div class="doc-content"><nav class="breadcrumbs" aria-label="{"面包屑" if chinese else "Breadcrumb"}">{crumbs}</nav>'
+        + f'\n<article class="prose">{article}</article></div>'
+    )
     return layout(page, title, body, chinese, routes.get(sibling))
+
+
+def home_examples(page, chinese, blocks):
+    label = "选择示例语言" if chinese else "Choose an example language"
+    tabs, panels = [], []
+    for language, filename, guide in (
+        ("rust", "src/main.rs", "quickstart-rust"), ("python", "quickstart.py", "quickstart"),
+    ):
+        name = CODE_LANGUAGES[language]
+        panel = f"example-{language}"
+        tabs.append(f'<a href="#{panel}" id="{panel}-tab" data-sdk-tab>{name}</a>')
+        guide_label = f"打开完整 {name} 教程" if chinese else f"Open the complete {name} guide"
+        guide_link = nav_link(page, localized_doc(guide, chinese), guide_label)
+        code = code_block(escape(blocks[f"{language}-example"], quote=False), language, chinese, filename)
+        panels.append(
+            f'<section class="sdk-panel" id="{panel}" data-sdk-panel>'
+            f'<div class="sdk-panel-header"><h3 class="sdk-panel-title">{name}</h3>{guide_link}</div>'
+            f'{code}</section>'
+        )
+    return (
+        f'<div class="sdk-examples" data-sdk-tabs><div class="sdk-tab-list" aria-label="{label}">'
+        + "".join(tabs) + "</div>" + "".join(panels) + "</div>"
+    )
 
 
 def homepage(chinese, page, blocks):
@@ -157,8 +301,7 @@ def homepage(chinese, page, blocks):
         output[-1] = f"<strong>{output[-1]}</strong>"
     values = {
         "root": relative(page, Path(".")) + "/",
-        "rust_example": escape(blocks["rust-example"], quote=False),
-        "python_example": escape(blocks["python-example"], quote=False),
+        "sdk_examples": home_examples(page, chinese, blocks),
         "expected_output": "".join(output),
     }
     body = re.sub(r"{{(\w+)}}", lambda match: values[match[1]], body)
@@ -175,7 +318,7 @@ def build(output):
     routes.update({
         ROOT / "README.md": Path("index.html"),
         ROOT / "README.zh-CN.md": Path("zh/index.html"),
-        OPENAPI: OPENAPI.relative_to(ROOT),
+        **ASSETS,
     })
     files = {routes[source]: document(source, routes[source], routes) for source in sources}
     blocks = source_blocks(ROOT)
@@ -187,11 +330,7 @@ def build(output):
         dest = output / path
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(content, encoding="utf-8", newline="\n")
-    for src, dest in (
-        (TEMPLATES / "site.css", Path("assets/style.css")),
-        (TEMPLATES / "icon.svg", Path("assets/icon.svg")),
-        (OPENAPI, routes[OPENAPI]),
-    ):
+    for src, dest in ASSETS.items():
         (output / dest).parent.mkdir(parents=True, exist_ok=True)
         (output / dest).write_bytes(src.read_bytes())
     print(f"Built {len(sources)} guides and two home pages in {output}")

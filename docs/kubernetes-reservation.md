@@ -593,6 +593,8 @@ server. Give the PostgreSQL role the journal permissions and use
 `sslmode=verify-full` for a remote server. Keep these files and TLS keys
 outside the workload.
 
+<a name="public-kata-profile"></a>
+
 The control journal can also prepare a supervised Kata allocation from
 the configured `kataDetached.agent` scope. The Kubernetes admission
 policy checks the pinned RuntimeClass UID, guard, image and guest task

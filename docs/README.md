@@ -1,5 +1,7 @@
 # GoldenHoop documentation
 
+[简体中文](README.zh-CN.md)
+
 [Quick start](#getting-started) · [Use GoldenHoop](#guides) ·
 [Deploy](#deployment) · [Reference](#reference)
 

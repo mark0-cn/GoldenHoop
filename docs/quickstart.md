@@ -6,12 +6,20 @@ Docker's `runc` runtime for trusted workloads.
 
 [简体中文](quickstart.zh-CN.md) · [Rust Quick Start](quickstart-rust.md)
 
-**Before you start:** Use Ubuntu 24.04 on x86-64 with Docker Engine and a
-user who can run Docker commands. You'll need Bash, Git, curl, jq and OpenSSL. Install Rust with rustup and make sure a
-C compiler and linker are available (`build-essential` on Ubuntu). Leave
-localhost port `18080` free and run the commands in the same Bash shell.
+<!-- pages:shared start -->
 
 ## 1. Start the local service
+
+<a name="start-local-service"></a>
+
+**Before you start:** Use Ubuntu 24.04 on x86-64 with Docker Engine and a
+user who can run Docker commands. You'll need Bash, Git, curl, jq, OpenSSL,
+Rust installed with rustup, and a C compiler and linker (`build-essential`
+on Ubuntu). Leave localhost port `18080` free and use the same Bash shell
+throughout the demo.
+
+This walkthrough builds from `main` by default. For published packages and
+their supported configurations, see [GitHub Releases](https://github.com/mark0-cn/GoldenHoop/releases).
 
 <a name="1-get-the-release-and-build-its-agent-image"></a>
 
@@ -77,6 +85,8 @@ check `$demo/api.log`. If the profile stays unavailable, check
 goldenhoop profiles | jq '.[] | {id, availability, reason}'
 ```
 <!-- /snippet -->
+
+<!-- /pages:shared -->
 
 Continue below for Python, or use the same service with the
 [Rust Quick Start](quickstart-rust.md).
@@ -167,7 +177,11 @@ You should see `Hello from GoldenHoop` and then `complete`. The latter
 confirms that the sandbox was collected. If deletion fails, leave the
 worker and database in place so the worker can finish cleanup.
 
+<!-- pages:shared finish -->
+
 ## Finish the demo
+
+<a name="finish-local-demo"></a>
 
 After cleanup is complete, stop both processes and remove the files
 and volumes owned by this demo. This removes the demo's agent image and
@@ -195,6 +209,8 @@ case "$demo" in /tmp/goldenhoop-demo.????????) rm -rf -- "$demo";; esac
 unset GOLDENHOOP_API_TOKEN GOLDENHOOP_ENDPOINT demo_original_path
 ```
 <!-- /snippet -->
+
+<!-- /pages:shared -->
 
 Next: [explore examples](examples.md), [use the other clients](clients.md),
 or [choose a runtime for deployment](choose-runtime.md).
