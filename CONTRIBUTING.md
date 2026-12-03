@@ -35,10 +35,14 @@ Record a one-off investigation in its issue or commit.
 
 Edit shared commands and examples in the [Python/CLI quickstart](docs/quickstart.md)
 or [Rust quickstart](docs/quickstart-rust.md). The Rust guide also owns the
-expected output for both SDKs. Edit the named source block, then run
-`python -B scripts/sync_docs.py --write` and commit the updated Markdown.
-The READMEs and translated guides keep ordinary, readable code blocks.
-To check a change without writing, run `python -B scripts/sync_docs.py --check`.
+expected output for both SDKs. Edit the named source block and open a PR.
+With [pre-commit.ci](https://pre-commit.ci/) enabled on GoldenHoop, it commits
+the updated Markdown to the PR branch. The normal PR checks run on that commit.
+Both READMEs and the translated guides keep their copyable code blocks.
+
+To preview the update locally, run `python -B scripts/sync_docs.py --write`.
+This is also the fallback for bot-authored changes or a branch the app cannot
+update. The documentation check reports any stale copies and blocks the merge.
 
 The site renders the [guides](docs/README.md) directly. The
 [homepage templates](docs/site/) own the layout and introductory copy;
