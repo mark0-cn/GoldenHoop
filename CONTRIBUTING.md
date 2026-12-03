@@ -23,9 +23,9 @@ Merge to `main` only with maintainer authorization. The revision being merged
 must pass the required checks and reviews and satisfy branch protection.
 
 Write user guides around a task. State the prerequisites, show the commands
-and expected output, and test the example. Keep the English and Chinese
-quickstarts in sync. Update the affected guide when user-visible behavior or
-deployment prerequisites change. Update the existing topic in the
+and expected output, and test the example. When steps, prerequisites or runtime
+behavior change, update the affected guide and review its translation in the
+same PR. Update the existing topic in the
 [maintainer documentation](docs/development/README.md) when a contract changes.
 Update the [project status](docs/progress.md) when stage acceptance or hardware
 support changes.
@@ -33,8 +33,19 @@ Record a one-off investigation in its issue or commit.
 
 ## Preview the documentation site
 
-Edit the guides in [docs](docs/README.md) or the homepage templates in
-[`docs/site/`](docs/site/). From the repository root, with a Python virtual
+Edit shared commands and examples in the [Python/CLI quickstart](docs/quickstart.md)
+or [Rust quickstart](docs/quickstart-rust.md). The Rust guide also owns the
+expected output for both SDKs. Edit the named source block, then run
+`python -B scripts/sync_docs.py --write` and commit the updated Markdown.
+The READMEs and translated guides keep ordinary, readable code blocks.
+To check a change without writing, run `python -B scripts/sync_docs.py --check`.
+
+The site renders the [guides](docs/README.md) directly. The
+[homepage templates](docs/site/) own the layout and introductory copy;
+they load the SDK examples and output by name. Link to the relevant guide for
+installation requirements, defaults and supported configurations.
+
+From the repository root, with a Python virtual
 environment active, build into an empty directory and check the result:
 
 ```bash

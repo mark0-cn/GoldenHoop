@@ -37,6 +37,8 @@ to see the job IDs and then open the relevant job log.
 | If the PR changes only … | What runs |
 | --- | --- |
 | `README.md` | Documentation checks. **Affected checks** is expected to be skipped. |
+| Quickstart prose or homepage styling | Documentation and site checks. |
+| A command, SDK example, manifest or expected output used by the quickstarts | Documentation and site checks, plus `host-quickstart` on Linux with Docker. It runs both SDK examples against the same service and compares their output to the guide. |
 | `crates/core/src/lib.rs` | Documentation plus `rust-linux` and `rust-windows`. |
 | `crates/firecracker/src/lib.rs` | Documentation, both Rust jobs, `kvm-prerequisites` and `kvm-core`. |
 

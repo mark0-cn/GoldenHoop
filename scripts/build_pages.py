@@ -10,6 +10,7 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from markdown import Markdown
 from markdown.treeprocessors import Treeprocessor
+from sync_docs import source_blocks
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -148,17 +149,18 @@ def document(source, page, routes):
     return layout(page, title, body, chinese, routes.get(sibling))
 
 
-def homepage(chinese, page):
+def homepage(chinese, page, blocks):
     lang = "zh" if chinese else "en"
-    suffix = ".zh-CN.md" if chinese else ".md"
     body = (TEMPLATES / f"home.{lang}.html").read_text(encoding="utf-8")
-    values = {"root": relative(page, Path(".")) + "/"}
-    for language, guide in (("python", "quickstart"), ("rust", "quickstart-rust")):
-        source = DOCS / (guide + suffix)
-        match = re.search(rf"^```{language}\n(.*?)^```$", source.read_text(encoding="utf-8"), re.M | re.S)
-        if not match:
-            raise ValueError(f"{source}: missing {language} example")
-        values[language + "_example"] = escape(match[1], quote=False)
+    output = escape(blocks["expected-output"], quote=False).splitlines(keepends=True)
+    if output:
+        output[-1] = f"<strong>{output[-1]}</strong>"
+    values = {
+        "root": relative(page, Path(".")) + "/",
+        "rust_example": escape(blocks["rust-example"], quote=False),
+        "python_example": escape(blocks["python-example"], quote=False),
+        "expected_output": "".join(output),
+    }
     body = re.sub(r"{{(\w+)}}", lambda match: values[match[1]], body)
     title = "智能体代码沙箱" if chinese else "Code sandboxes for agents"
     return layout(page, title, body, chinese, Path("index.html" if chinese else "zh/index.html"), home=True)
@@ -176,9 +178,10 @@ def build(output):
         OPENAPI: OPENAPI.relative_to(ROOT),
     })
     files = {routes[source]: document(source, routes[source], routes) for source in sources}
+    blocks = source_blocks(ROOT)
     for chinese in (False, True):
         page = Path("zh/index.html" if chinese else "index.html")
-        files[page] = homepage(chinese, page)
+        files[page] = homepage(chinese, page, blocks)
     files[Path(".nojekyll")] = ""
     for path, content in files.items():
         dest = output / path

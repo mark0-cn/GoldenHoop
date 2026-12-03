@@ -30,9 +30,9 @@ profile for trusted local workloads.
 ### Python
 
 [Install the Python SDK](docs/quickstart.md#2-install-the-python-sdk).
-Save the code below as `$demo/quickstart.py` and run
-`"$demo/venv/bin/python" "$demo/quickstart.py"`.
+Save the code below as `$demo/quickstart.py`:
 
+<!-- snippet:include python-example -->
 ```python
 import os
 
@@ -60,14 +60,23 @@ with Client(
         raise RuntimeError(f"Cleanup has not completed for sandbox {sandbox_id}")
     print("Sandbox cleanup: complete")
 ```
+<!-- /snippet -->
+
+Run the Python example:
+
+<!-- snippet:include python-run -->
+```bash
+"$demo/venv/bin/python" "$demo/quickstart.py"
+```
+<!-- /snippet -->
 
 ### Rust
 
 [Set up the Cargo project](docs/quickstart-rust.md#create-the-cargo-project)
 with the Rust SDK from the same checkout. Save the code below as
-`$demo/rust-quickstart/src/main.rs` and run
-`cargo run --quiet --manifest-path "$demo/rust-quickstart/Cargo.toml"`.
+`$demo/rust-quickstart/src/main.rs`:
 
+<!-- snippet:include rust-example -->
 ```rust
 use std::{env, error::Error};
 
@@ -116,8 +125,25 @@ async fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 ```
+<!-- /snippet -->
 
-Both examples print `Hello from GoldenHoop` and `Sandbox cleanup: complete`.
+Run the Rust example:
+
+<!-- snippet:include rust-run -->
+```bash
+cargo run --quiet --manifest-path "$demo/rust-quickstart/Cargo.toml"
+```
+<!-- /snippet -->
+
+Expected output for either example:
+
+<!-- snippet:include expected-output -->
+```text
+Hello from GoldenHoop
+Sandbox cleanup: complete
+```
+<!-- /snippet -->
+
 Then [finish the demo](docs/quickstart.md#finish-the-demo) to stop the
 local service and remove the demo files.
 

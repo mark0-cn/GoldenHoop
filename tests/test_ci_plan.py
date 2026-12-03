@@ -1,28 +1,84 @@
 """Exercise routing, required legacy report groups and exact-attempt evidence."""
 
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from ci_evidence import case_results, cluster, release, report_jobs, required_batches, runtime, save, verdict_name
-from ci_plan import pull_request, select
+from ci_plan import ROOT, pull_request, select
+from sync_docs import SOURCES, source_blocks_from_text
 
 
 class RoutingTest(unittest.TestCase):
-    def plan(self, *paths):
-        software, _, profile, cases = pull_request(paths)
-        if software == "docs":
-            return []
+    def plan(self, *paths, **revisions):
+        software, _, profile, cases = pull_request(paths, **revisions)
         return select(profile, cases, software)
 
     def test_docs_rust_and_python_do_not_start_unrelated_runners(self):
-        self.assertEqual(self.plan("docs/quickstart.md"), [])
+        self.assertEqual(self.plan("docs/quickstart.zh-CN.md", "docs/site/style.css", "README.md"), [])
         self.assertEqual({row["id"] for row in self.plan("Cargo.lock")}, {"rust-linux", "rust-windows"})
         rows = self.plan("sdk/python/pyproject.toml")
         self.assertEqual([row["id"] for row in rows], ["python"])
         self.assertEqual(rows[0]["params"]["suite"], "python")
+
+    def test_runnable_quickstart_changes_are_compared_at_the_pr_fork(self):
+        source = {path: (ROOT / path).read_text(encoding="utf-8") for path in SOURCES}
+        blocks = source_blocks_from_text(source)
+        rust = "docs/quickstart-rust.md"
+        python = "docs/quickstart.md"
+        with tempfile.TemporaryDirectory(prefix="goldenhoop-ci-routing-") as scratch:
+            repo = Path(scratch)
+            (repo / "docs").mkdir()
+
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+                                       "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", *args],
+                                      cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit(files):
+                for path in source:
+                    if path in files:
+                        (repo / path).write_text(files[path], encoding="utf-8", newline="\n")
+                    else:
+                        (repo / path).unlink(missing_ok=True)
+                git("add", "--all")
+                git("commit", "-qm", "guide")
+                return git("rev-parse", "HEAD")
+
+            # The base branch advances independently while this PR edits prose.
+            git("init", "-q")
+            fork = commit(source)
+            expected = blocks["expected-output"]
+            base = commit({**source, rust: source[rust].replace(expected, expected + "Changed on main\n")})
+            git("switch", "--detach", fork)
+            head = commit({**source, rust: source[rust] + "\nAnother Rust example:\n\n```rust\nfn demo() {}\n```\n"})
+            self.assertEqual(self.plan(rust, base=base, head=head, repo=repo), [])
+
+            for path, name, extra in ((rust, "rust-example", "fn demo() {}\n"),
+                                      (rust, "expected-output", "Changed output\n"),
+                                      (python, "python-install", "echo install\n")):
+                with self.subTest(name=name):
+                    body = blocks[name]
+                    head = commit({**source, path: source[path].replace(body, body + extra, 1)})
+                    self.assertEqual([row["id"] for row in self.plan(path, base=fork, head=head, repo=repo)],
+                                     ["host-quickstart"])
+
+            unmarked = commit({**source, rust: "# Guide before snippet markers\n"})
+            missing = commit({python: source[python]})
+            restored = commit(source)
+            for left, right in ((fork, unmarked), (unmarked, restored), (fork, missing)):
+                self.assertEqual([row["id"] for row in self.plan(rust, base=left, head=right, repo=repo)],
+                                 ["host-quickstart"])
+
+    def test_quickstart_check_survives_mixed_changes_and_a_routing_audit(self):
+        ids = {row["id"] for row in self.plan("docs/quickstart.md", "sdk/python/pyproject.toml")}
+        self.assertEqual(ids, {"host-quickstart", "python"})
+        rows = self.plan("docs/quickstart.md", "scripts/ci_plan.py")
+        self.assertEqual({row["id"] for row in rows},
+                         {row["id"] for row in select("audit")} | {"host-quickstart"})
 
     def test_wider_network_check_subsumes_focused_cases(self):
         rows = self.plan("crates/credentials/src/lib.rs", "crates/egress/src/lib.rs",

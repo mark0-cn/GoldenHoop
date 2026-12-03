@@ -28,8 +28,9 @@ Docker 开发模式用于运行本机的可信任务。
 ### Python
 
 先[安装 Python SDK](docs/quickstart.zh-CN.md#2-安装-python-sdk)。将下方代码保存为
-`$demo/quickstart.py`，然后运行 `"$demo/venv/bin/python" "$demo/quickstart.py"`。
+`$demo/quickstart.py`：
 
+<!-- snippet:include python-example -->
 ```python
 import os
 
@@ -57,13 +58,22 @@ with Client(
         raise RuntimeError(f"Cleanup has not completed for sandbox {sandbox_id}")
     print("Sandbox cleanup: complete")
 ```
+<!-- /snippet -->
+
+运行 Python 示例：
+
+<!-- snippet:include python-run -->
+```bash
+"$demo/venv/bin/python" "$demo/quickstart.py"
+```
+<!-- /snippet -->
 
 ### Rust
 
 按[指南创建 Cargo 项目](docs/quickstart-rust.zh-CN.md#创建-cargo-项目)，使用与服务来自同一份源码的 Rust SDK。
-将下方代码保存为 `$demo/rust-quickstart/src/main.rs`，然后运行
-`cargo run --quiet --manifest-path "$demo/rust-quickstart/Cargo.toml"`。
+将下方代码保存为 `$demo/rust-quickstart/src/main.rs`：
 
+<!-- snippet:include rust-example -->
 ```rust
 use std::{env, error::Error};
 
@@ -112,8 +122,25 @@ async fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 ```
+<!-- /snippet -->
 
-两个示例都会输出 `Hello from GoldenHoop` 和 `Sandbox cleanup: complete`。
+运行 Rust 示例：
+
+<!-- snippet:include rust-run -->
+```bash
+cargo run --quiet --manifest-path "$demo/rust-quickstart/Cargo.toml"
+```
+<!-- /snippet -->
+
+两个示例的预期输出相同：
+
+<!-- snippet:include expected-output -->
+```text
+Hello from GoldenHoop
+Sandbox cleanup: complete
+```
+<!-- /snippet -->
+
 完成后按[结束演示](docs/quickstart.zh-CN.md#结束演示)关闭本机服务并清理演示文件。
 
 ## 示例

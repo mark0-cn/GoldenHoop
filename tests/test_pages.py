@@ -1,11 +1,15 @@
 """Check the generated documentation as a GitHub project site, without HTTP access."""
 import argparse
+import sys
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from sync_docs import source_blocks
+
 BASE = "https://preview.invalid/GoldenHoop/"
 
 
@@ -14,8 +18,8 @@ class Page(HTMLParser):
         super().__init__()
         self.targets = set()
         self.links = []
-        self.examples = []
-        self.code = None
+        self.blocks = {}
+        self.capture = None
         self.feed(path.read_text(encoding="utf-8"))
         self.close()
 
@@ -28,17 +32,19 @@ class Page(HTMLParser):
         for attr in ("href", "src"):
             if attr in attrs:
                 self.links.append(attrs[attr])
-        if tag == "code":
-            self.code = []
+        if tag == "samp" or (tag == "code" and attrs.get("class", "").startswith("language-")):
+            kind = "output" if tag == "samp" else attrs["class"].removeprefix("language-")
+            self.capture = tag, kind, []
 
     def handle_endtag(self, tag):
-        if tag == "code" and self.code is not None:
-            self.examples.append("".join(self.code).strip())
-            self.code = None
+        if self.capture and tag == self.capture[0]:
+            _, kind, parts = self.capture
+            self.blocks.setdefault(kind, []).append("".join(parts))
+            self.capture = None
 
     def handle_data(self, data):
-        if self.code is not None:
-            self.code.append(data)
+        if self.capture:
+            self.capture[2].append(data)
 
 
 def check(site):
@@ -67,17 +73,23 @@ def check(site):
             output = output.with_name("index.html")
         if output.as_posix() not in pages:
             raise ValueError(f"Guide not published: {source}")
+    blocks = source_blocks(ROOT)
     for home, suffix in [("index.html", ""), ("zh/index.html", ".zh-CN")]:
+        if pages[home].blocks.get("output") != [blocks["expected-output"]]:
+            raise ValueError(f"{home}: terminal preview differs from expected-output")
         for lang, guide in [("rust", "quickstart-rust"), ("python", "quickstart")]:
-            source = (ROOT / "docs" / f"{guide}{suffix}.md").read_text(encoding="utf-8")
-            begin = "`" * 3
-            example = source.split(f"{begin}{lang}\n", 1)[1].split(f"\n{begin}", 1)[0]
-            if example.strip() not in pages[home].examples:
-                raise ValueError(f"{home}: {lang} example differs from its quickstart")
+            example = blocks[f"{lang}-example"]
+            if pages[home].blocks.get(lang) != [example]:
+                raise ValueError(f"{home}: {lang} example differs from {lang}-example")
+            path = f"docs/{guide}{suffix}.html"
+            if example not in pages[path].blocks.get(lang, []):
+                raise ValueError(f"{path}: missing {lang}-example")
+            if blocks["expected-output"] not in pages[path].blocks.get("text", []):
+                raise ValueError(f"{path}: missing expected-output")
     spec = Path("spec/domain.openapi.json")
     if (site / spec).read_bytes() != (ROOT / spec).read_bytes():
         raise ValueError("Published OpenAPI schema differs from the repository")
-    print(f"Verified {len(pages)} pages, {links} local links, both SDK examples and OpenAPI.")
+    print(f"Verified {len(pages)} pages, {links} local links, SDK examples, expected output and OpenAPI.")
 
 
 if __name__ == "__main__":

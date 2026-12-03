@@ -21,6 +21,7 @@ This builds the API, CLI and Docker agent from the same checkout. Continue
 only after all commands succeed. For a different isolation runtime, see
 [Choose a runtime](choose-runtime.md).
 
+<!-- snippet:source service-load -->
 ```bash
 demo=$(mktemp -d /tmp/goldenhoop-demo.XXXXXXXX)
 git clone --no-local --depth 1 --no-tags \
@@ -34,6 +35,7 @@ docker build --build-arg VALIDATE_WORKSPACE=0 --label "dev.goldenhoop.quickstart
 agent_image=$(docker image inspect --format '{{.Id}}' "$agent_ref")
 docker pull debian:bookworm-slim
 ```
+<!-- /snippet -->
 
 <a name="2-start-the-api-and-worker"></a>
 
@@ -43,6 +45,7 @@ The API accepts authenticated requests on localhost. The worker runs the
 sandboxes and uses a private SQLite database shared with the API.
 The demo's database, logs and artifacts stay in its temporary directory.
 
+<!-- snippet:source service-start -->
 ```bash
 demo_original_path=$PATH
 export PATH="$demo/target/debug:$PATH"
@@ -62,15 +65,18 @@ env -u GOLDENHOOP_API_TOKEN goldenhoopd --database "$demo/control.db" worker \
   >"$demo/worker.log" 2>&1 &
 worker_pid=$!
 ```
+<!-- /snippet -->
 
 Check that `local-runc-dev` shows `available`. If the worker is still
 starting, run this again after a few seconds. If the API does not start,
 check `$demo/api.log`. If the profile stays unavailable, check
 `$demo/worker.log`.
 
+<!-- snippet:source service-profiles -->
 ```bash
 goldenhoop profiles | jq '.[] | {id, availability, reason}'
 ```
+<!-- /snippet -->
 
 Continue below for Python, or use the same service with the
 [Rust Quick Start](quickstart-rust.md).
@@ -80,15 +86,18 @@ Continue below for Python, or use the same service with the
 Use Python 3.11 or newer with `venv` (`python3-venv` on Ubuntu).
 Install the SDK from the same checkout into the demo's virtual environment.
 
+<!-- snippet:source python-install -->
 ```bash
 python3 -m venv "$demo/venv" &&
   "$demo/venv/bin/python" -m pip install "$demo/source/sdk/python"
 ```
+<!-- /snippet -->
 
 ## 3. Create and use a sandbox
 
 In the demo directory (`$demo`), save this as `quickstart.py`:
 
+<!-- snippet:source python-example -->
 ```python
 import os
 
@@ -116,19 +125,24 @@ with Client(
         raise RuntimeError(f"Cleanup has not completed for sandbox {sandbox_id}")
     print("Sandbox cleanup: complete")
 ```
+<!-- /snippet -->
 
 In the same Bash shell, run it:
 
+<!-- snippet:source python-run -->
 ```bash
 "$demo/venv/bin/python" "$demo/quickstart.py"
 ```
+<!-- /snippet -->
 
 Expected output:
 
+<!-- snippet:include expected-output -->
 ```text
 Hello from GoldenHoop
 Sandbox cleanup: complete
 ```
+<!-- /snippet -->
 
 The lease waits for sandbox cleanup on exit, even if the code in it raises
 an error. If the SDK reports `CleanupError`, use its sandbox ID to check
@@ -140,12 +154,14 @@ cleanup and leave the worker and database in place until it is confirmed.
 
 With the same service running, create and delete a separate test sandbox:
 
+<!-- snippet:source cli-run -->
 ```bash
 sandbox_id=$(goldenhoop create --profile local-runc-dev --image debian:bookworm-slim --ttl 300 | jq -er '.sandbox.id')
 goldenhoop exec "$sandbox_id" -- /bin/echo 'Hello from GoldenHoop'
 goldenhoop delete "$sandbox_id" >/dev/null
 goldenhoop get "$sandbox_id" | jq -r '.cleanup'
 ```
+<!-- /snippet -->
 
 You should see `Hello from GoldenHoop` and then `complete`. The latter
 confirms that the sandbox was collected. If deletion fails, leave the
@@ -157,6 +173,7 @@ After cleanup is complete, stop both processes and remove the files
 and volumes owned by this demo. This removes the demo's agent image and
 keeps the shared workload image in Docker's cache.
 
+<!-- snippet:source service-finish -->
 ```bash
 kill "$api_pid" "$worker_pid"
 wait "$api_pid" "$worker_pid" 2>/dev/null || true
@@ -177,6 +194,7 @@ export PATH="$demo_original_path"
 case "$demo" in /tmp/goldenhoop-demo.????????) rm -rf -- "$demo";; esac
 unset GOLDENHOOP_API_TOKEN GOLDENHOOP_ENDPOINT demo_original_path
 ```
+<!-- /snippet -->
 
 Next: [explore examples](examples.md), [use the other clients](clients.md),
 or [choose a runtime for deployment](choose-runtime.md).

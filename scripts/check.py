@@ -12,6 +12,7 @@ import tomllib
 from urllib.parse import unquote, urlsplit
 
 from release_version import check as check_release_version
+from sync_docs import source_blocks, sync
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,9 +20,7 @@ LINK = re.compile(r"(?:\]\(\s*<?|^ {0,3}\[[^]]+\]:[ \t]*<?)([^<>\s)]+)")
 HEADER = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
 HTML_ANCHOR = re.compile(r'<a[^>]*\b(?:name|id)=["\x27]([^"\x27]+)')
 FENCE = re.compile(r"^\s*(\x60{3,}|~{3,})(.*)$")
-QUICKSTART = ("docs/quickstart.md", "docs/quickstart.zh-CN.md")
-RUST_QUICKSTART = ("docs/quickstart-rust.md", "docs/quickstart-rust.zh-CN.md")
-PAGES_TOOLS = {"scripts/build_pages.py", "scripts/pages-requirements.txt", "tests/test_pages.py"}
+PAGES_TOOLS = {"scripts/build_pages.py", "scripts/sync_docs.py", "scripts/pages-requirements.txt", "tests/test_pages.py"}
 PAGES_INPUTS = PAGES_TOOLS | {"README.md", "README.zh-CN.md", "spec/domain.openapi.json",
                               ".github/workflows/ci.yml"}
 
@@ -88,6 +87,7 @@ def need(condition, detail):
 
 
 def docs():
+    sync(ROOT)
     files = {p for p in tracked() if (ROOT / p).is_file()}
     directories = {parent.as_posix() for p in files for parent in Path(p).parents}
     parsed = {p: markdown((ROOT / p).read_text(encoding="utf-8"))
@@ -105,37 +105,23 @@ def docs():
                          or re.fullmatch(r"L\d+(?:-L\d+)?", fragment), f"{source}: missing anchor {href}")
                     links += 1
 
-    def fences(path, lang):
-        return [code for prefix, code in parsed[path][1] if prefix == lang]
-
-    readmes = ("README.md", "README.zh-CN.md")
-    python, rust = QUICKSTART, RUST_QUICKSTART
-    for lang, guides in (("python", python), ("rust", rust)):
-        code = fences(guides[0], lang)
-        need(len(code) == 1 and all(fences(p, lang) == code for p in (*readmes, *guides)),
-             f"{lang} examples differ across the READMEs and quick starts")
-        if lang == "python":
-            ast.parse(code[0])
-    for lang, pair in (("bash", python), ("bash", rust), ("toml", rust)):
-        code = fences(pair[0], lang)
-        need(code and code == fences(pair[1], lang), f"{lang} instructions differ: {pair}")
-        if lang == "toml":
-            for block in code:
-                tomllib.loads(block)
-        else:
-            bash = shutil.which("bash")
-            if os.name == "nt":
-                git = shutil.which("git")
-                companion = Path(git).resolve().parents[1] / "bin" / "bash.exe" if git else None
-                if companion and companion.is_file():
-                    bash = str(companion)
-            if bash:
-                for block in code:
+    blocks = source_blocks(ROOT)
+    ast.parse(blocks["python-example"])
+    bash = shutil.which("bash")
+    if os.name == "nt":
+        git = shutil.which("git")
+        companion = Path(git).resolve().parents[1] / "bin" / "bash.exe" if git else None
+        if companion and companion.is_file():
+            bash = str(companion)
+    if bash:
+        for path in ("docs/quickstart.md", "docs/quickstart-rust.md"):
+            for lang, block in parsed[path][1]:
+                if lang == "bash":
                     run(bash, "-n", input=block.encode("utf-8"))
-            else:
-                print("Bash unavailable; shell syntax is checked by the Linux PR gate.")
+    else:
+        print("Bash unavailable; shell syntax is checked by the Linux PR gate.")
     check_release_version()
-    cargo = tomllib.loads(fences(rust[0], "toml")[0])
+    cargo = tomllib.loads(blocks["rust-manifest"])
     need(cargo["dependencies"]["goldenhoop-client"] == {"path": "../source/crates/client"},
          "Rust Quickstart must use the same checkout as the service")
     rust_pin = tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
@@ -162,16 +148,16 @@ def software(kind):
 
 def source_quickstart():
     """Run the actual reader snippets on a fresh Linux Docker test host."""
-    def fences(path, lang):
-        return [code for prefix, code in markdown((ROOT / path).read_text(encoding="utf-8"))[1]
-                if prefix == lang]
+    blocks = source_blocks(ROOT)
 
     def save(path, code):
         need("GH_EXAMPLE_EOF" not in code, "unexpected heredoc marker in example")
         return f"cat >\"$demo/{path}\" <<'GH_EXAMPLE_EOF'\n{code}GH_EXAMPLE_EOF\n"
 
-    load, start, profiles, python_install, python_run, cli_run, finish = fences(QUICKSTART[0], "bash")
-    rust_project, rust_run = fences(RUST_QUICKSTART[0], "bash")
+    def check_output(name):
+        # Keep stderr visible, and compare stdout byte for byte, including its final newline.
+        return '{\n' + blocks[name] + '} >"$demo/actual-output"\ndiff -u "$demo/expected-output" "$demo/actual-output"'
+
     bootstrap = r'''
 set -euo pipefail
 cleanup() {
@@ -213,11 +199,12 @@ goldenhoop list | jq -e '.next_cursor == null and (.items | length == 3 and all(
 test -z "$(docker ps -aq --filter "label=dev.goldenhoop.installation=$installation_id")"
 '''
     identity = 'test "$(git -C "$demo/source" rev-parse HEAD)" = "$QUICKSTART_REVISION"'
-    script = "\n".join((bootstrap, load, identity, start, available, profiles, python_install,
-                       save("quickstart.py", fences(QUICKSTART[0], "python")[0]), python_run,
-                       rust_project, save("rust-quickstart/Cargo.toml", fences(RUST_QUICKSTART[0], "toml")[0]),
-                       save("rust-quickstart/src/main.rs", fences(RUST_QUICKSTART[0], "rust")[0]), rust_run,
-                       cli_run, verify, finish,
+    script = "\n".join((bootstrap, blocks["service-load"], identity, blocks["service-start"], available,
+                       blocks["service-profiles"], blocks["python-install"], save("expected-output", blocks["expected-output"]),
+                       save("quickstart.py", blocks["python-example"]), check_output("python-run"),
+                       blocks["rust-project"], save("rust-quickstart/Cargo.toml", blocks["rust-manifest"]),
+                       save("rust-quickstart/src/main.rs", blocks["rust-example"]), check_output("rust-run"),
+                       blocks["cli-run"], verify, blocks["service-finish"],
                        'test ! -e "$demo" && test -z "$(docker volume ls -q --filter "label=dev.goldenhoop.installation=$installation_id")"',
                        '! docker image inspect "$agent_ref" >/dev/null 2>&1',
                        'unset api_pid worker_pid agent_ref'))

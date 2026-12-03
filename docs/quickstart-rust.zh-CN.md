@@ -13,12 +13,15 @@
 
 使用与运行中的服务来自同一份源码的 Rust 客户端。
 
+<!-- snippet:include rust-project -->
 ```bash
 mkdir -p "$demo/rust-quickstart/src"
 ```
+<!-- /snippet -->
 
 将下面的配置保存为 `$demo/rust-quickstart/Cargo.toml`：
 
+<!-- snippet:include rust-manifest -->
 ```toml
 [package]
 name = "goldenhoop-rust-quickstart"
@@ -30,11 +33,13 @@ rust-version = "1.99"
 goldenhoop-client = { path = "../source/crates/client" }
 tokio = { version = "1.54", features = ["macros", "rt"] }
 ```
+<!-- /snippet -->
 
 ## 创建并使用沙箱
 
 将下面的代码保存为 `$demo/rust-quickstart/src/main.rs`：
 
+<!-- snippet:include rust-example -->
 ```rust
 use std::{env, error::Error};
 
@@ -83,23 +88,28 @@ async fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 ```
+<!-- /snippet -->
 
 在原来的 Bash 终端运行：
 
+<!-- snippet:include rust-run -->
 ```bash
 cargo run --quiet --manifest-path "$demo/rust-quickstart/Cargo.toml"
 ```
+<!-- /snippet -->
 
 预期输出：
 
+<!-- snippet:include expected-output -->
 ```text
 Hello from GoldenHoop
 Sandbox cleanup: complete
 ```
+<!-- /snippet -->
 
 即使任务出错，示例也先等待 `lease.close().await`，然后再返回任务错误。
 仅靠租约离开作用域只能在后台尝试回收。如果无法确认回收，保留 Worker 和数据库，
 用错误中的沙箱 ID 通过 `goldenhoop get` 确认状态。
 
-看到 `Sandbox cleanup: complete` 后，按[结束演示](quickstart.zh-CN.md#结束演示)
+示例确认沙箱已回收后，按[结束演示](quickstart.zh-CN.md#结束演示)
 清理本机服务和临时项目。更多用法见 [Rust 客户端文档](clients.md#rust)。
