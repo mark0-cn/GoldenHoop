@@ -175,6 +175,7 @@ Build from source to try GoldenHoop on Linux x86-64. The NVIDIA path on
 
 ## Contribute
 
+Start with the [architecture guide](docs/design.md) for a tour of the request path and the Rust workspace.
 See [Contributing](CONTRIBUTING.md) for development checks and
 [Security](SECURITY.md) for private vulnerability reports.
 GoldenHoop is written in Rust and licensed under [Apache-2.0](LICENSE).

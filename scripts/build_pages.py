@@ -53,7 +53,7 @@ def read_assets():
     assets = {}
     for source, target in ASSETS.items():
         data = source.read_bytes()
-        if target.suffix in {".css", ".js"}:
+        if target.suffix in {".css", ".js", ".svg"}:
             # Publish the same bytes (and URL) from CRLF and LF checkouts.
             data = data.replace(b"\r\n", b"\n")
             target = target.with_stem(f"{target.stem}.{hashlib.sha256(data).hexdigest()}")
@@ -138,6 +138,7 @@ def doc_navigation(page, chinese):
             (localized_doc("choose-runtime", True), "运行时与部署", ""),
             (localized_doc("examples", True), "场景示例", ""),
             (Path("docs/control.html"), "API 参考（英文）", "rest-surface"),
+            (localized_doc("design", True), "系统架构", ""),
             (Path("docs/development/index.html"), "开发与维护（英文）", ""),
         ]
     else:
@@ -148,6 +149,7 @@ def doc_navigation(page, chinese):
             (localized_doc("choose-runtime", False), "Runtimes and deployment", ""),
             (localized_doc("examples", False), "Examples", ""),
             (Path("docs/control.html"), "API reference", "rest-surface"),
+            (localized_doc("design", False), "Architecture", ""),
             (Path("docs/development/index.html"), "Development", ""),
         ]
     title = "文档导航" if chinese else "Documentation navigation"
@@ -202,7 +204,7 @@ def layout(page, title, body, chinese, alternate, routes, home=False):
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)} · GoldenHoop</title>
-<link rel="icon" href="{root}assets/icon.svg" type="image/svg+xml">
+<link rel="icon" href="{relative(page, routes[TEMPLATES / "icon.svg"])}" type="image/svg+xml">
 <link rel="stylesheet" href="{relative(page, routes[TEMPLATES / "site.css"])}">
 <script src="{relative(page, routes[TEMPLATES / "site.js"])}" defer></script>
 </head>
@@ -214,6 +216,7 @@ def layout(page, title, body, chinese, alternate, routes, home=False):
 <a class="site-edition" href="{REPOSITORY}/tree/main" aria-label="{edition}" title="{edition}">{ui_icon("branch")}main</a></div>
 <nav class="site-nav" aria-label="{'主导航' if chinese else 'Main navigation'}">
 {nav_link(page, localized_doc("index", chinese), docs_label)}{nav_link(page, localized_doc("examples", chinese), examples_label)}
+{nav_link(page, localized_doc("design", chinese), "系统架构" if chinese else "Architecture")}
 <a href="{REPOSITORY}/releases">{'发布版本' if chinese else 'Releases'}</a>
 <a href="{REPOSITORY}">GitHub</a>{alt}</nav></div></header>
 <main id="main" class="{'home' if home else 'doc-shell'}">{body}</main>
@@ -379,7 +382,7 @@ def build(output):
     for source, (dest, data) in assets.items():
         (output / dest).parent.mkdir(parents=True, exist_ok=True)
         (output / dest).write_bytes(data)
-        # Already-cached pages from before fingerprinting still request these two URLs.
+        # Preserve stable URLs for cached pages, direct asset links and the CSS logo.
         if dest != ASSETS[source]:
             (output / ASSETS[source]).write_bytes(data)
     print(f"Built {len(sources)} guides and two home pages in {output}")

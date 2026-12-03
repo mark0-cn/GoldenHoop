@@ -1,44 +1,53 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 420" role="img" aria-labelledby="title description">
-  <title id="title">GoldenHoop API and worker</title>
-  <desc id="description">Rust and Python SDKs and the CLI connect to the authenticated API. It writes to shared metadata and forwards private file, artifact, and diagnostics requests to the worker. The worker reconciles metadata, uses private artifact storage, and manages the runtime, trusted agent, and sandbox workload.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="464" viewBox="0 0 660 464" role="img" aria-labelledby="title description">
+  <title id="title">GoldenHoop: from the client to the workload</title>
+  <desc id="description">Clients call the authenticated API. The API and worker share a metadata database. The API forwards private file, artifact and diagnostic requests to the worker. The worker manages artifact storage and uses a runtime driver to provision sandboxes and communicate with their agent. The agent runs workload commands as an unprivileged user.</desc>
   <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M0 0 10 5 0 10Z" fill="#426b59"/>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1 9 5 1 9" fill="none" stroke="#536b5e" stroke-width="1.6" stroke-linejoin="round"/>
     </marker>
   </defs>
-  <rect x="1" y="1" width="858" height="418" rx="16" fill="#fbfaf6" stroke="#cdd4c8"/>
-  <g fill="none" stroke="#426b59" stroke-width="2" marker-end="url(#arrow)">
-    <path d="M204 76H309"/>
-    <path d="M550 76H629"/>
-    <path d="M430 103V151"/>
-    <path d="M514 152V140H730V103" marker-start="url(#arrow)"/>
-    <path d="M550 179H629"/>
-    <path d="M430 206V247"/>
-    <path d="M204 274H309"/>
-    <path d="M430 301V341"/>
-    <path d="M550 368H629"/>
+  <rect x="1" y="1" width="658" height="462" rx="14" fill="#fbfaf6" stroke="#cdd4c8"/>
+  <g fill="none" stroke="#536b5e" stroke-width="1.8" marker-end="url(#arrow)">
+    <path d="M145 66v34"/>
+    <path d="M264 129h131"/>
+    <path d="M145 154v48" stroke-dasharray="4 3"/>
+    <path d="M513 154v20H247v28" marker-start="url(#arrow)"/>
+    <path d="M264 231h131"/>
+    <path d="M145 256v40"/>
+    <path d="M145 349v45"/>
+    <path d="M267 423h125"/>
   </g>
-  <g fill="#eef4ed" stroke="#829d8b">
-    <rect x="24" y="50" width="180" height="53" rx="8"/>
-    <rect x="310" y="50" width="240" height="53" rx="8"/>
-    <rect x="630" y="50" width="202" height="53" rx="8"/>
-    <rect x="310" y="152" width="240" height="54" rx="8"/>
-    <rect x="630" y="152" width="202" height="54" rx="8"/>
-    <rect x="24" y="248" width="180" height="53" rx="8"/>
-    <rect x="310" y="248" width="240" height="53" rx="8"/>
-    <rect x="310" y="342" width="240" height="53" rx="8"/>
-    <rect x="630" y="342" width="202" height="53" rx="8"/>
+  <g stroke="#b4c4b6" fill="#eff3ea">
+    <rect x="26" y="22" width="238" height="44" rx="7"/>
+    <rect x="398" y="104" width="234" height="50" rx="7"/>
+    <rect x="398" y="206" width="234" height="50" rx="7"/>
+    <rect x="26" y="299" width="606" height="50" rx="7"/>
   </g>
-  <g fill="#192c27" font-family="system-ui, sans-serif" font-size="16" font-weight="600" text-anchor="middle">
-    <text x="114" y="82">Rust / Python / CLI</text>
-    <text x="430" y="82">Authenticated API</text>
-    <text x="731" y="82">Metadata database</text>
-    <text x="430" y="185">Runtime worker</text>
-    <text x="731" y="185">Private artifact store</text>
-    <text x="114" y="280">Worker expiry loop</text>
-    <text x="430" y="280">Runtime</text>
-    <text x="430" y="374">Trusted static agent</text>
-    <text x="731" y="374">UID 1000 workload</text>
+  <g fill="#203b32">
+    <rect x="26" y="104" width="238" height="50" rx="7"/>
+    <rect x="26" y="206" width="238" height="50" rx="7"/>
   </g>
-  <text x="442" y="124" fill="#426b59" font-family="system-ui, sans-serif" font-size="13">Private file, artifact and diagnostics requests</text>
+  <rect x="14" y="376" width="630" height="75" rx="9" fill="none" stroke="#a28f61" stroke-dasharray="5 4"/>
+  <g stroke="#ccbd97" fill="#fbf5e5">
+    <rect x="26" y="398" width="238" height="42" rx="6"/>
+    <rect x="398" y="398" width="234" height="42" rx="6"/>
+  </g>
+  <g font-family="system-ui,sans-serif" text-anchor="middle" fill="#243d31" font-size="17" font-weight="600">
+    <text x="145" y="50">Rust · Python · CLI</text>
+    <text x="145" y="135" fill="#fffdf4">goldenhoopd api</text>
+    <text x="515" y="136">SQLite / PostgreSQL</text>
+    <text x="145" y="237" fill="#fffdf4">goldenhoopd worker</text>
+    <text x="515" y="237">Local / S3</text>
+    <text x="145" y="330">RuntimeDriver</text>
+    <text x="436" y="330" font-size="16" font-weight="500">Docker · Firecracker · Kubernetes</text>
+    <text x="145" y="425">goldenhoop-agent</text>
+    <text x="515" y="425">Workload · UID 1000</text>
+  </g>
+  <g font-family="system-ui,sans-serif" font-size="13" fill="#425a4c">
+    <text x="157" y="89">HTTP /v1</text>
+    <text x="302" y="119">metadata</text>
+    <text x="40" y="185">private HTTP</text>
+    <text x="305" y="220">artifacts</text>
+    <text x="26" y="393" font-size="11" letter-spacing="1">SANDBOX</text>
+  </g>
 </svg>

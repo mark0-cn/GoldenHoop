@@ -1,59 +1,53 @@
 # GoldenHoop architecture
 
-## Confirmed decisions
+[简体中文](design.zh-CN.md)
 
-GoldenHoop is an independent Rust implementation inspired by OpenSandbox's implemented functionality, with new APIs and Rust/Python SDKs. It does not require migration or upstream SDK compatibility. The reference revision inspected for the initial feature inventory is 8af823ed83f71209772d334df73626f90dd72496.
+The API records what should happen. A separate worker asks the runtime to make it happen and records what it can verify. Inside the sandbox, a trusted agent runs commands and handles workspace files. A client can retry creation with the same idempotency key, resume an event stream after disconnecting, and check whether cleanup actually finished.
 
-Target Linux x86_64 first. Serve personal/small-team, single-tenant deployments. Support local containers, Firecracker, and Kubernetes through explicit profiles; publish incrementally through M0-M6.
+<a name="confirmed-decisions"></a>
 
 ## Components
 
-The API and gateway authenticate every operation. The core owns desired lifecycle, idempotency, quotas, operations, scheduling and reconciliation. Drivers own provisioning and observations. The sandbox agent owns command/file/session execution. The trusted egress component owns network enforcement and credentials.
+An installation serves one tenant on Linux x86-64 execution hosts. The Rust and Python SDKs and CLI use the same public HTTP API; clients do not connect to a container, VM or Kubernetes node directly.
 
-Use Tokio/Axum/Serde, Bollard for Docker, kube-rs for Kubernetes, Tonic for remote internal RPC, SQLx for SQLite/PostgreSQL, and object_store for local/S3 artifacts.
+[![SDKs and CLI connect to the API. The API and worker share metadata. The worker manages the runtime and communicates with the sandbox agent.](site/api-worker.svg)](site/api-worker.svg)
 
-Single-host deployments use one active control service, SQLite, and local artifacts. Cluster deployments use one active control service, PostgreSQL, S3-compatible artifacts, an operator, and workers. Host privilege is isolated in workers; remote internal connections require mutual TLS.
+[Open the full-size diagram (SVG)](site/api-worker.svg)
+
+| Component | What it owns | Start reading |
+| --- | --- | --- |
+| Clients | The SDKs call the public HTTP API. The CLI uses the Rust client. | [Rust SDK](../crates/client/src/lib.rs) · [Python SDK](../sdk/python/src/goldenhoop/client.py) · [CLI](../crates/cli/src/main.rs) |
+| Public API (`goldenhoopd api`) | Authenticates callers, validates requests and records intent. Serves operation status and execution events from metadata. | [HTTP routes](../crates/control/src/api.rs) · [public Rust types](../crates/protocol/src/models.rs) |
+| Metadata store | Keeps sandbox IDs, desired and observed state, quota reservations, idempotency keys and event cursors across restarts. | [Sandbox transactions](../crates/store/src/lifecycle.rs) · [execution transactions](../crates/store/src/executions.rs) |
+| Worker (`goldenhoopd worker`) | Probes profiles, compares desired state with observations, drives the runtime and collects expired resources. | [Reconciliation loop](../crates/control/src/worker/mod.rs) · [sandbox lifecycle](../crates/control/src/worker/lifecycle.rs) |
+| Runtime driver | Creates, inspects and removes resources for the selected backend and provides a private transport to the agent. | [`RuntimeDriver` and `AgentTransport`](../crates/runtime/src/lib.rs) |
+| Sandbox agent | Runs commands and accesses workspace files inside the sandbox. It receives private agent requests. | [Agent protocol](../crates/protocol/src/agent.rs) · [request handler](../crates/agent/src/service.rs) |
+
+The API and worker share a private metadata database and the same loopback interface; clients outside the host use a TLS reverse proxy. The default single-host store is SQLite, with a file lock for the active worker. PostgreSQL uses a session lock for that role. Artifact bytes go to the configured local or S3-compatible store; the metadata database holds their records. See [service setup](control.md) and [artifact storage](artifacts.md).
+
+<a name="public-surface"></a>
+<a name="lifetimes-and-execution"></a>
+
+## Follow one sandbox through the system
+
+The [Rust](quickstart-rust.md) and [Python](quickstart.md) quickstarts perform the same task. Here is what happens behind the SDK calls:
+
+1. **Create.** `POST /v1/sandboxes` selects a named profile. The API stores the request and returns HTTP 202 with a sandbox ID and a create operation. Retrying the same request with the same idempotency key returns the same IDs. The worker reconciles the sandbox against the selected runtime; the client waits for readiness before sending work.
+2. **Write.** The SDK writes `hello.txt`. Unlike creation, this call needs an answer from the running sandbox. The API forwards a scoped private file request to the worker. The [agent file handler](../crates/agent/src/filesystem.rs) resolves the path under `/workspace` and replaces the file.
+3. **Execute and read.** `POST /v1/sandboxes/{id}/commands` records the command and returns an execution ID. The [worker](../crates/control/src/worker/executions.rs) dispatches `/bin/cat /workspace/hello.txt` to the agent. It commits the output events, cursor and terminal result before acknowledging the final output to the agent. A client that disconnects can [resume the event stream](control.md#execution-and-recovery); reaching the end of a connection does not prove success. The quickstart checks the command result and also reads back the file.
+4. **Delete.** `DELETE /v1/sandboxes/{id}` records termination intent and returns an operation. The worker removes resources belonging to that sandbox. The client checks `state: terminated` and `cleanup: complete`. A lost worker or unavailable runtime cannot confirm removal; uncollected resources remain charged. The worker also enforces the original expiry time while the API is offline or the sandbox is paused.
 
 ## Runtime abstraction
 
-Placement (local/Kubernetes) and isolation (OCI/gVisor/Kata/Firecracker) are different concepts. A named RuntimeProfile binds an allowed combination to observed host capabilities and administrator limits. Drivers are registered at build time and accessed through a stable domain interface.
+A profile names both **where** a sandbox runs and **how** it is isolated. On a single host, the [Docker driver](../crates/docker/src/lib.rs) uses runc for explicitly enabled trusted development or gVisor for `local-gvisor`; [native Firecracker](../crates/firecracker/src/lifecycle/driver.rs) runs a microVM on KVM. On Kubernetes, [gVisor and Kata](kubernetes-reservation.md) use approved Pod RuntimeClasses. [Kubernetes Firecracker](kubernetes-firecracker.md) instead places a microVM on a registered KVM node.
 
-Required profiles:
-- Local Docker with gVisor; an explicitly enabled ordinary-container development profile.
-- Local Firecracker with jailer.
-- Kubernetes Pod workloads using gVisor/Kata RuntimeClasses.
-- Kubernetes Firecracker workloads placed on node workers.
-
-Capabilities include execution, files, PTY, code contexts, isolated sessions, pause, rootfs/volume/memory snapshots, network policy, secret injection, and GPU. Effective support is the intersection of implemented driver behavior, probed environment, and policy. Unsupported requests fail before provisioning; weaker-runtime fallback is forbidden.
-
-## Public surface
-
-A versioned REST API under /v1 exposes profiles, sandboxes, commands, files/directories, sessions, terminals, code contexts, snapshots, templates, volumes, artifacts, pools, batches, network policies, credential bindings, diagnostics and operations. SSE carries resumable execution events. WebSocket carries interactive terminal data. Clients only connect to the gateway; agent ports are not public by default.
-
-Use stable IDs and typed errors. Long operations return operation IDs and support idempotency. Rust/Python SDKs expose synchronous waiting, async waiting, streaming, file transfer and automatic cleanup.
-
-## Lifetimes and execution
-
-Desired state is persisted; actual runtime state is observed and reconciled. Expiration is an absolute timestamp and continues while paused. Workers/operator retain expiry enforcement when the API is down.
-
-Cleanup is separate from business state. A missing worker produces Unknown, not proof of termination. A command's completion requires a terminal result with explicit success/failure; output EOF does not establish success. Disconnected observers do not cancel tasks. Cancellation must collect the process tree; otherwise terminate the sandbox and record escalation.
-
-Persistent shells retain environment/cwd. PTY supports resize and reconnect. Rust adapters use Jupyter services and existing language kernels for stateful code contexts. Isolated sessions use child sandboxes with permissions intersected with their parent and resources charged to the parent.
+When extending a backend, distinguish an implemented method from a usable feature. [Optional operation groups](../crates/runtime/src/operations.rs) separate, for example, rootfs capture from restore. The worker probes the installed runtime before advertising capabilities via `GET /v1/profiles`. An unavailable profile never falls back to weaker isolation. If a capability disappears after dispatch, keep its reservation until the original resources can be verified as collected. See the [capability matrix](runtime-capabilities.md) for differences between profiles, including the unverified NVIDIA hardware path.
 
 ## Boundaries
 
-Default network is denied. External egress, DNS, direct IPs, IPv6, UDP/QUIC, host/private/link-local/metadata addresses require enforcement outside the workload. Policy must be installed before the workload starts; tightening revokes affected connections.
+- Workloads receive neither the API credential nor the host daemon socket. Networking defaults to denied. Where protected egress is enabled, policy enforcement and credential handling stay outside the workload. Read the [network and credential design](development/network.md).
+- A file in a sandbox workspace and a [retained artifact](artifacts.md) have different lifetimes. Disks, volumes and memory snapshots also have different ownership and restore rules; see the [storage design](development/storage.md) and [Firecracker guest boundaries](development/firecracker.md#guest-authority-and-capture).
 
-Credentials stay in the trusted broker, bound to destination/method/path. Workload images, snapshots and logs do not receive host API keys. File operations use authorized roots and directory-handle-based resolution to resist symlink races. Administrator-owned declarations control host mounts.
+<a name="defaults"></a>
 
-Snapshots distinguish rootfs, volumes and memory, include content digests and format versions, and validate CPU/VMM compatibility where applicable. Restores rotate identities/tokens/network allocation. Existing network connections are not promised to survive VM restore.
-
-The [native lifecycle](development/firecracker.md#guest-authority-and-capture)
-describes capture and restoration boundaries. See the
-[runtime matrix](runtime-capabilities.md) for tested capabilities.
-
-Warm pools allocate clean instances and destroy or rebuild used allocations. Browser/desktop functionality is supplied by workload images and authorized endpoints.
-
-## Defaults
-
-1 CPU, 1 GiB memory, a 256 PID/task budget, 30-minute TTL. Accounting is profile-specific; Docker/gVisor budgets include runtime/supervisor overhead and bound host tasks rather than promising a guest process count (see docker.md). The administrator may set profile-specific defaults/limits. API binds loopback by default; remote exposure requires TLS. API keys are scoped and revocable. Apache-2.0 license.
+By default, a request asks for one CPU, 1 GiB of memory, a budget of 256 tasks and a 30-minute lifetime. These are [request defaults](../crates/protocol/src/models.rs); the profile sets the admission limits. The [API contract test](../tests/api_contract.py) exercises commands, stream recovery and cleanup against a real backend. Use the [verification guide](development/verification.md) to select checks for your change and the [HTTP contract and OpenAPI schema](control.md#rest-surface) for wire-level changes.
