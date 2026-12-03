@@ -4,12 +4,14 @@ import argparse
 import json
 import os
 from pathlib import Path
+import subprocess
 
-from check import changed_paths, check_scope, pages_changed
+from check import ROOT, changed_paths, check_scope, pages_changed
+from sync_docs import SOURCES, source_blocks_from_text
 
 
 CATALOG_PATH = Path(__file__).with_name("ci_cases.json")
-BATCHES = ("checks", "guest", "package", "installed")
+BATCHES = ("checks", "languages", "guest", "package", "installed")
 PHASES = {
     "weekly": {"runtime", "cluster", "weekly"},
     "release": {"runtime", "cluster", "release"},
@@ -21,7 +23,7 @@ PACKAGED_CLUSTER = {
 }
 ROUTING_INPUTS = {
     ".github/workflows/stage-acceptance.yml", "scripts/ci_cases.json",
-    "scripts/ci_plan.py", "scripts/ci_evidence.py", "scripts/ci_guest_assets.sh",
+    "scripts/ci_plan.py", "scripts/ci_evidence.py", "scripts/ci_download_receipts.py", "scripts/ci_guest_assets.sh",
     ".github/actions/setup-runsc/action.yml",
 }
 
@@ -31,6 +33,7 @@ def catalog():
     ids = {row["id"] for row in rows}
     routes = {
         "checks": {"software", "runtime", "firecracker", "images", "volumes", "cluster", "installation"},
+        "languages": {"runtime"},
         "guest": {"guest"},
         "package": {"installation"},
         "installed": {"cluster", "installation", "volumes"},
@@ -40,9 +43,31 @@ def catalog():
     return rows
 
 
-def pull_request(paths):
+def quickstart_changed(base, head, repo):
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True,
+                              encoding="utf-8").stdout
+
+    def blocks(revision):
+        return source_blocks_from_text({path: git("show", f"{revision}:{path}") for path in SOURCES})
+
+    try:
+        # Match the three-dot path diff: edits on main since the branch forked
+        # must not turn an unrelated prose change into a runtime check.
+        return blocks(git("merge-base", base, head).strip()) != blocks(head)
+    except (subprocess.CalledProcessError, ValueError) as error:
+        # A deleted source, older unmarked guide or invalid marker is not proof
+        # that the runnable examples are unchanged. The docs job diagnoses HEAD.
+        print(f"Selecting host-quickstart: cannot compare quickstart sources: {error}")
+        return True
+
+
+def pull_request(paths, base=None, head=None, *, repo=ROOT):
     software, lint = check_scope(paths)
     chosen = set()
+    if not SOURCES.keys().isdisjoint(paths) and (
+            not base or not head or quickstart_changed(base, head, repo)):
+        chosen.add("host-quickstart")
     if software in {"all", "rust"}:
         chosen.add("rust")
     if software in {"all", "python"}:
@@ -181,7 +206,10 @@ def select(profile, requested=(), software="all"):
             if row["case"] == "host-release":
                 row["params"].update(benchmark_samples=3, benchmark_concurrency=2)
     elif profile in PHASES:
-        selected = [row for row in rows if row.get("phase") in PHASES[profile]]
+        # A PR touching CI routing still needs explicitly selected cases that
+        # have no scheduled or release phase, such as the source quickstart.
+        selected = [row for row in rows if row.get("phase") in PHASES[profile]
+                    or (profile == "audit" and row["case"] in requested)]
     else:
         raise ValueError("unknown CI profile")
     for row in selected:
@@ -216,12 +244,13 @@ def main():
     args = parser.parse_args()
     if args.cmd == "pr":
         paths = changed_paths(args.base, args.head)
-        software, lint, profile, cases = pull_request(paths)
+        software, lint, profile, cases = pull_request(paths, args.base, args.head)
         output("suite", software)
         output("pages", str(pages_changed(paths)).lower())
         output("workflows", str(lint).lower())
         output("profile", profile)
         output("cases", compact(sorted(cases)))
+        output("checks_required", str(software != "docs" or bool(cases)).lower())
         return
     rows = select(args.profile, json.loads(args.cases), args.software)
     if not rows:

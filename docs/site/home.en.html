@@ -10,9 +10,8 @@
   </div>
   <figure class="gh-console">
     <figcaption><span class="gh-light" aria-hidden="true"></span> Quickstart output</figcaption>
-    <div class="gh-grid" aria-hidden="true"><span class="gh-hoop"></span><span class="gh-profile">local-runc-dev</span></div>
-    <pre><samp>Hello from GoldenHoop
-Sandbox cleanup: <strong>complete</strong></samp></pre>
+    <div class="gh-grid" aria-hidden="true"><span class="gh-hoop"></span><span class="gh-profile">local sandbox</span></div>
+    <pre><samp>{{expected_output}}</samp></pre>
   </figure>
 </section>
 
@@ -22,7 +21,7 @@ Sandbox cleanup: <strong>complete</strong></samp></pre>
     <a class="gh-path" href="{{root}}docs/quickstart-rust.html">
       <span class="gh-step" aria-hidden="true">01 / LOCAL</span>
       <h3>Run your first sandbox</h3>
-      <p>Start a local service on Linux with Docker and run a trusted task from end to end.</p>
+      <p>Start a local service, run a trusted task and check that the sandbox was cleaned up.</p>
       <span class="gh-path-link">Try it locally <span aria-hidden="true">→</span></span>
     </a>
     <a class="gh-path" href="{{root}}docs/clients.html">
@@ -34,7 +33,7 @@ Sandbox cleanup: <strong>complete</strong></samp></pre>
     <a class="gh-path" href="{{root}}docs/choose-runtime.html">
       <span class="gh-step" aria-hidden="true">03 / DEPLOY</span>
       <h3>Choose a runtime</h3>
-      <p>Compare gVisor, Kata and Firecracker, then install a profile that fits your host or cluster.</p>
+      <p>Compare isolation options and follow the setup guide for your host or cluster.</p>
       <span class="gh-path-link">Compare runtimes <span aria-hidden="true">→</span></span>
     </a>
   </div>
@@ -44,19 +43,19 @@ Sandbox cleanup: <strong>complete</strong></samp></pre>
   <div class="gh-example-intro">
     <p class="gh-kicker">SDK examples</p>
     <h2 id="sdk-title">One task, two languages</h2>
-    <p>Write <code>hello.txt</code>, read it with <code>/bin/cat</code> inside the sandbox and verify cleanup. Both examples use the same local service.</p>
+    <p>Write a file, read it from inside the sandbox and verify cleanup. Both examples use the same local service.</p>
     <a href="{{root}}docs/examples.html">More examples <span aria-hidden="true">→</span></a>
   </div>
   <div class="gh-excerpts">
     <details name="sdk-example">
-      <summary><strong>Rust</strong> <code>src/main.rs</code></summary>
+      <summary><strong>Rust</strong> <code>SDK example</code></summary>
       <p><a href="{{root}}docs/quickstart-rust.html">Set up the service and Cargo project</a> before running this example.</p>
-      <pre tabindex="0" aria-label="Rust example"><code>{{rust_example}}</code></pre>
+      <pre tabindex="0" aria-label="Rust example"><code class="language-rust">{{rust_example}}</code></pre>
     </details>
     <details name="sdk-example">
-      <summary><strong>Python</strong> <code>quickstart.py</code></summary>
+      <summary><strong>Python</strong> <code>SDK example</code></summary>
       <p><a href="{{root}}docs/quickstart.html">Start the service and install the SDK</a> before running this example.</p>
-      <pre tabindex="0" aria-label="Python example"><code>{{python_example}}</code></pre>
+      <pre tabindex="0" aria-label="Python example"><code class="language-python">{{python_example}}</code></pre>
     </details>
   </div>
 </section>

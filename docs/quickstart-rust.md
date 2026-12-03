@@ -15,12 +15,15 @@ Keep using the same Bash shell so `$demo`, `GOLDENHOOP_ENDPOINT`, and
 
 Use the Rust client from the same source tree as the running service.
 
+<!-- snippet:source rust-project -->
 ```bash
 mkdir -p "$demo/rust-quickstart/src"
 ```
+<!-- /snippet -->
 
 Save this as `$demo/rust-quickstart/Cargo.toml`:
 
+<!-- snippet:source rust-manifest -->
 ```toml
 [package]
 name = "goldenhoop-rust-quickstart"
@@ -32,11 +35,13 @@ rust-version = "1.99"
 goldenhoop-client = { path = "../source/crates/client" }
 tokio = { version = "1.54", features = ["macros", "rt"] }
 ```
+<!-- /snippet -->
 
 ## Create and use a sandbox
 
 Save this as `$demo/rust-quickstart/src/main.rs`:
 
+<!-- snippet:source rust-example -->
 ```rust
 use std::{env, error::Error};
 
@@ -85,26 +90,31 @@ async fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 ```
+<!-- /snippet -->
 
 Run the example from the same Bash shell:
 
+<!-- snippet:source rust-run -->
 ```bash
 cargo run --quiet --manifest-path "$demo/rust-quickstart/Cargo.toml"
 ```
+<!-- /snippet -->
 
 Expected output:
 
+<!-- snippet:source expected-output -->
 ```text
 Hello from GoldenHoop
 Sandbox cleanup: complete
 ```
+<!-- /snippet -->
 
 The example waits for `lease.close().await` before returning any task
 error. Dropping the lease only attempts cleanup in the background. If
 the example cannot confirm cleanup, keep the worker and database running
 and check the sandbox ID from the error with `goldenhoop get`.
 
-After seeing `Sandbox cleanup: complete`,
+After the example confirms cleanup,
 [finish the demo](quickstart.md#finish-the-demo) to remove the local
 service and temporary project. For more SDK operations, see
 [Clients](clients.md#rust).

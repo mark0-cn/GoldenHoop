@@ -1,28 +1,87 @@
-"""Exercise routing, required legacy report groups and exact-attempt evidence."""
+"""Exercise routing, required report groups and evidence ownership across CI attempts."""
 
+import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from ci_evidence import case_results, cluster, release, report_jobs, required_batches, runtime, save, verdict_name
-from ci_plan import pull_request, select
+from ci_evidence import (case_results, cluster, github_json, list_run_pages, read_pages, release,
+                         report_jobs, report_owners, required_batches, retry_artifacts, runtime, save, verdict_name)
+from ci_plan import ROOT, pull_request, select
+from sync_docs import SOURCES, source_blocks_from_text
 
 
 class RoutingTest(unittest.TestCase):
-    def plan(self, *paths):
-        software, _, profile, cases = pull_request(paths)
-        if software == "docs":
-            return []
+    def plan(self, *paths, **revisions):
+        software, _, profile, cases = pull_request(paths, **revisions)
         return select(profile, cases, software)
 
     def test_docs_rust_and_python_do_not_start_unrelated_runners(self):
-        self.assertEqual(self.plan("docs/quickstart.md"), [])
+        self.assertEqual(self.plan("docs/quickstart.zh-CN.md", "docs/site/style.css", "README.md"), [])
         self.assertEqual({row["id"] for row in self.plan("Cargo.lock")}, {"rust-linux", "rust-windows"})
         rows = self.plan("sdk/python/pyproject.toml")
         self.assertEqual([row["id"] for row in rows], ["python"])
         self.assertEqual(rows[0]["params"]["suite"], "python")
+
+    def test_runnable_quickstart_changes_are_compared_at_the_pr_fork(self):
+        source = {path: (ROOT / path).read_text(encoding="utf-8") for path in SOURCES}
+        blocks = source_blocks_from_text(source)
+        rust = "docs/quickstart-rust.md"
+        python = "docs/quickstart.md"
+        with tempfile.TemporaryDirectory(prefix="goldenhoop-ci-routing-") as scratch:
+            repo = Path(scratch)
+            (repo / "docs").mkdir()
+
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+                                       "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", *args],
+                                      cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit(files):
+                for path in source:
+                    if path in files:
+                        (repo / path).write_text(files[path], encoding="utf-8", newline="\n")
+                    else:
+                        (repo / path).unlink(missing_ok=True)
+                git("add", "--all")
+                git("commit", "-qm", "guide")
+                return git("rev-parse", "HEAD")
+
+            # The base branch advances independently while this PR edits prose.
+            git("init", "-q")
+            fork = commit(source)
+            expected = blocks["expected-output"]
+            base = commit({**source, rust: source[rust].replace(expected, expected + "Changed on main\n")})
+            git("switch", "--detach", fork)
+            head = commit({**source, rust: source[rust] + "\nAnother Rust example:\n\n```rust\nfn demo() {}\n```\n"})
+            self.assertEqual(self.plan(rust, base=base, head=head, repo=repo), [])
+
+            for path, name, extra in ((rust, "rust-example", "fn demo() {}\n"),
+                                      (rust, "expected-output", "Changed output\n"),
+                                      (python, "python-install", "echo install\n")):
+                with self.subTest(name=name):
+                    body = blocks[name]
+                    head = commit({**source, path: source[path].replace(body, body + extra, 1)})
+                    self.assertEqual([row["id"] for row in self.plan(path, base=fork, head=head, repo=repo)],
+                                     ["host-quickstart"])
+
+            unmarked = commit({**source, rust: "# Guide before snippet markers\n"})
+            missing = commit({python: source[python]})
+            restored = commit(source)
+            for left, right in ((fork, unmarked), (unmarked, restored), (fork, missing)):
+                self.assertEqual([row["id"] for row in self.plan(rust, base=left, head=right, repo=repo)],
+                                 ["host-quickstart"])
+
+    def test_quickstart_check_survives_mixed_changes_and_a_routing_audit(self):
+        ids = {row["id"] for row in self.plan("docs/quickstart.md", "sdk/python/pyproject.toml")}
+        self.assertEqual(ids, {"host-quickstart", "python"})
+        rows = self.plan("docs/quickstart.md", "scripts/ci_plan.py")
+        self.assertEqual({row["id"] for row in rows},
+                         {row["id"] for row in select("audit")} | {"host-quickstart"})
 
     def test_wider_network_check_subsumes_focused_cases(self):
         rows = self.plan("crates/credentials/src/lib.rs", "crates/egress/src/lib.rs",
@@ -40,6 +99,23 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual({row["id"] for row in rows if row["batch"] == "installed"},
                          {"installed-foundation", "installed-gvisor-lifecycle", "installed-gvisor-volumes",
                           "installed-kata", "installed-firecracker", "native-upgrade"})
+
+    def test_only_six_language_consumers_wait_for_maven(self):
+        for cases, consumers in [(["agent-kernel"], set()), (["network"], set()),
+                                 (["agent"], {"agent-runc", "agent-runsc"}),
+                                 (["artifacts"], {"artifacts-api"})]:
+            with self.subTest(cases=cases):
+                rows = select("pr", cases)
+                self.assertEqual({r["id"] for r in rows if r["batch"] == "languages"}, consumers)
+        rows = select("audit")
+        self.assertEqual({r["id"] for r in rows if r["batch"] == "languages"},
+                         {"agent-runc", "agent-runsc", "artifacts-api"})
+        needs = {name: {"result": "success"} for name in
+                 ("checks", "languages", "guest_assets", "guest", "package", "installed", "maven_seed")}
+        self.assertFalse(required_batches(rows, needs))
+        needs["maven_seed"]["result"] = "failure"
+        needs["languages"]["result"] = "skipped"
+        self.assertEqual(required_batches(rows, needs).keys(), {"maven_seed", "languages"})
 
     def test_ci_migration_audit_runs_all_release_checks_without_a_publish_case(self):
         rows = self.plan(".github/actions/ci-guest/action.yml")
@@ -61,23 +137,134 @@ class RoutingTest(unittest.TestCase):
     def test_required_unsupported_or_skipped_group_does_not_pass(self):
         rows = self.plan("tests/firecracker_template_startup_contract.py")
         needs = {name: {"result": result}
-                 for name, result in [("checks", "success"), ("guest_assets", "success"),
+                 for name, result in [("checks", "success"), ("languages", "skipped"), ("maven_seed", "skipped"),
+                                      ("guest_assets", "success"),
                                       ("guest", "skipped"), ("package", "skipped"), ("installed", "skipped")]}
         self.assertEqual(required_batches(rows, needs).keys(), {"guest"})
 
 
 class EvidenceTest(unittest.TestCase):
-    def test_missing_cross_attempt_or_failed_case_cannot_fill_a_required_slot(self):
+    def test_transient_page_error_does_not_lose_or_repeat_jobs(self):
+        def page(*ids):
+            body = json.dumps({"total_count": 3, "jobs": [{"id": i} for i in ids]}).encode()
+            return subprocess.CompletedProcess([], 0, body, b"")
+
+        unavailable = subprocess.CompletedProcess([], 1, b'{"jobs":', b"gh: Server Error (HTTP 502)")
+        with patch("ci_evidence.subprocess.run", side_effect=[page(1, 2), unavailable, page(3)]) as request, \
+                patch("ci_evidence.time.sleep"):
+            pages = list_run_pages("test/run", "jobs", "filter=all&", 2)
+        self.assertEqual([c.args[0][-1] for c in request.call_args_list],
+                         ["test/run/jobs?filter=all&per_page=2&page=" + n for n in ("1", "2", "2")])
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "jobs.json"
+            save(path, pages)
+            self.assertEqual([j["id"] for j in read_pages(path, "jobs")], [1, 2, 3])
+
+    def test_api_read_failures_cannot_become_evidence(self):
+        for status, expected in ((502, 3), (403, 1)):
+            with self.subTest(status=status), patch("ci_evidence.time.sleep"), \
+                    patch("ci_evidence.subprocess.run", return_value=subprocess.CompletedProcess(
+                        [], 1, b"{}", f"gh: error (HTTP {status})".encode())) as request:
+                with self.assertRaisesRegex(RuntimeError, f"HTTP {status}"):
+                    github_json("test/run")
+                self.assertEqual(request.call_count, expected)
+
+    def test_verdict_binds_profile_revision_run_and_attempt(self):
         identity = {"source_commit": "a" * 40, "run_id": "12", "run_attempt": "2"}
-        rows = [{"id": case} for case in ("good", "old", "failed", "missing")]
+        variants = {"good": {}, "old": {"run_attempt": "1"}, "failed": {"result": "failure"},
+                    "wrong-profile": {"profile": "release"}, "wrong-run": {"run_id": "17"},
+                    "wrong-sha": {"source_commit": "f" * 40}, "wrong-case": {"case": "something-else"}}
+        rows = [{"id": case} for case in (*variants, "missing")]
         with tempfile.TemporaryDirectory(prefix="goldenhoop-ci-evidence-") as scratch:
             root = Path(scratch)
-            for case, overrides in (("good", {}), ("old", {"run_attempt": "1"}), ("failed", {"result": "failure"})):
+            for case, overrides in variants.items():
                 artifact = root / verdict_name("2", case)
                 artifact.mkdir()
-                save(artifact / "verdict.json", {**identity, "case": case, "result": "success", **overrides})
-            self.assertEqual(case_results(rows, root, identity),
-                             {"good": "success", "old": "failure", "failed": "failure", "missing": "failure"})
+                save(artifact / "verdict.json", {**identity, "profile": "audit", "case": case,
+                                                "result": "success", **overrides})
+            older = root / verdict_name("1", "old")
+            older.mkdir()
+            save(older / "verdict.json", {**identity, "profile": "audit", "run_attempt": "1",
+                                          "case": "old", "result": "success"})
+            self.assertEqual(case_results(rows, root, identity, "audit"),
+                             {r["id"]: "success" if r["id"] == "good" else "failure" for r in rows})
+            self.assertEqual(case_results([{"id": "old"}], root, identity, "audit", {"old": "1"}), {"old": "success"})
+
+    def test_rerun_selects_only_artifacts_from_each_actual_producer(self):
+        rows = select("audit")
+        ident = {"source_commit": "a" * 40, "run_id": "12", "run_attempt": "2"}
+        with self.assertRaisesRegex(ValueError, "allowed only for audit or weekly"):
+            retry_artifacts("release", select("release"), ident, Path("."))
+        head = "b" * 40  # GitHub's PR head and the code exercised by the checkout differ.
+
+        def at(n, second):
+            return f"2026-12-03T00:0{n}:{second:02d}Z"
+
+        attempts = [{"id": 12, "head_sha": head, "run_attempt": n, "run_started_at": at(n, 0)} for n in (1, 2)]
+        jobs, artifacts = [], []
+
+        def upload(name, n, second=8):
+            # IDs deliberately decrease with each upload; the largest ID is not necessarily newest.
+            item = dict(name=name, id=10000 - len(artifacts), created_at=at(n, second), expired=False,
+                        workflow_run={"id": 12, "head_sha": head})
+            artifacts.append(item)
+            return item
+
+        for row in rows:
+            case = row["id"]
+            job = dict(name=f"Affected checks / {case}", run_id=12, run_attempt=1, head_sha=head, id=len(jobs) + 1,
+                       status="completed", conclusion="failure" if case == "agent-runc" else "success",
+                       started_at=at(1, 2), completed_at=at(1, 10))
+            jobs.append(job)
+            if case == "agent-runc":
+                rerun = {**job, "id": len(jobs) + 1, "run_attempt": 2, "conclusion": "success",
+                         "started_at": at(2, 3), "completed_at": at(2, 15)}
+                jobs.append(rerun)
+                upload(verdict_name(2, case), 2)
+            else:
+                jobs.append({**job, "id": len(jobs) + 1, "run_attempt": 2})  # GitHub's retained job
+            upload(verdict_name(1, case), 1)
+        for name in report_owners("audit", rows):
+            upload(name, 1)
+        latest_report = upload("agent-runc", 2)
+
+        def index():
+            with tempfile.TemporaryDirectory() as work:
+                path = Path(work)
+                for name, data in [("attempts", attempts), ("jobs", [{"total_count": len(jobs), "jobs": jobs}]),
+                                   ("artifacts", [{"total_count": len(artifacts), "artifacts": artifacts}])]:
+                    save(path / (name + ".json"), data)
+                return retry_artifacts("audit", rows, ident, path)
+
+        source, ids = index()
+        self.assertEqual({k: v for k, v in source.items() if v != "1"}, {"agent-runc": "2"})
+        self.assertIn(verdict_name(1, "agent-runsc"), ids)
+        self.assertNotIn(verdict_name(1, "agent-runc"), ids)
+        self.assertEqual(ids["agent-runc"], latest_report["id"])
+        # Even a successful earlier execution with complete uploads cannot rescue a failed rerun.
+        original = next(j for j in jobs if j["name"] == rerun["name"] and j["run_attempt"] == 1)
+        original["conclusion"], rerun["conclusion"] = "success", "failure"
+        with self.assertRaisesRegex(ValueError, r"agent-runc: latest execution \(attempt 2\) was not successful"):
+            index()
+        original["conclusion"], rerun["conclusion"] = "failure", "success"
+        for target, key, value, message in [
+            (rerun, "conclusion", "cancelled", "was not successful"),
+            (latest_report, "expired", True, "expired"),
+            (latest_report, "workflow_run", {"id": 13, "head_sha": head}, "different run"),
+            (latest_report, "created_at", at(2, 16), "missing artifacts"),
+        ]:
+            with self.subTest(key=key, value=value):
+                previous, target[key] = target[key], value
+                with self.assertRaisesRegex(ValueError, message):
+                    index()
+                target[key] = previous
+        duplicate = upload("agent-runc", 2)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            index()
+        artifacts.remove(duplicate)
+        artifacts.remove(latest_report)
+        with self.assertRaisesRegex(ValueError, "missing artifacts"):
+            index()
 
 
 if __name__ == "__main__":

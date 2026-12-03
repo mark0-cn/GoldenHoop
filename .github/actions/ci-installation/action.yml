@@ -13,6 +13,16 @@ inputs:
 runs:
   using: composite
   steps:
+    - uses: ./.github/actions/ci-tool-archive
+      if: inputs.variant == 'kubernetes-installation' || inputs.variant == 'firecracker-install-namespace'
+      id: kind
+      with:
+        tool: kind
+    - uses: ./.github/actions/ci-tool-archive
+      if: inputs.variant == 'single-host-install-installed'
+      id: gvisor
+      with:
+        tool: gvisor
     - name: Set inputs for kubernetes-package
       if: ${{ inputs.variant == 'kubernetes-package' }}
       shell: bash
@@ -29,6 +39,7 @@ runs:
       if: ${{ inputs.variant == 'kubernetes-package' }}
       with:
         targets: x86_64-unknown-linux-musl
+        cache-profile: release
     - name: Allocate an owned installation directory
       if: ${{ inputs.variant == 'kubernetes-installation' }}
       id: kubernetes-installation-directory
@@ -48,6 +59,8 @@ runs:
       if: ${{ inputs.variant == 'kubernetes-installation' }}
       id: kubernetes-installation-actual
       shell: bash
+      env:
+        KIND: ${{ steps.kind.outputs.path }}
       run: |
         set -euo pipefail
         scratch="$GH_KUBE_SCRATCH"
@@ -55,10 +68,7 @@ runs:
         (cd "$scratch/candidate"; sha256sum --strict --check "$archive.sha256")
         tar --no-same-owner -xzf "$scratch/candidate/$archive" -C "$scratch/verified"
         (cd "$scratch/verified"; test "$(cat SOURCE_REVISION)" = "$GITHUB_SHA"; sha256sum --strict --check SHA256SUMS)
-        curl --fail --location --retry 2 --max-time 100 -o "$scratch/kind" \
-          https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
-        (cd "$scratch"; printf '%s\n' 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum --check -)
-        chmod 0755 "$scratch/kind"
+        install -m 0755 "$KIND" "$scratch/kind"
         python3 -B tests/kubernetes_installation_contract.py --kind "$scratch/kind" \
           --operator "$scratch/verified/bin/goldenhoop-kube-operator" \
           --work-dir "$scratch" --source-commit "$GITHUB_SHA" \
@@ -130,11 +140,8 @@ runs:
     - uses: ./.github/actions/setup-rust
       if: ${{ contains(fromJSON('["single-host-install-installed","single-host-install-published","firecracker-install-namespace","sqlite-upgrade-preflight"]'),
         inputs.variant) }}
-    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      if: ${{ contains(fromJSON('["kubernetes-package","single-host-install-installed","firecracker-install-namespace","sqlite-upgrade-preflight"]'),
-        inputs.variant) }}
       with:
-        cache-on-failure: true
+        cache-profile: ${{ inputs.variant != 'single-host-install-published' && 'release' || '' }}
     - name: Prepare the native compiler for static guest dependencies
       if: ${{ inputs.variant == 'kubernetes-package' }}
       shell: bash
@@ -268,14 +275,12 @@ runs:
     - name: Configure the pinned gVisor runtime on the fresh runner
       if: ${{ inputs.variant == 'single-host-install-installed' }}
       shell: bash
+      env:
+        GVISOR: ${{ steps.gvisor.outputs.path }}
       run: |
         set -euo pipefail
         mkdir "$GH_HOST_SCRATCH/runsc-release"
-        archive="$GH_HOST_SCRATCH/gvisor.tar.bz2"
-        curl --fail --location --retry 2 --max-time 150 -o "$archive" \
-          https://storage.googleapis.com/gvisor/releases/release/20261123.2/x86_64/gvisor.tar.bz2
-        printf '%s  %s\n' bd0c27a0ad9489d5df82bce740512311db01755e2bc5be66564bbdf8febddf8eec46881a1d02fc79f7b2d167b6a320dc7596259df4d20f2e8dcf36db2273e967 "$archive" | sha512sum -c -
-        tar -xjf "$archive" --no-same-owner -C "$GH_HOST_SCRATCH/runsc-release"
+        tar -xjf "$GVISOR" --no-same-owner -C "$GH_HOST_SCRATCH/runsc-release"
         runsc="$GH_HOST_SCRATCH/runsc-release/runsc"
         test -x "$runsc"
         docker info --format '{{json .Runtimes}}' | jq -cSe 'select(has("runsc") | not) | keys' > "$GH_HOST_SCRATCH/docker-original-runtimes.json"
@@ -469,14 +474,13 @@ runs:
       if: ${{ inputs.variant == 'firecracker-install-namespace' }}
       id: firecracker-install-namespace-actual
       shell: bash
+      env:
+        KIND: ${{ steps.kind.outputs.path }}
       run: |
         set -euo pipefail
         scratch=$(mktemp -d "$RUNNER_TEMP/gh-m6-namespace.XXXXXXXX")
         trap 'rm -rf -- "$scratch"' EXIT
-        curl --fail --location --retry 2 --max-time 100 -o "$scratch/kind" \
-          https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
-        (cd "$scratch"; echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c -)
-        chmod 0755 "$scratch/kind"
+        install -m 0755 "$KIND" "$scratch/kind"
         python3 -B tests/firecracker_install_mount_namespace.py --kind "$scratch/kind" \
           --work-dir "$scratch" --source-commit "$GITHUB_SHA" \
           --binary target/release/examples/installation_namespace \

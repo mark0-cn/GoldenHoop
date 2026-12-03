@@ -1,22 +1,51 @@
 name: Build shared Firecracker test assets
 description: Build the candidate binaries and isolated guest and inspector images once
+outputs:
+  artifact-id:
+    description: Immutable ID of this build's guest bundle
+    value: ${{ steps.upload.outputs.artifact-id }}
+  owner:
+    description: Run and build attempt embedded in the image labels
+    value: ${{ steps.directory.outputs.owner }}
 runs:
   using: composite
   steps:
     - name: Allocate an owned asset directory
       id: directory
       shell: bash
-      run: bash scripts/ci_guest_assets.sh directory
-    - uses: ./.github/actions/setup-rust
-    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      run: |
+        bash scripts/ci_guest_assets.sh directory
+        printf 'owner=%s\n' "$CI_GUEST_OWNER" >> "$GITHUB_OUTPUT"
+        printf '%s\n' CARGO_BUILD_JOBS=2 CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true \
+          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true >> "$GITHUB_ENV"
+    - name: Restore the pinned public VMM and guest kernel
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      id: upstream
+      continue-on-error: true
       with:
-        key: ci-guest-assets
-    - name: Build the binaries used by the guest matrix
+        path: |
+          ${{ runner.temp }}/goldenhoop-firecracker-inputs/firecracker.tgz
+          ${{ runner.temp }}/goldenhoop-firecracker-inputs/kernel
+        key: goldenhoop-firecracker-upstream-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('images/microvm/upstream.json') }}
+    - name: Stage verified upstream inputs for every guest in this run
+      id: stage
       shell: bash
       env:
-        CARGO_BUILD_JOBS: '2'
-        CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
-        CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
+        CACHE_HIT: ${{ steps.upstream.outcome == 'success' && steps.upstream.outputs.cache-hit == 'true' }}
+      run: bash scripts/ci_guest_assets.sh upstream
+    - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      if: steps.stage.outputs.cacheable == 'true' && steps.upstream.outcome == 'success' && steps.upstream.outputs.cache-primary-key != ''
+      continue-on-error: true
+      with:
+        path: |
+          ${{ runner.temp }}/goldenhoop-firecracker-inputs/firecracker.tgz
+          ${{ runner.temp }}/goldenhoop-firecracker-inputs/kernel
+        key: ${{ steps.upstream.outputs.cache-primary-key }}
+    - uses: ./.github/actions/setup-rust
+      with:
+        cache-profile: release
+    - name: Build the binaries used by the guest matrix
+      shell: bash
       run: cargo build --locked --release -p goldenhoop-firecracker -p goldenhoop-control -p goldenhoop-cli -p goldenhoop-images
     - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
     - name: Build the pinned guest
@@ -53,6 +82,7 @@ runs:
       shell: bash
       run: bash scripts/ci_guest_assets.sh pack
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      id: upload
       with:
         name: ci-guest-assets-${{ github.run_attempt }}
         path: ${{ steps.directory.outputs.path }}/*

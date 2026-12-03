@@ -1,0 +1,4 @@
+kind X64 https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64 sha256 aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+gvisor X64 https://storage.googleapis.com/gvisor/releases/release/20261123.2/x86_64/gvisor.tar.bz2 sha512 bd0c27a0ad9489d5df82bce740512311db01755e2bc5be66564bbdf8febddf8eec46881a1d02fc79f7b2d167b6a320dc7596259df4d20f2e8dcf36db2273e967
+gvisor ARM64 https://storage.googleapis.com/gvisor/releases/release/20261123.2/aarch64/gvisor.tar.bz2 sha512 d2dc0e7456f80d47e52fdc6f84b820fb50f3c44c137e9e48b37ed692680b6dddc3335e8cbf65b5bc5851aa75e9da410b7b1cd21a5be402714456a23d070bd757
+cni X64 https://github.com/containernetworking/plugins/releases/download/v1.9.1/cni-plugins-linux-amd64-v1.9.1.tgz sha256 b98f74a0f8522f0a83867178729c1aa70f2158f90c45a2ca8fa791db1c76b303

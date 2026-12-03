@@ -43,6 +43,7 @@ jobs:
     outputs:
       profile: ${{ steps.plan.outputs.profile }}
       checks: ${{ steps.plan.outputs.checks }}
+      languages: ${{ steps.plan.outputs.languages }}
       guest: ${{ steps.plan.outputs.guest }}
       package: ${{ steps.plan.outputs.package }}
       installed: ${{ steps.plan.outputs.installed }}
@@ -122,6 +123,54 @@ jobs:
         with:
           case: ${{ matrix.id }}
           result: ${{ job.status }}
+          profile: ${{ needs.plan.outputs.profile }}
+
+  maven_seed:
+    name: Prepare shared Maven dependencies
+    needs: plan
+    if: needs.plan.outputs.languages != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      artifact-id: ${{ steps.seed.outputs.artifact-id }}
+      sha256: ${{ steps.seed.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-maven-seed
+        id: seed
+
+  languages:
+    name: ${{ matrix.id }}
+    needs: [plan, maven_seed]
+    permissions:
+      contents: read
+      actions: read
+    if: needs.plan.outputs.languages != '[]'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.languages) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-runtime
+        with:
+          variant: ${{ matrix.variant }}
+          params: ${{ toJSON(matrix.params || fromJSON('{}')) }}
+          options: ${{ toJSON(matrix.options || fromJSON('{}')) }}
+          maven-seed-id: ${{ needs.maven_seed.outputs.artifact-id }}
+          maven-seed-sha256: ${{ needs.maven_seed.outputs.sha256 }}
+      - uses: ./.github/actions/ci-verdict
+        if: ${{ !cancelled() && needs.plan.outputs.profile != 'pr' }}
+        with:
+          case: ${{ matrix.id }}
+          result: ${{ job.status }}
+          profile: ${{ needs.plan.outputs.profile }}
 
   guest_assets:
     name: Build shared Firecracker guest assets
@@ -129,6 +178,9 @@ jobs:
     if: needs.plan.outputs.guest != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    outputs:
+      artifact-id: ${{ steps.build.outputs.artifact-id }}
+      owner: ${{ steps.build.outputs.owner }}
     env:
       CI_GUEST_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
       CI_GUEST_IMAGE: goldenhoop-ci-guest:${{ github.run_id }}-${{ github.run_attempt }}
@@ -138,6 +190,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-guest-build
+        id: build
 
   guest:
     name: ${{ matrix.id }}
@@ -145,15 +198,19 @@ jobs:
     if: needs.plan.outputs.guest != '[]'
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout }}
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.guest) }}
     env:
-      CI_GUEST_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
-      CI_GUEST_IMAGE: goldenhoop-ci-guest:${{ github.run_id }}-${{ github.run_attempt }}
-      CI_INSPECTOR_IMAGE: goldenhoop-ci-inspector:${{ github.run_id }}-${{ github.run_attempt }}
+      # A guest retry may consume a successful build from an earlier attempt.
+      CI_GUEST_OWNER: ${{ needs.guest_assets.outputs.owner }}
+      CI_GUEST_IMAGE: goldenhoop-ci-guest:${{ needs.guest_assets.outputs.owner }}
+      CI_INSPECTOR_IMAGE: goldenhoop-ci-inspector:${{ needs.guest_assets.outputs.owner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -161,11 +218,13 @@ jobs:
       - uses: ./.github/actions/ci-guest
         with:
           case: ${{ matrix.case }}
+          artifact-id: ${{ needs.guest_assets.outputs.artifact-id }}
       - uses: ./.github/actions/ci-verdict
         if: ${{ !cancelled() && needs.plan.outputs.profile != 'pr' }}
         with:
           case: ${{ matrix.id }}
           result: ${{ job.status }}
+          profile: ${{ needs.plan.outputs.profile }}
 
   package:
     name: ${{ matrix.id }}
@@ -192,6 +251,7 @@ jobs:
         with:
           case: ${{ matrix.id }}
           result: ${{ job.status }}
+          profile: ${{ needs.plan.outputs.profile }}
 
   installed:
     name: ${{ matrix.id }}
@@ -231,10 +291,14 @@ jobs:
         with:
           case: ${{ matrix.id }}
           result: ${{ job.status }}
+          profile: ${{ needs.plan.outputs.profile }}
 
   evidence:
     name: Verify selected checks and acceptance reports
-    needs: [plan, checks, guest_assets, guest, package, installed]
+    permissions:
+      contents: read
+      actions: read
+    needs: [plan, checks, maven_seed, languages, guest_assets, guest, package, installed]
     if: ${{ always() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 28
@@ -254,36 +318,49 @@ jobs:
           scratch=$(mktemp -d "$RUNNER_TEMP/gh-ci-evidence.XXXXXXXX")
           printf 'path=%s\n' "$scratch" >> "$GITHUB_OUTPUT"
           printf 'CI_EVIDENCE_DIR=%s\n' "$scratch" >> "$GITHUB_ENV"
-      - name: Select exact-attempt case outcomes and expected reports
+      - name: Identify jobs that actually ran in each attempt
+        if: (env.CI_PROFILE == 'audit' || env.CI_PROFILE == 'weekly') && github.run_attempt > 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/ci_evidence.py metadata
+      - name: Select the verdicts and reports for the executed cases
         id: index
         if: env.CI_PROFILE != 'pr'
         run: python3 -B scripts/ci_evidence.py pattern
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        if: env.CI_PROFILE != 'pr'
+        if: steps.index.outputs.pattern != '' && steps.index.outputs.artifact-ids == ''
         id: receipts
         continue-on-error: true
         with:
           path: ${{ steps.directory.outputs.path }}/receipts
           pattern: ${{ steps.index.outputs.pattern }}
-      - name: Require every selected case and verify the scoped reports
+      - name: Download and verify exact artifacts from this run
+        id: recovered
+        if: steps.index.outputs.artifact-ids != ''
         env:
-          CI_DOWNLOAD_RESULT: ${{ steps.receipts.outcome }}
+          GH_TOKEN: ${{ github.token }}
+          CI_ARTIFACT_IDS: ${{ steps.index.outputs.artifact-ids }}
+        run: python3 -B scripts/ci_download_receipts.py
+      - name: Require every selected case and verify the scoped reports
+        id: verify
+        env:
+          CI_DOWNLOAD_RESULT: ${{ steps.index.outputs.artifact-ids != '' && steps.recovered.outcome || steps.receipts.outcome }}
           CI_JOB_RESULTS: ${{ toJSON(needs) }}
         run: python3 -B scripts/ci_evidence.py verify
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always() && env.CI_PROFILE != 'pr'
+        if: always() && steps.verify.outcome != 'skipped' && env.CI_PROFILE != 'pr'
         with:
           name: runtime-acceptance-report
           path: ${{ steps.directory.outputs.path }}/reports/runtime-acceptance-report.json
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always() && env.CI_PROFILE != 'pr'
+        if: always() && steps.verify.outcome != 'skipped' && env.CI_PROFILE != 'pr'
         with:
           name: cluster-acceptance-report
           path: ${{ steps.directory.outputs.path }}/reports/cluster-acceptance-report.json
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always() && (env.CI_PROFILE == 'audit' || env.CI_PROFILE == 'release')
+        if: always() && steps.verify.outcome != 'skipped' && (env.CI_PROFILE == 'audit' || env.CI_PROFILE == 'release')
         with:
           name: release-acceptance-report
           path: ${{ steps.directory.outputs.path }}/reports/release-acceptance-report.json

@@ -678,7 +678,10 @@ def main():
         assert len(journals) == 1
         rejected_record = json.loads(journals[0].read_bytes())
         assert not rejected_record['ever_ready'] and rejected_record['process'] is None
-        assert 'native volume publication requires a private destination mount' in rejected_record['supervisor_stderr_tail'], rejected_record
+        # The supervisor records the refusal before its diagnostic stderr is collected.
+        assert (rejected_record['error'] or '').startswith(
+            'UnsupportedCapability: native volume publication requires a private destination mount;'
+        ), rejected_record
         report['shared_destination_rejection'] = dict(reply=rejected, journal=rejected_record)
         capture('shared_destination_rejected_before_lease_publication')
         assert not manager.close(), manager.stop_error

@@ -1,6 +1,9 @@
 name: Record a CI case outcome
 description: Bind the executed case to this commit and workflow attempt
 inputs:
+  profile:
+    description: Acceptance profile chosen for this run
+    required: true
   case:
     description: Case ID from the CI plan
     required: true
@@ -13,6 +16,7 @@ runs:
     - name: Record the case outcome
       shell: bash
       env:
+        CI_PROFILE: ${{ inputs.profile }}
         CI_CASE: ${{ inputs.case }}
         CI_CASE_RESULT: ${{ inputs.result }}
         CI_VERDICT_PATH: ${{ runner.temp }}/verdict.json

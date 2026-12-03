@@ -10,6 +10,7 @@ on:
       - 'README.zh-CN.md'
       - 'spec/domain.openapi.json'
       - 'scripts/build_pages.py'
+      - 'scripts/sync_docs.py'
       - 'scripts/pages-requirements.txt'
       - 'tests/test_pages.py'
       - '.github/workflows/ci.yml'
@@ -30,6 +31,7 @@ jobs:
       suite: ${{ steps.scope.outputs.suite }}
       profile: ${{ steps.scope.outputs.profile }}
       cases: ${{ steps.scope.outputs.cases }}
+      checks_required: ${{ steps.scope.outputs.checks_required }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,8 +80,11 @@ jobs:
 
   checks:
     name: Affected checks
+    permissions:
+      contents: read
+      actions: read
     needs: docs
-    if: github.event_name == 'pull_request' && needs.docs.outputs.suite != 'docs'
+    if: github.event_name == 'pull_request' && needs.docs.outputs.checks_required == 'true'
     uses: ./.github/workflows/stage-acceptance.yml
     with:
       suite: ${{ needs.docs.outputs.profile }}
@@ -96,14 +101,14 @@ jobs:
       - name: Require every applicable check
         env:
           DOCS: ${{ needs.docs.result }}
-          SUITE: ${{ needs.docs.outputs.suite }}
+          REQUIRED: ${{ needs.docs.outputs.checks_required }}
           CHECKS: ${{ needs.checks.result }}
         run: |
           set -eu
           test "$DOCS" = success
-          case "$SUITE:$CHECKS" in
-            docs:skipped|rust:success|python:success|all:success) ;;
-            *) printf 'Unexpected selected check result: %s:%s\n' "$SUITE" "$CHECKS" >&2; exit 1 ;;
+          case "$REQUIRED:$CHECKS" in
+            false:skipped|true:success) ;;
+            *) printf 'Unexpected check result: required=%s result=%s\n' "$REQUIRED" "$CHECKS" >&2; exit 1 ;;
           esac
 
   pages:
