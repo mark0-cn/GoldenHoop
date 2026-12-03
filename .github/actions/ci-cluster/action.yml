@@ -33,17 +33,11 @@ runs:
       env:
         CASES: ${{ fromJSON(inputs.options).cases }}
         OWNER: ${{ github.run_id }}-${{ github.run_attempt }}-${{ fromJSON(inputs.options).cases }}
-        CARGO_BUILD_JOBS: '2'
-        CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
-        CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
         INSTALLATION_BUNDLE: ${{ fromJSON(inputs.params).installation_bundle }}
       run: |
         printf '%s=%s\n'  \
           'CASES' "$CASES" \
           'OWNER' "$OWNER" \
-          'CARGO_BUILD_JOBS' "$CARGO_BUILD_JOBS" \
-          'CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS' "$CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS" \
-          'CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS' "$CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS" \
           'INSTALLATION_BUNDLE' "$INSTALLATION_BUNDLE" >> "$GITHUB_ENV"
     - name: Set inputs for kubernetes-kata-native
       if: ${{ inputs.variant == 'kubernetes-kata-native' }}
@@ -65,24 +59,10 @@ runs:
         sudo -n test -c /dev/vhost-vsock
       shell: bash
     - uses: ./.github/actions/setup-rust
-      if: ${{ contains(fromJSON('["kubernetes-gvisor-stage","kubernetes-kata-native"]'), inputs.variant) }}
+      if: inputs.variant == 'kubernetes-kata-native'
       with:
         targets: x86_64-unknown-linux-musl
-        cache-profile: ${{ inputs.variant == 'kubernetes-gvisor-stage' && 'release' || !fromJSON(inputs.params).installation_bundle && 'debug' || '' }}
-    - name: Build control, node services, CLI and the real integration test
-      if: ${{ inputs.variant == 'kubernetes-gvisor-stage' }}
-      shell: bash
-      run: |
-        set -euo pipefail
-        if [[ "$INSTALLATION_BUNDLE" != true ]]; then
-          cargo build --locked --release -p goldenhoop-control -p goldenhoop-kubernetes -p goldenhoop-cli \
-            --features goldenhoop-control/kubernetes \
-            --bin goldenhoopd --bin goldenhoop --bin goldenhoop-kube-operator --bin goldenhoop-kube-node-route
-        fi
-        binary=$(cargo test --locked --release -p goldenhoop-kubernetes --features postgres --lib --no-run --message-format=json |
-          jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "goldenhoop_kubernetes" and .executable != null) | .executable')
-        test -x "$binary"
-        echo "GH_GVISOR_TEST_BINARY=$binary" >> "$GITHUB_ENV"
+        cache-profile: ${{ !fromJSON(inputs.params).installation_bundle && 'debug' || '' }}
     - name: Prepare the pinned kind, gVisor and storage assets
       if: ${{ inputs.variant == 'kubernetes-gvisor-stage' }}
       id: kubernetes-gvisor-stage-assets
@@ -131,29 +111,23 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        agent="goldenhoop-m5-agent:$OWNER"
-        guard="goldenhoop-m5-guard:$OWNER"
         if [[ "$INSTALLATION_BUNDLE" == true ]]; then
           docker build --target packaged-agent --build-context "goldenhoop_bundle=$GH_GVISOR_ASSETS/verified" \
             --label "dev.goldenhoop.fixture=$OWNER" --file "$GH_GVISOR_ASSETS/verified/config/agent.dockerfile" \
-            --tag "$agent" "$GH_GVISOR_ASSETS/verified"
+            --tag "goldenhoop-m5-agent:$OWNER" "$GH_GVISOR_ASSETS/verified"
         else
-          docker build --build-arg VALIDATE_WORKSPACE=0 --target agent --label "dev.goldenhoop.fixture=$OWNER" \
-            --file images/agent/Dockerfile --tag "$agent" .
+          bash scripts/ci_fixture_images.sh load gvisor
         fi
         mkdir "$GH_GVISOR_ASSETS/guard"
         guard_binary="$GH_GVISOR_ASSETS/guard/goldenhoop-kube-guard"
         if [[ "$INSTALLATION_BUNDLE" == true ]]; then
           install -m 0555 "$GH_GVISOR_ASSETS/verified/bin/goldenhoop-kube-guard" "$guard_binary"
         else
-          rustc --edition=2024 --target x86_64-unknown-linux-musl -D warnings \
-            -C linker=rust-lld -C linker-flavor=ld.lld -C link-self-contained=yes -C opt-level=s \
-            -C panic=abort -C strip=symbols crates/kubernetes/src/bin/runtime_guard.rs \
-            -o "$guard_binary"
+          install -m 0555 target/release/goldenhoop-ci-gvisor-guard "$guard_binary"
         fi
         headers=$(readelf -Wl "$GH_GVISOR_ASSETS/guard/goldenhoop-kube-guard")
         if grep -q INTERP <<<"$headers"; then exit 1; fi
-        docker build --label "dev.goldenhoop.fixture=$OWNER" --tag "$guard" --file - "$GH_GVISOR_ASSETS/guard" <<'DOCKERFILE'
+        docker build --label "dev.goldenhoop.fixture=$OWNER" --tag "goldenhoop-m5-guard:$OWNER" --file - "$GH_GVISOR_ASSETS/guard" <<'DOCKERFILE'
         FROM scratch
         COPY --chmod=0555 goldenhoop-kube-guard /goldenhoop-kube-guard
         DOCKERFILE

@@ -1,7 +1,9 @@
-"""Fetch the exact artifact IDs selected for a partial Actions rerun."""
+"""Download verified Actions receipts and build fixtures by immutable ID."""
 
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -10,9 +12,6 @@ import stat
 import subprocess
 import tempfile
 import zipfile
-
-from ci_evidence import read_pages
-
 
 MAX_BYTES = 1024**3  # The largest receipts are compressed distribution packages.
 COMPONENT = re.compile(r"[a-zA-Z0-9_.+@-]+")
@@ -23,7 +22,17 @@ def valid_component(name):
             and not re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", name.partition(".")[0], re.I))
 
 
+def validate_artifact(item, run_id):
+    if (not valid_component(item["name"]) or item["expired"] is not False
+            or item["workflow_run"]["id"] != int(run_id)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", item["digest"] or "")
+            or not 0 < item["size_in_bytes"] <= MAX_BYTES):
+        raise ValueError(f"invalid metadata for selected artifact {item['id']}")
+
+
 def selected_artifacts(metadata, ids, run_id):
+    from ci_evidence import read_pages
+
     if not re.fullmatch(r"[1-9][0-9]*(,[1-9][0-9]*)*", ids):
         raise ValueError("expected a nonempty, comma-separated list of positive artifact IDs")
     selected = [int(i) for i in ids.split(",")]
@@ -33,13 +42,11 @@ def selected_artifacts(metadata, ids, run_id):
     items = [by_id[i] for i in selected]
     names = set()
     for item in items:
-        name = item["name"]
-        if (not valid_component(name) or name.casefold() in names or item["expired"] is not False
-                or item["workflow_run"]["id"] != int(run_id)
-                or not re.fullmatch(r"sha256:[0-9a-f]{64}", item["digest"] or "")
-                or not 0 < item["size_in_bytes"] <= MAX_BYTES):
-            raise ValueError(f"invalid metadata for selected artifact {item['id']}")
-        names.add(name.casefold())
+        validate_artifact(item, run_id)
+        name = item["name"].casefold()
+        if name in names:
+            raise ValueError(f"duplicate artifact name: {name}")
+        names.add(name)
     return items
 
 
@@ -67,6 +74,37 @@ def extract(archive, target):
         raise ValueError("empty artifact contents")
 
 
+def download_archive(item, repo, tmp, target, timeout=240):
+    with tempfile.TemporaryFile(dir=tmp) as blob:
+        subprocess.run(["gh", "api", f"repos/{repo}/actions/artifacts/{item['id']}/zip"],
+                       check=True, stdout=blob, timeout=timeout)
+        if blob.tell() != item["size_in_bytes"]:
+            raise ValueError(f"{item['name']}: ZIP size differs")
+        blob.seek(0)
+        if "sha256:" + hashlib.file_digest(blob, "sha256").hexdigest() != item["digest"]:
+            raise ValueError(f"{item['name']}: ZIP digest differs")
+        with zipfile.ZipFile(blob) as archive:
+            extract(archive, target)
+
+
+def fetch_fixture(target, repo, run_id, artifact_id):
+    if not re.fullmatch(r"[1-9][0-9]*", artifact_id):
+        raise ValueError("expected a positive fixture artifact ID")
+    if target.is_symlink() or not target.is_dir() or any(target.iterdir()):
+        raise ValueError("fixture destination must be an empty directory")
+    # A partial rerun can reuse an earlier producer, even after 100 newer uploads.
+    item = json.loads(subprocess.check_output(
+        ["gh", "api", f"repos/{repo}/actions/artifacts/{artifact_id}"], timeout=60))
+    if item["id"] != int(artifact_id):
+        raise ValueError("fixture artifact ID differs from producer output")
+    validate_artifact(item, run_id)
+    with tempfile.TemporaryDirectory(dir=target) as tmp:
+        stage = Path(tmp) / "payload"
+        download_archive(item, repo, tmp, stage, timeout=600)
+        for entry in stage.iterdir():
+            entry.rename(target / entry.name)
+
+
 def fetch(scratch, repo, run_id, ids):
     items = selected_artifacts(scratch / "artifacts.json", ids, run_id)
     receipts = scratch / "receipts"
@@ -77,16 +115,7 @@ def fetch(scratch, repo, run_id, ids):
         stage.mkdir()
 
         def download(item):
-            with tempfile.TemporaryFile(dir=tmp) as blob:
-                subprocess.run(["gh", "api", f"repos/{repo}/actions/artifacts/{item['id']}/zip"],
-                               check=True, stdout=blob, timeout=240)
-                if blob.tell() != item["size_in_bytes"]:
-                    raise ValueError(f"{item['name']}: ZIP size differs")
-                blob.seek(0)
-                if "sha256:" + hashlib.file_digest(blob, "sha256").hexdigest() != item["digest"]:
-                    raise ValueError(f"{item['name']}: ZIP digest differs")
-                with zipfile.ZipFile(blob) as archive:
-                    extract(archive, stage / item["name"])
+            download_archive(item, repo, tmp, stage / item["name"])
 
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(download, items))
@@ -94,5 +123,12 @@ def fetch(scratch, repo, run_id, ids):
 
 
 if __name__ == "__main__":
-    fetch(Path(os.environ["CI_EVIDENCE_DIR"]), os.environ["GITHUB_REPOSITORY"],
-          os.environ["GITHUB_RUN_ID"], os.environ["CI_ARTIFACT_IDS"])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fixture", nargs=2, metavar=("ARTIFACT_ID", "DIRECTORY"),
+                        help="restore one producer's artifact into an empty directory")
+    fixture = parser.parse_args().fixture
+    repo, run_id = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"]
+    if fixture:
+        fetch_fixture(Path(fixture[1]), repo, run_id, fixture[0])
+    else:
+        fetch(Path(os.environ["CI_EVIDENCE_DIR"]), repo, run_id, os.environ["CI_ARTIFACT_IDS"])

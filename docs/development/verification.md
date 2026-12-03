@@ -37,8 +37,14 @@ is the first place to look:
 | --- | --- |
 | Maven dependencies for the six-language fixture | **Prepare shared Maven dependencies** runs only when needed. The runc, gVisor and S3 API cases verify the same archive and run Maven offline. Other checks start independently. |
 | Rust dependencies | Jobs restore compatible dependencies by platform, compiler, Cargo inputs, build profile and target. Successful builds on the default branch populate the shared caches; a miss on a PR is a normal cold build. |
+| Routed IPv4 network tests | The selected runc and runsc cases share one build of the six host binaries and three fixture images. Each case verifies the bundle digest, starts its own containers and runs its own assertions. |
+| Kubernetes gVisor tests | Lifecycle and volume tests share a compiled test harness. Source tests also share the server binaries, guard and agent image. Installation tests run the server, guard and agent from the verified candidate package. |
 | kind, gVisor and CNI tools | Each runner checks the downloaded or restored tool against the [pinned upstream digest](../../.github/actions/ci-tool-archive/pins.txt) before using it. |
 | Firecracker guest tests | The guest matrix shares the built guest images and the pinned VMM and kernel. Each case boots its own guest. |
+
+Maven, shared binaries and Firecracker guest jobs download fixtures by the
+artifact ID from their producer in the same workflow run. A retry can reuse
+that ID even when the run has more than 100 artifacts.
 
 Acceptance reports, sandbox state and release candidates are never supplied by
 a dependency cache.

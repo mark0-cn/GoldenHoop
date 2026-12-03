@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -82,6 +83,93 @@ class Downloads(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.download("1,2", {1: new, 2: response})
                 self.assertEqual(list(self.scratch.iterdir()), [self.index])
+
+
+class FixtureDownloads(unittest.TestCase):
+    endpoint = "repos/acme/example/actions/artifacts/15734788455"
+    artifact_id = 15734788455
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.target = Path(tmp.name) / "input"
+        self.target.mkdir()
+        self.bundle = archive(("fixture/bundle.tar", b"verified build"))
+        self.item = metadata(self.artifact_id, self.bundle, name="ubuntu-fixture")
+
+    def fetch(self):
+        receipts.fetch_fixture(self.target, "acme/example", "123", str(self.artifact_id))
+
+    def test_exact_fixture_without_listing_run_artifacts(self):
+        # A partial rerun may put the original build past the first 100 artifacts.
+        def blob(command, *, check, stdout, **kwargs):
+            self.assertEqual(command, ["gh", "api", self.endpoint + "/zip"])
+            self.assertTrue(check)
+            stdout.write(self.bundle)
+
+        with (
+            patch.object(receipts.subprocess, "check_output", return_value=json.dumps(self.item).encode()) as meta,
+            patch.object(receipts.subprocess, "run", side_effect=blob) as binary,
+        ):
+            self.fetch()
+        meta.assert_called_once()
+        self.assertEqual(meta.call_args.args[0], ["gh", "api", self.endpoint])
+        binary.assert_called_once()
+        self.assertEqual((self.target / "fixture/bundle.tar").read_bytes(), b"verified build")
+
+    def test_absent_wrong_or_expired_fixture_is_not_replaced_by_name(self):
+        missing = subprocess.CalledProcessError(1, ["gh", "api", self.endpoint], stderr=b"HTTP 404")
+        for reason, response in [
+            ("absent", missing), ("wrong ID", dict(self.item, id=self.artifact_id + 1)),
+            ("wrong run", dict(self.item, workflow_run={"id": 122})),
+            ("expired", dict(self.item, expired=True)),
+        ]:
+            with self.subTest(reason=reason):
+                with (
+                    patch.object(receipts.subprocess, "check_output") as meta,
+                    patch.object(receipts.subprocess, "run") as binary,
+                ):
+                    if isinstance(response, Exception):
+                        meta.side_effect = response
+                    else:
+                        meta.return_value = json.dumps(response).encode()
+                    with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                        self.fetch()
+                    meta.assert_called_once()
+                    self.assertEqual(meta.call_args.args[0], ["gh", "api", self.endpoint])
+                    binary.assert_not_called()
+                self.assertEqual(list(self.target.iterdir()), [])
+
+    def test_verification_and_extraction_failures_leave_no_partial_fixture(self):
+        unsafe = archive(("would-be-partial.tar", b"valid"), ("../outside", b"unsafe"))
+        corrupt = b"not a ZIP"
+        for reason, item, body in [
+            ("size", self.item, self.bundle[:-1]),
+            ("digest", self.item, bytes(len(self.bundle))),
+            ("malformed", metadata(self.artifact_id, corrupt), corrupt),
+            ("unsafe later member", metadata(self.artifact_id, unsafe), unsafe),
+        ]:
+            with self.subTest(reason=reason):
+                with (
+                    patch.object(receipts.subprocess, "check_output", return_value=json.dumps(item).encode()),
+                    patch.object(receipts.subprocess, "run", side_effect=lambda *a, stdout, **kw: stdout.write(body)),
+                ):
+                    with self.assertRaises((ValueError, zipfile.BadZipFile)):
+                        self.fetch()
+                self.assertEqual(list(self.target.iterdir()), [])
+                self.assertEqual(list(self.target.parent.iterdir()), [self.target])
+
+    def test_occupied_target_is_not_overwritten(self):
+        (self.target / "existing").write_bytes(b"keep")
+        with (
+            patch.object(receipts.subprocess, "check_output", return_value=json.dumps(self.item).encode()),
+            patch.object(receipts.subprocess, "run") as binary,
+        ):
+            with self.assertRaises((ValueError, FileExistsError)):
+                self.fetch()
+            binary.assert_not_called()
+        self.assertEqual(list(self.target.iterdir()), [self.target / "existing"])
+        self.assertEqual((self.target / "existing").read_bytes(), b"keep")
 
 
 if __name__ == "__main__":

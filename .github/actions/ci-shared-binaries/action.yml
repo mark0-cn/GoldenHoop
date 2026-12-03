@@ -1,0 +1,160 @@
+name: Share CI build outputs
+description: Build once and restore the exact run's fixtures on independent test runners
+inputs:
+  mode:
+    description: build or restore
+    required: true
+  family:
+    description: network or gvisor
+    required: true
+  source-tools:
+    description: Include the gVisor tools needed by source-based tests
+    default: 'false'
+  artifact-id:
+    description: Immutable ID returned by the successful producer
+    default: ''
+  sha256:
+    description: SHA-256 of the producer's bundle
+    default: ''
+outputs:
+  artifact-id:
+    description: Immutable ID of the uploaded artifact
+    value: ${{ steps.upload.outputs.artifact-id }}
+  sha256:
+    description: SHA-256 of the bundle inside the artifact
+    value: ${{ steps.pack.outputs.sha256 }}
+runs:
+  using: composite
+  steps:
+    - name: Check the build identity and reserve a staging directory
+      id: staging
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        FAMILY: ${{ inputs.family }}
+        SOURCE_TOOLS: ${{ inputs.source-tools }}
+        ARTIFACT_ID: ${{ inputs.artifact-id }}
+        SHA256: ${{ inputs.sha256 }}
+      run: |
+        set -euo pipefail
+        [[ "$GITHUB_SHA" == "$(git rev-parse HEAD)" ]]
+        case "$FAMILY:$SOURCE_TOOLS" in network:false|gvisor:true|gvisor:false) ;; *) exit 2 ;; esac
+        case "$MODE" in
+          build) ;;
+          restore) [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$SHA256" =~ ^[a-f0-9]{64}$ ]] ;;
+          *) exit 2 ;;
+        esac
+        if [[ "$MODE:$FAMILY" == build:gvisor ]]; then
+          # rust-cache must see the same profile overrides as the subsequent Cargo invocations.
+          printf '%s\n' CARGO_BUILD_JOBS=2 CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true \
+            CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true >> "$GITHUB_ENV"
+        fi
+        printf 'path=%s\n' "$(mktemp -d "$RUNNER_TEMP/gh-ci-binaries.XXXXXXXX")" >> "$GITHUB_OUTPUT"
+    - uses: ./.github/actions/setup-rust
+      if: inputs.mode == 'build'
+      with:
+        targets: ${{ inputs.source-tools == 'true' && 'x86_64-unknown-linux-musl' || '' }}
+        cache-profile: ${{ inputs.family == 'network' && 'debug' || 'release' }}
+    - name: Build the routed network tools
+      if: inputs.mode == 'build' && inputs.family == 'network'
+      shell: bash
+      run: |
+        cargo build --locked -p goldenhoop-control --bin goldenhoopd --example network_allocation --example network_policy
+        cargo build --locked -p goldenhoop-egress --example quarantine_readback
+        cargo build --locked -p goldenhoop-cli
+        cargo build --locked -p goldenhoop-client --example credential_contract
+    - name: Build the gVisor test harness and selected source tools
+      if: inputs.mode == 'build' && inputs.family == 'gvisor'
+      id: gvisor
+      shell: bash
+      env:
+        SOURCE_TOOLS: ${{ inputs.source-tools }}
+      run: |
+        set -euo pipefail
+        harness=target/release/goldenhoop-ci-gvisor-test
+        guard=target/release/goldenhoop-ci-gvisor-guard
+        [[ ! -e "$harness" && ! -L "$harness" && ! -e "$guard" && ! -L "$guard" ]]
+        trap 'rc=$?; if [[ $rc != 0 ]]; then rm -f -- "$harness" "$guard"; fi' EXIT
+        if [[ "$SOURCE_TOOLS" == true ]]; then
+          cargo build --locked --release -p goldenhoop-control -p goldenhoop-kubernetes -p goldenhoop-cli \
+            --features goldenhoop-control/kubernetes \
+            --bin goldenhoopd --bin goldenhoop --bin goldenhoop-kube-operator --bin goldenhoop-kube-node-route
+          rustc --edition=2024 --target x86_64-unknown-linux-musl -D warnings \
+            -C linker=rust-lld -C linker-flavor=ld.lld -C link-self-contained=yes -C opt-level=s \
+            -C panic=abort -C strip=symbols crates/kubernetes/src/bin/runtime_guard.rs \
+            -o "$guard"
+        fi
+        binary=$(cargo test --locked --release -p goldenhoop-kubernetes --features postgres --lib --no-run --message-format=json |
+          jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "goldenhoop_kubernetes" and .executable != null) | .executable')
+        test -x "$binary"
+        install -m 0755 "$binary" "$harness"
+    - name: Build shared fixture images
+      if: inputs.mode == 'build' && (inputs.family == 'network' || inputs.source-tools == 'true')
+      id: images
+      shell: bash
+      env:
+        FAMILY: ${{ inputs.family }}
+      run: bash scripts/ci_fixture_images.sh build "$FAMILY"
+    - name: Pack the compiled fixtures
+      id: pack
+      if: inputs.mode == 'build'
+      shell: bash
+      env:
+        STAGING: ${{ steps.staging.outputs.path }}
+        FAMILY: ${{ inputs.family }}
+        SOURCE_TOOLS: ${{ inputs.source-tools }}
+      run: |
+        python3 -B scripts/ci_shared_binaries.py pack "$FAMILY" "$SOURCE_TOOLS" "$STAGING/bundle.zip" >> "$GITHUB_OUTPUT"
+    - name: Upload this build
+      if: inputs.mode == 'build'
+      id: upload
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: ci-${{ inputs.family }}-binaries-${{ github.run_attempt }}
+        path: ${{ steps.staging.outputs.path }}/bundle.zip
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 7
+    - name: Download the producer's immutable artifact
+      if: inputs.mode == 'restore'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_ID: ${{ inputs.artifact-id }}
+        DEST: ${{ steps.staging.outputs.path }}
+      run: python3 -B scripts/ci_download_receipts.py --fixture "$ARTIFACT_ID" "$DEST"
+    - name: Verify and install the fixtures
+      if: inputs.mode == 'restore'
+      shell: bash
+      env:
+        STAGING: ${{ steps.staging.outputs.path }}
+        FAMILY: ${{ inputs.family }}
+        SOURCE_TOOLS: ${{ inputs.source-tools }}
+        SHA256: ${{ inputs.sha256 }}
+      run: |
+        python3 -B scripts/ci_shared_binaries.py restore "$FAMILY" "$SOURCE_TOOLS" "$STAGING/bundle.zip" "$SHA256"
+        if [[ "$FAMILY" == gvisor ]]; then
+          echo "GH_GVISOR_TEST_BINARY=$PWD/target/release/goldenhoop-ci-gvisor-test" >> "$GITHUB_ENV"
+        fi
+    - name: Remove staging files before the Cargo dependency cache is saved
+      if: always() && steps.staging.outcome == 'success'
+      shell: bash
+      env:
+        STAGING: ${{ steps.staging.outputs.path }}
+        FAMILY: ${{ inputs.family }}
+        SOURCE_TOOLS: ${{ inputs.source-tools }}
+        BUILT_IMAGES: ${{ steps.images.outcome }}
+        BUILT_GVISOR: ${{ steps.gvisor.outcome }}
+      run: |
+        [[ ! -L "$STAGING" && "$(realpath -- "$STAGING")" == "$(realpath -- "$RUNNER_TEMP")"/gh-ci-binaries.???????? ]]
+        rm -rf -- "$STAGING"
+        if [[ "$BUILT_IMAGES" == success ]]; then
+          case "$FAMILY" in
+            network) rm -- target/ci-fixtures/network-images.tar ;;
+            gvisor) rm -- target/ci-fixtures/gvisor-agent.tar ;;
+          esac
+        fi
+        if [[ "$BUILT_GVISOR" == success ]]; then
+          rm -- target/release/goldenhoop-ci-gvisor-test
+          if [[ "$SOURCE_TOOLS" == true ]]; then rm -- target/release/goldenhoop-ci-gvisor-guard; fi
+        fi
