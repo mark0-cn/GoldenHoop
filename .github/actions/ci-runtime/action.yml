@@ -173,13 +173,12 @@ runs:
         printf 'path=%s\n' "$seed" >> "$GITHUB_OUTPUT"
     - name: Download the Maven seed by immutable ID
       if: inputs.variant == 'storage-contract-api-s3' || (inputs.variant == 'agent-contract' && !fromJSON(inputs.params).kernel_only)
-      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-      with:
-        artifact-ids: ${{ inputs.maven-seed-id }}
-        github-token: ${{ github.token }}
-        run-id: ${{ github.run_id }}
-        path: ${{ steps.maven-directory.outputs.path }}
-        merge-multiple: true
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_ID: ${{ inputs.maven-seed-id }}
+        DEST: ${{ steps.maven-directory.outputs.path }}
+      run: python3 -B scripts/ci_download_receipts.py --fixture "$ARTIFACT_ID" "$DEST"
     - name: Verify the seed and build the six-language fixture with Maven offline
       if: inputs.variant == 'storage-contract-api-s3' || (inputs.variant == 'agent-contract' && !fromJSON(inputs.params).kernel_only)
       shell: bash

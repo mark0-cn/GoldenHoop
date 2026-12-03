@@ -42,6 +42,10 @@ is the first place to look:
 | kind, gVisor and CNI tools | Each runner checks the downloaded or restored tool against the [pinned upstream digest](../../.github/actions/ci-tool-archive/pins.txt) before using it. |
 | Firecracker guest tests | The guest matrix shares the built guest images and the pinned VMM and kernel. Each case boots its own guest. |
 
+Maven, shared binaries and Firecracker guest jobs download fixtures by the
+artifact ID from their producer in the same workflow run. A retry can reuse
+that ID even when the run has more than 100 artifacts.
+
 Acceptance reports, sandbox state and release candidates are never supplied by
 a dependency cache.
 

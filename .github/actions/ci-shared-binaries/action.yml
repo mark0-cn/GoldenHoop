@@ -117,13 +117,12 @@ runs:
         retention-days: 7
     - name: Download the producer's immutable artifact
       if: inputs.mode == 'restore'
-      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-      with:
-        artifact-ids: ${{ inputs.artifact-id }}
-        run-id: ${{ github.run_id }}
-        github-token: ${{ github.token }}
-        path: ${{ steps.staging.outputs.path }}
-        merge-multiple: true
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_ID: ${{ inputs.artifact-id }}
+        DEST: ${{ steps.staging.outputs.path }}
+      run: python3 -B scripts/ci_download_receipts.py --fixture "$ARTIFACT_ID" "$DEST"
     - name: Verify and install the fixtures
       if: inputs.mode == 'restore'
       shell: bash
