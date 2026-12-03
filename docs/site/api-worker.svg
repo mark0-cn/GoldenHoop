@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 420" role="img" aria-labelledby="title description">
+  <title id="title">GoldenHoop API and worker</title>
+  <desc id="description">Rust and Python SDKs and the CLI connect to the authenticated API. It writes to shared metadata and forwards private file, artifact, and diagnostics requests to the worker. The worker reconciles metadata, uses private artifact storage, and manages the runtime, trusted agent, and sandbox workload.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10Z" fill="#426b59"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="858" height="418" rx="16" fill="#fbfaf6" stroke="#cdd4c8"/>
+  <g fill="none" stroke="#426b59" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M204 76H309"/>
+    <path d="M550 76H629"/>
+    <path d="M430 103V151"/>
+    <path d="M514 152V140H730V103" marker-start="url(#arrow)"/>
+    <path d="M550 179H629"/>
+    <path d="M430 206V247"/>
+    <path d="M204 274H309"/>
+    <path d="M430 301V341"/>
+    <path d="M550 368H629"/>
+  </g>
+  <g fill="#eef4ed" stroke="#829d8b">
+    <rect x="24" y="50" width="180" height="53" rx="8"/>
+    <rect x="310" y="50" width="240" height="53" rx="8"/>
+    <rect x="630" y="50" width="202" height="53" rx="8"/>
+    <rect x="310" y="152" width="240" height="54" rx="8"/>
+    <rect x="630" y="152" width="202" height="54" rx="8"/>
+    <rect x="24" y="248" width="180" height="53" rx="8"/>
+    <rect x="310" y="248" width="240" height="53" rx="8"/>
+    <rect x="310" y="342" width="240" height="53" rx="8"/>
+    <rect x="630" y="342" width="202" height="53" rx="8"/>
+  </g>
+  <g fill="#192c27" font-family="system-ui, sans-serif" font-size="16" font-weight="600" text-anchor="middle">
+    <text x="114" y="82">Rust / Python / CLI</text>
+    <text x="430" y="82">Authenticated API</text>
+    <text x="731" y="82">Metadata database</text>
+    <text x="430" y="185">Runtime worker</text>
+    <text x="731" y="185">Private artifact store</text>
+    <text x="114" y="280">Worker expiry loop</text>
+    <text x="430" y="280">Runtime</text>
+    <text x="430" y="374">Trusted static agent</text>
+    <text x="731" y="374">UID 1000 workload</text>
+  </g>
+  <text x="442" y="124" fill="#426b59" font-family="system-ui, sans-serif" font-size="13">Private file, artifact and diagnostics requests</text>
+</svg>

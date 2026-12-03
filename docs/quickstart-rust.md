@@ -5,13 +5,14 @@
 Use Rust to create a sandbox, write and read a file, run a command,
 and verify that the sandbox was removed.
 
-**Before you start:** Complete [step 1 of the Quick Start](quickstart.md#1-start-the-local-service)
-and verify that `local-runc-dev` is available. Use Rust 1.99 or newer
-and a C compiler and linker (`build-essential` on Ubuntu).
+**Before you start:** [Start the local service](quickstart.md#start-local-service)
+and verify that `local-runc-dev` is available. Use Rust 1.99 or newer.
 Keep using the same Bash shell so `$demo`, `GOLDENHOOP_ENDPOINT`, and
 `GOLDENHOOP_API_TOKEN` still point to the running demo.
 
-## Create the Cargo project
+## 2. Create the Cargo project
+
+<a name="create-the-cargo-project"></a>
 
 Use the Rust client from the same source tree as the running service.
 
@@ -37,7 +38,9 @@ tokio = { version = "1.54", features = ["macros", "rt"] }
 ```
 <!-- /snippet -->
 
-## Create and use a sandbox
+## 3. Create and use a sandbox
+
+<a name="create-and-use-a-sandbox"></a>
 
 Save this as `$demo/rust-quickstart/src/main.rs`:
 
@@ -119,6 +122,6 @@ the example cannot confirm cleanup, keep the worker and database running
 and check the sandbox ID from the error with `goldenhoop get`.
 
 After the example confirms cleanup,
-[finish the demo](quickstart.md#finish-the-demo) to remove the local
+[finish the demo](quickstart.md#finish-local-demo) to remove the local
 service and temporary project. For more SDK operations, see
 [Clients](clients.md#rust).

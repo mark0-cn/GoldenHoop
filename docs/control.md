@@ -2,18 +2,7 @@
 
 `goldenhoopd api` and `goldenhoopd worker` are separate processes sharing a private metadata database. The API authenticates requests and commits intent. The worker accesses the runtime. It performs actual runtime probes, reconciliation, event collection and expiration independently of API availability. In the default SQLite configuration, an OS file lock prevents two workers from owning the same database.
 
-```mermaid
-flowchart LR
-    Client[Rust / Python / CLI] --> API[Authenticated API]
-    API --> DB[(Metadata database)]
-    Worker[Runtime worker] <--> DB
-    API -->|Private file / artifact / diagnostics requests| Worker
-    Worker --> Runtime[Docker / gVisor]
-    Worker --> Storage[Private local / S3 artifact store]
-    Expiry[Worker expiration loop] --> Runtime
-    Runtime --> Agent[Trusted static agent]
-    Agent --> Workload[UID 1000 workload]
-```
+[![Clients reach the authenticated API. The API commits intent to the metadata database and sends private requests to the worker. The worker manages artifacts and runs sandboxes through the runtime and trusted agent.](site/api-worker.svg)](site/api-worker.svg)
 
 Both HTTP services bind loopback. The public API requires a 32-512 byte opaque bearer token. Remote clients must reach a local TLS reverse proxy; a non-loopback API bind is refused. The worker uses a separate random credential stored only in the private database. Its private file endpoint rejects command and lifecycle methods. Workloads receive neither credential nor a daemon socket.
 
