@@ -73,6 +73,7 @@ runs:
           'GH_BUILDER_OWNER' "$GH_BUILDER_OWNER" \
           'GH_BUILDER_IMAGE' "$GH_BUILDER_IMAGE" \
           'GH_PREFLIGHT_IMAGE' "$GH_PREFLIGHT_IMAGE" >> "$GITHUB_ENV"
+        echo "GH_TEST_OWNER=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')" >> "$GITHUB_ENV"
     - name: Set inputs for firecracker-rootfs-barrier
       if: ${{ inputs.variant == 'firecracker-rootfs-barrier' }}
       shell: bash
@@ -148,34 +149,23 @@ runs:
     - uses: ./.github/actions/setup-rust
       if: ${{ contains(fromJSON('["image-prepared-guest","firecracker-rootfs-barrier","firecracker-rootfs-coldboot","firecracker-rootfs-producer","firecracker-rootfs-inspector-parent"]'),
         inputs.variant) }}
-    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      if: ${{ inputs.variant == 'image-prepared-guest' }}
-    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      if: ${{ contains(fromJSON('["firecracker-rootfs-barrier","firecracker-rootfs-coldboot","firecracker-rootfs-producer","firecracker-rootfs-inspector-parent"]'),
-        inputs.variant) }}
       with:
-        cache-on-failure: true
+        cache-profile: release
     - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
       with:
         python-version: '3.11'
-    - name: Install gVisor on this disposable runner
+    - uses: ./.github/actions/setup-runsc
+      with:
+        register-docker: ${{ inputs.variant != 'image-prepare' }}
+    - name: Register gVisor with syscall tracing for image preparation
       if: ${{ inputs.variant == 'image-prepare' }}
       shell: bash
       run: |
         set -euo pipefail
-        scratch=$(mktemp -d)
-        trap 'rm -rf "$scratch"' EXIT
-        base="https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)"
-        cd "$scratch"
-        curl --fail --location --retry 3 "$base/gvisor.tar.zstd" -o gvisor.tar.zstd
-        curl --fail --location --retry 3 "$base/gvisor.tar.zstd.sha512" -o gvisor.tar.zstd.sha512
-        sha512sum -c gvisor.tar.zstd.sha512
-        sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
         sudo mkdir -m 0700 "$GH_TRACE_ROOT"
         printf '%s\n' "$GITHUB_SHA" | sudo tee "$GH_TRACE_ROOT/source-commit" >/dev/null
         sudo /usr/local/bin/runsc install -- --debug --strace --strace-syscalls=openat,openat2,newfstatat,statx,fstat,statfs,fstatfs,fchown,fchownat,chmod,fchmod,fchmodat,utimensat,fsync,fdatasync,mkdir,mkdirat,renameat,renameat2,readlink,readlinkat,symlinkat,link,linkat,unlink,unlinkat,lseek,ftruncate,copy_file_range,sendfile,getcwd,fcntl,execve,clone,clone3,setxattr --debug-log="$GH_TRACE_ROOT/trace.%ID%.%TIMESTAMP%.%COMMAND%.log"
         sudo systemctl reload docker
-        runsc --version
         docker version
     - name: Build the actual trusted host service and static converter
       if: ${{ inputs.variant == 'image-prepare' }}
@@ -212,23 +202,6 @@ runs:
         name: image-prepare-runsc
         path: evidence/*.json
         if-no-files-found: error
-    - name: Install the actual gVisor runtime on this disposable runner
-      if: ${{ inputs.variant == 'image-recovery' }}
-      shell: bash
-      run: |
-        set -euo pipefail
-        scratch=$(mktemp -d)
-        trap 'rm -rf "$scratch"' EXIT
-        base="https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)"
-        cd "$scratch"
-        curl --fail --location --retry 3 "$base/gvisor.tar.zstd" -o gvisor.tar.zstd
-        curl --fail --location --retry 3 "$base/gvisor.tar.zstd.sha512" -o gvisor.tar.zstd.sha512
-        sha512sum -c gvisor.tar.zstd.sha512
-        sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
-        sudo /usr/local/bin/runsc install
-        sudo systemctl reload docker
-        runsc --version
-        docker version
     - name: Build the exact Rust host, converter and trusted Python fault fixture
       if: ${{ inputs.variant == 'image-recovery' }}
       run: |
@@ -260,9 +233,6 @@ runs:
         name: image-recovery-runsc
         path: evidence/*.json
         if-no-files-found: error
-    - name: Install gVisor on this disposable runner
-      if: ${{ inputs.variant == 'image-prepared-guest' }}
-      uses: ./.github/actions/setup-runsc
     - name: Build the actual checked native Rust host
       if: ${{ inputs.variant == 'image-prepared-guest' }}
       run: cargo build --locked --release -p goldenhoop-firecracker
@@ -301,23 +271,6 @@ runs:
         name: image-prepared-guest
         path: evidence/*.json
         if-no-files-found: error
-    - name: Install the production isolation runtime on this disposable runner
-      if: ${{ inputs.variant == 'rootfs-inspection' }}
-      shell: bash
-      run: |
-        set -euo pipefail
-        scratch=$(mktemp -d)
-        trap 'rm -rf "$scratch"' EXIT
-        base="https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)"
-        cd "$scratch"
-        curl --fail --location --retry 3 "$base/gvisor.tar.zstd" -o gvisor.tar.zstd
-        curl --fail --location --retry 3 "$base/gvisor.tar.zstd.sha512" -o gvisor.tar.zstd.sha512
-        sha512sum -c gvisor.tar.zstd.sha512
-        sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
-        sudo /usr/local/bin/runsc install
-        sudo systemctl reload docker
-        runsc --version
-        echo "GH_TEST_OWNER=$(python -c 'import uuid; print(uuid.uuid4().hex)')" >> "$GITHUB_ENV"
     - name: Verify actual placement, host limits and private transport before compilation
       if: ${{ inputs.variant == 'rootfs-inspection' }}
       run: |
@@ -366,10 +319,6 @@ runs:
         name: rootfs-inspection-runsc
         path: evidence/*.json
         if-no-files-found: error
-    - name: Install the actual isolated disk inspector runtime
-      if: ${{ contains(fromJSON('["firecracker-rootfs-barrier","firecracker-rootfs-coldboot","firecracker-rootfs-producer","firecracker-rootfs-inspector-parent"]'),
-        inputs.variant) }}
-      uses: ./.github/actions/setup-runsc
     - name: Build the checked native driver, supervisor and manager
       if: ${{ contains(fromJSON('["firecracker-rootfs-barrier","firecracker-rootfs-coldboot","firecracker-rootfs-producer","firecracker-rootfs-inspector-parent"]'),
         inputs.variant) }}

@@ -1,0 +1,73 @@
+name: Prepare shared Maven repository
+description: Restore or populate the JeroMQ Maven dependencies once for all language fixture jobs
+outputs:
+  artifact-id:
+    description: Immutable artifact in the current workflow run
+    value: ${{ steps.upload.outputs.artifact-id }}
+  sha256:
+    description: SHA-256 of the uncompressed repository tar file
+    value: ${{ steps.digest.outputs.sha256 }}
+runs:
+  using: composite
+  steps:
+    - name: Reserve the runner's seed directory
+      id: directory
+      shell: bash
+      run: mkdir -- "$RUNNER_TEMP/goldenhoop-maven-seed"
+    - name: Restore the exact Maven repository
+      id: cache
+      continue-on-error: true
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: |
+          ${{ runner.temp }}/goldenhoop-maven-seed/cache.tar
+          ${{ runner.temp }}/goldenhoop-maven-seed/cache.sha256
+        key: fixture-maven-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.dockerignore', 'images/languages/Dockerfile', 'images/languages/package-jeromq.sh') }}
+    - name: Prepare and fingerprint the public dependencies
+      id: digest
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        seed="$RUNNER_TEMP/goldenhoop-maven-seed"
+        if [[ "$CACHE_HIT" == true && -f "$seed/cache.tar" && -s "$seed/cache.tar" && ! -L "$seed/cache.tar" &&
+              -f "$seed/cache.sha256" && ! -L "$seed/cache.sha256" ]] &&
+           (cd "$seed" && sha256sum cache.tar | cmp -s cache.sha256 -); then
+          echo 'Using verified Maven repository cache.'
+        else
+          if [[ "$CACHE_HIT" == true ]]; then
+            echo '::warning::Discarding an invalid Maven cache entry for this run.'
+          fi
+          rm -f -- "$seed/cache.tar" "$seed/cache.sha256"
+          docker build -f images/languages/Dockerfile --target maven-cache-export --output "type=local,dest=$seed" .
+          test -s "$seed/cache.tar"
+          (cd "$seed" && sha256sum cache.tar > cache.sha256)
+        fi
+        read -r digest _ < "$seed/cache.sha256"
+        printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+    - name: Save the completed Maven repository
+      if: steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-primary-key != ''
+      continue-on-error: true
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: |
+          ${{ runner.temp }}/goldenhoop-maven-seed/cache.tar
+          ${{ runner.temp }}/goldenhoop-maven-seed/cache.sha256
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+    - name: Share the exact archive with this run's consumers
+      id: upload
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: ci-maven-seed-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/goldenhoop-maven-seed/cache.tar
+        if-no-files-found: error
+        retention-days: 7
+        compression-level: 1
+    - name: Remove the runner's seed files
+      if: always() && steps.directory.outcome == 'success'
+      shell: bash
+      run: |
+        seed="$RUNNER_TEMP/goldenhoop-maven-seed"
+        rm -f -- "$seed/cache.tar" "$seed/cache.sha256"
+        rmdir -- "$seed"
