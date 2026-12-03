@@ -5,6 +5,8 @@ For installation and SDK use, see the [user documentation](../README.md).
 
 | If you are changing … | Review |
 | --- | --- |
+| Create, command output, worker restart or uncertain cleanup | [Requests, execution and recovery](control-flow.md) |
+| A driver capability, profile probe or transport to the sandbox agent | [Runtime internals](runtime-internals.md) |
 | Runtime profiles or installed Firecracker | [Firecracker lifecycle](firecracker.md) and [runtime contracts](../runtime-capabilities.md) |
 | Egress, credentials or policy recovery | [Network and credential enforcement](network.md) |
 | Artifacts, volumes, snapshots or templates | [Storage and template ownership](storage.md) |

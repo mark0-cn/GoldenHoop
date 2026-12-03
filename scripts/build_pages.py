@@ -25,8 +25,7 @@ OPENAPI = ROOT / "spec/domain.openapi.json"
 ASSETS = {
     TEMPLATES / "site.css": Path("assets/style.css"),
     TEMPLATES / "site.js": Path("assets/site.js"),
-    TEMPLATES / "icon.svg": Path("assets/icon.svg"),
-    TEMPLATES / "api-worker.svg": Path("assets/api-worker.svg"),
+    **{svg: Path("assets") / svg.name for svg in sorted(TEMPLATES.glob("*.svg"))},
     OPENAPI: OPENAPI.relative_to(ROOT),
 }
 QUICKSTARTS = {"quickstart.md", "quickstart.zh-CN.md", "quickstart-rust.md", "quickstart-rust.zh-CN.md"}
@@ -153,7 +152,23 @@ def doc_navigation(page, chinese):
             (Path("docs/development/index.html"), "Development", ""),
         ]
     title = "文档导航" if chinese else "Documentation navigation"
-    links = "".join(f"<li>{nav_link(page, *entry)}</li>" for entry in entries)
+    arch = localized_doc("design", chinese)
+    chapters = [
+        (localized_doc("development/" + stem, chinese), zh if chinese else en)
+        for stem, en, zh in (
+            ("control-flow", "Requests and recovery", "请求与恢复"),
+            ("runtime-internals", "Runtime drivers", "运行时驱动"),
+            ("storage", "Storage and ownership", "存储与归属"),
+            ("network", "Egress and credentials", "网络与凭据"),
+        )
+    ]
+    chapter_links = ""
+    if page == arch or any(page == target for target, _ in chapters):
+        chapter_links = '<ul class="arch-chapters">' + "".join(
+            f"<li>{nav_link(page, target, label)}</li>" for target, label in chapters
+        ) + "</ul>"
+    links = "".join(f"<li>{nav_link(page, *entry)}{chapter_links if entry[0] == arch else ''}</li>"
+                    for entry in entries)
     return (f'<aside class="doc-sidebar"><details class="doc-menu" open><summary>{title}</summary>'
             f'<nav aria-label="{title}"><ul>{links}</ul></nav></details></aside>')
 

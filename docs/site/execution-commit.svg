@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="550" viewBox="0 0 720 550" role="img" aria-labelledby="t d">
+  <title id="t">A command's final output batch crosses two commit boundaries / 命令的最后一批输出如何跨越两笔事务</title>
+  <desc id="d">Worker reads agent events after its last committed cursor k. The agent sends events through n, including Completed. The database first commits events, result, cursor and an acknowledgement to send. The worker then asks the same agent for events after n. An empty reply allows the worker to remove the acknowledgement in a second transaction. A lost reply retries only that acknowledgement. worker 先把事件、结果、游标和待确认记录持久化，再向原 agent 确认释放最后一批事件。回复丢失时只重试确认，不重跑命令。</desc>
+  <style>.lbl-zh{display:none} #zh:target ~ * .lbl-en{display:none} #zh:target ~ * .lbl-zh{display:inline}</style>
+  <g id="zh"/>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1 1 9 5 1 9" fill="none" stroke="#536b5e" stroke-width="1.6" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="718" height="548" rx="12" fill="#fbfaf6" stroke="#cdd4c8"/>
+  <g font-family="system-ui,sans-serif" fill="#203b32">
+    <text x="21" y="31" font-size="15" font-weight="700"><tspan class="lbl-en">FINAL EVENT BATCH</tspan><tspan class="lbl-zh">最后一批命令事件</tspan></text>
+    <text x="21" y="54" font-size="14"><tspan class="lbl-en">k = last stored sequence  ·  n = final sequence (ordinary command)</tspan><tspan class="lbl-zh">普通命令：k 是已入库的最后序号，n 是最终序号</tspan></text>
+    <g fill="#203b32"><rect x="24" y="74" width="162" height="36" rx="5"/><rect x="279" y="74" width="162" height="36" rx="5"/></g>
+    <rect x="534" y="74" width="162" height="36" rx="5" fill="#eff3ea" stroke="#b4c4b6"/>
+    <g text-anchor="middle" font-size="16" font-weight="600">
+      <text x="105" y="98" fill="#fffdf4"><tspan class="lbl-en">Metadata store</tspan><tspan class="lbl-zh">元数据存储</tspan></text><text x="360" y="98" fill="#fffdf4"><tspan class="lbl-en">Worker</tspan><tspan class="lbl-zh">控制端 worker</tspan></text><text x="615" y="98"><tspan class="lbl-en">Sandbox agent</tspan><tspan class="lbl-zh">沙箱内的 agent</tspan></text>
+    </g>
+    <g stroke="#acb7aa" stroke-width="1.4" stroke-dasharray="4 4">
+      <path d="M105 110v355"/><path d="M360 110v355"/><path d="M615 110v355"/>
+    </g>
+    <g fill="none" stroke="#536b5e" stroke-width="1.8" marker-end="url(#arrow)">
+      <path d="M360 148h251"/><path d="M615 188H364"/>
+      <path d="M360 244H109"/><path d="M105 292h251" stroke-dasharray="4 3"/>
+      <path d="M360 350h251"/><path d="M615 408H364" stroke-dasharray="4 3"/>
+      <path d="M360 450H109"/>
+    </g>
+    <g font-size="15" text-anchor="middle">
+      <text x="488" y="139">Events(id, after = k)</text>
+      <text x="488" y="179"><tspan class="lbl-en">k+1 … n, including Completed</tspan><tspan class="lbl-zh">序号 k+1 至 n，含 Completed</tspan></text>
+      <text x="233" y="221"><tspan class="lbl-en">Events + result + cursor n</tspan><tspan class="lbl-zh">事件、结果和游标 n</tspan></text><text x="233" y="238"><tspan class="lbl-en">+ pending acknowledgement</tspan><tspan class="lbl-zh">以及一条待确认记录</tspan></text>
+      <text x="233" y="282" font-weight="700"><tspan class="lbl-en">Transaction committed</tspan><tspan class="lbl-zh">事务提交成功</tspan></text>
+      <text x="488" y="340">Events(id, after = n)</text>
+      <text x="488" y="377"><tspan class="lbl-en">Release buffered events ≤ n</tspan><tspan class="lbl-zh">释放序号不大于 n 的事件缓冲</tspan></text><text x="488" y="395"><tspan class="lbl-en">Reply: []</tspan><tspan class="lbl-zh">返回空数组 []</tspan></text>
+      <text x="233" y="440"><tspan class="lbl-en">Remove the acknowledgement</tspan><tspan class="lbl-zh">删除待确认记录</tspan></text>
+    </g>
+    <rect x="18" y="481" width="684" height="50" rx="6" fill="#f8f1df" stroke="#d8cba8"/>
+    <text x="30" y="502" font-size="14" font-weight="700"><tspan class="lbl-en">If the empty reply is lost</tspan><tspan class="lbl-zh">如果空数组回复丢失</tspan></text>
+    <text x="30" y="521" font-size="14"><tspan class="lbl-en">Repeat Events(id, after = n). Never issue Start for this completed command.</tspan><tspan class="lbl-zh">只重发 Events(id, after = n)，不再启动这条已完成的命令。</tspan></text>
+  </g>
+</svg>

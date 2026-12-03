@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="432" viewBox="0 0 720 432" role="img" aria-labelledby="t d">
+  <title id="t">Sandbox lifecycle: request, observation and cleanup / 沙箱生命周期：请求、观察与回收</title>
+  <desc id="d">Six snapshots from a create request through runtime creation, optional pause, termination intent, removal in progress and confirmed cleanup. Desired state changes independently of runtime state. A failed sandbox remains charged until cleanup completes. 图中依次展示从提交创建到确认回收的六个时刻。终止意图、观察状态和回收结果各自记录，资源回收完成后才释放配额。</desc>
+  <style>.lbl-zh{display:none} #zh:target ~ * .lbl-en{display:none} #zh:target ~ * .lbl-zh{display:inline}</style>
+  <g id="zh"/>
+  <rect x="1" y="1" width="718" height="430" rx="12" fill="#fbfaf6" stroke="#cdd4c8"/>
+  <g font-family="system-ui,sans-serif" fill="#203b32">
+    <text x="22" y="30" font-size="15" font-weight="700"><tspan class="lbl-en">ONE SANDBOX</tspan><tspan class="lbl-zh">一个沙箱的生命周期</tspan></text>
+    <text x="22" y="53" font-size="14"><tspan class="lbl-en">Public fields at successive checkpoints</tspan><tspan class="lbl-zh">观察六个时间点上 API 返回的状态</tspan></text>
+    <rect x="17" y="70" width="686" height="37" rx="5" fill="#203b32"/>
+    <g font-family="monospace" fill="#fffdf4" font-size="15">
+      <text x="28" y="94"><tspan class="lbl-en">checkpoint</tspan><tspan class="lbl-zh">时间点</tspan></text><text x="298" y="94">desired_state</text>
+      <text x="466" y="94">state</text><text x="599" y="94">cleanup</text>
+    </g>
+    <rect x="17" y="108" width="686" height="40" fill="#eff3ea"/>
+    <rect x="17" y="188" width="686" height="40" fill="#eff3ea"/>
+    <rect x="17" y="268" width="686" height="40" fill="#eff3ea"/>
+    <rect x="17" y="308" width="686" height="40" fill="#e0eddf"/>
+    <g font-size="15">
+      <text x="28" y="134"><tspan class="lbl-en">01   Create committed</tspan><tspan class="lbl-zh">01   创建请求已提交</tspan></text>
+      <text x="28" y="174"><tspan class="lbl-en">02   Runtime ready</tspan><tspan class="lbl-zh">02   运行时已就绪</tspan></text>
+      <text x="28" y="214"><tspan class="lbl-en">03   Paused on request</tspan><tspan class="lbl-zh">03   沙箱已按请求暂停</tspan></text>
+      <text x="28" y="254"><tspan class="lbl-en">04   DELETE committed</tspan><tspan class="lbl-zh">04   删除请求已提交</tspan></text>
+      <text x="28" y="294"><tspan class="lbl-en">05   Collecting resources</tspan><tspan class="lbl-zh">05   正在回收资源</tspan></text>
+      <text x="28" y="334" font-weight="700"><tspan class="lbl-en">06   Collection confirmed</tspan><tspan class="lbl-zh">06   已确认回收</tspan></text>
+    </g>
+    <g font-family="monospace" font-size="15">
+      <text x="298" y="134">running</text><text x="466" y="134">pending</text><text x="599" y="134">pending</text>
+      <text x="298" y="174">running</text><text x="466" y="174">running</text><text x="599" y="174">pending</text>
+      <text x="298" y="214">paused</text><text x="466" y="214">paused</text><text x="599" y="214">pending</text>
+      <text x="298" y="254">terminated</text><text x="466" y="254">paused</text><text x="599" y="254">pending</text>
+      <text x="298" y="294">terminated</text><text x="466" y="294">stopping</text><text x="599" y="294">pending</text>
+      <text x="298" y="334">terminated</text><text x="466" y="334">terminated</text><text x="599" y="334">complete</text>
+    </g>
+    <g fill="#f8f1df" stroke="#d8cba8"><rect x="17" y="365" width="686" height="49" rx="6"/></g>
+    <text x="29" y="386" font-size="14" font-weight="700"><tspan class="lbl-en">Failure path</tspan><tspan class="lbl-zh">如果工作负载失败</tspan></text>
+    <text x="29" y="405" font-size="14"><tspan class="lbl-en">failed + pending or unknown: keep reservation. Release only at cleanup = complete.</tspan><tspan class="lbl-zh">若状态为 failed，仍保留配额；只有 cleanup = complete 才释放。</tspan></text>
+  </g>
+</svg>
