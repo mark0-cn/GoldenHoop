@@ -12,6 +12,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import time
@@ -19,6 +20,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+
+
+MAX_FIXTURE_BYTES = 128 * 1024 * 1024
 
 
 def digest(path):
@@ -58,18 +62,54 @@ def open_fixture(url):
     return urllib.request.urlopen(urllib.request.Request(fresh, headers=headers), timeout=30)
 
 
-def download(spec, destination):
+def open_shared_fixture(path):
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError(f'shared fixture is not a regular file: {path.name}')
+    # The guest harness may run under sudo. Do not follow a replaced symlink or
+    # block on a FIFO before verifying the bytes against the repository pin.
+    flags = getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    source = open(path, 'rb', opener=lambda name, mode: os.open(name, mode | flags))
+    info = os.fstat(source.fileno())
+    if not stat.S_ISREG(info.st_mode):
+        source.close()
+        raise ValueError(f'shared fixture is not a regular file: {path.name}')
+    if info.st_size > MAX_FIXTURE_BYTES:
+        source.close()
+        raise ValueError('upstream fixture exceeds limit')
+    return source
+
+
+def download(spec, destination, *, from_file=None):
     started = time.monotonic()
-    with open_fixture(spec['url']) as response, destination.open('xb') as output:
-        total = 0
-        while block := response.read(65536):
-            total += len(block)
-            assert total <= 128 * 1024 * 1024, 'upstream fixture exceeds limit'
-            assert time.monotonic() - started < 180, 'upstream download deadline'
-            output.write(block)
-    assert digest(destination) == spec['sha256'], 'upstream fixture digest mismatch'
-    if 'size' in spec:
-        assert destination.stat().st_size == spec['size'], 'upstream fixture length mismatch'
+    source = open_fixture(spec['url']) if from_file is None else open_shared_fixture(from_file)
+    with source, destination.open('xb') as output:
+        try:
+            total, checksum = 0, hashlib.sha256()
+            while block := source.read(65536):
+                total += len(block)
+                if total > MAX_FIXTURE_BYTES:
+                    raise ValueError('upstream fixture exceeds limit')
+                if time.monotonic() - started >= 180:
+                    raise TimeoutError('upstream download deadline')
+                output.write(block)
+                checksum.update(block)
+            if checksum.hexdigest() != spec['sha256']:
+                raise AssertionError('upstream fixture digest mismatch')
+            if 'size' in spec and total != spec['size']:
+                raise AssertionError('upstream fixture length mismatch')
+        except BaseException:
+            output.close()
+            destination.unlink()
+            raise
+
+
+def stage_upstream(upstream, directory, *, shared_dir=None):
+    if shared_dir is not None and not stat.S_ISDIR(shared_dir.lstat().st_mode):
+        raise ValueError('shared upstream must be a directory, not a link')
+    release, kernel = directory / 'firecracker.tgz', directory / 'kernel'
+    for kind, path in [('firecracker', release), ('kernel', kernel)]:
+        download(upstream[kind], path, from_file=shared_dir / path.name if shared_dir is not None else None)
+    return release, kernel
 
 
 def artifact(path):
@@ -119,6 +159,7 @@ def main():
     parser.add_argument('--kubernetes-public-node', type=Path)
     parser.add_argument('--kubernetes-bundle-archive', type=Path)
     parser.add_argument('--kind', type=Path)
+    parser.add_argument('--shared-upstream', type=Path, help='Read the pinned VMM and kernel from this directory offline')
     args = parser.parse_args()
     kubernetes_firecracker = args.kubernetes_node_worker_test or args.kubernetes_public_node
     if (bool(kubernetes_firecracker) != bool(args.kind)
@@ -348,8 +389,7 @@ def main():
         fixture.mkdir(mode=0o700)
         owns_fixture = True
         upstream = json.loads((root / 'images/microvm/upstream.json').read_text())
-        release = fixture / 'firecracker.tgz'
-        download(upstream['firecracker'], release)
+        release, kernel = stage_upstream(upstream, fixture, shared_dir=args.shared_upstream)
         with tarfile.open(release, 'r:gz') as archive:
             for binary in ['firecracker', 'jailer']:
                 entries = [entry for entry in archive.getmembers()
@@ -358,8 +398,6 @@ def main():
                 with archive.extractfile(entries[0]) as source, (fixture / binary).open('xb') as output:
                     shutil.copyfileobj(source, output, length=65536)
                 (fixture / binary).chmod(0o500)
-        kernel = fixture / 'kernel'
-        download(upstream['kernel'], kernel)
         kernel.chmod(0o400)
         image = json.loads(run(['docker', 'image', 'inspect', args.image]))[0]
         assert image['Config']['Labels'].get('dev.goldenhoop.run') == args.owner

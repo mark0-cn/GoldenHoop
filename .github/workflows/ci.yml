@@ -80,6 +80,9 @@ jobs:
 
   checks:
     name: Affected checks
+    permissions:
+      contents: read
+      actions: read
     needs: docs
     if: github.event_name == 'pull_request' && needs.docs.outputs.checks_required == 'true'
     uses: ./.github/workflows/stage-acceptance.yml

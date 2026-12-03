@@ -27,6 +27,22 @@ compiler and base image changes require review. Change the
 [Rust toolchain pin](../../rust-toolchain.toml) and its pinned Docker build
 images together.
 
+## What CI caches
+
+CI reuses build inputs; every selected runtime case still runs against the
+candidate. If a failure happens during setup, the job that produced the input
+is the first place to look:
+
+| Input | How it is reused |
+| --- | --- |
+| Maven dependencies for the six-language fixture | **Prepare shared Maven dependencies** runs only when needed. The runc, gVisor and S3 API cases verify the same archive and run Maven offline. Other checks start independently. |
+| Rust dependencies | Jobs restore compatible dependencies by platform, compiler, Cargo inputs, build profile and target. Successful builds on the default branch populate the shared caches; a miss on a PR is a normal cold build. |
+| kind, gVisor and CNI tools | Each runner checks the downloaded or restored tool against the [pinned upstream digest](../../.github/actions/ci-tool-archive/pins.txt) before using it. |
+| Firecracker guest tests | The guest matrix shares the built guest images and the pinned VMM and kernel. Each case boots its own guest. |
+
+Acceptance reports, sandbox state and release candidates are never supplied by
+a dependency cache.
+
 ## Read a PR check
 
 **GoldenHoop PR gate** tells you whether the applicable checks passed. In
@@ -43,9 +59,13 @@ to see the job IDs and then open the relevant job log.
 | `crates/firecracker/src/lib.rs` | Documentation, both Rust jobs, `kvm-prerequisites` and `kvm-core`. |
 
 If the code needs a fix, push it to the PR. For a transient failure on the same
-commit, [rerun the failed job](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
-Treat a skipped required real backend test as unverified. For release retries,
-use the [release procedure](release.md#retry-a-failed-release).
+commit, [rerun the failed jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
+For a full PR audit or weekly regression, the verifier uses the last actual
+execution of each case within that run. If only runc reruns, its new result
+and reports replace the old ones; the other cases keep their verified results.
+A failed rerun, a missing report or an expired artifact still blocks the gate.
+Release candidates require a complete attempt; follow the
+[release retry procedure](release.md#retry-a-failed-release).
 
 ## Add or change a CI case
 
@@ -83,8 +103,9 @@ Mocks and skipped runtime jobs do not establish a real capability.
 Use the same core create, execute, file, expiry and delete contract on
 actual runtime families. Test failure, recovery and collection at the
 relevant boundary. Acceptance verifiers check required jobs, run and attempt,
-source fingerprints and actual observations. Missing reports, mixed
-attempts, stale source and unconfirmed collection fail the gate.
+source fingerprints and actual observations. Each result must match its own
+execution, including the tested revision and run. Missing reports, stale
+source and unconfirmed collection fail the gate.
 
 ## Retained acceptance by milestone
 

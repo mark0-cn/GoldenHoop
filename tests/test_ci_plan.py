@@ -1,4 +1,4 @@
-"""Exercise routing, required legacy report groups and exact-attempt evidence."""
+"""Exercise routing, required report groups and evidence ownership across CI attempts."""
 
 from pathlib import Path
 import subprocess
@@ -7,7 +7,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from ci_evidence import case_results, cluster, release, report_jobs, required_batches, runtime, save, verdict_name
+from ci_evidence import (case_results, cluster, release, report_jobs, report_owners, required_batches,
+                         retry_artifacts, runtime, save, verdict_name)
 from ci_plan import ROOT, pull_request, select
 from sync_docs import SOURCES, source_blocks_from_text
 
@@ -97,6 +98,23 @@ class RoutingTest(unittest.TestCase):
                          {"installed-foundation", "installed-gvisor-lifecycle", "installed-gvisor-volumes",
                           "installed-kata", "installed-firecracker", "native-upgrade"})
 
+    def test_only_six_language_consumers_wait_for_maven(self):
+        for cases, consumers in [(["agent-kernel"], set()), (["network"], set()),
+                                 (["agent"], {"agent-runc", "agent-runsc"}),
+                                 (["artifacts"], {"artifacts-api"})]:
+            with self.subTest(cases=cases):
+                rows = select("pr", cases)
+                self.assertEqual({r["id"] for r in rows if r["batch"] == "languages"}, consumers)
+        rows = select("audit")
+        self.assertEqual({r["id"] for r in rows if r["batch"] == "languages"},
+                         {"agent-runc", "agent-runsc", "artifacts-api"})
+        needs = {name: {"result": "success"} for name in
+                 ("checks", "languages", "guest_assets", "guest", "package", "installed", "maven_seed")}
+        self.assertFalse(required_batches(rows, needs))
+        needs["maven_seed"]["result"] = "failure"
+        needs["languages"]["result"] = "skipped"
+        self.assertEqual(required_batches(rows, needs).keys(), {"maven_seed", "languages"})
+
     def test_ci_migration_audit_runs_all_release_checks_without_a_publish_case(self):
         rows = self.plan(".github/actions/ci-guest/action.yml")
         cases = {row["id"] for row in rows}
@@ -117,23 +135,104 @@ class RoutingTest(unittest.TestCase):
     def test_required_unsupported_or_skipped_group_does_not_pass(self):
         rows = self.plan("tests/firecracker_template_startup_contract.py")
         needs = {name: {"result": result}
-                 for name, result in [("checks", "success"), ("guest_assets", "success"),
+                 for name, result in [("checks", "success"), ("languages", "skipped"), ("maven_seed", "skipped"),
+                                      ("guest_assets", "success"),
                                       ("guest", "skipped"), ("package", "skipped"), ("installed", "skipped")]}
         self.assertEqual(required_batches(rows, needs).keys(), {"guest"})
 
 
 class EvidenceTest(unittest.TestCase):
-    def test_missing_cross_attempt_or_failed_case_cannot_fill_a_required_slot(self):
+    def test_verdict_binds_profile_revision_run_and_attempt(self):
         identity = {"source_commit": "a" * 40, "run_id": "12", "run_attempt": "2"}
-        rows = [{"id": case} for case in ("good", "old", "failed", "missing")]
+        variants = {"good": {}, "old": {"run_attempt": "1"}, "failed": {"result": "failure"},
+                    "wrong-profile": {"profile": "release"}, "wrong-run": {"run_id": "17"},
+                    "wrong-sha": {"source_commit": "f" * 40}, "wrong-case": {"case": "something-else"}}
+        rows = [{"id": case} for case in (*variants, "missing")]
         with tempfile.TemporaryDirectory(prefix="goldenhoop-ci-evidence-") as scratch:
             root = Path(scratch)
-            for case, overrides in (("good", {}), ("old", {"run_attempt": "1"}), ("failed", {"result": "failure"})):
+            for case, overrides in variants.items():
                 artifact = root / verdict_name("2", case)
                 artifact.mkdir()
-                save(artifact / "verdict.json", {**identity, "case": case, "result": "success", **overrides})
-            self.assertEqual(case_results(rows, root, identity),
-                             {"good": "success", "old": "failure", "failed": "failure", "missing": "failure"})
+                save(artifact / "verdict.json", {**identity, "profile": "audit", "case": case,
+                                                "result": "success", **overrides})
+            older = root / verdict_name("1", "old")
+            older.mkdir()
+            save(older / "verdict.json", {**identity, "profile": "audit", "run_attempt": "1",
+                                          "case": "old", "result": "success"})
+            self.assertEqual(case_results(rows, root, identity, "audit"),
+                             {r["id"]: "success" if r["id"] == "good" else "failure" for r in rows})
+            self.assertEqual(case_results([{"id": "old"}], root, identity, "audit", {"old": "1"}), {"old": "success"})
+
+    def test_rerun_selects_only_artifacts_from_each_actual_producer(self):
+        rows = select("audit")
+        ident = {"source_commit": "a" * 40, "run_id": "12", "run_attempt": "2"}
+        with self.assertRaisesRegex(ValueError, "allowed only for audit or weekly"):
+            retry_artifacts("release", select("release"), ident, Path("."))
+        head = "b" * 40  # GitHub's PR head and the code exercised by the checkout differ.
+
+        def at(n, second):
+            return f"2026-12-03T00:0{n}:{second:02d}Z"
+
+        attempts = [{"id": 12, "head_sha": head, "run_attempt": n, "run_started_at": at(n, 0)} for n in (1, 2)]
+        jobs, artifacts = [], []
+
+        def upload(name, n, second=8):
+            # IDs deliberately decrease with each upload; the largest ID is not necessarily newest.
+            item = dict(name=name, id=10000 - len(artifacts), created_at=at(n, second), expired=False,
+                        workflow_run={"id": 12, "head_sha": head})
+            artifacts.append(item)
+            return item
+
+        for row in rows:
+            case = row["id"]
+            job = dict(name=f"Affected checks / {case}", run_id=12, run_attempt=1, head_sha=head, id=len(jobs) + 1,
+                       status="completed", conclusion="failure" if case == "agent-runc" else "success",
+                       started_at=at(1, 2), completed_at=at(1, 10))
+            jobs.append(job)
+            if case == "agent-runc":
+                rerun = {**job, "id": len(jobs) + 1, "run_attempt": 2, "conclusion": "success",
+                         "started_at": at(2, 3), "completed_at": at(2, 15)}
+                jobs.append(rerun)
+                upload(verdict_name(2, case), 2)
+            else:
+                jobs.append({**job, "id": len(jobs) + 1, "run_attempt": 2})  # GitHub's retained job
+            upload(verdict_name(1, case), 1)
+        for name in report_owners("audit", rows):
+            upload(name, 1)
+        latest_report = upload("agent-runc", 2)
+
+        def index():
+            with tempfile.TemporaryDirectory() as work:
+                path = Path(work)
+                for name, data in [("attempts", attempts), ("jobs", [{"total_count": len(jobs), "jobs": jobs}]),
+                                   ("artifacts", [{"total_count": len(artifacts), "artifacts": artifacts}])]:
+                    save(path / (name + ".json"), data)
+                return retry_artifacts("audit", rows, ident, path)
+
+        source, ids = index()
+        self.assertEqual({k: v for k, v in source.items() if v != "1"}, {"agent-runc": "2"})
+        self.assertIn(verdict_name(1, "agent-runsc"), ids)
+        self.assertNotIn(verdict_name(1, "agent-runc"), ids)
+        self.assertEqual(ids["agent-runc"], latest_report["id"])
+        for target, key, value, message in [
+            (rerun, "conclusion", "failure", "was not successful"),
+            (rerun, "conclusion", "cancelled", "was not successful"),
+            (latest_report, "expired", True, "expired"),
+            (latest_report, "workflow_run", {"id": 13, "head_sha": head}, "different run"),
+            (latest_report, "created_at", at(2, 16), "missing artifacts"),
+        ]:
+            with self.subTest(key=key, value=value):
+                previous, target[key] = target[key], value
+                with self.assertRaisesRegex(ValueError, message):
+                    index()
+                target[key] = previous
+        duplicate = upload("agent-runc", 2)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            index()
+        artifacts.remove(duplicate)
+        artifacts.remove(latest_report)
+        with self.assertRaisesRegex(ValueError, "missing artifacts"):
+            index()
 
 
 if __name__ == "__main__":

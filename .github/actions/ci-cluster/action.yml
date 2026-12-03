@@ -13,6 +13,20 @@ inputs:
 runs:
   using: composite
   steps:
+    - uses: ./.github/actions/ci-tool-archive
+      id: kind
+      with:
+        tool: kind
+    - uses: ./.github/actions/ci-tool-archive
+      if: inputs.variant == 'kubernetes-gvisor-stage'
+      id: gvisor
+      with:
+        tool: gvisor
+    - uses: ./.github/actions/ci-tool-archive
+      if: inputs.variant == 'kubernetes-kata-native'
+      id: cni
+      with:
+        tool: cni
     - name: Set inputs for kubernetes-gvisor-stage
       if: ${{ inputs.variant == 'kubernetes-gvisor-stage' }}
       shell: bash
@@ -54,10 +68,7 @@ runs:
       if: ${{ contains(fromJSON('["kubernetes-gvisor-stage","kubernetes-kata-native"]'), inputs.variant) }}
       with:
         targets: x86_64-unknown-linux-musl
-    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      if: ${{ inputs.variant == 'kubernetes-gvisor-stage' }}
-      with:
-        cache-on-failure: true
+        cache-profile: ${{ inputs.variant == 'kubernetes-gvisor-stage' && 'release' || !fromJSON(inputs.params).installation_bundle && 'debug' || '' }}
     - name: Build control, node services, CLI and the real integration test
       if: ${{ inputs.variant == 'kubernetes-gvisor-stage' }}
       shell: bash
@@ -76,17 +87,16 @@ runs:
       if: ${{ inputs.variant == 'kubernetes-gvisor-stage' }}
       id: kubernetes-gvisor-stage-assets
       shell: bash
+      env:
+        KIND: ${{ steps.kind.outputs.path }}
+        GVISOR: ${{ steps.gvisor.outputs.path }}
       run: |
         set -euo pipefail
         root=$(mktemp -d "$RUNNER_TEMP/gh-m5-gvisor-assets.XXXXXXXX")
         echo "GH_GVISOR_ASSETS=$root" >> "$GITHUB_ENV"
         echo "path=$root" >> "$GITHUB_OUTPUT"
-        curl --fail --location --retry 2 --max-time 100 -o "$root/kind" \
-          https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
-        (cd "$root"; echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c -)
-        chmod 0755 "$root/kind"
-        curl --fail --location --retry 2 --max-time 170 -o "$root/gvisor.tar.bz2" \
-          https://storage.googleapis.com/gvisor/releases/release/20261123.2/x86_64/gvisor.tar.bz2
+        install -m 0755 "$KIND" "$root/kind"
+        install -m 0644 "$GVISOR" "$root/gvisor.tar.bz2"
         docker pull postgres:17-bookworm
         docker pull rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
         if [[ "$CASES" == volumes ]]; then
@@ -213,11 +223,8 @@ runs:
           'PUBLIC_GATEWAY' "$PUBLIC_GATEWAY" >> "$GITHUB_ENV"
     - uses: ./.github/actions/setup-rust
       if: ${{ inputs.variant == 'kubernetes-firecracker-native' && (!fromJSON(inputs.params).installation_bundle) }}
-    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      if: ${{ contains(fromJSON('["kubernetes-kata-native","kubernetes-firecracker-native"]'), inputs.variant) && (!fromJSON(inputs.params).installation_bundle)
-        }}
       with:
-        cache-on-failure: true
+        cache-profile: release
     - name: Build and check the node observer
       if: ${{ inputs.variant == 'kubernetes-kata-native' && (!fromJSON(inputs.params).installation_bundle) }}
       run: |
@@ -254,6 +261,9 @@ runs:
     - name: Verify identity, network isolation and deletion on a real Kata QEMU Pod
       if: ${{ inputs.variant == 'kubernetes-kata-native' }}
       shell: bash
+      env:
+        KIND: ${{ steps.kind.outputs.path }}
+        CNI: ${{ steps.cni.outputs.path }}
       run: |
         set -euo pipefail
         scratch="$KATA_SCRATCH"
@@ -279,16 +289,11 @@ runs:
         fi
         curl -fL --retry 2 --max-time 240 -o "$scratch/kata.tar.zst" \
           https://github.com/kata-containers/kata-containers/releases/download/4.4.0/kata-static-4.4.0-amd64.tar.zst
-        curl -fL --retry 2 --max-time 90 -o "$scratch/kind" \
-          https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
-        curl -fL --retry 2 --max-time 90 -o "$scratch/cni.tgz" \
-          https://github.com/containernetworking/plugins/releases/download/v1.9.1/cni-plugins-linux-amd64-v1.9.1.tgz
+        install -m 0755 "$KIND" "$scratch/kind"
+        install -m 0644 "$CNI" "$scratch/cni.tgz"
         (
           cd "$scratch"
           echo 'ccbc0cbc591089d0c57012b78da64b23ef43e0bac0f869dc7bfebe8588c33986  kata.tar.zst' | sha256sum -c -
-          echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c -
-          echo 'b98f74a0f8522f0a83867178729c1aa70f2158f90c45a2ca8fa791db1c76b303  cni.tgz' | sha256sum -c -
-          chmod 0755 kind
           member=$(tar -tzf cni.tgz | awk '$0 == "./dummy" || $0 == "dummy"')
           test -n "$member"
           tar -xf cni.tgz "$member"
@@ -410,13 +415,12 @@ runs:
       if: ${{ inputs.variant == 'kubernetes-firecracker-native' }}
       id: kubernetes-firecracker-native-hardware
       shell: bash
+      env:
+        KIND: ${{ steps.kind.outputs.path }}
       run: |
         set -euo pipefail
         scratch="$NODE_SCRATCH"
-        curl -fL --retry 2 --max-time 90 -o "$scratch/kind" \
-          https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
-        (cd "$scratch"; echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind' | sha256sum -c -)
-        chmod 0755 "$scratch/kind"
+        install -m 0755 "$KIND" "$scratch/kind"
         bin="$PWD/target/release"
         package=()
         if [[ "$INSTALLATION_BUNDLE" == true ]]; then

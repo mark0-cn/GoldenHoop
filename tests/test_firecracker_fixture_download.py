@@ -8,7 +8,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
-from firecracker_guest_contract import download
+from firecracker_guest_contract import download, stage_upstream
 
 
 PUBLIC = 'https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker.tgz'
@@ -17,6 +17,51 @@ PAYLOAD = b'pinned test fixture'
 
 
 class FixtureDownloadTest(unittest.TestCase):
+    def test_cold_producer_downloads_once_and_consumers_use_private_verified_copies(self):
+        payloads = {'firecracker': b'vmm release', 'kernel': b'guest kernel'}
+        pins = {name: {'url': name, 'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
+                for name, data in payloads.items()}
+        with tempfile.TemporaryDirectory() as tmp:
+            cache, shared, guest = (Path(tmp) / name for name in ('cache', 'shared', 'guest'))
+            for directory in (cache, shared, guest):
+                directory.mkdir()
+            with patch('firecracker_guest_contract.open_fixture',
+                       side_effect=lambda url: io.BytesIO(payloads[url])) as upstream:
+                stage_upstream(pins, cache)
+                self.assertEqual([call.args[0] for call in upstream.call_args_list], ['firecracker', 'kernel'])
+            with patch('firecracker_guest_contract.open_fixture', side_effect=AssertionError('network')) as upstream:
+                stage_upstream(pins, shared, shared_dir=cache)
+                release, kernel = stage_upstream(pins, guest, shared_dir=shared)
+                self.assertEqual((release.read_bytes(), kernel.read_bytes()), tuple(payloads.values()))
+                (shared / 'kernel').write_bytes(b'damaged')
+                self.assertEqual(kernel.read_bytes(), payloads['kernel'])
+                release.unlink()
+                kernel.unlink()
+                with self.assertRaisesRegex(AssertionError, 'digest mismatch'):
+                    stage_upstream(pins, guest, shared_dir=shared)
+                self.assertFalse(kernel.exists())
+                upstream.assert_not_called()
+
+    def test_shared_missing_wrong_length_or_nonregular_file_never_falls_back_to_network(self):
+        with tempfile.TemporaryDirectory() as tmp, patch('firecracker_guest_contract.open_fixture') as upstream:
+            root = Path(tmp)
+            pin = {'sha256': hashlib.sha256(PAYLOAD).hexdigest(), 'size': len(PAYLOAD) + 1}
+            source, dest = root / 'source', root / 'guest-kernel'
+            with self.assertRaises(FileNotFoundError):
+                download(pin, dest, from_file=source)
+            source.mkdir()
+            with self.assertRaisesRegex(ValueError, 'not a regular file'):
+                download(pin, dest, from_file=source)
+            source.rmdir()
+            source.write_bytes(PAYLOAD)
+            with self.assertRaisesRegex(AssertionError, 'length mismatch'):
+                download(pin, dest, from_file=source)
+            with patch('firecracker_guest_contract.MAX_FIXTURE_BYTES', len(PAYLOAD) - 1):
+                with self.assertRaisesRegex(ValueError, 'exceeds limit'):
+                    download(pin, dest, from_file=source)
+            self.assertFalse(dest.exists())
+            upstream.assert_not_called()
+
     def test_expired_public_redirect_is_resolved_again_and_verified(self):
         expected = {'url': PUBLIC, 'sha256': hashlib.sha256(PAYLOAD).hexdigest(), 'size': len(PAYLOAD)}
         seen = []
