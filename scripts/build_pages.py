@@ -2,6 +2,7 @@
 """Build the project Pages site from its Markdown documentation (Python 3.11+)."""
 
 import argparse
+import hashlib
 import posixpath
 import re
 from html import escape, unescape
@@ -10,6 +11,9 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from markdown import Markdown
 from markdown.treeprocessors import Treeprocessor
+from pygments.lexers.python import PythonLexer
+from pygments.lexers.rust import RustLexer
+from pygments.token import Comment, Keyword, Name, Number, String
 from sync_docs import source_blocks
 
 
@@ -42,6 +46,19 @@ def doc_path(source):
 
 def relative(page, target):
     return posixpath.relpath(target.as_posix(), page.parent.as_posix())
+
+
+def read_assets():
+    """Snapshot the bytes once so every page links to the exact files this build writes."""
+    assets = {}
+    for source, target in ASSETS.items():
+        data = source.read_bytes()
+        if target.suffix in {".css", ".js"}:
+            # Publish the same bytes (and URL) from CRLF and LF checkouts.
+            data = data.replace(b"\r\n", b"\n")
+            target = target.with_stem(f"{target.stem}.{hashlib.sha256(data).hexdigest()}")
+        assets[source] = (target, data)
+    return assets
 
 
 def site_link(url, source, page, routes, image=False):
@@ -139,7 +156,19 @@ def doc_navigation(page, chinese):
             f'<nav aria-label="{title}"><ul>{links}</ul></nav></details></aside>')
 
 
-def code_block(code_html, language, chinese, label=None):
+def ui_icon(name):
+    shapes = {
+        "branch": '<circle cx="5" cy="4" r="2"/><circle cx="5" cy="16" r="2"/><circle cx="15" cy="5" r="2"/><path d="M5 6v8m0-2c6 0 10-2 10-5"/>',
+        "file": '<path d="M5 2.5h6.5L16 7v10.5H5zM11 3v4.5h4.5"/>',
+        "copy": '<rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12.5 4V3.5A1.5 1.5 0 0 0 11 2H4a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h.5"/>',
+        "wrap": '<path d="M2.5 5h15M2.5 9.5h11a3.5 3.5 0 0 1 0 7H9m2.5-2.5L9 16.5l2.5 2.5M2.5 14h3"/>',
+    }
+    return (f'<svg class="ui-icon" width="16" height="16" viewBox="0 0 20 20" fill="none" '
+            f'stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" '
+            f'aria-hidden="true" focusable="false">{shapes[name]}</svg>')
+
+
+def code_block(code_html, language, chinese, label=None, guide_link=""):
     name = label or CODE_LANGUAGES.get(language, language) or ("文本" if chinese else "Plain text")
     copy, copied = ("复制", "已复制") if chinese else ("Copy", "Copied")
     wrap = "自动换行" if chinese else "Wrap lines"
@@ -147,16 +176,17 @@ def code_block(code_html, language, chinese, label=None):
     failure = "请手动复制代码。" if chinese else "Use your browser's copy command."
     syntax = f' class="language-{escape(language)}"' if language else ""
     return (
-        f'<div class="code-block"><div class="code-toolbar"><span class="code-name">{escape(name)}</span>'
+        f'<div class="code-block"><div class="code-toolbar"><span class="code-name">'
+        f'{ui_icon("file") if label else ""}{escape(name)}</span>{guide_link}'
         '<span class="code-status" role="status"></span>'
-        f'<button type="button" class="code-wrap" hidden aria-pressed="true">{wrap}</button>'
+        f'<button type="button" class="code-wrap" hidden aria-pressed="true">{ui_icon("wrap")}{wrap}</button>'
         f'<button type="button" class="code-copy" hidden aria-label="{escape(verb)}" '
-        f'data-copied="{escape(copied)}" data-copy-failed="{escape(failure)}">{copy}</button>'
+        f'data-copied="{escape(copied)}" data-copy-failed="{escape(failure)}">{ui_icon("copy")}{copy}</button>'
         f'</div><pre><code{syntax}>{code_html}</code></pre></div>'
     )
 
 
-def layout(page, title, body, chinese, alternate, home=False):
+def layout(page, title, body, chinese, alternate, routes, home=False):
     root = relative(page, Path(".")) + "/"
     docs_label, examples_label = ("文档", "示例") if chinese else ("Docs", "Examples")
     home_page = "zh/index.html" if chinese else "index.html"
@@ -165,7 +195,7 @@ def layout(page, title, body, chinese, alternate, home=False):
         alt = f'<a href="{relative(page, alternate)}" hreflang="{alt_lang}" lang="{alt_lang}">{alt_label}</a>'
     else:
         alt = f'<a href="{root}docs/index.zh-CN.html" hreflang="zh-CN" lang="zh-CN">中文文档</a>'
-    edition = ("<code>main</code> 分支文档" if chinese else "Docs for <code>main</code>")
+    edition = "文档对应 main 分支" if chinese else "Documentation for the main branch"
     return f"""<!doctype html>
 <html lang="{'zh-CN' if chinese else 'en'}">
 <head>
@@ -173,15 +203,15 @@ def layout(page, title, body, chinese, alternate, home=False):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)} · GoldenHoop</title>
 <link rel="icon" href="{root}assets/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="{root}assets/style.css">
-<script src="{root}assets/site.js" defer></script>
+<link rel="stylesheet" href="{relative(page, routes[TEMPLATES / "site.css"])}">
+<script src="{relative(page, routes[TEMPLATES / "site.js"])}" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main">{'跳至正文' if chinese else 'Skip to content'}</a>
 <header class="site-header"><div class="site-bar">
 <div class="site-identity">
 <a class="brand" href="{root}{home_page}"><span class="brand-mark" aria-hidden="true">G</span><span class="brand-name">GoldenHoop</span></a>
-<span class="site-edition">{edition}</span></div>
+<a class="site-edition" href="{REPOSITORY}/tree/main" aria-label="{edition}" title="{edition}">{ui_icon("branch")}main</a></div>
 <nav class="site-nav" aria-label="{'主导航' if chinese else 'Main navigation'}">
 {nav_link(page, localized_doc("index", chinese), docs_label)}{nav_link(page, localized_doc("examples", chinese), examples_label)}
 <a href="{REPOSITORY}/releases">{'发布版本' if chinese else 'Releases'}</a>
@@ -267,7 +297,22 @@ def document(source, page, routes):
         + f'<div class="doc-content"><nav class="breadcrumbs" aria-label="{"面包屑" if chinese else "Breadcrumb"}">{crumbs}</nav>'
         + f'\n<article class="prose">{article}</article></div>'
     )
-    return layout(page, title, body, chinese, routes.get(sibling))
+    return layout(page, title, body, chinese, routes.get(sibling), routes)
+
+
+def highlight_example(source, language):
+    lexer = {"python": PythonLexer, "rust": RustLexer}[language]()
+    styles = (
+        (Keyword, "keyword"), (String, "string"), (Number, "number"), (Comment, "comment"),
+        (Name.Function, "name"), (Name.Class, "name"), (Name.Builtin, "name"), (Name.Exception, "name"),
+    )
+    parts = []
+    # The higher-level Pygments token stream can strip or append newlines.
+    for _, token, text in lexer.get_tokens_unprocessed(source):
+        text = escape(text, quote=False)
+        style = next((css for kind, css in styles if token in kind), None)
+        parts.append(f'<span class="syn-{style}">{text}</span>' if style else text)
+    return "".join(parts)
 
 
 def home_examples(page, chinese, blocks):
@@ -279,21 +324,21 @@ def home_examples(page, chinese, blocks):
         name = CODE_LANGUAGES[language]
         panel = f"example-{language}"
         tabs.append(f'<a href="#{panel}" id="{panel}-tab" data-sdk-tab>{name}</a>')
-        guide_label = f"打开完整 {name} 教程" if chinese else f"Open the complete {name} guide"
+        guide_label = f"{name} 快速开始" if chinese else f"{name} quickstart"
         guide_link = nav_link(page, localized_doc(guide, chinese), guide_label)
-        code = code_block(escape(blocks[f"{language}-example"], quote=False), language, chinese, filename)
+        code = code_block(highlight_example(blocks[f"{language}-example"], language), language, chinese,
+                          filename, f'<span class="sdk-guide">{guide_link}</span>')
         panels.append(
             f'<section class="sdk-panel" id="{panel}" data-sdk-panel>'
-            f'<div class="sdk-panel-header"><h3 class="sdk-panel-title">{name}</h3>{guide_link}</div>'
             f'{code}</section>'
         )
     return (
         f'<div class="sdk-examples" data-sdk-tabs><div class="sdk-tab-list" aria-label="{label}">'
-        + "".join(tabs) + "</div>" + "".join(panels) + "</div>"
+        + " ".join(tabs) + "</div>" + "".join(panels) + "</div>"
     )
 
 
-def homepage(chinese, page, blocks):
+def homepage(chinese, page, blocks, routes):
     lang = "zh" if chinese else "en"
     body = (TEMPLATES / f"home.{lang}.html").read_text(encoding="utf-8")
     output = escape(blocks["expected-output"], quote=False).splitlines(keepends=True)
@@ -306,7 +351,7 @@ def homepage(chinese, page, blocks):
     }
     body = re.sub(r"{{(\w+)}}", lambda match: values[match[1]], body)
     title = "智能体代码沙箱" if chinese else "Code sandboxes for agents"
-    return layout(page, title, body, chinese, Path("index.html" if chinese else "zh/index.html"), home=True)
+    return layout(page, title, body, chinese, Path("index.html" if chinese else "zh/index.html"), routes, home=True)
 
 
 def build(output):
@@ -314,25 +359,29 @@ def build(output):
     if output.is_relative_to(DOCS) or (output.exists() and (not output.is_dir() or any(output.iterdir()))):
         raise ValueError("use a new or empty output directory outside the documentation sources")
     sources = sorted(DOCS.rglob("*.md"))
+    assets = read_assets()
     routes = {source: doc_path(source) for source in sources}
     routes.update({
         ROOT / "README.md": Path("index.html"),
         ROOT / "README.zh-CN.md": Path("zh/index.html"),
-        **ASSETS,
+        **{source: target for source, (target, _) in assets.items()},
     })
     files = {routes[source]: document(source, routes[source], routes) for source in sources}
     blocks = source_blocks(ROOT)
     for chinese in (False, True):
         page = Path("zh/index.html" if chinese else "index.html")
-        files[page] = homepage(chinese, page, blocks)
+        files[page] = homepage(chinese, page, blocks, routes)
     files[Path(".nojekyll")] = ""
     for path, content in files.items():
         dest = output / path
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(content, encoding="utf-8", newline="\n")
-    for src, dest in ASSETS.items():
+    for source, (dest, data) in assets.items():
         (output / dest).parent.mkdir(parents=True, exist_ok=True)
-        (output / dest).write_bytes(src.read_bytes())
+        (output / dest).write_bytes(data)
+        # Already-cached pages from before fingerprinting still request these two URLs.
+        if dest != ASSETS[source]:
+            (output / ASSETS[source]).write_bytes(data)
     print(f"Built {len(sources)} guides and two home pages in {output}")
 
 

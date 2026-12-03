@@ -1,5 +1,6 @@
 """Check the generated documentation as a GitHub project site, without HTTP access."""
 import argparse
+import hashlib
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
@@ -18,6 +19,8 @@ class Page(HTMLParser):
         super().__init__()
         self.targets = set()
         self.links = []
+        self.stylesheets = []
+        self.scripts = []
         self.nav_links = []
         self.blocks = {}
         self.block_sequence = []
@@ -32,6 +35,10 @@ class Page(HTMLParser):
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         classes = set(attrs.get("class", "").split())
+        if tag == "link" and "stylesheet" in attrs.get("rel", "").split():
+            self.stylesheets.append(attrs["href"])
+        if tag == "script" and "src" in attrs:
+            self.scripts.append(attrs["src"])
         controls = self.divs[-1] if self.divs else None
         if tag == "div":
             if "code-block" in classes:
@@ -85,8 +92,18 @@ class Page(HTMLParser):
 
 def check(site):
     pages = {p.relative_to(site).as_posix(): Page(p) for p in site.rglob("*.html")}
+    expected_assets = {}
+    for source, stem, suffix in (("site.css", "style", "css"), ("site.js", "site", "js")):
+        data = (ROOT / "docs/site" / source).read_bytes().replace(b"\r\n", b"\n")
+        path = f"assets/{stem}.{hashlib.sha256(data).hexdigest()}.{suffix}"
+        if not (site / path).is_file() or (site / path).read_bytes() != data:
+            raise ValueError(f"missing or stale content-addressed asset for {source}")
+        expected_assets[suffix] = BASE + path
     links = 0
     for name, page in pages.items():
+        for kind, refs in (("css", page.stylesheets), ("js", page.scripts)):
+            if [urljoin(BASE + name, ref) for ref in refs] != [expected_assets[kind]]:
+                raise ValueError(f"{name}: expected the current fingerprinted {kind} asset")
         if any(sorted(controls) != ["code", "code-copy", "code-wrap"] for controls in page.block_controls):
             raise ValueError(f"{name}: each code block needs its own copy and line-wrap controls")
         for href in page.links:
