@@ -1,14 +1,16 @@
 """Exercise routing, required report groups and evidence ownership across CI attempts."""
 
+import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from ci_evidence import (case_results, cluster, release, report_jobs, report_owners, required_batches,
-                         retry_artifacts, runtime, save, verdict_name)
+from ci_evidence import (case_results, cluster, github_json, list_run_pages, read_pages, release,
+                         report_jobs, report_owners, required_batches, retry_artifacts, runtime, save, verdict_name)
 from ci_plan import ROOT, pull_request, select
 from sync_docs import SOURCES, source_blocks_from_text
 
@@ -142,6 +144,31 @@ class RoutingTest(unittest.TestCase):
 
 
 class EvidenceTest(unittest.TestCase):
+    def test_transient_page_error_does_not_lose_or_repeat_jobs(self):
+        def page(*ids):
+            body = json.dumps({"total_count": 3, "jobs": [{"id": i} for i in ids]}).encode()
+            return subprocess.CompletedProcess([], 0, body, b"")
+
+        unavailable = subprocess.CompletedProcess([], 1, b'{"jobs":', b"gh: Server Error (HTTP 502)")
+        with patch("ci_evidence.subprocess.run", side_effect=[page(1, 2), unavailable, page(3)]) as request, \
+                patch("ci_evidence.time.sleep"):
+            pages = list_run_pages("test/run", "jobs", "filter=all&", 2)
+        self.assertEqual([c.args[0][-1] for c in request.call_args_list],
+                         ["test/run/jobs?filter=all&per_page=2&page=" + n for n in ("1", "2", "2")])
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "jobs.json"
+            save(path, pages)
+            self.assertEqual([j["id"] for j in read_pages(path, "jobs")], [1, 2, 3])
+
+    def test_api_read_failures_cannot_become_evidence(self):
+        for status, expected in ((502, 3), (403, 1)):
+            with self.subTest(status=status), patch("ci_evidence.time.sleep"), \
+                    patch("ci_evidence.subprocess.run", return_value=subprocess.CompletedProcess(
+                        [], 1, b"{}", f"gh: error (HTTP {status})".encode())) as request:
+                with self.assertRaisesRegex(RuntimeError, f"HTTP {status}"):
+                    github_json("test/run")
+                self.assertEqual(request.call_count, expected)
+
     def test_verdict_binds_profile_revision_run_and_attempt(self):
         identity = {"source_commit": "a" * 40, "run_id": "12", "run_attempt": "2"}
         variants = {"good": {}, "old": {"run_attempt": "1"}, "failed": {"result": "failure"},
@@ -214,8 +241,13 @@ class EvidenceTest(unittest.TestCase):
         self.assertIn(verdict_name(1, "agent-runsc"), ids)
         self.assertNotIn(verdict_name(1, "agent-runc"), ids)
         self.assertEqual(ids["agent-runc"], latest_report["id"])
+        # Even a successful earlier execution with complete uploads cannot rescue a failed rerun.
+        original = next(j for j in jobs if j["name"] == rerun["name"] and j["run_attempt"] == 1)
+        original["conclusion"], rerun["conclusion"] = "success", "failure"
+        with self.assertRaisesRegex(ValueError, r"agent-runc: latest execution \(attempt 2\) was not successful"):
+            index()
+        original["conclusion"], rerun["conclusion"] = "failure", "success"
         for target, key, value, message in [
-            (rerun, "conclusion", "failure", "was not successful"),
             (rerun, "conclusion", "cancelled", "was not successful"),
             (latest_report, "expired", True, "expired"),
             (latest_report, "workflow_run", {"id": 13, "head_sha": head}, "different run"),

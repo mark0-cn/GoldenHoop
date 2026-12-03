@@ -5,8 +5,10 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import subprocess
 import sys
+import time
 
 from ci_plan import BATCHES, output, select
 
@@ -100,6 +102,46 @@ def read_pages(path, key):
             or len({item["id"] for item in items}) != len(items)):
         raise ValueError(f"incomplete or duplicate GitHub {key} listing")
     return items
+
+
+def github_json(endpoint):
+    """Retry only transient read errors, without keeping a partial response."""
+    for delay in (1, 3, None):
+        try:
+            raw = subprocess.run(["gh", "api", endpoint], capture_output=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            if delay is None:
+                raise
+        else:
+            if raw.returncode == 0:
+                return json.loads(raw.stdout)
+            error = raw.stderr.decode("utf-8", errors="replace").strip()
+            if delay is None or not re.search(r"\bHTTP (?:500|502|503|504)\b", error):
+                raise RuntimeError(f"GET {endpoint}: {error}")
+        print(f"Retrying GET {endpoint} after {delay}s", file=sys.stderr, flush=True)
+        time.sleep(delay)
+
+
+def list_run_pages(run, key, query, page_size):
+    # GitHub includes every step in the jobs response. Large pages can time out at its gateway.
+    endpoint = f"{run}/{key}?{query}per_page={page_size}&page="
+    first = github_json(endpoint + "1")
+    total = first["total_count"]
+    pages = [first]
+    for number in range(2, (total + page_size - 1) // page_size + 1):
+        pages.append(github_json(endpoint + str(number)))
+    return pages  # read_pages checks the total and unique IDs before selection.
+
+
+def collect_metadata(scratch, repo, run_id, attempt):
+    run = f"repos/{repo}/actions/runs/{run_id}"
+    jobs = list_run_pages(run, "jobs", "filter=all&", 10)
+    artifacts = list_run_pages(run, "artifacts", "", 100)
+    attempts = [github_json(f"{run}/attempts/{n}") for n in range(1, attempt + 1)]
+    save(scratch / "jobs.json", jobs)
+    save(scratch / "artifacts.json", artifacts)
+    save(scratch / "attempts.json", [{k: a[k] for k in ("id", "run_attempt", "run_started_at", "head_sha")}
+                                     for a in attempts])
 
 
 def retry_artifacts(profile, rows, ident, scratch):
@@ -260,8 +302,12 @@ def verify(profile, rows, receipts, reports, download, needs, case_attempts=None
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["verdict", "pattern", "verify"])
+    parser.add_argument("mode", choices=["verdict", "metadata", "pattern", "verify"])
     args = parser.parse_args()
+    if args.mode == "metadata":
+        collect_metadata(Path(os.environ["CI_EVIDENCE_DIR"]), os.environ["GITHUB_REPOSITORY"],
+                         os.environ["GITHUB_RUN_ID"], int(os.environ["GITHUB_RUN_ATTEMPT"]))
+        return
     if args.mode == "verdict":
         verdict(Path(os.environ["CI_VERDICT_PATH"]), os.environ["CI_CASE"], os.environ["CI_CASE_RESULT"])
         return

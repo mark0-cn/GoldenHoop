@@ -322,15 +322,7 @@ jobs:
         if: (env.CI_PROFILE == 'audit' || env.CI_PROFILE == 'weekly') && github.run_attempt > 1
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          gh api --paginate --slurp "$run/jobs?filter=all&per_page=100" > "$CI_EVIDENCE_DIR/jobs.json"
-          gh api --paginate --slurp "$run/artifacts?per_page=100" > "$CI_EVIDENCE_DIR/artifacts.json"
-          for ((n=1; n<=GITHUB_RUN_ATTEMPT; n++)); do
-            gh api "$run/attempts/$n" --jq '{id,run_attempt,run_started_at,head_sha}'
-          done | jq -s . > "$CI_EVIDENCE_DIR/attempts.json"
+        run: python3 -B scripts/ci_evidence.py metadata
       - name: Select the verdicts and reports for the executed cases
         id: index
         if: env.CI_PROFILE != 'pr'
