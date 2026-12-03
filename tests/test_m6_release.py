@@ -287,7 +287,14 @@ class ReleasePromotion(unittest.TestCase):
             api = GitHubFixture(revision)
             api.branch = branch
             api.base = "c" * 40  # main is newer than both the candidate base and its approval
-            api.run.update(head_branch=branch, display_title="Acceptance: release", actor={"login": "github-actions[bot]"})
+            api.run.update(path=release.RELEASE, head_branch=branch, display_title="Acceptance: release",
+                           actor={"login": "github-actions[bot]"})
+            with self.assertRaisesRegex(ValueError, "expected a successful Acceptance"):
+                release.stage_identity(api.run, api.repository, revision, str(api.run["id"]))
+            for overrides in ({"head_branch": "main"}, {"display_title": "Release v0.1.0-alpha.1"},
+                              {"actor": {"login": "someone-else"}}):
+                with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, "does not belong"):
+                    release.stage_identity({**api.run, **overrides}, api.repository, revision, str(api.run["id"]), branch)
             api.main_comparison = {"status": "diverged", "merge_base_commit": {"sha": base}}
             with self.assertRaisesRegex(ValueError, "no longer contains"):
                 release.publish(api, output, revision, digest, base=base, branch=branch, approval=approval)

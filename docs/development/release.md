@@ -28,20 +28,50 @@ See [Tags](https://github.com/mark0-cn/GoldenHoop/tags) for tagged commits and
 
 ## Start a release
 
-In GitHub, open [Actions → Release](https://github.com/mark0-cn/GoldenHoop/actions/workflows/release-linux.yml),
-select **Run workflow** on `main`, and enter `version` without the `v` prefix.
-Leave the Acceptance run ID and NVIDIA evidence empty for the initial request.
-Select **Check the request without releasing** to validate the version and
-metadata without starting Acceptance or creating a branch, tag or release.
+Open [Actions → Release](https://github.com/mark0-cn/GoldenHoop/actions/workflows/release-linux.yml)
+and choose **Run workflow** on `main`. For a normal release, enter the version
+once, without `v`. Leave `stage_run` and `nvidia_evidence` empty and leave
+`validate_only` unchecked.
 
-CI synchronizes Cargo and its lockfile, the Python SDK, and the OpenAPI
-version in a candidate commit derived from `main`. It generates release
-notes for the requested version in that commit.
-Follow the Acceptance link in the request summary. After all required checks
-pass, **Release** tags the tested commit, publishes the GitHub Release, and
-starts any enabled registry publishers. A PR merge, a manual tag push, or a
-standalone Acceptance run does not start publication. Changes merged after the
-request stay out of that release.
+1. **Release prepares a candidate.** It commits the synchronized Cargo,
+   Python and OpenAPI versions and release notes on a candidate branch, then
+   starts the candidate run titled **Acceptance: release**. Follow the link
+   in the run summary. A green request means the candidate was submitted,
+   not published.
+2. **The candidate hands the result back to `main`.** Its Release workflow
+   calls the reusable **Acceptance** checks for that exact commit. A separate
+   job then dispatches **Release** on `main` with the version and candidate
+   run ID. Ordinary PR checks and scheduled audits do not have a publication
+   step. Changes merged after the request stay out of the candidate.
+3. **Release verifies and publishes.** It checks the original request, candidate
+   commit and artifacts from the successful Acceptance attempt, then tags that
+   commit, publishes the GitHub Release and starts the enabled registry
+   publishers. Look for the version on the [Releases page](https://github.com/mark0-cn/GoldenHoop/releases)
+   to confirm GitHub publication; each registry reports its own result.
+   Stable versions from `1.0.0` onward also require the
+   [signed NVIDIA hardware report](../kubernetes-gpu.md#signed-evidence-for-release).
+
+## Resume or rehearse without starting another Acceptance
+
+If Acceptance passed but publication did not start, open the candidate's
+**Acceptance: release** run. In its URL, `…/actions/runs/<run-id>`, copy the
+numeric **run ID** (not a job ID, attempt number or the original Release run
+ID). Open **Release** on `main` and use the same version and this ID. The
+workflow must still be able to verify the original candidate and obtain the
+artifacts from the accepted attempt. A failed Acceptance run cannot be resumed
+as a successful one.
+
+| What you want to do | Inputs to Release on `main` |
+| --- | --- |
+| Check a proposed version before creating a candidate | Enter `version`, leave `stage_run` empty and check **Check the request without releasing** (`validate_only`). This checks the version and planned metadata; it does not start Acceptance. |
+| Rehearse promotion of an already accepted candidate | Enter the matching `version` and `stage_run` and check `validate_only`. This verifies the existing run and its evidence without tagging, publishing, or consuming the candidate. |
+| Publish that accepted candidate | Use the same `version` and `stage_run` with `validate_only` unchecked. Release uses the accepted artifacts without rebuilding them or running Acceptance again. |
+
+For prereleases and stable `0.x`, leave `nvidia_evidence` empty. For stable
+`1.0.0` and later, collect and supply signed NVIDIA evidence from the **same
+candidate, Kubernetes archive and Acceptance attempt** before rehearsing or
+publishing the promotion. A successful automated run alone does not meet
+this hardware gate.
 
 ## Publish to package registries
 
@@ -62,8 +92,10 @@ dispatches **Publish the accepted Python SDK** on `main`.
 | Where it stopped | What to do |
 | --- | --- |
 | Release Acceptance failed | Fix the failure and start a new **Release** request on `main` after the failed candidate is collected. Reuse the version only if it is still eligible and has no tag. |
-| GitHub promotion or upload failed | If the tag already points to the tested candidate, rerun the failed job in the original **Release** promotion run. Any existing draft must match that candidate. If the tag was never created and the candidate was collected, start a new request after fixing the cause. |
-| Docker Hub, PyPI, or crates.io failed after GitHub published the release | Rerun the failed registry job in **Release** or, for a failed PyPI upload, the job in **Publish the accepted Python SDK**. The registry retry uses the already published tag and does not repeat Acceptance. |
+| The handoff is missing after Acceptance passed | Resume with the matching version and Acceptance run ID as described above. Check whether promotion is already running before starting another one. |
+| Verification, tagging or GitHub upload failed after Acceptance passed | The accepted candidate is kept for recovery. Fix the cause and rerun the failed promotion job, or resume with the same `version` and `stage_run` if promotion never started. If the tag or a draft already exists, it must match the tested candidate. Do not move the tag. |
+| Docker Hub or crates.io failed after GitHub published the release | Rerun only the failed registry job in the original **Release** promotion run. It uses the already published tag. |
+| PyPI failed after GitHub published the release | If dispatch failed, rerun **Start PyPI trusted publishing** in **Release**. If the Python workflow started but upload failed, rerun its failed job in **Publish the accepted Python SDK**. Neither path repeats Acceptance. |
 
 Use GitHub's [job rerun controls](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
 to retry the original revision. Keep the tag and the tested artifacts tied to
@@ -129,15 +161,11 @@ The manifest also links to the exact Acceptance run and attempt. The
 publication job reads back the digest and size of every asset before
 making the draft public and checks them again afterward.
 
-Merging GPU support does not attest to hardware acceptance. A stable
-release starting at `1.0.0` waits after the automated checks. Use the
-same tested Kubernetes archive and attempt to collect the
-[signed NVIDIA report](../kubernetes-gpu.md#signed-evidence-for-release).
-Submit the packed inputs from that guide to **Release** on `main`: the same
-`version` and `stage_run` and the signed evidence in `nvidia_evidence`.
-The verifier checks the lab signature, the hardware reports and the
-operator's live admission receipt. The signed evidence becomes part of
-the checksummed release.
+For a stable release from `1.0.0` onward, the verifier also checks the lab
+signature, hardware reports and operator's live admission receipt. The
+[NVIDIA hardware guide](../kubernetes-gpu.md#signed-evidence-for-release)
+shows how to pack the signed report and rehearse the continuation before
+publishing. The verified evidence becomes part of the checksummed release.
 
 | Required outcome | Evidence for acceptance |
 | --- | --- |
