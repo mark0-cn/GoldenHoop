@@ -19,10 +19,13 @@ checks. Changes to workflows or actions also run workflow lint. The PR and
 weekly runs can test packages but do not publish them. The manual dispatch
 for **Acceptance** is reserved for release candidates started by **Release**.
 
-Dependabot goes through the same PR gate. Only an allowed single patch
-to `clap` or `httpx` can auto-merge; CI actions, compiler and base image
-changes require review. Change the [Rust toolchain pin](../../rust-toolchain.toml)
-and its pinned Docker build images together.
+The auto-merge workflow uses `pull_request`. Its job runs only when Dependabot
+triggers an event on its own non-draft PR in this repository. It reads PR
+metadata without checking out the proposed code. The same PR gate applies.
+Only an allowed single patch to `clap` or `httpx` can auto-merge; CI actions,
+compiler and base image changes require review. Change the
+[Rust toolchain pin](../../rust-toolchain.toml) and its pinned Docker build
+images together.
 
 ## Read a PR check
 
