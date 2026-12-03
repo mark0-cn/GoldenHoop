@@ -8,7 +8,7 @@ GoldenHoop is a sandbox service written in Rust. Agents can execute
 commands and exchange files through an HTTP API, a CLI, or the
 Python and Rust SDKs.
 
-[Quick Start](docs/quickstart.md) · [SDKs](docs/clients.md) · [Examples](docs/examples.md) · [Kubernetes](docs/kubernetes-installation.md) · [Documentation](docs/README.md) · [Releases](https://github.com/mark0-cn/GoldenHoop/releases)
+[Documentation](https://mark0-cn.github.io/GoldenHoop/) · [Quick Start](docs/quickstart.md) · [SDKs](docs/clients.md) · [Examples](docs/examples.md) · [Kubernetes](docs/kubernetes-installation.md) · [Releases](https://github.com/mark0-cn/GoldenHoop/releases)
 
 ## Features
 

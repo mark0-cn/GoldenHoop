@@ -7,7 +7,7 @@
 GoldenHoop 是用 Rust 编写的沙箱服务。Agent 可以通过 HTTP API、命令行或 Python、Rust SDK
 执行命令和读写文件。
 
-[快速开始](docs/quickstart.zh-CN.md) · [SDK](docs/clients.md) · [示例](docs/examples.zh-CN.md) · [Kubernetes](docs/kubernetes-installation.md) · [文档](docs/README.md) · [发布版本](https://github.com/mark0-cn/GoldenHoop/releases)
+[中文文档站](https://mark0-cn.github.io/GoldenHoop/zh/) · [快速开始](docs/quickstart.zh-CN.md) · [SDK](docs/clients.md) · [示例](docs/examples.zh-CN.md) · [Kubernetes](docs/kubernetes-installation.md) · [发布版本](https://github.com/mark0-cn/GoldenHoop/releases)
 
 ## 功能
 

@@ -1,0 +1,62 @@
+<section class="gh-hero" aria-labelledby="home-title">
+  <div>
+    <p class="gh-kicker">GoldenHoop / Documentation</p>
+    <h1 id="home-title">A Linux workspace for your AI agent.</h1>
+    <p class="gh-intro">Run commands and exchange files in a sandbox on your own infrastructure. Use Rust or Python to set a time limit, run a task and check that its workspace was removed.</p>
+    <div class="gh-actions">
+      <a class="gh-button" href="{{root}}docs/quickstart-rust.html">Rust quickstart <span aria-hidden="true">→</span></a>
+      <a class="gh-button gh-secondary" href="{{root}}docs/quickstart.html">Python quickstart</a>
+    </div>
+  </div>
+  <figure class="gh-console">
+    <figcaption><span class="gh-light" aria-hidden="true"></span> Quickstart output</figcaption>
+    <div class="gh-grid" aria-hidden="true"><span class="gh-hoop"></span><span class="gh-profile">local-runc-dev</span></div>
+    <pre><samp>Hello from GoldenHoop
+Sandbox cleanup: <strong>complete</strong></samp></pre>
+  </figure>
+</section>
+
+<section class="gh-section" aria-labelledby="guides-title">
+  <h2 id="guides-title">Choose your starting point</h2>
+  <div class="gh-paths">
+    <a class="gh-path" href="{{root}}docs/quickstart-rust.html">
+      <span class="gh-step" aria-hidden="true">01 / LOCAL</span>
+      <h3>Run your first sandbox</h3>
+      <p>Start a local service on Linux with Docker and run a trusted task from end to end.</p>
+      <span class="gh-path-link">Try it locally <span aria-hidden="true">→</span></span>
+    </a>
+    <a class="gh-path" href="{{root}}docs/clients.html">
+      <span class="gh-step" aria-hidden="true">02 / CLIENTS</span>
+      <h3>Connect to a service</h3>
+      <p>Have an endpoint and an API token? Use the Rust or Python SDK, CLI or HTTP API.</p>
+      <span class="gh-path-link">Explore clients <span aria-hidden="true">→</span></span>
+    </a>
+    <a class="gh-path" href="{{root}}docs/choose-runtime.html">
+      <span class="gh-step" aria-hidden="true">03 / DEPLOY</span>
+      <h3>Choose a runtime</h3>
+      <p>Compare gVisor, Kata and Firecracker, then install a profile that fits your host or cluster.</p>
+      <span class="gh-path-link">Compare runtimes <span aria-hidden="true">→</span></span>
+    </a>
+  </div>
+</section>
+
+<section class="gh-section gh-examples" aria-labelledby="sdk-title">
+  <div class="gh-example-intro">
+    <p class="gh-kicker">SDK examples</p>
+    <h2 id="sdk-title">One task, two languages</h2>
+    <p>Write <code>hello.txt</code>, read it with <code>/bin/cat</code> inside the sandbox and verify cleanup. Both examples use the same local service.</p>
+    <a href="{{root}}docs/examples.html">More examples <span aria-hidden="true">→</span></a>
+  </div>
+  <div class="gh-excerpts">
+    <details name="sdk-example">
+      <summary><strong>Rust</strong> <code>src/main.rs</code></summary>
+      <p><a href="{{root}}docs/quickstart-rust.html">Set up the service and Cargo project</a> before running this example.</p>
+      <pre tabindex="0" aria-label="Rust example"><code>{{rust_example}}</code></pre>
+    </details>
+    <details name="sdk-example">
+      <summary><strong>Python</strong> <code>quickstart.py</code></summary>
+      <p><a href="{{root}}docs/quickstart.html">Start the service and install the SDK</a> before running this example.</p>
+      <pre tabindex="0" aria-label="Python example"><code>{{python_example}}</code></pre>
+    </details>
+  </div>
+</section>

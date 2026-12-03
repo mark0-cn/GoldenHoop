@@ -11,6 +11,7 @@
 /state/
 /artifacts/
 /.test-work/
+/_site/
 
 # Legacy local reports and per-run material do not belong in the source tree.
 /evidence/
