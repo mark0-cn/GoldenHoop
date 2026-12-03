@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="478" viewBox="0 0 700 478" role="img" aria-labelledby="title desc">
+  <title id="title">Rootfs capture after a worker restart</title>
+  <desc id="desc">The worker commits capture dispatch for a snapshot ID and source handle. Only first dispatch may call capture; after restart the worker inspects that same capture. It validates the returned identities. Ready publication requires source release. An unknown result retains the record for further observation. Collection instead requires evidence about the original capture.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M1 1 6 4 1 7" fill="none" stroke="#496c59" stroke-width="1.6"/>
+    </marker>
+    <style>
+      text { font: 600 18px system-ui,sans-serif; fill: #203d32 }
+      .sub { font: 15px system-ui,sans-serif; fill: #456051 }
+      .label { font: 600 14px system-ui,sans-serif; fill: #4b6556 }
+      .wire { fill: none; stroke: #496c59; stroke-width: 2 }
+      .step { fill: #eaf1e8; stroke: #aac0af }
+      .arrow { marker-end: url(#arrow) }
+    </style>
+  </defs>
+  <style>
+    .lbl-zh { display: none }
+    #zh:target ~ * .lbl-en { display: none }
+    #zh:target ~ * .lbl-zh { display: inline }
+  </style>
+  <g id="zh"/>
+  <rect x="1" y="1" width="698" height="476" rx="14" fill="#faf9f4" stroke="#cdd4c8"/>
+  <g class="wire">
+    <path d="M350 85v22M190 107h320"/>
+    <path d="M190 107v38" class="arrow"/><path d="M510 107v38" class="arrow"/>
+    <path d="M190 210v30h160 M510 210v30H350"/>
+    <path d="M350 240v24" class="arrow"/>
+    <path d="M350 337v23 M125 360h448"/>
+    <path d="M125 360v24" class="arrow"/><path d="M350 360v24" class="arrow"/><path d="M573 360v24" class="arrow"/>
+  </g>
+  <g text-anchor="middle">
+    <rect x="101" y="19" width="498" height="66" rx="8" fill="#203d32"/>
+    <text x="350" y="46" style="fill:#fffdf7"><tspan class="lbl-en">Commit capture dispatch</tspan><tspan class="lbl-zh" lang="zh-CN">持久化捕获派发记录</tspan></text>
+    <text x="350" y="69" class="sub" style="fill:#e3eae0"><tspan class="lbl-en">snapshot ID + original source handle</tspan><tspan class="lbl-zh" lang="zh-CN">快照 ID + 原始源句柄</tspan></text>
+    <text x="82" y="132" class="label"><tspan class="lbl-en">First dispatch</tspan><tspan class="lbl-zh" lang="zh-CN">首次派发</tspan></text>
+    <text x="594" y="132" class="label"><tspan class="lbl-en">Already dispatched</tspan><tspan class="lbl-zh" lang="zh-CN">之前已派发</tspan></text>
+    <rect x="52" y="150" width="276" height="60" rx="7" class="step"/>
+    <rect x="372" y="150" width="276" height="60" rx="7" class="step"/>
+    <text x="190" y="176">capture_rootfs</text><text x="190" y="197" class="sub"><tspan class="lbl-en">start the bound capture</tspan><tspan class="lbl-zh" lang="zh-CN">开始本次捕获</tspan></text>
+    <text x="510" y="176">inspect_rootfs_capture</text><text x="510" y="197" class="sub"><tspan class="lbl-en">observe; do not start again</tspan><tspan class="lbl-zh" lang="zh-CN">观察原任务，不重复捕获</tspan></text>
+    <rect x="90" y="269" width="520" height="68" rx="7" fill="#fffdf7" stroke="#b5c2b6"/>
+    <text x="350" y="297"><tspan class="lbl-en">Verify snapshot ID and source handle</tspan><tspan class="lbl-zh" lang="zh-CN">核对快照 ID 和原始源句柄</tspan></text>
+    <text x="350" y="319" class="sub"><tspan class="lbl-en">Record source release only when observed.</tspan><tspan class="lbl-zh" lang="zh-CN">确认源已解除限制后才登记。</tspan></text>
+    <rect x="18" y="390" width="214" height="66" rx="7" class="step"/>
+    <rect x="243" y="390" width="214" height="66" rx="7" fill="#fbf3dc" stroke="#cbb98b"/>
+    <rect x="468" y="390" width="214" height="66" rx="7" fill="#fffdf7" stroke="#b5c2b6"/>
+    <text x="125" y="417"><tspan class="lbl-en">Ready + released</tspan><tspan class="lbl-zh" lang="zh-CN">快照就绪，源已解除限制</tspan></text><text x="125" y="440" class="sub"><tspan class="lbl-en">publish manifest + ref</tspan><tspan class="lbl-zh" lang="zh-CN">公布清单与内容引用</tspan></text>
+    <text x="350" y="417"><tspan class="lbl-en">Pending / unknown</tspan><tspan class="lbl-zh" lang="zh-CN">处理中 / 结果未知</tspan></text><text x="350" y="440" class="sub"><tspan class="lbl-en">retain; observe again</tspan><tspan class="lbl-zh" lang="zh-CN">保留记录，下轮再观察</tspan></text>
+    <text x="575" y="417"><tspan class="lbl-en">Failed</tspan><tspan class="lbl-zh" lang="zh-CN">捕获失败</tspan></text><text x="575" y="440" class="sub"><tspan class="lbl-en">collect original capture</tspan><tspan class="lbl-zh" lang="zh-CN">回收原捕获任务及资源</tspan></text>
+  </g>
+</svg>

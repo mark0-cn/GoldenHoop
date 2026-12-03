@@ -1,5 +1,20 @@
 # Network and credential enforcement
 
+[Architecture overview](../design.md) · [简体中文](network.zh-CN.md)
+
+## Follow a credentialed request
+
+Consider a protected **Docker** sandbox allowed to call an HTTPS reports service. A network rule can make that service reachable. A credential binding can authorize adding a header to a particular request. These are separate decisions: adding a binding alone cannot grant connectivity. This path requires the installed profile to advertise the relevant capabilities; it is not the default network of every sandbox.
+
+[![The workload makes a request without the upstream secret. Trusted packet and DNS enforcement checks reachability; the broker verifies the request identity and binding before forwarding to the upstream.](../site/egress-boundary.svg)](../site/egress-boundary.svg)
+
+[Open the full-size trust-boundary diagram](../site/egress-boundary.svg)
+
+1. **Before traffic.** The worker binds a protected endpoint to its original runtime identity. Desired policy is an instruction; the controller's [native readback](../../crates/egress/src/policy_readback.rs) is evidence of installed rules. Startup or recovery must not admit a workload on a stale revision or another endpoint.
+2. **When a name resolves.** The [DNS leases](../../crates/egress/src/dns/leases.rs) track grants by source, record type and expiry. A name-based allowance requires the matching packet grant. If two names resolve to one address, retiring one name does not transfer or extend its authorization through the other.
+3. **When the request reaches the broker.** [Credential ingress](../../crates/egress/src/credential_runtime.rs) establishes connection identity outside the workload. The [broker](../../crates/credentials/src/broker.rs) checks the original destination, scheme, host, port, method and path against the binding. The submitted headers cannot select a sandbox. After any credential exchange, authorization is checked again before forwarding.
+4. **When reading an audit trail.** `DispatchIntent` records permission to attempt upstream I/O; `UpstreamResponded` records that headers arrived; `BodyCompleted` records the end of the body. `DeliveryUnknown` cannot establish whether the receiver acted. Inspect the request's binding and policy revision alongside that outcome, without logging the credential.
+
 For operator configuration, see [network policy](../network-policy.md) and
 [credential bindings](../credentials.md). The implementation is split between
 the [policy compiler](../../crates/policy), [egress controller](../../crates/egress),
@@ -16,8 +31,10 @@ the [policy compiler](../../crates/policy), [egress controller](../../crates/egr
   administrator floor. User rules cannot open protected host or control
   addresses or change the operator's limits.
 - A DNS answer must not authorize an address before the packet layer
-  acknowledges the matching source grant. Lease lifetime and expiry survive
-  controller replacement. Overlapping name grants must not renew a revoked
+  acknowledges the matching source grant. Replacing the controller does not
+  extend sandbox expiry. It quarantines the endpoint and rebuilds [DNS
+  grant state](../../crates/egress/src/manager/resolver.rs) rather than inheriting
+  a previous process's in-memory grants. Overlapping name grants must not renew a revoked
   source. IP reachability alone does not establish a TLS or HTTP origin.
 - Desired revision, applied revision and original native identity are
   separate. An update, tightening or revocation is complete only after
@@ -43,12 +60,16 @@ and deadlines; expired readiness cannot be reconstructed from metadata.
 
 ## Credentials and authentication
 
-Bind credentials to one canonical scheme, host, port, method and path; the
+The canonical scheme, host and port must match. Each [binding](../../crates/credentials/src/binding.rs)
+has a set of allowed methods and a path prefix matched on segment boundaries:
+`/reports` can include `/reports/daily`, but not `/reports-old`. The query is not part of that prefix. The
 workload's headers cannot choose identity or authority. Recheck the current
 binding and policy after asynchronous exchange. Redirects, ambiguous origins
 and unmatched requests must not receive a credential. Keep provider secrets,
 API keys, the vault key and private CA material out of workloads, logs and
-artifacts. The sandbox sees only the public trust certificate when required.
+artifacts. The sandbox receives only the public trust certificate when required.
+The upstream is trusted with the injected value: the broker neither follows
+redirects nor scrubs response bodies, so the receiver must not echo credentials.
 
 Keep bootstrap administration separate from scoped and revocable API keys.
 Check the action and resource for every request, including retained reads,

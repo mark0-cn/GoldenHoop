@@ -132,6 +132,7 @@ pre { tab-size: 4; }
 .doc-menu ul { list-style: none; margin: .45rem 0 0; padding: 0; }
 .doc-menu a { display: block; padding: .24rem .42rem; font-size: .89rem; text-decoration: none; border-radius: .25rem; }
 .doc-menu a:hover, .doc-menu a[aria-current="page"] { background: #eaf0e7; text-decoration: underline; }
+.doc-menu .arch-chapters { margin: .15rem 0 .35rem .72rem; padding-left: .45rem; border-left: 2px solid var(--line); }
 .breadcrumbs { color: var(--muted); font-size: .89rem; margin-bottom: 1.25rem; }
 .on-this-page { margin-block: 1.1rem 1.6rem; padding: .75rem 1rem; border-inline-start: 3px solid #bc923a; background: #f1f2e9; font-size: .92rem; }
 .prose .toc-title { color: var(--ink); font-weight: 700; margin: 0; }
@@ -150,6 +151,9 @@ pre { tab-size: 4; }
 .prose th, .prose td { text-align: start; padding: .65rem .75rem; border: 1px solid var(--line); vertical-align: top; }
 .prose th { color: var(--ink); background: #eaf0e7; }
 .prose img, .prose svg { max-width: 100%; height: auto; }
+@media (max-width: 40rem) {
+  .doc-shell:has(.arch-chapters) table:has(th:nth-child(3)) { min-width: 28rem; }
+}
 .prose blockquote { margin-inline: 0; padding-inline-start: 1rem; border-inline-start: 3px solid #b88b29; color: var(--muted); }
 .prose hr { border: 0; border-top: 1px solid var(--line); }
 

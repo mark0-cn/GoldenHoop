@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="398" viewBox="0 0 720 398" role="img" aria-labelledby="title desc">
+  <title id="title">How the worker reaches the sandbox agent</title>
+  <desc id="desc">Read each row from left to right. Local containers use Docker exec and the agent's Unix socket. Local microVMs use the native manager and virtio-vsock. Kubernetes Pod workloads use the authenticated node route and CRI exec. Kubernetes Firecracker uses the node route and native VM manager; the reservation Pod never runs the workload.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M1 1 6 4 1 7" fill="none" stroke="#496c59" stroke-width="1.6"/>
+    </marker>
+    <style>
+      text { font: 600 17px system-ui,sans-serif; fill: #203d32 }
+      .sub { font: 14px system-ui,sans-serif; fill: #3e594a }
+      .head { font: 600 13px system-ui,sans-serif; fill: #4c6657; letter-spacing: 1px }
+      .route { fill: #fffdf7; stroke: #bac9bd }
+      .target { fill: #e8f1e7; stroke: #afc2af }
+      .origin { fill: #203d32 }
+      .on-dark { fill: #fffdf7 }
+      .on-dark-sub { fill: #d9e6d9; font: 14px system-ui,sans-serif }
+      .arrow { fill: none; stroke: #496c59; stroke-width: 2; marker-end: url(#arrow) }
+    </style>
+  </defs>
+  <style>
+    .lbl-zh { display: none }
+    #zh:target ~ * .lbl-en { display: none }
+    #zh:target ~ * .lbl-zh { display: inline }
+  </style>
+  <g id="zh"/>
+  <rect x="1" y="1" width="718" height="396" rx="14" fill="#faf9f4" stroke="#cdd4c8"/>
+  <g text-anchor="middle">
+    <text x="120" y="32" class="head"><tspan class="lbl-en">PROFILE FAMILY</tspan><tspan class="lbl-zh" lang="zh-CN">运行时类别</tspan></text>
+    <text x="367" y="32" class="head"><tspan class="lbl-en">HOST / NODE</tspan><tspan class="lbl-zh" lang="zh-CN">主机 / 节点</tspan></text>
+    <text x="602" y="32" class="head"><tspan class="lbl-en">SANDBOX</tspan><tspan class="lbl-zh" lang="zh-CN">沙箱</tspan></text>
+    <g transform="translate(0 48)">
+      <rect x="16" y="0" width="208" height="67" rx="7" class="origin"/>
+      <rect x="264" y="0" width="206" height="67" rx="7" class="route"/>
+      <rect x="501" y="0" width="202" height="67" rx="7" class="target"/>
+      <path d="M227 33h31" class="arrow"/><path d="M473 33h22" class="arrow"/>
+      <text x="120" y="29" class="on-dark">Docker</text><text x="120" y="51" class="on-dark-sub"><tspan class="lbl-en">runc dev · runsc</tspan><tspan class="lbl-zh" lang="zh-CN">开发用 runc · runsc</tspan></text>
+      <text x="367" y="29">Docker exec</text><text x="367" y="51" class="sub"><tspan class="lbl-en">fixed agent bridge</tspan><tspan class="lbl-zh" lang="zh-CN">固定的 agent 桥接命令</tspan></text>
+      <text x="602" y="29"><tspan class="lbl-en">Container agent</tspan><tspan class="lbl-zh" lang="zh-CN">容器 agent</tspan></text><text x="602" y="51" class="sub"><tspan class="lbl-en">Unix socket</tspan><tspan class="lbl-zh" lang="zh-CN">Unix 套接字</tspan></text>
+    </g>
+    <g transform="translate(0 134)">
+      <rect x="16" y="0" width="208" height="67" rx="7" class="origin"/>
+      <rect x="264" y="0" width="206" height="67" rx="7" class="route"/>
+      <rect x="501" y="0" width="202" height="67" rx="7" class="target"/>
+      <path d="M227 33h31" class="arrow"/><path d="M473 33h22" class="arrow"/>
+      <text x="120" y="29" class="on-dark"><tspan class="lbl-en">Local Firecracker</tspan><tspan class="lbl-zh" lang="zh-CN">单机 Firecracker</tspan></text><text x="120" y="51" class="on-dark-sub"><tspan class="lbl-en">KVM microVM</tspan><tspan class="lbl-zh" lang="zh-CN">KVM 微虚拟机</tspan></text>
+      <text x="367" y="29"><tspan class="lbl-en">Native manager</tspan><tspan class="lbl-zh" lang="zh-CN">原生虚拟机管理器</tspan></text><text x="367" y="51" class="sub"><tspan class="lbl-en">VMM identity check</tspan><tspan class="lbl-zh" lang="zh-CN">核对 VMM 身份</tspan></text>
+      <text x="602" y="29"><tspan class="lbl-en">Guest agent</tspan><tspan class="lbl-zh" lang="zh-CN">来宾 agent</tspan></text><text x="602" y="51" class="sub">virtio-vsock</text>
+    </g>
+    <g transform="translate(0 220)">
+      <rect x="16" y="0" width="208" height="67" rx="7" class="origin"/>
+      <rect x="264" y="0" width="206" height="67" rx="7" class="route"/>
+      <rect x="501" y="0" width="202" height="67" rx="7" class="target"/>
+      <path d="M227 33h31" class="arrow"/><path d="M473 33h22" class="arrow"/>
+      <text x="120" y="29" class="on-dark">Kubernetes Pod</text><text x="120" y="51" class="on-dark-sub">gVisor · Kata</text>
+      <text x="367" y="29"><tspan class="lbl-en">Node route</tspan><tspan class="lbl-zh" lang="zh-CN">节点路由</tspan></text><text x="367" y="51" class="sub"><tspan class="lbl-en">Pod + runtime identity</tspan><tspan class="lbl-zh" lang="zh-CN">核对 Pod 与运行时身份</tspan></text>
+      <text x="602" y="29"><tspan class="lbl-en">Pod agent</tspan><tspan class="lbl-zh" lang="zh-CN">Pod 内的 agent</tspan></text><text x="602" y="51" class="sub"><tspan class="lbl-en">CRI exec bridge</tspan><tspan class="lbl-zh" lang="zh-CN">CRI exec 桥接</tspan></text>
+    </g>
+    <g transform="translate(0 306)">
+      <rect x="16" y="0" width="208" height="67" rx="7" class="origin"/>
+      <rect x="264" y="0" width="206" height="67" rx="7" class="route"/>
+      <rect x="501" y="0" width="202" height="67" rx="7" class="target"/>
+      <path d="M227 33h31" class="arrow"/><path d="M473 33h22" class="arrow"/>
+      <text x="120" y="29" class="on-dark">Kubernetes KVM</text><text x="120" y="51" class="on-dark-sub"><tspan class="lbl-en">Firecracker node pool</tspan><tspan class="lbl-zh" lang="zh-CN">Firecracker 节点池</tspan></text>
+      <text x="367" y="29"><tspan class="lbl-en">Node route</tspan><tspan class="lbl-zh" lang="zh-CN">节点路由</tspan></text><text x="367" y="51" class="sub"><tspan class="lbl-en">to native VM manager</tspan><tspan class="lbl-zh" lang="zh-CN">转给原生虚拟机管理器</tspan></text>
+      <text x="602" y="29"><tspan class="lbl-en">Guest agent</tspan><tspan class="lbl-zh" lang="zh-CN">来宾 agent</tspan></text><text x="602" y="51" class="sub">virtio-vsock</text>
+    </g>
+  </g>
+</svg>

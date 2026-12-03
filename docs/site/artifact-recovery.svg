@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="453" viewBox="0 0 680 453" role="img" aria-labelledby="title desc">
+  <title id="title">Recovering a prepared artifact</title>
+  <desc id="desc">The worker has persisted the artifact ID, length and SHA-256. After a crash it checks the original object. Matching bytes complete the capture; a missing object allows a retry from the same live source; a digest conflict fails the capture. If the provider is unavailable the result is still unknown.</desc>
+  <style>.lbl-zh{display:none} #zh:target ~ * .lbl-en{display:none} #zh:target ~ * .lbl-zh{display:inline}</style>
+  <g id="zh"/>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M2 1L8 5L2 9" fill="none" stroke="#506b5e" stroke-width="1.6"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="678" height="451" rx="14" fill="#fbfaf6" stroke="#cdd4c8"/>
+  <g font-family="system-ui,sans-serif">
+    <text x="22" y="30" font-size="13" font-weight="700" fill="#446459"><tspan class="lbl-en">ARTIFACT CAPTURE  /  RECOVERY AFTER PUT</tspan><tspan class="lbl-zh">产物捕获  /  写入后恢复</tspan></text>
+    <rect x="22" y="46" width="636" height="67" rx="7" fill="#203b32"/>
+    <text x="39" y="75" font-size="20" fill="#fffdf4" font-weight="650"><tspan class="lbl-en">Read the prepared object</tspan><tspan class="lbl-zh">读取已登记的对象</tspan></text>
+    <text x="39" y="99" font-size="15" fill="#e1eae0"><tspan class="lbl-en">Same installation + artifact UUID, expected size and SHA-256</tspan><tspan class="lbl-zh">同一安装实例和产物 UUID，已登记的长度与 SHA-256</tspan></text>
+    <g fill="none" stroke="#506b5e" stroke-width="2">
+      <path d="M48 113V390"/>
+      <path d="M48 156H73 M48 232H73 M48 310H73 M48 390H73" marker-end="url(#arrow)"/>
+    </g>
+    <g fill="#eff3ea" stroke="#c3d0c2">
+      <rect x="79" y="127" width="579" height="60" rx="6"/>
+      <rect x="79" y="198" width="579" height="72" rx="6"/>
+      <rect x="79" y="281" width="579" height="65" rx="6" fill="#fbf5e5"/>
+      <rect x="79" y="357" width="579" height="70" rx="6" fill="#f2f0e9"/>
+    </g>
+    <g fill="#203b32" font-size="17" font-weight="650">
+      <text x="94" y="153"><tspan class="lbl-en">Bytes match → commit availability</tspan><tspan class="lbl-zh">字节一致 → 提交可用状态</tspan></text>
+      <text x="94" y="222"><tspan class="lbl-en">NotFound → inspect original source</tspan><tspan class="lbl-zh">对象不存在 → 检查原沙箱</tspan></text>
+      <text x="94" y="307"><tspan class="lbl-en">Conflicting bytes → fail capture</tspan><tspan class="lbl-zh">内容不符 → 捕获失败</tspan></text>
+      <text x="94" y="383"><tspan class="lbl-en">Provider unavailable → preserve intent</tspan><tspan class="lbl-zh">存储不可达 → 保留原操作</tspan></text>
+    </g>
+    <g fill="#41594d" font-size="15">
+      <text x="94" y="176"><tspan class="lbl-en">Complete the original operation; the source is no longer needed.</tspan><tspan class="lbl-zh">完成原操作，不再需要来源沙箱。</tspan></text>
+      <text x="94" y="244"><tspan class="lbl-en">Running: read and compare. Paused: wait. Expired: fail.</tspan><tspan class="lbl-zh">运行中：重读并比较。已暂停：等待。已过期：失败。</tspan></text>
+      <text x="94" y="262"><tspan class="lbl-en">Create only if absent, then verify the stored bytes.</tspan><tspan class="lbl-zh">只创建不存在的对象，随后读回并校验。</tspan></text>
+      <text x="94" y="331"><tspan class="lbl-en">Do not replace the prepared digest. Collect owned residue.</tspan><tspan class="lbl-zh">保留原摘要，回收本次操作留下的对象。</tspan></text>
+      <text x="94" y="408"><tspan class="lbl-en">Retry the original ID; a transport error is not proof of absence.</tspan><tspan class="lbl-zh">沿用原 ID 重试；网络错误不能证明对象不存在。</tspan></text>
+    </g>
+  </g>
+</svg>

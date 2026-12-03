@@ -6,6 +6,17 @@ The API records what should happen. A separate worker asks the runtime to make i
 
 <a name="confirmed-decisions"></a>
 
+## Read by development task
+
+| What are you trying to understand? | Where to start |
+| --- | --- |
+| The SDK has an ID. Why isn't the sandbox or command ready, and what if the worker restarts? | [Requests, execution and recovery](development/control-flow.md): follow transactions, runtime calls and event acknowledgements. |
+| How does the same SDK reach a container or a microVM? Where would a new driver capability go? | [Runtime internals](development/runtime-internals.md): follow profile probing through the driver and private transport to the agent. |
+| What survives sandbox deletion? What happens to an interrupted upload or a snapshot still in use? | [Storage, snapshots and templates](development/storage.md): distinguish the record, the bytes, their owners and the evidence needed to reclaim them. |
+| A service is reachable. Why might its HTTPS request still carry no credential? | [Network and credential enforcement](development/network.md): follow a request across the workload boundary and interpret the broker's observations. |
+
+For a first read, start with the component map below and follow `hello.txt` through the system. For a change or an investigation, go straight to the matching chapter.
+
 ## Components
 
 An installation serves one tenant on Linux x86-64 execution hosts. The Rust and Python SDKs and CLI use the same public HTTP API; clients do not connect to a container, VM or Kubernetes node directly.
