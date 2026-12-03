@@ -60,8 +60,11 @@ python -m http.server 8000 --bind 127.0.0.1 --directory _site
 ```
 
 Open `http://127.0.0.1:8000/` for English or `/zh/` for Chinese. Stop the
-preview with Ctrl+C. GitHub Actions deploys the site when a change to its
-sources reaches `main`; generated HTML stays out of Git.
+preview with Ctrl+C. PRs build and check the site; they never deploy it.
+After a change to the site reaches `main`, Actions builds the merged site and
+verifies that the merged PR's final revision passed **GoldenHoop PR gate**.
+Only then does **Deploy documentation** publish the site. A direct push without
+a verified PR leaves the live site unchanged. Generated HTML stays out of Git.
 
 Link stage summaries and CI runs from documentation. Keep generated reports,
 logs and bundles in CI artifacts or the local `artifacts/` directory. Put
