@@ -1,5 +1,8 @@
 name: Release
-run-name: ${{ github.event_name == 'workflow_run' && format('Promote acceptance run {0}', github.event.workflow_run.id) || (inputs.validate_only && format('Check v{0}', inputs.version) || format('Release v{0}', inputs.version)) }}
+run-name: >-
+  ${{ startsWith(github.ref, 'refs/heads/release-candidates/') && 'Acceptance: release' ||
+      (inputs.stage_run && format('{0} acceptance run {1} for v{2}', inputs.validate_only && 'Check' || 'Promote', inputs.stage_run, inputs.version)) ||
+      format('{0} v{1}', inputs.validate_only && 'Check' || 'Release', inputs.version) }}
 on:
   workflow_dispatch:
     inputs:
@@ -12,22 +15,63 @@ on:
         type: boolean
         default: false
       stage_run:
-        description: Acceptance run ID (only for stable NVIDIA continuation)
+        description: Existing release Acceptance run ID (leave empty for a new version)
         type: string
         required: false
       nvidia_evidence:
         description: Signed NVIDIA evidence (only for stable v1 or later)
         type: string
         required: false
-  workflow_run:
-    workflows: [Acceptance]
-    branches: ['release-candidates/**']
-    types: [completed]
 
 permissions:
   contents: read
 
 jobs:
+  candidate_acceptance:
+    name: Candidate acceptance
+    if: >-
+      github.repository == 'mark0-cn/GoldenHoop' && github.event_name == 'workflow_dispatch' &&
+      github.actor == 'github-actions[bot]' && inputs.version != '' &&
+      startsWith(github.ref, format('refs/heads/release-candidates/v{0}/', inputs.version)) &&
+      !inputs.validate_only && inputs.stage_run == '' && inputs.nvidia_evidence == ''
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/stage-acceptance.yml
+    with:
+      suite: release
+
+  handoff:
+    name: Notify Release on main
+    needs: candidate_acceptance
+    if: >-
+      !cancelled() && (needs.candidate_acceptance.result == 'success' || needs.candidate_acceptance.result == 'failure') &&
+      github.repository == 'mark0-cn/GoldenHoop' && github.event_name == 'workflow_dispatch' &&
+      github.actor == 'github-actions[bot]' && inputs.version != '' &&
+      startsWith(github.ref, format('refs/heads/release-candidates/v{0}/', inputs.version)) &&
+      !inputs.validate_only && inputs.stage_run == '' && inputs.nvidia_evidence == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the candidate run ID to the trusted release workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          number='(0|[1-9][0-9]{0,19})'
+          positive='[1-9][0-9]{0,19}'
+          version_pattern="^${number}[.]${number}[.]${number}(-(alpha|beta|rc)[.]${positive})?$"
+          [[ "$RELEASE_VERSION" =~ $version_pattern ]]
+          prefix="release-candidates/v${RELEASE_VERSION}/"
+          request=${GITHUB_REF_NAME#"$prefix"}
+          [[ "$GITHUB_REF_NAME" == "$prefix$request" && "$request" =~ ^${positive}-${positive}$ ]]
+          gh workflow run release-linux.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f "version=$RELEASE_VERSION" -f "stage_run=$GITHUB_RUN_ID"
+
   request:
     if: >-
       github.repository == 'mark0-cn/GoldenHoop' && github.event_name == 'workflow_dispatch' &&
@@ -60,10 +104,7 @@ jobs:
   route:
     if: >-
       github.repository == 'mark0-cn/GoldenHoop' && github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'workflow_run' && github.event.workflow_run.event == 'workflow_dispatch' &&
-        github.event.workflow_run.head_repository.full_name == github.repository &&
-        github.event.workflow_run.actor.login == 'github-actions[bot]') ||
-       (github.event_name == 'workflow_dispatch' && (inputs.stage_run != '' || inputs.nvidia_evidence != '')))
+      github.event_name == 'workflow_dispatch' && (inputs.stage_run != '' || inputs.nvidia_evidence != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -85,7 +126,7 @@ jobs:
         id: route
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_STAGE_RUN: ${{ inputs.stage_run || github.event.workflow_run.id }}
+          RELEASE_STAGE_RUN: ${{ inputs.stage_run }}
           RELEASE_VERSION: ${{ inputs.version }}
           RELEASE_HAS_EVIDENCE: ${{ inputs.nvidia_evidence != '' }}
         run: python3 -B scripts/release_pipeline.py route
@@ -136,7 +177,7 @@ jobs:
         id: inspect
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_STAGE_RUN: ${{ inputs.stage_run || github.event.workflow_run.id }}
+          RELEASE_STAGE_RUN: ${{ inputs.stage_run }}
         run: |
           python3 -B tests/m6_release.py inspect --stage-run "$RELEASE_STAGE_RUN" \
             --incoming "$GH_RELEASE_ROOT/incoming" --index "$GH_RELEASE_ROOT/index.json" >> "$GITHUB_OUTPUT"
@@ -145,7 +186,7 @@ jobs:
           artifact-ids: ${{ steps.inspect.outputs.download_ids }}
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          run-id: ${{ inputs.stage_run || github.event.workflow_run.id }}
+          run-id: ${{ inputs.stage_run }}
           path: ${{ steps.directory.outputs.path }}/incoming
       - name: Verify the report, archive members, benchmark and release notes
         id: prepare
@@ -472,10 +513,8 @@ jobs:
   cleanup:
     needs: [route, verify, publish]
     if: >-
-      always() && needs.route.result == 'success' &&
-      (needs.route.outputs.failed == 'true' || needs.publish.result == 'success' ||
-       (github.event_name == 'workflow_run' &&
-        (needs.verify.result == 'failure' || needs.publish.result == 'failure')))
+      always() && !inputs.validate_only && needs.route.result == 'success' &&
+      (needs.route.outputs.failed == 'true' || needs.publish.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

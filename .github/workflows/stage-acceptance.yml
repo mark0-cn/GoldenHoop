@@ -16,14 +16,6 @@ on:
       software:
         type: string
         default: all
-  # Internal event only: Release starts the bot-owned candidate branch so
-  # all test checkouts and receipts use the exact candidate as GITHUB_SHA.
-  workflow_dispatch:
-    inputs:
-      suite:
-        type: choice
-        options: [release]
-        required: true
 permissions:
   contents: read
 

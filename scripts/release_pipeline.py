@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 from release_version import REPO, SHA, capture, parse, prepare, require, run, verify_candidate
 
@@ -14,6 +15,7 @@ RUN = r"[1-9][0-9]{0,19}"
 BRANCH = re.compile(rf"{PREFIX}v([^/]+)/({RUN})-({RUN})")
 ACCEPTANCE = ".github/workflows/stage-acceptance.yml"
 RELEASE = ".github/workflows/release-linux.yml"
+BOT = "github-actions[bot]"
 
 
 def api(path):
@@ -71,8 +73,8 @@ def start(version, dry_run):
     require_main(base)
     run("git", "push", f"--force-with-lease={ref}:", "origin", "HEAD:" + ref)
     try:
-        dispatched = capture("gh", "workflow", "run", ACCEPTANCE.rsplit("/", 1)[1], "--repo", REPO,
-                             "--ref", branch, "-f", "suite=release")
+        dispatched = capture("gh", "workflow", "run", RELEASE.rsplit("/", 1)[1], "--repo", REPO,
+                             "--ref", branch, "-f", f"version={version}")
     except (OSError, subprocess.SubprocessError):
         delete_candidate(branch, revision)
         raise
@@ -80,21 +82,30 @@ def start(version, dry_run):
         print(dispatched)
     summary(f"v{version}: acceptance dispatched for commit `{revision}` "
             f"([candidate workflow runs](https://github.com/{REPO}/actions/workflows/"
-            f"stage-acceptance.yml?branch={branch})).")
+            f"release-linux.yml?branch={branch})).")
 
 
-def acceptance_run(run_id):
-    require(re.fullmatch(RUN, run_id), "enter the numeric acceptance run ID")
-    job = api(f"actions/runs/{run_id}")
+def acceptance_identity(job, run_id):
     revision, branch = job["head_sha"], job["head_branch"]
-    require(str(job["id"]) == run_id and job["path"] == ACCEPTANCE
+    # Older candidates ran Acceptance directly; the Release wrapper now calls that same suite.
+    require(str(job["id"]) == run_id and job["path"] in (RELEASE, ACCEPTANCE)
             and job["repository"]["full_name"] == REPO == job["head_repository"]["full_name"]
-            and job["event"] == "workflow_dispatch" and job["actor"]["login"] == "github-actions[bot]"
-            and job["display_title"] == "Acceptance: release" and job["status"] == "completed"
-            and SHA.fullmatch(revision) and (match := BRANCH.fullmatch(branch)),
-            "expected the completed Acceptance run started by Release")
+            and job["event"] == "workflow_dispatch" and job["actor"]["login"] == BOT
+            and job["display_title"] == "Acceptance: release" and re.fullmatch(RUN, str(job["run_attempt"]))
+            and SHA.fullmatch(revision or "") and (match := BRANCH.fullmatch(branch or "")),
+            "expected the candidate Acceptance run started by Release")
     version, request_id, attempt = match.groups()
-    parse(version)
+    return version, request_id, attempt, branch, revision, job["run_attempt"], job["path"]
+
+
+def acceptance_run(run_id, requested, *, wait=False):
+    parse(requested)
+    require(re.fullmatch(RUN, run_id), "enter the numeric acceptance run ID")
+    path = f"actions/runs/{run_id}"
+    job = api(path)
+    identity = acceptance_identity(job, run_id)
+    version, request_id, attempt, branch, revision, _, _ = identity
+    require(requested == version, "the requested version does not match this acceptance run")
     origin = api(f"actions/runs/{request_id}/attempts/{attempt}")
     require(str(origin["id"]) == request_id and str(origin["run_attempt"]) == attempt
             and origin["path"] == RELEASE and origin["repository"]["full_name"] == REPO
@@ -102,18 +113,32 @@ def acceptance_run(run_id):
             and origin["head_branch"] == "main" and origin["display_title"] == f"Release v{version}"
             and origin["status"] == "completed" and origin["conclusion"] == "success"
             and SHA.fullmatch(origin["head_sha"]), "acceptance has no matching release request on main")
+    # The callback is the final acceptance job: it can dispatch us before GitHub marks it complete.
+    if wait:
+        for _ in range(18):
+            if job["status"] != "in_progress":
+                break
+            time.sleep(5)
+            job = api(path)
+            require(acceptance_identity(job, run_id) == identity, "acceptance identity or attempt changed while waiting")
+    require(job["status"] == "completed" and job["conclusion"], "acceptance has not completed; resume it once complete")
     return version, branch, revision, origin["head_sha"], job["conclusion"] == "success"
 
 
 def route(run_id, requested, signed):
-    version, branch, revision, base, passed = acceptance_run(run_id)
-    hardware = parse(version)[0][0] >= 1 and "-" not in version
-    manual = os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
-    if manual:
-        parse(requested)
-        require(passed and signed and hardware and requested == version,
-                "NVIDIA continuation requires signed evidence and the matching successful stable release candidate")
-    ready = passed and (not hardware or manual)
+    require(os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch", "expected an explicit Release dispatch")
+    actor = os.environ["GITHUB_ACTOR"]
+    require(actor, "missing Release dispatch actor")
+    automatic = actor == BOT
+    require(automatic or not actor.endswith("[bot]"), "only the GoldenHoop callback or a user can resume a release")
+    hardware = parse(requested)[0][0] >= 1 and "-" not in requested
+    require(not signed or (hardware and not automatic),
+            "signed NVIDIA evidence is only accepted for a manual stable v1 or later release")
+    version, branch, revision, base, passed = acceptance_run(run_id, requested, wait=automatic)
+    if not automatic:
+        require(passed, "only a successful acceptance run can be resumed manually")
+        require(not hardware or signed, "stable v1 and later require signed NVIDIA hardware evidence")
+    ready = passed and (not hardware or signed)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write(f"version={version}\nbranch={branch}\nrevision={revision}\nbase={base}\n"
                      f"ready={str(ready).lower()}\nfailed={str(not passed).lower()}\n")

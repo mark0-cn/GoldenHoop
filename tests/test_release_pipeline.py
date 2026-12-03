@@ -1,5 +1,6 @@
 """Check release input, exact candidate contents and workflow authorization."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -90,6 +91,23 @@ class ReleaseCandidate(unittest.TestCase):
                 pipeline.start("0.1.0-alpha.3", False)
             edit.assert_not_called()
 
+    def test_request_dispatches_release_on_the_exact_candidate_ref_only_outside_dry_run(self):
+        version, base, revision = "0.1.0-beta.1", "a" * 40, "b" * 40
+        branch = f"release-candidates/v{version}/13-2"
+        dispatch = ("gh", "workflow", "run", "release-linux.yml", "--repo", release.REPO,
+                    "--ref", branch, "-f", f"version={version}")
+        with patch.dict(os.environ, GITHUB_SHA=base, GITHUB_RUN_ID="13", GITHUB_RUN_ATTEMPT="2"), \
+                patch.object(pipeline, "tag_revision", return_value=None), patch.object(pipeline, "require_main"), \
+                patch.object(pipeline, "api", return_value=[]), patch.object(pipeline, "prepare", return_value=[]), \
+                patch.object(pipeline, "run") as run, patch.object(pipeline, "summary") as summary, \
+                patch.object(pipeline, "capture", side_effect=[base, base, revision, ""]) as capture:
+            pipeline.start(version, True)
+            self.assertEqual(capture.call_count, 1)
+            run.assert_not_called()
+            pipeline.start(version, False)
+            capture.assert_called_with(*dispatch)
+            self.assertIn(f"release-linux.yml?branch={branch}", summary.call_args.args[0])
+
     def test_notes_list_integrated_changes_once_and_link_to_the_version(self):
         with tempfile.TemporaryDirectory(prefix="goldenhoop-notes-test-") as folder, \
                 patch.object(release, "ROOT", Path(folder)):
@@ -117,27 +135,102 @@ class ReleaseCandidate(unittest.TestCase):
 
 
 class AcceptanceBinding(unittest.TestCase):
-    def test_only_bot_dispatch_with_the_matching_successful_request_is_accepted(self):
+    def setUp(self):
+        self.version = "0.1.0-beta.1"
         repo = {"full_name": release.REPO}
-        stage = {"id": 17, "head_sha": "b" * 40, "head_branch": "release-candidates/v0.2.0/13-2",
-                 "path": pipeline.ACCEPTANCE, "repository": repo, "head_repository": repo,
-                 "event": "workflow_dispatch", "actor": {"login": "github-actions[bot]"},
-                 "display_title": "Acceptance: release", "status": "completed", "conclusion": "success"}
-        origin = {"id": 13, "run_attempt": 2, "head_sha": "a" * 40, "head_branch": "main",
-                  "path": pipeline.RELEASE, "repository": repo, "head_repository": repo,
-                  "event": "workflow_dispatch", "display_title": "Release v0.2.0",
-                  "status": "completed", "conclusion": "success"}
-        with patch.object(pipeline, "api", {"actions/runs/17": stage, "actions/runs/13/attempts/2": origin}.__getitem__):
-            self.assertEqual(pipeline.acceptance_run("17"),
-                             ("0.2.0", stage["head_branch"], stage["head_sha"], origin["head_sha"], True))
-            stage["conclusion"] = "failure"
-            self.assertFalse(pipeline.acceptance_run("17")[-1])
-            origin["display_title"] = "Check v0.2.0"
-            with self.assertRaisesRegex(ValueError, "no matching release request"):
-                pipeline.acceptance_run("17")
-            stage["actor"]["login"] = "someone-else"
-            with self.assertRaisesRegex(ValueError, "started by Release"):
-                pipeline.acceptance_run("17")
+        self.stage = {"id": 17, "run_attempt": 3, "head_sha": "b" * 40, "path": pipeline.ACCEPTANCE,
+                      "repository": repo, "head_repository": repo, "event": "workflow_dispatch",
+                      "actor": {"login": pipeline.BOT}, "display_title": "Acceptance: release",
+                      "status": "completed", "conclusion": "success"}
+        self.origin = {"id": 13, "run_attempt": 2, "head_sha": "a" * 40, "head_branch": "main",
+                       "path": pipeline.RELEASE, "repository": repo, "head_repository": repo,
+                       "event": "workflow_dispatch", "status": "completed", "conclusion": "success"}
+        self.set_version(self.version)
+        runs = {"actions/runs/17": self.stage, "actions/runs/13/attempts/2": self.origin}
+        self.enterContext(patch.object(pipeline, "api", side_effect=runs.__getitem__))
+        self.sleep = self.enterContext(patch("release_pipeline.time.sleep"))
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.output = folder / "output"
+        self.enterContext(patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_ACTOR="maintainer",
+                                     GITHUB_OUTPUT=str(self.output), GITHUB_STEP_SUMMARY=str(folder / "summary")))
+
+    def set_version(self, version):
+        self.version = version
+        self.stage["head_branch"] = f"release-candidates/v{version}/13-2"
+        self.origin["display_title"] = f"Release v{version}"
+
+    def decisions(self, *, auto=False, signed=False):
+        with patch.dict(os.environ, GITHUB_ACTOR=pipeline.BOT if auto else "maintainer"):
+            self.output.write_text("", encoding="utf-8")
+            pipeline.route("17", self.version, signed)
+            values = dict(line.split("=", 1) for line in self.output.read_text(encoding="utf-8").splitlines())
+            self.assertEqual((values["version"], values["branch"], values["revision"], values["base"]),
+                             (self.version, self.stage["head_branch"], self.stage["head_sha"], self.origin["head_sha"]))
+            return values["ready"], values["failed"]
+
+    def test_only_the_original_request_and_its_own_acceptance_are_accepted(self):
+        for record, field, value in (
+            (self.stage, "actor", {"login": "maintainer"}), (self.stage, "path", ".github/workflows/ci.yml"),
+            (self.stage, "event", "push"), (self.stage, "head_repository", {"full_name": "fork/example"}),
+            (self.stage, "repository", {"full_name": "fork/example"}), (self.stage, "head_branch", "main"),
+            (self.stage, "head_sha", "wrong"), (self.stage, "display_title", "Acceptance: weekly"),
+            (self.origin, "run_attempt", 1), (self.origin, "status", "in_progress"),
+            (self.origin, "conclusion", "failure"), (self.origin, "head_branch", "dev"), (self.origin, "path", pipeline.ACCEPTANCE),
+            (self.origin, "display_title", f"Check v{self.version}"),
+            (self.origin, "display_title", f"Resume v{self.version}"),
+        ):
+            with self.subTest(field=field, value=value), patch.dict(record, {field: value}), self.assertRaises(ValueError):
+                pipeline.acceptance_run("17", self.version, wait=True)
+        with self.assertRaisesRegex(ValueError, "version does not match"):
+            pipeline.acceptance_run("17", "1.0.0", wait=True)
+        self.sleep.assert_not_called()
+
+    def test_wrapped_and_existing_direct_acceptance_remain_bound_to_the_same_origin(self):
+        for path in (pipeline.RELEASE, pipeline.ACCEPTANCE):
+            with self.subTest(path=path), patch.dict(self.stage, path=path):
+                self.assertEqual(self.decisions(), ("true", "false"))
+                with patch.dict(self.origin, display_title="Acceptance: release"), self.assertRaises(ValueError):
+                    self.decisions()
+
+    def test_only_valid_automatic_callback_waits_for_final_conclusion(self):
+        self.stage.update(status="in_progress", conclusion=None)
+        with self.assertRaisesRegex(ValueError, "has not completed"):
+            self.decisions()
+        self.sleep.assert_not_called()
+        self.sleep.side_effect = lambda _: self.stage.update(status="completed", conclusion="success")
+        self.assertEqual(self.decisions(auto=True), ("true", "false"))
+        self.sleep.assert_called_once()
+        self.stage["conclusion"] = "cancelled"
+        self.assertEqual(self.decisions(auto=True), ("false", "true"))
+        with self.assertRaisesRegex(ValueError, "successful acceptance"):
+            self.decisions()
+
+    def test_callback_wait_is_bounded_and_rejects_a_changed_attempt(self):
+        self.stage.update(status="in_progress", conclusion=None)
+        with self.assertRaisesRegex(ValueError, "has not completed"):
+            self.decisions(auto=True)
+        self.assertGreater(self.sleep.call_count, 0)
+        self.assertLessEqual(sum(call.args[0] for call in self.sleep.call_args_list), 120)
+        self.sleep.side_effect = lambda _: self.stage.update(run_attempt=4, status="completed", conclusion="success")
+        with self.assertRaisesRegex(ValueError, "attempt changed"):
+            self.decisions(auto=True)
+
+    def test_manual_resume_and_hardware_evidence_policy(self):
+        for version in ("0.1.0-beta.1", "0.2.0", "1.0.0-rc.1"):
+            self.set_version(version)
+            with self.subTest(version=version):
+                self.assertEqual(self.decisions(), ("true", "false"))
+                self.assertEqual(self.decisions(auto=True), ("true", "false"))
+                with self.assertRaisesRegex(ValueError, "only accepted"):
+                    self.decisions(signed=True)
+        self.set_version("1.0.0")
+        self.assertEqual(self.decisions(auto=True), ("false", "false"))
+        with self.assertRaisesRegex(ValueError, "only accepted"):
+            self.decisions(auto=True, signed=True)
+        with self.assertRaisesRegex(ValueError, "require signed"):
+            self.decisions()
+        self.assertEqual(self.decisions(signed=True), ("true", "false"))
+        self.sleep.assert_not_called()
 
 
 if __name__ == "__main__":

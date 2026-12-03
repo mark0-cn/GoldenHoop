@@ -23,6 +23,7 @@ from release_distribution import files as distribution_files, read_receipt as re
 
 
 STAGE = ".github/workflows/stage-acceptance.yml"
+RELEASE = ".github/workflows/release-linux.yml"
 PACKAGE_SPECS = {HOST: (HOST_FILES, HOST_BIN), KUBE: (KUBE_FILES, KUBE_BIN)}
 STAGE_ARTIFACT = "release-acceptance-report"
 STAGE_REPORT = STAGE_ARTIFACT + ".json"
@@ -53,7 +54,7 @@ def identity(repo, revision, run_id):
 
 def stage_identity(run, repository, revision, run_id, branch=None):
     identity(repository, revision, run_id)
-    require(str(run["id"]) == run_id and run["path"] == STAGE
+    require(str(run["id"]) == run_id and (run["path"] == STAGE or (branch and run["path"] == RELEASE))
             and run["repository"]["full_name"] == repository == run["head_repository"]["full_name"]
             and run["event"] == "workflow_dispatch" and run["head_sha"] == revision
             and run["status"] == "completed" and run["conclusion"] == "success",
@@ -228,7 +229,7 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
     shutil.copyfile(incoming / "single-host-benchmark" / BENCHMARK, output / BENCHMARK)
     source_url = f"https://github.com/{repository}/blob/{revision}/docs"
     trailer = (f"\n\nSource: `{revision}`. [Release acceptance, attempt {attempt}]({stage_url}).\n\n"
-               f"[Runtime capabilities]({source_url}/runtime-capabilities.md) · "
+               f"[Runtime capabilities]({source_url}/runtime-capabilities.md) 路 "
                f"[Installation and upgrade]({source_url}/development/release.md).\n")
     if nvidia_raw is not None:
         write(output / NVIDIA_REPORT, nvidia_raw)
