@@ -82,7 +82,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let record = client.sandbox(sandbox_id).await?;
     if record.state != SandboxState::Terminated || record.cleanup != CleanupState::Complete {
-        return Err(format!("Sandbox {sandbox_id} did not report complete cleanup").into());
+        return Err(format!(
+            "Sandbox {sandbox_id}: expected terminated/complete, got {:?}/{:?}",
+            record.state, record.cleanup
+        )
+        .into());
     }
     println!("Sandbox cleanup: complete");
     Ok(())
