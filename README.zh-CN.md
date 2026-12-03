@@ -1,22 +1,22 @@
 # GoldenHoop
 
-[English](README.md)
+[English](README.md) · [中文文档目录](docs/README.zh-CN.md)
 
 **在自己的基础设施上，为 AI Agent 提供独立的 Linux 工作环境。**
 
 GoldenHoop 是用 Rust 编写的沙箱服务。Agent 可以通过 HTTP API、命令行或 Python、Rust SDK
 执行命令和读写文件。
 
-[中文文档站](https://mark0-cn.github.io/GoldenHoop/zh/) · [快速开始](docs/quickstart.zh-CN.md) · [SDK](docs/clients.md) · [示例](docs/examples.zh-CN.md) · [Kubernetes](docs/kubernetes-installation.md) · [发布版本](https://github.com/mark0-cn/GoldenHoop/releases)
+[中文文档站](https://mark0-cn.github.io/GoldenHoop/zh/) · [快速开始](docs/quickstart.zh-CN.md) · [接入已有服务](docs/README.zh-CN.md#接入已有服务) · [示例](docs/examples.zh-CN.md) · [Kubernetes 安装（英文）](docs/kubernetes-installation.md) · [发布版本](https://github.com/mark0-cn/GoldenHoop/releases)
 
 ## 功能
 
 | 功能 | 能做什么 |
 | --- | --- |
-| [命令和文件](docs/clients.md) | 给 Agent 分配工作目录，设置资源上限和有效期。 |
-| [网络控制](docs/network-policy.md) | 默认关闭网络；在支持的 profile 上按需配置访问。 |
-| [运行时配置](docs/runtime-capabilities.md) | 在单机或 Kubernetes 上部署，按主机条件选择隔离运行时。 |
-| [保留执行结果](docs/artifacts.md) | 配置制品存储后，删除沙箱也能保留所需文件。 |
+| [命令和文件](docs/quickstart.zh-CN.md#3-创建并使用沙箱) | 给 Agent 分配工作目录，设置资源上限和有效期。 |
+| [网络控制（英文）](docs/network-policy.md) | 默认关闭网络；在支持的 profile 上按需配置访问。 |
+| [运行时选型](docs/choose-runtime.zh-CN.md) | 在单机或 Kubernetes 上部署，按主机条件选择隔离运行时。 |
+| [保留执行结果（英文）](docs/artifacts.md) | 配置制品存储后，删除沙箱也能保留所需文件。 |
 
 <a name="跑第一条命令"></a>
 
@@ -116,7 +116,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let record = client.sandbox(sandbox_id).await?;
     if record.state != SandboxState::Terminated || record.cleanup != CleanupState::Complete {
-        return Err(format!("Sandbox {sandbox_id} did not report complete cleanup").into());
+        return Err(format!(
+            "Sandbox {sandbox_id}: expected terminated/complete, got {:?}/{:?}",
+            record.state, record.cleanup
+        )
+        .into());
     }
     println!("Sandbox cleanup: complete");
     Ok(())
@@ -151,9 +155,9 @@ Sandbox cleanup: complete
 
 ## SDK 和命令行
 
-GoldenHoop 提供 [Python SDK](docs/clients.md#python)、[Rust SDK](docs/clients.md#rust)、
+按[接入步骤](docs/README.zh-CN.md#接入已有服务)配置服务地址和 API 令牌。
+详细用法见以下英文参考：[Python SDK](docs/clients.md#python)、[Rust SDK](docs/clients.md#rust)、
 [命令行](docs/clients.md#cli)和 [HTTP API](docs/control.md#rest-surface)。
-接入已有服务时，使用该服务的地址和你的 API 令牌。
 
 ## 部署 GoldenHoop
 
@@ -164,5 +168,5 @@ GoldenHoop 提供 [Python SDK](docs/clients.md#python)、[Rust SDK](docs/clients
 
 ## 参与贡献
 
-开发验证见[贡献指南](CONTRIBUTING.md)，漏洞请按[安全政策](SECURITY.md)私下报告。
+开发验证见[贡献指南（英文）](CONTRIBUTING.md)，漏洞请按[安全政策（英文）](SECURITY.md)私下报告。
 GoldenHoop 使用 Rust 开发，以 [Apache-2.0](LICENSE) 协议开源，提供独立的 API 和 SDK。

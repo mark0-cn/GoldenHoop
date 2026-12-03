@@ -5,12 +5,18 @@
 
 [English](quickstart.md) · [Rust 快速开始](quickstart-rust.zh-CN.md)
 
-**开始前：**使用 x86-64 的 Ubuntu 24.04，安装 Docker Engine，并确认当前用户
-能运行 Docker 命令。另需 Bash、Git、curl、jq 和 OpenSSL。用 rustup 安装 Rust，并准备 C 编译器和链接器
-（Ubuntu 上可安装 `build-essential`）。请保证本机端口 `18080` 空闲，并在同一个
-Bash 终端执行下列命令。
+<!-- pages:shared start -->
 
 ## 1. 启动本机服务
+
+<a name="start-local-service"></a>
+
+**开始前：**使用 x86-64 的 Ubuntu 24.04，安装 Docker Engine，并确认当前用户
+能运行 Docker 命令。另需 Bash、Git、curl、jq、OpenSSL、用 rustup 安装的 Rust，
+以及 C 编译器和链接器（Ubuntu 上可安装 `build-essential`）。请保证本机端口
+`18080` 空闲，并在同一个 Bash 终端执行演示命令。
+
+本指南默认从 `main` 构建。已发布的安装包和适用配置见 [GitHub Releases](https://github.com/mark0-cn/GoldenHoop/releases)。
 
 <a name="1-下载发布包并构建-agent-镜像"></a>
 
@@ -73,6 +79,8 @@ API 启动失败时查看 `$demo/api.log`；运行时一直不可用时查看
 goldenhoop profiles | jq '.[] | {id, availability, reason}'
 ```
 <!-- /snippet -->
+
+<!-- /pages:shared -->
 
 接下来可以继续用 Python，或用同一套服务运行 [Rust 示例](quickstart-rust.zh-CN.md)。
 
@@ -160,7 +168,11 @@ goldenhoop get "$sandbox_id" | jq -r '.cleanup'
 应先看到 `Hello from GoldenHoop`，再看到 `complete`，表示沙箱已回收。
 如果删除失败，保留 Worker 和数据库，让 Worker 继续处理回收。
 
+<!-- pages:shared finish -->
+
 ## 结束演示
+
+<a name="finish-local-demo"></a>
 
 确认回收后，停止进程，删除本次演示的文件、卷和 Agent 镜像。共享的工作负载镜像留在 Docker 缓存中。
 
@@ -187,5 +199,7 @@ unset GOLDENHOOP_API_TOKEN GOLDENHOOP_ENDPOINT demo_original_path
 ```
 <!-- /snippet -->
 
-下一步：[查看场景示例](examples.zh-CN.md)、[使用其他客户端](clients.md)，
+<!-- /pages:shared -->
+
+下一步：[查看场景示例](examples.zh-CN.md)、[接入已有服务](README.zh-CN.md#接入已有服务)，
 或[选择部署用的运行时](choose-runtime.zh-CN.md)。

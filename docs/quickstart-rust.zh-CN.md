@@ -1,15 +1,16 @@
 # 用 Rust SDK 运行沙箱
 
-[English](quickstart-rust.md) · [文档](README.md)
+[English](quickstart-rust.md) · [文档](README.zh-CN.md)
 
 用 Rust 创建沙箱、读写文件、执行命令，并确认沙箱已回收。
 
-**开始前：**先完成[快速开始的第 1 步](quickstart.zh-CN.md#1-启动本机服务)，
-确认 `local-runc-dev` 可用。另需 Rust 1.99 或更新版本、C 编译器和链接器
-（Ubuntu 上可安装 `build-essential`）。
+**开始前：**[启动本机服务](quickstart.zh-CN.md#start-local-service)，
+确认 `local-runc-dev` 可用。使用 Rust 1.99 或更新版本。
 继续使用原来的 Bash 终端，保留 `$demo`、`GOLDENHOOP_ENDPOINT` 和 `GOLDENHOOP_API_TOKEN`。
 
-## 创建 Cargo 项目
+## 2. 创建 Cargo 项目
+
+<a name="创建-cargo-项目"></a>
 
 使用与运行中的服务来自同一份源码的 Rust 客户端。
 
@@ -35,7 +36,9 @@ tokio = { version = "1.54", features = ["macros", "rt"] }
 ```
 <!-- /snippet -->
 
-## 创建并使用沙箱
+## 3. 创建并使用沙箱
+
+<a name="创建并使用沙箱"></a>
 
 将下面的代码保存为 `$demo/rust-quickstart/src/main.rs`：
 
@@ -82,7 +85,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let record = client.sandbox(sandbox_id).await?;
     if record.state != SandboxState::Terminated || record.cleanup != CleanupState::Complete {
-        return Err(format!("Sandbox {sandbox_id} did not report complete cleanup").into());
+        return Err(format!(
+            "Sandbox {sandbox_id}: expected terminated/complete, got {:?}/{:?}",
+            record.state, record.cleanup
+        )
+        .into());
     }
     println!("Sandbox cleanup: complete");
     Ok(())
@@ -111,5 +118,5 @@ Sandbox cleanup: complete
 仅靠租约离开作用域只能在后台尝试回收。如果无法确认回收，保留 Worker 和数据库，
 用错误中的沙箱 ID 通过 `goldenhoop get` 确认状态。
 
-示例确认沙箱已回收后，按[结束演示](quickstart.zh-CN.md#结束演示)
-清理本机服务和临时项目。更多用法见 [Rust 客户端文档](clients.md#rust)。
+示例确认沙箱已回收后，按[结束演示](quickstart.zh-CN.md#finish-local-demo)
+清理本机服务和临时项目。更多用法见 [Rust 客户端文档（英文）](clients.md#rust)。

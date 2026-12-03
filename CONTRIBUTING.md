@@ -35,10 +35,14 @@ Record a one-off investigation in its issue or commit.
 
 Edit shared commands and examples in the [Python/CLI quickstart](docs/quickstart.md)
 or [Rust quickstart](docs/quickstart-rust.md). The Rust guide also owns the
-expected output for both SDKs. Edit the named source block, then run
-`python -B scripts/sync_docs.py --write` and commit the updated Markdown.
-The READMEs and translated guides keep ordinary, readable code blocks.
-To check a change without writing, run `python -B scripts/sync_docs.py --check`.
+expected output for both SDKs. Edit the named source block and open a PR.
+With [pre-commit.ci](https://pre-commit.ci/) enabled on GoldenHoop, it commits
+the updated Markdown to the PR branch. The normal PR checks run on that commit.
+Both READMEs and the translated guides keep their copyable code blocks.
+
+To preview the update locally, run `python -B scripts/sync_docs.py --write`.
+This is also the fallback for bot-authored changes or a branch the app cannot
+update. The documentation check reports any stale copies and blocks the merge.
 
 The site renders the [guides](docs/README.md) directly. The
 [homepage templates](docs/site/) own the layout and introductory copy;
@@ -56,8 +60,11 @@ python -m http.server 8000 --bind 127.0.0.1 --directory _site
 ```
 
 Open `http://127.0.0.1:8000/` for English or `/zh/` for Chinese. Stop the
-preview with Ctrl+C. GitHub Actions deploys the site when a change to its
-sources reaches `main`; generated HTML stays out of Git.
+preview with Ctrl+C. PRs build and check the site; they never deploy it.
+After a change to the site reaches `main`, Actions builds the merged site and
+verifies that the merged PR's final revision passed **GoldenHoop PR gate**.
+Only then does **Deploy documentation** publish the site. A direct push without
+a verified PR leaves the live site unchanged. Generated HTML stays out of Git.
 
 Link stage summaries and CI runs from documentation. Keep generated reports,
 logs and bundles in CI artifacts or the local `artifacts/` directory. Put

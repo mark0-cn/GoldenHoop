@@ -1,0 +1,13 @@
+ci:
+  autofix_prs: true
+  autofix_commit_msg: "Sync quickstart snippets from the English guides"
+
+repos:
+  - repo: local
+    hooks:
+      - id: sync-quickstart-docs
+        name: Sync quickstart examples and output
+        language: python
+        entry: python -B scripts/sync_docs.py --write
+        pass_filenames: false
+        files: ^(README(\.zh-CN)?\.md|docs/quickstart(-rust)?(\.zh-CN)?\.md|scripts/sync_docs\.py|\.pre-commit-config\.yaml)$

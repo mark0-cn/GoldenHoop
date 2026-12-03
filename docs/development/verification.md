@@ -7,7 +7,7 @@
 | What you need | How it starts | Where to look |
 | --- | --- | --- |
 | Check a proposed change | Open or update a PR to `main`. **Checks and documentation** selects cases from the changed files. | The PR's **Checks** tab. Start with **GoldenHoop PR gate**. |
-| Update the documentation site | A PR that changes site inputs builds and checks the HTML. After merge, the workflow deploys the site from `main`. | **Actions → Checks and documentation → Deploy documentation**. |
+| Update the documentation site | The PR checks the HTML and runs the applicable tests. On `main`, Actions builds the merged site, verifies the merged PR's successful gate, then deploys. | **Actions → Checks and documentation → Verify merged PR gate → Deploy documentation**. |
 | Audit the CI catalog or a shared test recipe | Open or update the PR as usual. The same workflow runs the full audit, including package and install checks, with read-only permissions. | **Affected checks → Select cases** in the PR run. |
 | Check for regressions on `main` | **Acceptance** runs every Sunday at 18:19 UTC (Monday 02:19 UTC+8). | **Actions → Acceptance → Weekly regression**. |
 | Verify and publish a version | Start [**Release**](release.md#start-a-release) on `main`. It starts **Acceptance** on the exact release candidate. | Follow the Acceptance link in the Release request summary, then check the promotion run. |

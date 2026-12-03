@@ -11,8 +11,10 @@ on:
       - 'spec/domain.openapi.json'
       - 'scripts/build_pages.py'
       - 'scripts/sync_docs.py'
+      - 'scripts/verify_pages_gate.py'
       - 'scripts/pages-requirements.txt'
       - 'tests/test_pages.py'
+      - 'tests/test_pages_gate.py'
       - '.github/workflows/ci.yml'
 
 permissions:
@@ -46,6 +48,9 @@ jobs:
         run: python3 -B scripts/ci_plan.py pr "$BASE" "$HEAD"
       - run: python3 -B scripts/check.py docs
         if: github.event_name == 'pull_request'
+      - name: Test deployment gate decisions
+        if: github.event_name == 'pull_request' && steps.scope.outputs.pages == 'true'
+        run: python3 -B tests/test_pages_gate.py
       - name: Build and check GitHub Pages
         if: github.event_name == 'push' || steps.scope.outputs.pages == 'true'
         run: |
@@ -92,13 +97,18 @@ jobs:
       software: ${{ needs.docs.outputs.suite }}
 
   gate:
-    name: GoldenHoop PR gate
+    name: ${{ github.event_name == 'pull_request' && 'GoldenHoop PR gate' || 'Verify merged PR gate' }}
     needs: [docs, checks]
-    if: always() && github.event_name == 'pull_request'
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     steps:
-      - name: Require every applicable check
+      - name: 'Require every applicable check for PR #${{ github.event.pull_request.number }}'
+        if: github.event_name == 'pull_request'
         env:
           DOCS: ${{ needs.docs.result }}
           REQUIRED: ${{ needs.docs.outputs.checks_required }}
@@ -110,11 +120,25 @@ jobs:
             false:skipped|true:success) ;;
             *) printf 'Unexpected check result: required=%s result=%s\n' "$REQUIRED" "$CHECKS" >&2; exit 1 ;;
           esac
+      - name: Require a successful build of the merged site
+        if: github.event_name == 'push'
+        env:
+          BUILD: ${{ needs.docs.result }}
+        run: test "$BUILD" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push'
+        with:
+          persist-credentials: false
+      - name: Verify that the merged PR passed its checks
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/verify_pages_gate.py
 
   pages:
     name: Deploy documentation
-    if: github.event_name == 'push'
-    needs: docs
+    needs: gate
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.gate.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
