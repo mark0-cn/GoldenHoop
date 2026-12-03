@@ -3,7 +3,7 @@
 [简体中文](README.zh-CN.md)
 
 [Quick start](#getting-started) · [Use GoldenHoop](#guides) ·
-[Deploy](#deployment) · [Reference](#reference)
+[Deploy](#deployment) · [Reference](#reference) · [Architecture](design.md)
 
 ## Getting started
 
@@ -38,7 +38,8 @@
 
 ## Architecture
 
-[How the API, worker, runtime and sandbox agent fit together](design.md).
+[Read the developer architecture guide](design.md) to follow a sandbox request,
+see which component owns each step, and find the corresponding Rust crates.
 
 ## Develop and verify
 

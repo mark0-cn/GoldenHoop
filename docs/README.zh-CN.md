@@ -20,7 +20,11 @@
 从[运行时选型](choose-runtime.zh-CN.md)开始，选择单机 Docker、原生 Firecracker 或 Kubernetes。
 各安装指南都有验证和排错步骤。[运行时能力和测试平台（英文）](runtime-capabilities.md)列出了可选能力的适用条件。
 
+## 系统架构
+
+[阅读开发者架构指南](design.zh-CN.md)：从一次沙箱请求了解各组件的分工，并找到对应的 Rust crate。
+
 ## 参考与维护
 
-- [HTTP 接口（英文）](control.md#rest-surface) · [OpenAPI 描述](../spec/domain.openapi.json) · [系统架构（英文）](design.md)
+- [HTTP 接口（英文）](control.md#rest-surface) · [OpenAPI 描述](../spec/domain.openapi.json)
 - [开发与维护（英文）](development/README.md) · [GitHub Releases](https://github.com/mark0-cn/GoldenHoop/releases)

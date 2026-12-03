@@ -168,5 +168,6 @@ Sandbox cleanup: complete
 
 ## 参与贡献
 
+可以先读[系统架构](docs/design.zh-CN.md)，了解一次沙箱请求会经过哪些组件，以及对应的 Rust 源码在哪里。
 开发验证见[贡献指南（英文）](CONTRIBUTING.md)，漏洞请按[安全政策（英文）](SECURITY.md)私下报告。
 GoldenHoop 使用 Rust 开发，以 [Apache-2.0](LICENSE) 协议开源，提供独立的 API 和 SDK。
