@@ -11,7 +11,7 @@ from sync_docs import SOURCES, source_blocks_from_text
 
 
 CATALOG_PATH = Path(__file__).with_name("ci_cases.json")
-BATCHES = ("checks", "languages", "guest", "package", "installed")
+BATCHES = ("checks", "languages", "network", "gvisor", "guest", "package", "installed", "installed_gvisor")
 PHASES = {
     "weekly": {"runtime", "cluster", "weekly"},
     "release": {"runtime", "cluster", "release"},
@@ -24,6 +24,7 @@ PACKAGED_CLUSTER = {
 ROUTING_INPUTS = {
     ".github/workflows/stage-acceptance.yml", "scripts/ci_cases.json",
     "scripts/ci_plan.py", "scripts/ci_evidence.py", "scripts/ci_download_receipts.py", "scripts/ci_guest_assets.sh",
+    "scripts/ci_shared_binaries.py", "scripts/ci_fixture_images.sh",
     ".github/actions/setup-runsc/action.yml",
 }
 
@@ -34,9 +35,12 @@ def catalog():
     routes = {
         "checks": {"software", "runtime", "firecracker", "images", "volumes", "cluster", "installation"},
         "languages": {"runtime"},
+        "network": {"runtime"},
+        "gvisor": {"cluster"},
         "guest": {"guest"},
         "package": {"installation"},
         "installed": {"cluster", "installation", "volumes"},
+        "installed_gvisor": {"cluster"},
     }
     if len(ids) != len(rows) or any(row["action"] not in routes.get(row["batch"], ()) for row in rows):
         raise ValueError("CI case IDs must be unique and use a known action and runner group")
@@ -75,7 +79,7 @@ def pull_request(paths, base=None, head=None, *, repo=ROOT):
     if software == "docs":
         return software, lint, "pr", chosen
 
-    if any(p in ROUTING_INPUTS for p in paths):
+    if not ROUTING_INPUTS.isdisjoint(paths):
         return software, lint, "audit", chosen
 
     for path in paths:
@@ -200,7 +204,8 @@ def select(profile, requested=(), software="all"):
     if profile == "pr":
         requested = squash_overlap(requested)
         selected = [row for row in rows if row["case"] in requested]
-        if any(row["batch"] == "installed" for row in selected) and "kubernetes-package" not in requested:
+        if "kubernetes-package" not in requested and any(
+                row["batch"] in {"installed", "installed_gvisor"} for row in selected):
             selected.extend(row for row in rows if row["batch"] == "package")
         for row in selected:
             if row["case"] == "host-release":

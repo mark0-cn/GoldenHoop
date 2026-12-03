@@ -141,7 +141,8 @@ def software(kind):
         env = {**os.environ, "PYTHONPATH": str(ROOT / "sdk/python/src")}
         run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "sdk/python/tests", "-v", env=env)
     if kind in {"all", "python"}:
-        for check in ("test_ci_scope", "test_ci_plan", "test_ci_download_receipts", "test_m4_stage_report", "test_m5_stage_report",
+        for check in ("test_ci_scope", "test_ci_plan", "test_ci_download_receipts", "test_ci_shared_binaries",
+                      "test_m4_stage_report", "test_m5_stage_report",
                       "test_m6_stage_report", "test_m6_release", "test_release_pipeline"):
             run(sys.executable, "-B", f"tests/{check}.py", "-v")
 

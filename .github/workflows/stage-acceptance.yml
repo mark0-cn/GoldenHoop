@@ -43,6 +43,9 @@ jobs:
     outputs:
       profile: ${{ steps.plan.outputs.profile }}
       checks: ${{ steps.plan.outputs.checks }}
+      network: ${{ steps.plan.outputs.network }}
+      gvisor: ${{ steps.plan.outputs.gvisor }}
+      installed_gvisor: ${{ steps.plan.outputs.installed_gvisor }}
       languages: ${{ steps.plan.outputs.languages }}
       guest: ${{ steps.plan.outputs.guest }}
       package: ${{ steps.plan.outputs.package }}
@@ -124,6 +127,122 @@ jobs:
           case: ${{ matrix.id }}
           result: ${{ job.status }}
           profile: ${{ needs.plan.outputs.profile }}
+
+  network_build:
+    name: Build routed network test binaries
+    needs: plan
+    if: needs.plan.outputs.network != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      artifact-id: ${{ steps.build.outputs.artifact-id }}
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - &checkout-source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-shared-binaries
+        id: build
+        with:
+          mode: build
+          family: network
+
+  network:
+    name: ${{ matrix.id }}
+    needs: [plan, network_build]
+    if: needs.plan.outputs.network != '[]'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.timeout }}
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.network) }}
+    steps:
+      - *checkout-source
+      - uses: ./.github/actions/ci-shared-binaries
+        with:
+          mode: restore
+          family: network
+          artifact-id: ${{ needs.network_build.outputs.artifact-id }}
+          sha256: ${{ needs.network_build.outputs.sha256 }}
+      - uses: ./.github/actions/ci-runtime
+        with:
+          variant: ${{ matrix.variant }}
+          params: ${{ toJSON(matrix.params) }}
+          options: ${{ toJSON(matrix.options) }}
+      - &case-verdict
+        uses: ./.github/actions/ci-verdict
+        if: ${{ !cancelled() && needs.plan.outputs.profile != 'pr' }}
+        with:
+          case: ${{ matrix.id }}
+          result: ${{ job.status }}
+          profile: ${{ needs.plan.outputs.profile }}
+
+  gvisor_build:
+    name: Build gVisor integration test binaries
+    needs: plan
+    if: needs.plan.outputs.gvisor != '[]' || needs.plan.outputs.installed_gvisor != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      artifact-id: ${{ steps.build.outputs.artifact-id }}
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - *checkout-source
+      - uses: ./.github/actions/ci-shared-binaries
+        id: build
+        with:
+          mode: build
+          family: gvisor
+          source-tools: ${{ needs.plan.outputs.gvisor != '[]' }}
+
+  gvisor:
+    name: ${{ matrix.id }}
+    needs: [plan, gvisor_build]
+    if: needs.plan.outputs.gvisor != '[]'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.timeout }}
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.gvisor) }}
+    steps: &gvisor-steps
+      - *checkout-source
+      - uses: ./.github/actions/ci-shared-binaries
+        with:
+          mode: restore
+          family: gvisor
+          artifact-id: ${{ needs.gvisor_build.outputs.artifact-id }}
+          sha256: ${{ needs.gvisor_build.outputs.sha256 }}
+          source-tools: ${{ needs.plan.outputs.gvisor != '[]' }}
+      - uses: ./.github/actions/ci-cluster
+        with:
+          variant: ${{ matrix.variant }}
+          params: ${{ toJSON(matrix.params) }}
+          options: ${{ toJSON(matrix.options) }}
+      - *case-verdict
+
+  installed_gvisor:
+    name: ${{ matrix.id }}
+    needs: [plan, gvisor_build, package]
+    if: needs.plan.outputs.installed_gvisor != '[]'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.timeout }}
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.installed_gvisor) }}
+    steps: *gvisor-steps
 
   maven_seed:
     name: Prepare shared Maven dependencies
@@ -298,7 +417,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    needs: [plan, checks, maven_seed, languages, guest_assets, guest, package, installed]
+    needs: [plan, checks, network_build, network, gvisor_build, gvisor, installed_gvisor, maven_seed, languages, guest_assets, guest, package, installed]
     if: ${{ always() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 28

@@ -245,11 +245,14 @@ def report_jobs(rows, results, phase):
 
 def required_batches(rows, needs):
     expected = {row["batch"] for row in rows}
-    if "guest" in expected:
-        expected.add("guest_assets")
-    if "languages" in expected:
-        expected.add("maven_seed")
-    matrix = (*BATCHES, "guest_assets", "maven_seed")
+    consumers = {
+        "guest_assets": {"guest"},
+        "maven_seed": {"languages"},
+        "network_build": {"network"},
+        "gvisor_build": {"gvisor", "installed_gvisor"},
+    }
+    expected.update(producer for producer, batches in consumers.items() if batches & expected)
+    matrix = (*BATCHES, *consumers)
     return {batch: f"expected {status}, got {needs.get(batch, {}).get('result', 'missing')}"
             for batch in matrix
             if needs.get(batch, {}).get("result") != (status := "success" if batch in expected else "skipped")}

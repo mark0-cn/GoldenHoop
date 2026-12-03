@@ -11,7 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from ci_evidence import (case_results, cluster, github_json, list_run_pages, read_pages, release,
                          report_jobs, report_owners, required_batches, retry_artifacts, runtime, save, verdict_name)
-from ci_plan import ROOT, pull_request, select
+from ci_plan import BATCHES, ROOT, pull_request, select
 from sync_docs import SOURCES, source_blocks_from_text
 
 
@@ -19,6 +19,11 @@ class RoutingTest(unittest.TestCase):
     def plan(self, *paths, **revisions):
         software, _, profile, cases = pull_request(paths, **revisions)
         return select(profile, cases, software)
+
+    @staticmethod
+    def needs(*passed):
+        jobs = (*BATCHES, "guest_assets", "maven_seed", "network_build", "gvisor_build")
+        return {job: {"result": "success" if job in passed else "skipped"} for job in jobs}
 
     def test_docs_rust_and_python_do_not_start_unrelated_runners(self):
         self.assertEqual(self.plan("docs/quickstart.zh-CN.md", "docs/site/style.css", "README.md"), [])
@@ -97,8 +102,36 @@ class RoutingTest(unittest.TestCase):
         rows = self.plan("tests/kubernetes_installation_contract.py", "tests/firecracker_installed_upgrade_contract.py")
         self.assertEqual([row["id"] for row in rows if row["batch"] == "package"], ["kubernetes-package"])
         self.assertEqual({row["id"] for row in rows if row["batch"] == "installed"},
-                         {"installed-foundation", "installed-gvisor-lifecycle", "installed-gvisor-volumes",
-                          "installed-kata", "installed-firecracker", "native-upgrade"})
+                         {"installed-foundation", "installed-kata", "installed-firecracker", "native-upgrade"})
+        self.assertEqual({row["id"] for row in rows if row["batch"] == "installed_gvisor"},
+                         {"installed-gvisor-lifecycle", "installed-gvisor-volumes"})
+
+    def test_only_selected_binary_consumers_require_their_producer(self):
+        for case, jobs in (
+            ("network", {"network", "network_build", "checks"}),
+            ("network-creation", {"network", "network_build"}),
+            ("network-credentials", {"network", "network_build"}),
+            ("kubernetes-gvisor", {"gvisor", "gvisor_build"}),
+            ("installed-gvisor", {"installed_gvisor", "gvisor_build", "package"}),
+            ("installed-kata", {"installed", "package"}),
+        ):
+            with self.subTest(case=case):
+                rows = select("pr", [case])
+                needs = self.needs(*jobs)
+                self.assertFalse(required_batches(rows, needs))
+                for producer in ("network_build", "gvisor_build"):
+                    if producer in jobs:
+                        unavailable = {**needs, producer: {"result": "failure"}}
+                        self.assertEqual(required_batches(rows, unavailable).keys(), {producer})
+        for case in ("network", "network-creation", "network-credentials"):
+            pair = {row["options"]["runtime"] for row in select("pr", [case]) if row["batch"] == "network"}
+            self.assertEqual(pair, {"runc", "runsc"})
+
+    def test_shared_binary_recipe_changes_trigger_an_audit(self):
+        for path in (".github/actions/ci-shared-binaries/action.yml", "scripts/ci_fixture_images.sh",
+                     "scripts/ci_shared_binaries.py"):
+            with self.subTest(path=path):
+                self.assertEqual(pull_request([path])[2], "audit")
 
     def test_only_six_language_consumers_wait_for_maven(self):
         for cases, consumers in [(["agent-kernel"], set()), (["network"], set()),
@@ -110,8 +143,7 @@ class RoutingTest(unittest.TestCase):
         rows = select("audit")
         self.assertEqual({r["id"] for r in rows if r["batch"] == "languages"},
                          {"agent-runc", "agent-runsc", "artifacts-api"})
-        needs = {name: {"result": "success"} for name in
-                 ("checks", "languages", "guest_assets", "guest", "package", "installed", "maven_seed")}
+        needs = self.needs(*BATCHES, "guest_assets", "maven_seed", "network_build", "gvisor_build")
         self.assertFalse(required_batches(rows, needs))
         needs["maven_seed"]["result"] = "failure"
         needs["languages"]["result"] = "skipped"
@@ -123,7 +155,7 @@ class RoutingTest(unittest.TestCase):
         self.assertLessEqual({row["id"] for row in select("release")}, cases)
         self.assertIn("sqlite-upgrade", cases)
         self.assertFalse({"deploy", "publish"} & {row["action"] for row in rows})
-        self.assertFalse(any(row["batch"] in {"package", "installed"} for row in select("weekly")))
+        self.assertFalse(any(row["batch"] in {"package", "installed", "installed_gvisor"} for row in select("weekly")))
 
     def test_audit_resolves_every_required_release_report_group(self):
         rows = select("audit")
@@ -136,10 +168,7 @@ class RoutingTest(unittest.TestCase):
 
     def test_required_unsupported_or_skipped_group_does_not_pass(self):
         rows = self.plan("tests/firecracker_template_startup_contract.py")
-        needs = {name: {"result": result}
-                 for name, result in [("checks", "success"), ("languages", "skipped"), ("maven_seed", "skipped"),
-                                      ("guest_assets", "success"),
-                                      ("guest", "skipped"), ("package", "skipped"), ("installed", "skipped")]}
+        needs = self.needs("checks", "guest_assets")
         self.assertEqual(required_batches(rows, needs).keys(), {"guest"})
 
 

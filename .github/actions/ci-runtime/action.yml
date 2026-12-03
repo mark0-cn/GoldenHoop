@@ -27,14 +27,6 @@ runs:
       run: |
         printf '%s=%s\n'  \
           'VALIDATE_WORKSPACE' "$VALIDATE_WORKSPACE" >> "$GITHUB_ENV"
-    - name: Set inputs for network-contract-routed-ipv4
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' }}
-      shell: bash
-      env:
-        VALIDATE_WORKSPACE: '0'
-      run: |
-        printf '%s=%s\n'  \
-          'VALIDATE_WORKSPACE' "$VALIDATE_WORKSPACE" >> "$GITHUB_ENV"
     - name: Validate focused contract selection
       if: ${{ inputs.variant == 'network-contract-routed-ipv4' }}
       shell: bash
@@ -88,41 +80,11 @@ runs:
         GOLDENHOOP_TEST_BACKEND_DIAGNOSTICS: '1'
       run: cargo run --locked --quiet -p goldenhoop-docker --example isolated_probe
       shell: bash
-    - name: Restore exact focused credential prerequisite images
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (fromJSON(inputs.params).credential_only) }}
-      id: network-contract-routed-ipv4-credential-images
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
-      with:
-        path: .test-work/credential-prerequisites.tar
-        key: ${{ runner.os }}-${{ runner.arch }}-credential-prerequisites-v1-${{ hashFiles('.dockerignore', 'Cargo.toml', 'Cargo.lock', 'crates/**',
-          'images/agent/Dockerfile', 'tests/fixtures/network.Dockerfile') }}
-    - name: Load the exact cached prerequisite images
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (fromJSON(inputs.params).credential_only && steps.network-contract-routed-ipv4-credential-images.outputs.cache-hit
-        == 'true') }}
-      run: docker load --input .test-work/credential-prerequisites.tar
+    - name: Load the shared agent, egress and network fixture images
+      if: inputs.variant == 'network-contract-routed-ipv4'
+      id: network-images
+      run: bash scripts/ci_fixture_images.sh load network
       shell: bash
-    - name: Build the actual agent base and public network fixture
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).credential_only || steps.network-contract-routed-ipv4-credential-images.outputs.cache-hit
-        != 'true') }}
-      run: |
-        docker build --build-arg VALIDATE_WORKSPACE --label dev.goldenhoop.build=network-prototype -f images/agent/Dockerfile -t goldenhoop-agent:test .
-        docker build --build-arg VALIDATE_WORKSPACE --target host-egress -f images/agent/Dockerfile -t goldenhoop-egress:test .
-        docker build -f tests/fixtures/network.Dockerfile -t goldenhoop-network-fixture:test .
-      shell: bash
-    - name: Export verified focused prerequisites before functional tests
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (fromJSON(inputs.params).credential_only && steps.network-contract-routed-ipv4-credential-images.outputs.cache-hit
-        != 'true') }}
-      run: |
-        mkdir -p .test-work
-        docker save --output .test-work/credential-prerequisites.tar goldenhoop-agent:test goldenhoop-egress:test goldenhoop-network-fixture:test
-      shell: bash
-    - name: Save exact focused prerequisites independently of functional results
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (fromJSON(inputs.params).credential_only && steps.network-contract-routed-ipv4-credential-images.outputs.cache-hit
-        != 'true') }}
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-      with:
-        path: .test-work/credential-prerequisites.tar
-        key: ${{ steps.network-contract-routed-ipv4-credential-images.outputs.cache-primary-key }}
     - name: Set inputs for storage-contract-s3
       if: ${{ inputs.variant == 'storage-contract-s3' }}
       shell: bash
@@ -150,7 +112,7 @@ runs:
           'VALIDATE_WORKSPACE' "$VALIDATE_WORKSPACE" \
           'CARGO_BUILD_JOBS' "$CARGO_BUILD_JOBS" >> "$GITHUB_ENV"
     - uses: ./.github/actions/setup-rust
-      if: ${{ contains(fromJSON('["network-contract-host-netfilter","network-contract-routed-ipv4","storage-contract-s3","storage-contract-api-s3","storage-contract-postgres-s3-recovery"]'),
+      if: ${{ contains(fromJSON('["network-contract-host-netfilter","storage-contract-s3","storage-contract-api-s3","storage-contract-postgres-s3-recovery"]'),
         inputs.variant) }}
       with:
         cache-profile: debug
@@ -386,14 +348,6 @@ runs:
       with:
         name: network-prerequisites
         path: evidence/
-    - name: Build the production driver bootstrap and recovery contract
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' }}
-      run: |
-        cargo build --locked -p goldenhoop-control --bin goldenhoopd --example network_allocation --example network_policy
-        cargo build --locked -p goldenhoop-egress --example quarantine_readback
-        cargo build --locked -p goldenhoop-cli
-        cargo build --locked -p goldenhoop-client --example credential_contract
-      shell: bash
     - name: Verify guarded source, DNS, destination binding and owned worker collection
       if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
         }}
@@ -500,6 +454,8 @@ runs:
     - name: Verify owned containers and networks are absent
       if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (always()) }}
       shell: bash
+      env:
+        IMAGES_LOADED: ${{ steps.network-images.outcome == 'success' }}
       run: |
         set -euo pipefail
         test -z "$(docker ps -a --filter label=dev.goldenhoop.test=credential-broker-fixture --format '{{.ID}}')"
@@ -510,12 +466,13 @@ runs:
         test -z "$remaining"
         remaining=$(docker network ls --filter label=dev.goldenhoop.test=network-contract --format '{{.ID}}')
         test -z "$remaining"
-        if docker image inspect goldenhoop-network-fixture:test >/dev/null 2>&1; then
+        if [[ "$IMAGES_LOADED" == true ]]; then
           label=$(docker image inspect goldenhoop-network-fixture:test --format '{{index .Config.Labels "dev.goldenhoop.fixture"}}')
           test "$label" = network-interop
           remaining=$(docker ps -a --filter ancestor=goldenhoop-network-fixture:test --format '{{.ID}}')
           test -z "$remaining"
-          docker image rm --no-prune goldenhoop-network-fixture:test
+          test "$(docker image inspect goldenhoop-egress:test --format '{{index .Config.Labels "dev.goldenhoop.egress"}}')" = host-netfilter
+          test -z "$(docker ps -a --filter ancestor=goldenhoop-egress:test --format '{{.ID}}')"
         fi
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (always()) }}
@@ -523,7 +480,7 @@ runs:
         name: network-ipv4-${{ fromJSON(inputs.options).runtime }}
         path: evidence/
     - name: Collect the disposable host controller image
-      if: ${{ contains(fromJSON('["network-contract-host-netfilter","network-contract-routed-ipv4"]'), inputs.variant) && (always()) }}
+      if: always() && inputs.variant == 'network-contract-host-netfilter'
       shell: bash
       run: |
         set -euo pipefail
@@ -532,6 +489,10 @@ runs:
           test -z "$(docker ps -a --filter ancestor=goldenhoop-egress:test --format '{{.ID}}')"
           docker image rm --no-prune goldenhoop-egress:test
         fi
+    - name: Remove the imported network fixture images
+      if: always() && inputs.variant == 'network-contract-routed-ipv4'
+      run: bash scripts/ci_fixture_images.sh clean network
+      shell: bash
     - run: cargo build --locked -p goldenhoop-artifacts --example s3_contract
       if: ${{ inputs.variant == 'storage-contract-s3' }}
       shell: bash
