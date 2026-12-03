@@ -76,7 +76,8 @@ def main():
     # Auto-merge may land between the gate finishing and GitHub finalizing the run.
     for delay in (2, 4, 8, 16, 0):
         try:
-            print(verify(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"]))
+            revision = sys.argv[1] if len(sys.argv) == 2 else os.environ["GITHUB_SHA"]
+            print(verify(os.environ["GITHUB_REPOSITORY"], revision))
             return
         except Pending as error:
             if not delay:

@@ -147,6 +147,12 @@ pre { tab-size: 4; }
 .prose li + li { margin-top: .25rem; }
 .prose ul, .prose ol { padding-inline-start: 1.55rem; }
 .table-scroll { max-width: 100%; overflow-x: auto; }
+.perf-trends { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem,100%),1fr)); gap: .7rem; }
+.perf-trend { margin: 0 0 .9rem; padding: .75rem; border: 1px solid var(--line); border-radius: .45rem; }
+.perf-trend figcaption { font-size: .9rem; font-weight: 650; }
+.perf-trend svg { display: block; width: 100%; fill: #17644a; }
+.perf-trend line { stroke: #17644a; stroke-width: 2; }
+.perf-trend path { stroke: var(--line); fill: none; }
 .prose table { border-collapse: collapse; font-size: .93rem; }
 .prose th, .prose td { text-align: start; padding: .65rem .75rem; border: 1px solid var(--line); vertical-align: top; }
 .prose th { color: var(--ink); background: #eaf0e7; }

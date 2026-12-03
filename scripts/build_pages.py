@@ -9,6 +9,7 @@ from html import escape, unescape
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
+from benchmark_report import dashboard, read_history, verified_graphs
 from markdown import Markdown
 from markdown.treeprocessors import Treeprocessor
 from pygments.lexers.python import PythonLexer
@@ -138,6 +139,7 @@ def doc_navigation(page, chinese):
             (localized_doc("examples", True), "场景示例", ""),
             (Path("docs/control.html"), "API 参考（英文）", "rest-surface"),
             (localized_doc("design", True), "系统架构", ""),
+            (localized_doc("performance", True), "性能基准", ""),
             (Path("docs/development/index.html"), "开发与维护（英文）", ""),
         ]
     else:
@@ -149,6 +151,7 @@ def doc_navigation(page, chinese):
             (localized_doc("examples", False), "Examples", ""),
             (Path("docs/control.html"), "API reference", "rest-surface"),
             (localized_doc("design", False), "Architecture", ""),
+            (localized_doc("performance", False), "Performance", ""),
             (Path("docs/development/index.html"), "Development", ""),
         ]
     title = "文档导航" if chinese else "Documentation navigation"
@@ -273,7 +276,7 @@ def outline(nodes):
     return f"<ul>{links}</ul>"
 
 
-def document(source, page, routes):
+def document(source, page, routes, history=(), graphs=None):
     chinese = source.name.endswith(".zh-CN.md")
     sibling = source.with_name(source.name.replace(".zh-CN.md", ".md") if chinese else source.stem + ".zh-CN.md")
     md = Markdown(
@@ -302,6 +305,8 @@ def document(source, page, routes):
         caption = "在 GitHub 上查看关系图" if chinese else "View the rendered diagram on GitHub"
         article = article.replace(diagram, f'<p><a href="{diagram_url}">{caption}</a></p>\n{diagram}')
     article = CODE.sub(lambda match: code_block(match[2], match[1], chinese), article)
+    if source in (DOCS / "performance.md", DOCS / "performance.zh-CN.md"):
+        article = article.replace("<!-- benchmark-results -->", dashboard(history, chinese, graphs or {}))
     table_label = "可横向滚动的表格" if chinese else "Scrollable table"
     article = article.replace("<table>", f'<div class="table-scroll" role="region" aria-label="{table_label}" tabindex="0"><table>')
     article = article.replace("</table>", "</table></div>")
@@ -372,7 +377,7 @@ def homepage(chinese, page, blocks, routes):
     return layout(page, title, body, chinese, Path("index.html" if chinese else "zh/index.html"), routes, home=True)
 
 
-def build(output):
+def build(output, benchmark_history=None):
     output = output.resolve()
     if output.is_relative_to(DOCS) or (output.exists() and (not output.is_dir() or any(output.iterdir()))):
         raise ValueError("use a new or empty output directory outside the documentation sources")
@@ -384,7 +389,9 @@ def build(output):
         ROOT / "README.zh-CN.md": Path("zh/index.html"),
         **{source: target for source, (target, _) in assets.items()},
     })
-    files = {routes[source]: document(source, routes[source], routes) for source in sources}
+    history = read_history(benchmark_history)
+    graphs = verified_graphs(*history[0]) if history else {}
+    files = {routes[source]: document(source, routes[source], routes, history, graphs) for source in sources}
     blocks = source_blocks(ROOT)
     for chinese in (False, True):
         page = Path("zh/index.html" if chinese else "index.html")
@@ -400,13 +407,21 @@ def build(output):
         # Preserve stable URLs for cached pages, direct asset links and the CSS logo.
         if dest != ASSETS[source]:
             (output / ASSETS[source]).write_bytes(data)
+    if graphs:
+        latest = history[0][0]
+        dest = output / "assets" / "benchmarks" / f'{latest["run_id"]}-{latest["run_attempt"]}'
+        dest.mkdir(parents=True)
+        for role, svg in graphs.items():
+            (dest / f"{role}.svg").write_bytes(svg)
     print(f"Built {len(sources)} guides and two home pages in {output}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path, help="new or empty output directory")
+    parser.add_argument("--benchmark-history", type=Path, help="verified manual baseline artifact directories")
     try:
-        build(parser.parse_args().output)
+        args = parser.parse_args()
+        build(args.output, args.benchmark_history)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
