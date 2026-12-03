@@ -21,6 +21,7 @@ HEADER = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
 HTML_ANCHOR = re.compile(r'<a[^>]*\b(?:name|id)=["\x27]([^"\x27]+)')
 FENCE = re.compile(r"^\s*(\x60{3,}|~{3,})(.*)$")
 PAGES_TOOLS = {"scripts/build_pages.py", "scripts/sync_docs.py", "scripts/verify_pages_gate.py",
+               "scripts/benchmark_history.py", "scripts/benchmark_report.py", "scripts/build_checked_pages.sh",
                "scripts/pages-requirements.txt", "tests/test_pages.py", "tests/test_pages_gate.py"}
 PAGES_INPUTS = PAGES_TOOLS | {"README.md", "README.zh-CN.md", "spec/domain.openapi.json",
                               ".github/workflows/ci.yml"}

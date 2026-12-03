@@ -10,6 +10,12 @@ inputs:
   options:
     description: Matrix parameters in JSON
     default: '{}'
+  manual-mode:
+    description: Manual performance workload (empty runs the existing installation contract)
+    default: ''
+  manual-profile:
+    description: Optional scenario to replay after the manual measurement
+    default: 'off'
 runs:
   using: composite
   steps:
@@ -141,7 +147,7 @@ runs:
       if: ${{ contains(fromJSON('["single-host-install-installed","single-host-install-published","firecracker-install-namespace","sqlite-upgrade-preflight"]'),
         inputs.variant) }}
       with:
-        cache-profile: ${{ inputs.variant != 'single-host-install-published' && 'release' || '' }}
+        cache-profile: ${{ inputs.manual-mode != '' && 'bench-symbols' || inputs.variant != 'single-host-install-published' && 'release' || '' }}
     - name: Prepare the native compiler for static guest dependencies
       if: ${{ inputs.variant == 'kubernetes-package' }}
       shell: bash
@@ -234,10 +240,14 @@ runs:
     - name: Build and package the exact candidate
       if: ${{ inputs.variant == 'single-host-install-installed' }}
       shell: bash
+      env:
+        MANUAL_MODE: ${{ inputs.manual-mode }}
       run: |
         set -euo pipefail
         umask 022
-        cargo clippy --locked -p goldenhoop-control --all-targets -- -D warnings
+        if [[ -z "$MANUAL_MODE" ]]; then
+          cargo clippy --locked -p goldenhoop-control --all-targets -- -D warnings
+        fi
         cargo build --locked --release -p goldenhoop-control --bin goldenhoopd -p goldenhoop-cli --bin goldenhoop
         test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
         scratch=$(mktemp -d "$RUNNER_TEMP/gh-m6-host.XXXXXXXX")
@@ -320,8 +330,29 @@ runs:
         build-args: VALIDATE_WORKSPACE=0
         cache-from: type=gha,scope=goldenhoop-m6-host-agent
         cache-to: type=gha,scope=goldenhoop-m6-host-agent,mode=max,timeout=2m,ignore-error=true
+    - name: Measure the installed host and optionally replay one workload under perf
+      if: inputs.variant == 'single-host-install-installed' && inputs.manual-mode != '' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+      shell: bash
+      env:
+        MODE: ${{ inputs.manual-mode }}
+        PROFILE: ${{ inputs.manual-profile }}
+      run: |
+        set -euo pipefail
+        if [[ "$PROFILE" != off ]] && ! perf version >/dev/null 2>&1; then
+          # Measurement must still run on hosts without matching kernel tools.
+          sudo -n timeout 120 apt-get install -y --no-install-recommends "linux-tools-$(uname -r)" ||
+            echo "::warning::Could not install matching perf tools. The report will record profiler availability."
+        fi
+        mkdir -p evidence/manual-benchmark
+        sudo -n env RUNNER_TEMP="$RUNNER_TEMP" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+          GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+          python3 -B tests/single_host_install_contract.py --bundle "$GH_HOST_SCRATCH/verified" \
+          --source-commit "$GITHUB_SHA" --image "$GH_HOST_IMAGE" --owner "$GH_HOST_OWNER" \
+          --runsc-bin "$GH_HOST_SCRATCH/runsc-release/runsc" --manual-mode "$MODE" --manual-profile "$PROFILE" \
+          --manual-output "$PWD/evidence/manual-benchmark" --output "$PWD/evidence/single-host-install.json" \
+          --runner-image "${ImageOS:-}" --runner-image-version "${ImageVersion:-}"
     - name: Require actual installation, authentication, recovery and collection
-      if: ${{ inputs.variant == 'single-host-install-installed' && (!fromJSON(inputs.params).installed_upgrade || fromJSON(inputs.params).release_acceptance)
+      if: ${{ inputs.variant == 'single-host-install-installed' && inputs.manual-mode == '' && (!fromJSON(inputs.params).installed_upgrade || fromJSON(inputs.params).release_acceptance)
         }}
       id: single-host-install-installed-exercise
       shell: bash
@@ -447,7 +478,7 @@ runs:
         path: evidence/single-host-version-upgrade.json
         if-no-files-found: error
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-      if: ${{ inputs.variant == 'single-host-install-installed' && (success()) }}
+      if: ${{ inputs.variant == 'single-host-install-installed' && inputs.manual-mode == '' && success() }}
       with:
         name: goldenhoop-host-linux-amd64-candidate
         path: evidence/goldenhoop-host-linux-amd64.tar.gz*

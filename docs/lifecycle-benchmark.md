@@ -1,5 +1,7 @@
 # Installed gVisor lifecycle benchmark
 
+For manual load tests and historical results, see the [performance dashboard](performance.md).
+
 The single-host installation workflow builds and verifies the candidate
 archive, installs its API and worker as systemd services, and runs the
 [installation contract](single-host-installation.md). It then benchmarks

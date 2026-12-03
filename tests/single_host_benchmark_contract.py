@@ -52,7 +52,7 @@ def engine_usage(identity):
     return values
 
 
-def measure_one(install, ordinal):
+def measure_one(install, ordinal, *, collect_stats=True, work=None):
     row = dict(ordinal=ordinal, result='failed', cleanup='unknown', phase='create_ack')
     monotonic = row['latency_ms'] = {}
     original = route = sid = None
@@ -79,6 +79,8 @@ def measure_one(install, ordinal):
         location = files + '?path=benchmark.bin'
         assert base64.b64decode(install.request('GET', location)['data_base64'], validate=True) == nonce
         put(monotonic, 'verified_agent_ready_ms', start)
+        if not collect_stats:
+            row['_ready_ns'] = monotonic_ns()
         original = row['runtime_identity'] = install.runtime(sid)
         original['start_ticks'] = process_start(original['pid'])
         assert original['start_ticks'] and original['runtime'] == 'runsc'
@@ -86,17 +88,21 @@ def measure_one(install, ordinal):
                                                memory_bytes=RESOURCES['memory_bytes'], pids=RESOURCES['pids'])
         row['phase'] = 'command_completion'
         command_start = monotonic_ns()
-        execution = install.request('POST', route + '/commands', status=202, key=str(uuid4()), body={
-            'argv': ['python3', '-c', PAYLOAD, nonce.hex()], 'timeout_seconds': COMMAND_SECONDS,
-        })
-        result = install.poll('/v1/executions/' + execution['id'], lambda item: item['state'] == 'succeeded',
-                              'benchmark command did not succeed')
-        put(monotonic, 'command_complete_ms', command_start)
-        assert result['exit_code'] == 0 and result['cleanup'] == 'complete' and not result['output_truncated']
-        assert base64.b64decode(install.request('GET', location)['data_base64'], validate=True) == b'complete:' + nonce
-        row['execution_id'] = str(UUID(execution['id']))
-        row['phase'] = 'resource_usage'
-        row['engine_stats_after_command'] = engine_usage(original['container_id'])
+        if work is None:
+            execution = install.request('POST', route + '/commands', status=202, key=str(uuid4()), body={
+                'argv': ['python3', '-c', PAYLOAD, nonce.hex()], 'timeout_seconds': COMMAND_SECONDS,
+            })
+            result = install.poll('/v1/executions/' + execution['id'], lambda item: item['state'] == 'succeeded',
+                                  'benchmark command did not succeed')
+            put(monotonic, 'command_complete_ms', command_start)
+            assert result['exit_code'] == 0 and result['cleanup'] == 'complete' and not result['output_truncated']
+            assert base64.b64decode(install.request('GET', location)['data_base64'], validate=True) == b'complete:' + nonce
+            row['execution_id'] = str(UUID(execution['id']))
+        else:
+            work(install, route, row, start)
+        if collect_stats:
+            row['phase'] = 'resource_usage'
+            row['engine_stats_after_command'] = engine_usage(original['container_id'])
         row['phase'] = 'collection'
     except Exception as error:
         row['error'] = f'{type(error).__name__}: {error}'.replace(install.token, '[redacted]')[:2000]
@@ -112,7 +118,8 @@ def measure_one(install, ordinal):
                 row['cleanup'] = 'complete'
             except Exception as error:
                 row['cleanup_error'] = f'{type(error).__name__}: {error}'.replace(install.token, '[redacted]')[:2000]
-        if row['cleanup'] == 'complete' and 'error' not in row and set(monotonic) == set(METRICS):
+        complete = set(monotonic) == set(METRICS) if work is None else set(METRICS).issubset(monotonic)
+        if row['cleanup'] == 'complete' and 'error' not in row and complete:
             row.update(result='passed', phase='complete')
     return row
 
