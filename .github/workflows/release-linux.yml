@@ -181,13 +181,20 @@ jobs:
         run: |
           python3 -B tests/m6_release.py inspect --stage-run "$RELEASE_STAGE_RUN" \
             --incoming "$GH_RELEASE_ROOT/incoming" --index "$GH_RELEASE_ROOT/index.json" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          artifact-ids: ${{ steps.inspect.outputs.download_ids }}
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: ${{ inputs.stage_run }}
-          path: ${{ steps.directory.outputs.path }}/incoming
+      - name: Download every selected archive from the acceptance run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_STAGE_RUN: ${{ inputs.stage_run }}
+          CI_ARTIFACT_IDS: ${{ steps.inspect.outputs.download_ids }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Use the downloader from the approving main commit, including when resuming an older candidate.
+          git switch --detach "$GITHUB_SHA"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_STAGE_RUN/artifacts?per_page=100" > "$GH_RELEASE_ROOT/artifacts.json"
+          CI_EVIDENCE_DIR="$GH_RELEASE_ROOT" GITHUB_RUN_ID="$RELEASE_STAGE_RUN" python3 -B scripts/ci_download_receipts.py
+          mv -- "$GH_RELEASE_ROOT"/receipts/* "$GH_RELEASE_ROOT/incoming/"
+          git switch --detach "$RELEASE_REVISION"
       - name: Verify the report, archive members, benchmark and release notes
         id: prepare
         env:
