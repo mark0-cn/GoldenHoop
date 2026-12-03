@@ -11,7 +11,7 @@ from sync_docs import SOURCES, source_blocks_from_text
 
 
 CATALOG_PATH = Path(__file__).with_name("ci_cases.json")
-BATCHES = ("checks", "guest", "package", "installed")
+BATCHES = ("checks", "languages", "guest", "package", "installed")
 PHASES = {
     "weekly": {"runtime", "cluster", "weekly"},
     "release": {"runtime", "cluster", "release"},
@@ -23,7 +23,7 @@ PACKAGED_CLUSTER = {
 }
 ROUTING_INPUTS = {
     ".github/workflows/stage-acceptance.yml", "scripts/ci_cases.json",
-    "scripts/ci_plan.py", "scripts/ci_evidence.py", "scripts/ci_guest_assets.sh",
+    "scripts/ci_plan.py", "scripts/ci_evidence.py", "scripts/ci_download_receipts.py", "scripts/ci_guest_assets.sh",
     ".github/actions/setup-runsc/action.yml",
 }
 
@@ -33,6 +33,7 @@ def catalog():
     ids = {row["id"] for row in rows}
     routes = {
         "checks": {"software", "runtime", "firecracker", "images", "volumes", "cluster", "installation"},
+        "languages": {"runtime"},
         "guest": {"guest"},
         "package": {"installation"},
         "installed": {"cluster", "installation", "volumes"},

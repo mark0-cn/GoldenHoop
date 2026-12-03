@@ -68,35 +68,12 @@ runs:
           'PREVIOUS_MANAGER_SOURCE' "$PREVIOUS_MANAGER_SOURCE" \
           'M4_TEST_SCOPE' "$M4_TEST_SCOPE" >> "$GITHUB_ENV"
     - uses: ./.github/actions/setup-rust
-    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      if: ${{ contains(fromJSON('["volume-format-parent","native-volumes","native-volume-aliases"]'), inputs.variant) }}
       with:
-        cache-on-failure: true
-    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      if: ${{ inputs.variant == 'firecracker-native-volumes' }}
-      with:
-        cache-on-failure: true
-        cache-workspace-crates: true
-        key: native-volume-workspace-v1
+        cache-profile: release
     - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
       with:
         python-version: '3.11'
-    - name: Install actual isolation runtime on this disposable runner
-      if: ${{ contains(fromJSON('["volume-format-parent","native-volumes","native-volume-aliases"]'), inputs.variant) }}
-      run: |
-        set -euo pipefail
-        scratch_dir=$(mktemp -d)
-        trap 'rm -rf "$scratch_dir"' EXIT
-        release_base="https://storage.googleapis.com/gvisor/releases/release/latest/$(uname -m)"
-        cd "$scratch_dir"
-        curl --fail --location --retry 3 "$release_base/gvisor.tar.zstd" -o gvisor.tar.zstd
-        curl --fail --location --retry 3 "$release_base/gvisor.tar.zstd.sha512" -o gvisor.tar.zstd.sha512
-        sha512sum -c gvisor.tar.zstd.sha512
-        sudo tar --zstd -xf gvisor.tar.zstd -C /usr/local/bin
-        sudo /usr/local/bin/runsc install
-        sudo systemctl reload docker
-        runsc --version
-      shell: bash
+    - uses: ./.github/actions/setup-runsc
     - name: Build original trusted Rust parent contract
       if: ${{ inputs.variant == 'volume-format-parent' }}
       run: cargo build --locked --release -p goldenhoop-images --example volume_format_parent
@@ -269,9 +246,6 @@ runs:
           test -r "$1/tests/firecracker_native_volume_contract.py"
           test -r "$1/packaging/systemd/goldenhoop-firecracker@.service"
         ' fixture "$checkout"
-    - name: Install the actual isolated volume formatter runtime
-      if: ${{ inputs.variant == 'firecracker-native-volumes' }}
-      uses: ./.github/actions/setup-runsc
     - name: Build the original format 1 volume producer
       if: ${{ inputs.variant == 'firecracker-native-volumes' && (env.M4_TEST_SCOPE == 'full') }}
       run: |

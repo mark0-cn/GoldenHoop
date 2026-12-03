@@ -116,8 +116,8 @@ runs:
           'M4_BUILDER' "$M4_BUILDER" \
           'M4_CGROUP_BUILD' "$M4_CGROUP_BUILD" >> "$GITHUB_ENV"
     - uses: ./.github/actions/setup-rust
-    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      if: ${{ inputs.variant == 'firecracker-prerequisites' }}
+      with:
+        cache-profile: ${{ inputs.variant == 'firecracker-prerequisites' && 'debug' || 'release' }}
     - name: Build the actual Rust KVM probe
       if: ${{ inputs.variant == 'firecracker-prerequisites' }}
       run: cargo build --locked -p goldenhoop-firecracker
@@ -133,11 +133,6 @@ runs:
         name: firecracker-prerequisites
         path: evidence/*.json
         if-no-files-found: error
-    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      if: ${{ contains(fromJSON('["firecracker-continuation","firecracker-agent-tasks","firecracker-managed-restore","firecracker-restore-cut","firecracker-memory-public","firecracker-image-placement"]'),
-        inputs.variant) }}
-      with:
-        cache-on-failure: true
     - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
       if: ${{ contains(fromJSON('["firecracker-continuation","firecracker-agent-tasks","firecracker-managed-restore","firecracker-restore-cut","firecracker-memory-public","firecracker-image-placement"]'),
         inputs.variant) }}

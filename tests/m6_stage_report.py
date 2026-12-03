@@ -366,7 +366,7 @@ def verify_native(key, receipt, archive, revision):
                 "native original backing or installation identity is incomplete")
 
 
-def verify(repo, revision, receipts, jobs, download, run_id, attempt):
+def verify(repo, revision, receipts, jobs, download, run_id, attempt, *, distribution_attempt=None):
     require(GIT_SHA.fullmatch(revision) and re.fullmatch(r"[1-9][0-9]*", run_id)
             and re.fullmatch(r"[1-9][0-9]*", attempt), "invalid release revision or Actions identity")
     actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True, timeout=30).strip()
@@ -442,7 +442,9 @@ def verify(repo, revision, receipts, jobs, download, run_id, attempt):
 
         try:
             root = receipts / ARTIFACT
-            read_receipt(root, version, revision, run_id, attempt, archives[HOST].sha256)
+            # A PR audit can retain a host-release job from an earlier attempt of
+            # this run. The distribution receipt must still match its producer.
+            read_receipt(root, version, revision, run_id, distribution_attempt or attempt, archives[HOST].sha256)
             result["distribution_sha256"] = disk_sha(root / RECEIPT)
         except (KeyError, TypeError, ValueError, OSError) as error:
             failed.append(f"release distribution: {error}")

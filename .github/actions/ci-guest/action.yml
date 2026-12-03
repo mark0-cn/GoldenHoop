@@ -4,16 +4,29 @@ inputs:
   case:
     description: Guest case from the CI plan
     required: true
+  artifact-id:
+    description: Immutable artifact ID from the successful guest build
+    required: true
 runs:
   using: composite
   steps:
     - name: Allocate an owned working directory
       id: directory
       shell: bash
-      run: bash scripts/ci_guest_assets.sh directory
+      env:
+        ARTIFACT_ID: ${{ inputs.artifact-id }}
+      run: |
+        set -euo pipefail
+        [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+        [[ "$CI_GUEST_OWNER" =~ ^"${GITHUB_RUN_ID}"-([1-9][0-9]*)$ ]]
+        (( BASH_REMATCH[1] <= GITHUB_RUN_ATTEMPT ))
+        bash scripts/ci_guest_assets.sh directory
     - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
       with:
-        name: ci-guest-assets-${{ github.run_attempt }}
+        artifact-ids: ${{ inputs.artifact-id }}
+        github-token: ${{ github.token }}
+        run-id: ${{ github.run_id }}
+        merge-multiple: true
         path: ${{ steps.directory.outputs.path }}
     - name: Load the verified assets for this commit
       shell: bash
@@ -40,13 +53,14 @@ runs:
           *) exit 2 ;;
         esac
         sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py \
+          --shared-upstream "$CI_GUEST_DIR/upstream" \
           --public-contract "--$CASE-contract" --images-binary "$PWD/target/release/goldenhoop-images" \
           --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" \
           --control "$PWD/target/release/goldenhoopd" --cli "$PWD/target/release/goldenhoop" \
           --image "$CI_GUEST_IMAGE" --owner "$CI_GUEST_OWNER" --builder-image "$CI_INSPECTOR_IMAGE" \
           --builder-owner "$CI_GUEST_OWNER" --output "$PWD/evidence/firecracker-$CASE.json"
     - name: Collect owned inspection fixtures
-      if: always()
+      if: always() && steps.directory.outcome == 'success'
       shell: python
       run: |
         import json, os, subprocess
@@ -61,7 +75,7 @@ runs:
             subprocess.run(["docker", "rm", cid], check=True)
         assert not subprocess.check_output(["docker", "ps", "-aq", *filters]).strip()
     - name: Remove the loaded images and scratch files
-      if: always()
+      if: always() && steps.directory.outcome == 'success'
       shell: bash
       run: bash scripts/ci_guest_assets.sh clean
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

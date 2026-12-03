@@ -1,0 +1,59 @@
+name: Get a verified CI tool
+description: Reuse an immutable upstream download and verify its pinned digest before use
+inputs:
+  tool:
+    description: kind, gvisor or cni
+    required: true
+outputs:
+  path:
+    description: Verified file on this runner
+    value: ${{ steps.pin.outputs.path }}
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: bash
+      env:
+        TOOL: ${{ inputs.tool }}
+      run: |
+        set -euo pipefail
+        read -r url algorithm digest < <(awk -v t="$TOOL" -v a="$RUNNER_ARCH" '$1 == t && $2 == a {print $3,$4,$5}' "$GITHUB_ACTION_PATH/pins.txt")
+        [[ "$RUNNER_OS" == Linux && "$url" == https://* ]]
+        folder="$RUNNER_TEMP/goldenhoop-ci-tools/$TOOL"
+        mkdir -p "$folder"
+        printf 'path=%s\nurl=%s\nalgorithm=%s\ndigest=%s\n' "$folder/archive" "$url" "$algorithm" "$digest" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      id: cache
+      continue-on-error: true
+      with:
+        path: ${{ steps.pin.outputs.path }}
+        key: goldenhoop-tool-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.tool }}-${{ steps.pin.outputs.digest }}
+    - name: Verify the restored file or fetch the pinned release
+      shell: bash
+      env:
+        FILE: ${{ steps.pin.outputs.path }}
+        URL: ${{ steps.pin.outputs.url }}
+        ALGORITHM: ${{ steps.pin.outputs.algorithm }}
+        DIGEST: ${{ steps.pin.outputs.digest }}
+        HIT: ${{ steps.cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        verify() {
+          [[ -f "$1" && ! -L "$1" ]] &&
+            printf '%s  %s\n' "$DIGEST" "$1" | "${ALGORITHM}sum" --strict --check
+        }
+        if [[ "$HIT" == true ]]; then
+          if verify "$FILE"; then exit 0; fi
+          echo "::warning::Cached tool failed verification; fetching the pinned release."
+        fi
+        tmp=$(mktemp "${FILE}.XXXXXXXX")
+        trap 'rm -f -- "$tmp"' EXIT
+        curl --fail --silent --show-error --location --retry 2 --max-time 180 "$URL" -o "$tmp"
+        verify "$tmp"
+        mv -T -- "$tmp" "$FILE"
+    - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      if: steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-primary-key != ''
+      continue-on-error: true
+      with:
+        path: ${{ steps.pin.outputs.path }}
+        key: ${{ steps.cache.outputs.cache-primary-key }}
