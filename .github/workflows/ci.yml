@@ -1,5 +1,18 @@
 name: Checks and documentation
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Sandbox benchmark / {0} / {1}', inputs.mode, inputs.profile) || github.event.pull_request.title || github.event.head_commit.message }}
 on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Benchmark size
+        type: choice
+        default: quick
+        options: [quick, baseline]
+      profile:
+        description: 'CPU flame graphs: off, burst (4 concurrent lifecycles), steady (sustained arrivals), agent (offline session)'
+        type: choice
+        default: 'off'
+        options: ['off', burst, steady, agent]
   pull_request:
     branches: [main]
   push:
@@ -10,6 +23,9 @@ on:
       - 'README.zh-CN.md'
       - 'spec/domain.openapi.json'
       - 'scripts/build_pages.py'
+      - 'scripts/build_checked_pages.sh'
+      - 'scripts/benchmark_report.py'
+      - 'scripts/benchmark_history.py'
       - 'scripts/sync_docs.py'
       - 'scripts/verify_pages_gate.py'
       - 'scripts/pages-requirements.txt'
@@ -21,12 +37,53 @@ permissions:
   contents: read
 
 concurrency:
-  group: checks-${{ github.event.pull_request.number || github.ref }}
+  group: checks-${{ github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  benchmark:
+    name: Measure the sandbox
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      CARGO_PROFILE_RELEASE_STRIP: none
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+    steps:
+      - name: Require main for manual measurements
+        env:
+          MODE: ${{ inputs.mode }}
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$MODE" =~ ^(quick|baseline)$ && "$PROFILE" =~ ^(off|burst|steady|agent)$ ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-installation
+        with:
+          variant: single-host-install-installed
+          manual-mode: ${{ inputs.mode }}
+          manual-profile: ${{ inputs.profile }}
+      - name: Write the measured results to the Actions summary
+        if: ${{ !cancelled() && (success() || hashFiles('evidence/manual-benchmark/report.json') != '') }}
+        run: python3 -B scripts/benchmark_report.py summary --input evidence/manual-benchmark/report.json --output "$GITHUB_STEP_SUMMARY"
+      - name: Keep the report and available CPU profiles
+        if: ${{ !cancelled() && hashFiles('evidence/manual-benchmark/report.json') != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: benchmark-${{ inputs.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            evidence/manual-benchmark/report.json
+            evidence/manual-benchmark/api.svg
+            evidence/manual-benchmark/worker.svg
+          if-no-files-found: error
+          retention-days: ${{ inputs.mode == 'baseline' && 90 || 14 }}
+
   docs:
     name: Documentation and change scope
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -51,18 +108,9 @@ jobs:
       - name: Test deployment gate decisions
         if: github.event_name == 'pull_request' && steps.scope.outputs.pages == 'true'
         run: python3 -B tests/test_pages_gate.py
-      - name: Build and check GitHub Pages
-        if: github.event_name == 'push' || steps.scope.outputs.pages == 'true'
-        run: |
-          python3 -m venv "$RUNNER_TEMP/pages"
-          "$RUNNER_TEMP/pages/bin/python" -m pip install --require-hashes -r scripts/pages-requirements.txt
-          "$RUNNER_TEMP/pages/bin/python" -B scripts/build_pages.py --output _site
-          "$RUNNER_TEMP/pages/bin/python" -B tests/test_pages.py _site
-      - name: Upload the checked site
-        if: github.event_name == 'push'
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-        with:
-          path: _site
+      - name: Build and check the proposed site
+        if: steps.scope.outputs.pages == 'true'
+        run: bash scripts/build_checked_pages.sh
       - name: Validate all GitHub Actions workflows
         if: steps.scope.outputs.workflows == 'true'
         shell: bash
@@ -98,8 +146,8 @@ jobs:
 
   gate:
     name: ${{ github.event_name == 'pull_request' && 'GoldenHoop PR gate' || 'Verify merged PR gate' }}
-    needs: [docs, checks]
-    if: always()
+    needs: [docs, checks, benchmark]
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.mode == 'baseline' && needs.benchmark.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -120,17 +168,12 @@ jobs:
             false:skipped|true:success) ;;
             *) printf 'Unexpected check result: required=%s result=%s\n' "$REQUIRED" "$CHECKS" >&2; exit 1 ;;
           esac
-      - name: Require a successful build of the merged site
-        if: github.event_name == 'push'
-        env:
-          BUILD: ${{ needs.docs.result }}
-        run: test "$BUILD" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         with:
           persist-credentials: false
       - name: Verify that the merged PR passed its checks
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B scripts/verify_pages_gate.py
@@ -138,16 +181,46 @@ jobs:
   pages:
     name: Deploy documentation
     needs: gate
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.gate.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.gate.result == 'success' }}
+    concurrency:
+      group: goldenhoop-pages-publish
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
+      contents: read
+      actions: read
+      pull-requests: read
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      # A baseline may outlive several merges. Assemble site + history together under
+      # the publishing lock so an older measurement cannot roll the documentation back.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Verify the deployed revision if main advanced during measurement
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          revision=$(git rev-parse HEAD)
+          if [[ "$revision" != "$GITHUB_SHA" ]]; then
+            python3 -B scripts/verify_pages_gate.py "$revision"
+          fi
+      - name: Read successful manual baselines
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/benchmark_history.py "$RUNNER_TEMP/benchmark-history"
+      - name: Build and check the site with benchmark history
+        run: bash scripts/build_checked_pages.sh --benchmark-history "$RUNNER_TEMP/benchmark-history"
+      - name: Upload the checked site
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

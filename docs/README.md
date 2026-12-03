@@ -45,3 +45,4 @@ see which component owns each step, and find the corresponding Rust crates.
 
 [Maintainer documentation](development/README.md) covers implementation,
 acceptance and release procedures.
+Use the [performance dashboard](performance.md) to compare manual single-host benchmarks.

@@ -26,5 +26,6 @@
 
 ## 参考与维护
 
+- [性能基准](performance.zh-CN.md)：查看单机沙箱的启动延迟、任务吞吐和 CPU 火焰图。
 - [HTTP 接口（英文）](control.md#rest-surface) · [OpenAPI 描述](../spec/domain.openapi.json)
 - [开发与维护（英文）](development/README.md) · [GitHub Releases](https://github.com/mark0-cn/GoldenHoop/releases)

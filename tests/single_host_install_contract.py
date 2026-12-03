@@ -365,10 +365,17 @@ def main():
     parser.add_argument("--runsc-bin", type=Path)
     parser.add_argument("--benchmark-samples", default=20, type=int)
     parser.add_argument("--benchmark-concurrency", default=4, type=int)
+    parser.add_argument("--manual-mode", choices=("quick", "baseline"))
+    parser.add_argument("--manual-profile", choices=("off", "burst", "steady", "agent"), default="off")
+    parser.add_argument("--manual-output", type=Path)
     parser.add_argument("--runner-image")
     parser.add_argument("--runner-image-version")
     args = parser.parse_args()
-    if bool(args.benchmark_output) != bool(args.runsc_bin) or args.benchmark_output == args.output:
+    if (bool(args.manual_mode) != bool(args.manual_output) or
+            (not args.manual_mode and args.manual_profile != "off") or
+            (args.manual_mode and (args.benchmark_output or args.output == args.manual_output / "report.json"))):
+        parser.error("manual measurement requires a mode, its own output directory and no release benchmark")
+    if bool(args.benchmark_output or args.manual_output) != bool(args.runsc_bin) or args.benchmark_output == args.output:
         parser.error("provide a distinct benchmark output and the runsc binary together")
     if args.benchmark_output and not (2 <= args.benchmark_samples <= 48
                                      and 2 <= args.benchmark_concurrency <= min(8, args.benchmark_samples)):
@@ -385,6 +392,15 @@ def main():
                "docs/single-host-installation.md", "docs/lifecycle-benchmark.md")
     report["source_files_sha256"] = {name: digest(REPO / name) for name in tracked}
     benchmark_report = None
+    manual_report = None
+    if args.manual_mode:
+        import manual_benchmark as manual
+        manual.validate_dispatch(args)
+        args.manual_output.mkdir(parents=True, exist_ok=True)
+        if any(args.manual_output.iterdir()):
+            parser.error("manual output directory must be empty")
+        manual_report = manual.new_report(args)
+        manual.save(args.manual_output, manual_report)
     if args.benchmark_output:
         benchmark_report = dict(suite="installed_host_lifecycle_benchmark", result="failed", cleanup="unknown",
                                 source_commit=args.source_commit, source_files_sha256=report["source_files_sha256"])
@@ -400,12 +416,16 @@ def main():
                     benchmark_report["error"] = "at least one benchmark attempt failed"
             except Exception as error:
                 benchmark_report["error"] = f"{type(error).__name__}: {error}".replace(fixture.token, "[redacted]")
+        if manual_report is not None:
+            manual.exercise(fixture, args, manual_report)
     except Exception as error:
         report["error"] = f"{type(error).__name__}: {error}".replace(fixture.token, "[redacted]")
         report["failure_site"] = [dict(file=Path(frame.filename).name, line=frame.lineno, function=frame.name)
                                   for frame in traceback.extract_tb(error.__traceback__)[-6:]]
         if benchmark_report is not None:
             benchmark_report["error"] = "the installed workload failed before the benchmark started"
+        if manual_report is not None:
+            manual_report.update(result="failed", error=report["error"], failure_site=report["failure_site"])
     finally:
         try:
             fixture.cleanup()
@@ -419,6 +439,11 @@ def main():
             file.write("\n")
 
     write_receipt(args.output, report)
+    if manual_report is not None:
+        manual_report.update(cleanup=report["cleanup"], finished_at=manual.utc_now())
+        if report["cleanup"] != "complete":
+            manual_report.update(result="failed", cleanup_error=report["cleanup_error"])
+        manual.save(args.manual_output, manual_report)
     print(json.dumps(report))
     if benchmark_report is not None:
         benchmark_report["cleanup"] = report["cleanup"]
@@ -428,7 +453,8 @@ def main():
         groups = [{"name": group["name"], **group.get("summary", {})} for group in benchmark_report.get("groups", [])]
         print(json.dumps({"suite": benchmark_report["suite"], "result": benchmark_report["result"], "groups": groups}))
     return int(report["result"] != "passed" or
-               (benchmark_report is not None and benchmark_report["result"] != "passed"))
+               (benchmark_report is not None and benchmark_report["result"] != "passed") or
+               (manual_report is not None and manual_report["result"] != "passed"))
 
 
 if __name__ == "__main__":
