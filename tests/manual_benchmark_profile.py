@@ -26,6 +26,16 @@ class Unavailable(Exception):
     """Only fixed, public-safe diagnostic messages may be used here."""
 
 
+class QualityError(Unavailable):
+    def __init__(self, stats):
+        self.stats = stats
+        causes = ", ".join(f"{key}={n}" for key, n in stats["unknown_leaf_reasons"].items())
+        super().__init__(
+            f"insufficient usable stacks ({stats['samples']} samples, {stats['unknown_leaf_samples']} unknown leaves, "
+            f"{stats['lost_samples']} lost, {stats['project_samples']} with GoldenHoop symbols, "
+            f"{stats['multi_frame_samples']} with callers" + (f"; {causes}" if causes else "") + ")")
+
+
 def command(*args, timeout=20, stdout=subprocess.PIPE):
     proc = subprocess.run(args, stdout=stdout, stderr=subprocess.PIPE, timeout=timeout, check=False)
     if proc.returncode:
@@ -119,22 +129,59 @@ def record(role, ident, temp, stack):
 
 
 HEADER = re.compile(r"\s*(\d+)/(\d+)\s+cpu-clock:u:\s*(.*)")
-FRAME = re.compile(r"\s*(?:0x)?[a-fA-F0-9]+\s+(.+)\s+\(([^()]*)\)\s*")
+FRAME = re.compile(r"\s*(?:0x)?[a-fA-F0-9]+\s+(.+)\s+\(([^()]*(?: \(deleted\))?)\)\s*")
+# Rust v0 includes closure indices, array lengths and patterns, e.g. {closure#0}, [u8; 32].
+# Check the whole name for paths/control characters, even when its display label is shortened.
+SYMBOL = re.compile(r"[A-Za-z0-9_.$:@<>{}()\[\], ~&*'+!=?#;%|^\-]+")
+ADDRESS = re.compile(r"(?<![A-Za-z0-9_])0[xX][a-fA-F0-9]+\b")
+UNKNOWN_SYMBOL = re.compile(r"(?:0[xX])?[a-fA-F0-9]+|\[unknown\]|<unknown>|\(null\)|\?+")
+UNKNOWN_DSOS = frozenset(("", "[unknown]", "<unknown>", "(null)", "??"))
+DAEMON_DSOS = (str(DAEMON), DAEMON.name)
+
+
+def describe_frame(symbol, dso):
+    """Separate a missing ELF symbol from a display label withheld for privacy."""
+    symbol = re.sub(r"\+0[xX][0-9a-fA-F]+$", "", symbol.strip())
+    if not symbol or UNKNOWN_SYMBOL.fullmatch(symbol):
+        if dso in UNKNOWN_DSOS:
+            reason = "unmapped"
+        elif dso in DAEMON_DSOS:
+            reason = "daemon_no_symbol"
+        elif re.fullmatch(r"libc(?:\.so\.6|-[0-9.]+\.so)", dso.rsplit("/", 1)[-1]):
+            reason = "libc_no_symbol"
+        else:
+            reason = "shared_object_no_symbol"
+        return "[unknown]", reason, False
+    if not SYMBOL.fullmatch(symbol) or ADDRESS.search(symbol):
+        return "[unknown]", "redacted_name", False
+    project = dso in DAEMON_DSOS and "goldenhoop" in symbol.lower()
+    symbol = re.sub(r"::h[0-9a-f]{16}$", "", symbol)
+    if len(symbol) > 250:
+        # Keep distinct monomorphizations distinct even if the common prefix is very long.
+        suffix = hashlib.sha256(symbol.encode("ascii")).hexdigest()[:12]
+        symbol = symbol[:235] + "..." + suffix
+    return symbol, None, project
 
 
 def stacks(lines, pid):
     counts = Counter()
-    lost = leaf_unknown = project = multi = 0
+    lost = project = multi = max_depth = 0
+    reasons = Counter()
     frames = None
     has_project = False
+    leaf_reason = None
 
     def finish():
-        nonlocal leaf_unknown, project, multi
+        nonlocal project, multi, max_depth
         if frames is not None:
+            if not frames:
+                reasons["empty_stack"] += 1
+            elif leaf_reason is not None:
+                reasons[leaf_reason] += 1
             chain = frames or ["[unknown]"]
-            leaf_unknown += chain[0] == "[unknown]"
             project += has_project
-            multi += len(chain) > 1
+            multi += len(frames) > 1
+            max_depth = max(max_depth, len(frames))
             counts[tuple(reversed(chain))] += 1
 
     for line in lines:
@@ -150,30 +197,26 @@ def stacks(lines, pid):
             # perf prints TGID/TID. Worker threads have a different TID but the same TGID.
             if int(match[1]) != pid or int(match[2]) < 1:
                 raise Unavailable("sample belongs to an unexpected process")
-            frames, has_project = [], False
+            frames, has_project, leaf_reason = [], False, None
             line = match[3]
         if not line.strip():
             continue
         frame = FRAME.fullmatch(line.rstrip())
         if frame is None or frames is None:
             raise Unavailable("unexpected perf script format")
-        name = frame[1].strip()
-        # No paths, raw IPs, command lines, or stack bytes are display labels.
-        if (not re.fullmatch(r"[A-Za-z0-9_.$:@<>{}()\[\], ~&*'+!=?\-]{1,2048}", name)
-                or re.fullmatch(r"(?:0x)?[a-fA-F0-9]+|\[unknown\]|\?+", name)):
-            name = "[unknown]"
-        else:
-            name = re.sub(r"::h[0-9a-f]{16}$", "", name)[:250]
-        if frame[2] in (str(DAEMON), DAEMON.name) and "goldenhoop" in name.lower():
-            has_project = True
         if len(frames) < 128:
+            name, reason, is_project = describe_frame(frame[1], frame[2])
+            if not frames:
+                leaf_reason = reason
+            has_project |= is_project
             frames.append(name)
     finish()
     total = counts.total()
-    if total < 30 or not project or not multi or leaf_unknown > total / 2 or lost > total / 10:
-        raise Unavailable(f"insufficient usable stacks ({total} samples, {leaf_unknown} unknown leaves, "
-                          f"{lost} lost, {project} with GoldenHoop symbols)")
-    return counts, {"samples": total, "lost_samples": lost, "unknown_leaf_samples": leaf_unknown}
+    stats = dict(samples=total, lost_samples=lost, unknown_leaf_samples=reasons.total(), project_samples=project,
+                 multi_frame_samples=multi, max_depth=max_depth, unknown_leaf_reasons=dict(sorted(reasons.items())))
+    if total < 30 or not project or not multi or reasons.total() > total / 2 or lost > total / 10:
+        raise QualityError(stats)
+    return counts, stats
 
 
 def graph_title(role, scenario, commit, run_id, run_attempt, build_id):
@@ -275,7 +318,7 @@ def capture(scenario, output_dir, replay, *, run_id, run_attempt, commit, expect
                     if stop(proc) not in (0, -signal.SIGINT, 128+signal.SIGINT):
                         raise Unavailable(f"{role} recorder exited unsuccessfully")
             duration = round(min(WINDOW, time.monotonic()-started), 2)
-            profiles = {}
+            profiles, errors, diagnostics = {}, {}, {}
             for role, ident in ids.items():
                 if identity(role) != ident:
                     raise Unavailable(f"{role} process or executable changed during sampling")
@@ -287,7 +330,14 @@ def capture(scenario, output_dir, replay, *, run_id, run_attempt, commit, expect
                     command("perf", "script", "--show-lost-events", "--no-inline", "-i", raw, "-F",
                             "pid,tid,event,ip,sym,dso", stdout=symbols, timeout=120)
                     symbols.seek(0)
-                    counts, stats = stacks(symbols, ident.pid)
+                    try:
+                        counts, stats = stacks(symbols, ident.pid)
+                    except QualityError as exc:
+                        # Both recorders sampled the same replay. A quiet or poorly
+                        # symbolized process does not invalidate its verified sibling.
+                        errors[role] = str(exc)
+                        diagnostics[role] = exc.stats
+                        continue
                 fields = dict(role=role, scenario=scenario, commit=commit, run_id=run_id,
                               run_attempt=run_attempt, build_id=ident.build_id)
                 svg = render(counts, graph_title(**fields))
@@ -302,6 +352,12 @@ def capture(scenario, output_dir, replay, *, run_id, run_attempt, commit, expect
                 with target.open("xb") as out:
                     installed.append(target)
                     out.write((temp / row["file"]).read_bytes())
+        if not profiles:
+            return dict(meta, status="unavailable", reason="neither process met the CPU profile quality threshold",
+                        errors=errors, diagnostics=diagnostics)
+        if errors:
+            return dict(meta, status="partial", profiles=profiles, binary_sha256=expected_binary_sha256,
+                        errors=errors, diagnostics=diagnostics)
         return dict(meta, status="ok", profiles=profiles, binary_sha256=expected_binary_sha256)
     except Exception as exc:
         for path in installed:
