@@ -325,7 +325,11 @@ impl DockerDriver {
                         security_opt: Some(vec!["no-new-privileges".into()]),
                         memory: Some(128 * 1024 * 1024),
                         nano_cpus: Some(1_000_000_000),
-                        pids_limit: Some(32),
+                        // The helper's PID cgroup also counts OCI hook threads during runsc startup.
+                        pids_limit: Some(match self.config.profile {
+                            DockerProfile::Gvisor => 128,
+                            DockerProfile::RuncDevelopment => 32,
+                        }),
                         mounts: Some(vec![Mount {
                             target: Some("/bundle".into()),
                             source: Some(volume.into()),
