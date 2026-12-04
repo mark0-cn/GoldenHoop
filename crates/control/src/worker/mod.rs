@@ -43,7 +43,7 @@ use goldenhoop_protocol::*;
 use goldenhoop_runtime::*;
 use goldenhoop_store::{Store, StoredSandbox, WorkerRegistration};
 use tokio::{
-    sync::{Mutex, Semaphore, watch},
+    sync::{Mutex, Notify, Semaphore, watch},
     task::JoinSet,
 };
 use tower::limit::ConcurrencyLimitLayer;
@@ -55,6 +55,7 @@ pub struct Worker {
     store: Store,
     drivers: HashMap<String, Arc<dyn WorkerDriver>>,
     registration: WorkerRegistration,
+    command_ready: Notify,
     locks: Mutex<HashMap<Uuid, Weak<Mutex<()>>>>,
     concurrency: Arc<Semaphore>,
     cancellations: Mutex<HashMap<Uuid, Instant>>,
@@ -297,6 +298,7 @@ impl Worker {
             store,
             drivers,
             registration,
+            command_ready: Notify::new(),
             locks: Mutex::new(HashMap::new()),
             concurrency: Arc::new(Semaphore::new(4)),
             cancellations: Mutex::new(HashMap::new()),
@@ -354,6 +356,7 @@ impl Worker {
     pub fn router(self: &Arc<Self>) -> Result<Router, ApiError> {
         let auth = BearerAuth::new(&self.registration.token)?;
         Ok(Router::new()
+            .route("/internal/command-ready", post(command_ready))
             .route("/internal/files", post(files))
             .route(
                 "/internal/snapshots",
@@ -396,6 +399,7 @@ impl Worker {
     }
 
     pub async fn run(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
+        let mut next_hint = tokio::time::Instant::now();
         let mut tasks = JoinSet::new();
         let mut offset = 0_usize;
         let mut artifact_offset = 0_usize;
@@ -516,7 +520,10 @@ impl Worker {
                 }
                 Err(error) => report("artifact_work_scan_failed", &error),
             }
-            tokio::select! {result = shutdown.changed()=>{if result.is_err(){break;}},_ = tokio::time::sleep(Duration::from_millis(200))=>{}}
+            tokio::select! {
+                result = shutdown.changed() => { if result.is_err() { break; } }
+                _ = wait_for_scan(&self.command_ready, &mut next_hint) => {}
+            }
         }
         // Allow in-flight operations to finish. Crash recovery still uses owned labels.
         let drain = async { while tasks.join_next().await.is_some() {} };
@@ -616,6 +623,28 @@ impl Worker {
         let id = stored.sandbox.id;
         self.store.observe(stored).await?;
         self.store.sandbox(id).await
+    }
+}
+
+async fn command_ready(State(worker): State<Arc<Worker>>) -> Json<()> {
+    worker.command_ready.notify_one();
+    Json(())
+}
+
+const SCAN_INTERVAL: Duration = Duration::from_millis(200);
+
+async fn wait_for_scan(ready: &Notify, next_hint: &mut tokio::time::Instant) {
+    tokio::select! {
+        _ = tokio::time::sleep(SCAN_INTERVAL) => {}
+        _ = async {
+            ready.notified().await;
+            if *next_hint > tokio::time::Instant::now() {
+                tokio::time::sleep_until(*next_hint).await;
+            }
+        } => {
+            // Coalesce bursts: an extra scan is allowed at most once per interval.
+            *next_hint = tokio::time::Instant::now() + SCAN_INTERVAL;
+        }
     }
 }
 

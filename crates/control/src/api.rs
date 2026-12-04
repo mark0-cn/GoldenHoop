@@ -37,6 +37,7 @@ struct App {
     store: Store,
     vault: Option<goldenhoop_credentials::VaultKey>,
     worker_client: reqwest::Client,
+    command_wake: Arc<tokio::sync::Semaphore>,
     session_sockets: Arc<tokio::sync::Semaphore>,
     context_streams: Arc<tokio::sync::Semaphore>,
     metrics: observability::CreateMetrics,
@@ -72,6 +73,7 @@ pub fn router_with_vault(
         store,
         vault,
         worker_client,
+        command_wake: Arc::new(tokio::sync::Semaphore::new(1)),
         session_sockets: Arc::new(tokio::sync::Semaphore::new(64)),
         context_streams: Arc::new(tokio::sync::Semaphore::new(16)),
         metrics: observability::CreateMetrics::default(),
@@ -528,10 +530,19 @@ async fn command(
     }
     let sandbox = app.store.sandbox(id).await?.sandbox;
     profile(&app, &sandbox.profile, Some(Capability::Commands)).await?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(app.store.create_execution(id, &spec, key).await?),
-    ))
+    let execution = app.store.create_execution(id, &spec, key).await?;
+    // The store owns dispatch. A failed or coalesced hint only costs one poll.
+    if let Ok(permit) = app.command_wake.clone().try_acquire_owned() {
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                worker_call::<()>(&app, "internal/command-ready", &()),
+            )
+            .await;
+        });
+    }
+    Ok((StatusCode::ACCEPTED, Json(execution)))
 }
 #[utoipa::path(
     get, path = "/v1/executions/{id}", operation_id = "getExecution",

@@ -266,9 +266,16 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as handle:
         original = self.runtime(sid)
         payload = bytes(range(256)) * 8
         self.request("PUT", path + "/files", body={"path": "proof.bin", "data_base64": base64.b64encode(payload).decode()}, status=204)
-        execution = self.request("POST", path + "/commands", body={"argv": ["python3", "-c",
-                     "from pathlib import Path; assert Path('/workspace/proof.bin').read_bytes() == bytes(range(256)) * 8"],
-                     "timeout_seconds": 12}, key=str(uuid4()), status=202)
+        command_key = str(uuid4())
+        command = {"argv": ["python3", "-c",
+                   "from pathlib import Path; assert Path('/workspace/proof.bin').read_bytes() == bytes(range(256)) * 8\n"
+                   "with Path('/workspace/launches').open('ab') as f: f.write(b'x')\n"
+                   "print('checked')"], "timeout_seconds": 12}
+        def submit_proof():
+            return self.request("POST", path + "/commands", body=command, key=command_key, status=202)
+
+        execution = submit_proof()
+        assert submit_proof()["id"] == execution["id"]
         executed = self.poll("/v1/executions/" + execution["id"], lambda x: x["state"] == "succeeded", "guest proof command failed")
         assert executed["exit_code"] == 0 and executed["cleanup"] == "complete"
         captured = self.request("POST", path + "/artifacts", body={"path": "proof.bin"}, key=str(uuid4()), status=202)
@@ -286,6 +293,14 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as handle:
         text("systemctl", "restart", API, timeout=55)
         recovered_api = self.ready(API, "api", previous=api)
         assert int(self.status(WORKER, "MainPID")) == replacement and self.runtime(sid) == original
+        replay = submit_proof()
+        assert replay["id"] == execution["id"] and replay["state"] == "succeeded"
+        assert base64.b64decode(self.request("GET", path + "/files?path=launches")["data_base64"]) == b"x"
+        stream = self.request("GET", "/v1/executions/" + execution["id"] + "/events", raw=True)
+        events = [json.loads(line[5:]) for line in stream.splitlines() if line.startswith(b"data:")]
+        assert [e["kind"] for e in events].count("completed") == 1 and events[-1]["kind"] == "completed"
+        assert b"".join(base64.b64decode(e["data"]["data"], validate=True)
+                        for e in events if e["kind"] == "stdout") == b"checked\n"
         assert base64.b64decode(self.request("GET", path + "/files?path=proof.bin")["data_base64"]) == payload
         assert self.request("GET", artifact + "/content", raw=True) == payload
         self.operation(self.request("DELETE", path, key=str(uuid4()), status=202))

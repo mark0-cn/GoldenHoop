@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
 use std::path::Path;
 use std::sync::{
@@ -18,7 +18,7 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, Semaphore, oneshot};
 use uuid::Uuid;
 
-use crate::filesystem::Workspace;
+use crate::{command_events::CommandEvents, filesystem::Workspace};
 
 mod contexts;
 mod interactive;
@@ -31,14 +31,10 @@ const MAX_FRAME: u64 = AGENT_RPC_FRAME_LIMIT as u64;
 const MAX_BUFFERED_EVENTS: usize = 16 * 1024 * 1024;
 const WORKLOAD_UID: u32 = 1000;
 
-struct EventBuffer {
-    next: u64,
-    events: VecDeque<(ExecutionEvent, usize)>,
-}
 struct Job {
     spec: Vec<u8>,
     record: Mutex<Execution>,
-    events: Mutex<EventBuffer>,
+    events: CommandEvents,
     cancel: Mutex<Option<oneshot::Sender<()>>>,
     output_used: AtomicU64,
     truncated: AtomicBool,
@@ -58,19 +54,7 @@ struct Agent {
 
 impl Agent {
     async fn push(&self, job: &Job, kind: EventKind, data: serde_json::Value) {
-        let size = data.to_string().len() + 256;
-        let mut buffer = job.events.lock().await;
-        let id = job.record.lock().await.id;
-        let event = ExecutionEvent {
-            sequence: buffer.next,
-            execution_id: id,
-            timestamp: Utc::now(),
-            kind,
-            data,
-        };
-        buffer.next += 1;
-        buffer.events.push_back((event, size));
-        self.buffered.fetch_add(size, Ordering::Relaxed);
+        job.events.push(kind, data, &self.buffered).await;
     }
 
     async fn output(&self, job: &Job, kind: EventKind, bytes: &[u8], limit: u64) {
@@ -187,25 +171,8 @@ impl Agent {
             }
             AgentRequest::Events { id, after } => {
                 let job = self.job(id).await?;
-                let mut buffer = job.events.lock().await;
-                // An internal worker cursor acknowledges events already persisted outside
-                // the sandbox. Public replay is served from the control-plane event store.
-                while buffer
-                    .events
-                    .front()
-                    .is_some_and(|(e, _)| e.sequence <= after)
-                {
-                    if let Some((_, size)) = buffer.events.pop_front() {
-                        self.buffered.fetch_sub(size, Ordering::Relaxed);
-                    }
-                }
                 Ok(AgentResponse::Events(
-                    buffer
-                        .events
-                        .iter()
-                        .take(256)
-                        .map(|(e, _)| e.clone())
-                        .collect(),
+                    job.events.read(after, &self.buffered).await,
                 ))
             }
             AgentRequest::CodeContextCreate { id, spec } => self.create_context(id, spec).await,
@@ -300,10 +267,7 @@ impl Agent {
         let job = Arc::new(Job {
             spec,
             record: Mutex::new(record.clone()),
-            events: Mutex::new(EventBuffer {
-                next: 1,
-                events: VecDeque::new(),
-            }),
+            events: CommandEvents::new(id, interactive),
             cancel: Mutex::new(Some(send)),
             output_used: AtomicU64::new(0),
             truncated: AtomicBool::new(false),

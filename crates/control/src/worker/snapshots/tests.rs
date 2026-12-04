@@ -414,6 +414,7 @@ fn worker(
             heartbeat: Utc::now(),
             profiles: vec![profile()],
         },
+        command_ready: Default::default(),
         locks: Mutex::new(HashMap::new()),
         concurrency: Arc::new(Semaphore::new(4)),
         cancellations: Mutex::new(HashMap::new()),
@@ -877,6 +878,44 @@ async fn foreign_reply_retains_original_slot_while_unrelated_rpc_remains_availab
         );
         assert_eq!(backend.captures.load(Ordering::SeqCst), 2);
         assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn command_hints_require_worker_auth_and_coalesce_without_suppressing_polling() {
+    checked(|worker, _, _| async move {
+        let app = worker.router().unwrap();
+        for token in [None, Some(TOKEN), Some(TOKEN)] {
+            let mut request = Request::post("/internal/command-ready");
+            if let Some(token) = token {
+                request = request.header("authorization", format!("Bearer {token}"));
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            if token.is_none() {
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+                assert!(worker.command_ready.notified().now_or_never().is_none());
+            } else {
+                assert_eq!(response.status(), StatusCode::OK);
+            }
+        }
+        let now = tokio::time::Instant::now();
+        let mut next_hint = now;
+        wait_for_scan(&worker.command_ready, &mut next_hint).await;
+        assert!(next_hint >= now + SCAN_INTERVAL);
+        assert!(worker.command_ready.notified().now_or_never().is_none());
+
+        // Even a continuous hint source cannot start another early scan during
+        // cooldown. The ordinary timer still fires independently.
+        worker.command_ready.notify_one();
+        let cooldown = now + Duration::from_secs(3600);
+        next_hint = cooldown;
+        wait_for_scan(&worker.command_ready, &mut next_hint).await;
+        assert_eq!(next_hint, cooldown);
     })
     .await;
 }

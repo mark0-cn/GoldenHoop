@@ -39,8 +39,12 @@ async fn call(
         .unwrap()
 }
 
+fn profile() -> RuntimeProfile {
+    serde_json::from_value(json!({"id":"fixture","placement":"local","isolation":"gvisor","availability":"available","capabilities":["commands","files","shell_sessions","network_isolation"],"max_resources":{"cpu_millis":16000,"memory_bytes":17179869184_u64,"pids":4096},"max_ttl_seconds":86400})).unwrap()
+}
+
 async fn source(store: &Store, key: &str) -> Uuid {
-    let profile:RuntimeProfile=serde_json::from_value(json!({"id":"fixture","placement":"local","isolation":"gvisor","availability":"available","capabilities":["commands","files","shell_sessions","network_isolation"],"max_resources":{"cpu_millis":16000,"memory_bytes":17179869184_u64,"pids":4096},"max_ttl_seconds":86400})).unwrap();
+    let profile = profile();
     let created = store
         .create_sandbox(&profile, &CreateSandbox::new("fixture", "fixture"), key)
         .await
@@ -52,6 +56,53 @@ async fn source(store: &Store, key: &str) -> Uuid {
     stored.sandbox.state = SandboxState::Running;
     store.observe(stored).await.unwrap();
     id
+}
+
+#[tokio::test]
+async fn lost_command_hint_leaves_one_durable_execution_for_the_regular_scan() {
+    let store = Store::memory().await.unwrap();
+    let id = source(&store, "wake").await;
+    let app = api::router(store.clone(), ADMIN).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let worker = WorkerRegistration {
+        id: Uuid::new_v4(),
+        endpoint: format!("http://{}", listener.local_addr().unwrap()),
+        token: "private-worker-token".into(),
+        heartbeat: Utc::now(),
+        profiles: vec![profile()],
+    };
+    let (seen, mut hints) = tokio::sync::mpsc::unbounded_channel();
+    let mock = Router::new().route(
+        "/internal/command-ready",
+        axum::routing::post(move |headers: axum::http::HeaderMap| async move {
+            seen.send(headers).unwrap();
+            StatusCode::SERVICE_UNAVAILABLE
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    store.register_worker(&worker).await.unwrap();
+    let path = format!("/v1/sandboxes/{id}/commands");
+    let command = serde_json::to_value(CommandSpec::new(["true"])).unwrap();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let response = call(&app, ADMIN, "POST", &path, Some(command.clone())).await;
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let execution: Execution =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        ids.push(execution.id);
+    }
+    let headers = tokio::time::timeout(Duration::from_secs(5), hints.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(headers["authorization"], "Bearer private-worker-token");
+    assert_eq!(ids[0], ids[1]);
+    let pending = store.execution_work(id).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].execution.id, ids[0]);
+    server.abort();
+    let _ = server.await;
+    store.close().await;
 }
 
 async fn issue(
