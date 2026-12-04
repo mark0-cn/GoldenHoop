@@ -7,6 +7,8 @@
 
 ## Getting started
 
+For a local service on Linux x86-64, [install the release binaries and pull the Docker agent](quickstart.md#start-local-service). If you have a service URL and API token, go straight to the SDK for your project.
+
 - [Run your first sandbox with Python or the CLI](quickstart.md) · [中文快速开始](quickstart.zh-CN.md).
 - [Run your first sandbox with Rust](quickstart-rust.md) · [Rust 快速开始](quickstart-rust.zh-CN.md).
 
@@ -14,7 +16,7 @@
 
 ## Guides
 
-- [Connect to an existing service](clients.md) with its URL and your API token.
+- [Connect to an existing service](clients.md) using the [Python package on PyPI](https://pypi.org/project/goldenhoop/), the [Rust client on crates.io](https://crates.io/crates/goldenhoop-client), or the CLI in the Linux release bundle.
 - [Open an interactive session](sessions.md), [run stateful Python code](clients.md#python-code-contexts), or [keep outputs after deleting a sandbox](artifacts.md#public-contract-and-clients).
 - [Set network policy](network-policy.md) and [configure credential bindings](credentials.md).
 - [Attach managed volumes](managed-volumes.md), [use snapshots](public-snapshot-api.md), or [create templates](template-management.md). Check [profile capabilities](runtime-capabilities.md) first.

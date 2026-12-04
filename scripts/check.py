@@ -11,7 +11,7 @@ import sys
 import tomllib
 from urllib.parse import unquote, urlsplit
 
-from release_version import check as check_release_version
+from release_version import check as check_release_version, parse as parse_release_version
 from sync_docs import source_blocks, sync
 
 
@@ -124,8 +124,13 @@ def docs():
         print("Bash unavailable; shell syntax is checked by the Linux PR gate.")
     check_release_version()
     cargo = tomllib.loads(blocks["rust-manifest"])
-    need(cargo["dependencies"]["goldenhoop-client"] == {"path": "../source/crates/client"},
-         "Rust Quickstart must use the same checkout as the service")
+    pin = cargo["dependencies"]["goldenhoop-client"]
+    need(isinstance(pin, str) and pin.startswith("="), "Rust quickstart must pin a published crate")
+    version = pin[1:]
+    _, python_version = parse_release_version(version)
+    need(re.search(rf"^release_tag=v{re.escape(version)}$", blocks["service-load"], re.MULTILINE)
+         and re.search(rf"""['"]goldenhoop=={re.escape(python_version)}['"]""", blocks["python-install"]),
+         "Docker, host and SDK quickstarts must use the same release")
     rust_pin = tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
     for image in ("agent", "host"):
         dockerfile = (ROOT / f"images/{image}/Dockerfile").read_text(encoding="utf-8")
@@ -149,8 +154,8 @@ def software(kind):
             run(sys.executable, "-B", f"tests/{check}.py", "-v")
 
 
-def source_quickstart():
-    """Run the actual reader snippets on a fresh Linux Docker test host."""
+def quickstart(*, published):
+    """Run the same reader examples against the release or the exact source revision."""
     blocks = source_blocks(ROOT)
 
     def save(path, code):
@@ -201,18 +206,35 @@ goldenhoop profiles | jq -e 'any(.[]; .id == "local-runc-dev" and .availability 
 goldenhoop list | jq -e '.next_cursor == null and (.items | length == 3 and all(.[]; .state == "terminated" and .cleanup == "complete"))'
 test -z "$(docker ps -aq --filter "label=dev.goldenhoop.installation=$installation_id")"
 '''
-    identity = 'test "$(git -C "$demo/source" rev-parse HEAD)" = "$QUICKSTART_REVISION"'
-    script = "\n".join((bootstrap, blocks["service-load"], identity, blocks["service-start"], available,
-                       blocks["service-profiles"], blocks["python-install"], save("expected-output", blocks["expected-output"]),
+    load, install, manifest = (blocks[key] for key in ("service-load", "python-install", "rust-manifest"))
+    if not published:
+        load = r'''
+demo=$(mktemp -d /tmp/goldenhoop-demo.XXXXXXXX)
+git clone --no-local --depth 1 --no-tags -- "$PWD" "$demo/source"
+test "$(git -C "$demo/source" rev-parse HEAD)" = "$QUICKSTART_REVISION"
+(cd "$demo/source" && cargo build --locked --target-dir "$demo/target" \
+  -p goldenhoop-control --bin goldenhoopd -p goldenhoop-cli --bin goldenhoop)
+bin_dir="$demo/target/debug"
+agent_ref="goldenhoop-quickstart:${demo##*.}"
+docker build --build-arg VALIDATE_WORKSPACE=0 --label "dev.goldenhoop.quickstart=$demo" \
+  -f "$demo/source/images/agent/Dockerfile" -t "$agent_ref" "$demo/source"
+agent_image=$(docker image inspect --format '{{.Id}}' "$agent_ref")
+docker pull debian:bookworm-slim
+'''
+        install = 'python3 -m venv "$demo/venv" && "$demo/venv/bin/python" -m pip install "$demo/source/sdk/python"'
+        manifest, count = re.subn(r'^goldenhoop-client = "[^"\n]+"$', 'goldenhoop-client = { path = "../source/crates/client" }',
+                                  manifest, flags=re.MULTILINE)
+        need(count == 1, "cannot select the local Rust client for the source quickstart")
+    script = "\n".join((bootstrap, load, blocks["service-start"], available,
+                       blocks["service-profiles"], install, save("expected-output", blocks["expected-output"]),
                        save("quickstart.py", blocks["python-example"]), check_output("python-run"),
-                       blocks["rust-project"], save("rust-quickstart/Cargo.toml", blocks["rust-manifest"]),
+                       blocks["rust-project"], save("rust-quickstart/Cargo.toml", manifest),
                        save("rust-quickstart/src/main.rs", blocks["rust-example"]), check_output("rust-run"),
                        blocks["cli-run"], verify, blocks["service-finish"],
                        'test ! -e "$demo" && test -z "$(docker volume ls -q --filter "label=dev.goldenhoop.installation=$installation_id")"',
-                       '! docker image inspect "$agent_ref" >/dev/null 2>&1',
-                       'unset api_pid worker_pid agent_ref'))
+                       'unset api_pid worker_pid'))
     revision = run("git", "rev-parse", "HEAD", capture_output=True, text=True).stdout.strip()
-    env = {**os.environ, "GOLDENHOOP_QUICKSTART_SOURCE": str(ROOT), "QUICKSTART_REVISION": revision}
+    env = {**os.environ, "QUICKSTART_REVISION": revision}
     run("bash", "-s", input=script.encode("utf-8"), env=env)
 
 
@@ -262,13 +284,13 @@ def scope(base, head):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("check", nargs="?", default="all",
-                        choices=["docs", "rust", "python", "sdk", "all", "scope", "source-quickstart"])
+                        choices=["docs", "rust", "python", "sdk", "all", "scope", "source-quickstart", "published-quickstart"])
     parser.add_argument("revisions", nargs="*")
     args = parser.parse_args()
     if args.check == "scope":
         scope(*args.revisions)
-    elif args.check == "source-quickstart":
-        source_quickstart()
+    elif args.check in {"published-quickstart", "source-quickstart"}:
+        quickstart(published=args.check == "published-quickstart")
     else:
         if args.check in {"docs", "all"}:
             docs()

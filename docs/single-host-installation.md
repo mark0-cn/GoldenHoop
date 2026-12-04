@@ -7,34 +7,24 @@ and local artifact storage.
 
 ## Prerequisites
 
-- A Linux x86-64 host with systemd, Docker Engine, and glibc 2.38 or newer
-  for the tested Ubuntu 24.04 setup. Building from source also needs Git,
-  rustup and a C compiler and linker.
+- A Linux x86-64 host with systemd, Docker Engine, Bash, curl, jq, OpenSSL,
+  tar, sha256sum and glibc 2.38 or newer (tested on Ubuntu 24.04).
 - [gVisor installed for Docker](https://gvisor.dev/docs/user_guide/install/),
   with `runsc` registered as a Docker runtime. The worker does not fall back
   to `runc`.
-- A GoldenHoop agent image built from the same source, and a workload
-  image already cached in Docker on the execution host.
+- Access to GitHub Releases and Docker Hub to fetch the host bundle, matching
+  agent image, and workload image before starting the services.
 
 ## Install and configure
 
-Use a fresh checkout on the execution host. Build the programs from that
-checkout; the matching service definitions are under `packaging/`.
-For an existing installation, see the [offline upgrade procedure](single-host-upgrade.md).
+For a **new installation**, run the [release download and image pull](quickstart.md#download-release)
+on the execution host. Stop after that code block: systemd will start the
+API and worker here. Keep the same shell; `bin_dir` points to the verified
+binaries, and `agent_image` identifies the verified image in the local Docker
+daemon. For an existing installation, follow the [offline upgrade procedure](single-host-upgrade.md).
 
 ```sh
-git clone --depth 1 https://github.com/mark0-cn/GoldenHoop.git
-cd GoldenHoop
-cargo build --locked --release -p goldenhoop-control --bin goldenhoopd -p goldenhoop-cli --bin goldenhoop
-bin_dir=$PWD/target/release
-service_dir=$PWD/packaging
-```
-
-If you already have a tested host bundle, run `sha256sum --strict --check SHA256SUMS`
-from its extracted directory and set `bin_dir=$PWD/bin` and `service_dir=$PWD` instead.
-Then install:
-
-```sh
+service_dir=$(dirname "$bin_dir")
 sudo systemd-sysusers "$service_dir/sysusers.d/goldenhoop.conf"
 sudo install -d -o root -g root -m 0755 /usr/local/libexec/goldenhoop
 sudo install -d -o root -g root -m 0700 /etc/goldenhoop
@@ -44,14 +34,12 @@ sudo install -m 0644 "$service_dir/systemd/goldenhoop-api.service" "$service_dir
 openssl rand -hex 32 | sudo sh -ec 'set -C; umask 077; cat > /etc/goldenhoop/bootstrap-token'
 ```
 
-Build the agent image from the same checkout using the
-[agent build steps](quickstart.md#build-the-host-binaries-and-agent-from-source),
-or use an equivalent image verified for the same source. Put its
-registry digest reference or verified local image ID in the root-owned
-`0600` `/etc/goldenhoop/worker.env`:
+Give the worker the verified image ID. This creates a root-only environment
+file and refuses to overwrite an existing configuration:
 
-```text
-GOLDENHOOP_AGENT_IMAGE=registry.example/goldenhoop-agent@sha256:<verified-agent-digest>
+```sh
+printf 'GOLDENHOOP_AGENT_IMAGE=%s\n' "${agent_image:?download and verify the agent first}" |
+  sudo sh -ec 'set -C; umask 077; cat > /etc/goldenhoop/worker.env'
 ```
 
 By default, the API listens on `127.0.0.1:8080`. A root-owned
@@ -73,6 +61,9 @@ Start the services:
 sudo systemctl daemon-reload
 sudo systemctl enable --now goldenhoop-api.service goldenhoop-worker.service
 ```
+
+After verifying the installation below, you can remove the temporary download
+directory (`$demo`). Keep the Docker images: the installed worker still uses them.
 
 ## Verify the installation
 

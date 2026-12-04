@@ -9,6 +9,14 @@ GoldenHoop 是用 Rust 编写的沙箱服务。Agent 可以通过 HTTP API、命
 
 [中文文档站](https://mark0-cn.github.io/GoldenHoop/zh/) · [快速开始](docs/quickstart.zh-CN.md) · [接入已有服务](docs/README.zh-CN.md#接入已有服务) · [示例](docs/examples.zh-CN.md) · [Kubernetes 安装（英文）](docs/kubernetes-installation.md) · [发布版本](https://github.com/mark0-cn/GoldenHoop/releases)
 
+## 安装 GoldenHoop
+
+| 你已经有 | 推荐方式 |
+| --- | --- |
+| 装有 Docker 的 Linux x86-64 主机 | 下载 [Release 主机包](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.1)，用 `docker pull hlmark0/goldenhoop:v0.1.0-beta.1` 拉取[沙箱 agent 镜像](https://hub.docker.com/r/hlmark0/goldenhoop)，然后[在主机启动 API 和 worker](docs/quickstart.zh-CN.md#start-local-service)。 |
+| 服务地址、令牌和 Python 项目 | 在虚拟环境运行 `python -m pip install "goldenhoop==0.1.0b1"`（[PyPI](https://pypi.org/project/goldenhoop/0.1.0b1/)），然后运行 [Python 示例](docs/quickstart.zh-CN.md#2-安装-python-sdk)。 |
+| 服务地址、令牌和 Rust 项目 | 运行 `cargo add goldenhoop-client@=0.1.0-beta.1`（[crates.io](https://crates.io/crates/goldenhoop-client/0.1.0-beta.1)），完整依赖和示例见 [Cargo 快速开始](docs/quickstart-rust.zh-CN.md#创建-cargo-项目)。 |
+
 ## 功能
 
 | 功能 | 能做什么 |
@@ -22,8 +30,8 @@ GoldenHoop 是用 Rust 编写的沙箱服务。Agent 可以通过 HTTP API、命
 
 ## 快速开始
 
-先[启动本机服务](docs/quickstart.zh-CN.md#1-启动本机服务)，并在同一个 Bash 终端运行任一示例。
-Docker 开发模式用于运行本机的可信任务。
+本机试用时，先[启动服务](docs/quickstart.zh-CN.md#start-local-service)，再在同一个 Bash 终端运行以下任一示例。
+示例使用的 `local-runc-dev` 仅用于可信任务。已有服务地址和令牌可以直接[接入服务](docs/README.zh-CN.md#接入已有服务)。
 
 ### Python
 
@@ -70,7 +78,7 @@ with Client(
 
 ### Rust
 
-按[指南创建 Cargo 项目](docs/quickstart-rust.zh-CN.md#创建-cargo-项目)，使用与服务来自同一份源码的 Rust SDK。
+按[指南创建 Cargo 项目](docs/quickstart-rust.zh-CN.md#创建-cargo-项目)，使用 crates.io 上的 Rust SDK。
 将下方代码保存为 `$demo/rust-quickstart/src/main.rs`：
 
 <!-- snippet:include rust-example -->
@@ -164,7 +172,7 @@ Sandbox cleanup: complete
 [按环境和隔离需求选择运行时](docs/choose-runtime.zh-CN.md)。选型页会带你前往对应的安装指南：
 单机 Docker 配合 gVisor、KVM 主机上的 Firecracker，或 Kubernetes 集群。
 
-目前可在 Linux x86-64 主机上从源码构建试用。`main` 上的 NVIDIA 接入尚未通过实机验收。
+Release 提供可直接安装的 Linux x86-64 主机包。`main` 上的 NVIDIA 接入尚未通过实机验收。
 
 ## 参与贡献
 

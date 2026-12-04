@@ -2,17 +2,20 @@
 
 [English](quickstart-rust.md) · [文档](README.zh-CN.md)
 
-用 Rust 创建沙箱、读写文件、执行命令，并确认沙箱已回收。
+从 [crates.io 安装 Rust SDK](https://crates.io/crates/goldenhoop-client/0.1.0-beta.1)，
+用它读写文件、执行命令，并确认沙箱已回收。需要 Rust 1.99 或更新版本。
 
-**开始前：**[启动本机服务](quickstart.zh-CN.md#start-local-service)，
-确认 `local-runc-dev` 可用。使用 Rust 1.99 或更新版本。
-继续使用原来的 Bash 终端，保留 `$demo`、`GOLDENHOOP_ENDPOINT` 和 `GOLDENHOOP_API_TOKEN`。
+**在本机试用：**[启动本机服务](quickstart.zh-CN.md#start-local-service)，并继续使用同一个 Bash 终端。
+**已有服务：**在 Bash 中导出服务的 `GOLDENHOOP_ENDPOINT` 和 `GOLDENHOOP_API_TOKEN`，
+用 `demo=$(mktemp -d)` 创建示例目录，直接从第 2 步开始。示例使用可信本机任务的
+`local-runc-dev` 配置和已缓存的 `debian:bookworm-slim` 镜像；连接共享服务时，
+请换成服务管理员允许的可用配置和镜像。
 
 ## 2. 创建 Cargo 项目
 
 <a name="创建-cargo-项目"></a>
 
-使用与运行中的服务来自同一份源码的 Rust 客户端。
+运行示例时，Cargo 会自动下载客户端及依赖。下面的配置固定使用与演示服务对应的已发布 Beta 版 SDK。
 
 <!-- snippet:include rust-project -->
 ```bash
@@ -31,7 +34,7 @@ edition = "2024"
 rust-version = "1.99"
 
 [dependencies]
-goldenhoop-client = { path = "../source/crates/client" }
+goldenhoop-client = "=0.1.0-beta.1"
 tokio = { version = "1.54", features = ["macros", "rt"] }
 ```
 <!-- /snippet -->
@@ -118,5 +121,5 @@ Sandbox cleanup: complete
 仅靠租约离开作用域只能在后台尝试回收。如果无法确认回收，保留 Worker 和数据库，
 用错误中的沙箱 ID 通过 `goldenhoop get` 确认状态。
 
-示例确认沙箱已回收后，按[结束演示](quickstart.zh-CN.md#finish-local-demo)
-清理本机服务和临时项目。更多用法见 [Rust 客户端文档（英文）](clients.md#rust)。
+如果是自己启动的本机服务，按[结束演示](quickstart.zh-CN.md#finish-local-demo)清理服务和临时项目。
+如果连接的是已有服务，只需删除自己创建的示例目录。更多用法见 [Rust 客户端文档（英文）](clients.md#rust)。

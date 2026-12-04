@@ -88,6 +88,22 @@ python -B tests/test_ci_plan.py
 python -B scripts/ci_plan.py pr "$(git rev-parse origin/main)" "$(git rev-parse HEAD)"
 ```
 
+## Run the quickstart from source
+
+On an Ubuntu 24.04 x86-64 test host with Docker, Bash, curl, jq, OpenSSL,
+Python 3.11+ with venv, rustup and a C toolchain, run the following from the
+repository root with port 18080 free:
+
+```sh
+python3 -B scripts/check.py source-quickstart
+```
+
+This builds the API, CLI, agent and both SDKs from your checked-out commit, then runs the
+Python, Rust and CLI examples and verifies cleanup. To check the installation
+instructions exactly as a reader sees them, use
+`python3 -B scripts/check.py published-quickstart` on the same host. That
+path takes its binaries, agent and SDKs from the published release.
+
 ## Before running real-backend checks
 
 Use the PR's selected cases for routine changes. For a local investigation,
