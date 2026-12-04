@@ -1,143 +1,91 @@
-# Public memory continuation
+# Continue a running command in a new sandbox
 
-The public restoration path creates one new sandbox from a Ready memory-and-disk
-snapshot after positive original-source collection. It uses the existing native
-manager's independently supervised continuation path. Native MemorySnapshot
-advertisement requires an [actual continuation and collection probe](development/firecracker.md#memory-restoration-and-collection);
-the actual public KVM release gate remains a separate requirement.
-The complete [M0-M6 objective](roadmap.md) is unchanged.
+<a name="public-memory-continuation"></a>
 
-## Requests and durable identity
+[简体中文](public-snapshot-restoration.zh-CN.md)
 
-`POST /v1/snapshots/{id}/restore` requires an explicit idempotency key and a
-`RestoreSnapshot` body containing a target `CreateSandbox` request. The target
-preserves the captured source's image, profile, resource limits and feature ceiling.
-It may select a new lifetime and metadata. The native continuation path currently
-requires its configured baseline image and default-deny isolated networking;
-prepared-image memory continuation and additional retained state remain separate
-implementation and acceptance work.
+A command has already written part of its output. Starting it again would repeat that work. A `memory_and_disk` snapshot can move the running command to a new Firecracker sandbox with its memory and disk intact. The source stops accepting normal work after capture; there is never a point where you can run both copies. If you want two independent workspaces, use [rootfs snapshots](public-snapshot-api.md) instead.
 
-The response contains the snapshot ID, new sandbox, restoration operation and
-explicit source-to-target execution bindings. The operation's resource is the new
-sandbox. `GET /v1/sandboxes/{id}/restoration` reads those durable bindings.
+The [public KVM test](../tests/firecracker_memory_public_contract.py) shows what “continue” means: a process generates a random value in RAM, appends `once` to a file, prints the value and waits. After restoration it prints `resumed:` with the **same** value. The file still contains just `once`. A fresh boot or rerun could not give both results.
 
-SQLite v21 inserts the target, scope, restoration operation, immutable target
-intent and execution bindings in one immediate transaction. One snapshot has one
-target, including after refusal or target collection. An exact retry returns its
-original target and operation before consulting live worker/profile availability.
-Changed content under the same key conflicts; another key cannot allocate a
-second target. Restoration and snapshot deletion serialize in the same database.
+<a name="requests-and-durable-identity"></a>
+<a name="clients"></a>
 
-The worker persists dispatch before native admission. A transport retry uses the
-exact original target and restoration ID. Native journal identity and the unique
-native continuation claim prevent ordinary boot, another generation or a second
-supervisor from relaunching an already settled target. A stored runtime handle
-cannot be replaced or erased before positive target collection.
+## Capture the command and release its source
 
-The private native request and journal bind the expected captured source handle,
-including its generation. A foreign validly encoded generation is refused before
-target allocation. Temporary VM-capacity or validation-slot pressure preserves the
-same operation and pending target until reconciliation, TTL or cancellation.
+Use a running, disposable `local-firecracker` sandbox with no managed data volumes attached. The native backend cannot checkpoint RAM and separate data volumes together. Check `goldenhoop profiles` for `available` and `memory_snapshot`. This capability is enabled only after a [local continuation and cleanup probe](development/firecracker.md#memory-restoration-and-collection). The backend supports the configured guest image and compatible [prepared images](../tests/firecracker_memory_prepared_contract.py); the target needs the same source image and compatible host, guest and VMM configuration.
 
-## Retained execution and events
+Before starting, save the sandbox ID in `SOURCE`, the path to its original `CreateSandbox` JSON in `SPEC` and, to follow a particular command, its execution ID in `OLD_EXEC`. Confirm `goldenhoop execution "$OLD_EXEC"` shows `running` with a `started_at` value. Pending starts and cancellations must settle before capture. Use the configured CLI, `jq` and a token that can read and write all resources. Run the commands in one shell.
 
-The snapshot's immutable inventory supplies the source public execution IDs,
-command specifications, observed start times and durable event cursors. Restoration
-allocates new public execution IDs and privately binds them to the retained agent
-IDs. A second continuation composes the earlier binding and cursor offset rather
-than treating the intermediate public ID as a new agent job.
+Prepare the restore request **before deleting the source**. Copy its profile, image, resource limits and feature ceiling. The target uses the default deny network policy, cannot reserve a child budget, and can have a new TTL and metadata. The example changes only the TTL to ten minutes.
 
-Before activation, the worker requires an observed Running target and authenticated
-inspection of every retained execution. Target activation, Running publication and
-operation success commit together. These observations acknowledge restoration;
-they do not claim that a retained command has completed successfully.
+```bash
+set -eu
+: "${SOURCE:?set SOURCE to the sandbox to move}"
+: "${SPEC:?set SPEC to its saved CreateSandbox JSON file}"
+move_dir=$(mktemp -d)
+move_id=${move_dir##*/}
+jq '{target: (. + {ttl_seconds: 600})}' "$SPEC" > "$move_dir/restore.json"
+goldenhoop snapshots create "$SOURCE" --kind memory_and_disk \
+  --idempotency-key "capture-$move_id" > "$move_dir/snapshot.json"
+snapshot=$(jq -er 'select(.state == "ready") | .id' "$move_dir/snapshot.json")
 
-Inspect, event reads and cancellation translate the new public ID to the retained
-agent ID through the original target handle. The new public event stream starts
-at sequence1 after the capture inventory's acknowledged agent cursor. Completed
-event payloads also receive the new public execution and sandbox identity.
-Already observed source output is not duplicated. Retained agent start/completion
-timestamps come from the guest and can precede the new host resource's creation
-time after continuation. They are distinct from host operation observations.
-Guest wall-clock synchronization is not established by this contract gate.
-
-A missing retained agent execution fails the restoration and collects its target.
-It never enters Start. Source execution results and source cancellation handles
-retain their original scope. Stream EOF and a terminal agent result without its
-durable completed event retain the existing uncertain-result semantics.
-
-## Authorization and collection
-
-Creating or retrying a restoration requires Write permission with an all-resource
-grant, as for creating an independent sandbox. The source's exact sandbox grant
-does not authorize a new target. Target reads, operations, executions and
-cancellation require that target's own grant; Read, Write and Execute remain
-distinct permissions. This preserves [resource-scoped authorization](development/network.md#credentials-and-authentication).
-The target's lifecycle scope is independent of the terminated source, so its new
-lifetime is the one authorized by the creator. Old execution IDs retain their
-original scope. Private runtime references never appear in public responses.
-
-Snapshot deletion refuses while its restoration target lacks a positive collection
-receipt. Target termination first asks the native manager to close the exact
-restoration. The original target mutex serializes collection against delayed
-creation. Existing targets require their original journal and actual resource
-absence; a target without a journal receives a durable pre-reservation closure.
-Both ordinary boot and restoration consult that permanent closure before backend
-effects. Exact closure retries survive native-manager reconnects; foreign intents
-cannot replace the receipt.
-
-Unknown or lost collection replies keep the target and snapshot references. Failed
-restoration operations do not imply cleanup. Only positive target closure permits
-normal source-bound snapshot GC. Native closure metadata is retained to fence
-late requests and has its own bounded history; it is not a disposable VM resource.
-
-## Clients
-
-Rust and sync/async Python clients expose `restore_snapshot` and
-`snapshot_restoration`. Calls require an explicit recovery key and validate target,
-operation and execution binding identity. Waiting or cancellation of a local
-request does not implicitly delete either sandbox or snapshot.
-
-```text
-goldenhoop snapshots restore <snapshot> --request <restore-request.json> --idempotency-key restore-1
-goldenhoop snapshots restoration <new-sandbox>
+goldenhoop delete "$SOURCE" --idempotency-key "stop-source-$move_id"
+goldenhoop get "$SOURCE" | jq -e '.cleanup == "complete"'
 ```
 
-The request file contains `{"target": {...CreateSandbox fields...}}`. The CLI
-prints the recovery key, target and operation before waiting. `--no-wait` reports
-durable acceptance. Default waiting requires an observed Running target.
+Do this only when you intend to give up the original sandbox. Capture holds its workload so the same command cannot advance on two VMs. A `ready` snapshot alone is therefore not enough: trying to restore while the source is still live returns `invalid_state`. Deleting the source doesn't delete the snapshot. Continue only after source cleanup is `complete`.
 
-## Acceptance boundary
+## Restore once and find the new execution ID
 
-SQLite migration, reopen, routing, authorization, loopback transport, CLI startup
-and native closure files can be checked locally. VM and agent observations in the
-worker fixtures are synthetic. The separate [actual public KVM gate](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-public-memory-acceptance-summary.json)
-passes14 groups/399 inputs/Complete atbfd6992 on the configured baseline: actual
-RAM/disk continuation, capability probing, exact new-target grants, manager
-SIGKILL/worker reconnect, explicit completion/cancellation and positive VM/object
-collection. Matching392-input full Windows/Ubuntu CI passes at63ff6d1.
-Prepared-image continuation, additional retained state, rootfs/volume snapshots,
-templates, broader failure/pressure coverage, combined M4 and M5-M6 remain required.
+```bash
+goldenhoop snapshots restore "$snapshot" --request "$move_dir/restore.json" \
+  --idempotency-key "restore-$move_id" > "$move_dir/target.json"
+target=$(jq -er 'select(.sandbox.state == "running") | .sandbox.id' "$move_dir/target.json")
+goldenhoop snapshots restoration "$target" | jq '.executions[] | {
+  old: .source_execution_id, new: .execution.id, state: .execution.state
+}'
+```
 
-The real-backend gate must include validly encoded handles for a foreign source
-generation, foreign target/operation identities and corrupt content. Such requests
-must not acquire another generation's restoration or collection authority.
-RestoreSnapshot, RestoredExecution and SnapshotRestored are registered in the
-model schema export; generation resolves all93 references across76 components.
-This schema verification remains separate from the actual baseline KVM gate.
-Concurrent restoration and native validation-slot pressure also require real
-acceptance: temporary capacity pressure should preserve the original pending
-target and recovery key rather than consume its one-use continuation.
+The restore operation belongs to the new sandbox. Its success means GoldenHoop saw the target running and checked the retained executions against the guest. The command itself can still be running, fail later, or need input. If you expected a specific command, find its old ID in `executions`; don't assume the first entry belongs to it.
 
-The final [Windows workspace report](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-restore-validation-windows-final.json)
-passes325 Rust and36 SDK tests. The [GNU-root workspace report](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-restore-validation-linux-final.json)
-passes449 executions and the images-service release build. Formatting and strict
-all-target workspace clippy pass on those same391 inputs. Focused Windows36,
-GNU-root44 and SDK36 also pass on that map. The [diagnosis](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-restore-development-diagnosis.json)
-preserves the initial test-premise failures and the corrected draft authorization
-design; the final source preserves M3 exact grants.
-The [musl report](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-restore-validation-musl.json) passes21 scoped
-tests, strict firecracker/init all-target clippy and four static component release
-builds on that same391-input map. The [implementation summary](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-restore-implementation-summary.json)
-records all final checks, five positively collected check tags and the one
-automatically blocked failed-test directory whose absence remains unverified.
+If the call times out, repeat it with the **same snapshot, request file and key**. It returns the original target and operation, even after a worker restart. A different body under that key conflicts. A new key cannot create a second memory target, even if the first restore failed or the target has since been removed. If you already know the target ID, `goldenhoop snapshots restoration "$target"` reads the binding directly.
+
+Restore creates a resource outside the source sandbox's grant, so even an exact retry requires Write on all resources. Once the target exists, a token scoped to it can inspect its state and read its events with Read permission; cancelling a retained command needs Execute on the target. A source-only token cannot follow or cancel the new execution.
+
+<a name="retained-execution-and-events"></a>
+
+## Where does the output resume?
+
+```bash
+new_exec=$(jq -er --arg old "$OLD_EXEC" \
+  '.executions[] | select(.source_execution_id == $old) | .execution.id' "$move_dir/target.json")
+goldenhoop execution "$new_exec"
+printf 'Authorization: Bearer %s\n' "$GOLDENHOOP_API_TOKEN" |
+  curl --fail --silent --show-error --no-buffer --noproxy '*' --header @- \
+    "${GOLDENHOOP_ENDPOINT%/}/v1/executions/$new_exec/events?after=0"
+```
+
+Start at `after=0` for the **new execution**. Its first public event is numbered 1; the contents continue after the guest cursor recorded at capture. Output already persisted under the old ID remains there. Read it from the source execution if your client hadn't consumed it. Passing the old stream's `Last-Event-ID` to the new stream is an error. If the new connection drops, reconnect with its own last sequence number; don't submit the command again.
+
+A stream closing does not tell you how the process exited. Look for its `completed` event and inspect the new execution's terminal state and exit code. A retained command may have a `started_at` earlier than the new sandbox's creation time: it started in the original guest. If a retained process cannot be found during restore, the operation fails; the worker doesn't start a replacement command.
+
+<a name="authorization-and-collection"></a>
+
+## Release the target and its backing
+
+The running target still uses the snapshot's memory backing. Deleting the snapshot while it is in use is refused. When you are done with this workload, collect the target **first**, then the snapshot:
+
+```bash
+goldenhoop delete "$target" --idempotency-key "stop-target-$move_id"
+goldenhoop snapshots delete "$snapshot" --idempotency-key "drop-$move_id"
+goldenhoop snapshots get "$snapshot" | jq -e '.state == "collected" and .cleanup == "complete"'
+rm -- "$move_dir/restore.json" "$move_dir/snapshot.json" "$move_dir/target.json"
+rmdir -- "$move_dir"
+```
+
+After an interruption, keep the target ID, snapshot ID and keys. A failed restore or a disconnected delete is not a cleanup receipt. Inspect the original resources and operations: don't assume the VM or backing objects are gone while cleanup is `pending` or `unknown`. The snapshot's public history can remain readable after its content is collected.
+
+<a name="acceptance-boundary"></a>
+
+The [storage architecture](development/storage.md#snapshots-and-independent-disks) explains how the worker tracks references. The [verification guide](development/verification.md#retained-acceptance-by-milestone) links the KVM runs that exercise these paths. Check the capability on the host where you intend to run the workload.

@@ -122,4 +122,4 @@ Sandbox cleanup: complete
 用错误中的沙箱 ID 通过 `goldenhoop get` 确认状态。
 
 如果是自己启动的本机服务，按[结束演示](quickstart.zh-CN.md#finish-local-demo)清理服务和临时项目。
-如果连接的是已有服务，只需删除自己创建的示例目录。更多用法见 [Rust 客户端文档（英文）](clients.md#rust)。
+如果连接的是已有服务，只需删除自己创建的示例目录。更多用法见 [Rust 客户端指南](clients.zh-CN.md#rust)。

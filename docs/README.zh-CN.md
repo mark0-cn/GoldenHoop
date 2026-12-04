@@ -9,16 +9,17 @@
 
 ## 接入已有服务
 
-向管理员取得服务 URL 和 API 令牌。客户端可以使用本机回环 HTTP 地址或远程 HTTPS 地址；
-把地址和令牌分别放进 `GOLDENHOOP_ENDPOINT`、`GOLDENHOOP_API_TOKEN`，不要把令牌写入示例源码。
+已有服务地址和 API 令牌，就不用在开发机上再装一套服务。[客户端指南](clients.zh-CN.md)从验证连接开始，给出 [Rust](clients.zh-CN.md#rust)、[Python](clients.zh-CN.md#python) 和 [CLI](clients.zh-CN.md#cli) 的接入步骤，也说明了命令提交后断线，怎样找回那次执行。
 
-1. 用 pip 安装 [PyPI 上的 Python SDK](https://pypi.org/project/goldenhoop/)，或用 Cargo 添加 [crates.io 上的 Rust SDK](https://crates.io/crates/goldenhoop-client)，版本与服务匹配。也可用主机包里的 CLI，或直接调用 HTTP。见[客户端指南（英文）](clients.md)。
-2. 用 `goldenhoop profiles` 查看服务提供的 profile，选择显示 `available` 的运行时，并使用管理员批准的镜像。
+## 保留任务结果
+
+- 只取回一个输出文件：趁沙箱还在运行，[把文件保存为产物](artifacts.zh-CN.md)。源沙箱删掉后仍能下载。
+- 下次需要磁盘或虚拟机状态：[选择并创建快照](public-snapshot-api.zh-CN.md)。如果要继续运行内存里的命令，看[从内存快照恢复](public-snapshot-restoration.zh-CN.md)，用恢复返回的新执行 ID 读取后续输出。
 
 ## 部署
 
 从[运行时选型](choose-runtime.zh-CN.md)开始，选择单机 Docker、原生 Firecracker 或 Kubernetes。
-各安装指南都有验证和排错步骤。[运行时能力和测试平台（英文）](runtime-capabilities.md)列出了可选能力的适用条件。
+在 Kubernetes 上部署时，直接看[安装指南](kubernetes-installation.zh-CN.md)：gVisor 和 Kata 用 RuntimeClass，原生 Firecracker 需要 KVM 节点池。[运行时能力和测试平台（英文）](runtime-capabilities.md)列出了可选能力的适用条件。
 
 ## 系统架构
 
