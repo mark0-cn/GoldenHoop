@@ -35,6 +35,14 @@ def verify(repo, sha, get=pages):
     if len(pulls) != 1:
         raise GateError(f"{sha} must be the merge result of exactly one PR into main")
     pr, = pulls
+    run_id, attempt = verify_pr_gate(repo, pr, get)
+    return (f"Verified PR #{pr['number']} at {pr['head']['sha']}, CI run {run_id} "
+            f"attempt {attempt}, for main commit {sha}.")
+
+
+def verify_pr_gate(repo, pr, get=pages):
+    """Return the latest passing ci.yml run and attempt for this PR head."""
+    api = f"repos/{repo}"
     number, head = pr["number"], pr["head"]["sha"]
     runs_url = f"{api}/actions/workflows/ci.yml/runs?event=pull_request&head_sha={head}"
     runs = [
@@ -69,7 +77,7 @@ def verify(repo, sha, get=pages):
         and step["conclusion"] == "success" for step in jobs[0]["steps"]
     ):
         raise GateError(f"Run {run_id} cannot be attributed to PR #{number}")
-    return f"Verified PR #{number} at {head}, CI run {run_id} attempt {attempt}, for main commit {sha}."
+    return run_id, attempt
 
 
 def main():

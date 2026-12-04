@@ -1,6 +1,8 @@
 name: Checks and documentation
-run-name: ${{ github.event_name == 'workflow_dispatch' && format('Sandbox benchmark / {0} / {1}', inputs.mode, inputs.profile) || github.event.pull_request.title || github.event.head_commit.message }}
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Sandbox benchmark / {0} / {1}', inputs.mode, inputs.profile) || github.event_name == 'repository_dispatch' && 'Verify and deploy dependency update to Pages' || github.event.pull_request.title || github.event.head_commit.message }}
 on:
+  repository_dispatch:
+    types: [dependency-pages]
   workflow_dispatch:
     inputs:
       mode:
