@@ -134,7 +134,7 @@ def doc_navigation(page, chinese):
         entries = [
             (index, "文档首页", ""),
             (localized_doc("quickstart-rust", True), "快速开始", ""),
-            (index, "接入已有服务", "接入已有服务"),
+            (localized_doc("clients", True), "接入已有服务", ""),
             (localized_doc("choose-runtime", True), "运行时与部署", ""),
             (localized_doc("examples", True), "场景示例", ""),
             (Path("docs/control.html"), "API 参考（英文）", "rest-surface"),

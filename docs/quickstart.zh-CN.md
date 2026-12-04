@@ -280,5 +280,5 @@ unset GOLDENHOOP_API_TOKEN GOLDENHOOP_ENDPOINT demo_original_path
 
 <!-- /pages:shared -->
 
-下一步：[查看场景示例](examples.zh-CN.md)、[接入已有服务](README.zh-CN.md#接入已有服务)，
+下一步：[查看场景示例](examples.zh-CN.md)、[接入已有服务](clients.zh-CN.md)，
 [选择部署用的运行时](choose-runtime.zh-CN.md)，或在参与开发时[从源码运行快速开始](development/verification.md#run-the-quickstart-from-source)。

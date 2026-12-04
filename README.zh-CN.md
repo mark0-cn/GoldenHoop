@@ -7,7 +7,7 @@
 GoldenHoop 是用 Rust 编写的沙箱服务。Agent 可以通过 HTTP API、命令行或 Python、Rust SDK
 执行命令和读写文件。
 
-[中文文档站](https://mark0-cn.github.io/GoldenHoop/zh/) · [快速开始](docs/quickstart.zh-CN.md) · [接入已有服务](docs/README.zh-CN.md#接入已有服务) · [示例](docs/examples.zh-CN.md) · [Kubernetes 安装（英文）](docs/kubernetes-installation.md) · [发布版本](https://github.com/mark0-cn/GoldenHoop/releases)
+[中文文档站](https://mark0-cn.github.io/GoldenHoop/zh/) · [快速开始](docs/quickstart.zh-CN.md) · [接入已有服务](docs/clients.zh-CN.md) · [示例](docs/examples.zh-CN.md) · [Kubernetes 安装](docs/kubernetes-installation.zh-CN.md) · [发布版本](https://github.com/mark0-cn/GoldenHoop/releases)
 
 ## 安装 GoldenHoop
 
@@ -26,14 +26,14 @@ GoldenHoop 是用 Rust 编写的沙箱服务。Agent 可以通过 HTTP API、命
 | [命令和文件](docs/quickstart.zh-CN.md#3-创建并使用沙箱) | 给 Agent 分配工作目录，设置资源上限和有效期。 |
 | [网络控制（英文）](docs/network-policy.md) | 默认关闭网络；在支持的 profile 上按需配置访问。 |
 | [运行时选型](docs/choose-runtime.zh-CN.md) | 在单机或 Kubernetes 上部署，按主机条件选择隔离运行时。 |
-| [保留执行结果（英文）](docs/artifacts.md) | 配置制品存储后，删除沙箱也能保留所需文件。 |
+| [保留执行结果](docs/artifacts.zh-CN.md) | 把任务写出的文件保存为产物，删掉沙箱后仍可下载。 |
 
 <a name="跑第一条命令"></a>
 
 ## 快速开始
 
 本机试用时，先[启动服务](docs/quickstart.zh-CN.md#start-local-service)，再在同一个 Bash 终端运行以下任一示例。
-示例使用的 `local-runc-dev` 仅用于可信任务。已有服务地址和令牌可以直接[接入服务](docs/README.zh-CN.md#接入已有服务)。
+示例使用的 `local-runc-dev` 仅用于可信任务。已有服务地址和令牌可以直接[接入服务](docs/clients.zh-CN.md)。
 
 ### Python
 
@@ -165,9 +165,9 @@ Sandbox cleanup: complete
 
 ## SDK 和命令行
 
-按[接入步骤](docs/README.zh-CN.md#接入已有服务)配置服务地址和 API 令牌。
-详细用法见以下英文参考：[Python SDK](docs/clients.md#python)、[Rust SDK](docs/clients.md#rust)、
-[命令行](docs/clients.md#cli)和 [HTTP API](docs/control.md#rest-surface)。
+按[接入步骤](docs/clients.zh-CN.md)配置服务地址和 API 令牌。
+按你使用的接口阅读：[Python SDK](docs/clients.zh-CN.md#python)、[Rust SDK](docs/clients.zh-CN.md#rust)、
+[命令行](docs/clients.zh-CN.md#cli)和 [HTTP API（英文）](docs/control.md#rest-surface)。
 
 ## 部署 GoldenHoop
 

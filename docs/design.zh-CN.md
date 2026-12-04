@@ -32,7 +32,7 @@ API 记录调用方希望发生什么；独立运行的 worker 调用运行时�
 | 运行时驱动 | 在选定后端创建、检查和移除资源，并提供通向 agent 的私有通信通道。 | [`RuntimeDriver` 与 `AgentTransport`](../crates/runtime/src/lib.rs) |
 | 沙箱 agent | 在沙箱内接收私有 agent 请求，执行命令和读写工作区文件。 | [agent 协议](../crates/protocol/src/agent.rs) · [请求处理](../crates/agent/src/service.rs) |
 
-API 与 worker 共用私有元数据库，并通过同一回环接口通信；主机外的客户端经 TLS 反向代理接入。单机默认使用 SQLite，通过文件锁保证同一时刻只有一个活动 worker。使用 PostgreSQL 时由数据库会话持锁。需要保留的产物存放在配置的本地目录或兼容 S3 的存储中，元数据库只保存产物记录。详见[服务配置](control.md)和[产物存储](artifacts.md)（英文）。
+API 与 worker 共用私有元数据库，并通过同一回环接口通信；主机外的客户端经 TLS 反向代理接入。单机默认使用 SQLite，通过文件锁保证同一时刻只有一个活动 worker。使用 PostgreSQL 时由数据库会话持锁。需要保留的产物存放在配置的本地目录或兼容 S3 的存储中，元数据库只保存产物记录。详见[服务配置（英文）](control.md)和[产物存储](artifacts.zh-CN.md#configuration)。
 
 ## 跟一个沙箱走完全程
 
@@ -52,6 +52,6 @@ Profile 同时决定沙箱**在哪里运行**、**靠什么隔离**。在单机�
 ## 隔离边界与资源默认值
 
 - 工作负载拿不到 API 凭据或宿主机运行时的管理套接字。默认禁止联网；若启用受保护的出站访问，策略执行和凭据处理都在工作负载之外。详见[网络与凭据设计](development/network.zh-CN.md)。
-- 工作区文件随沙箱清理，需要在销毁后继续读取的结果应存为[保留产物](artifacts.md)（英文）。磁盘、卷与内存快照也各有独立的归属和恢复规则，详见[存储设计](development/storage.zh-CN.md)和 [Firecracker 客体边界](development/firecracker.md#guest-authority-and-capture)（英文）。
+- 工作区文件随沙箱清理，需要在销毁后继续读取的结果应存为[保留产物](artifacts.zh-CN.md)。磁盘、卷与内存快照也各有独立的归属和恢复规则，详见[存储设计](development/storage.zh-CN.md)和 [Firecracker 客体边界](development/firecracker.md#guest-authority-and-capture)（英文）。
 
 一个请求默认申请 1 核 CPU、1 GiB 内存、256 个任务的预算和 30 分钟生命周期。这些是[请求默认值](../crates/protocol/src/models.rs)，准入上限由 profile 决定。[API 契约测试](../tests/api_contract.py)用真实后端检查命令执行、断线续读和资源回收。可以按[开发验证指南](development/verification.md)为自己的改动选择测试；调整对外接口时，请同时核对 [HTTP 契约和 OpenAPI 描述](control.md#rest-surface)（英文）。

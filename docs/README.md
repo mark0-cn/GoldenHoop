@@ -19,7 +19,8 @@ On a Linux x86-64 Docker host, [start the packaged service with Compose](quickst
 - [Connect to an existing service](clients.md) using the [Python package on PyPI](https://pypi.org/project/goldenhoop/), the [Rust client on crates.io](https://crates.io/crates/goldenhoop-client), or the CLI in the Linux release bundle.
 - [Open an interactive session](sessions.md), [run stateful Python code](clients.md#python-code-contexts), or [keep outputs after deleting a sandbox](artifacts.md#public-contract-and-clients).
 - [Set network policy](network-policy.md) and [configure credential bindings](credentials.md).
-- [Attach managed volumes](managed-volumes.md), [use snapshots](public-snapshot-api.md), or [create templates](template-management.md). Check [profile capabilities](runtime-capabilities.md) first.
+- [Attach a managed volume](managed-volumes.md) to keep working on the same data, [capture a snapshot](public-snapshot-api.md) to keep a disk or VM state, or [restore an interrupted command](public-snapshot-restoration.md) from a memory snapshot. Check [profile capabilities](runtime-capabilities.md) first.
+- [Create a template](template-management.md) when new sandboxes should start from the same published version.
 
 ## Examples
 

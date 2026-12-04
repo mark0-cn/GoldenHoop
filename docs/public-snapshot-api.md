@@ -1,131 +1,103 @@
-# Public snapshots and durable deletion
+# Capture a sandbox snapshot
 
-Current configured-baseline public memory acceptance is recorded in the
-[14-group actual KVM summary](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-public-memory-acceptance-summary.json):
-399 source inputs and Complete collection. The notes below retain this earlier
-increment's validation scope and historical pending states. Additional failure
-cuts and combined M4-M6 remain required; deployment support still needs its real
-continuation/collection probe.
+<a name="public-snapshots-and-durable-deletion"></a>
 
-The [restoration interface](public-snapshot-restoration.md) adds a new target,
-retained execution bindings and target-held content references. Snapshot deletion
-also requires positive collection of that restoration target.
+[简体中文](public-snapshot-api.zh-CN.md)
 
-The gateway, Rust/Python clients and CLI expose snapshot admission, stored reads,
-pagination and deletion intent. Memory capture still requires a currently
-advertised and available MemorySnapshot capability. Native registration enables
-it only after the configured [actual continuation probe](development/firecracker.md#memory-restoration-and-collection)
-confirms retained RAM/execution state and positive resource/object collection.
-The public KVM workflow is a separate release gate. Rootfs/volume capture, templates, combined
-M4 and complete M5-M6 remain required in [roadmap.md](roadmap.md).
+Suppose you want to run two tests against the same prepared workspace. A `rootfs` snapshot lets each test boot with its own writable copy of the files. Neither test inherits a running command. If you need to continue a command from the instruction where it stopped, use a [memory-and-disk snapshot](public-snapshot-restoration.md) instead. That choice changes what happens to the original sandbox.
 
-## Routes and source authorization
+| What you need to keep | Snapshot kind | What a restore gives you |
+| --- | --- | --- |
+| Files on the root disk | `rootfs` | A fresh boot with an independent writable disk. You can start several targets from one ready capture, subject to capacity. |
+| Data on attached managed volumes | `volumes` | New volume IDs on a new target, with the captured mount names, capacities and read-only settings. Leave `target.volumes` empty; the service assigns the copies. See [managed volumes](managed-volumes.md). |
+| RAM, disk and running commands | `memory_and_disk` | One continuation on a new sandbox. Capture holds the source; you must collect it before restoring. |
 
-| Request | Result |
-| --- | --- |
-| `POST /v1/sandboxes/{source}/snapshots` | `202 SnapshotCreated`; explicit kind and Idempotency-Key required |
-| `GET /v1/snapshots/{id}` | Stored public Snapshot |
-| `GET /v1/snapshots?sandbox_id={source}&after={cursor}&limit={n}` | SnapshotPage; limit1-1000, ascending UUID cursor |
-| `DELETE /v1/snapshots/{id}` | `202 Operation`; durable collection intent |
-| `POST /v1/snapshots/{id}/restore` | `202 SnapshotRestored`; explicit key and all-resource Write grant |
-| `GET /v1/sandboxes/{target}/restoration` | Stored new-target bindings; target Read grant |
-| `GET /v1/operations/{id}` | Capture/collection use source grants; restoration uses its new target grant |
+If all you want is to download a result after a sandbox ends, [capture the file as an artifact](artifacts.md). You won't need to provision another sandbox to read it.
 
-Snapshot resources and both operation kinds inherit the original source sandbox's
-grant. Read keys cannot mutate. A sandbox-scoped key must provide exactly one
-authorized `sandbox_id` for collection reads; unfiltered collections require a
-global grant. Unknown query fields and duplicate selectors are refused. Snapshot
-operation kinds resolve through the snapshot table before generic resource UUID
-lookup, so an unrelated table's matching UUID cannot change source authority.
+## Check the source
 
-Fresh capture checks the available profile and delegates to the authenticated
-private worker. The worker owns source serialization and native dispatch. The
-gateway checks reply identity against the common store and returns stored public
-metadata, rather than forwarding mutable backend payloads. Capture requests have
-an8KiB limit and reject unknown fields. Backend handles, private references,
-refusal receipts, host paths and worker credentials stay private.
+Run `goldenhoop profiles` against the service you will use. Look for `local-firecracker`, `availability: available` and the capability for your kind: `rootfs_snapshot`, `volume_snapshot` or `memory_snapshot`. Volume capture also needs `managed_volumes` and an attached managed volume. On a VM booted with managed data volumes, the native backend refuses rootfs and memory capture: it cannot checkpoint them together with the data volumes. These features have separate [runtime probes](runtime-capabilities.md); seeing one doesn't enable the others. The Docker quickstart profile doesn't offer snapshots.
 
-Exact capture retries read the original request binding before requiring a live
-worker or capability. A changed request conflicts. Stored reads and deletion
-intent remain available after worker retirement. A lost admission reply grants
-no new key or second dispatch; retry with the same explicit key.
+Use a running source that allows the selected capability. Capture won't silently discard an active session, code context or isolated child. A command that is still being dispatched or cancelled can also prevent capture; let that operation settle before retrying.
 
-## Source-safe deletion
+<a name="clients-and-cli"></a>
 
-The current native memory mode is a single-use continuation with a held source.
-Deleting the snapshot does not authorize removing that source. For an already
-dispatched capture with outstanding resources, explicitly collect the source
-sandbox first. An early deletion request conflicts without reserving a key or
-changing the source. This also protects captured state while a source writer or
-retained restoration backing may still own it.
+## Copy a workspace and check the result
 
-The existing reserved-capture failure path collects an unresolved source before
-backend GC. A definitive pre-reservation refusal instead leaves the source
-available. This distinction is part of the native transfer mode; unsupported
-requests are rejected before creating a capture intent.
+Use a disposable Firecracker sandbox without attached volumes for this example; you will delete both the source and the copy at the end. Set `SOURCE` to its ID and `SPEC` to the JSON request originally used to create it. The request must contain the installation's image reference, not a sandbox record returned by `get`. See the [Firecracker installation guide](firecracker-installation.md) for the image and host requirements. You need the configured CLI, `jq`, and a token with read and write access to all resources to complete the restore. Run the blocks in the same shell.
 
-SQLite v20 adds a private immutable collection operation binding. Deletion and
-the first capture marker serialize in one transaction: an undispatched capture
-can be cancelled with no backend call; once dispatch wins, deletion requires the
-original source collection receipt. A capture already proved resource-free can
-also settle immediately. New deletion keys alias the same collection operation.
+Write a different marker on each run. Writing it to the source before capture lets you verify later that the target booted from this snapshot.
 
-Outstanding deletion becomes Collecting with a Pending/Running operation. Its
-original source handle and backend reference remain retained across database
-reopen, timeout and lost replies. The worker uses source-bound GC without creating
-a VM or issuing Start. A native missing-record reply can reconcile a permanent
-pre-reservation refusal; it never resubmits capture. Only positive Collected or a
-validated durable Refused observation completes the collection transaction.
-Unknown and foreign observations keep Cleanup Unknown and the operation Running.
+```bash
+set -eu
+: "${SOURCE:?set SOURCE to the disposable sandbox ID}"
+: "${SPEC:?set SPEC to its saved CreateSandbox JSON file}"
+demo=$(mktemp -d)
+run=${demo##*/}
+printf '%s\n' "$run" > "$demo/marker"
+goldenhoop file-put "$SOURCE" "$demo/marker" "$run.txt"
 
-Positive collection atomically clears backend authority, sets Collected / Cleanup
-Complete and succeeds the collection operation. Snapshot rows and public digest
-metadata remain as source-authorization and idempotency history. A completed capture operation retains its original outcome; an
-unpublished capture superseded by deletion becomes Cancelled. Resource collection
-never manufactures capture success or revives a deleted snapshot.
-
-## Clients and CLI
-
-Rust exposes `create_snapshot`, `snapshot`, `list_snapshots` and `delete_snapshot`.
-Python provides the same methods on Client and AsyncClient, with
-`CreateSnapshot("memory_and_disk")`. Submission/deletion require an explicit key.
-Waiting or cancelling an async request leaves the original operation recoverable
-with that key. Clients check source/resource/operation identity, manifest digest
-roles, collection completion, pagination ordering and continuation cursors.
-
-```text
-goldenhoop snapshots create <source> --kind memory_and_disk --idempotency-key capture-1
-goldenhoop snapshots get <snapshot>
-goldenhoop snapshots list --sandbox <source>
-goldenhoop delete <source> --idempotency-key explicit-source-delete
-goldenhoop snapshots delete <snapshot> --idempotency-key snapshot-delete-1
+goldenhoop snapshots create "$SOURCE" --kind rootfs \
+  --idempotency-key "capture-$run" > "$demo/snapshot.json"
+snapshot=$(jq -er 'select(.state == "ready") | .id' "$demo/snapshot.json")
 ```
 
-Create/delete wait for their operation by default. `--no-wait` prints durable
-acceptance. The CLI prints recovery keys and operation/resource IDs before
-waiting, and requires Ready or positively Collected for a completed result.
+The CLI waits for capture by default. It prints the snapshot and operation IDs to stderr before waiting, then writes the ready snapshot as JSON to stdout. If the wait times out, see [Recover an interrupted request](#recover-an-interrupted-request) before starting again.
 
-## Verification boundary
+Wrap the original creation request in `target` and restore. The CLI waits for the new sandbox to be running. Read back the file through the **target** ID; `cmp` should exit successfully without printing anything.
 
-SQLite migration/reopen, in-process public HTTP, actual loopback private/client
-transport and CLI startup are separate checks. Their VM and object observations
-are synthetic. Native KVM public capture/restore/delete, profile advertisement,
-retained execution/event/cancel binding and the complete M4 stage remain unverified
-until their actual backend gates pass.
+```bash
+jq '{target: .}' "$SPEC" > "$demo/restore.json"
+goldenhoop snapshots restore "$snapshot" --request "$demo/restore.json" \
+  --idempotency-key "restore-$run" > "$demo/target.json"
+target=$(jq -er 'select(.sandbox.state == "running") | .sandbox.id' "$demo/target.json")
+goldenhoop file-get "$target" "$run.txt" "$demo/from-target"
+cmp "$demo/marker" "$demo/from-target"
+```
 
-The [Windows workspace report](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-api-validation-windows.json)
-passes316 Rust and33 Python SDK tests; the [GNU-root workspace report](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-api-validation-linux.json)
-passes438 executions and the host release build. Formatting and strict all-target
-workspace clippy pass. The [source/index audit](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-api-source-index-audit.json)
-binds the same383 Rust/manifest/Docker/Python inputs. Focused Windows/GNU suites
-each pass27 Rust tests and Windows Python33. The [diagnosis](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-api-development-diagnosis.json)
-retains the missing test dependency and the original first-Store.open GNU failure;
-its underlying startup category was not captured. Same-source targeted and full
-runs pass without relaxing a production timeout, pool limit or ownership rule.
+For another independent target, submit the same restore request with a **new** key while the snapshot is ready. For a retry of the first restore, keep its original key. Only the former allocates another sandbox.
 
-The [musl report](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-api-validation-musl.json) passes21 scoped
-tests, strict firecracker/init all-target clippy and four static component release
-builds on the same383 inputs. The [implementation summary](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-snapshot-api-implementation-summary.json)
-binds all successful checks, retained development failures and positive collection
-receipts for the three owned check images. Actual public KVM acceptance remains
-separate.
+<a name="source-safe-deletion"></a>
+
+## Delete the snapshot without losing the copy
+
+Once the target has its own root disk, deleting this snapshot does not delete that disk or the source. You can check this directly: remove the snapshot, read the marker from the target again, then delete the two sandboxes created for the exercise.
+
+```bash
+goldenhoop snapshots delete "$snapshot" --idempotency-key "drop-$run"
+goldenhoop file-get "$target" "$run.txt" "$demo/after-delete"
+cmp "$demo/marker" "$demo/after-delete"
+
+goldenhoop delete "$target" --idempotency-key "stop-target-$run"
+goldenhoop delete "$SOURCE" --idempotency-key "stop-source-$run"
+rm -- "$demo/marker" "$demo/snapshot.json" "$demo/restore.json" \
+  "$demo/target.json" "$demo/from-target" "$demo/after-delete"
+rmdir -- "$demo"
+```
+
+For a volume restore, the copied volumes also have an independent lifetime: collect the target to release its mounts, then delete the new volumes if you no longer need them. A memory restore is different: its target still uses the snapshot backing. [Collect the target first](public-snapshot-restoration.md#release-the-target-and-its-backing). A pending disk copy or a [published template](template-management.md) may also hold a reference. Follow the holder instead of retrying deletion with a new key.
+
+<a name="verification-boundary"></a>
+
+## Recover an interrupted request
+
+Lost the capture or restore response? Repeat the same command with the same source or snapshot, request body and `--idempotency-key`, even if the worker has since restarted. The server looks up the original admission first. A changed request under the same key conflicts. If you still have the operation ID, `goldenhoop operation ID` reads its status without submitting work. `--no-wait` returns the accepted operation immediately.
+
+After deletion, `snapshots get` can still return a record: `state: collected` and `cleanup: complete` mean the snapshot content has been released. The ID and manifest may remain so old requests can be recognized. A failed operation, `cleanup: unknown` or a lost connection does not establish that content was removed.
+
+<a name="routes-and-source-authorization"></a>
+
+## HTTP and SDK reference
+
+| Action | HTTP request | Which sandbox authorizes it |
+| --- | --- | --- |
+| Capture | `POST /v1/sandboxes/{source}/snapshots` with `{"kind":"rootfs"}` | Write on the source |
+| Inspect or list | `GET /v1/snapshots/{id}` or `GET /v1/snapshots?sandbox_id={source}` | Read on the source; an unfiltered list requires an all-resource grant |
+| Restore | `POST /v1/snapshots/{id}/restore` with `{"target": …}` | All-resource Write, including retries |
+| Read the restore result | `GET /v1/sandboxes/{target}/restoration` | Read on the target |
+| Delete captured content | `DELETE /v1/snapshots/{id}` | Write on the source |
+| Follow an operation | `GET /v1/operations/{id}` | Read on the source for capture/deletion, on the target for restore |
+
+Capture, restore and delete require an `Idempotency-Key` header and return HTTP 202 on admission. List pages take `limit` (1–1000, default 100); use the returned `next_cursor` as `after` until it is null. A sandbox-scoped token must include its authorized `sandbox_id` when listing.
+
+The [Rust and Python clients](clients.md) expose `create_snapshot`, `snapshot`, `list_snapshots`, `restore_snapshot`, `snapshot_restoration` and `delete_snapshot`. For JSON field definitions, look up `CreateSnapshot` or `SnapshotRestored` in the [OpenAPI components](../spec/domain.openapi.json). The snapshot routes are listed above.

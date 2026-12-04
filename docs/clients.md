@@ -1,63 +1,88 @@
-# Clients and command line
+# Connect to a running GoldenHoop service
 
-To connect to a running GoldenHoop service, install the [Rust SDK](#rust)
-from crates.io or the [Python SDK](#python) from PyPI. Neither SDK needs
-the GoldenHoop source tree or Docker on the client machine. If you need a
-service first, follow the [local Docker quickstart](quickstart.md#start-local-service).
+[简体中文](clients.zh-CN.md)
 
-The server image runs on Linux x86-64. Clients on Windows, macOS and Linux (including ARM64) use the same HTTP API. To try a loopback-only server from another machine, open an SSH tunnel with `ssh -N -L 127.0.0.1:18080:127.0.0.1:18080 user@server` and use `http://127.0.0.1:18080` on the client. Keep the tunnel open while running the examples. Use the SDK version in the server’s release notes.
+To run a command from your application, you need the **API URL**, a **bearer token** allowed to create sandboxes and execute commands, and a **profile and workload image** your operator supports. Docker and the Linux x86-64 server run on the execution host. Your Rust or Python client can run on Windows, macOS or Linux, including ARM64, without Docker or a copy of the GoldenHoop repository. If you need to start the service yourself, use the [local quickstart](quickstart.md#start-local-service).
 
-Set `GOLDENHOOP_ENDPOINT` to the API URL and `GOLDENHOOP_API_TOKEN` to the
-token issued for your client. Use HTTPS for a remote endpoint; plaintext HTTP
-is accepted only on loopback. Embedded URL credentials, redirects and implicit
-environment proxies are refused. Check `goldenhoop profiles` if you have the
-CLI, or query [`GET /v1/profiles`](control.md#rest-surface) with the token.
+## Check the connection and choose a profile
 
-The examples use `local-gvisor`. If you are following the
-[Docker quickstart](quickstart.md), use `local-runc-dev` for trusted local
-examples. Cache the workload image on the Docker execution host before
-creating a sandbox. For other profiles, use the image and limits approved
-for that installation; see [runtime selection](choose-runtime.md).
+Put the API base URL and token in your client environment. Use the public API address, without `/v1`, so the SDK can append its routes. Keep the token out of sandbox commands and files. In Bash:
+
+```bash
+read -rp 'GoldenHoop API URL: ' GOLDENHOOP_ENDPOINT
+read -rsp 'API token: ' GOLDENHOOP_API_TOKEN; printf '\n'
+export GOLDENHOOP_ENDPOINT GOLDENHOOP_API_TOKEN
+```
+
+In PowerShell:
+
+```powershell
+$env:GOLDENHOOP_ENDPOINT = Read-Host 'GoldenHoop API URL'
+$secret = Read-Host 'API token' -AsSecureString
+$env:GOLDENHOOP_API_TOKEN = [System.Net.NetworkCredential]::new('', $secret).Password
+```
+
+Use HTTPS for a remote endpoint. If the API only listens on the server's loopback interface, run `ssh -N -L 127.0.0.1:18080:127.0.0.1:18080 user@server` in a second terminal, replacing `user@server` with your SSH login. Keep it open and use `http://127.0.0.1:18080` as the endpoint. The SDKs accept plain HTTP only on loopback; they reject embedded URL credentials and do not follow redirects or pick up environment proxies.
+
+The first request is read-only. Run `goldenhoop profiles` if you have the CLI, or use curl from Bash:
+
+```bash
+printf 'Authorization: Bearer %s\n' "$GOLDENHOOP_API_TOKEN" |
+  curl --silent --show-error --fail-with-body --noproxy '*' --header @- \
+    "${GOLDENHOOP_ENDPOINT%/}/v1/profiles"
+```
+
+Find the `id` of the profile you intend to use. Receiving the profile list means the API accepted the token for this request. **Look for `availability: "available"` on that particular profile** before trying to create a sandbox. If it is unavailable, read its `reason`; GoldenHoop will not substitute a different runtime. A `401` points to the token, a `403` to the permissions of the credential. Listing profiles does not grant permission to create a sandbox.
+
+The examples below run `/bin/echo ready` on `local-gvisor` with `debian:bookworm-slim` already cached on its Docker host. Substitute the profile and image you were given. For the [trusted local demo](quickstart.md), use `local-runc-dev`. Choose [Rust](#rust) or [Python](#python) for application code, the [CLI](#cli) for a terminal or script, or [HTTP](#http) for another language.
 
 ## Rust
 
-From your Cargo project, add the [published client](https://crates.io/crates/goldenhoop-client/0.1.0-beta.1)
-and the Tokio features used by the example (Rust 1.99 or newer):
+For a service running `v0.1.0-beta.1`, install the [matching crate](https://crates.io/crates/goldenhoop-client/0.1.0-beta.1) with Rust 1.99 or newer. For another release, take its SDK version from the release notes.
 
 ```bash
+cargo new --bin sandbox-probe
+cd sandbox-probe
 cargo add 'goldenhoop-client@=0.1.0-beta.1'
 cargo add tokio@1.54 --features macros,rt
 ```
 
-The client reexports the protocol models. See the
-[Rust Quick Start](quickstart-rust.md#create-the-cargo-project) for the complete
-`Cargo.toml` and runnable example, or browse the [API reference](https://docs.rs/goldenhoop-client/0.1.0-beta.1/goldenhoop_client/).
+Save this as `src/main.rs` and run `cargo run --quiet`:
 
 ```rust
+use std::{env, error::Error};
+
 use goldenhoop_client::{Client, CommandSpec, CreateSandbox, ExecutionState};
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let token = std::env::var("GOLDENHOOP_API_TOKEN")?;
-    let endpoint = std::env::var("GOLDENHOOP_ENDPOINT")?;
+async fn main() -> Result<(), Box<dyn Error>> {
+    let endpoint = env::var("GOLDENHOOP_ENDPOINT")?;
+    let token = env::var("GOLDENHOOP_API_TOKEN")?;
     let client = Client::new(&endpoint, &token)?;
-    let mut lease = client.lease(&CreateSandbox::new("local-gvisor", "python:3.12-slim")).await?;
-    let output = client.run(lease.id(), &CommandSpec::new(["python3", "-c", "print(42)"])).await;
-    // Close the sandbox even if observing the command failed.
-    lease.close().await?;
-    let output = output?;
-    assert_eq!(output.execution.state, ExecutionState::Succeeded);
-    assert_eq!(output.stdout, b"42\n");
+    let mut request = CreateSandbox::new("local-gvisor", "debian:bookworm-slim");
+    request.ttl_seconds = 300;
+    let mut lease = client.lease(&request).await?;
+    let id = lease.id();
+    let command = CommandSpec::new(["/bin/echo", "ready"]);
+    let result = client.run(id, &command).await;
+    lease.close()
+        .await
+        .map_err(|e| format!("cleanup unconfirmed for {id}: {e}"))?;
+
+    let output = result?;
+    if output.execution.state != ExecutionState::Succeeded || output.stdout != b"ready\n" {
+        return Err(format!("command failed in {id}: {:?}", output.execution).into());
+    }
+    print!("{}", std::str::from_utf8(&output.stdout)?);
     Ok(())
 }
 ```
 
-`close().await` confirms that the sandbox is in a terminal state (`Terminated` or `Failed`) and its cleanup is `Complete`. Dropping a lease only schedules best-effort cleanup when a Tokio runtime is still alive. If setup fails after creation, the SDK attempts cleanup and returns the sandbox ID if it cannot confirm collection.
+You should see `ready`. The check happens **after** `lease.close().await` so that even a failed command goes through sandbox cleanup. Dropping a lease only schedules a best-effort termination if a Tokio runtime is still alive. The [Rust quickstart](quickstart-rust.md#create-and-use-a-sandbox) adds a file round trip; the [crate reference](https://docs.rs/goldenhoop-client/0.1.0-beta.1/goldenhoop_client/) lists the methods.
 
 ## Python
 
-Install the [published SDK](https://pypi.org/project/goldenhoop/0.1.0b1/)
-in a Python 3.11+ virtual environment. On Linux or macOS:
+Use Python 3.11 or newer. Install the [PyPI package](https://pypi.org/project/goldenhoop/0.1.0b1/) in a virtual environment. PyPI spells the server's `0.1.0-beta.1` release `0.1.0b1`.
 
 ```bash
 python3 -m venv .venv
@@ -71,160 +96,121 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install 'goldenhoop==0.1.0b1'
 ```
 
-Use the same interpreter to run your client. The [Python Quick Start](quickstart.md)
-includes a complete example. Responses preserve the server's JSON fields as
-dictionaries; binary files and output are bytes.
+Save this as `probe.py` and run `.venv/bin/python probe.py` (Windows: `.\.venv\Scripts\python.exe probe.py`) from the shell with the two connection variables set:
 
 ```python
 import os
+
 from goldenhoop import Client, Command, CreateSandbox
 
 with Client(os.environ["GOLDENHOOP_ENDPOINT"], os.environ["GOLDENHOOP_API_TOKEN"]) as client:
-    with client.lease(CreateSandbox("local-gvisor", "python:3.12-slim")) as sandbox:
-        result = client.run(sandbox.id, Command(["python3", "-c", "print(42)"]))
-        assert result.execution["state"] == "succeeded"
-        assert result.stdout == b"42\n"
+    spec = CreateSandbox("local-gvisor", "debian:bookworm-slim", ttl_seconds=300)
+    with client.lease(spec) as sandbox:
+        result = client.run(sandbox.id, Command(["/bin/echo", "ready"]))
+        if result.execution["state"] != "succeeded" or result.stdout != b"ready\n":
+            raise RuntimeError(f"command failed in {sandbox.id}: {result.execution}")
+    print(result.stdout.decode("ascii"), end="")
 ```
 
-Use `async with AsyncClient(...) as client`, `async with client.lease(...)`, and await the methods for native asyncio. Lease context exit waits for confirmed cleanup, including exceptions in caller code and cancellation of an async context owner. A cleanup failure raises `CleanupError` with the sandbox ID and the original caller error. Closing the HTTP client alone does not terminate manually created sandboxes.
+The SDK returns the execution record as a dictionary and stdout/stderr as bytes. The example prints `ready` only after the command succeeded and the lease confirmed collection. Leaving the inner `with` also cleans up after an exception. If that raises `CleanupError`, keep its `sandbox_id` and look it up before assuming the workspace has gone. Closing the HTTP client on its own does not delete a sandbox you created manually.
 
-For direct streaming use `with contextlib.closing(client.events(id)) as events` or `async with contextlib.aclosing(client.events(id)) as events`. Save the last delivered event's sequence and reconnect with `events(id, after=sequence)`. Close an abandoned observer promptly.
+For asyncio, use `async with AsyncClient(...) as client`, `async with client.lease(spec) as sandbox` and `await client.run(...)`. For an example that writes and reads back a file, see the [Python quickstart](quickstart.md#3-create-and-use-a-sandbox).
 
 ## CLI
 
-The [release host archive](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.1)
-includes the Linux x86-64 CLI at `bin/goldenhoop`. Follow the
-[quickstart](quickstart.md#start-local-service) to download and verify the archive.
-For a development build from a checkout, use `cargo build --locked -p goldenhoop-cli`.
-Set `GOLDENHOOP_API_TOKEN` and `GOLDENHOOP_ENDPOINT` in the client environment.
+The Linux x86-64 [host archive](quickstart.md#download-release) includes `bin/goldenhoop`. On a Compose installation you can use the [CLI inside the API container](quickstart.md#docker-compose). From a checkout, `cargo build --locked -p goldenhoop-cli` builds it for development.
 
-```text
-goldenhoop profiles
-goldenhoop create --profile local-gvisor --image python:3.12-slim
-goldenhoop exec <sandbox-uuid> -- python3 -c "print(42)"
-goldenhoop file-put <sandbox-uuid> local.bin remote.bin
-goldenhoop file-get <sandbox-uuid> remote.bin downloaded.bin
-goldenhoop pause <sandbox-uuid>
-goldenhoop resume <sandbox-uuid>
-goldenhoop diagnostics <sandbox-uuid>
-goldenhoop artifact-capture <sandbox-uuid> result.bin --name result.bin
-goldenhoop artifact-download <artifact-uuid> downloaded.bin
-goldenhoop artifact-delete <artifact-uuid>
-goldenhoop delete <sandbox-uuid>
+With the CLI available in your shell, run the same command and keep the sandbox ID. These Bash commands use `jq`:
+
+```bash
+id=$(goldenhoop create --profile local-gvisor --image debian:bookworm-slim --ttl 300 |
+  jq -er '.sandbox.id')
+goldenhoop exec "$id" -- /bin/echo ready
 ```
 
-`exec` takes literal argv after `--`; shell expansion requires explicitly invoking a shell. It writes binary stdout/stderr after collecting a bounded result. `--json` returns the execution and base64 output instead. Command exit codes are preserved in 1-255, with 124 for timeout, 130 for cancellation and 125 for client/observation failures. Check the JSON execution state when exact classification matters. Downloads are atomic and refuse to overwrite an existing local destination.
+`exec` passes the arguments after `--` directly to the program: pipes and redirection need an explicit shell inside the sandbox. It writes stdout/stderr and returns the command's exit status for ordinary exits. Use `exec --json` when the distinction matters: a command can itself exit with `124`, `125` or `130`, which the CLI also uses for timeout, client/observation failure and cancellation.
 
-## Compatibility
+Delete the sandbox even if `exec` failed. For a normal shutdown the last command shows `"state": "terminated"` and `"cleanup": "complete"`:
 
-The release check exercises the previous public Python and Rust SDKs against
-the candidate service: authentication, sandbox creation, command execution,
-file round trip and confirmed cleanup. Discover new optional capabilities
-through the profiles endpoint. Keep the existing request defaults,
-idempotency semantics and response variants used by published clients;
-announce planned incompatible changes in the release notes with a migration path.
+```bash
+goldenhoop delete "$id"
+goldenhoop get "$id" | jq '{state, cleanup}'
+```
+
+If cleanup cannot be confirmed, keep the sandbox ID and inspect `goldenhoop get "$id"`. If you have the operation ID, use `goldenhoop operation "$operation_id"` to check that delete. The worker needs to stay available to finish collection.
+
+## HTTP
+
+The [OpenAPI JSON](../spec/domain.openapi.json) describes the core HTTP endpoints and their request bodies. The [route reference](control.md#rest-surface) also covers optional features. Send `Authorization: Bearer <token>` on each request. To implement the same lifecycle in another language:
+
+1. `POST /v1/sandboxes` with an `Idempotency-Key`. Save **both** IDs in the `202` response. Poll `GET /v1/operations/{operation.id}` until the create operation succeeds and check that `GET /v1/sandboxes/{sandbox.id}` says `running`.
+2. `POST /v1/sandboxes/{sandbox.id}/commands` with a separate key. The returned execution ID identifies the command. Read its events for output and its terminal result for success. An open connection or a closed stream alone says nothing about the exit status.
+3. `DELETE /v1/sandboxes/{sandbox.id}` with a key for termination. Wait for that operation and then read the sandbox again. A terminal sandbox with `cleanup: complete` confirms the workspace was collected.
 
 ## Outcomes, retries and observation
 
-`run` returns an explicit terminal execution with confirmed cleanup, including nonzero exit, timeout and cancellation. Callers must inspect its state; receiving a result is not synonymous with successful code execution. A stream EOF is never success. Collectors reconnect to their last complete cursor at most three times and reject gaps, resource mismatches and oversized frames/output.
+A request can reach the server even when its reply never reaches you. Which identifier did you receive?
 
-Waiting, a client deadline, observer disconnect and cancellation of an observation coroutine do not cancel a remote execution. Use the explicit cancel endpoint. An observation error carries the execution ID so it can be inspected or cancelled. A transport failure during create/start may leave an accepted request whose response was lost: convenience methods report `UncertainRequest` with the original idempotency key. Replay the same request with that key; a new key can create duplicate work. Low-level keyed methods accept caller-managed keys and bounded transport retries preserve them.
+| What you know | What to do |
+| --- | --- |
+| You sent a create or start request but got no resource ID. | Replay the **same** request with its original key. With `UncertainRequest`, the convenience call gives you that key. In Rust use `lease_with_key` or `run_with_key`; in Python use `client.create(spec, key)` or `client.run(sandbox_id, command, key=key)`. Python's direct `create` returns the sandbox and operation for you to wait on and clean up. |
+| You already have an execution ID, but the observer disconnected. | Read `GET /v1/executions/{id}` or call `client.execution(id)`. For output reconnect after the last event **you processed** (Python: `client.events(id, after=sequence)`; Rust: `client.events(id, Some(sequence))`). Do not resubmit the command. |
+| Your application stopped waiting and you want the remote command stopped too. | Call `cancel` with the execution ID, then wait for its terminal result. A client deadline, a cancelled observation coroutine or a dropped stream does not itself cancel work. |
+| `run` returned an execution but the application got the wrong result. | Check `state` and `exit_code`, then stderr. Nonzero exits, cancellation and timeout are valid terminal results, not successful commands. Check `output_truncated` if the caller needs complete output. |
 
-## Retained artifacts
+For a job that must survive a client restart, save a fresh key **before** the first submission and keep the request with it. Reusing a key with different content is a conflict; retrying with a new key can run the job twice.
 
-Rust and Python sync/async clients expose create_artifact, artifact, list_artifacts, capture_artifact, artifact_bytes and delete_artifact. CreateArtifact takes a workspace path and optional display name. Capture waits for availability; downloads verify size and SHA-256 and return bytes. A retained artifact survives closing its source sandbox lease and requires explicit deletion. Wait for the delete operation and verify state=deleted with cleanup=complete.
-
-Capture observation failures preserve the artifact ID (`Error::Artifact` in Rust and ArtifactError in Python). Uncertain acceptance preserves the idempotency key; Python async cancellation records the available recovery ID/key in the exception notes. Cancelling observation does not delete retained output. Metadata remains readable while the worker is down, but content requests fail explicitly. CLI capture/delete prints recovery IDs before waiting, and downloads refuse to overwrite local files. See [artifact routes, limits and recovery](artifacts.md).
-
-## Interactive Rust sessions
-
-Rust Client now provides create_session, session, list_sessions, session_control, session_control_status, wait_session_control and session_socket. SessionSpec::shell starts /bin/sh with pipes; setting terminal requests an actual PTY. Keep the source sandbox lease alive while using the session. Use the ordinary execution cancel/events methods with its execution ID, and explicitly close the source lease to confirm sandbox cleanup.
-
-Controls carry caller-managed contiguous sequences. Save them before submitting. Applied confirms delivery, while Rejected and Unknown remain distinct final receipts. The WebSocket channel validates event IDs/order and explicit completion, exposes its last cursor, and reconnects with that cursor without restarting the process. Socket close/drop does not cancel remote execution. The actual Rust SDK contract covers REST stdin and terminal reconnect/input replay/resize. Python/CLI also support sessions over REST/SSE; see [the public session protocol](sessions.md).
-
-Python exports SessionSpec and SessionControl.write/close_input/resize. Both clients provide create_session, session, list_sessions, session_control, session_control_status and wait_session_control; existing events/cancel/wait_execution methods accept the same execution ID. SessionControlError preserves the ID/sequence on observation failure. Async cancellation notes identify a possibly accepted input and leave the remote process running. Use an explicitly closed SSE observer when streaming a live session.
-
-The CLI supports session-create/get/list/write/close-input/resize/receipt/events. session-create accepts --pty, --rows, --columns, --timeout, --cwd and literal argv after --. session-write takes a caller-managed sequence and a bounded binary file or stdin. Input commands wait for delivery and return 125 for rejected/unknown delivery; they do not report a shell statement's exit code. session-events emits JSON lines, supports --after and refuses EOF without completion. Use cancel with the session execution ID and close the source lease/sandbox to confirm full cleanup.
+If you stop reading a Python event stream early, close the iterator too. Use `with contextlib.closing(client.events(id)) as events` in synchronous code or `async with contextlib.aclosing(client.events(id)) as events` in asyncio. This releases the observation connection and leaves the command running.
 
 ## Python code contexts
 
-The worker must have an explicitly successful kernel-image probe. Use a cached workload image containing Python and ipykernel, and keep the source sandbox lease alive. Contexts share its filesystem and resource limits.
+Two separate `run` calls start two processes. To set a Python variable in one submission and use it in the next, keep a code context open inside a running sandbox. Choose a profile with `code_contexts` and Python support. Set `KERNEL_IMAGE` in your client environment to the image your operator prepared with Python and `ipykernel`; an ordinary Debian image is not sufficient. A successful profile probe validates the operator's test image, not every workload image.
 
 ```python
+import os
 from uuid import uuid4
-from goldenhoop import Client, CreateSandbox, CodeContextSpec, CodeRunSpec
 
-with Client(endpoint, token) as client:
-    request = CreateSandbox("local-gvisor", "my-python-kernel:local",
-                            required_capabilities=["code_contexts"])
-    with client.lease(request) as sandbox:
-        context = client.create_code_context(sandbox.id, CodeContextSpec(), str(uuid4()))
-        client.wait_code_context_ready(context["id"])
-        client.run_code(context["id"], CodeRunSpec("value = 40"))
-        output = client.run_code(context["id"], CodeRunSpec("print(value + 2)\nvalue + 2"))
-        assert output.run["state"] == "kernel_succeeded"
-        print(output.stdout, output.results)
-        client.close_code_context(context["id"], str(uuid4()))
-        client.wait_code_context_closed(context["id"])
+from goldenhoop import Client, CodeContextSpec, CodeRunSpec, CreateSandbox
+
+with Client(os.environ["GOLDENHOOP_ENDPOINT"], os.environ["GOLDENHOOP_API_TOKEN"]) as client:
+    spec = CreateSandbox("local-gvisor", os.environ["KERNEL_IMAGE"],
+                         required_capabilities=["code_contexts"], ttl_seconds=300)
+    with client.lease(spec) as sandbox:
+        ctx = client.create_code_context(sandbox.id, CodeContextSpec(), str(uuid4()))["id"]
+        try:
+            client.wait_code_context_ready(ctx)
+            first = client.run_code(ctx, CodeRunSpec("value = 40"))
+            if first.run["state"] != "kernel_succeeded":
+                raise RuntimeError(first.errors)
+            second = client.run_code(ctx, CodeRunSpec("print(value + 2)"))
+            if second.run["state"] != "kernel_succeeded" or second.stdout != "42\n":
+                raise RuntimeError(f"{second.run}: {second.errors}")
+            print(second.stdout, end="")
+        finally:
+            client.close_code_context(ctx, str(uuid4()))
+            client.wait_code_context_closed(ctx)
 ```
 
-AsyncClient exposes the same methods with await, and code_context_events is an async iterator. Rust Client provides create_code_context, code_context, list_code_contexts, close_code_context, wait_code_context_ready/closed, start_code, code_run, list_code_runs, cancel_code_run, run_code and run_code_with_key. Python uses an optional explicit `key` on run_code. CodeRunOutput contains the run record, text stdout/stderr, MIME result/display content and kernel errors.
+`42` comes from the second submission reading the first one's variable. A Python exception can leave the interpreter usable; explicitly cancelling a **run** closes its whole context and discards its variables and queued work. If observation failed and you have a run ID, inspect that run instead of submitting the snippet again. The [language guide](code-languages.md) covers image setup; [context execution and recovery](development/workloads.md#stateful-code-contexts) explains how the worker handles interruption.
 
-KernelSucceeded/KernelFailed are interpreter observations. A successful code result leaves the context alive; an exception can also leave it usable. Unknown becomes `Error::CodeObservation(run_id, ...)` in Rust or CodeObservationError with run_id in Python. Inspect that ID rather than submitting new work under a different key. Interrupted acceptance retains the original key, and async Python cancellation notes preserve a known run ID or possibly accepted key. Neither observation cancellation nor SSE drop cancels the interpreter.
+From the terminal, `goldenhoop code-get <run-uuid>` shows the original run. To read new output from a live context, use `goldenhoop context-events <context-uuid> --after <sequence>`. The context can emit output from more than one submission, including background output; match the run ID before attributing a result to your snippet.
 
-A run retains `events_after`, the context's public cursor when accepted. Reusing a create key retains that cursor so a collector can recover the previous result. Context events use `code_context_events(context_id, after)` and include optional originating run IDs and late/background provenance. Context streams end only with confirmed closure (or an already collected context snapshot); run collectors return on a matching completion. Rich frames, output and receive buffers are bounded. Binary-buffer protocol extensions are refused; use workspace files and retained artifacts for larger outputs.
+## Retained artifacts
 
-Cancelling a run closes its whole context, cancels its queued code and discards interpreter state. cancel_code_run records intent; wait_code_context_closed confirms collection. An SDK wait deadline does not cancel work. Source pause defers context RPC; host TTL still expires and collects the source. See [HTTP routes](control.md#rest-surface) and [context execution and recovery](development/workloads.md#stateful-code-contexts).
+Need the result after the job closes its lease? Call `capture_artifact` with a path in the workspace **before** closing the sandbox. Save the artifact ID (`ArtifactError` in Python or `Error::Artifact` in Rust also carries it if observation fails). Download using `artifact_bytes`, which checks size and SHA-256. The artifact has its own lifetime: explicitly delete it and confirm `state: deleted` and `cleanup: complete` when finished. See the [artifact routes and CLI examples](artifacts.md#public-contract-and-clients).
 
-The CLI adds context-create/get/list/close/events and code-run/get/list/cancel:
+<a name="interactive-rust-sessions"></a>
 
-```text
-goldenhoop context-create <sandbox-uuid>
-goldenhoop code-run <context-uuid> snippet.py --idempotency-key <saved-key>
-goldenhoop code-run <context-uuid> snippet.py --no-wait
-goldenhoop code-get <run-uuid>
-goldenhoop code-cancel <run-uuid>
-goldenhoop context-close <context-uuid>
-goldenhoop context-events <context-uuid> --after <saved-sequence>
-```
+## Keep a shell running between commands
 
-code-run reads at most 64 KiB of literal UTF-8 source, using `-` for stdin, and emits structured JSON. It returns 0 for kernel success, 1 for a kernel exception, 124 for timeout, 130 for cancellation and 125 for rejected/uncertain/client observations. `--no-wait` only confirms acceptance. Context creation/closure wait for readiness/collection, and recovery IDs/keys are printed before waiting. Context events emit resumable JSON lines; EOF alone is insufficient.
-
-## Actual validation
-
-The API harness can launch both services, the Rust SDK example, the Python sync/async SDK and the Rust CLI against a fresh installation:
-
-```text
-cargo build -p goldenhoop-control -p goldenhoop-cli
-cargo build -p goldenhoop-client --example sdk_contract
-python -B tests/api_contract.py --binary target/debug/goldenhoopd --rust-client target/debug/examples/sdk_contract --cli target/debug/goldenhoop --runtime runc --work-dir .test-work --output evidence/clients.json
-```
-
-Use `runsc` only on a real gVisor host. `--clients-only` isolates client debugging and is not a complete API contract pass. All four clients capture output, close the source sandbox, verify retained bytes and explicitly delete the artifact. The harness confirms removal of its labeled containers, volumes, service processes and temporary directory on failure as well as success. Protocol regressions separately exercise premature EOF, partial-frame reconnect, sequence validation, deadline handling and artifact digest mismatch; these do not establish a runtime isolation boundary.
-
-Public code contexts and all four client loops pass on actual [gVisor](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/ci-45393987529/agent-runsc/api-runsc.json), [runc](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/ci-45393987529/agent-runc/api-runc.json) and [S3-compatible storage](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/ci-45393987398/api-s3/api-s3.json), with owned resources and temporary files collected.
-
+For a shell that keeps its working directory across commands, open a session in an existing sandbox. Rust supports `session_socket`; Rust and Python can also send controls over REST and read execution events. Save each input's sequence before sending it. An `applied` receipt means the process received input, not that a shell statement succeeded. Closing the WebSocket does not kill the shell. To stop it, cancel the execution or close its sandbox lease. See [session input, PTYs and reconnects](sessions.md).
 
 ## Isolated child sandboxes
 
-Reserve an additional child budget when creating the parent. Its own resources stay its workload hard limits; the installation charges the complete envelope once. Child creation uses the parent's profile/image, bounded expiry and a separate workspace. Allocations remain held until collection, including Unknown cleanup. Inspect reservations with sandbox_scope/scope and list direct children with isolated_sessions/isolated-list.
+If another task needs its **own workspace and resource limits**, reserve `child_budget` when creating its parent, then use `isolated_lease`. A child inherits its parent's runtime profile and cannot outlive the parent. Its allocation remains charged until cleanup is confirmed. A code context, in contrast, shares its sandbox's filesystem. See [budgets, feature limits and child cleanup](isolated-sessions.md).
 
-```python
-from goldenhoop import Client, CreateSandbox, CreateIsolatedSession, Command
+<a name="actual-validation"></a>
 
-request = CreateSandbox(
-    "local-gvisor", "goldenhoop-agent:test",
-    child_budget={"cpu_millis": 1000, "memory_bytes": 1073741824, "pids": 256},
-)
-with Client(endpoint, token) as client:
-    with client.lease(request) as parent:
-        with client.isolated_lease(parent.id, CreateIsolatedSession(
-            feature_limit=["commands", "files"],
-        )) as child:
-            output = client.run(child.id, Command(["python3", "-c", "print(42)"]))
-            assert output.stdout == b"42\n"
-```
+## Compatibility
 
-AsyncClient supports the same operations with await and async with. Rust provides create_isolated_session, isolated_sessions, sandbox_scope and isolated_lease. Both lease types confirm child cleanup, and closing a parent collects any remaining descendants. Explicit create calls accept caller-owned idempotency keys; uncertain acceptance must replay the same parent, key and specification. Cancelling an observer does not cancel its child workload.
-
-CLI create and isolated-create accept --child-cpu-millis, --child-memory-bytes and --child-pids together. --feature-limit commands,files sets an immutable callable-feature ceiling; --no-features sets an empty ceiling. --require lists required verified capabilities. isolated-create accepts an optional image/TTL and --no-wait, while emitting accepted identity before waiting. Use ordinary exec/files/sessions/contexts/delete commands with the child UUID. A feature ceiling controls platform calls; it does not prevent filesystem access by a permitted interpreter or command. Ancestor lifecycle and mandatory isolation enforcement still apply.
+Release checks run the previous public Rust and Python SDKs against the candidate service: they authenticate, create a sandbox, run a command, exchange a file and verify cleanup. This checks that integration path; optional features still depend on the target profile. If you maintain a client, use the [verification guide](development/verification.md) for the full service and client contracts.
