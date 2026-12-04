@@ -379,27 +379,25 @@ runs:
           --scratch "$GH_HOST_SCRATCH" --baseline-binary "$GH_HOST_SCRATCH/baseline-goldenhoopd" \
           --baseline-source "$GH_HOST_BASELINE" --baseline-sha256 "$GH_HOST_BASELINE_SHA256" \
           --output "$PWD/evidence/single-host-version-upgrade.json"
-    - name: Inventory the exact tested agent image
+    - name: Install Syft to inventory both accepted images
       if: ${{ inputs.variant == 'single-host-install-installed' && (fromJSON(inputs.params).release_acceptance || fromJSON(inputs.params).release_distribution)
         }}
-      uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610
+      id: distribution-syft
+      uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610
       with:
-        image: ${{ env.GH_HOST_IMAGE }}
-        format: spdx-json
         syft-version: v1.57.2
-        output-file: ${{ env.GH_HOST_SCRATCH }}/agent.spdx.json
-        upload-artifact: false
-        upload-release-assets: false
-    - name: Cold install the release assets and check previous and current SDKs
+    - name: Cold install the host archive, server and agent images and check the SDKs
       if: ${{ inputs.variant == 'single-host-install-installed' && (fromJSON(inputs.params).release_acceptance || fromJSON(inputs.params).release_distribution)
         }}
       shell: bash
+      env:
+        SYFT: ${{ steps.distribution-syft.outputs.cmd }}
       run: |
         set -euo pipefail
         python3 -B tests/release_distribution.py \
           --bundle "$GH_HOST_SCRATCH/verified" --scratch "$GH_HOST_SCRATCH" \
           --host-archive "$PWD/evidence/goldenhoop-host-linux-amd64.tar.gz" \
-          --image-sbom "$GH_HOST_SCRATCH/agent.spdx.json" \
+          --syft "$SYFT" \
           --output "$PWD/evidence/distribution" --tag "$GH_HOST_IMAGE" --owner "$GH_HOST_OWNER" \
           --revision "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
     - name: Restore the original engine config and remove owned staging and image
@@ -407,12 +405,14 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        if docker image inspect "$GH_HOST_IMAGE" >/dev/null 2>&1; then
-          test "$(docker image inspect --format '{{index .Config.Labels "dev.goldenhoop.fixture"}}' "$GH_HOST_IMAGE")" = "$GH_HOST_OWNER"
-          test -z "$(docker ps -aq --filter "ancestor=$GH_HOST_IMAGE")"
-          docker image rm "$GH_HOST_IMAGE"
-        fi
-        test -z "$(docker image ls -q --filter "reference=$GH_HOST_IMAGE")"
+        for image in "$GH_HOST_IMAGE" "goldenhoop-host-install-server:$GH_HOST_OWNER"; do
+          if docker image inspect "$image" >/dev/null 2>&1; then
+            test "$(docker image inspect --format '{{index .Config.Labels "dev.goldenhoop.fixture"}}' "$image")" = "$GH_HOST_OWNER"
+            test -z "$(docker ps -aq --filter "ancestor=$image")"
+            docker image rm "$image"
+          fi
+          test -z "$(docker image ls -q --filter "reference=$image")"
+        done
         root=$GH_HOST_SCRATCH
         test "$(realpath -- "$root")" = "$root"
         [[ "$root" == "$RUNNER_TEMP"/gh-m6-host.???????? ]]

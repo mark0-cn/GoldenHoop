@@ -107,6 +107,8 @@ def pull_request(paths, base=None, head=None, *, repo=ROOT):
             "single_host_install_contract.py": "host-install",
             "single_host_version_upgrade_contract.py": "host-upgrade",
             "release_distribution.py": "host-release",
+            "server_image_contract.py": "host-release",
+            "test_server_launcher.py": "host-release",
             "native_volume_contract.py": "volume-backing",
             "image_prepare_contract.py": "image-prepare",
             "image_recovery_contract.py": "image-recovery",
@@ -149,6 +151,9 @@ def pull_request(paths, base=None, head=None, *, repo=ROOT):
                 chosen.update(PACKAGED_CLUSTER)
             else:
                 chosen.update({"kubernetes-gvisor", "kubernetes-kata-public", "kubernetes-firecracker-public"})
+        elif path.startswith(("packaging/docker/", "images/server/")) or path in {
+                "scripts/build_server_image.sh", "scripts/ci_publish_images.sh"}:
+            chosen.add("host-release")
         elif path.startswith(("packaging/", "images/host/", "scripts/release_")):
             chosen.add("host-install")
             if "firecracker" in path:

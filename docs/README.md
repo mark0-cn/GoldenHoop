@@ -7,7 +7,7 @@
 
 ## Getting started
 
-For a local service on Linux x86-64, [install the release binaries and pull the Docker agent](quickstart.md#start-local-service). If you have a service URL and API token, go straight to the SDK for your project.
+On a Linux x86-64 Docker host, [start the packaged service with Compose](quickstart.md#docker-compose). If you have a service URL and API token, go straight to the SDK for your project.
 
 - [Run your first sandbox with Python or the CLI](quickstart.md) · [中文快速开始](quickstart.zh-CN.md).
 - [Run your first sandbox with Rust](quickstart-rust.md) · [Rust 快速开始](quickstart-rust.zh-CN.md).

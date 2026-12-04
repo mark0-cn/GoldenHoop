@@ -132,6 +132,8 @@ class ReleaseCandidate(unittest.TestCase):
             docs = f"https://github.com/{release.REPO}/blob/v0.2.0/docs"
             self.assertIn(f"[Quickstart]({docs}/quickstart.md)", notes)
             self.assertIn(f"[Tested configurations]({docs}/runtime-capabilities.md)", notes)
+            self.assertIn("export GOLDENHOOP_VERSION=v0.2.0", notes)
+            self.assertIn("releases/download/v0.2.0/goldenhoop-compose.yaml", notes)
 
 
 class AcceptanceBinding(unittest.TestCase):

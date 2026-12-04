@@ -17,7 +17,7 @@ shared service, use an available profile and image approved by its operator.
 <a name="create-the-cargo-project"></a>
 
 Cargo downloads the client and its dependencies when you run the example.
-The manifest pins the SDK to the published beta so it matches the demo service.
+The manifest below pins the published beta for the native demo. For a newer service image, replace `=0.1.0-beta.1` with the exact client version in its release notes.
 
 <!-- snippet:source rust-project -->
 ```bash

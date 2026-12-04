@@ -437,14 +437,17 @@ def verify(repo, revision, receipts, jobs, download, run_id, attempt, *, distrib
         else:
             result["archives"][name] = {"filename": archive.filename, "sha256": archive.sha256,
                                         "files_sha256": archive.files}
-    if workspace.get("metadata", {}).get("goldenhoop", {}).get("distribution") == 2:
-        from release_distribution import ARTIFACT, RECEIPT, read_receipt
+    from release_distribution import ARTIFACT, RECEIPT, distribution_format, read_receipt
+
+    schema = distribution_format(workspace)
+    if schema >= 2:
 
         try:
             root = receipts / ARTIFACT
             # A PR audit can retain a host-release job from an earlier attempt of
             # this run. The distribution receipt must still match its producer.
-            read_receipt(root, version, revision, run_id, distribution_attempt or attempt, archives[HOST].sha256)
+            read_receipt(root, version, revision, run_id, distribution_attempt or attempt,
+                         archives[HOST].sha256, schema, repo)
             result["distribution_sha256"] = disk_sha(root / RECEIPT)
         except (KeyError, TypeError, ValueError, OSError) as error:
             failed.append(f"release distribution: {error}")

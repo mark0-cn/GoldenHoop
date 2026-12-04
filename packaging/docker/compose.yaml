@@ -1,0 +1,87 @@
+name: goldenhoop
+
+# API and worker use separate processes, credentials and mounts. Both bind
+# internal listeners on loopback, so they must share the Linux host network.
+x-server: &server
+  image: "${GOLDENHOOP_SERVER_IMAGE:-hlmark0/goldenhoop:server-${GOLDENHOOP_VERSION:?set GOLDENHOOP_VERSION to the release tag}}"
+  platform: linux/amd64
+  network_mode: host
+  read_only: true
+  user: "65532:65532"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777
+  restart: unless-stopped
+  stop_signal: SIGINT
+  stop_grace_period: 90s
+
+services:
+  api:
+    <<: *server
+    command: ["--database", "/var/lib/goldenhoop/control.db", "api", "--bind", "127.0.0.1:${GOLDENHOOP_PORT:-18080}"]
+    environment:
+      GOLDENHOOP_API_TOKEN: "${GOLDENHOOP_API_TOKEN:?set a random API bearer token}"
+      GOLDENHOOP_ENDPOINT: "http://127.0.0.1:${GOLDENHOOP_PORT:-18080}"
+    volumes:
+      - state:/var/lib/goldenhoop
+    healthcheck:
+      test: ["CMD", "goldenhoop", "doctor", "--limit", "1"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  worker:
+    <<: *server
+    depends_on:
+      api:
+        condition: service_healthy
+    group_add:
+      - "${GOLDENHOOP_DOCKER_GID:?set this to the numeric group of /var/run/docker.sock}"
+    environment:
+      GOLDENHOOP_ALLOW_RUNC_DEVELOPMENT: "${GOLDENHOOP_ALLOW_RUNC_DEVELOPMENT:-0}"
+      GOLDENHOOP_AGENT_LOCAL_ID: "${GOLDENHOOP_AGENT_LOCAL_ID:-}"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        agent=$${GOLDENHOOP_AGENT_LOCAL_ID:-$$GOLDENHOOP_AGENT_IMAGE}
+        case "$$agent" in
+          sha256:*) digest=$${agent#sha256:} ;;
+          *) echo 'expected a verified immutable agent ID' >&2; exit 64 ;;
+        esac
+        case "$$digest" in *[!0-9a-f]*) exit 64 ;; esac
+        test "$${#digest}" -eq 64
+        case "$$GOLDENHOOP_ALLOW_RUNC_DEVELOPMENT" in
+          0) set -- ;;
+          1) set -- --allow-runc-development ;;
+          *) echo 'GOLDENHOOP_ALLOW_RUNC_DEVELOPMENT must be 0 or 1' >&2; exit 64 ;;
+        esac
+        exec goldenhoopd --database /var/lib/goldenhoop/control.db worker --runtime docker --agent-image "$$agent" \
+          --artifact-backend local --artifact-root /var/lib/goldenhoop-artifacts "$$@"
+    volumes:
+      - state:/var/lib/goldenhoop
+      - artifacts:/var/lib/goldenhoop-artifacts
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false
+
+  # Download the two sandbox inputs with --profile images pull. Neither is a
+  # service. A normal compose up starts only the API and worker.
+  agent-image:
+    image: "hlmark0/goldenhoop:${GOLDENHOOP_VERSION:?set GOLDENHOOP_VERSION to the release tag}"
+    platform: linux/amd64
+    profiles: [images]
+    network_mode: none
+    entrypoint: ["/bin/true"]
+  example-image:
+    image: debian:bookworm-slim
+    platform: linux/amd64
+    profiles: [images]
+    network_mode: none
+    entrypoint: ["/bin/true"]
+
+volumes:
+  state: {}
+  artifacts: {}

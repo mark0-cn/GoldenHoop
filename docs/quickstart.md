@@ -12,6 +12,55 @@ connect to a running service or start the released service locally with Docker.
 
 <a name="start-local-service"></a>
 
+<a name="docker-compose"></a>
+
+### Recommended: start the release with Docker Compose
+
+Use Linux x86-64 with Docker Engine, Compose v2, Bash, curl, jq, OpenSSL, tar and sha256sum.
+Choose a [release](https://github.com/mark0-cn/GoldenHoop/releases) that lists
+`goldenhoop-docker.sh` and `goldenhoop-compose.yaml` under **Assets**. In a new empty directory, set
+`GOLDENHOOP_VERSION` to its exact Git tag **including the v**, as shown in
+the release notes. **v0.1.0-beta.1 predates the server image:** for that tag,
+use the [native installation below](#download-release).
+
+The launcher pulls two tags from [Docker Hub](https://hub.docker.com/r/hlmark0/goldenhoop):
+`server-` followed by the tag for the API, worker and CLI, and the unprefixed
+tag for the sandbox agent. You do not need a host binary or a source checkout.
+Leave port 18080 free. This example opts into `local-runc-dev` for trusted
+workloads. For isolation with gVisor, first [register runsc with the host's Docker Engine](single-host-installation.md#prerequisites), omit `--trusted-local`
+and use `local-gvisor` in the SDK example instead.
+
+<!-- snippet:source compose-start -->
+```bash
+if [ -z "${GOLDENHOOP_VERSION:-}" ]; then read -rp 'GoldenHoop release tag (with v): ' GOLDENHOOP_VERSION; fi
+curl -fsSL --retry 3 --proto '=https' \
+  "https://github.com/mark0-cn/GoldenHoop/releases/download/${GOLDENHOOP_VERSION:?set the release tag}/goldenhoop-docker.sh" -o goldenhoop-docker.sh &&
+  bash ./goldenhoop-docker.sh up "$GOLDENHOOP_VERSION" --trusted-local
+```
+<!-- /snippet -->
+
+The API listens on the host's loopback address. Only the worker has access
+to the host Docker socket. Keep the private `.env` file for restarts; do not
+generate a new token each time. In the same directory, check that your
+chosen profile reports `available`. If startup is still in progress, repeat
+the last command; use `docker compose logs api worker` for diagnostics.
+
+<!-- snippet:source compose-client -->
+```bash
+demo=$(mktemp -d /tmp/goldenhoop-demo.XXXXXXXX)
+export GOLDENHOOP_ENDPOINT=http://127.0.0.1:18080
+GOLDENHOOP_API_TOKEN=$(sed -n 's/^GOLDENHOOP_API_TOKEN=//p' .env)
+export GOLDENHOOP_API_TOKEN
+goldenhoop() { docker compose exec -T api goldenhoop "$@"; }
+goldenhoop profiles | jq '.[] | {id, availability, reason}'
+```
+<!-- /snippet -->
+
+Continue with [the Python SDK](quickstart.md#2-install-the-python-sdk) or [the Rust SDK](quickstart-rust.md#create-the-cargo-project).
+Use the SDK version listed in your release notes. Skip the native installation below.
+
+### Other ways to connect
+
 **Already have a service?** In Bash, enter your endpoint and token below, then
 go straight to step 2 for your SDK. The example uses the `local-runc-dev`
 profile and a cached `debian:bookworm-slim` image for a trusted demo. If your
@@ -24,7 +73,7 @@ read -rsp 'GoldenHoop API token: ' GOLDENHOOP_API_TOKEN; printf '\n'
 export GOLDENHOOP_ENDPOINT GOLDENHOOP_API_TOKEN
 ```
 
-**Starting locally?** Use Ubuntu 24.04 x86-64 with a working Docker Engine,
+**Installing directly on the host?** Use Ubuntu 24.04 x86-64 with a working Docker Engine,
 Bash, curl, jq, OpenSSL, tar and sha256sum. Your user must be able to run
 Docker commands. Leave port `18080` free and use the same Bash shell throughout.
 This demo enables Docker's `runc` for trusted tasks; see
@@ -54,20 +103,26 @@ receipt="$demo/GOLDENHOOP-DISTRIBUTION.json"
 agent_tag="hlmark0/goldenhoop:$release_tag"
 bin_dir="$demo/host/bin"
 
-curl -fsSL --retry 3 "$release_url/GOLDENHOOP-DISTRIBUTION.json" -o "$receipt" &&
-agent_image=$(jq -er --arg v "${release_tag#v}" 'select(.version == $v) | .image_id' "$receipt") && (
-  set -e
+agent_image=$(
+  set -euo pipefail
   cd "$demo"
+  curl -fsSL --retry 3 "$release_url/GOLDENHOOP-DISTRIBUTION.json" -o "$receipt"
+  agent_config=$(jq -er --arg v "${release_tag#v}" 'select(.version == $v) | .image_id' "$receipt")
   curl -fsSL --retry 3 "$release_url/$archive" -o "$archive"
   digest=$(jq -er '.host_archive_sha256' "$receipt")
-  printf '%s  %s\n' "$digest" "$archive" | sha256sum --strict --check
+  printf '%s  %s\n' "$digest" "$archive" | sha256sum --strict --check >&2
   mkdir host
   tar -xzf "$archive" -C host
-  docker pull "$agent_tag"
-  if [ "$(docker image inspect --format '{{.Id}}' "$agent_tag")" != "$agent_image" ]; then
-    echo 'Docker image ID does not match the release' >&2; exit 1
+  docker pull --platform linux/amd64 "$agent_tag" >&2
+  local_id=$(docker image inspect --format '{{.Id}}' "$agent_tag")
+  if [ "$local_id" != "$agent_config" ]; then
+    # A containerd-backed Engine may address this image by its manifest digest.
+    pin="hlmark0/goldenhoop@$local_id"
+    docker image inspect --format '{{json .RepoDigests}}' "$local_id" | jq -e --arg p "$pin" 'index($p) != null' >/dev/null
+    test "$(docker manifest inspect "$pin" | jq -er '.config.digest')" = "$agent_config"
   fi
-  docker pull debian:bookworm-slim
+  docker pull --platform linux/amd64 debian:bookworm-slim >&2
+  printf '%s\n' "$local_id"
 )
 ```
 <!-- /snippet -->
@@ -121,7 +176,7 @@ Continue below for Python, or use the same service with the
 ## 2. Install the Python SDK
 
 Use Python 3.11 or newer with `venv` (`python3-venv` on Ubuntu).
-Install the published beta into a virtual environment:
+Install into a virtual environment. The pin below matches the native beta demo; for a newer service image, use the pip version in its release notes.
 
 <!-- snippet:source python-install -->
 ```bash
@@ -209,6 +264,12 @@ worker and database in place so the worker can finish cleanup.
 ## Finish the demo
 
 <a name="finish-local-demo"></a>
+
+**Docker Compose:** Once your sandboxes report `cleanup: complete`, run
+`docker compose down` in the installation directory. This stops the services
+and preserves the database and artifacts. Restart with `docker compose up -d`
+using the same directory and `.env`. Remove the example files in `$demo`
+when finished. The process and volume commands below apply only to the native installation.
 
 If you used an existing service, remove only your temporary `$demo` directory
 and leave the service running. If you started the service in step 1, wait

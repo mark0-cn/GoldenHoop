@@ -14,8 +14,8 @@ none-network operation remains the default when this configuration is absent.
 
 ## Run locally
 
-Follow the [Docker quickstart](quickstart.md) to run the released binaries,
-pull the matching agent image from Docker Hub, and confirm the first sandbox is collected.
+Follow the [Docker Compose quickstart](quickstart.md#docker-compose) to start the
+packaged API and worker, query readiness and confirm the first sandbox is collected.
 For a persistent gVisor service, follow the
 [single-host installation guide](single-host-installation.md).
 

@@ -1,4 +1,4 @@
-"""Build and validate the exact downloadable client and agent package set."""
+"""Build and exercise the exact host, container images and client packages that will ship."""
 import argparse
 from contextlib import ExitStack
 from datetime import datetime, timezone
@@ -26,6 +26,12 @@ ARTIFACT = "goldenhoop-distribution-candidate"
 RECEIPT = "GOLDENHOOP-DISTRIBUTION.json"
 IMAGE = "goldenhoop-agent-linux-amd64.tar.gz"
 IMAGE_SBOM = "goldenhoop-agent.spdx.json"
+SERVER_IMAGE = "goldenhoop-server-linux-amd64.tar.gz"
+SERVER_SBOM = "goldenhoop-server.spdx.json"
+COMPOSE = "goldenhoop-compose.yaml"
+COMPOSE_SOURCE = "packaging/docker/compose.yaml"
+LAUNCHER = "goldenhoop-docker.sh"
+DEPLOY_FILES = {COMPOSE: COMPOSE_SOURCE, LAUNCHER: "packaging/docker/goldenhoop-docker.sh"}
 BUILD_SBOM = "goldenhoop-build-inputs.spdx.json"
 SDK_CRATES = ("goldenhoop-protocol", "goldenhoop-policy", "goldenhoop-credentials", "goldenhoop-client")
 CONTENT_ID = re.compile(r"sha256:[a-f0-9]{64}")
@@ -78,8 +84,16 @@ def wheel(version):
     return f"goldenhoop-{python_version(version)}-py3-none-any.whl"
 
 
-def files(version):
-    return {IMAGE, IMAGE_SBOM, BUILD_SBOM, wheel(version), *(f"{p}-{version}.crate" for p in SDK_CRATES)}
+def distribution_format(workspace):
+    value = workspace.get("metadata", {}).get("goldenhoop", {}).get("distribution", 1)
+    require(type(value) is int and value in (1, 2, 3), "unsupported release distribution format")
+    return value
+
+
+def files(version, schema):
+    require(schema in (2, 3), "unsupported distribution asset set")
+    sdk_and_agent = {IMAGE, IMAGE_SBOM, BUILD_SBOM, wheel(version), *(f"{p}-{version}.crate" for p in SDK_CRATES)}
+    return sdk_and_agent | ({SERVER_IMAGE, SERVER_SBOM, *DEPLOY_FILES} if schema == 3 else set())
 
 
 def build_sbom(repo, revision):
@@ -113,26 +127,44 @@ def build_sbom(repo, revision):
     }
 
 
-def read_receipt(path, version, revision, run_id, attempt, host_sha):
+def read_receipt(path, version, revision, run_id, attempt, host_sha, schema, repo=REPOSITORY):
     receipt = path / RECEIPT
     require(receipt.is_file() and not receipt.is_symlink() and 0 < receipt.stat().st_size <= 16 * 1024,
             "missing distribution receipt")
     data = json.loads(receipt.read_bytes())
-    expected = {"format": 1, "source_commit": revision, "version": version, "run_id": str(run_id),
+    expected = {"format": schema - 1, "source_commit": revision, "version": version, "run_id": str(run_id),
                 "run_attempt": str(attempt), "host_archive_sha256": host_sha,
                 "previous_sdk_source": compatibility_baseline(version)["source_commit"],
                 "profile": "local-runc-dev", "cleanup": "complete",
                 "clients": ["python_previous", "python_candidate", "rust_previous", "rust_candidate"]}
     require(all(data.get(k) == value for k, value in expected.items())
             and CONTENT_ID.fullmatch(data.get("image_id", "")), "distribution identity or cleanup differs")
-    assets = files(version)
+    assets = files(version, schema)
     require(set(data["files"]) == assets and {p.name for p in path.iterdir()} == assets | {RECEIPT},
             "unexpected distribution files")
     for name in assets:
         asset = path / name
         require(asset.is_file() and not asset.is_symlink() and 0 < asset.stat().st_size <= 512 * 1024**2
                 and data["files"][name] == disk_sha(asset), f"distribution file changed: {name}")
-    for name in (IMAGE_SBOM, BUILD_SBOM):
+    if schema == 3:
+        server = data["server"]
+        require(server["smoke"] == "passed" and server["cleanup"] == "complete"
+                and CONTENT_ID.fullmatch(server["image_id"]) and server["image_id"] != data["image_id"],
+                "missing distinct, accepted server image")
+        for name, source in DEPLOY_FILES.items():
+            require((path / name).read_bytes() == subprocess.check_output(
+                ["git", "show", f"{revision}:{source}"], cwd=repo, timeout=15),
+                f"{name} differs from the accepted source")
+        for role, filename, image_id, labels in (
+                ("agent", IMAGE, data["image_id"], {}),
+                ("server", SERVER_IMAGE, server["image_id"], {"org.opencontainers.image.version": version,
+                                                              "dev.goldenhoop.host-archive-sha256": host_sha,
+                                                              "dev.goldenhoop.agent-config-id": data["image_id"],
+                                                              "dev.goldenhoop.compose-sha256": data["files"][COMPOSE]})):
+            tag = f"goldenhoop-host-install-{role}:{run_id}-{attempt}"
+            with (path / filename).open("rb") as stream:
+                require(archive_config(stream, tag, labels) == image_id, f"accepted {role} image identity differs")
+    for name in (IMAGE_SBOM, BUILD_SBOM, *((SERVER_SBOM,) if schema == 3 else ())):
         sbom = json.loads((path / name).read_bytes())
         require(sbom["spdxVersion"] == "SPDX-2.3" and sbom["packages"], f"empty SPDX package inventory: {name}")
     return data
@@ -160,7 +192,7 @@ def download_previous(baseline, destination):
         return file
 
     release = json.loads(download("GOLDENHOOP-RELEASE.json", baseline["manifest_sha256"], 64 * 1024).read_bytes())
-    require(release["format"] == 2 and release["version"] == version
+    require(release["format"] in (2, 3) and release["version"] == version
             and release["source_commit"] == baseline["source_commit"]
             and release["repository"] == "mark0-cn/GoldenHoop", "previous release identity differs")
     for name in (wheel(version), *(f"{package}-{version}.crate" for package in SDK_CRATES)):
@@ -246,7 +278,7 @@ def prepare_sdks(repo, stage, out, version, revision):
     return python + rust
 
 
-def reimport_image(out, tag, owner):
+def reimport_image(archive_path, tag, owner):
     image = text("docker", "image", "inspect", "--format", "{{.Id}}", tag)
     require(CONTENT_ID.fullmatch(image)
             and text("docker", "image", "inspect", "--format", '{{index .Config.Labels "dev.goldenhoop.fixture"}}', tag) == owner,
@@ -255,12 +287,12 @@ def reimport_image(out, tag, owner):
     with tempfile.TemporaryFile() as stream:
         run("docker", "image", "save", tag, stdout=stream, timeout=180)
         stream.seek(0)
-        config = agent_config(stream, tag)
+        config = archive_config(stream, tag)
         stream.seek(0)
-        with (out / IMAGE).open("xb") as dest, gzip.GzipFile(filename="", mode="wb", fileobj=dest, mtime=0) as compress:
+        with archive_path.open("xb") as dest, gzip.GzipFile(filename="", mode="wb", fileobj=dest, mtime=0) as compress:
             shutil.copyfileobj(stream, compress)
     run("docker", "image", "rm", tag, timeout=60)
-    with (out / IMAGE).open("rb") as stream:
+    with archive_path.open("rb") as stream:
         run("docker", "image", "load", stdin=stream, timeout=180)
     loaded = text("docker", "image", "inspect", "--format", "{{.Id}}", tag)
     require(CONTENT_ID.fullmatch(loaded), "loaded image has no local identity")
@@ -270,19 +302,21 @@ def reimport_image(out, tag, owner):
         with tempfile.TemporaryFile() as stream:
             run("docker", "image", "save", tag, stdout=stream, timeout=180)
             stream.seek(0)
-            require(agent_config(stream, tag) == config, "loaded archive differs from tested agent image")
+            require(archive_config(stream, tag) == config, "loaded archive differs from tested image")
     return loaded, config
 
 
-def agent_config(stream, tag):
+def archive_config(stream, tag, expected_labels=None):
     with tarfile.open(fileobj=stream, mode="r:*") as archive:
         images = json.load(archive.extractfile("manifest.json"))
-        require(len(images) == 1 and images[0]["RepoTags"] == [tag], "expected the one tagged agent image")
+        require(len(images) == 1 and images[0]["RepoTags"] == [tag], "unexpected archive image tag")
         member = archive.getmember(images[0]["Config"])
-        require(member.isfile() and 0 < member.size <= 128 * 1024, "unexpected agent config size")
+        require(member.isfile() and 0 < member.size <= 128 * 1024, "unexpected image config size")
         config = archive.extractfile(member).read()
         image = json.loads(config)
-        require(image["os"] == "linux" and image["architecture"] == "amd64", "unexpected agent platform")
+        require(image["os"] == "linux" and image["architecture"] == "amd64", "unexpected image platform")
+        for key, value in (expected_labels or {}).items():
+            require(image["config"]["Labels"].get(key) == value, f"unexpected image binding: {key}")
         return "sha256:" + hashlib.sha256(config).hexdigest()
 
 
@@ -369,7 +403,7 @@ def smoke(stage, bundle, image, clients):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    for name in ("bundle", "host-archive", "output", "scratch", "image-sbom"):
+    for name in ("bundle", "host-archive", "output", "scratch", "syft"):
         ap.add_argument("--" + name, type=Path, required=True)
     for name in ("revision", "tag", "owner", "run-id", "run-attempt"):
         ap.add_argument("--" + name, required=True)
@@ -377,28 +411,42 @@ def main():
     require(SHA.fullmatch(args.revision) and text("git", "rev-parse", "HEAD") == args.revision,
             "distribution checkout does not match the candidate")
     repo = Path.cwd()
-    version = tomllib.loads((repo / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+    workspace = tomllib.loads((repo / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
+    version = workspace["package"]["version"]
+    schema = distribution_format(workspace)
+    require(schema == 3, "the container build requires the server distribution format")
     out = args.output.resolve()
     host_sha = disk_sha(args.host_archive)
     with tempfile.TemporaryDirectory(prefix="distribution-", dir=args.scratch) as work:
         stage = Path(work)
         payload = stage / "payload"
         payload.mkdir()
-        shutil.copyfile(args.image_sbom, payload / IMAGE_SBOM)
+        for name, source in DEPLOY_FILES.items():
+            shutil.copyfile(repo / source, payload / name)
         (payload / BUILD_SBOM).write_text(json.dumps(build_sbom(repo, args.revision), indent=2) + "\n",
                                            encoding="utf-8")
         clients = prepare_sdks(repo, stage, payload, version, args.revision)
-        image, config = reimport_image(payload, args.tag, args.owner)
+        image, config = reimport_image(payload / IMAGE, args.tag, args.owner)
         smoke(stage, args.bundle.resolve(), image, clients)
-        data = {"format": 1, "source_commit": args.revision, "version": version,
+        server_tag = f"goldenhoop-host-install-server:{args.run_id}-{args.run_attempt}"
+        run("bash", "scripts/build_server_image.sh", args.host_archive.resolve(), host_sha, config, server_tag, version,
+            env={**os.environ, "GOLDENHOOP_BUILD_OWNER": args.owner}, timeout=600)
+        _, server_config = reimport_image(payload / SERVER_IMAGE, server_tag, args.owner)
+        # Leave time for the contract's own bounded recovery and Compose cleanup.
+        run(sys.executable, "-B", "tests/server_image_contract.py", "--server-image", server_tag,
+            "--agent-image", args.tag, "--require-gvisor", timeout=900)
+        for tag, sbom in ((args.tag, IMAGE_SBOM), (server_tag, SERVER_SBOM)):
+            run(args.syft, "scan", "--from", "docker", tag, "-o", f"spdx-json={payload / sbom}", timeout=300)
+        data = {"format": schema - 1, "source_commit": args.revision, "version": version,
                 "run_id": args.run_id, "run_attempt": args.run_attempt, "host_archive_sha256": host_sha,
                 "previous_sdk_source": compatibility_baseline(version, repo)["source_commit"],
                 "profile": "local-runc-dev", "image_id": config,
+                "server": {"image_id": server_config, "smoke": "passed", "cleanup": "complete"},
                 "cleanup": "complete",
                 "clients": ["python_previous", "python_candidate", "rust_previous", "rust_candidate"],
-                "files": {name: disk_sha(payload / name) for name in sorted(files(version))}}
+                "files": {name: disk_sha(payload / name) for name in sorted(files(version, schema))}}
         (payload / RECEIPT).write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        read_receipt(payload, version, args.revision, args.run_id, args.run_attempt, host_sha)
+        read_receipt(payload, version, args.revision, args.run_id, args.run_attempt, host_sha, schema, repo)
         require(not out.exists(), "candidate output already exists")
         payload.rename(out)
 

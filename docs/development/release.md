@@ -87,6 +87,16 @@ before uploading. Docker Hub and crates.io appear as separate jobs in
 **Release**. After GitHub publishes the release, **Start PyPI trusted publishing**
 dispatches **Publish the accepted Python SDK** on `main`.
 
+For releases that ship `goldenhoop-docker.sh` and `goldenhoop-compose.yaml`, Docker Hub has two tags in
+the same repository: `server-vX.Y.Z` contains the host programs and `vX.Y.Z`
+is the sandbox agent (both include any prerelease suffix). Point users to the
+[Compose instructions](../quickstart.md#docker-compose) for the server. The
+older v0.1.0-beta.1 agent tag keeps its original meaning. The release also
+attaches the server image archive and its SPDX inventory alongside the native
+package. The server is built from that exact package, and Acceptance loads the
+saved image before testing it. A registry retry verifies existing tags and
+uploads only missing ones; a conflicting tag stops publication.
+
 ## Retry a failed release
 
 | Where it stopped | What to do |
@@ -103,15 +113,18 @@ the same candidate.
 
 ## What release acceptance verifies
 
-The host job exports and reloads the tested agent image, builds the SDK
+The host job exports and reloads the agent and server images, builds the SDK
 packages, and runs both earlier and candidate SDKs against the staged host
 binaries. It installs the earlier wheel and crates from the verified
 release when available. For withdrawn versions, it uses exact mapped source
 revisions from the [catalog](../../packaging/releases.json).
-The workflow verifies the package checksums and requires complete cleanup.
+It also starts the reloaded server with the shipped Compose file, checks
+API authentication, executes a sandbox task and verifies cleanup. The
+server image is built from the accepted host archive without recompilation.
 
-Distribution includes the Linux bundles, Docker image archive, Python wheel,
-four Cargo packages, SPDX inventories and a signed release manifest.
+Distribution includes the Linux bundles, both Docker image archives, the
+launcher and Compose file, Python wheel, four Cargo packages, SPDX inventories
+and a signed release manifest.
 Verify the manifest and check the downloaded files against its digests:
 
 ```sh

@@ -5,6 +5,8 @@ from crates.io or the [Python SDK](#python) from PyPI. Neither SDK needs
 the GoldenHoop source tree or Docker on the client machine. If you need a
 service first, follow the [local Docker quickstart](quickstart.md#start-local-service).
 
+The server image runs on Linux x86-64. Clients on Windows, macOS and Linux (including ARM64) use the same HTTP API. To try a loopback-only server from another machine, open an SSH tunnel with `ssh -N -L 127.0.0.1:18080:127.0.0.1:18080 user@server` and use `http://127.0.0.1:18080` on the client. Keep the tunnel open while running the examples. Use the SDK version in the server’s release notes.
+
 Set `GOLDENHOOP_ENDPOINT` to the API URL and `GOLDENHOOP_API_TOKEN` to the
 token issued for your client. Use HTTPS for a remote endpoint; plaintext HTTP
 is accepted only on loopback. Embedded URL credentials, redirects and implicit
@@ -60,6 +62,13 @@ in a Python 3.11+ virtual environment. On Linux or macOS:
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install 'goldenhoop==0.1.0b1'
+```
+
+On Windows PowerShell:
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install 'goldenhoop==0.1.0b1'
 ```
 
 Use the same interpreter to run your client. The [Python Quick Start](quickstart.md)

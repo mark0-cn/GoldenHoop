@@ -11,6 +11,7 @@ PYTHON = "docs/quickstart.md"
 RUST = "docs/quickstart-rust.md"
 SOURCES = {
     PYTHON: {
+        "compose-start": "bash", "compose-client": "bash",
         "service-load": "bash", "service-start": "bash", "service-profiles": "bash",
         "python-install": "bash", "python-example": "python", "python-run": "bash",
         "cli-run": "bash", "service-finish": "bash",

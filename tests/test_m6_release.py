@@ -2,7 +2,9 @@
 from copy import deepcopy
 from io import BytesIO
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -22,6 +24,73 @@ MILESTONE_RECEIPTS = Path(__file__).resolve().parent / "fixtures" / "milestone-r
 
 def snapshot(path, payload):
     path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def image_archive(path, tag, labels):
+    config = json.dumps({"os": "linux", "architecture": "amd64", "config": {"Labels": labels}}).encode()
+    digest = release.file_sha(config)
+    config_name = "blobs/sha256/" + digest
+    manifest = json.dumps([{"RepoTags": [tag], "Config": config_name}]).encode()
+    with tarfile.open(path, "w:gz") as archive:
+        for name, content in (("manifest.json", manifest), (config_name, config)):
+            member = tarfile.TarInfo(name)
+            member.size = len(content)
+            archive.addfile(member, BytesIO(content))
+    return "sha256:" + digest
+
+
+class DockerHubPromotion(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "requires Bash and jq on the release runner")
+    def test_partial_publication_and_conflicting_public_tag(self):
+        # The registry already has the agent; neither a retry nor a mismatched server may overwrite it.
+        release_tag = "v0.1.0-beta.2"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = {**os.environ, "HUB_NAMESPACE": "publicfixture", "HUB_USERNAME": "fixture", "HUB_TOKEN": "unused",
+                   "RELEASE_TAG": release_tag, "GH_DOCKERHUB_SCRATCH": str(root), "GITHUB_STEP_SUMMARY": str(root / "summary")}
+            rows = []
+            for role, tag in (("agent", release_tag), ("server", "server-" + release_tag)):
+                local_tag = f"goldenhoop-host-install-{role}:71-2"
+                filename = f"goldenhoop-{role}-linux-amd64.tar.gz"
+                config = image_archive(root / filename, local_tag, {"role": role})
+                rows.append("\t".join((role, tag, config, local_tag, filename)) + "\n")
+                env[role.upper() + "_ID"] = config
+            (root / "images").write_text("".join(rows), encoding="utf-8")
+            # Only these two commands are substituted. Archive checks, jq selectors and promotion logic are real.
+            shims = {
+                "curl": 'if [[ ${!#} == */tags/server-* && ! -e "$GH_DOCKERHUB_SCRATCH/public" ]]; then echo 404; else echo 200; fi',
+                "docker": """case "$1 $2" in
+'buildx imagetools')
+    ref=${!#}
+    id=$AGENT_ID
+    if [[ $ref == *:server-* || $ref == *@"$SERVER_ID" ]]; then id=$SERVER_ID; fi
+    if [[ $ref == *:server-* && -n ${CONFLICT:-} ]]; then id=$AGENT_ID; fi
+    if [[ $4 == --raw ]]; then printf '{"config":{"digest":"%s"}}' "$id"; else printf '{"digest":"%s"}' "$id"; fi ;;
+'image inspect') if [[ $3 == --format ]]; then echo linux/amd64; else exit 1; fi ;;
+'image save') cp "$GH_DOCKERHUB_SCRATCH/goldenhoop-server-linux-amd64.tar.gz" "$4" ;;
+'image push') echo "${!#}" >> "$GH_DOCKERHUB_SCRATCH/pushes"; touch "$GH_DOCKERHUB_SCRATCH/public" ;;
+'image load'|'login docker.io'|'tag '*) ;;
+*) exit 30 ;;
+esac""",
+            }
+            commands = root / "bin"
+            commands.mkdir()
+            for name, code in shims.items():
+                shim = commands / name
+                shim.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + code + "\n", encoding="utf-8", newline="\n")
+                shim.chmod(0o755)
+            env["PATH"] = str(commands) + os.pathsep + env["PATH"]
+            cmd = ["bash", "scripts/ci_publish_images.sh", "promote"]
+            for attempt in range(2):
+                if attempt:
+                    # Each GHA retry allocates a fresh staging directory; retain only the fake registry state here.
+                    (root / "missing").unlink()
+                run = subprocess.run(cmd, cwd=distribution.REPOSITORY, env=env, capture_output=True, timeout=30)
+                self.assertEqual(run.returncode, 0, run.stderr.decode())
+            self.assertEqual((root / "pushes").read_text().splitlines(), ["docker.io/publicfixture/goldenhoop:server-" + release_tag])
+            self.assertNotEqual(subprocess.run(cmd, cwd=distribution.REPOSITORY, env={**env, "CONFLICT": "1"},
+                                               capture_output=True, timeout=30).returncode, 0)
+            self.assertEqual(len((root / "pushes").read_text().splitlines()), 1)
 
 
 class CompatibilityBaseline(unittest.TestCase):
@@ -131,14 +200,17 @@ class GitHubFixture:
 
 
 class ReleasePromotion(unittest.TestCase):
-    def prepare_fixture(self, root, version="0.1.0-alpha.1", ship_sdks=False):
+    def prepare_fixture(self, root, version="0.1.0-alpha.1", schema=1):
         repo, incoming = root / "checkout", root / "incoming"
         for folder in (repo, incoming):
             folder.mkdir()
         files = {"Cargo.toml": f'[workspace.package]\nversion = "{version}"\n'.encode(),
                  f"docs/releases/{version}.md": b"# Release notes for fixture\n"}
-        if ship_sdks:
-            files["Cargo.toml"] += b"\n[workspace.metadata.goldenhoop]\ndistribution = 2\n"
+        if schema >= 2:
+            files["Cargo.toml"] += f"\n[workspace.metadata.goldenhoop]\ndistribution = {schema}\n".encode()
+        if schema == 3:
+            files.update({source: f"fixture bytes for {name}\n".encode()
+                          for name, source in distribution.DEPLOY_FILES.items()})
         for assets, _ in release.PACKAGE_SPECS.values():
             files.update({path: (path + "\n").encode() for path in assets.values()})
         if nvidia.needs_nvidia(version):
@@ -190,23 +262,35 @@ class ReleasePromotion(unittest.TestCase):
         receipt = {"source_commit": revision, "release_version": version, "run_id": "71", "run_attempt": "2",
                    "result": "passed", "failures": [], "jobs": dict.fromkeys(release.JOBS, "success"),
                    "archives": packages, "reports": claims}
-        if ship_sdks:
+        if schema >= 2:
             root = incoming / distribution.ARTIFACT
             root.mkdir()
-            assets = distribution.files(version)
+            assets = distribution.files(version, schema)
             for name in assets:
                 item = root / name
                 if name.endswith(".spdx.json"):
                     snapshot(item, {"spdxVersion": "SPDX-2.3", "packages": [{"name": "fixture"}]})
                 else:
                     item.write_bytes((name + "\n").encode())
+            host_sha = packages[release.HOST]["sha256"]
+            image_id = "sha256:" + "d" * 64
+            extra = {}
+            if schema == 3:
+                for name, source in distribution.DEPLOY_FILES.items():
+                    (root / name).write_bytes(files[source])
+                image_id = image_archive(root / distribution.IMAGE, "goldenhoop-host-install-agent:71-2", {})
+                server_id = image_archive(root / distribution.SERVER_IMAGE, "goldenhoop-host-install-server:71-2",
+                                          {"org.opencontainers.image.version": version, "dev.goldenhoop.host-archive-sha256": host_sha,
+                                           "dev.goldenhoop.agent-config-id": image_id,
+                                           "dev.goldenhoop.compose-sha256": release.disk_sha(root / distribution.COMPOSE)})
+                extra = {"server": {"image_id": server_id, "smoke": "passed", "cleanup": "complete"}}
             snapshot(root / distribution.RECEIPT, {
-                "format": 1, "source_commit": revision, "version": version,
+                **extra, "format": schema - 1, "source_commit": revision, "version": version,
                 "run_id": "71", "run_attempt": "2",
-                "host_archive_sha256": packages[release.HOST]["sha256"],
+                "host_archive_sha256": host_sha,
                 "previous_sdk_source": distribution.compatibility_baseline(version)["source_commit"],
                 "profile": "local-runc-dev",
-                "cleanup": "complete", "image_id": "sha256:" + "d" * 64,
+                "cleanup": "complete", "image_id": image_id,
                 "clients": ["python_previous", "python_candidate", "rust_previous", "rust_candidate"],
                 "files": {name: release.disk_sha(root / name) for name in assets},
             })
@@ -222,12 +306,13 @@ class ReleasePromotion(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="gh-distribution-contract-") as folder:
             root = Path(folder)
             version = "0.1.0-alpha.2"
-            repo, incoming, index = self.prepare_fixture(root, version, ship_sdks=True)
+            repo, incoming, index = self.prepare_fixture(root, version, schema=2)
             output = root / "release"
             digest = release.prepare(repo, incoming, index, output)
             manifest, assets = release.load_payload(output, index["source_commit"], index["repository"], digest)
             self.assertEqual(manifest["format"], 2)
-            self.assertEqual(set(assets), release.required_assets(version, True)[1])
+            self.assertEqual(set(assets), release.required_assets(version, 2)[1])
+            self.assertNotIn(distribution.SERVER_IMAGE, assets)
 
             bundle = incoming / distribution.ARTIFACT
             changed = bundle / distribution.wheel(version)
@@ -239,6 +324,40 @@ class ReleasePromotion(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "differs from the combined stage report"):
                 release.prepare(repo, incoming, index, root / "spoofed")
             self.assertFalse((root / "spoofed").exists())
+
+    def test_server_archive_binds_both_images_and_compose_to_the_accepted_host(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            version = "0.1.0-alpha.2"
+            repo, incoming, index = self.prepare_fixture(root, version, schema=3)
+            output = root / "release"
+            digest = release.prepare(repo, incoming, index, output)
+            manifest, assets = release.load_payload(output, index["source_commit"], index["repository"], digest)
+            self.assertEqual(manifest["format"], 3)
+            self.assertTrue({distribution.SERVER_IMAGE, distribution.SERVER_SBOM, *distribution.DEPLOY_FILES} <= assets.keys())
+
+            bundle = incoming / distribution.ARTIFACT
+            receipt_file = bundle / distribution.RECEIPT
+            original = json.loads(receipt_file.read_bytes())
+            forged = deepcopy(original)
+            forged["server"]["image_id"] = image_archive(
+                bundle / distribution.SERVER_IMAGE, "goldenhoop-host-install-server:71-2",
+                {"org.opencontainers.image.version": version, "dev.goldenhoop.host-archive-sha256": original["host_archive_sha256"],
+                 "dev.goldenhoop.agent-config-id": "sha256:" + "0" * 64})
+            forged["files"][distribution.SERVER_IMAGE] = release.disk_sha(bundle / distribution.SERVER_IMAGE)
+            snapshot(receipt_file, forged)
+            with self.assertRaisesRegex(ValueError, "unexpected image binding: dev.goldenhoop.agent-config-id"):
+                release.prepare(repo, incoming, index, root / "mismatched-agent")
+
+            (bundle / distribution.COMPOSE).write_bytes(b"services: {different: true}\n")
+            forged["files"][distribution.COMPOSE] = release.disk_sha(bundle / distribution.COMPOSE)
+            snapshot(receipt_file, forged)
+            with self.assertRaisesRegex(ValueError, "goldenhoop-compose.yaml differs from the accepted source"):
+                release.prepare(repo, incoming, index, root / "changed-compose")
+            forged["format"] = 1
+            snapshot(receipt_file, forged)
+            with self.assertRaisesRegex(ValueError, "distribution identity"):
+                release.prepare(repo, incoming, index, root / "downgraded")
 
     def test_exact_archive_and_benchmark_are_promoted_after_draft_readback(self):
         with tempfile.TemporaryDirectory(prefix="gh-release-contract-") as folder:
