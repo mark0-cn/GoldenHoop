@@ -368,6 +368,7 @@ fn worker(
             heartbeat: Utc::now(),
             profiles: vec![profile()],
         },
+        command_ready: Default::default(),
         locks: Mutex::new(HashMap::new()),
         concurrency: Arc::new(Semaphore::new(4)),
         cancellations: Mutex::new(HashMap::new()),

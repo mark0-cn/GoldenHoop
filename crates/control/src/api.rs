@@ -1,4 +1,8 @@
-use std::{convert::Infallible, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use axum::{
     Json, Router,
@@ -37,11 +41,30 @@ struct App {
     store: Store,
     vault: Option<goldenhoop_credentials::VaultKey>,
     worker_client: reqwest::Client,
+    command_wake: CommandWake,
     session_sockets: Arc<tokio::sync::Semaphore>,
     context_streams: Arc<tokio::sync::Semaphore>,
     metrics: observability::CreateMetrics,
 }
 type AppState = Arc<App>;
+
+#[derive(Default)]
+struct CommandWake(Arc<tokio::sync::Mutex<Option<Instant>>>);
+
+impl CommandWake {
+    fn try_begin(&self, now: Instant) -> Option<tokio::sync::OwnedMutexGuard<Option<Instant>>> {
+        // The guard covers the private call; its start time also limits short calls
+        // (including immediate failures) that finish before the next ordinary poll.
+        let mut last = self.0.clone().try_lock_owned().ok()?;
+        if last
+            .is_some_and(|start| now.saturating_duration_since(start) < Duration::from_millis(200))
+        {
+            return None;
+        }
+        *last = Some(now);
+        Some(last)
+    }
+}
 
 pub fn router(store: Store, token: &str) -> Result<Router, ApiError> {
     router_with_vault(store, token, None)
@@ -72,6 +95,7 @@ pub fn router_with_vault(
         store,
         vault,
         worker_client,
+        command_wake: CommandWake::default(),
         session_sockets: Arc::new(tokio::sync::Semaphore::new(64)),
         context_streams: Arc::new(tokio::sync::Semaphore::new(16)),
         metrics: observability::CreateMetrics::default(),
@@ -528,10 +552,19 @@ async fn command(
     }
     let sandbox = app.store.sandbox(id).await?.sandbox;
     profile(&app, &sandbox.profile, Some(Capability::Commands)).await?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(app.store.create_execution(id, &spec, key).await?),
-    ))
+    let execution = app.store.create_execution(id, &spec, key).await?;
+    // The store owns dispatch. A failed or coalesced hint only costs one poll.
+    if let Some(permit) = app.command_wake.try_begin(Instant::now()) {
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(2),
+                worker_call::<()>(&app, "internal/command-ready", &()),
+            )
+            .await;
+        });
+    }
+    Ok((StatusCode::ACCEPTED, Json(execution)))
 }
 #[utoipa::path(
     get, path = "/v1/executions/{id}", operation_id = "getExecution",
@@ -954,5 +987,26 @@ async fn list_files(
     match file_call(&app, id, AgentRequest::ListFiles { path: query.path }).await? {
         AgentResponse::Files(files) => Ok(Json(files)),
         _ => Err(ApiError::new(ErrorCode::Internal, "unexpected file response").into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_hints_limit_fast_failures_and_never_overlap_a_slow_call() {
+        let gate = CommandWake::default();
+        let now = Instant::now();
+        drop(gate.try_begin(now).expect("first hint"));
+        for ms in 0..200 {
+            assert!(gate.try_begin(now + Duration::from_millis(ms)).is_none());
+        }
+        let slow = gate
+            .try_begin(now + Duration::from_millis(200))
+            .expect("cooldown elapsed");
+        assert!(gate.try_begin(now + Duration::from_secs(2)).is_none());
+        drop(slow);
+        assert!(gate.try_begin(now + Duration::from_secs(2)).is_some());
     }
 }
