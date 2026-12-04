@@ -29,7 +29,8 @@ class ProfileTests(unittest.TestCase):
         counts, stats = profile.stacks((text + "  PERF_RECORD_LOST lost 2\n").splitlines(), 70)
         self.assertEqual(counts, {("tokio::runtime::worker", "goldenhoop_control::api::dispatch"): 30,
                                   ("[unknown]",): 1})
-        self.assertEqual(stats, dict(samples=31, unknown_leaf_samples=1, lost_samples=2))
+        self.assertEqual(stats, dict(samples=31, unknown_leaf_samples=1, lost_samples=2, project_samples=30,
+                                     multi_frame_samples=30, max_depth=2, unknown_leaf_reasons={"unmapped": 1}))
         for bad in (sample(72, 70, "api"), " 71/70  cpu-clock:u:\n", "70/0 cpu-clock:u:\n"):
             with self.subTest(bad=bad), self.assertRaisesRegex(profile.Unavailable, "unexpected process"):
                 profile.stacks((text + bad).splitlines(), 70)
@@ -59,7 +60,7 @@ class ProfileTests(unittest.TestCase):
         read.assert_not_called()
         replay.assert_not_called()
 
-    def exercise_capture(self, out, *, changed_pid=False, failed_work=False, contaminated=False):
+    def exercise_capture(self, out, *, changed_pid=False, failed_work=False, contaminated=False, poor_roles=()):
         ids = {role: profile.Identity(70 + i, 500 + i, 800, ELF, BIN_SHA) for i, role in enumerate(profile.ROLES)}
         reads = Counter()
         temp_dirs = []
@@ -80,7 +81,10 @@ class ProfileTests(unittest.TestCase):
                 return f"{ELF} {profile.DAEMON}\n".encode()
             role = Path(args[args.index("-i") + 1]).name.split(".")[0]
             pid = ids[role].pid if not contaminated or role != "worker" else ids["api"].pid
-            stdout.write(sample(pid, pid + 22, role) * 30)
+            if role in poor_roles:
+                stdout.write(f"{pid}/{pid + 22} cpu-clock:u: 7aaa [unknown] ([unknown])\n" * 30)
+            else:
+                stdout.write(sample(pid, pid + 22, role) * 30)
 
         with ExitStack() as stack:
             for name, fn in (("identity", identity), ("command", command), ("record", record), ("stop", lambda _: 0)):
@@ -107,6 +111,26 @@ class ProfileTests(unittest.TestCase):
                 self.assertNotIn(b"/usr/", svg)
                 self.assertNotIn(b"private stack", svg)
                 self.assertEqual(row["samples"], 30)
+
+    def test_quality_is_independent_for_each_process(self):
+        for rejected in (("api",), ("worker",), profile.ROLES):
+            with self.subTest(rejected=rejected), tempfile.TemporaryDirectory() as name:
+                out = Path(name)
+                result = self.exercise_capture(out, poor_roles=rejected)
+                good = set(profile.ROLES) - set(rejected)
+                self.assertEqual(result["status"], "partial" if good else "unavailable")
+                self.assertEqual(set(result["errors"]), set(rejected))
+                self.assertEqual(set(result.get("profiles", {})), good)
+                self.assertEqual({p.name for p in out.iterdir()}, {f"{role}.svg" for role in good})
+                for role in rejected:
+                    self.assertEqual(result["diagnostics"][role]["unknown_leaf_samples"], 30)
+
+    def test_low_quality_does_not_mask_mismatched_worker_identity(self):
+        with tempfile.TemporaryDirectory() as name:
+            result = self.exercise_capture(Path(name), poor_roles=("api",), contaminated=True)
+            self.assertEqual(result["status"], "unavailable")
+            self.assertIn("unexpected process", result["reason"])
+            self.assertEqual(list(Path(name).iterdir()), [])
 
     def test_invalid_replay_or_worker_discards_both_graphs(self):
         for flag in ("changed_pid", "failed_work", "contaminated"):

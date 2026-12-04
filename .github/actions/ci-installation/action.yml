@@ -343,6 +343,15 @@ runs:
           sudo -n timeout 120 apt-get install -y --no-install-recommends "linux-tools-$(uname -r)" ||
             echo "::warning::Could not install matching perf tools. The report will record profiler availability."
         fi
+        if [[ "$PROFILE" != off ]] && perf version >/dev/null 2>&1; then
+          perf version --build-options || true
+          # Let perf resolve libc internals without changing the libc used by the benchmark.
+          if ! libc_version=$(dpkg-query -W -f='${Version}' libc6:amd64) ||
+              ! sudo -n timeout 120 apt-get install -y --no-upgrade --no-remove --no-install-recommends \
+                "libc6-dbg:amd64=$libc_version" "libc6:amd64=$libc_version"; then
+            echo "::warning::Matching libc debug symbols are unavailable; unresolved frames will be reported."
+          fi
+        fi
         mkdir -p evidence/manual-benchmark
         sudo -n env RUNNER_TEMP="$RUNNER_TEMP" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
           GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
