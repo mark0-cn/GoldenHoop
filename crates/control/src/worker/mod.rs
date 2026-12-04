@@ -43,19 +43,19 @@ use goldenhoop_protocol::*;
 use goldenhoop_runtime::*;
 use goldenhoop_store::{Store, StoredSandbox, WorkerRegistration};
 use tokio::{
-    sync::{Mutex, Notify, Semaphore, watch},
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore, watch},
     task::JoinSet,
 };
 use tower::limit::ConcurrencyLimitLayer;
 use uuid::Uuid;
 
-use crate::{InternalFileCall, InternalSandboxCall, http::*};
+use crate::{InternalCommandHint, InternalFileCall, InternalSandboxCall, http::*};
 
 pub struct Worker {
     store: Store,
     drivers: HashMap<String, Arc<dyn WorkerDriver>>,
     registration: WorkerRegistration,
-    command_ready: Notify,
+    command_ready: watch::Sender<Option<Uuid>>,
     locks: Mutex<HashMap<Uuid, Weak<Mutex<()>>>>,
     concurrency: Arc<Semaphore>,
     cancellations: Mutex<HashMap<Uuid, Instant>>,
@@ -298,9 +298,9 @@ impl Worker {
             store,
             drivers,
             registration,
-            command_ready: Notify::new(),
+            command_ready: Default::default(),
             locks: Mutex::new(HashMap::new()),
-            concurrency: Arc::new(Semaphore::new(4)),
+            concurrency: Arc::new(Semaphore::new(RECONCILE_SLOTS)),
             cancellations: Mutex::new(HashMap::new()),
             context_closures: Mutex::new(HashMap::new()),
             artifacts,
@@ -356,7 +356,10 @@ impl Worker {
     pub fn router(self: &Arc<Self>) -> Result<Router, ApiError> {
         let auth = BearerAuth::new(&self.registration.token)?;
         Ok(Router::new()
-            .route("/internal/command-ready", post(command_ready))
+            .route(
+                "/internal/command-ready",
+                post(command_ready).layer(DefaultBodyLimit::max(256)),
+            )
             .route("/internal/files", post(files))
             .route(
                 "/internal/snapshots",
@@ -398,8 +401,84 @@ impl Worker {
         lock
     }
 
+    async fn schedule_sandbox(
+        self: &Arc<Self>,
+        tasks: &mut JoinSet<()>,
+        id: Uuid,
+        permit: OwnedSemaphorePermit,
+    ) {
+        let Ok(guard) = self.lock(id).await.try_lock_owned() else {
+            return;
+        };
+        let worker = self.clone();
+        tasks.spawn(async move {
+            let _guard = guard;
+            let _permit = permit;
+            if let Err(error) = worker.reconcile(id).await {
+                if let Err(persist) = worker.record_error(id, &error).await {
+                    report("observation_persist_failed", &persist);
+                }
+                report("reconciliation_failed", &error);
+            }
+        });
+    }
+
+    async fn try_command_hint(
+        self: &Arc<Self>,
+        tasks: &mut JoinSet<()>,
+        eligible: Uuid,
+        execution_id: Uuid,
+    ) {
+        if self.concurrency.available_permits() != RECONCILE_SLOTS
+            || self.store.check_worker_ownership().await.is_err()
+        {
+            return;
+        }
+        let Ok(stored) = self.store.execution(execution_id).await else {
+            return;
+        };
+        if stored.execution.sandbox_id != eligible
+            || stored.execution.state != ExecutionState::Pending
+            || stored.cancel_requested
+        {
+            return;
+        }
+        if let Ok(permit) = self.concurrency.clone().try_acquire_owned()
+            && self.concurrency.available_permits() == RECONCILE_SLOTS - 1
+        {
+            self.schedule_sandbox(tasks, eligible, permit).await;
+        }
+    }
+
+    async fn wait_for_next_scan(
+        self: &Arc<Self>,
+        tasks: &mut JoinSet<()>,
+        ready: &mut watch::Receiver<Option<Uuid>>,
+        idle_sandbox: Option<Uuid>,
+    ) {
+        // Only the timer starts a full sweep. During this interval an idle worker
+        // may service one committed command without moving the original deadline.
+        let delay = tokio::time::sleep(SCAN_INTERVAL);
+        tokio::pin!(delay);
+        if let Some(eligible) = idle_sandbox {
+            tokio::select! {
+                biased;
+                _ = &mut delay => return,
+                _ = async {
+                    if ready.changed().await.is_ok() {
+                        let hint = *ready.borrow_and_update();
+                        if let Some(id) = hint {
+                            self.try_command_hint(tasks, eligible, id).await;
+                        }
+                    }
+                } => {}
+            }
+        }
+        delay.await;
+    }
+
     pub async fn run(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
-        let mut scans = ScanSchedule::default();
+        let mut command_ready = self.command_ready.subscribe();
         let mut tasks = JoinSet::new();
         let mut offset = 0_usize;
         let mut artifact_offset = 0_usize;
@@ -426,6 +505,7 @@ impl Worker {
                 tasks.shutdown().await;
                 return;
             }
+            command_ready.borrow_and_update();
             if Instant::now() >= pool_scan {
                 pool_scan = Instant::now() + Duration::from_secs(1);
                 if let Err(error) = self.refill_warm_pools().await {
@@ -453,32 +533,26 @@ impl Worker {
                     report("volume_work_scan_failed", &error);
                 }
             }
+            let mut idle_sandbox = None;
             match self.store.work().await {
                 Ok(mut work) => {
+                    if let [only] = work.as_slice()
+                        && only.sandbox.state == SandboxState::Running
+                        && only.sandbox.desired_state == DesiredState::Running
+                    {
+                        idle_sandbox = Some(only.sandbox.id);
+                    }
                     if !work.is_empty() {
                         let start = offset % work.len();
                         work.rotate_left(start);
-                        offset = offset.wrapping_add(4);
+                        offset = offset.wrapping_add(RECONCILE_SLOTS);
                     }
                     for stored in work {
                         let Ok(permit) = self.concurrency.clone().try_acquire_owned() else {
                             break;
                         };
-                        let Ok(guard) = self.lock(stored.sandbox.id).await.try_lock_owned() else {
-                            continue;
-                        };
-                        let worker = self.clone();
-                        let id = stored.sandbox.id;
-                        tasks.spawn(async move {
-                            let _guard = guard;
-                            let _permit = permit;
-                            if let Err(error) = worker.reconcile(id).await {
-                                if let Err(persist) = worker.record_error(id, &error).await {
-                                    report("observation_persist_failed", &persist);
-                                }
-                                report("reconciliation_failed", &error);
-                            }
-                        });
+                        self.schedule_sandbox(&mut tasks, stored.sandbox.id, permit)
+                            .await;
                     }
                 }
                 Err(error) => report("work_scan_failed", &error),
@@ -521,8 +595,9 @@ impl Worker {
                 Err(error) => report("artifact_work_scan_failed", &error),
             }
             tokio::select! {
+                biased;
                 result = shutdown.changed() => { if result.is_err() { break; } }
-                _ = scans.wait(&self.command_ready, &self.concurrency) => {}
+                _ = self.wait_for_next_scan(&mut tasks, &mut command_ready, idle_sandbox) => {}
             }
         }
         // Allow in-flight operations to finish. Crash recovery still uses owned labels.
@@ -626,60 +701,16 @@ impl Worker {
     }
 }
 
-async fn command_ready(State(worker): State<Arc<Worker>>) -> Json<()> {
-    worker.command_ready.notify_one();
+async fn command_ready(
+    State(worker): State<Arc<Worker>>,
+    ApiJson(hint): ApiJson<InternalCommandHint>,
+) -> Json<()> {
+    worker.command_ready.send_replace(Some(hint.execution_id));
     Json(())
 }
 
+const RECONCILE_SLOTS: usize = 4;
 const SCAN_INTERVAL: Duration = Duration::from_millis(200);
-
-#[derive(Default)]
-struct ScanSchedule {
-    regular: Option<tokio::time::Instant>,
-    next_hint: Option<tokio::time::Instant>,
-}
-
-impl ScanSchedule {
-    fn deadline(&mut self, now: tokio::time::Instant) -> tokio::time::Instant {
-        *self.regular.get_or_insert(now + SCAN_INTERVAL)
-    }
-
-    fn accept_hint(&mut self, now: tokio::time::Instant, available: usize) -> bool {
-        if available == 0
-            || self.regular.is_none_or(|deadline| now >= deadline)
-            || self.next_hint.is_some_and(|earliest| now < earliest)
-        {
-            return false;
-        }
-        self.next_hint = Some(now + SCAN_INTERVAL);
-        true
-    }
-
-    async fn wait(&mut self, ready: &Notify, slots: &Semaphore) {
-        let deadline = self.deadline(tokio::time::Instant::now());
-        tokio::select! {
-            biased;
-            _ = tokio::time::sleep_until(deadline) => {}
-            _ = async {
-                ready.notified().await;
-                if let Some(earliest) = self.next_hint
-                    && earliest > tokio::time::Instant::now()
-                {
-                    tokio::time::sleep_until(earliest).await;
-                }
-            } => {
-                if self.accept_hint(tokio::time::Instant::now(), slots.available_permits()) {
-                    return;
-                }
-                // No reconcile slot: skip the extra full scan, even if more hints arrive.
-                tokio::time::sleep_until(deadline).await;
-            }
-        }
-        // Only a regular scan rearms the fallback, after that round finishes. A
-        // slow early scan can make one regular scan due, never a backlog of ticks.
-        self.regular = None;
-    }
-}
 
 async fn check_ownership(
     State(worker): State<Arc<Worker>>,

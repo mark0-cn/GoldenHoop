@@ -74,10 +74,12 @@ async fn lost_command_hint_leaves_one_durable_execution_for_the_regular_scan() {
     let (seen, mut hints) = tokio::sync::mpsc::unbounded_channel();
     let mock = Router::new().route(
         "/internal/command-ready",
-        axum::routing::post(move |headers: axum::http::HeaderMap| async move {
-            seen.send(headers).unwrap();
-            StatusCode::SERVICE_UNAVAILABLE
-        }),
+        axum::routing::post(
+            move |headers: axum::http::HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+                seen.send((headers, body)).unwrap();
+                StatusCode::SERVICE_UNAVAILABLE
+            },
+        ),
     );
     let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
     store.register_worker(&worker).await.unwrap();
@@ -91,11 +93,12 @@ async fn lost_command_hint_leaves_one_durable_execution_for_the_regular_scan() {
             serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
         ids.push(execution.id);
     }
-    let headers = tokio::time::timeout(Duration::from_secs(5), hints.recv())
+    let (headers, hint) = tokio::time::timeout(Duration::from_secs(5), hints.recv())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(headers["authorization"], "Bearer private-worker-token");
+    assert_eq!(hint, json!({"execution_id": ids[0]}));
     assert_eq!(ids[0], ids[1]);
     let pending = store.execution_work(id).await.unwrap();
     assert_eq!(pending.len(), 1);

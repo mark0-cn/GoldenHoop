@@ -20,7 +20,9 @@ use serde::Deserialize;
 use tower::limit::ConcurrencyLimitLayer;
 use uuid::Uuid;
 
-use crate::{InternalArtifactCall, InternalFileCall, InternalSandboxCall, http::*};
+use crate::{
+    InternalArtifactCall, InternalCommandHint, InternalFileCall, InternalSandboxCall, http::*,
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 mod batches;
@@ -554,12 +556,17 @@ async fn command(
     profile(&app, &sandbox.profile, Some(Capability::Commands)).await?;
     let execution = app.store.create_execution(id, &spec, key).await?;
     // The store owns dispatch. A failed or coalesced hint only costs one poll.
-    if let Some(permit) = app.command_wake.try_begin(Instant::now()) {
+    if execution.state == ExecutionState::Pending
+        && let Some(permit) = app.command_wake.try_begin(Instant::now())
+    {
+        let hint = InternalCommandHint {
+            execution_id: execution.id,
+        };
         tokio::spawn(async move {
             let _permit = permit;
             let _ = tokio::time::timeout(
                 Duration::from_secs(2),
-                worker_call::<()>(&app, "internal/command-ready", &()),
+                worker_call::<()>(&app, "internal/command-ready", &hint),
             )
             .await;
         });
