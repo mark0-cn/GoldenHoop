@@ -11,7 +11,7 @@
 | Audit the CI catalog or a shared test recipe | Open or update the PR as usual. The same workflow runs the full audit, including package and install checks, with read-only permissions. | **Affected checks → Select cases** in the PR run. |
 | Check for regressions on `main` | **Acceptance** runs every Sunday at 18:19 UTC (Monday 02:19 UTC+8). | **Actions → Acceptance → Weekly regression**. |
 | Verify and publish a version | Start [**Release**](release.md#start-a-release) on `main`. It starts **Acceptance** on the exact release candidate. | Follow the Acceptance link in the Release request summary, then check the promotion run. |
-| Allow an eligible dependency patch to merge automatically | Opening, reopening, updating, or marking a Dependabot PR to `main` ready for review triggers **Merge eligible Dependabot updates**. | The auto-merge run and the PR's ordinary **Checks** tab. |
+| Review the weekly dependency batch | Dependabot groups scheduled updates, and a successful PR run triggers the automatic merge decision. | **Merge eligible Dependabot updates → review** and the PR's ordinary **Checks** tab. |
 
 CI selects each case once, even if several files match it. A new commit cancels
 the older run for the same PR, and merging into `main` does not repeat PR
@@ -19,13 +19,25 @@ checks. Changes to workflows or actions also run workflow lint. The PR and
 weekly runs can test packages but do not publish them. The manual dispatch
 for **Acceptance** is reserved for release candidates started by **Release**.
 
-The auto-merge workflow uses `pull_request`. Its job runs only when Dependabot
-triggers an event on its own non-draft PR in this repository. It reads PR
-metadata without checking out the proposed code. The same PR gate applies.
-Only an allowed single patch to `clap` or `httpx` can auto-merge; CI actions,
-compiler and base image changes require review. Change the
-[Rust toolchain pin](../../rust-toolchain.toml) and its pinned Docker build
-images together.
+Dependabot opens one weekly PR for routine version updates across Cargo, the
+Rust toolchain, the Python SDK, GitHub Actions and the Docker images under
+`images/agent`, `images/host` and `images/server`. Including
+[`rust-toolchain.toml`](../../rust-toolchain.toml) in the group lets CI check
+the compiler against both Docker builders in the same PR. Security alerts
+can still produce separate PRs without waiting for the weekly batch.
+
+After the ordinary PR gate passes, **Merge eligible Dependabot updates**
+verifies the bot's signed commits and inspects every changed file using
+policy from `main`. A batch containing only recognized minor, patch or image
+digest updates merges automatically at the exact tested commit. A major
+upgrade, a new package maintainer reported by Dependabot, a change to
+permissions, workflow commands or configuration beyond
+dependency references, or a change the policy cannot classify leaves the
+**whole PR** open for a maintainer. See the `review` job for the reason.
+Failed checks still block merging. If the head changes, the new head needs
+its own checks; a branch behind `main` needs a normal rebase first.
+When an automatic merge changes a Pages input, it requests the same merged-PR
+gate and site deployment as a push to `main`. This does not start a benchmark.
 
 ## What CI caches
 
