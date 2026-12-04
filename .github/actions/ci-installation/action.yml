@@ -491,7 +491,11 @@ runs:
         path: evidence/distribution/*
         if-no-files-found: error
         compression-level: 0
-    - name: Build from source and run the Python, Rust and CLI examples
+    - name: Run the documented installation from the public release
+      if: ${{ inputs.variant == 'single-host-install-published' }}
+      run: python3 -B scripts/check.py published-quickstart
+      shell: bash
+    - name: Run the same Python, Rust and CLI examples against this checkout
       if: ${{ inputs.variant == 'single-host-install-published' }}
       run: python3 -B scripts/check.py source-quickstart
       shell: bash

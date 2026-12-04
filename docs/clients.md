@@ -1,21 +1,15 @@
 # Clients and command line
 
-## Compatibility
+To connect to a running GoldenHoop service, install the [Rust SDK](#rust)
+from crates.io or the [Python SDK](#python) from PyPI. Neither SDK needs
+the GoldenHoop source tree or Docker on the client machine. If you need a
+service first, follow the [local Docker quickstart](quickstart.md#start-local-service).
 
-For an Alpha update, preserve the previous public SDK's core `/v1` flow:
-authentication, sandbox creation, command execution, file round trip and
-confirmed cleanup. The release check exercises the previous public Python
-and Rust SDKs against the candidate service. New optional capabilities
-require profile discovery. Keep existing request defaults, idempotency
-semantics and response variants used by published clients; announce any
-planned incompatible change in the release notes with a migration path.
-
-Clients use the GoldenHoop REST API; they do not need access to Docker. Configure a loopback HTTP endpoint or an HTTPS endpoint behind the deployment's TLS proxy. Embedded URL credentials, remote plaintext HTTP, redirects and implicit environment proxies are refused. Tokens are supplied in the Authorization header.
-
-To connect to an existing service, use its API URL and the token issued
-for your client. Replace the localhost URL in the SDK examples with
-your service URL. Check `goldenhoop profiles` to see which profiles are
-available on that service.
+Set `GOLDENHOOP_ENDPOINT` to the API URL and `GOLDENHOOP_API_TOKEN` to the
+token issued for your client. Use HTTPS for a remote endpoint; plaintext HTTP
+is accepted only on loopback. Embedded URL credentials, redirects and implicit
+environment proxies are refused. Check `goldenhoop profiles` if you have the
+CLI, or query [`GET /v1/profiles`](control.md#rest-surface) with the token.
 
 The examples use `local-gvisor`. If you are following the
 [Docker quickstart](quickstart.md), use `local-runc-dev` for trusted local
@@ -25,11 +19,17 @@ for that installation; see [runtime selection](choose-runtime.md).
 
 ## Rust
 
-The [Rust Quick Start](quickstart-rust.md) includes a complete Cargo project
-that runs against the local demo. The client reexports the protocol models.
+From your Cargo project, add the [published client](https://crates.io/crates/goldenhoop-client/0.1.0-beta.1)
+and the Tokio features used by the example (Rust 1.99 or newer):
 
-Use the SDK from the [same checkout as the service](quickstart-rust.md#create-the-cargo-project).
-To browse the API for that revision, run `cargo doc --locked --no-deps -p goldenhoop-client --open`.
+```bash
+cargo add 'goldenhoop-client@=0.1.0-beta.1'
+cargo add tokio@1.54 --features macros,rt
+```
+
+The client reexports the protocol models. See the
+[Rust Quick Start](quickstart-rust.md#create-the-cargo-project) for the complete
+`Cargo.toml` and runnable example, or browse the [API reference](https://docs.rs/goldenhoop-client/0.1.0-beta.1/goldenhoop_client/).
 
 ```rust
 use goldenhoop_client::{Client, CommandSpec, CreateSandbox, ExecutionState};
@@ -37,7 +37,8 @@ use goldenhoop_client::{Client, CommandSpec, CreateSandbox, ExecutionState};
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let token = std::env::var("GOLDENHOOP_API_TOKEN")?;
-    let client = Client::new("http://127.0.0.1:8080", &token)?;
+    let endpoint = std::env::var("GOLDENHOOP_ENDPOINT")?;
+    let client = Client::new(&endpoint, &token)?;
     let mut lease = client.lease(&CreateSandbox::new("local-gvisor", "python:3.12-slim")).await?;
     let output = client.run(lease.id(), &CommandSpec::new(["python3", "-c", "print(42)"])).await;
     // Close the sandbox even if observing the command failed.
@@ -53,13 +54,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Python
 
-Install the source package with `python -m pip install ./sdk/python`. Python 3.11+ is required. Responses preserve the server's JSON fields as dictionaries; binary files/output are bytes.
+Install the [published SDK](https://pypi.org/project/goldenhoop/0.1.0b1/)
+in a Python 3.11+ virtual environment. On Linux or macOS:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install 'goldenhoop==0.1.0b1'
+```
+
+Use the same interpreter to run your client. The [Python Quick Start](quickstart.md)
+includes a complete example. Responses preserve the server's JSON fields as
+dictionaries; binary files and output are bytes.
 
 ```python
 import os
 from goldenhoop import Client, Command, CreateSandbox
 
-with Client("http://127.0.0.1:8080", os.environ["GOLDENHOOP_API_TOKEN"]) as client:
+with Client(os.environ["GOLDENHOOP_ENDPOINT"], os.environ["GOLDENHOOP_API_TOKEN"]) as client:
     with client.lease(CreateSandbox("local-gvisor", "python:3.12-slim")) as sandbox:
         result = client.run(sandbox.id, Command(["python3", "-c", "print(42)"]))
         assert result.execution["state"] == "succeeded"
@@ -72,7 +83,11 @@ For direct streaming use `with contextlib.closing(client.events(id)) as events` 
 
 ## CLI
 
-Build with `cargo build --locked -p goldenhoop-cli`, or install with `cargo install --locked --path crates/cli`. Set `GOLDENHOOP_API_TOKEN` and optionally `GOLDENHOOP_ENDPOINT` in the client environment.
+The [release host archive](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.1)
+includes the Linux x86-64 CLI at `bin/goldenhoop`. Follow the
+[quickstart](quickstart.md#start-local-service) to download and verify the archive.
+For a development build from a checkout, use `cargo build --locked -p goldenhoop-cli`.
+Set `GOLDENHOOP_API_TOKEN` and `GOLDENHOOP_ENDPOINT` in the client environment.
 
 ```text
 goldenhoop profiles
@@ -90,6 +105,15 @@ goldenhoop delete <sandbox-uuid>
 ```
 
 `exec` takes literal argv after `--`; shell expansion requires explicitly invoking a shell. It writes binary stdout/stderr after collecting a bounded result. `--json` returns the execution and base64 output instead. Command exit codes are preserved in 1-255, with 124 for timeout, 130 for cancellation and 125 for client/observation failures. Check the JSON execution state when exact classification matters. Downloads are atomic and refuse to overwrite an existing local destination.
+
+## Compatibility
+
+The release check exercises the previous public Python and Rust SDKs against
+the candidate service: authentication, sandbox creation, command execution,
+file round trip and confirmed cleanup. Discover new optional capabilities
+through the profiles endpoint. Keep the existing request defaults,
+idempotency semantics and response variants used by published clients;
+announce planned incompatible changes in the release notes with a migration path.
 
 ## Outcomes, retries and observation
 

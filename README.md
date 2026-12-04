@@ -10,6 +10,14 @@ Python and Rust SDKs.
 
 [Documentation](https://mark0-cn.github.io/GoldenHoop/) · [Quick Start](docs/quickstart.md) · [SDKs](docs/clients.md) · [Examples](docs/examples.md) · [Kubernetes](docs/kubernetes-installation.md) · [Releases](https://github.com/mark0-cn/GoldenHoop/releases)
 
+## Install GoldenHoop
+
+| What you have | Start here |
+| --- | --- |
+| A Linux x86-64 host with Docker | Install the [release binaries](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.1) and pull the [sandbox agent](https://hub.docker.com/r/hlmark0/goldenhoop) with `docker pull hlmark0/goldenhoop:v0.1.0-beta.1`. [Start the API and worker](docs/quickstart.md#start-local-service) on the host. |
+| A service URL and token, and a Python project | In your virtual environment, run `python -m pip install "goldenhoop==0.1.0b1"` ([PyPI](https://pypi.org/project/goldenhoop/0.1.0b1/)). Follow the [Python example](docs/quickstart.md#2-install-the-python-sdk). |
+| A service URL and token, and a Rust project | Run `cargo add goldenhoop-client@=0.1.0-beta.1` ([crates.io](https://crates.io/crates/goldenhoop-client/0.1.0-beta.1)). See the [complete Cargo example](docs/quickstart-rust.md#create-the-cargo-project). |
+
 ## Features
 
 | Feature | What it lets you do |
@@ -23,9 +31,10 @@ Python and Rust SDKs.
 
 ## Getting started
 
-Start the [local service](docs/quickstart.md#1-start-the-local-service) and
-keep the same Bash shell to run either example. Use the Docker development
-profile for trusted local workloads.
+For a local demo, follow the [service setup](docs/quickstart.md#start-local-service)
+and keep the same Bash shell for either example. The examples use the
+`local-runc-dev` profile for trusted workloads. If someone already hosts
+GoldenHoop for you, [connect to their service](docs/clients.md) instead.
 
 ### Python
 
@@ -73,7 +82,7 @@ Run the Python example:
 ### Rust
 
 [Set up the Cargo project](docs/quickstart-rust.md#create-the-cargo-project)
-with the Rust SDK from the same checkout. Save the code below as
+with the Rust SDK from crates.io. Save the code below as
 `$demo/rust-quickstart/src/main.rs`:
 
 <!-- snippet:include rust-example -->
@@ -170,7 +179,7 @@ For an existing service, use its URL and your API token.
 the isolation you need. The guide links to the installation steps for
 Docker with gVisor, Firecracker on a KVM host, and Kubernetes.
 
-Build from source to try GoldenHoop on Linux x86-64. The NVIDIA path on
+The release includes prebuilt Linux x86-64 binaries. The NVIDIA path on
 `main` has not passed hardware acceptance.
 
 ## Contribute

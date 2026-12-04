@@ -1,7 +1,8 @@
 # 运行第一个沙箱
 
-在本机启动 GoldenHoop，再用 Python SDK 创建沙箱、写入文件、执行命令并确认回收。
-本机演示使用 Docker 的 `runc` 运行可信任务。
+从 [PyPI 安装 Python SDK](https://pypi.org/project/goldenhoop/0.1.0b1/)，
+用它创建沙箱、写入文件、执行命令并确认回收。你可以接入已有服务，也可以用
+Docker 和官方发布包在本机启动服务。
 
 [English](quickstart.md) · [Rust 快速开始](quickstart-rust.zh-CN.md)
 
@@ -11,33 +12,59 @@
 
 <a name="start-local-service"></a>
 
-**开始前：**使用 x86-64 的 Ubuntu 24.04，安装 Docker Engine，并确认当前用户
-能运行 Docker 命令。另需 Bash、Git、curl、jq、OpenSSL、用 rustup 安装的 Rust，
-以及 C 编译器和链接器（Ubuntu 上可安装 `build-essential`）。请保证本机端口
-`18080` 空闲，并在同一个 Bash 终端执行演示命令。
+**已有服务：**在 Bash 中执行以下命令，按提示输入 API 地址和令牌，然后直接从第 2 步安装 SDK。
+示例使用 `local-runc-dev` 运行可信任务，并要求执行节点已缓存 `debian:bookworm-slim`。
+如果服务提供其他运行时或镜像，请在示例中换成管理员提供的值。
 
-本指南默认从 `main` 构建。已发布的安装包和适用配置见 [GitHub Releases](https://github.com/mark0-cn/GoldenHoop/releases)。
+```bash
+demo=$(mktemp -d /tmp/goldenhoop-demo.XXXXXXXX)
+read -rp 'GoldenHoop endpoint: ' GOLDENHOOP_ENDPOINT
+read -rsp 'GoldenHoop API token: ' GOLDENHOOP_API_TOKEN; printf '\n'
+export GOLDENHOOP_ENDPOINT GOLDENHOOP_API_TOKEN
+```
+
+**在本机启动：**使用 x86-64 的 Ubuntu 24.04，准备好 Docker Engine、
+Bash、curl、jq、OpenSSL、tar 和 sha256sum，并确认当前用户能运行 Docker 命令。
+请保证本机端口 `18080` 空闲，并在同一个 Bash 终端执行演示命令。
+本机示例为可信任务启用 Docker 的 `runc`；其他隔离方式见[运行时选型](choose-runtime.zh-CN.md)。
 
 <a name="1-下载发布包并构建-agent-镜像"></a>
 
-### 从源码构建主机程序和 Agent 镜像
+<a name="从源码构建主机程序和-agent-镜像"></a>
+<a name="download-release"></a>
 
-API、CLI 和 Docker Agent 均从同一份源码构建。命令全部成功后再继续。
-需要其他隔离运行时时，参见[运行时选型](choose-runtime.zh-CN.md)。
+### 下载主机程序并拉取 Docker Agent 镜像
+
+使用 [v0.1.0-beta.1 发布版](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.1)。
+Linux 发布包提供 API、Worker 和 CLI；[Docker Hub 镜像](https://hub.docker.com/r/hlmark0/goldenhoop)
+提供 Worker 放进沙箱的 Agent，单独拉取它不会启动 API 服务。
+以下命令会根据同一份发布清单校验主机包的 SHA-256 和 Docker 镜像 ID，全部成功后再继续。
 
 <!-- snippet:include service-load -->
 ```bash
 demo=$(mktemp -d /tmp/goldenhoop-demo.XXXXXXXX)
-git clone --no-local --depth 1 --no-tags \
-  "${GOLDENHOOP_QUICKSTART_SOURCE:-https://github.com/mark0-cn/GoldenHoop.git}" "$demo/source"
-(cd "$demo/source" && cargo build --locked --target-dir "$demo/target" \
-  -p goldenhoop-control --bin goldenhoopd -p goldenhoop-cli --bin goldenhoop)
+release_tag=v0.1.0-beta.1
+release_url="https://github.com/mark0-cn/GoldenHoop/releases/download/$release_tag"
+archive=goldenhoop-host-linux-amd64.tar.gz
+receipt="$demo/GOLDENHOOP-DISTRIBUTION.json"
+agent_tag="hlmark0/goldenhoop:$release_tag"
+bin_dir="$demo/host/bin"
 
-agent_ref="goldenhoop-quickstart:${demo##*.}"
-docker build --build-arg VALIDATE_WORKSPACE=0 --label "dev.goldenhoop.quickstart=$demo" \
-  -f "$demo/source/images/agent/Dockerfile" -t "$agent_ref" "$demo/source"
-agent_image=$(docker image inspect --format '{{.Id}}' "$agent_ref")
-docker pull debian:bookworm-slim
+curl -fsSL --retry 3 "$release_url/GOLDENHOOP-DISTRIBUTION.json" -o "$receipt" &&
+agent_image=$(jq -er --arg v "${release_tag#v}" 'select(.version == $v) | .image_id' "$receipt") && (
+  set -e
+  cd "$demo"
+  curl -fsSL --retry 3 "$release_url/$archive" -o "$archive"
+  digest=$(jq -er '.host_archive_sha256' "$receipt")
+  printf '%s  %s\n' "$digest" "$archive" | sha256sum --strict --check
+  mkdir host
+  tar -xzf "$archive" -C host
+  docker pull "$agent_tag"
+  if [ "$(docker image inspect --format '{{.Id}}' "$agent_tag")" != "$agent_image" ]; then
+    echo 'Docker image ID does not match the release' >&2; exit 1
+  fi
+  docker pull debian:bookworm-slim
+)
 ```
 <!-- /snippet -->
 
@@ -51,7 +78,7 @@ API 在本机接收带认证的请求，Worker 负责运行沙箱。两者共用
 <!-- snippet:include service-start -->
 ```bash
 demo_original_path=$PATH
-export PATH="$demo/target/debug:$PATH"
+export PATH="$bin_dir:$PATH"
 export GOLDENHOOP_API_TOKEN="$(openssl rand -hex 32)"
 export GOLDENHOOP_ENDPOINT=http://127.0.0.1:18080
 
@@ -87,12 +114,12 @@ goldenhoop profiles | jq '.[] | {id, availability, reason}'
 ## 2. 安装 Python SDK
 
 使用带 `venv` 的 Python 3.11 或更新版本（Ubuntu 上安装 `python3-venv`）。
-在演示目录的虚拟环境中安装同一份源码中的 SDK。
+在演示目录的虚拟环境中安装 PyPI 上对应的 Beta 版本：
 
 <!-- snippet:include python-install -->
 ```bash
 python3 -m venv "$demo/venv" &&
-  "$demo/venv/bin/python" -m pip install "$demo/source/sdk/python"
+  "$demo/venv/bin/python" -m pip install 'goldenhoop==0.1.0b1'
 ```
 <!-- /snippet -->
 
@@ -154,7 +181,7 @@ Sandbox cleanup: complete
 
 ## 4. 试用命令行（可选）
 
-保持服务运行，再创建并删除一个独立的测试沙箱：
+如果已安装主机 CLI，可以在同一服务上再创建并删除一个独立的测试沙箱：
 
 <!-- snippet:include cli-run -->
 ```bash
@@ -174,7 +201,9 @@ goldenhoop get "$sandbox_id" | jq -r '.cleanup'
 
 <a name="finish-local-demo"></a>
 
-确认回收后，停止进程，删除本次演示的文件、卷和 Agent 镜像。共享的工作负载镜像留在 Docker 缓存中。
+如果接入的是已有服务，只需删除你创建的临时目录 `$demo`，保持服务运行。
+如果在第 1 步启动了本机服务，确认沙箱已回收后，再运行以下命令停止两个进程，
+删除演示目录和本次使用的 Agent 卷。拉取的两个镜像会保留在 Docker 缓存中。
 
 <!-- snippet:include service-finish -->
 ```bash
@@ -189,10 +218,6 @@ if [ -n "$installation_id" ]; then
     fi
   done
 fi
-if [ -n "$agent_ref" ] &&
-  [ "$(docker image inspect --format '{{index .Config.Labels "dev.goldenhoop.quickstart"}}' "$agent_ref" 2>/dev/null)" = "$demo" ]; then
-  docker image rm "$agent_ref"
-fi
 export PATH="$demo_original_path"
 case "$demo" in /tmp/goldenhoop-demo.????????) rm -rf -- "$demo";; esac
 unset GOLDENHOOP_API_TOKEN GOLDENHOOP_ENDPOINT demo_original_path
@@ -202,4 +227,4 @@ unset GOLDENHOOP_API_TOKEN GOLDENHOOP_ENDPOINT demo_original_path
 <!-- /pages:shared -->
 
 下一步：[查看场景示例](examples.zh-CN.md)、[接入已有服务](README.zh-CN.md#接入已有服务)，
-或[选择部署用的运行时](choose-runtime.zh-CN.md)。
+[选择部署用的运行时](choose-runtime.zh-CN.md)，或在参与开发时[从源码运行快速开始](development/verification.md#run-the-quickstart-from-source)。

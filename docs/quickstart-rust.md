@@ -2,19 +2,22 @@
 
 [简体中文](quickstart-rust.zh-CN.md) · [Documentation](README.md)
 
-Use Rust to create a sandbox, write and read a file, run a command,
-and verify that the sandbox was removed.
+Install the [Rust SDK from crates.io](https://crates.io/crates/goldenhoop-client/0.1.0-beta.1)
+and use it to write a file, run a command and verify cleanup. Use Rust 1.99 or newer.
 
-**Before you start:** [Start the local service](quickstart.md#start-local-service)
-and verify that `local-runc-dev` is available. Use Rust 1.99 or newer.
-Keep using the same Bash shell so `$demo`, `GOLDENHOOP_ENDPOINT`, and
-`GOLDENHOOP_API_TOKEN` still point to the running demo.
+**Running locally?** [Start the local service](quickstart.md#start-local-service)
+and keep using the same Bash shell. **Already have a service?** Export its
+`GOLDENHOOP_ENDPOINT` and `GOLDENHOOP_API_TOKEN`, set `demo=$(mktemp -d)`
+for the example files, and skip to step 2. The example uses the trusted local
+`local-runc-dev` profile and the cached `debian:bookworm-slim` image; on a
+shared service, use an available profile and image approved by its operator.
 
 ## 2. Create the Cargo project
 
 <a name="create-the-cargo-project"></a>
 
-Use the Rust client from the same source tree as the running service.
+Cargo downloads the client and its dependencies when you run the example.
+The manifest pins the SDK to the published beta so it matches the demo service.
 
 <!-- snippet:source rust-project -->
 ```bash
@@ -33,7 +36,7 @@ edition = "2024"
 rust-version = "1.99"
 
 [dependencies]
-goldenhoop-client = { path = "../source/crates/client" }
+goldenhoop-client = "=0.1.0-beta.1"
 tokio = { version = "1.54", features = ["macros", "rt"] }
 ```
 <!-- /snippet -->
@@ -121,7 +124,7 @@ error. Dropping the lease only attempts cleanup in the background. If
 the example cannot confirm cleanup, keep the worker and database running
 and check the sandbox ID from the error with `goldenhoop get`.
 
-After the example confirms cleanup,
-[finish the demo](quickstart.md#finish-local-demo) to remove the local
-service and temporary project. For more SDK operations, see
+If you started the local service, [finish the demo](quickstart.md#finish-local-demo)
+to remove it and the temporary project. If you connected to an existing service,
+only remove the example directory you created. For more SDK operations, see
 [Clients](clients.md#rust).

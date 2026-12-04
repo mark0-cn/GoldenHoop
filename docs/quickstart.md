@@ -1,8 +1,8 @@
 # Run your first sandbox
 
-Start GoldenHoop locally, then use the Python SDK to create a sandbox,
-write a file, run a command, and verify cleanup. The local demo uses
-Docker's `runc` runtime for trusted workloads.
+Install the [Python SDK from PyPI](https://pypi.org/project/goldenhoop/0.1.0b1/)
+to create a sandbox, write a file, run a command, and verify cleanup. You can
+connect to a running service or start the released service locally with Docker.
 
 [简体中文](quickstart.zh-CN.md) · [Rust Quick Start](quickstart-rust.md)
 
@@ -12,36 +12,63 @@ Docker's `runc` runtime for trusted workloads.
 
 <a name="start-local-service"></a>
 
-**Before you start:** Use Ubuntu 24.04 on x86-64 with Docker Engine and a
-user who can run Docker commands. You'll need Bash, Git, curl, jq, OpenSSL,
-Rust installed with rustup, and a C compiler and linker (`build-essential`
-on Ubuntu). Leave localhost port `18080` free and use the same Bash shell
-throughout the demo.
+**Already have a service?** In Bash, enter your endpoint and token below, then
+go straight to step 2 for your SDK. The example uses the `local-runc-dev`
+profile and a cached `debian:bookworm-slim` image for a trusted demo. If your
+service uses another profile or image, substitute the values from its operator.
 
-This walkthrough builds from `main` by default. For published packages and
-their supported configurations, see [GitHub Releases](https://github.com/mark0-cn/GoldenHoop/releases).
+```bash
+demo=$(mktemp -d /tmp/goldenhoop-demo.XXXXXXXX)
+read -rp 'GoldenHoop endpoint: ' GOLDENHOOP_ENDPOINT
+read -rsp 'GoldenHoop API token: ' GOLDENHOOP_API_TOKEN; printf '\n'
+export GOLDENHOOP_ENDPOINT GOLDENHOOP_API_TOKEN
+```
+
+**Starting locally?** Use Ubuntu 24.04 x86-64 with a working Docker Engine,
+Bash, curl, jq, OpenSSL, tar and sha256sum. Your user must be able to run
+Docker commands. Leave port `18080` free and use the same Bash shell throughout.
+This demo enables Docker's `runc` for trusted tasks; see
+[Choose a runtime](choose-runtime.md) for other isolation options.
 
 <a name="1-get-the-release-and-build-its-agent-image"></a>
 
-### Build the host binaries and agent from source
+<a name="build-the-host-binaries-and-agent-from-source"></a>
+<a name="download-release"></a>
 
-This builds the API, CLI and Docker agent from the same checkout. Continue
-only after all commands succeed. For a different isolation runtime, see
-[Choose a runtime](choose-runtime.md).
+### Download the host programs and pull the Docker agent
+
+Use the [v0.1.0-beta.1 release](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.1).
+The Linux archive contains the API, worker and CLI. The
+[Docker Hub image](https://hub.docker.com/r/hlmark0/goldenhoop) supplies the
+agent that the worker uses inside sandboxes; pulling it alone does not start
+an API server. The commands check the archive checksum and Docker image ID
+against the same release. Continue only after they succeed.
 
 <!-- snippet:source service-load -->
 ```bash
 demo=$(mktemp -d /tmp/goldenhoop-demo.XXXXXXXX)
-git clone --no-local --depth 1 --no-tags \
-  "${GOLDENHOOP_QUICKSTART_SOURCE:-https://github.com/mark0-cn/GoldenHoop.git}" "$demo/source"
-(cd "$demo/source" && cargo build --locked --target-dir "$demo/target" \
-  -p goldenhoop-control --bin goldenhoopd -p goldenhoop-cli --bin goldenhoop)
+release_tag=v0.1.0-beta.1
+release_url="https://github.com/mark0-cn/GoldenHoop/releases/download/$release_tag"
+archive=goldenhoop-host-linux-amd64.tar.gz
+receipt="$demo/GOLDENHOOP-DISTRIBUTION.json"
+agent_tag="hlmark0/goldenhoop:$release_tag"
+bin_dir="$demo/host/bin"
 
-agent_ref="goldenhoop-quickstart:${demo##*.}"
-docker build --build-arg VALIDATE_WORKSPACE=0 --label "dev.goldenhoop.quickstart=$demo" \
-  -f "$demo/source/images/agent/Dockerfile" -t "$agent_ref" "$demo/source"
-agent_image=$(docker image inspect --format '{{.Id}}' "$agent_ref")
-docker pull debian:bookworm-slim
+curl -fsSL --retry 3 "$release_url/GOLDENHOOP-DISTRIBUTION.json" -o "$receipt" &&
+agent_image=$(jq -er --arg v "${release_tag#v}" 'select(.version == $v) | .image_id' "$receipt") && (
+  set -e
+  cd "$demo"
+  curl -fsSL --retry 3 "$release_url/$archive" -o "$archive"
+  digest=$(jq -er '.host_archive_sha256' "$receipt")
+  printf '%s  %s\n' "$digest" "$archive" | sha256sum --strict --check
+  mkdir host
+  tar -xzf "$archive" -C host
+  docker pull "$agent_tag"
+  if [ "$(docker image inspect --format '{{.Id}}' "$agent_tag")" != "$agent_image" ]; then
+    echo 'Docker image ID does not match the release' >&2; exit 1
+  fi
+  docker pull debian:bookworm-slim
+)
 ```
 <!-- /snippet -->
 
@@ -56,7 +83,7 @@ The demo's database, logs and artifacts stay in its temporary directory.
 <!-- snippet:source service-start -->
 ```bash
 demo_original_path=$PATH
-export PATH="$demo/target/debug:$PATH"
+export PATH="$bin_dir:$PATH"
 export GOLDENHOOP_API_TOKEN="$(openssl rand -hex 32)"
 export GOLDENHOOP_ENDPOINT=http://127.0.0.1:18080
 
@@ -94,12 +121,12 @@ Continue below for Python, or use the same service with the
 ## 2. Install the Python SDK
 
 Use Python 3.11 or newer with `venv` (`python3-venv` on Ubuntu).
-Install the SDK from the same checkout into the demo's virtual environment.
+Install the published beta into a virtual environment:
 
 <!-- snippet:source python-install -->
 ```bash
 python3 -m venv "$demo/venv" &&
-  "$demo/venv/bin/python" -m pip install "$demo/source/sdk/python"
+  "$demo/venv/bin/python" -m pip install 'goldenhoop==0.1.0b1'
 ```
 <!-- /snippet -->
 
@@ -162,7 +189,7 @@ cleanup and leave the worker and database in place until it is confirmed.
 
 ## 4. Try the CLI (optional)
 
-With the same service running, create and delete a separate test sandbox:
+If you installed the host CLI, create and delete a separate test sandbox on the same service:
 
 <!-- snippet:source cli-run -->
 ```bash
@@ -183,9 +210,10 @@ worker and database in place so the worker can finish cleanup.
 
 <a name="finish-local-demo"></a>
 
-After cleanup is complete, stop both processes and remove the files
-and volumes owned by this demo. This removes the demo's agent image and
-keeps the shared workload image in Docker's cache.
+If you used an existing service, remove only your temporary `$demo` directory
+and leave the service running. If you started the service in step 1, wait
+for sandbox cleanup to complete, then stop the two processes and remove
+the demo files and its agent volume. Both pulled images stay in Docker's cache.
 
 <!-- snippet:source service-finish -->
 ```bash
@@ -200,10 +228,6 @@ if [ -n "$installation_id" ]; then
     fi
   done
 fi
-if [ -n "$agent_ref" ] &&
-  [ "$(docker image inspect --format '{{index .Config.Labels "dev.goldenhoop.quickstart"}}' "$agent_ref" 2>/dev/null)" = "$demo" ]; then
-  docker image rm "$agent_ref"
-fi
 export PATH="$demo_original_path"
 case "$demo" in /tmp/goldenhoop-demo.????????) rm -rf -- "$demo";; esac
 unset GOLDENHOOP_API_TOKEN GOLDENHOOP_ENDPOINT demo_original_path
@@ -213,4 +237,5 @@ unset GOLDENHOOP_API_TOKEN GOLDENHOOP_ENDPOINT demo_original_path
 <!-- /pages:shared -->
 
 Next: [explore examples](examples.md), [use the other clients](clients.md),
-or [choose a runtime for deployment](choose-runtime.md).
+[choose a runtime for deployment](choose-runtime.md), or
+[run the quickstart from source](development/verification.md#run-the-quickstart-from-source) when contributing.

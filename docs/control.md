@@ -15,7 +15,7 @@ none-network operation remains the default when this configuration is absent.
 ## Run locally
 
 Follow the [Docker quickstart](quickstart.md) to run the released binaries,
-build the matching agent image, and confirm the first sandbox is collected.
+pull the matching agent image from Docker Hub, and confirm the first sandbox is collected.
 For a persistent gVisor service, follow the
 [single-host installation guide](single-host-installation.md).
 

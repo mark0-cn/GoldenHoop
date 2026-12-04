@@ -5,7 +5,7 @@
 1. Set up Git, Python 3.11 or newer, and the [pinned Rust toolchain](rust-toolchain.toml).
    For Python SDK checks or the full local check, install the SDK in a virtual
    environment with `python -m pip install ./sdk/python` from the repository root.
-   To run the service from source, follow the [quickstart](docs/quickstart.md).
+   To test your checkout on a Linux Docker host, [run the quickstart from source](docs/development/verification.md#run-the-quickstart-from-source).
 2. Run the checks for your change from the repository root:
    `python -B scripts/check.py docs`, `python -B scripts/check.py rust`,
    or `python -B scripts/check.py python`. Run `python -B scripts/check.py`
