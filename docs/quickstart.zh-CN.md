@@ -12,6 +12,49 @@ Docker 和官方发布包在本机启动服务。
 
 <a name="start-local-service"></a>
 
+<a name="docker-compose"></a>
+
+### 首选：用 Docker Compose 启动发布版
+
+准备 Linux x86-64、Docker Engine、Compose v2、Bash、curl、jq、OpenSSL、tar 和 sha256sum。
+在 [Releases](https://github.com/mark0-cn/GoldenHoop/releases) 选择 **Assets** 中有
+`goldenhoop-docker.sh` 和 `goldenhoop-compose.yaml` 的版本。新建空目录，按发布说明设置 `GOLDENHOOP_VERSION`，
+取值为**带 v 的完整标签**。**v0.1.0-beta.1 尚未提供服务镜像**，使用这一版请跳到[原生安装](#download-release)。
+
+启动脚本会从 [Docker Hub](https://hub.docker.com/r/hlmark0/goldenhoop) 拉取两种镜像：
+带 `server-` 前缀的是预装 API、worker 和 CLI 的服务端，普通版本标签是沙箱 agent。
+无需在宿主机解压主机包或编译代码。请留出本机端口 18080。示例为可信任务显式启用
+`local-runc-dev`；如需 gVisor 隔离，请先[在宿主机的 Docker Engine 注册 runsc](single-host-installation.md#prerequisites)，省略 `--trusted-local`，在 SDK 示例里改用 `local-gvisor`。
+
+<!-- snippet:include compose-start -->
+```bash
+if [ -z "${GOLDENHOOP_VERSION:-}" ]; then read -rp 'GoldenHoop release tag (with v): ' GOLDENHOOP_VERSION; fi
+curl -fsSL --retry 3 --proto '=https' \
+  "https://github.com/mark0-cn/GoldenHoop/releases/download/${GOLDENHOOP_VERSION:?set the release tag}/goldenhoop-docker.sh" -o goldenhoop-docker.sh &&
+  bash ./goldenhoop-docker.sh up "$GOLDENHOOP_VERSION" --trusted-local
+```
+<!-- /snippet -->
+
+API 仅监听宿主机的回环地址，只有 worker 能访问 Docker socket。保管好目录中的 `.env`，
+重启时复用原令牌。在同一目录执行下方命令，确认所选 profile 显示 `available`。
+若服务尚在启动，可再次执行最后一行；用 `docker compose logs api worker` 查看日志。
+
+<!-- snippet:include compose-client -->
+```bash
+demo=$(mktemp -d /tmp/goldenhoop-demo.XXXXXXXX)
+export GOLDENHOOP_ENDPOINT=http://127.0.0.1:18080
+GOLDENHOOP_API_TOKEN=$(sed -n 's/^GOLDENHOOP_API_TOKEN=//p' .env)
+export GOLDENHOOP_API_TOKEN
+goldenhoop() { docker compose exec -T api goldenhoop "$@"; }
+goldenhoop profiles | jq '.[] | {id, availability, reason}'
+```
+<!-- /snippet -->
+
+接下来直接[安装 Python SDK](quickstart.zh-CN.md#2-安装-python-sdk) 或[创建 Rust 项目](quickstart-rust.zh-CN.md#创建-cargo-项目)，
+选用发布说明列出的 SDK 版本，跳过下面的原生安装步骤。
+
+### 其他接入方式
+
 **已有服务：**在 Bash 中执行以下命令，按提示输入 API 地址和令牌，然后直接从第 2 步安装 SDK。
 示例使用 `local-runc-dev` 运行可信任务，并要求执行节点已缓存 `debian:bookworm-slim`。
 如果服务提供其他运行时或镜像，请在示例中换成管理员提供的值。
@@ -23,7 +66,7 @@ read -rsp 'GoldenHoop API token: ' GOLDENHOOP_API_TOKEN; printf '\n'
 export GOLDENHOOP_ENDPOINT GOLDENHOOP_API_TOKEN
 ```
 
-**在本机启动：**使用 x86-64 的 Ubuntu 24.04，准备好 Docker Engine、
+**直接安装在宿主机：**使用 x86-64 的 Ubuntu 24.04，准备好 Docker Engine、
 Bash、curl、jq、OpenSSL、tar 和 sha256sum，并确认当前用户能运行 Docker 命令。
 请保证本机端口 `18080` 空闲，并在同一个 Bash 终端执行演示命令。
 本机示例为可信任务启用 Docker 的 `runc`；其他隔离方式见[运行时选型](choose-runtime.zh-CN.md)。
@@ -50,20 +93,26 @@ receipt="$demo/GOLDENHOOP-DISTRIBUTION.json"
 agent_tag="hlmark0/goldenhoop:$release_tag"
 bin_dir="$demo/host/bin"
 
-curl -fsSL --retry 3 "$release_url/GOLDENHOOP-DISTRIBUTION.json" -o "$receipt" &&
-agent_image=$(jq -er --arg v "${release_tag#v}" 'select(.version == $v) | .image_id' "$receipt") && (
-  set -e
+agent_image=$(
+  set -euo pipefail
   cd "$demo"
+  curl -fsSL --retry 3 "$release_url/GOLDENHOOP-DISTRIBUTION.json" -o "$receipt"
+  agent_config=$(jq -er --arg v "${release_tag#v}" 'select(.version == $v) | .image_id' "$receipt")
   curl -fsSL --retry 3 "$release_url/$archive" -o "$archive"
   digest=$(jq -er '.host_archive_sha256' "$receipt")
-  printf '%s  %s\n' "$digest" "$archive" | sha256sum --strict --check
+  printf '%s  %s\n' "$digest" "$archive" | sha256sum --strict --check >&2
   mkdir host
   tar -xzf "$archive" -C host
-  docker pull "$agent_tag"
-  if [ "$(docker image inspect --format '{{.Id}}' "$agent_tag")" != "$agent_image" ]; then
-    echo 'Docker image ID does not match the release' >&2; exit 1
+  docker pull --platform linux/amd64 "$agent_tag" >&2
+  local_id=$(docker image inspect --format '{{.Id}}' "$agent_tag")
+  if [ "$local_id" != "$agent_config" ]; then
+    # A containerd-backed Engine may address this image by its manifest digest.
+    pin="hlmark0/goldenhoop@$local_id"
+    docker image inspect --format '{{json .RepoDigests}}' "$local_id" | jq -e --arg p "$pin" 'index($p) != null' >/dev/null
+    test "$(docker manifest inspect "$pin" | jq -er '.config.digest')" = "$agent_config"
   fi
-  docker pull debian:bookworm-slim
+  docker pull --platform linux/amd64 debian:bookworm-slim >&2
+  printf '%s\n' "$local_id"
 )
 ```
 <!-- /snippet -->
@@ -114,7 +163,7 @@ goldenhoop profiles | jq '.[] | {id, availability, reason}'
 ## 2. 安装 Python SDK
 
 使用带 `venv` 的 Python 3.11 或更新版本（Ubuntu 上安装 `python3-venv`）。
-在演示目录的虚拟环境中安装 PyPI 上对应的 Beta 版本：
+在演示目录的虚拟环境中安装 SDK。下面的版本对应原生安装的 Beta；若使用更新的服务镜像，请替换为该版发布说明里的 pip 版本号。
 
 <!-- snippet:include python-install -->
 ```bash
@@ -200,6 +249,11 @@ goldenhoop get "$sandbox_id" | jq -r '.cleanup'
 ## 结束演示
 
 <a name="finish-local-demo"></a>
+
+**Docker Compose：**确认沙箱均显示 `cleanup: complete` 后，在安装目录运行
+`docker compose down` 停止服务并保留数据库和制品。以后在同一目录用原来的 `.env`
+运行 `docker compose up -d` 即可重启；不再使用时可以删除 `$demo` 下的示例文件。
+下面停止进程和清理卷的命令仅适用于原生安装。
 
 如果接入的是已有服务，只需删除你创建的临时目录 `$demo`，保持服务运行。
 如果在第 1 步启动了本机服务，确认沙箱已回收后，再运行以下命令停止两个进程，

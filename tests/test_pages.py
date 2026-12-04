@@ -145,7 +145,8 @@ def check(site):
                 raise ValueError(f"{path}: the quickstart must include service setup and cleanup")
             sdk_steps = (["rust-project", "rust-manifest", "rust-example", "rust-run", "expected-output"]
                          if lang == "rust" else ["python-install", "python-example", "python-run", "expected-output", "cli-run"])
-            steps = ["service-load", "service-start", "service-profiles", *sdk_steps, "service-finish"]
+            steps = ["compose-start", "compose-client", "service-load", "service-start", "service-profiles",
+                     *sdk_steps, "service-finish"]
             expected = [(languages[step], blocks[step]) for step in steps]
             snippets = {value for _, value in expected}
             observed = [block for block in pages[path].block_sequence if block[1] in snippets]

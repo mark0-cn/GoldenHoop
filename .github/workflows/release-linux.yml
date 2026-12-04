@@ -219,6 +219,8 @@ jobs:
             ${{ steps.directory.outputs.path }}/verified/*.whl
             ${{ steps.directory.outputs.path }}/verified/*.crate
             ${{ steps.directory.outputs.path }}/verified/*.spdx.json
+            ${{ steps.directory.outputs.path }}/verified/*.yaml
+            ${{ steps.directory.outputs.path }}/verified/*.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: '!inputs.validate_only'
         with:
@@ -313,7 +315,7 @@ jobs:
           gh workflow run publish-python.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$RELEASE_TAG"
 
   dockerhub:
-    name: Publish the accepted agent image to Docker Hub
+    name: Publish accepted images to Docker Hub
     needs: publish
     if: needs.publish.result == 'success' && vars.DOCKERHUB_PUBLISH == 'true'
     concurrency:
@@ -323,7 +325,7 @@ jobs:
       contents: read
       attestations: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       RELEASE_TAG: ${{ needs.publish.outputs.tag }}
       HUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
@@ -331,101 +333,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Match the published release and its attested image
-        shell: bash
+      - name: Verify the attested release and both image archives
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
-          [[ "$HUB_NAMESPACE" =~ ^[a-z0-9][a-z0-9_-]{1,62}$ ]]
-          scratch=$(mktemp -d "$RUNNER_TEMP/gh-dockerhub-agent.XXXXXXXX")
-          echo "GH_DOCKERHUB_SCRATCH=$scratch" >> "$GITHUB_ENV"
-          curl --fail --silent --show-error --retry 3 --max-time 30 \
-            "https://hub.docker.com/v2/namespaces/$HUB_NAMESPACE/repositories/goldenhoop" |
-            jq -e --arg namespace "$HUB_NAMESPACE" '.namespace == $namespace and .name == "goldenhoop" and .is_private == false' >/dev/null
-          image=goldenhoop-agent-linux-amd64.tar.gz
-          receipt=GOLDENHOOP-DISTRIBUTION.json
-          manifest="$scratch/GOLDENHOOP-RELEASE.json"
-          revision=$(bash scripts/ci_published_release.sh "$scratch" --pattern "$image" --pattern "$receipt")
-          for file in "$image" "$receipt"; do
-            digest=$(jq -er --arg file "$file" '.files[$file].sha256' "$manifest")
-            [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
-            printf '%s  %s\n' "$digest" "$scratch/$file" | sha256sum --check
-          done
-          id=$(jq -er --arg revision "$revision" 'select(.source_commit == $revision and .cleanup == "complete") | .image_id' "$scratch/$receipt")
-          [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]]
-          local_tag=$(jq -er '"goldenhoop-host-install-agent:\(.run_id)-\(.run_attempt)"' "$scratch/$receipt")
-          [[ "$local_tag" =~ ^goldenhoop-host-install-agent:[0-9]+-[0-9]+$ ]]
-          printf 'GH_DOCKERHUB_IMAGE_CONFIG=%s\nGH_DOCKERHUB_ARCHIVE_TAG=%s\n' "$id" "$local_tag" >> "$GITHUB_ENV"
-      - name: Promote the exact image and verify the public digest
         shell: bash
+        run: bash scripts/ci_publish_images.sh prepare
+      - name: Publish only missing tags and verify each public config digest
         env:
           HUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
           HUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          repo="docker.io/$HUB_NAMESPACE/goldenhoop"
-          ref="$repo:$RELEASE_TAG"
-          id=$GH_DOCKERHUB_IMAGE_CONFIG
-          archive_tag=$GH_DOCKERHUB_ARCHIVE_TAG
-          hub_token=${HUB_TOKEN:-}
-          unset HUB_TOKEN
-          check_image() {
-            docker buildx imagetools inspect --raw "$1" | jq -e --arg id "$id" '.config.digest == $id' >/dev/null
-          }
-          check_archive() {
-            local archive=$1 member digest
-            member=$(tar -xOf "$archive" manifest.json | jq -er --arg tag "$archive_tag" \
-              'select(length == 1 and .[0].RepoTags == [$tag]) | .[0].Config')
-            [[ "$member" =~ ^([a-f0-9]{64}\.json|blobs/sha256/[a-f0-9]{64})$ ]]
-            digest=$(tar -xOf "$archive" -- "$member" | sha256sum)
-            test "sha256:${digest%% *}" = "$id"
-          }
-          status=$(curl --silent --show-error --retry 3 --max-time 30 --output /dev/null --write-out '%{http_code}' \
-            "https://hub.docker.com/v2/namespaces/$HUB_NAMESPACE/repositories/goldenhoop/tags/$RELEASE_TAG")
-          case "$status" in
-            200) check_image "$ref" ;;
-            404)
-              : "${HUB_USERNAME:?Set DOCKERHUB_USERNAME}" "${hub_token:?Set DOCKERHUB_TOKEN}"
-              if docker image inspect "$archive_tag" >/dev/null 2>&1 || docker image inspect "$ref" >/dev/null 2>&1; then
-                echo 'A release tag is already present in the runner; refusing to replace it' >&2
-                exit 1
-              fi
-              archive="$GH_DOCKERHUB_SCRATCH/goldenhoop-agent-linux-amd64.tar.gz"
-              check_archive "$archive"
-              echo "GH_DOCKERHUB_LOAD_STARTED=1" >> "$GITHUB_ENV"
-              docker image load --input "$archive"
-              test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$archive_tag")" = linux/amd64
-              docker image save --output "$GH_DOCKERHUB_SCRATCH/readback.tar" "$archive_tag"
-              check_archive "$GH_DOCKERHUB_SCRATCH/readback.tar"
-              export DOCKER_CONFIG="$GH_DOCKERHUB_SCRATCH/docker"
-              mkdir -m 700 "$DOCKER_CONFIG"
-              printf '%s\n' "$hub_token" | docker login docker.io --username "$HUB_USERNAME" --password-stdin
-              unset hub_token
-              docker tag "$archive_tag" "$ref"
-              docker push "$ref"
-              unset DOCKER_CONFIG
-              ;;
-            *) echo "Docker Hub tag lookup returned HTTP $status" >&2; exit 1 ;;
-          esac
-          digest=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$ref" | jq -er .digest)
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          check_image "$repo@$digest"
-          printf 'Published agent: `%s`\n\nPull exact image: `docker pull %s@%s`\n' "$ref" "$repo" "$digest" >> "$GITHUB_STEP_SUMMARY"
-      - name: Remove the image and staging created by this job
+        shell: bash
+        run: bash scripts/ci_publish_images.sh promote
+      - name: Remove only release images and staging created by this job
         if: always() && env.GH_DOCKERHUB_SCRATCH != ''
         shell: bash
-        run: |
-          set -euo pipefail
-          scratch=$(realpath -- "$GH_DOCKERHUB_SCRATCH")
-          [[ "$scratch" == "$(realpath -- "$RUNNER_TEMP")"/gh-dockerhub-agent.???????? && ! -L "$GH_DOCKERHUB_SCRATCH" ]]
-          trap 'rm -rf -- "$scratch"' EXIT
-          if [[ "${GH_DOCKERHUB_LOAD_STARTED:-}" == 1 ]]; then
-            for ref in "docker.io/$HUB_NAMESPACE/goldenhoop:$RELEASE_TAG" "$GH_DOCKERHUB_ARCHIVE_TAG"; do
-              if docker image inspect "$ref" >/dev/null 2>&1; then docker image rm "$ref"; fi
-            done
-          fi
+        run: bash scripts/ci_publish_images.sh clean
 
   crates:
     name: Publish the accepted Rust SDK to crates.io

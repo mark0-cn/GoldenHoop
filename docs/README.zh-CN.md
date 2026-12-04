@@ -4,7 +4,7 @@
 
 ## 快速开始
 
-第一次试用，在 Linux x86-64 主机[下载预编译程序并拉取 Docker agent 镜像](quickstart.zh-CN.md#start-local-service)。选 [Rust](quickstart-rust.zh-CN.md)
+第一次试用，在 Linux x86-64 主机[用 Docker Compose 启动预装好的服务](quickstart.zh-CN.md#docker-compose)。选 [Rust](quickstart-rust.zh-CN.md)
 或 [Python / CLI](quickstart.zh-CN.md)，跑完后确认沙箱已回收。[场景示例](examples.zh-CN.md)介绍一次性任务、保留产物和 Python 会话。
 
 ## 接入已有服务

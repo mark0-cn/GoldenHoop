@@ -116,8 +116,9 @@ def record_latest_release(catalog, target):
         run("gh", "release", "download", tag, "--repo", REPO, "--pattern", manifest.name, "--output", str(manifest))
         raw = manifest.read_bytes()
         identity = json.loads(raw)
-        require((identity["format"], identity["repository"], identity["version"], identity["tag"],
-                 identity["source_commit"]) == (2, REPO, version, tag, revision), "SDK baseline identity differs")
+        require(identity["format"] in (2, 3)
+                and (identity["repository"], identity["version"], identity["tag"], identity["source_commit"])
+                == (REPO, version, tag, revision), "SDK baseline identity differs")
         base = identity.get("base_commit", revision)
         approval = identity.get("approval_commit", base)
         require(SHA.fullmatch(base) and SHA.fullmatch(approval), "invalid SDK baseline base or approval revision")
@@ -160,6 +161,17 @@ def release_notes(version, since):
     docs = f"https://github.com/{REPO}/blob/v{version}/docs"
     return (f"# GoldenHoop {version}\n\n"
             f"[Quickstart]({docs}/quickstart.md) · [Tested configurations]({docs}/runtime-capabilities.md)\n"
+            f"\n## Start with Docker\n\nOn a Linux x86-64 Docker host, "
+            f"register gVisor (`runsc`) with Docker and run this in a new empty directory. "
+            f"For the trusted local demo with plain Docker, append `--trusted-local` to the last command.\n\n"
+            f"```bash\nexport GOLDENHOOP_VERSION=v{version}\n"
+            f"curl -fsSL --retry 3 https://github.com/{REPO}/releases/download/v{version}/goldenhoop-docker.sh -o goldenhoop-docker.sh &&\n"
+            f"  bash ./goldenhoop-docker.sh up \"$GOLDENHOOP_VERSION\"\n```\n\n"
+            f"[Setup and verification]({docs}/quickstart.md#docker-compose) · "
+            f"[Compose file](https://github.com/{REPO}/releases/download/v{version}/goldenhoop-compose.yaml). "
+            f"The service image tag is `server-v{version}`; `v{version}` is the sandbox agent.\n\n"
+            f"Already have a service? Install its SDK with `python -m pip install goldenhoop=={parse(version)[1]}` "
+            f"or `cargo add goldenhoop-client@={version}`.\n"
             + ("\n## Changes\n\n" + "\n".join(changes) + "\n" if changes else ""))
 
 

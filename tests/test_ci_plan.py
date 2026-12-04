@@ -32,6 +32,13 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual([row["id"] for row in rows], ["python"])
         self.assertEqual(rows[0]["params"]["suite"], "python")
 
+    def test_server_distribution_is_exercised_by_host_release(self):
+        for path in ("images/server/Dockerfile", "packaging/docker/compose.yaml",
+                     "packaging/docker/goldenhoop-docker.sh", "scripts/build_server_image.sh",
+                     "scripts/ci_publish_images.sh", "tests/server_image_contract.py", "tests/test_server_launcher.py"):
+            with self.subTest(path=path):
+                self.assertIn("host-release", {row["id"] for row in self.plan(path)})
+
     def test_runnable_quickstart_changes_are_compared_at_the_pr_fork(self):
         source = {path: (ROOT / path).read_text(encoding="utf-8") for path in SOURCES}
         blocks = source_blocks_from_text(source)
