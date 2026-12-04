@@ -18,7 +18,10 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, Semaphore, oneshot};
 use uuid::Uuid;
 
-use crate::{command_events::CommandEvents, filesystem::Workspace};
+use crate::{
+    command_events::{CommandEvents, FirstReadBudget},
+    filesystem::Workspace,
+};
 
 mod contexts;
 mod interactive;
@@ -49,6 +52,7 @@ struct Agent {
     task_groups: Option<tasks::TaskGroups>,
     guest_task_limit: Option<u32>,
     buffered: AtomicUsize,
+    first_read_budget: FirstReadBudget,
     contexts: contexts::Contexts,
 }
 
@@ -172,7 +176,9 @@ impl Agent {
             AgentRequest::Events { id, after } => {
                 let job = self.job(id).await?;
                 Ok(AgentResponse::Events(
-                    job.events.read(after, &self.buffered).await,
+                    job.events
+                        .read(after, &self.buffered, &self.first_read_budget)
+                        .await,
                 ))
             }
             AgentRequest::CodeContextCreate { id, spec } => self.create_context(id, spec).await,
@@ -628,6 +634,7 @@ pub async fn serve_with_limits(
         task_groups,
         guest_task_limit,
         buffered: AtomicUsize::new(0),
+        first_read_budget: FirstReadBudget::default(),
         contexts: contexts::Contexts::new()?,
     });
     loop {
