@@ -14,6 +14,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import benchmark_report as br
 
 
+def write_profile(root, r, roles, errors=None):
+    sys.path.insert(0, str(br.TESTS))
+    import manual_benchmark_profile as flame
+    r["binary_sha256"] = "e"*64
+    profile = dict(status="ok" if errors is None else "partial", scenario="burst",
+                   source_commit=r["source_commit"], run_id="11", run_attempt="1",
+                   binary_sha256=r["binary_sha256"], replay_succeeded=True, profiles={})
+    if errors is not None:
+        profile["errors"] = errors
+    r["profiling"] = profile
+    for role in roles:
+        name, build_id = role + ".svg", "c" * 40
+        title = flame.graph_title(role, "burst", r["source_commit"], 11, 1, build_id)
+        data = flame.render(Counter({("main", "run"): 200}), title)
+        (root / name).write_bytes(data)
+        profile["profiles"][role] = dict(file=name, sha256=hashlib.sha256(data).hexdigest(),
+                                          samples=200, build_id=build_id)
+    return profile
+
+
 def report(run=11, attempt=1, ready=200, rate=1.2, ago=0):
     end = datetime.now(timezone.utc) - timedelta(days=ago, seconds=2)
     machine = dict(architecture="x86_64", kernel="6.8", cpu_model="fixture", available_logical_cpus=4,
@@ -98,21 +118,10 @@ class BenchmarkReports(unittest.TestCase):
             self.assertNotIn("worker.svg", br.dashboard([(r, Path(tmp))], False, {}))
 
     def test_graphs_require_both_roles_from_measured_binary(self):
-        sys.path.insert(0, str(br.TESTS))
-        import manual_benchmark_profile as flame
         r = report()
-        r["binary_sha256"] = "e"*64
-        r["profiling"] = dict(status="ok", scenario="burst", source_commit=r["source_commit"], run_id="11",
-                              run_attempt="1", binary_sha256=r["binary_sha256"], profiles={})
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for role in ("api", "worker"):
-                name, build_id = role + ".svg", "c" * 40
-                title = flame.graph_title(role, "burst", r["source_commit"], 11, 1, build_id)
-                data = flame.render(Counter({("main", "run"): 200}), title)
-                (root / name).write_bytes(data)
-                r["profiling"]["profiles"][role] = dict(file=name, sha256=hashlib.sha256(data).hexdigest(),
-                                                        samples=200, build_id=build_id)
+            write_profile(root, r, ("api", "worker"))
             self.assertEqual(set(br.verified_graphs(r, root)), {"api", "worker"})
             r["binary_sha256"] = "0"*64
             self.assertFalse(br.verified_graphs(r, root))
@@ -121,6 +130,51 @@ class BenchmarkReports(unittest.TestCase):
             (root / "worker.svg").write_bytes(api)
             r["profiling"]["profiles"]["worker"]["sha256"] = hashlib.sha256(api).hexdigest()
             self.assertFalse(br.verified_graphs(r, root))
+
+    def test_partial_displays_only_verified_role_and_reason_everywhere(self):
+        for success, failed in (("worker", "api"), ("api", "worker")):
+            with self.subTest(success=success), tempfile.TemporaryDirectory() as tmp:
+                root, r = Path(tmp), report()
+                write_profile(root, r, [success], {failed: "too few stacks <30"})
+                graphs = br.verified_graphs(r, root)
+                self.assertEqual(set(graphs), {success})
+                for output in (br.summary(r, root), *(br.dashboard([(r, root)], zh, graphs) for zh in (True, False))):
+                    self.assertIn(success + ".svg", output)
+                    self.assertNotIn(failed + ".svg", output)
+                    self.assertIn("too few stacks &lt;30", output)
+                    self.assertIn("200", output)
+
+    def test_partial_requires_complementary_roles_and_trusted_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, r = Path(tmp), report()
+            profile = write_profile(root, r, ["worker"], {"api": "no symbols"})
+            for change in ({"status": "ok"}, {"run_attempt": "2"}, {"source_commit": "c"*40},
+                           {"binary_sha256": "0"*64}, {"replay_succeeded": False},
+                           {"errors": {}}, {"errors": {"api": ""}},
+                           {"errors": {"worker": "wrong role"}}, {"errors": {"api": "failure", "other": "extra"}}):
+                r["profiling"] = profile | change
+                with self.subTest(change=change):
+                    self.assertFalse(br.verified_graphs(r, root))
+                    self.assertNotIn("worker.svg", br.summary(r, root))
+            r["profiling"] = profile
+            (root / "api.svg").write_bytes((root / "worker.svg").read_bytes())
+            self.assertFalse(br.verified_graphs(r, root))
+            (root / "api.svg").unlink()
+            (root / "worker.svg").write_bytes(b"tampered")
+            self.assertFalse(br.verified_graphs(r, root))
+
+    def test_unavailable_keeps_legacy_and_role_diagnostics_without_graphs(self):
+        r = report()
+        prior = "insufficient usable stacks (532 samples, 433 unknown leaves, 0 lost, 5 with GoldenHoop symbols)"
+        r["profiling"] = {"status": "unavailable", "reason": prior}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertIn(prior, br.summary(r, root))
+            r["profiling"] = {"status": "unavailable", "errors": {"api": "no samples", "worker": "too much loss"}}
+            for out in (br.summary(r, root), br.dashboard([(r, root)], True, {})):
+                self.assertIn("no samples", out)
+                self.assertIn("too much loss", out)
+                self.assertNotIn(".svg", out)
 
 
 if __name__ == "__main__":

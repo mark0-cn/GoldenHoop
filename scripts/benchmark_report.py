@@ -17,6 +17,7 @@ READY = "verified_agent_ready_ms"
 TESTS = Path(__file__).resolve().parents[1] / "tests"
 SCENARIOS = {"burst": ("Burst", "成批创建"), "steady": ("Steady arrivals", "持续到达"),
              "agent": ("Agent session", "Agent 会话")}
+ROLES = ("api", "worker")
 
 
 def timestamp(value):
@@ -203,19 +204,33 @@ def regression(reports):
 def verified_graphs(report, directory):
     """Do not display a previous run's graph or trust an arbitrary SVG from a report."""
     profile = report.get("profiling") or {}
-    if profile.get("status") != "ok":
+    status = profile.get("status")
+    if status not in ("ok", "partial"):
         return {}
     if (profile.get("scenario") not in SCENARIOS or profile.get("source_commit") != report.get("source_commit")
             or not re.fullmatch(r"[a-f0-9]{64}", str(report.get("binary_sha256", "")))
             or report["binary_sha256"] != profile.get("binary_sha256")
             or any(str(profile.get(k)) != str(report[k]) for k in ("run_id", "run_attempt"))):
         return {}
-    graphs = {}
-    for role in ("api", "worker"):
-        meta = profile.get("profiles", {}).get(role, {})
+    profiles = profile.get("profiles")
+    errors = profile.get("errors", {})
+    if (not isinstance(profiles, dict) or not isinstance(errors, dict)
+            or set(profiles) | set(errors) != set(ROLES) or set(profiles) & set(errors)
+            or len(profiles) != (2 if status == "ok" else 1)
+            or profile.get("replay_succeeded") is not True
+            or not all(isinstance(reason, str) and reason.strip() for reason in errors.values())):
+        return {}
+    graphs, builds = {}, set()
+    for role in ROLES:
         name = f"{role}.svg"
         path = directory / name
-        if (meta.get("file") != name or not path.is_file() or path.is_symlink()
+        if role not in profiles:
+            # A claimed failure must not leave a graph from another attempt alongside the report.
+            if path.exists() or path.is_symlink():
+                return {}
+            continue
+        meta = profiles[role]
+        if (not isinstance(meta, dict) or meta.get("file") != name or not path.is_file() or path.is_symlink()
                 or path.stat().st_size > 8 * 1024 * 1024 or not isinstance(meta.get("build_id"), str)):
             return {}
         data = path.read_bytes()
@@ -232,26 +247,38 @@ def verified_graphs(report, directory):
         except ValueError:
             return {}
         graphs[role] = data
-    return graphs
+        builds.add(meta["build_id"])
+    return graphs if len(builds) == 1 else {}
 
 
 def profile_text(report, graphs, zh):
     profile = report.get("profiling") or {}
-    if profile.get("status") == "disabled" or not profile:
+    status = profile.get("status")
+    if status == "disabled" or not profile:
         return "本次未采样。" if zh else "CPU profiling was off for this run."
-    if not graphs:
-        reason = field(profile.get("reason") or ("未验证采样文件" if zh else "profile files could not be verified"))
-        return ("无可用火焰图：" if zh else "Flame graphs unavailable: ") + reason
-    scenario = SCENARIOS[profile["scenario"]][int(zh)]
+    unknown = "采样文件未通过校验" if zh else "profile files could not be verified"
+    unavailable = "无可用火焰图：" if zh else "Flame graphs unavailable: "
+    errors = profile.get("errors", {})
+    if not graphs and status != "unavailable":
+        return unavailable + unknown
     stats = []
-    for role in graphs:
+    for role in ROLES:
+        if role not in graphs:
+            if isinstance(errors, dict) and isinstance(errors.get(role), str) and errors[role].strip():
+                reason = field(errors[role])
+                stats.append(f"{role}：未生成（{reason}）" if zh else f"{role}: unavailable ({reason})")
+            continue
         data = profile["profiles"][role]
         n = field(data.get("samples"))
         lost, unknown = field(data.get("lost_samples")), field(data.get("unknown_leaf_samples"))
         interval = fmt(data.get("duration_seconds"))
         stats.append(f"{role}: {n} 个样本，{interval} 秒，丢失 {lost}，未知叶帧 {unknown}" if zh
                      else f"{role}: {n} samples in {interval} s, {lost} lost, {unknown} unknown leaf frames")
-    return scenario + " · " + " · ".join(stats)
+    if not graphs:
+        if profile.get("reason"):
+            stats.insert(0, field(profile["reason"]))
+        return unavailable + (" · ".join(stats) or unknown)
+    return SCENARIOS[profile["scenario"]][int(zh)] + " · " + " · ".join(stats)
 
 
 def summary(report, directory):
@@ -259,9 +286,12 @@ def summary(report, directory):
     if not report.get("groups"):
         return title + "\n\nNo measured groups completed. Check the job log for the failing step.\n"
     graphs = verified_graphs(report, directory)
+    artifact = f'benchmark-{field(report["mode"])}-{int(report["run_id"])}-{int(report["run_attempt"])}'
+    names = ", ".join(["report.json", *(f"{role}.svg" for role in graphs)])
     return (title + "\n\n" + run_link(report) + " · " + field(report.get("source_commit")) + " · cleanup: "
             + field(report.get("cleanup")) + "\n\n" + details(report, False) + "\n\n**CPU profile:** "
-            + profile_text(report, graphs, False) + "\n\nDownload the report and available graphs from the run artifacts.\n")
+            + profile_text(report, graphs, False) + f'\n\n[Run artifacts]({REPO}/actions/runs/{int(report["run_id"])}'
+            + f'#artifacts): <code>{artifact}</code> ({names}).\n')
 
 
 def trend_chart(reports, column, label):
