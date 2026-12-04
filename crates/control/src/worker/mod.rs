@@ -399,7 +399,7 @@ impl Worker {
     }
 
     pub async fn run(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
-        let mut next_hint = tokio::time::Instant::now();
+        let mut scans = ScanSchedule::default();
         let mut tasks = JoinSet::new();
         let mut offset = 0_usize;
         let mut artifact_offset = 0_usize;
@@ -522,7 +522,7 @@ impl Worker {
             }
             tokio::select! {
                 result = shutdown.changed() => { if result.is_err() { break; } }
-                _ = wait_for_scan(&self.command_ready, &mut next_hint) => {}
+                _ = scans.wait(&self.command_ready, &self.concurrency) => {}
             }
         }
         // Allow in-flight operations to finish. Crash recovery still uses owned labels.
@@ -633,18 +633,51 @@ async fn command_ready(State(worker): State<Arc<Worker>>) -> Json<()> {
 
 const SCAN_INTERVAL: Duration = Duration::from_millis(200);
 
-async fn wait_for_scan(ready: &Notify, next_hint: &mut tokio::time::Instant) {
-    tokio::select! {
-        _ = tokio::time::sleep(SCAN_INTERVAL) => {}
-        _ = async {
-            ready.notified().await;
-            if *next_hint > tokio::time::Instant::now() {
-                tokio::time::sleep_until(*next_hint).await;
-            }
-        } => {
-            // Coalesce bursts: an extra scan is allowed at most once per interval.
-            *next_hint = tokio::time::Instant::now() + SCAN_INTERVAL;
+#[derive(Default)]
+struct ScanSchedule {
+    regular: Option<tokio::time::Instant>,
+    next_hint: Option<tokio::time::Instant>,
+}
+
+impl ScanSchedule {
+    fn deadline(&mut self, now: tokio::time::Instant) -> tokio::time::Instant {
+        *self.regular.get_or_insert(now + SCAN_INTERVAL)
+    }
+
+    fn accept_hint(&mut self, now: tokio::time::Instant, available: usize) -> bool {
+        if available == 0
+            || self.regular.is_none_or(|deadline| now >= deadline)
+            || self.next_hint.is_some_and(|earliest| now < earliest)
+        {
+            return false;
         }
+        self.next_hint = Some(now + SCAN_INTERVAL);
+        true
+    }
+
+    async fn wait(&mut self, ready: &Notify, slots: &Semaphore) {
+        let deadline = self.deadline(tokio::time::Instant::now());
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(deadline) => {}
+            _ = async {
+                ready.notified().await;
+                if let Some(earliest) = self.next_hint
+                    && earliest > tokio::time::Instant::now()
+                {
+                    tokio::time::sleep_until(earliest).await;
+                }
+            } => {
+                if self.accept_hint(tokio::time::Instant::now(), slots.available_permits()) {
+                    return;
+                }
+                // No reconcile slot: skip the extra full scan, even if more hints arrive.
+                tokio::time::sleep_until(deadline).await;
+            }
+        }
+        // Only a regular scan rearms the fallback, after that round finishes. A
+        // slow early scan can make one regular scan due, never a backlog of ticks.
+        self.regular = None;
     }
 }
 

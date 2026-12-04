@@ -904,20 +904,58 @@ async fn command_hints_require_worker_auth_and_coalesce_without_suppressing_poll
             }
         }
         let now = tokio::time::Instant::now();
-        let mut next_hint = now;
-        wait_for_scan(&worker.command_ready, &mut next_hint).await;
-        assert!(next_hint >= now + SCAN_INTERVAL);
+        let mut scans = ScanSchedule {
+            regular: Some(now + Duration::from_secs(3600)),
+            next_hint: None,
+        };
+        scans.wait(&worker.command_ready, &worker.concurrency).await;
+        assert!(scans.next_hint.unwrap() >= now + SCAN_INTERVAL);
         assert!(worker.command_ready.notified().now_or_never().is_none());
 
-        // Even a continuous hint source cannot start another early scan during
-        // cooldown. The ordinary timer still fires independently.
+        // A coalesced notification, even when already delivered, must not run a
+        // full scan if all four reconcile permits are held.
+        let permits = worker.concurrency.try_acquire_many(4).unwrap();
+        scans.next_hint = None;
         worker.command_ready.notify_one();
+        assert!(
+            scans
+                .wait(&worker.command_ready, &worker.concurrency)
+                .now_or_never()
+                .is_none()
+        );
+        assert!(worker.command_ready.notified().now_or_never().is_none());
+        assert!(scans.next_hint.is_none());
+        drop(permits);
+
+        // While the hint is cooling down, a due regular scan returns and rearms
+        // from the completion of its own work rather than replaying missed ticks.
         let cooldown = now + Duration::from_secs(3600);
-        next_hint = cooldown;
-        wait_for_scan(&worker.command_ready, &mut next_hint).await;
-        assert_eq!(next_hint, cooldown);
+        scans.next_hint = Some(cooldown);
+        scans.regular = Some(now);
+        worker.command_ready.notify_one();
+        scans.wait(&worker.command_ready, &worker.concurrency).await;
+        assert!(scans.regular.is_none());
+        assert_eq!(scans.next_hint, Some(cooldown));
     })
     .await;
+}
+
+#[test]
+fn early_scan_never_moves_the_regular_deadline() {
+    let mut scans = ScanSchedule::default();
+    let t = tokio::time::Instant::now();
+    let due = t + SCAN_INTERVAL;
+    let hint = t + Duration::from_millis(175);
+    assert_eq!(scans.deadline(t), due);
+    assert!(!scans.accept_hint(hint, 0));
+    assert_eq!(scans.deadline(hint), due);
+
+    assert!(scans.accept_hint(hint, 1));
+    assert!(!scans.accept_hint(hint + Duration::from_millis(1), 1));
+    assert_eq!(scans.deadline(hint + Duration::from_millis(10)), due);
+    // Even an early scan that took an entire second owes only the original poll.
+    assert_eq!(scans.deadline(t + Duration::from_secs(1)), due);
+    assert!(!scans.accept_hint(t + Duration::from_secs(1), 4));
 }
 
 #[tokio::test]
