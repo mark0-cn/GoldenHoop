@@ -8,6 +8,9 @@ use tower::ServiceExt;
 
 const TOKEN: &str = "local-http-contract-token-0123456789abcdef";
 
+#[path = "http_contract/terminal_event_stream.rs"]
+mod terminal_event_stream;
+
 #[tokio::test]
 async fn authentication_precedes_routing_and_private_worker_metadata_is_not_public() {
     let store = Store::memory().await.unwrap();
