@@ -12,6 +12,7 @@ mod image_jobs;
 mod isolated;
 pub use image_jobs::ImageJob;
 mod lifecycle;
+pub use lifecycle::PendingLifecycleOperations;
 mod network_dispatch;
 mod network_policy;
 mod network_policy_public;

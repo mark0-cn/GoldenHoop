@@ -73,6 +73,40 @@ fn event(record: &Execution, sequence: u64, kind: EventKind) -> ExecutionEvent {
 }
 
 #[tokio::test]
+async fn pending_lifecycle_operations_can_be_read_while_sqlite_has_a_writer() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("metadata.sqlite");
+    let store = Store::open(&path).await.unwrap();
+    let idle = running(&store).await.id;
+    let changing = running(&store).await.id;
+    store
+        .set_desired(changing, DesiredState::Paused, "pause")
+        .await
+        .unwrap();
+
+    let mut writer = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    let tx = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    assert_eq!(
+        store.pending_lifecycle_operations(idle).await.unwrap(),
+        PendingLifecycleOperations::default()
+    );
+    assert_eq!(
+        store.pending_lifecycle_operations(changing).await.unwrap(),
+        PendingLifecycleOperations {
+            pause: true,
+            ..Default::default()
+        }
+    );
+    tx.rollback().await.unwrap();
+    writer.close().await.unwrap();
+    store.close().await;
+}
+
+#[tokio::test]
 async fn concurrent_idempotency_and_failed_reservation_rollback() {
     let store = Store::memory().await.unwrap();
     let profile = profile();
@@ -453,6 +487,15 @@ async fn stale_worker_registration_cannot_advertise_live_capabilities() {
 async fn opposite_desired_state_waits_for_a_new_worker_observation() {
     let store = Store::memory().await.unwrap();
     let sandbox = running(&store).await;
+    // No pause operation exists, and there is no native pause observation.
+    assert_eq!(
+        store
+            .finish_operations(sandbox.id, "pause", OperationState::Succeeded, None)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidState
+    );
     let pause = store
         .set_desired(sandbox.id, DesiredState::Paused, "pause")
         .await

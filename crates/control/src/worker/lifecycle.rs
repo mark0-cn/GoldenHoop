@@ -264,7 +264,11 @@ impl Worker {
                     .await?;
             }
         }
-        if stored.ever_running {
+        let pending = self.store.pending_lifecycle_operations(id).await?;
+        // A sandbox first observed paused may still need its initial create
+        // confirmed after resume. Otherwise confirm it here only once.
+        let create_after_resume = pending.create && !stored.ever_running;
+        if pending.create && stored.ever_running {
             self.store
                 .finish_operations(id, "create", OperationState::Succeeded, None)
                 .await?;
@@ -304,7 +308,7 @@ impl Worker {
                 self.save(stored, SandboxState::Paused, CleanupState::Pending, None)
                     .await?;
             }
-            if self.store.subtree_settled(id).await? {
+            if pending.pause && self.store.subtree_settled(id).await? {
                 self.store
                     .finish_operations(id, "pause", OperationState::Succeeded, None)
                     .await?;
@@ -319,10 +323,12 @@ impl Worker {
             self.save(stored, SandboxState::Running, CleanupState::Pending, None)
                 .await?;
         }
-        self.store
-            .finish_operations(id, "create", OperationState::Succeeded, None)
-            .await?;
-        if self.store.subtree_settled(id).await? {
+        if create_after_resume {
+            self.store
+                .finish_operations(id, "create", OperationState::Succeeded, None)
+                .await?;
+        }
+        if pending.resume && self.store.subtree_settled(id).await? {
             self.store
                 .finish_operations(id, "resume", OperationState::Succeeded, None)
                 .await?;

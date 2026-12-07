@@ -1,6 +1,15 @@
 use super::*;
 use goldenhoop_core::{expired, request_fingerprint, transition, validate_create};
 
+/// Operations awaiting a worker observation when the database was read.
+/// A later request is picked up on the next reconciliation.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PendingLifecycleOperations {
+    pub create: bool,
+    pub pause: bool,
+    pub resume: bool,
+}
+
 pub(super) async fn check_quota(
     tx: &mut crate::MetadataTx<'_>,
     extra: &ResourceLimits,
@@ -531,6 +540,38 @@ impl Store {
         .await
         .map_err(db)?;
         Ok(operation)
+    }
+
+    /// Reads the indexed operation ledger without taking its write lock.
+    /// A positive result is a hint; completion still validates the observation
+    /// and reads the live operations again inside the write transaction.
+    pub async fn pending_lifecycle_operations(
+        &self,
+        id: Uuid,
+    ) -> Result<PendingLifecycleOperations, ApiError> {
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        #[cfg(feature = "postgres")]
+        if matches!(self.backend, MetadataBackend::PostgresWorker(_)) {
+            postgres::verify_worker_session(&mut conn).await?;
+        }
+        let kinds = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT kind FROM operations WHERE resource_id=$1
+             AND kind IN ('create','pause','resume') AND state IN ('pending','running')",
+        )
+        .bind(id.to_string())
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db)?;
+        let mut pending = PendingLifecycleOperations::default();
+        for kind in kinds {
+            match kind.as_str() {
+                "create" => pending.create = true,
+                "pause" => pending.pause = true,
+                "resume" => pending.resume = true,
+                _ => return Err(internal()),
+            }
+        }
+        Ok(pending)
     }
 
     pub async fn finish_operations(
