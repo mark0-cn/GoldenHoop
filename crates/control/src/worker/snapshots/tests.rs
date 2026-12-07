@@ -22,6 +22,7 @@ const READY: usize = 1;
 const FAILED: usize = 2;
 const REFUSED: usize = 3;
 mod collection;
+mod lifecycle_ack;
 mod volumes;
 
 fn profile() -> RuntimeProfile {
