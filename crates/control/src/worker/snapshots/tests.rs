@@ -302,12 +302,6 @@ impl AgentTransport for Backend {
             self.release_rpc.notified().await;
         }
         self.rpc_finished.store(true, Ordering::SeqCst);
-        if matches!(request, AgentRequest::Inspect { .. }) {
-            return Err(ApiError::new(
-                ErrorCode::NotFound,
-                "fixture has no guest execution",
-            ));
-        }
         if let AgentRequest::Events { id, after } = request {
             self.output_acks.lock().unwrap().push((*id, *after));
             return Ok(AgentResponse::Events(Vec::new()));
@@ -420,7 +414,6 @@ fn worker(
             heartbeat: Utc::now(),
             profiles: vec![profile()],
         },
-        command_ready: Default::default(),
         locks: Mutex::new(HashMap::new()),
         concurrency: Arc::new(Semaphore::new(4)),
         cancellations: Mutex::new(HashMap::new()),
@@ -883,170 +876,6 @@ async fn foreign_reply_retains_original_slot_while_unrelated_rpc_remains_availab
             SnapshotState::Ready
         );
         assert_eq!(backend.captures.load(Ordering::SeqCst), 2);
-        assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn command_hints_reject_invalid_requests_and_keep_only_the_latest_execution() {
-    checked(|worker, _, _| async move {
-        let mut ready = worker.command_ready.subscribe();
-        let app = worker.router().unwrap();
-        let post = |token: Option<&str>, body: String| {
-            let mut request =
-                Request::post("/internal/command-ready").header("content-type", "application/json");
-            if let Some(token) = token {
-                request = request.header("authorization", format!("Bearer {token}"));
-            }
-            app.clone().oneshot(request.body(Body::from(body)).unwrap())
-        };
-        let payload = |id: Uuid| serde_json::json!({"execution_id": id}).to_string();
-        let first = Uuid::new_v4();
-        let latest = Uuid::new_v4();
-        for (token, body, expected) in [
-            (None, payload(first), StatusCode::UNAUTHORIZED),
-            (
-                Some(TOKEN),
-                r#"{"execution_id":"invalid"}"#.into(),
-                StatusCode::BAD_REQUEST,
-            ),
-            (
-                Some(TOKEN),
-                format!("{}{}", payload(first), " ".repeat(256)),
-                StatusCode::PAYLOAD_TOO_LARGE,
-            ),
-        ] {
-            assert_eq!(post(token, body).await.unwrap().status(), expected);
-            assert!(!ready.has_changed().unwrap());
-        }
-        for id in [first, latest] {
-            assert_eq!(
-                post(Some(TOKEN), payload(id)).await.unwrap().status(),
-                StatusCode::OK
-            );
-        }
-        assert!(ready.has_changed().unwrap());
-        assert_eq!(*ready.borrow_and_update(), Some(latest));
-        assert!(!ready.has_changed().unwrap());
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn command_hints_drop_unknown_foreign_busy_and_cancelled_work_without_starting_it() {
-    checked(|worker, backend, _| async move {
-        let (sandbox, _) = source(&worker).await;
-        let execution = worker
-            .store
-            .create_execution(sandbox.id, &CommandSpec::new(["true"]), "claimed-once")
-            .await
-            .unwrap()
-            .id;
-        let mut tasks = JoinSet::new();
-        worker
-            .try_command_hint(&mut tasks, sandbox.id, Uuid::new_v4())
-            .await;
-        worker
-            .try_command_hint(&mut tasks, Uuid::new_v4(), execution)
-            .await;
-
-        let in_use = worker.concurrency.try_acquire().unwrap();
-        let mut ready = worker.command_ready.subscribe();
-        worker.command_ready.send_replace(Some(execution));
-        // A delivered hint on a busy worker must not end the wait for the regular sweep.
-        assert!(
-            worker
-                .wait_for_next_scan(&mut tasks, &mut ready, Some(sandbox.id))
-                .now_or_never()
-                .is_none()
-        );
-        assert!(!ready.has_changed().unwrap());
-        drop(in_use);
-        worker.store.cancel_execution(execution).await.unwrap();
-        worker
-            .try_command_hint(&mut tasks, sandbox.id, execution)
-            .await;
-        assert!(tasks.is_empty());
-        assert!(worker.locks.lock().await.is_empty());
-        assert!(!backend.rpc_finished.load(Ordering::SeqCst));
-
-        // No fresh hint: the regular sweep must still consume the durable cancellation.
-        backend.hold_rpc.store(true, Ordering::SeqCst);
-        let (stop, shutdown) = watch::channel(false);
-        let run = tokio::spawn(worker.clone().run(shutdown));
-        tokio::time::timeout(Duration::from_secs(10), backend.entered_rpc.notified())
-            .await
-            .expect("regular sweep did not inspect the cancelled execution");
-        stop.send(true).unwrap();
-        backend.hold_rpc.store(false, Ordering::SeqCst);
-        backend.release_rpc.notify_one();
-        run.await.unwrap();
-        assert_eq!(
-            worker
-                .store
-                .execution(execution)
-                .await
-                .unwrap()
-                .execution
-                .state,
-            ExecutionState::Cancelled
-        );
-        assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn command_hint_obeys_the_sandbox_lock_and_a_new_termination_request() {
-    checked(|worker, backend, _| async move {
-        let (sandbox, _) = source(&worker).await;
-        let execution = worker
-            .store
-            .create_execution(
-                sandbox.id,
-                &CommandSpec::new(["true"]),
-                "terminate-before-hint",
-            )
-            .await
-            .unwrap()
-            .id;
-        let mut tasks = JoinSet::new();
-        let guard = worker.lock(sandbox.id).await.lock_owned().await;
-        worker
-            .try_command_hint(&mut tasks, sandbox.id, execution)
-            .await;
-        assert!(tasks.is_empty());
-        drop(guard);
-
-        worker
-            .store
-            .set_desired(sandbox.id, DesiredState::Terminated, "stop")
-            .await
-            .unwrap();
-        worker
-            .try_command_hint(&mut tasks, sandbox.id, execution)
-            .await;
-        tasks
-            .join_next()
-            .await
-            .expect("pending command should schedule its sandbox")
-            .unwrap();
-        let record = worker.store.sandbox(sandbox.id).await.unwrap().sandbox;
-        assert_eq!(
-            (record.state, record.cleanup),
-            (SandboxState::Terminated, CleanupState::Complete)
-        );
-        assert_eq!(
-            worker
-                .store
-                .execution(execution)
-                .await
-                .unwrap()
-                .execution
-                .state,
-            ExecutionState::Cancelled
-        );
         assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
     })
     .await;

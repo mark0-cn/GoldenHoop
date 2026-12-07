@@ -20,12 +20,6 @@ pub struct InternalSandboxCall {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct InternalCommandHint {
-    execution_id: uuid::Uuid,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct InternalSnapshotCall {
     pub sandbox_id: uuid::Uuid,
     pub request: goldenhoop_protocol::CreateSnapshot,
