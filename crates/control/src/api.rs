@@ -614,13 +614,30 @@ async fn events(
             let batch=app.store.public_execution_events(id,cursor).await;
             match (snapshot,batch) {
                 (Ok(snapshot),Ok(batch)) => {
-                    if batch.is_empty() && snapshot.execution.state.is_terminal() {break;}
+                    let terminal = snapshot.execution.state.is_terminal();
+                    if terminal && ((batch.is_empty() && cursor != snapshot.cursor)
+                        || batch.iter().enumerate().any(|(i, event)| {
+                            cursor.checked_add(i as u64 + 1) != Some(event.sequence)
+                                || event.sequence > snapshot.cursor
+                        }))
+                    {
+                        let error = ApiError::new(ErrorCode::Internal,
+                            "terminal event history does not match its persisted cursor");
+                        if let Ok(event) = Event::default().event("error").json_data(error) { yield Ok(event); }
+                        break;
+                    }
                     for event in batch {
                         cursor=event.sequence;
                         match Event::default().id(format!("{id}:{cursor}")).event("execution").json_data(&event) {
                             Ok(event)=>yield Ok::<Event,Infallible>(event),
                             Err(_)=>return,
                         }
+                    }
+                    // A terminal history is immutable. Drain every remaining page
+                    // without waiting for events that can no longer be appended.
+                    if terminal {
+                        if cursor == snapshot.cursor { break; }
+                        continue;
                     }
                 },
                 (Err(error),_)|(_,Err(error)) => {
