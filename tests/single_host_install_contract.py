@@ -131,26 +131,47 @@ class Install:
     def status(self, unit, name):
         return text("systemctl", "show", unit, "--property=" + name, "--value")
 
+    def active_instance(self, unit):
+        output = text("systemctl", "show", unit, "--property=ActiveState,MainPID,InvocationID")
+        state = dict(line.split("=", 1) for line in output.splitlines())
+        pid = int(state.get("MainPID") or 0)
+        invocation = state.get("InvocationID", "")
+        if (state.get("ActiveState") == "active" and pid > 1
+                and re.fullmatch(r"[0-9a-f]{32}", invocation) and int(invocation, 16)):
+            return pid, invocation
+        return None
+
     def ready(self, unit, role, previous=0, *, legacy=False):
         until = time.monotonic() + 100
         while time.monotonic() < until:
-            pid = int(self.status(unit, "MainPID"))
-            if pid > 1 and pid != previous and self.status(unit, "ActiveState") == "active":
-                output = text("journalctl", "-u", unit, f"_PID={pid}", "-n", "40", "--no-pager", "-o", "cat")
+            instance = self.active_instance(unit)
+            if instance is not None and instance[0] != previous:
+                pid, invocation = instance
+                # Persistent journals can contain earlier starts of this unit with the same PID.
+                output = text("journalctl", "-b", "-u", unit, f"_PID={pid}",
+                              f"_SYSTEMD_INVOCATION_ID={invocation}", "-n", "40", "--no-pager", "-o", "cat")
                 for line in output.splitlines():
                     if line.startswith("{"):
                         event = json.loads(line)
                         if event.get("event") == role + "_started":
+                            try:
+                                cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+                                environ = Path(f"/proc/{pid}/environ").read_bytes()
+                            except (FileNotFoundError, ProcessLookupError):
+                                if self.active_instance(unit) == instance:
+                                    raise
+                                break
+                            if self.active_instance(unit) != instance:
+                                break
                             if legacy:
                                 assert "metadata_backend" not in event, "the pinned legacy event shape differs"
                             else:
                                 assert event["metadata_backend"] == "sqlite"
                             identity = str(UUID(event["installation_id"]))
-                            assert self.installation in (None, identity)
+                            assert self.installation in (None, identity), f"{unit}: installation ID changed to {identity}"
                             self.installation = identity
                             token = self.token.encode()
-                            assert token not in Path(f"/proc/{pid}/cmdline").read_bytes()
-                            environ = Path(f"/proc/{pid}/environ").read_bytes()
+                            assert token not in cmdline
                             if legacy and role == "api":
                                 assert b"GOLDENHOOP_API_TOKEN=" + token in environ.split(b"\x00")
                             else:
