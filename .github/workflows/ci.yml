@@ -189,6 +189,8 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      PAGES_ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
     permissions:
       contents: read
       actions: read
@@ -220,9 +222,39 @@ jobs:
       - name: Build and check the site with benchmark history
         run: bash scripts/build_checked_pages.sh --benchmark-history "$RUNNER_TEMP/benchmark-history"
       - name: Upload the checked site
+        id: upload_site
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
+          name: ${{ env.PAGES_ARTIFACT_NAME }}
           path: _site
+      - name: Check the Pages artifact ID
+        env:
+          ARTIFACT_ID: ${{ steps.upload_site.outputs.artifact_id }}
+        run: |
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo '::error::Pages upload did not return a valid artifact ID'
+            exit 1
+          fi
+      # Download by ID uses the same artifact listing as deploy-pages. The REST
+      # listing can show the upload sooner (actions/deploy-pages#451).
+      - name: Read the uploaded Pages artifact
+        id: read_site
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ steps.upload_site.outputs.artifact_id }}
+          path: ${{ runner.temp }}/pages-artifact
+      - name: Wait for the Pages artifact to become visible
+        if: steps.read_site.outcome == 'failure'
+        run: sleep 60
+      - name: Read the uploaded Pages artifact again
+        if: steps.read_site.outcome == 'failure'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ steps.upload_site.outputs.artifact_id }}
+          path: ${{ runner.temp }}/pages-artifact-retry
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT_NAME }}
