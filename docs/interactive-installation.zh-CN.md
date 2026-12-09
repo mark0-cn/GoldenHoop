@@ -40,12 +40,36 @@ ssh -N -L 127.0.0.1:17892:127.0.0.1:17892 user@linux-host
 
 相同版本的 Python SDK 提供 `client.create_workspace_desktop(key)`，Rust 提供 `client.create_workspace_desktop(key).await`。为每个新工作区生成并保存一个唯一的请求键；创建时断线，重试用原键。用返回的 `workspace_id` 查看状态，再带当前 `generation` 调用 `hibernate_workspace` 或 `resume_workspace`。HTTP 接受操作后还要轮询状态。超时不会自动销毁工作区。
 
-## 已有集群要准备什么
+## 同时安装本机和集群服务
 
-准备受信任的 kubeconfig、准确的 context、实例独占的命名空间和可执行网络策略的 CNI。gVisor 和 Kata 需要相应 RuntimeClass 和节点；Firecracker 需要已配置的 KVM 节点池。按[集群安装指南](kubernetes-installation.zh-CN.md)准备镜像、节点路由和存储。每个集群实例单独选后端；要再用一个后端，就给新实例准备独立的数据、作用范围和凭据。
+选 `3 → 5` 会安装两个独立实例：一个在当前 Linux 主机，另一个使用已有 Kubernetes 集群。接下来的编号**只选择本机服务**：
 
-管理范围只应用并核对对象；单独选择 Operator 或 Node 只准备该角色及其权限。API 和 worker 成组配置，需为该实例准备 PostgreSQL、产物存储和私有连接凭据。不要把安装 kubeconfig 或服务凭据交给工作负载。每项计划和回执保存在安装机的 `/var/lib/goldenhoop-installer/cluster-plans/`。配置已写入、进程已启动、运行时可接单、沙箱真实执行并回收，是四个不同的结果。只有最后一项证明任务路径可用。
+| 本机选项 | 本机提供什么 | 需要准备什么 |
+| --- | --- | --- |
+| `1` Docker/gVisor | 命令沙箱，API 为 `127.0.0.1:18080` | Docker Engine、Compose v2、已注册的 `runsc` |
+| `2` Firecracker 桌面 | 命令沙箱和可休眠桌面，共用 `127.0.0.1:17892` | 可读写的 `/dev/kvm`、systemd 254+、cgroup v2 |
+| `3` 两种运行时 | Docker/gVisor 和原生 Firecracker 共用本机 API `127.0.0.1:17892` | 同时满足前两行的要求 |
+| `4` Firecracker 命令 | 原生 API 为 `127.0.0.1:17892`，不提供桌面查看器 | 与选项 2 相同的 KVM 主机；这个本机服务不需要 Docker |
 
-要启动 API 和 worker，请看[集群服务角色的配置与启动步骤（英文）](kubernetes-installation.md#run-the-api-and-worker-together-using-the-signed-installer)，其中列出了所需配置文件、计划核对步骤和启动命令。
+例如，本机只跑 Firecracker 命令、集群跑 Kata：先选 `3 → 5 → 4`，再在**集群后端**选 `2`。如果只要本机命令服务，直接选 `3 → 6`。集群 API 有自己的服务地址、凭据和元数据；若它与本机 API 在同一主机运行，给它分配另一个空闲端口。
 
-组合安装先预览集群计划，再启动本机实例并复核集群目标；集群步骤失败时，本机服务仍保留。不要删数据库重新试。先看回执和两个实例各自的服务地址，再用对应 SDK 发一条命令，核对退出码和 `cleanup: complete`。
+<a name="已有集群要准备什么"></a>
+
+## 选择集群后端和角色
+
+只安装集群时从 `3 → 3` 进入；组合安装则从上一步继续。集群后端编号为 **1 gVisor、2 Kata、3 Firecracker**，每个集群实例选一种。gVisor 和 Kata 要预先配置执行节点及对应的 RuntimeClass。Firecracker 使用注册过的 KVM 节点池，提供命令沙箱，不提供可休眠桌面。
+
+接着选**本次要安装的角色**。各后端沿用相同编号；Firecracker 没有角色 2。
+
+| 角色 | 什么时候选 | 选完实际得到什么 |
+| --- | --- | --- |
+| `1` 管理范围 | 最先做。准备受信任的 kubeconfig、准确的 context、独占命名空间和能执行 NetworkPolicy 的 CNI | 应用并读回本次的权限和策略，不启动 API 或节点服务。 |
+| `2` Pod Operator | 仅 gVisor 或 Kata。先准备 PodAllocation CRD、专用 Operator 身份和私有节点路由 | 将程序及其权限准备好。还需提供私有配置，由进程管理器启动。 |
+| `3` 单个 Node | 指定已准备好的 Linux amd64 节点。gVisor/Kata 需要运行时和节点路由；Firecracker 需要 KVM、固定的 guest 磁盘和节点分配日志库 | 准备所选后端的节点程序及只读身份。须在该节点上提供私有 mTLS 配置并启动。 |
+| `4` API 和 worker | 完整管理范围和节点服务已就绪；gVisor/Kata 还需运行 Operator。服务主机须运行 systemd，能访问已配置的 PostgreSQL 和 S3，并备有受限的 worker 凭据和 root 所有、权限为 `0600` 的服务配置文件 | 启动两项服务，核对 API 身份、worker 心跳和所选 profile。向导不会代用户执行任务。 |
+
+Firecracker 节点程序是 `goldenhoop-kube-firecracker-node`。**每个允许调度本实例虚拟机的节点**都要运行它。worker 通过私有 mTLS 路由访问登记的节点，由节点服务启动和回收虚拟机。详见[配置 Firecracker 节点池](kubernetes-installation.zh-CN.md#firecracker-kvm-node-pool)和[配置集群 API 与 worker](kubernetes-installation.zh-CN.md#installer-service-role)。
+
+向导先预览集群计划；核对两端目标后，输入 `1` 一次确认，或输入 `0` 在安装任一端前取消。它会先启动本机服务，再重新核对并应用集群计划。若后一步失败，已运行的本机服务会保留。重试前先看 `/var/lib/goldenhoop-installer/cluster-plans/` 中的计划和回执。
+
+验证时分别用**各自的地址、令牌和 profile** 连接两端，按[验证安装](kubernetes-installation.zh-CN.md#verify-the-installation)各做一次：写入文件，在沙箱里执行命令读回，删除该沙箱，并确认同一个 ID 的 `cleanup: complete`。一端 worker 就绪不能证明另一端可用。

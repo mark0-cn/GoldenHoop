@@ -202,6 +202,8 @@ python3 -I "$wizard" --serve-from "$review" --service-files "$service" --check-s
 python3 -I "$wizard" --serve-from "$review" --service-files "$service"
 ```
 
+In the [interactive installer](interactive-installation.md), cluster role `4` also installs and starts the systemd unit `goldenhoop-cluster-<installation UUID>.service`. The lower-level commands above show the plan, confirmation and service start separately.
+
 The service role checks the complete existing scope. Confirming stages the signed binary and claims one immutable backend, namespace UID and loopback endpoint in this installation's metadata. No service starts at confirmation. On startup the supervisor rechecks these dependencies, starts its API and worker, and writes a dated `service-observation-*.json` only upon observing the original API UUID, worker heartbeat and single available Kubernetes profile. Use the public create/file/exec/delete check below to verify the caller's workload and cleanup. The observation records the time it was true; use authenticated health and profiles for current service status. Storage expansion, GPU and multi-backend configurations require their dedicated guides. The desktop viewer is local-only.
 
 ### Connect the worker to the nodes

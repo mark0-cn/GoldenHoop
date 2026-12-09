@@ -85,6 +85,7 @@ linux_host() {
     [[ $(uname -s)/$(uname -m) == Linux/x86_64 ]] || fail '服务端需要 Linux x86-64。Windows 可用 Edge 或 SDK 接入。'
     [[ $EUID == 0 ]] || fail '部署需要 sudo；仅检查环境可用普通用户。'
 }
+require_kvm() { [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]] || fail "$1"; }
 docker_check() {
     need docker '请先安装 Docker Engine 与 Compose v2。'
     unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_API_VERSION
@@ -111,7 +112,7 @@ desktop_install() {
     local both=$1 args=()
     [[ $both != commands ]] || args=(--commands-only)
     linux_host
-    [[ -r /dev/kvm && -w /dev/kvm && -c /dev/kvm ]] || fail '当前主机没有可读写的 /dev/kvm。'
+    require_kvm '当前主机没有可读写的 /dev/kvm。'
     if [[ $both == commands ]]; then say '原生 Firecracker 命令实例：127.0.0.1:17892，不启用桌面。'
     else say 'Firecracker 桌面实例：127.0.0.1:17892。'; fi
     say '此实例需要 systemd 254+、cgroup v2 和 KVM。'
@@ -181,22 +182,36 @@ activate_cluster() {
 cluster_install() {
     local local_mode=${1:-none} backend role context ns config role_node='' scope='' folder prefix plan_id reply
     local args=() service_config=''
-    linux_host; need python3 '集群向导需要 Python 3。'; need kubectl '请先配置目标集群的 kubeconfig。'
+    linux_host; need python3 '集群向导需要 Python 3。'
     case $local_mode in
       docker) need jq ''; need flock ''; docker_check
               say "本机：Docker/gVisor，127.0.0.1:18080，配置 $docker_home，独立数据卷。";;
-      desktop|both)
-              [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]] || fail '组合安装缺少 /dev/kvm。'
+      desktop|both|commands)
+              require_kvm '组合安装缺少 /dev/kvm。'
               if [[ $local_mode == both ]]; then need jq ''; docker_check; fi
-              say "本机：$local_mode，127.0.0.1:17892，桌面 API 使用本地 SQLite，保留实例凭据。";;
+              if [[ $local_mode == commands ]]; then
+                  say '本机：Firecracker 命令模式，127.0.0.1:17892，使用本地 SQLite，不启用桌面。'
+              else
+                  say "本机：$local_mode，127.0.0.1:17892，桌面 API 使用本地 SQLite，保留实例凭据。"
+              fi;;
       none) ;;
       *) fail '无效的组合计划。';;
     esac
     say '集群实例使用独立的凭据、服务地址及元数据。每实例只选一个后端；集群 Firecracker 不提供可休眠桌面。'
     ask '集群后端：1 gVisor  2 Kata  3 Firecracker 节点池  0 返回：'
     case $REPLY in 1) backend=gvisor;; 2) backend=kata;; 3) backend=firecracker;; 0) return 0;; *) fail '未知的集群后端。';; esac
-    ask '集群组件：1 管理范围（不启动服务）  2 Operator 角色  3 单个 Node 角色  4 成组的 API 和 worker  0 返回：'
-    case $REPLY in 1) role=scope;; 2) role=operator;; 3) role=node;; 4) role=service;; 0) return 0;; *) fail '未知的集群角色。';; esac
+    if [[ $backend == firecracker ]]; then
+        ask '集群组件：1 管理范围（不启动服务）  3 单个 KVM Node 角色  4 成组的 API 和 worker  0 返回：'
+    else
+        ask '集群组件：1 管理范围（不启动服务）  2 Operator 角色  3 单个 Node 角色  4 成组的 API 和 worker  0 返回：'
+    fi
+    case $REPLY in
+      1) role=scope;;
+      2) [[ $backend != firecracker ]] || fail 'Firecracker 节点池不支持 Pod Operator；请选择管理范围、KVM 节点或 API 和 worker。'
+         role=operator;;
+      3) role=node;; 4) role=service;; 0) return 0;; *) fail '未知的集群角色。';;
+    esac
+    need kubectl '请先配置目标集群的 kubeconfig。'
     ask '受信任 kubeconfig 的绝对路径：'; config=$REPLY
     [[ $config == /* && -f $config ]] || fail '未找到指定的 kubeconfig。'
     ask 'kubeconfig 中的 context 名称：'; context=$REPLY
@@ -229,14 +244,20 @@ cluster_install() {
     printf '本机：%s；集群：%s / %s，后端：%s，角色：%s。\n' "$local_mode" "$context" "$ns" "$backend" "$role"
     say '确认后先安装所选本机服务，再复核并应用上述集群计划。集群失败时保留已安装的本机实例。'
     confirm || return 0
-    case $local_mode in docker) docker_install approved;; desktop) desktop_install no approved;; both) desktop_install yes approved;; esac
+    case $local_mode in
+      docker) docker_install approved;; desktop) desktop_install no approved;;
+      both) desktop_install yes approved;; commands) desktop_install commands approved;;
+    esac
     python3 -I "$scratch/kube/bin/goldenhoop-cluster.py" "${args[@]}" --output "$folder/cluster" --confirm-plan "$plan_id"
     if [[ $role != scope ]]; then activate_cluster "$folder/cluster" "$scratch/kube/bin" "$service_config"; fi
     say "请在 $folder/cluster/receipt.json 查看已验证范围。服务启动和实际运行时任务须分别验收。"
 }
 combined() {
-    ask '同时部署独立的本机和集群实例。本机选择：1 Docker/gVisor  2 Firecracker 桌面  3 两种运行时  0 返回：'
-    case $REPLY in 1) cluster_install docker;; 2) cluster_install desktop;; 3) cluster_install both;; 0) return 0;; *) fail '未知本机组合。';; esac
+    ask '同时部署独立的本机和集群实例。本机选择：1 Docker/gVisor  2 Firecracker 桌面  3 两种运行时  4 Firecracker 命令模式  0 返回：'
+    case $REPLY in
+      1) cluster_install docker;; 2) cluster_install desktop;; 3) cluster_install both;;
+      4) cluster_install commands;; 0) return 0;; *) fail '未知本机组合。';;
+    esac
 }
 manage() {
     ask '管理已有实例：1 Docker/gVisor  2 Firecracker 桌面  3 查看跨版本升级和备份指南  0 返回：'

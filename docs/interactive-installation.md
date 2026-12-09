@@ -40,12 +40,36 @@ Leave SSH running and open the same URL in Edge. Enter the token from the server
 
 With the matching SDK version, call `client.create_workspace_desktop(key)` in Python or `client.create_workspace_desktop(key).await` in Rust. Generate and save one unique key for each new workspace; reuse that key if the connection drops during creation. Read the state using the returned `workspace_id`, and pass its current generation to `hibernate_workspace` or `resume_workspace`. Poll the state after submission. A timeout leaves the workspace intact.
 
-## Connect an existing cluster
+## Install on a host and a cluster
 
-Prepare a trusted kubeconfig, exact context, dedicated namespace and a CNI that enforces network policies. For gVisor and Kata, prepare the matching RuntimeClass and nodes. For Firecracker, prepare the KVM node pool. The [cluster installation guide](kubernetes-installation.md) covers node routes, images and storage. Provision another independent scope, store and credentials if you need a second backend.
+Choose `3 → 5` to keep two independent installations: one on this Linux host and one using an existing Kubernetes cluster. The next number selects **only the local service**:
 
-Choosing the administrative scope applies and reads back Kubernetes objects. Choosing just Operator or Node stages that role and its permissions. API and worker are configured as a pair and require the installation's PostgreSQL, artifact storage and private connection credentials. Keep those credentials and the installer kubeconfig out of workloads. The installer records plans and receipts under `/var/lib/goldenhoop-installer/cluster-plans/`. Read what each receipt actually verified: staged configuration, a running service, an available profile, or a real sandbox command and cleanup.
+| Local choice | What starts on this host | Requirements |
+| --- | --- | --- |
+| `1` Docker/gVisor | A command sandbox API at `127.0.0.1:18080` | Docker Engine, Compose v2, registered `runsc` |
+| `2` Firecracker desktop | A desktop and command API at `127.0.0.1:17892`; desktop workspaces can hibernate | Read/write `/dev/kvm`, systemd 254+, cgroup v2 |
+| `3` Both runtimes | One local API at `127.0.0.1:17892` for Docker/gVisor and native Firecracker | Both sets of prerequisites above |
+| `4` Firecracker commands | The native API at `127.0.0.1:17892`, without a desktop viewer | Same KVM host as choice 2; Docker is not required for this local service |
 
-To start the API and worker, follow [the service role instructions](kubernetes-installation.md#run-the-api-and-worker-together-using-the-signed-installer) for the service file, plan check and supervisor command.
+For example, to run native commands locally and use Kata in Kubernetes, choose `3 → 5 → 4`, then **cluster backend 2**. If you only want the local command service, choose `3 → 6` instead. The cluster side has its own endpoint, credentials and metadata. Give its API a different free port if it shares a host with the local API.
 
-When combining local and cluster services, you preview the cluster plan first. The installer then starts the local service and rechecks the cluster target. A cluster error leaves the local service intact. Check their separate receipts and endpoints before retrying. Run a command against each installation and verify its exit code and `cleanup: complete`.
+<a name="connect-an-existing-cluster"></a>
+
+## Choose the cluster backend and role
+
+For a cluster alone start at `3 → 3`; with a local installation, continue from the previous menu. The backend numbers are **1 gVisor, 2 Kata, 3 Firecracker**. Pick one per cluster installation. gVisor and Kata require prepared nodes and the corresponding RuntimeClass. Firecracker uses a registered KVM node pool and runs command sandboxes; it does not expose the hibernating desktop.
+
+Next choose **what to install**. The role numbers stay the same for every backend; Firecracker has no role 2.
+
+| Role | When to choose it | What the installer does |
+| --- | --- | --- |
+| `1` Scope | First, with a trusted kubeconfig, the exact context and a dedicated namespace with working NetworkPolicy | Applies and reads back the selected permissions and policies. No API or node service starts. |
+| `2` Pod operator | gVisor or Kata only; prepare the PodAllocation CRD, scoped operator identity and private node routes | Stages the operator and its permissions. Supply its private config and run it under supervision. |
+| `3` One node | Choose the exact prepared Linux amd64 node. gVisor/Kata need their runtime and node route; Firecracker needs KVM, the fixed guest disk and the node placement journal | Stages the backend-specific node executable and reader identity. Start it on that node with its private mTLS configuration. |
+| `4` API and worker | After the complete scope and node services are in place; also run the operator for gVisor/Kata. The systemd host needs access to the prepared PostgreSQL databases and S3 bucket, scoped worker credentials and a root-owned `0600` service configuration | Starts the pair and checks the API identity, worker heartbeat and selected profile. It does not submit a user task. |
+
+For a Firecracker pool, the node executable is `goldenhoop-kube-firecracker-node`. Run it on **each node on which this installation may place a VM**. The worker connects over private mTLS to the registered node; the node service starts and collects the VM. See [Firecracker node setup](kubernetes-installation.md#firecracker-kvm-node-pool) and the [API and worker configuration](kubernetes-installation.md#run-the-api-and-worker-together-using-the-signed-installer).
+
+The wizard previews the cluster plan before starting the local installation. Check both targets, then enter `1` to proceed or `0` to cancel before installing either side. It starts the local service first, then rechecks and applies the cluster plan. If this second step fails, the local service stays up. Read the saved plan and receipt under `/var/lib/goldenhoop-installer/cluster-plans/` before retrying.
+
+To verify both sides, use each endpoint with **its own token and profile**. [Write a file, read it back with a sandbox command, delete the sandbox and check its cleanup](kubernetes-installation.md#verify-the-installation) against each service. A ready worker on one endpoint tells you nothing about the other.

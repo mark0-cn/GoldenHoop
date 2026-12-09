@@ -164,6 +164,32 @@ k apply --server-side -f "$manifest"
 
 如果核对后集群对象有变，先重新生成清单。保存实际应用的清单和 scope，以后可以据此查出这套安装创建了哪些服务账号、授权和策略。
 
+<a name="installer-service-role"></a>
+
+### 用向导启动集群 API 和 worker
+
+完整的管理范围（角色 1）必须已经应用。同一实例的执行节点要先运行对应的节点服务，gVisor 和 Kata 还要运行 Pod Operator。Firecracker 直接使用已注册的节点监听进程，不部署 Pod Operator。组件菜单中的角色 4 会启动 API 和 worker；角色 2、3 仅准备所选程序和权限。
+
+在可信的 Linux x86-64 服务机上安装 `kubectl`、`psql`、Python 3 和 systemd。为这个实例选一个独占的回环端口，准备管理员已建好表的 PostgreSQL 元数据库和分配日志库、可通过签名 `HeadBucket` 检查的 S3 桶、权限分开的 worker 与 reader kubeconfig，以及节点 mTLS 路由。非回环的 PostgreSQL 连接使用 `sslmode=verify-full`。不要拿另一个实例的元数据库或令牌来填这一项。
+
+向导会要求输入服务配置 JSON 的绝对路径。文件应由 root 所有、权限为 `0600`；密钥写入配置指向的私有文件，不要把密钥本身填在路径字段中。示例：
+
+```json
+{
+  "bind": "127.0.0.1:8080",
+  "metadataUrlFile": "/etc/goldenhoop/metadata-url",
+  "tokenFile": "/etc/goldenhoop/api-token",
+  "workerConfig": "/etc/goldenhoop/worker.json",
+  "s3Endpoint": "https://artifacts.example.internal",
+  "s3Bucket": "goldenhoop-a",
+  "s3Region": "us-east-1",
+  "s3AccessKeyFile": "/etc/goldenhoop/s3-access-key",
+  "s3SecretKeyFile": "/etc/goldenhoop/s3-secret-key"
+}
+```
+
+其中 `workerConfig` 只配置本实例选定的后端，`tokenFile` 保存至少 32 个字符的专用 API 令牌。向导确认计划后会启动 `goldenhoop-cluster-<安装 UUID>.service`；若未就绪，保留原计划，查看这个 unit 的日志。计划目录中的 `service-observation-*.json` 记录观测当时的 API 身份、worker 心跳和 profile，不是用户命令的执行结果。下一步按[验证安装](#verify-the-installation)实测一次。
+
 ### 接通 worker 和节点服务
 
 在**启动写分配记录的进程之前**，由数据库管理员在对应的分配库执行包内 SQL：gVisor/Kata 用 `sql/allocation-journal-v1.sql`，Firecracker 用 `sql/node-vm-journal-v1.sql`。托管卷还需把 `sql/volume-journal-v1.sql`、`sql/volume-leases-v1.sql` 装到各自配置的数据库。给服务账号分配[所需的日志表权限（英文）](kubernetes-reservation.md#postgresql-dispatch-journal)。worker 的 `journalUrlFile` 指向分配库；`metadata_url_file` 仍指向 API 的元数据库。
@@ -178,6 +204,8 @@ gVisor/Kata 要以安装专用的身份启动 operator，并在执行节点运�
 "$install/bin/goldenhoopd" --postgres-url-file "$worker_metadata_url_file" worker \
   --runtime kubernetes --kubernetes-config "$worker_config"
 ```
+
+<a name="verify-the-installation"></a>
 
 ## 验证安装
 
