@@ -2,6 +2,7 @@
 from contextlib import closing, redirect_stderr
 from io import StringIO
 import json
+import errno
 import os
 from pathlib import Path
 import socket
@@ -37,6 +38,35 @@ def make_source(folder):
 
 
 class DesktopBundle(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'linux', 'uses the Linux TCP state table')
+    def test_port_probe_distinguishes_a_retired_connection_from_an_owned_port(self):
+        with socket.create_server(('127.0.0.1', 0)) as server:
+            addr = server.getsockname()
+            with patch.object(ctl, 'PORT', addr[1]):
+                with self.assertRaises(OSError) as busy:
+                    ctl.api_port_free()
+                self.assertEqual(busy.exception.errno, errno.EADDRINUSE)
+            with socket.create_connection(addr, timeout=2) as client, server.accept()[0] as peer:
+                # Order the FINs so that the former server port enters TIME_WAIT.
+                peer.shutdown(socket.SHUT_WR)
+                self.assertEqual(client.recv(1), b'')
+                client.shutdown(socket.SHUT_WR)
+                self.assertEqual(peer.recv(1), b'')
+        with patch.object(ctl, 'PORT', addr[1]):
+            self.assertIs(ctl.api_port_free(), False)  # retry, not proof of availability
+        for reuse in (0, 1):
+            with self.subTest(reuse=reuse), socket.socket() as owner:
+                owner.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, reuse)
+                owner.bind(('127.0.0.1', 0))
+                port = owner.getsockname()[1]
+                with patch.object(ctl, 'PORT', port):
+                    with self.assertRaises(OSError) as busy:
+                        ctl.api_port_free()
+                    self.assertEqual(busy.exception.errno, errno.EADDRINUSE)
+                owner.listen(1)
+        with patch.object(ctl, 'PORT', port):
+            self.assertTrue(ctl.api_port_free())
+
     def test_archive_is_deterministic_complete_and_no_clobber(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

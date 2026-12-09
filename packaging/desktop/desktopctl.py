@@ -4,6 +4,7 @@ import argparse
 import base64
 from contextlib import closing, contextmanager
 import ctypes
+import errno
 import hashlib
 import http.client as http_client
 import json
@@ -371,14 +372,39 @@ def lock():
         os.close(fd)
 
 
+def api_port_free():
+    address = ("127.0.0.1", PORT)
+    try:
+        with socket.socket() as s:
+            s.bind(address)
+            s.listen(1)
+        return True
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        # Even a reusable socket can belong to another service that has bound
+        # but not yet called listen(). Only an exclusive bind proves it is free.
+        endpoints = {f"0100007F:{PORT:04X}", f"00000000:{PORT:04X}"}
+        states = {row[3] for line in Path("/proc/net/tcp").read_text().splitlines()[1:]
+                  if (row := line.split())[1] in endpoints}
+        if states == {"06"}:  # TIME_WAIT after the old listener closed
+            return False
+        if not states:
+            # The last TIME_WAIT may have expired between bind and the read.
+            with socket.socket() as s:
+                s.bind(address)
+                s.listen(1)
+            return True
+        raise
+
+
 def free_instance():
     for p in (ETC, OPT, STATE, API_DATA, Path("/var/lib/private/goldenhoop-desktop-api"),
               COMMAND, UNITS/API, UNITS/WORKER):
         need(not exists(p), f"existing path belongs to another or unrecognized installation: {p}")
     for unit in (API, WORKER):
         need(unit_property(unit, "LoadState") == "not-found", "existing systemd unit: " + unit)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", PORT))
+    poll(api_port_free, 70, f"API port {ADDRESS} did not become free after shutdown")
 
 
 def namespace_ready():
