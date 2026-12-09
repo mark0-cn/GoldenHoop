@@ -215,6 +215,8 @@ pub struct FirecrackerDriver {
     cfg: Arc<DriverConfig>,
     profile: Arc<RwLock<RuntimeProfile>>,
 }
+mod desktop;
+
 impl FirecrackerDriver {
     pub(super) async fn volume_provider_rpc(
         &self,
@@ -1967,6 +1969,7 @@ mod tests {
             size: 1,
         };
         let cfg = DriverConfig {
+            desktop_rootfs_sha256: None,
             native_volumes: None,
             volume_snapshots: None,
             installation_id: Uuid::new_v4(),

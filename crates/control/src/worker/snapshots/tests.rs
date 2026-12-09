@@ -22,6 +22,7 @@ const READY: usize = 1;
 const FAILED: usize = 2;
 const REFUSED: usize = 3;
 mod collection;
+mod desktop;
 mod lifecycle_ack;
 mod volumes;
 
@@ -61,6 +62,8 @@ fn failure() -> ApiError {
 
 #[derive(Default)]
 struct Backend {
+    desktop_handle: StdMutex<Option<RuntimeHandle>>,
+    wrong_desktop_banner: AtomicBool,
     volumes: volumes::Fixture,
     captures: AtomicUsize,
     inspections: AtomicUsize,
@@ -312,6 +315,13 @@ impl AgentTransport for Backend {
 }
 #[async_trait]
 impl WorkerDriver for Backend {
+    fn desktop_backend(&self) -> Option<&dyn crate::worker::driver::DesktopBackend> {
+        self.desktop_handle
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|_| self as _)
+    }
     async fn observe_initial_boot_closure(
         &self,
         sandbox: &Sandbox,
@@ -427,6 +437,7 @@ fn worker(
         network_options: None,
         credentials: None,
         network_tasks: Mutex::new(HashMap::new()),
+        desktop_streams: Default::default(),
     })
 }
 async fn checked<F, Fut>(test: F)

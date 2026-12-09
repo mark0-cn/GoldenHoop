@@ -117,6 +117,52 @@ Code contexts are optional. Start the worker with `--kernel-probe-image <cached-
 
 Code-context event IDs use `context-UUID:sequence`. A run's `events_after` is its public context cursor at acceptance and remains unchanged on create-key replay. Use that cursor to collect a previous result without missing its completion. Context events include late/background provenance; output after a completed run does not change that result. Reads are capped at 256 events and 16 MiB per store batch, and at most 16 context SSE connections remain open per API instance. Disconnecting a stream does not cancel the interpreter. EOF cannot establish kernel success or context collection.
 
+### Desktop workspace bindings
+
+A workspace ID stays the same when a Firecracker desktop moves to a restored
+sandbox. Read `GET /v1/workspaces/{id}/desktop` to find its current
+`sandbox_id` and `generation`. The first generation is 1. A restore advances
+the generation; bookmarks to the old generation cannot attach to its successor.
+Ordinary sandboxes have no desktop binding, including sandboxes that existed
+before the database upgrade. Looking up an ID never creates a binding.
+
+Metadata requires the `read` permission. Input to the desktop can act as the
+workload user, so the socket route requires `execute` even though the handshake
+uses HTTP GET. A scoped key must cover both the workspace's original sandbox
+and its current sandbox. Commands and files still use their existing sandbox
+routes.
+
+For a browser, call the SDK’s `desktop_viewer_link` with the current binding.
+Open the resulting link within 60 seconds. The viewer removes the one-time
+ticket from the URL fragment, exchanges it on the same origin, and opens its
+socket with a short-lived, HttpOnly cookie. The API bearer stays in the SDK.
+Opening a used link, or opening it after a restore, requires a fresh ticket.
+
+To enable the viewer, set `GOLDENHOOP_DESKTOP_ORIGIN` to the exact HTTPS
+origin serving the API. Plain HTTP is accepted only on loopback for local
+testing. Install the pinned browser modules once on the API host. The installer
+verifies the upstream archive; the API independently checks the bundle when it starts.
+
+```sh
+python3 scripts/install_desktop_viewer.py /var/lib/goldenhoop/novnc-1.7.0.json
+export GOLDENHOOP_DESKTOP_ASSETS=/var/lib/goldenhoop/novnc-1.7.0.json
+export GOLDENHOOP_DESKTOP_ORIGIN=https://sandbox.example.org
+```
+
+Set both variables in the API service environment and restart it. An offline host
+can pass `--archive /path/to/noVNC-1.7.0.tar.gz` to the installer. The API now
+serves the JavaScript under `desktop-assets/novnc/` on its own origin. If a reverse proxy
+strips a prefix from API requests, it must also add that prefix to the socket
+cookie’s Path on responses. Preserve the browser’s original Origin and
+WebSocket Upgrade headers. A caller cannot select a worker address or VNC
+port through the viewer.
+
+The native worker must pin its fixed desktop image digest in
+`desktop_rootfs_sha256` and have memory checkpoints enabled. Only the
+desktop guest includes the launcher used by the guest-init bridge. A plain
+guest, prepared image, or unsupported runtime cannot take its place. The
+`novnc` transport value names the protocol; it is not a worker health check.
+
 ## Execution and recovery
 
 API and worker restarts retain resource IDs, desired state, command IDs, results and event cursors. The worker recovers labeled runtime handles and does not recreate a sandbox that was previously observed running. A never-running create can be retried only after actual resource discovery/absence checks. Managed containers must not be externally restarted or modified; their restart policy does not restart exited workloads.

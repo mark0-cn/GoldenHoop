@@ -773,6 +773,7 @@ fn real_native_collection_closes_lost_writer_ack_only_with_original_collected_re
         .unwrap();
     std::fs::set_permissions(native.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let cfg = DriverConfig {
+        desktop_rootfs_sha256: None,
         native_volumes: None,
         volume_snapshots: None,
         installation_id: f.cfg.installation,

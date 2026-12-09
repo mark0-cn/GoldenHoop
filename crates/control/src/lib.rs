@@ -1,5 +1,7 @@
 //! Authenticated public API and separately supervised runtime worker.
 pub mod api;
+mod desktop_grants;
+mod desktop_relay;
 pub mod host_process;
 pub mod http;
 pub mod security;

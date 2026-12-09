@@ -36,6 +36,7 @@ pub(in crate::lifecycle) fn fixture() -> (DriverConfig, ReadyImageInfo) {
         size: 64 * MIB,
     };
     let cfg = DriverConfig {
+        desktop_rootfs_sha256: None,
         native_volumes: None,
         volume_snapshots: None,
         installation_id: Uuid::new_v4(),

@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 #[path = "snapshot_durability/collection.rs"]
 mod collection;
+#[path = "snapshot_durability/desktop.rs"]
+mod desktop;
 #[path = "snapshot_durability/restoration.rs"]
 mod restoration;
 
@@ -40,9 +42,12 @@ fn capture() -> CreateSnapshot {
     }
 }
 async fn source(store: &Store) -> (Sandbox, RuntimeHandle) {
-    let request = CreateSandbox::new("snapshot-fixture", "sha256:fixture-image");
+    source_on(store, &profile()).await
+}
+async fn source_on(store: &Store, profile: &RuntimeProfile) -> (Sandbox, RuntimeHandle) {
+    let request = CreateSandbox::new(profile.id.clone(), "sha256:fixture-image");
     let created = store
-        .create_sandbox(&profile(), &request, &Uuid::new_v4().to_string())
+        .create_sandbox(profile, &request, &Uuid::new_v4().to_string())
         .await
         .unwrap();
     let mut stored = store.sandbox(created.sandbox.id).await.unwrap();
@@ -50,7 +55,7 @@ async fn source(store: &Store) -> (Sandbox, RuntimeHandle) {
     store.observe(stored.clone()).await.unwrap();
     let handle = RuntimeHandle {
         sandbox_id: stored.sandbox.id,
-        profile: "snapshot-fixture".into(),
+        profile: profile.id.clone(),
         backend_ref: format!("private-runtime-{}", Uuid::new_v4()),
     };
     stored.sandbox.state = SandboxState::Running;
@@ -60,6 +65,63 @@ async fn source(store: &Store) -> (Sandbox, RuntimeHandle) {
         store.sandbox(created.sandbox.id).await.unwrap().sandbox,
         handle,
     )
+}
+
+#[tokio::test]
+async fn sqlite_desktop_generations() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("desktop.db");
+    let store = Store::open(&db).await.unwrap();
+    let bound = desktop::admission_and_restore(&store).await;
+    let (wid, snap, handle) = desktop::managed_capture(&store).await;
+    store.close().await;
+    let reopened = Store::open(&db).await.unwrap();
+    let discard = desktop::pending_discard(&reopened).await;
+    let target = desktop::managed_resume(&reopened, wid, snap, &handle).await;
+    reopened.close().await;
+    let reopened = Store::open(&db).await.unwrap();
+    desktop::confirm_discard(&reopened, discard).await;
+    desktop::resume_races_discard(&reopened).await;
+    desktop::managed_activate(&reopened, wid, target).await;
+    assert_eq!(
+        reopened.desktop_binding(bound.workspace_id).await.unwrap(),
+        bound
+    );
+    reopened.close().await;
+    dir.close().unwrap();
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[ignore = "requires a fresh disposable PostgreSQL database"]
+async fn postgres_desktop_generations() {
+    let url =
+        std::env::var("GOLDENHOOP_TEST_DESKTOP_POSTGRES_URL").expect("disposable database URL");
+    let inspection = sqlx::PgPool::connect(&url).await.unwrap();
+    let fresh: bool =
+        sqlx::query_scalar("SELECT pg_catalog.to_regnamespace('goldenhoop_control') IS NULL")
+            .fetch_one(&inspection)
+            .await
+            .unwrap();
+    inspection.close().await;
+    assert!(fresh, "desktop fixture requires an unused database");
+    let store = Store::open_postgres(&url).await.unwrap();
+    let bound = desktop::admission_and_restore(&store).await;
+    let (wid, snap, handle) = desktop::managed_capture(&store).await;
+    store.close().await;
+    let reopened = Store::open_postgres(&url).await.unwrap();
+    let discard = desktop::pending_discard(&reopened).await;
+    let target = desktop::managed_resume(&reopened, wid, snap, &handle).await;
+    reopened.close().await;
+    let reopened = Store::open_postgres(&url).await.unwrap();
+    desktop::confirm_discard(&reopened, discard).await;
+    desktop::resume_races_discard(&reopened).await;
+    desktop::managed_activate(&reopened, wid, target).await;
+    assert_eq!(
+        reopened.desktop_binding(bound.workspace_id).await.unwrap(),
+        bound
+    );
+    reopened.close().await;
 }
 async fn running(store: &Store, sandbox: Uuid) -> Execution {
     let mut value = store
@@ -506,7 +568,7 @@ async fn actual_v17_database_migration_preserves_installation_and_existing_sourc
     )
     .await
     .unwrap();
-    sqlx::raw_sql("DROP TABLE execution_output_acks;DROP TABLE sandbox_pool_slots;DROP TABLE sandbox_pools;DROP TABLE sandbox_batch_members;DROP TABLE sandbox_batches;DROP TRIGGER volume_snapshot_restore_lease_fence;DROP TRIGGER volume_snapshot_restore_source_fence;DROP TABLE volume_snapshot_restore_slots;DROP TABLE volume_snapshot_restorations;DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;DROP TRIGGER sandbox_startup_execution_identity;DROP TRIGGER sandbox_startup_execution_started;DROP TABLE sandbox_startups;DROP TRIGGER template_allocation_retirement_fence;DROP TRIGGER template_target_immutable;DROP TRIGGER template_target_release_permanent;DROP TABLE template_allocations;DROP TRIGGER template_source_collection_fence;DROP TABLE template_versions;DROP TABLE templates;DROP TRIGGER memory_restorations_separate_target;DROP TABLE rootfs_snapshot_restorations;DROP TABLE restored_execution_bindings;DROP TABLE snapshot_restorations;DROP TABLE snapshot_execution_candidates; DROP TABLE snapshots; UPDATE meta SET value='17' WHERE key='schema_version';")
+    sqlx::raw_sql("DROP TABLE desktop_workspace_generations;DROP TABLE execution_output_acks;DROP TABLE sandbox_pool_slots;DROP TABLE sandbox_pools;DROP TABLE sandbox_batch_members;DROP TABLE sandbox_batches;DROP TRIGGER volume_snapshot_restore_lease_fence;DROP TRIGGER volume_snapshot_restore_source_fence;DROP TABLE volume_snapshot_restore_slots;DROP TABLE volume_snapshot_restorations;DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;DROP TRIGGER sandbox_startup_execution_identity;DROP TRIGGER sandbox_startup_execution_started;DROP TABLE sandbox_startups;DROP TRIGGER template_allocation_retirement_fence;DROP TRIGGER template_target_immutable;DROP TRIGGER template_target_release_permanent;DROP TABLE template_allocations;DROP TRIGGER template_source_collection_fence;DROP TABLE template_versions;DROP TABLE templates;DROP TRIGGER memory_restorations_separate_target;DROP TABLE rootfs_snapshot_restorations;DROP TABLE restored_execution_bindings;DROP TABLE snapshot_restorations;DROP TABLE snapshot_execution_candidates; DROP TABLE snapshots; UPDATE meta SET value='17' WHERE key='schema_version';")
         .execute(&mut connection)
         .await
         .unwrap();
@@ -578,7 +640,7 @@ async fn v18_migration_and_durable_refusal_release_only_original_dispatch_withou
     )
     .await
     .unwrap();
-    sqlx::raw_sql("DROP TABLE execution_output_acks;DROP TABLE sandbox_pool_slots;DROP TABLE sandbox_pools;DROP TABLE sandbox_batch_members;DROP TABLE sandbox_batches;DROP TRIGGER volume_snapshot_restore_lease_fence;DROP TRIGGER volume_snapshot_restore_source_fence;DROP TABLE volume_snapshot_restore_slots;DROP TABLE volume_snapshot_restorations;DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;DROP TRIGGER sandbox_startup_execution_identity;DROP TRIGGER sandbox_startup_execution_started;DROP TABLE sandbox_startups;DROP TRIGGER template_allocation_retirement_fence;DROP TRIGGER template_target_immutable;DROP TRIGGER template_target_release_permanent;DROP TABLE template_allocations;DROP TRIGGER template_source_collection_fence;DROP TABLE template_versions;DROP TABLE templates;DROP TRIGGER memory_restorations_separate_target;DROP TABLE rootfs_snapshot_restorations;DROP TABLE restored_execution_bindings;DROP TABLE snapshot_restorations;ALTER TABLE snapshots DROP COLUMN collect_operation; ALTER TABLE snapshots DROP COLUMN capture_refusal; UPDATE meta SET value='18' WHERE key='schema_version';").execute(&mut connection).await.unwrap();
+    sqlx::raw_sql("DROP TABLE desktop_workspace_generations;DROP TABLE execution_output_acks;DROP TABLE sandbox_pool_slots;DROP TABLE sandbox_pools;DROP TABLE sandbox_batch_members;DROP TABLE sandbox_batches;DROP TRIGGER volume_snapshot_restore_lease_fence;DROP TRIGGER volume_snapshot_restore_source_fence;DROP TABLE volume_snapshot_restore_slots;DROP TABLE volume_snapshot_restorations;DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;DROP TRIGGER sandbox_startup_execution_identity;DROP TRIGGER sandbox_startup_execution_started;DROP TABLE sandbox_startups;DROP TRIGGER template_allocation_retirement_fence;DROP TRIGGER template_target_immutable;DROP TRIGGER template_target_release_permanent;DROP TABLE template_allocations;DROP TRIGGER template_source_collection_fence;DROP TABLE template_versions;DROP TABLE templates;DROP TRIGGER memory_restorations_separate_target;DROP TABLE rootfs_snapshot_restorations;DROP TABLE restored_execution_bindings;DROP TABLE snapshot_restorations;ALTER TABLE snapshots DROP COLUMN collect_operation; ALTER TABLE snapshots DROP COLUMN capture_refusal; UPDATE meta SET value='18' WHERE key='schema_version';").execute(&mut connection).await.unwrap();
     connection.close().await.unwrap();
     let store = Store::open(&path).await.unwrap();
     assert_eq!(store.installation_id(), installation);
@@ -690,7 +752,7 @@ async fn v18_migration_and_durable_refusal_release_only_original_dispatch_withou
         .fetch_one(&mut connection)
         .await
         .unwrap();
-    assert_eq!(version, "32");
+    assert_eq!(version, goldenhoop_store::SQLITE_SCHEMA_VERSION.to_string());
     connection.close().await.unwrap();
     directory.close().unwrap();
     assert!(!path.exists());

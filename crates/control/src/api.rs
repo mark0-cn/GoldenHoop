@@ -22,6 +22,11 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 mod batches;
 mod contexts;
 mod credentials;
+pub(crate) mod desktop;
+pub(crate) mod desktop_lifecycle;
+mod desktop_socket;
+mod desktop_viewer;
+pub use desktop_viewer::desktop_asset_routes;
 mod isolated;
 mod network_policy;
 mod observability;
@@ -36,8 +41,10 @@ mod volumes;
 struct App {
     store: Store,
     vault: Option<goldenhoop_credentials::VaultKey>,
+    desktop_browser: Option<Arc<crate::desktop_grants::DesktopBrowserAuth>>,
     worker_client: reqwest::Client,
     session_sockets: Arc<tokio::sync::Semaphore>,
+    desktop_sockets: Arc<tokio::sync::Semaphore>,
     context_streams: Arc<tokio::sync::Semaphore>,
     metrics: observability::CreateMetrics,
 }
@@ -52,9 +59,25 @@ pub fn router_with_vault(
     token: &str,
     vault: Option<goldenhoop_credentials::VaultKey>,
 ) -> Result<Router, ApiError> {
+    router_with_desktop_origin(store, token, vault, None)
+}
+
+/// Enable browser ticket exchange only when the operator supplies its exact public origin.
+pub fn router_with_desktop_origin(
+    store: Store,
+    token: &str,
+    vault: Option<goldenhoop_credentials::VaultKey>,
+    origin: Option<&str>,
+) -> Result<Router, ApiError> {
+    let desktop_browser = origin
+        .map(crate::desktop_grants::DesktopBrowserAuth::new)
+        .transpose()?
+        .map(Arc::new);
+    let viewer_enabled = desktop_browser.is_some();
     let auth = crate::security::Authorizer {
         bootstrap: BearerAuth::new(token)?,
         store: store.clone(),
+        desktop_browser: desktop_browser.clone(),
     };
     let worker_client = reqwest::Client::builder()
         .no_proxy()
@@ -71,12 +94,14 @@ pub fn router_with_vault(
     let app = Arc::new(App {
         store,
         vault,
+        desktop_browser,
         worker_client,
         session_sockets: Arc::new(tokio::sync::Semaphore::new(64)),
+        desktop_sockets: Arc::new(tokio::sync::Semaphore::new(16)),
         context_streams: Arc::new(tokio::sync::Semaphore::new(16)),
         metrics: observability::CreateMetrics::default(),
     });
-    Ok(Router::new()
+    let routes = Router::new()
         .route("/healthz", get(health))
         .route("/readyz", get(observability::ready))
         .route("/metrics", get(observability::metrics))
@@ -99,6 +124,24 @@ pub fn router_with_vault(
                 .layer(DefaultBodyLimit::max(64 * 1024)),
         )
         .route("/v1/profiles", get(profiles))
+        .route(desktop_lifecycle::STATE_PATH, get(desktop_lifecycle::state))
+        .route(
+            desktop_lifecycle::DISCARD_PATH,
+            post(desktop_lifecycle::discard),
+        )
+        .route(
+            desktop_lifecycle::HIBERNATE_PATH,
+            post(desktop_lifecycle::hibernate),
+        )
+        .route(
+            desktop_lifecycle::RESUME_PATH,
+            post(desktop_lifecycle::resume),
+        )
+        .route(desktop::METADATA_PATH, get(desktop::metadata))
+        .route(desktop::ENROLL_PATH, post(desktop::enroll))
+        .route(desktop::SOCKET_PATH, get(desktop::socket))
+        .route(desktop::TICKETS_PATH, post(desktop::ticket))
+        .route(desktop::EXCHANGE_PATH, post(desktop::exchange))
         .route(
             "/v1/templates",
             get(templates::list).post(templates::create),
@@ -231,7 +274,12 @@ pub fn router_with_vault(
         ))
         // Process liveness must not depend on authorization, worker or store I/O.
         .route("/livez", get(observability::live))
-        .with_state(app))
+        .with_state(app);
+    Ok(if viewer_enabled {
+        routes.merge(desktop_viewer::routes())
+    } else {
+        routes
+    })
 }
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
@@ -245,7 +293,10 @@ struct HealthStatus {
 pub fn openapi() -> utoipa::openapi::OpenApi {
     use utoipa::{
         OpenApi as _,
-        openapi::security::{HttpAuthScheme, HttpBuilder, SecurityRequirement, SecurityScheme},
+        openapi::security::{
+            ApiKey as OpenApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityRequirement,
+            SecurityScheme,
+        },
     };
 
     #[derive(utoipa::OpenApi)]
@@ -255,6 +306,15 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         observability::metrics,
         health,
         profiles,
+        desktop_lifecycle::state,
+        desktop_lifecycle::hibernate,
+        desktop_lifecycle::resume,
+        desktop_lifecycle::discard,
+        desktop::metadata,
+        desktop::enroll,
+        desktop::socket,
+        desktop::ticket,
+        desktop::exchange,
         create,
         list,
         inspect,
@@ -275,13 +335,17 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         "Core authenticated sandbox lifecycle. See the HTTP reference for optional features."
             .into(),
     );
-    spec.components
-        .as_mut()
-        .expect("domain models")
-        .add_security_scheme(
-            "bearer",
-            SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
-        );
+    let components = spec.components.as_mut().expect("domain models");
+    components.add_security_scheme(
+        "bearer",
+        SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
+    );
+    components.add_security_scheme(
+        "desktopCookie",
+        SecurityScheme::ApiKey(OpenApiKey::Cookie(ApiKeyValue::new(
+            crate::desktop_grants::DESKTOP_COOKIE,
+        ))),
+    );
     spec.security = Some(vec![SecurityRequirement::new(
         "bearer",
         std::iter::empty::<String>(),
@@ -697,13 +761,8 @@ async fn diagnostics(
     Ok(Json(sample))
 }
 
-async fn worker_call<T: serde::de::DeserializeOwned>(
-    app: &App,
-    route: &str,
-    request: &(impl serde::Serialize + Sync),
-) -> Result<T, ApiError> {
-    let worker = app.store.worker().await?;
-    let endpoint = reqwest::Url::parse(&worker.endpoint).map_err(|_| {
+fn private_endpoint(url: &str) -> Result<reqwest::Url, ApiError> {
+    let endpoint = reqwest::Url::parse(url).map_err(|_| {
         ApiError::new(
             ErrorCode::BackendUnavailable,
             "invalid private worker endpoint",
@@ -723,6 +782,16 @@ async fn worker_call<T: serde::de::DeserializeOwned>(
             "private worker endpoint must be an explicit loopback address",
         ));
     }
+    Ok(endpoint)
+}
+
+async fn worker_call<T: serde::de::DeserializeOwned>(
+    app: &App,
+    route: &str,
+    request: &(impl serde::Serialize + Sync),
+) -> Result<T, ApiError> {
+    let worker = app.store.worker().await?;
+    let endpoint = private_endpoint(&worker.endpoint)?;
     let response = app
         .worker_client
         .post(

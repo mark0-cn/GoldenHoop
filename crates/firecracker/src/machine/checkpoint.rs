@@ -48,6 +48,9 @@ fn output(path: &Path, size: Option<u64>, maximum: u64) -> Result<File> {
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
         .open(path)?;
+    verify_output(f, size, maximum)
+}
+fn verify_output(f: File, size: Option<u64>, maximum: u64) -> Result<File> {
     let m = f.metadata()?;
     if !m.is_file()
         || m.uid() != VMM_UID
@@ -325,35 +328,22 @@ impl Machine {
             if api.instance_info().await?.state != InstanceState::Paused {
                 return Err(invalid("native capture source pause unconfirmed").into());
             }
-            let state_name = format!("ghcp-{}-state", cfg.capture.simple());
-            let memory_name = format!("ghcp-{}-memory", cfg.capture.simple());
-            for name in [&state_name, &memory_name] {
-                match std::fs::symlink_metadata(self.jail.join(name)) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                    _ => {
-                        return Err(invalid(
-                            "native snapshot output is occupied or unconfirmed; overwrite refused",
-                        )
-                        .into());
-                    }
-                }
-            }
-            api.create_snapshot(&SnapshotCreate::full(
-                format!("/{state_name}"),
-                format!("/{memory_name}"),
-            )?)
-            .await?;
+            let output_dir = self
+                .root_handle
+                .as_ref()
+                .ok_or_else(|| invalid("capture source root missing"))?
+                .capture_output(cfg.capture, VMM_UID)?;
+            let (state_path, memory_path) = output_dir.paths();
+            api.create_snapshot(&SnapshotCreate::full(state_path, memory_path)?)
+                .await?;
             if api.instance_info().await?.state != InstanceState::Paused {
                 return Err(invalid("native snapshot source state changed").into());
             }
+            let (state, memory) = output_dir.files()?;
             let inputs = CheckpointFiles {
-                state: output(
-                    &self.jail.join(state_name),
-                    None,
-                    crate::checkpoint::MAX_CHECKPOINT_STATE_BYTES,
-                )?,
-                memory: output(
-                    &self.jail.join(memory_name),
+                state: verify_output(state, None, crate::checkpoint::MAX_CHECKPOINT_STATE_BYTES)?,
+                memory: verify_output(
+                    memory,
                     Some(self.resources.memory_bytes),
                     self.resources.memory_bytes,
                 )?,

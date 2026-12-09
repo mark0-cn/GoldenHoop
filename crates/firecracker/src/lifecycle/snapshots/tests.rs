@@ -10,6 +10,7 @@ fn fixture() -> (DriverConfig, MemoryCaptureRequest, CheckpointManifest) {
         size: 1,
     };
     let cfg = DriverConfig {
+        desktop_rootfs_sha256: None,
         native_volumes: None,
         volume_snapshots: None,
         installation_id: manifest.source.installation,

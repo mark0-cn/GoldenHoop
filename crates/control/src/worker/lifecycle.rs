@@ -911,6 +911,7 @@ mod tests {
                 network_options: None,
                 credentials: None,
                 network_tasks: Mutex::new(HashMap::new()),
+                desktop_streams: Default::default(),
             };
             assert_eq!(
                 worker.reconcile(id).await.unwrap_err().code,

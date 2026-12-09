@@ -12,6 +12,7 @@ fn fixture(directory: &Path) -> (DriverConfig, RootfsProbe) {
         size,
     };
     let cfg = DriverConfig {
+        desktop_rootfs_sha256: None,
         native_volumes: None,
         volume_snapshots: None,
         installation_id: Uuid::new_v4(),

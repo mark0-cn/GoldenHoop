@@ -1,6 +1,14 @@
 use super::*;
 
 async fn ready(store: &Store, src: Uuid) -> (Uuid, Execution) {
+    ready_with_profile(store, src, &profile()).await
+}
+
+pub(super) async fn ready_with_profile(
+    store: &Store,
+    src: Uuid,
+    profile: &RuntimeProfile,
+) -> (Uuid, Execution) {
     let mut old = store
         .create_execution(src, &CommandSpec::new(["retained"]), "retained")
         .await
@@ -22,14 +30,14 @@ async fn ready(store: &Store, src: Uuid) -> (Uuid, Execution) {
         .await
         .unwrap();
     let created = store
-        .create_snapshot(&profile(), src, &intent(), "capture")
+        .create_snapshot(profile, src, &intent(), "capture")
         .await
         .unwrap();
     let id = created.snapshot.id;
     let original = store.sandbox(src).await.unwrap();
     let handle = original.handle.unwrap();
     store.begin_snapshot_capture(id, &handle).await.unwrap();
-    let manifest:SnapshotManifest=serde_json::from_value(json!({"format_version":1,"id":id,"source_sandbox_id":src,"kind":"memory_and_disk","driver":profile().id,"architecture":"x86_64","image_digest":original.sandbox.image,"objects":{"state":format!("sha256:{}","a".repeat(64)),"memory":format!("sha256:{}","b".repeat(64)),"disk":format!("sha256:{}","c".repeat(64))},"runtime_version":"synthetic","created_at":created.snapshot.created_at})).unwrap();
+    let manifest:SnapshotManifest=serde_json::from_value(json!({"format_version":1,"id":id,"source_sandbox_id":src,"kind":"memory_and_disk","driver":profile.id,"architecture":"x86_64","image_digest":original.sandbox.image,"objects":{"state":format!("sha256:{}","a".repeat(64)),"memory":format!("sha256:{}","b".repeat(64)),"disk":format!("sha256:{}","c".repeat(64))},"runtime_version":"synthetic","created_at":created.snapshot.created_at})).unwrap();
     store
         .snapshot_capture_ready(
             id,

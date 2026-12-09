@@ -21,7 +21,8 @@ from ._code_sync import CodeClientMixin
 from ._protocol import CreateIsolatedSession
 from ._isolated import check_scope, check_isolated_created
 from ._network import policy_state, policy_request, policy_change
-from . import _credentials, _snapshots
+from . import _credentials, _desktop, _snapshots
+from . import _desktop_actions as _actions
 from ._protocol import CreateSnapshot, RestoreSnapshot
 from ._template_clients import TemplateClientMixin
 from . import _batches, _pools
@@ -85,6 +86,85 @@ class Client(CodeClientMixin, TemplateClientMixin):
 
     def profiles(self) -> list[Json]:
         return self._request("GET", "v1/profiles")
+
+    def workspace_desktop(self, workspace_id: str) -> _desktop.WorkspaceDesktop:
+        """Look up the current desktop binding after a restore, without opening a connection."""
+        wid = _desktop.resource_id(workspace_id)
+        return _desktop.record(self._request("GET", f"v1/workspaces/{wid}/desktop"), wid)
+
+    def workspace_desktop_state(self, workspace_id: str) -> _desktop.DesktopLifecycleState:
+        """Inspect a workspace while it is active, hibernating, hibernated or restoring."""
+        wid = _desktop.resource_id(workspace_id)
+        return _desktop.lifecycle(self._request("GET", f"v1/workspaces/{wid}/desktop-state"), wid)
+
+    def hibernate_workspace(self, workspace_id: str, generation: int) -> _desktop.DesktopLifecycleState:
+        """Capture this generation. Poll workspace_desktop_state until hibernated."""
+        wid = _desktop.resource_id(workspace_id)
+        path = _desktop.lifecycle_path(wid, generation, "hibernate")
+        return _desktop.lifecycle(self._request("POST", path), wid, generation)
+
+    def resume_workspace(self, workspace_id: str, generation: int) -> _desktop.DesktopLifecycleState:
+        """Resume the same target across retries; requires an installation-wide Write grant."""
+        wid = _desktop.resource_id(workspace_id)
+        path = _desktop.lifecycle_path(wid, generation, "resume")
+        return _desktop.lifecycle(self._request("POST", path), wid, generation, resume=True)
+
+    def discard_workspace(self, workspace_id: str, generation: int) -> _desktop.DesktopLifecycleState:
+        """Permanently discard a hibernated generation. Poll until discarded to confirm cleanup."""
+        wid = _desktop.resource_id(workspace_id)
+        path = _desktop.lifecycle_path(wid, generation, "discard")
+        return _desktop.discard_result(self._request("POST", path), wid, generation)
+
+    def start_desktop_service(self, sandbox_id: str, timeout_seconds: int, key: str) -> Json:
+        """Start the guest desktop helper. Keep the key; admission alone does not mean ready."""
+        sid = _desktop.resource_id(sandbox_id)
+        sandbox = self.sandbox(sid)
+        return self.start(sid, _actions.service(sandbox, timeout_seconds), key)
+
+    def enroll_workspace_desktop(self, sandbox_id: str) -> _desktop.WorkspaceDesktop:
+        """Register the original workspace after the worker verifies its image and live display."""
+        sid = _desktop.resource_id(sandbox_id)
+        result = _desktop.record(self._request("POST", f"v1/sandboxes/{sid}/desktop"), sid)
+        if result["sandbox_id"] != sid or result["generation"] != 1:
+            raise ProtocolError("desktop enrollment identity mismatch")
+        return result
+
+    def _desktop_action(self, desktop: _desktop.WorkspaceDesktop, args: list[str], key: str, limit: int = 4096) -> bytes:
+        expected = _desktop.expected_binding(desktop)
+        if expected != self.workspace_desktop(expected["workspace_id"]):
+            raise ProtocolError("desktop binding is no longer current")
+        result = self.run(expected["sandbox_id"], _actions.command(args, limit=limit), key)
+        return _actions.output(result)
+
+    def desktop_screenshot(self, desktop: _desktop.WorkspaceDesktop, key: str) -> bytes:
+        """Return a PNG of this desktop; the bytes are retained as command stdout."""
+        return _actions.png(self._desktop_action(desktop, ["screenshot"], key, _actions.FRAME_LIMIT))
+
+    def desktop_key(self, desktop: _desktop.WorkspaceDesktop, chord: str, key: str) -> None:
+        """Press a key or chord, for example ctrl+End. Reuse key on retry."""
+        self._desktop_action(desktop, _actions.key_args(chord), key)
+
+    def desktop_type(self, desktop: _desktop.WorkspaceDesktop, text: str, key: str) -> None:
+        """Type a single line in the focused guest window without interpreting it as a command."""
+        self._desktop_action(desktop, _actions.type_args(text), key)
+
+    def desktop_click(self, desktop: _desktop.WorkspaceDesktop, x: int, y: int, button: int, key: str) -> None:
+        """Click a pixel of the 1024×768 guest display with button 1, 2 or 3."""
+        self._desktop_action(desktop, _actions.click_args(x, y, button), key)
+
+    def desktop_launch(self, desktop: _desktop.WorkspaceDesktop, app: str, key: str) -> None:
+        """Launch mousepad or xterm inside this desktop."""
+        self._desktop_action(desktop, _actions.app_args(app), key)
+
+    def desktop_viewer_link(self, desktop: _desktop.WorkspaceDesktop) -> _desktop.DesktopViewerLink:
+        """Request a one-time browser link after verifying the sandbox and generation.
+
+        Requires Read and Execute on both IDs. Pass the result's .url to the browser.
+        """
+        expected = _desktop.expected_binding(desktop)
+        path = _desktop.ticket_path(expected, self.workspace_desktop(expected["workspace_id"]))
+        value = self._request("POST", path + "/tickets")
+        return _desktop.viewer_link(self._http.base_url, path, value, self._http.headers["authorization"])
 
     def create_snapshot(self, sandbox_id: str, request: CreateSnapshot | Json, key: str) -> Json:
         sid, request = identity(sandbox_id), _snapshots.request(request)

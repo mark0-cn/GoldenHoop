@@ -53,3 +53,26 @@ Verify original VM recovery and eventual collection with real KVM. Unit,
 component and private-manager tests do not establish a public or installed
 capability. See the [retained stage](verification.md#retained-acceptance-by-milestone)
 and the [targeted Firecracker workflows](../../.github/workflows).
+
+### Does a desktop survive the checkpoint?
+
+The `desktop-continuation` check starts a separate `microvm-desktop` guest
+and uses two ordinary executions. One owns the X display and an editor with
+unsaved text. The other prints a random value held in memory and records
+each start on disk. After the source VM is collected, the check reconnects
+to the restored executions: it reads and edits the same window, compares the
+in-memory value, and checks that the start was recorded only once.
+
+Inspect the job's `firecracker-desktop` artifact for its result, observations
+and final cleanup. A successful command-only `memory-public` job does not
+test these GUI operations. On an opted-in installation a browser can attach
+through the [authenticated desktop gateway](../control.md). The guest has no
+NIC: the worker connects to the specific VMM's Unix socket, guest-init checks
+the current generation and relays only to the local display. VNC does not
+listen on a host TCP port.
+
+The two-cycle desktop case checks three generations of one workspace. It
+compares browser input with the live GTK buffer and X11 pointer, races the
+Rust and Python clients' hibernate/resume requests, and checks for one new VM
+per generation. A link or PNG from a simulated display is not a substitute for
+this KVM result. See [SDK usage](../clients.md) for the public calls.

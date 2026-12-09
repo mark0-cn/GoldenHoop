@@ -35,7 +35,29 @@ pub struct RuntimeSetup {
 }
 
 #[async_trait]
+pub(super) trait DesktopBackend: Send + Sync {
+    async fn connect_desktop(
+        &self,
+        handle: &RuntimeHandle,
+    ) -> Result<Box<dyn crate::desktop_relay::DesktopIo>, ApiError>;
+}
+
+#[cfg(target_os = "linux")]
+#[async_trait]
+impl DesktopBackend for goldenhoop_firecracker::lifecycle::FirecrackerDriver {
+    async fn connect_desktop(
+        &self,
+        handle: &RuntimeHandle,
+    ) -> Result<Box<dyn crate::desktop_relay::DesktopIo>, ApiError> {
+        Ok(Box::new(self.open_desktop(handle).await?))
+    }
+}
+
+#[async_trait]
 pub(super) trait WorkerDriver: SandboxRuntime {
+    fn desktop_backend(&self) -> Option<&dyn DesktopBackend> {
+        None
+    }
     fn validate_warm_template(&self, _request: &CreateSandbox) -> Result<(), ApiError> {
         Err(ApiError::new(
             ErrorCode::UnsupportedCapability,
@@ -218,6 +240,9 @@ impl WorkerDriver for goldenhoop_kubernetes::KubernetesFirecrackerDriver {
 #[cfg(target_os = "linux")]
 #[async_trait]
 impl WorkerDriver for goldenhoop_firecracker::lifecycle::FirecrackerDriver {
+    fn desktop_backend(&self) -> Option<&dyn DesktopBackend> {
+        Some(self)
+    }
     async fn observe_initial_boot_closure(
         &self,
         sandbox: &Sandbox,

@@ -12,6 +12,9 @@ use tokio::io::{
 };
 
 pub const HOST_CID: u32 = 2;
+/// Fixed reserved port for the optional desktop PID1 bridge.
+pub const DESKTOP_PORT: u32 = 54;
+pub const DESKTOP_READY: &[u8] = b"GHD1 OK\n";
 pub const MAX_AGENT_FRAME: usize = 24 * 1024 * 1024;
 
 /// A nonblocking stream socket. The caller authenticates its domain/peer before

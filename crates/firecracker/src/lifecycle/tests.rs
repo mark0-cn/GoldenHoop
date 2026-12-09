@@ -78,6 +78,7 @@ fn oversized_unix_endpoints_are_rejected_before_directory_creation() {
         size: 1,
     };
     let cfg = DriverConfig {
+        desktop_rootfs_sha256: None,
         native_volumes: None,
         volume_snapshots: None,
         installation_id: Uuid::new_v4(),

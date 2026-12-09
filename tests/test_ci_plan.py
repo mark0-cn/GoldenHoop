@@ -39,6 +39,16 @@ class RoutingTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIn("host-release", {row["id"] for row in self.plan(path)})
 
+    def test_desktop_requires_its_own_guest_only_on_affected_paths(self):
+        for path in ("tests/firecracker_desktop_contract.py", "images/microvm/desktop/desktop.py",
+                     "crates/control/src/worker/desktop.rs", "tests/firecracker_desktop_clients.py",
+                     "scripts/install_desktop_viewer.py", "crates/client/src/desktop.rs",
+                     "images/agent/Dockerfile", "tests/firecracker_public_contract.py"):
+            with self.subTest(path=path):
+                self.assertIn("desktop-continuation", {row["id"] for row in self.plan(path)})
+        for path in ("tests/firecracker_memory_public_contract.py", "docs/choose-runtime.md"):
+            self.assertNotIn("desktop-continuation", {row["id"] for row in self.plan(path)})
+
     def test_runnable_quickstart_changes_are_compared_at_the_pr_fork(self):
         source = {path: (ROOT / path).read_text(encoding="utf-8") for path in SOURCES}
         blocks = source_blocks_from_text(source)

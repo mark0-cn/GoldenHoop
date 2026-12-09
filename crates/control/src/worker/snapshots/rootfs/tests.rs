@@ -333,6 +333,7 @@ impl Context {
             network_options: None,
             credentials: None,
             network_tasks: Mutex::new(HashMap::new()),
+            desktop_streams: Default::default(),
         })
     }
 }

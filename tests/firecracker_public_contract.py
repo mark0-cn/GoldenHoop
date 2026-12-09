@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import time
 import traceback
@@ -24,9 +25,13 @@ def recovery_program(nonce, workspace='/workspace'):
 
 
 def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_contract=False,
-          rootfs_contract=False, inspector_image=None, inspector_owner=None, task_contract=False):
+          rootfs_contract=False, inspector_image=None, inspector_owner=None, task_contract=False,
+          desktop_contract=False):
+    memory_enabled = memory_contract or desktop_contract
     report = {'result': 'failed', 'cleanup': 'unknown', 'cases': [], 'observations': {},
               'scope': 'basic native public lifecycle only; full M4 remains unaccepted'}
+    if desktop_contract:
+        report['scope'] = 'public memory-and-disk continuation of a guest-local graphical desktop and a concurrent ordinary command'
     database = fixture / 'public.db'
     token = uuid.uuid4().hex + uuid.uuid4().hex
     env = dict(os.environ, GOLDENHOOP_API_TOKEN=token,
@@ -42,6 +47,12 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
     artifact_id = None
     manager = None
     memory_snapshots = []
+    if desktop_contract:
+        # The viewer requires a concrete exact Origin; leave discovery on port 0
+        # for other suites. A bind collision fails startup rather than changing origin.
+        with socket.socket() as reservation:
+            reservation.bind(('127.0.0.1', 0))
+            desktop_address = f'127.0.0.1:{reservation.getsockname()[1]}'
 
     def event_lines(name, event):
         values = []
@@ -51,7 +62,7 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
                     value = json.loads(line)
                 except ValueError:
                     continue
-                if value.get('event') == event:
+                if isinstance(value, dict) and value.get('event') == event:
                     values.append(value)
         return values
 
@@ -61,17 +72,24 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
         before = len(event_lines(name, event))
         args = [str(control), '--database', str(database), name]
         if name == 'api':
-            args += ['--bind', '127.0.0.1:0', '--token', token]
+            args += ['--bind', desktop_address if desktop_contract else '127.0.0.1:0']
+            if desktop_contract:
+                args += ['--desktop-origin', 'http://' + desktop_address]
+            else:
+                args += ['--token', token]
         else:
             args += ['--runtime', 'firecracker', '--firecracker-config', str(config),
                      '--artifact-root', str(fixture / 'public-artifacts')]
         process_env = env
+        if name == 'api' and desktop_contract:
+            process_env = dict(env, GOLDENHOOP_DESKTOP_ORIGIN='http://' + desktop_address,
+                               GOLDENHOOP_DESKTOP_ASSETS=os.environ['GH_DESKTOP_ASSETS'])
         if name == 'worker' and task_contract:
             process_env = dict(env, GOLDENHOOP_TRACE_EXECUTION_DISPATCH='1')
         with logs[name].open('ab') as output:
             processes[name] = subprocess.Popen(args, stdin=subprocess.DEVNULL,
                                                stdout=output, stderr=subprocess.STDOUT, env=process_env)
-        until = time.monotonic() + (720 if memory_contract or rootfs_contract else 180)
+        until = time.monotonic() + (720 if memory_enabled or rootfs_contract else 180)
         while len(event_lines(name, event)) <= before:
             assert processes[name].poll() is None, f'public {name} exited before readiness'
             assert time.monotonic() < until, f'public {name} readiness deadline'
@@ -128,8 +146,14 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
                'max_resources': {'cpu_millis': 2000, 'memory_bytes': 512 * 1024**2, 'pids': 256},
                'capacity': {'cpu_millis': 2000, 'memory_bytes': 2 * 1024**3, 'max_vms': 2},
                'max_ttl_seconds': 300}
-        if memory_contract:
-            cfg['checkpoints'] = {'max_bytes': 4 * 1024**3, 'max_checkpoints': 2}
+        if memory_enabled:
+            # A restored desktop reserves two 2 GiB disks and the capture's
+            # staging and immutable copies of guest RAM and VMM state.
+            cfg['checkpoints'] = {'max_bytes': (11 if desktop_contract else 4) * 1024**3,
+                                  'max_checkpoints': 2}
+        if desktop_contract:
+            cfg['max_ttl_seconds'] = 1200
+            cfg['desktop_rootfs_sha256'] = boot['rootfs']['sha256']
         if rootfs_contract:
             from firecracker_rootfs_producer_contract import policy
             cfg['rootfs'] = policy(inspector_image, inspector_owner, boot['rootfs']['size'], inspector_parent=True)
@@ -143,7 +167,7 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
         assert len(profiles) == 1 and profiles[0]['id'] == 'local-firecracker', profiles
         assert profiles[0]['availability'] == 'available', profiles
         expected = {'commands', 'files', 'pause', 'network_isolation', 'artifacts'}
-        if memory_contract:
+        if memory_enabled:
             expected.add('memory_snapshot')
         if rootfs_contract:
             expected.add('rootfs_snapshot')
@@ -157,6 +181,11 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
             exercise(client, endpoint, token, cli, native, config, fixture, root,
                      manager, start, stop, report, sandboxes, memory_snapshots)
             report['scope'] = 'actual native public rootfs capture, two independent targets, content GC and same-generation recovery; full M4-M6 remain unaccepted'
+            report['result'] = 'passed'
+            return report
+        if desktop_contract:
+            from firecracker_desktop_contract import exercise
+            exercise(client, endpoint, token, cfg, complete, terminate, record, manager, report, sandboxes, memory_snapshots)
             report['result'] = 'passed'
             return report
         if memory_contract:
@@ -313,9 +342,21 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
             # admission fails before the public rootfs exercise can begin.
             report['observations']['rootfs_probe_receipts'] = [
                 json.loads(path.read_bytes()) for path in sorted((root/'rootfs-probes').glob('*.json'))]
-        if (memory_contract or rootfs_contract) and client:
+        if (memory_enabled or rootfs_contract) and client:
             # Use public desired state while the worker is still alive. This
             # also closes an admitted target that never acquired a VM journal.
+            if desktop_contract and report['result'] != 'passed' and sandboxes:
+                try:
+                    from firecracker_desktop_contract import failure_cleanup
+                    wid = report['observations']['desktop']['source']
+                    assert sandboxes[0] == wid
+                    evidence = report['observations']['desktop_failure_cleanup'] = {}
+                    failure_cleanup(client,wid,endpoint,token,database,root,sandboxes,memory_snapshots,evidence)
+                except ApiError as error:
+                    if error.status != 404 or memory_snapshots:  # enrollment may not have happened
+                        cleanup_errors.append(f'desktop cleanup: {error.code}')
+                except Exception as error:
+                    cleanup_errors.append(f'desktop cleanup: {type(error).__name__}')
             for sid in sandboxes:
                 try:
                     terminate(sid)
@@ -328,6 +369,23 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
                     assert value['state'] == 'collected' and value['cleanup'] == 'complete', value
                 except Exception as error:
                     collection_attempt_errors.append(f'public snapshot collection: {type(error).__name__}: {error}')
+            if desktop_contract:
+                # Record the public result before shutting down the control plane.
+                # Manager teardown can remove native objects even if this API still
+                # reports unknown; it cannot supply the missing public receipt.
+                public_gc = report['observations']['desktop_public_collection'] = []
+                for kind, read, ids, state in [('sandbox', client.sandbox, sandboxes, 'terminated'),
+                                               ('snapshot', client.snapshot, memory_snapshots, 'collected')]:
+                    for identity in ids:
+                        receipt = {'kind':kind, 'id':identity}
+                        public_gc.append(receipt)
+                        try:
+                            value = read(identity)
+                            receipt.update(state=value['state'], cleanup=value['cleanup'])
+                            assert value['id'] == identity and (value['state'],value['cleanup']) == (state,'complete'), receipt
+                        except Exception as error:
+                            receipt['error'] = type(error).__name__
+                            cleanup_errors.append(f'public collection unconfirmed: {receipt}')
         for name in ['worker', 'api']:
             try:
                 stop(name)
@@ -392,7 +450,7 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
                         for process in after['processes'].values()),after
                 except Exception as error:
                     cleanup_errors.append(f'final drain observation: {type(error).__name__}: {error}')
-        if memory_contract and manager:
+        if memory_enabled and manager:
             # Shutdown aborts client calls, drains capture producers and collects
             # every native generation. Re-inventory afterward: an interrupted
             # probe may have published a journal after the earlier inventory.
@@ -427,6 +485,11 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
                     cleanup_errors.append(f'final checkpoint collection: {type(error).__name__}: {error}')
             report['observations']['records_after_final_drain'] = final_records
             report['observations']['checkpoints_after_final_collection'] = captures
+            if desktop_contract and report['result'] == 'passed':
+                proof = report['observations']['desktop']['memory_capability_probe']
+                expected_captures = set(memory_snapshots) | {proof['capture']}
+                if {item['capture'] for item in captures} != expected_captures:
+                    cleanup_errors.append('missing or unexpected desktop checkpoint collection receipt')
         if collection_attempt_errors:
             report['collection_attempt_errors']=collection_attempt_errors
         if rootfs_contract and manager:
@@ -440,8 +503,27 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
                     report['observations']['rootfs_remaining_provider_resources'] = observe_owned(manager.cfg)
                 except Exception as observation_error:
                     report['observations']['rootfs_provider_observation_error'] = str(observation_error)
-        report['observations']['service_log_tails'] = {name: path.read_text(errors='replace')[-5000:]
-                                                       for name, path in logs.items() if path.exists()}
+        if desktop_contract:
+            # Relay records use host wall time so an early close can be compared
+            # with attach, guest observation and the test's own grant revocation.
+            # Never copy raw logs, peer close text, URLs or frame contents.
+            closures = []
+            wid = report['observations'].get('desktop', {}).get('source')
+            reasons = {'authorization_rejected', 'authorization_timeout', 'read_eof', 'peer_close',
+                       'peer_reset', 'protocol_error', 'read_error', 'read_timeout', 'write_error',
+                       'write_timeout', 'rate_limit', 'idle', 'snapshot_drain'}
+            for service, hop in [('api', 'api_worker'), ('worker', 'worker_guest')]:
+                for row in event_lines(service, 'desktop_relay_closed'):
+                    if (not wid or row.get('workspace_id') != wid or row.get('hop') != hop
+                            or row.get('direction') not in {'client_to_backend', 'backend_to_client', 'session'}
+                            or row.get('reason') not in reasons or type(row.get('generation')) is not int
+                            or type(row.get('at_unix_ms')) is not int):
+                        continue
+                    closures.append({k:row[k] for k in ('hop','generation','direction','reason','at_unix_ms')})
+            report['observations']['desktop_relay_closures'] = sorted(closures, key=lambda r:r['at_unix_ms'])
+        else:
+            report['observations']['service_log_tails'] = {name: path.read_text(errors='replace')[-5000:]
+                                                           for name, path in logs.items() if path.exists()}
         report['cleanup'] = 'complete' if not cleanup_errors else 'unknown'
         if cleanup_errors:
             report['cleanup_errors'] = cleanup_errors
