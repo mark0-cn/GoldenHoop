@@ -86,6 +86,58 @@ pub fn desktop_asset_routes(path: &std::path::Path) -> std::io::Result<Router> {
     ))
 }
 
+/// Enable the administrator's local launch page only for an installation that pins
+/// a desktop image. The public defaults contain no grant or instance credentials.
+pub fn desktop_portal_routes(image: &str) -> std::io::Result<Router> {
+    if !image.strip_prefix("sha256:").is_some_and(|s| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }) {
+        return Err(std::io::Error::other(
+            "desktop image must be a lowercase sha256 digest",
+        ));
+    }
+    let image = image.to_owned();
+    Ok(Router::new()
+        .route(
+            "/desktop/",
+            get(|| async {
+                asset(
+                    "text/html; charset=utf-8",
+                    include_str!("desktop_portal.html"),
+                )
+            }),
+        )
+        .route(
+            "/desktop/app.js",
+            get(|| async {
+                asset(
+                    "application/javascript; charset=utf-8",
+                    include_str!("desktop_portal.js"),
+                )
+            }),
+        )
+        .route(
+            "/desktop/app.css",
+            get(|| async {
+                asset(
+                    "text/css; charset=utf-8",
+                    include_str!("desktop_portal.css"),
+                )
+            }),
+        )
+        .route(
+            "/desktop/defaults.json",
+            get(move || async move {
+                (
+                    [(header::CACHE_CONTROL, "no-store")],
+                    axum::Json(serde_json::json!({ "image": image })),
+                )
+            }),
+        ))
+}
+
 fn asset(media_type: &'static str, body: &'static str) -> Response {
     let mut response = body.into_response();
     let h = response.headers_mut();

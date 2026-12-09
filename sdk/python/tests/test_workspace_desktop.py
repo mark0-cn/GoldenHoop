@@ -8,6 +8,39 @@ from goldenhoop import ApiError, AsyncClient, Client, ProtocolError, desktop_soc
 
 
 class WorkspaceDesktopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_create_recovers_hibernated_workspace_without_another_service(self):
+        sid, op = str(uuid4()), str(uuid4())
+        image = "sha256:" + "d" * 64
+        seen = []
+        def handler(req):
+            seen.append((req.method, req.url.path))
+            if req.url.path == "/desktop/defaults.json":
+                return httpx.Response(200, json={"image": image})
+            if req.url.path == "/v1/sandboxes":
+                self.assertEqual(req.headers["Idempotency-Key"], "recover-desktop-1")
+                return httpx.Response(200, json={"sandbox":{"id":sid,"profile":"local-firecracker","image":image},
+                                                "operation":{"id":op,"resource_id":sid}})
+            if req.url.path == "/v1/operations/" + op:
+                return httpx.Response(200, json={"id":op,"resource_id":sid,"state":"succeeded"})
+            if req.url.path == f"/v1/workspaces/{sid}/desktop-state":
+                return httpx.Response(200, json={"workspace_id":sid,"sandbox_id":sid,"generation":1,"phase":"hibernated"})
+            self.fail(f"unexpected call: {req.method} {req.url.path}")
+        for asynchronous in (False, True):
+            kind = "AsyncClient" if asynchronous else "Client"
+            with patch.object(httpx, kind, partial(getattr(httpx, kind), transport=httpx.MockTransport(handler))):
+                client = (AsyncClient if asynchronous else Client)("http://127.0.0.1/", "a" * 32)
+            try:
+                result = client.create_workspace_desktop("recover-desktop-1")
+                if asynchronous:
+                    result = await result
+                self.assertEqual(result["phase"], "hibernated")
+                self.assertEqual(len(seen), 4)
+                seen.clear()
+            finally:
+                if asynchronous:
+                    await client.close()
+                else:
+                    client.close()
     async def test_sync_and_async_client_validate_the_same_binding(self):
         workspace, first, next_id = (str(uuid4()) for _ in range(3))
         token = "desktop-test-token-0123456789abcdef"

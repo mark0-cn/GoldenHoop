@@ -14,6 +14,8 @@ import tempfile
 import zipfile
 
 MAX_BYTES = 1024**3  # The largest receipts are compressed distribution packages.
+INSTALLER_LIMITS = {"goldenhoop-desktop-candidate": 2**31 + 1024**2,
+                    "goldenhoop-installers-candidate": 2**32 + 1024**2}
 COMPONENT = re.compile(r"[a-zA-Z0-9_.+@-]+")
 
 
@@ -26,7 +28,7 @@ def validate_artifact(item, run_id):
     if (not valid_component(item["name"]) or item["expired"] is not False
             or item["workflow_run"]["id"] != int(run_id)
             or not re.fullmatch(r"sha256:[0-9a-f]{64}", item["digest"] or "")
-            or not 0 < item["size_in_bytes"] <= MAX_BYTES):
+            or not 0 < item["size_in_bytes"] <= INSTALLER_LIMITS.get(item["name"], MAX_BYTES)):
         raise ValueError(f"invalid metadata for selected artifact {item['id']}")
 
 
@@ -50,7 +52,7 @@ def selected_artifacts(metadata, ids, run_id):
     return items
 
 
-def extract(archive, target):
+def extract(archive, target, *, max_bytes=MAX_BYTES):
     seen, unpacked = set(), 0
     for member in archive.infolist():
         name = member.orig_filename.removesuffix("/")
@@ -61,7 +63,7 @@ def extract(archive, target):
             raise ValueError(f"unsafe or duplicate ZIP entry: {name!r}")
         seen.add(name.casefold())
         unpacked += member.file_size
-        if unpacked > MAX_BYTES or len(seen) > 4096:
+        if unpacked > max_bytes or len(seen) > 4096:
             raise ValueError("artifact contents exceed receipt limits")
         dest = target.joinpath(*parts)
         if member.is_dir():
@@ -77,14 +79,14 @@ def extract(archive, target):
 def download_archive(item, repo, tmp, target, timeout=240):
     with tempfile.TemporaryFile(dir=tmp) as blob:
         subprocess.run(["gh", "api", f"repos/{repo}/actions/artifacts/{item['id']}/zip"],
-                       check=True, stdout=blob, timeout=timeout)
+                       check=True, stdout=blob, timeout=max(timeout, 1200) if item["name"] in INSTALLER_LIMITS else timeout)
         if blob.tell() != item["size_in_bytes"]:
             raise ValueError(f"{item['name']}: ZIP size differs")
         blob.seek(0)
         if "sha256:" + hashlib.file_digest(blob, "sha256").hexdigest() != item["digest"]:
             raise ValueError(f"{item['name']}: ZIP digest differs")
         with zipfile.ZipFile(blob) as archive:
-            extract(archive, target)
+            extract(archive, target, max_bytes=INSTALLER_LIMITS.get(item["name"], MAX_BYTES))
 
 
 def fetch_fixture(target, repo, run_id, artifact_id):

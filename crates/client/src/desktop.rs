@@ -1,5 +1,6 @@
 use super::*;
 mod actions;
+mod create;
 
 /// A single-use browser link for this desktop generation. Pass it directly to
 /// your browser; the fragment contains a short-lived secret. Debug omits the URL.

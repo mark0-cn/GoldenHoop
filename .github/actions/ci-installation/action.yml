@@ -198,6 +198,8 @@ runs:
         umask 022
         scratch="$GH_KUBE_SCRATCH"
         install -m 0644 LICENSE "$scratch/pack/LICENSE"
+        install -m 0755 packaging/installer/cluster.py "$scratch/pack/bin/goldenhoop-cluster.py"
+        install -m 0755 packaging/installer/cluster_service.py "$scratch/pack/bin/goldenhoop-cluster-service.py"
         install -m 0644 images/agent/Dockerfile "$scratch/pack/config/agent.dockerfile"
         install -m 0644 images/microvm/guest.json "$scratch/pack/config/microvm-guest.json"
         install -m 0644 packaging/systemd/goldenhoop-firecracker@.service "$scratch/pack/config/firecracker-instance.service"

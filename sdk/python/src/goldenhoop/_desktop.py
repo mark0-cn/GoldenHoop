@@ -4,7 +4,17 @@ from typing import Literal, TypedDict
 
 import httpx
 
-from ._protocol import ProtocolError, identity
+from ._protocol import CreateSandbox, ProtocolError, identity
+
+
+def sandbox_request(defaults: object) -> CreateSandbox:
+    image = defaults.get("image") if isinstance(defaults, dict) else None
+    if (not isinstance(image, str) or not image.startswith("sha256:")
+            or len(image) != 71 or any(c not in "0123456789abcdef" for c in image[7:])):
+        raise ProtocolError("installation has no verified desktop image")
+    return CreateSandbox("local-firecracker", image, ttl_seconds=1200,
+                         resources={"cpu_millis": 1000, "memory_bytes": 536870912, "pids": 256},
+                         required_capabilities=["commands", "files", "memory_snapshot", "network_isolation"])
 
 
 class WorkspaceDesktop(TypedDict):

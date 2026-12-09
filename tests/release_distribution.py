@@ -86,14 +86,14 @@ def wheel(version):
 
 def distribution_format(workspace):
     value = workspace.get("metadata", {}).get("goldenhoop", {}).get("distribution", 1)
-    require(type(value) is int and value in (1, 2, 3), "unsupported release distribution format")
+    require(type(value) is int and value in (1, 2, 3, 4), "unsupported release distribution format")
     return value
 
 
 def files(version, schema):
-    require(schema in (2, 3), "unsupported distribution asset set")
+    require(schema in (2, 3, 4), "unsupported distribution asset set")
     sdk_and_agent = {IMAGE, IMAGE_SBOM, BUILD_SBOM, wheel(version), *(f"{p}-{version}.crate" for p in SDK_CRATES)}
-    return sdk_and_agent | ({SERVER_IMAGE, SERVER_SBOM, *DEPLOY_FILES} if schema == 3 else set())
+    return sdk_and_agent | ({SERVER_IMAGE, SERVER_SBOM, *DEPLOY_FILES} if schema >= 3 else set())
 
 
 def build_sbom(repo, revision):
@@ -146,7 +146,7 @@ def read_receipt(path, version, revision, run_id, attempt, host_sha, schema, rep
         asset = path / name
         require(asset.is_file() and not asset.is_symlink() and 0 < asset.stat().st_size <= 512 * 1024**2
                 and data["files"][name] == disk_sha(asset), f"distribution file changed: {name}")
-    if schema == 3:
+    if schema >= 3:
         server = data["server"]
         require(server["smoke"] == "passed" and server["cleanup"] == "complete"
                 and CONTENT_ID.fullmatch(server["image_id"]) and server["image_id"] != data["image_id"],
@@ -164,7 +164,7 @@ def read_receipt(path, version, revision, run_id, attempt, host_sha, schema, rep
             tag = f"goldenhoop-host-install-{role}:{run_id}-{attempt}"
             with (path / filename).open("rb") as stream:
                 require(archive_config(stream, tag, labels) == image_id, f"accepted {role} image identity differs")
-    for name in (IMAGE_SBOM, BUILD_SBOM, *((SERVER_SBOM,) if schema == 3 else ())):
+    for name in (IMAGE_SBOM, BUILD_SBOM, *((SERVER_SBOM,) if schema >= 3 else ())):
         sbom = json.loads((path / name).read_bytes())
         require(sbom["spdxVersion"] == "SPDX-2.3" and sbom["packages"], f"empty SPDX package inventory: {name}")
     return data
@@ -192,7 +192,7 @@ def download_previous(baseline, destination):
         return file
 
     release = json.loads(download("GOLDENHOOP-RELEASE.json", baseline["manifest_sha256"], 64 * 1024).read_bytes())
-    require(release["format"] in (2, 3) and release["version"] == version
+    require(release["format"] in (2, 3, 4) and release["version"] == version
             and release["source_commit"] == baseline["source_commit"]
             and release["repository"] == "mark0-cn/GoldenHoop", "previous release identity differs")
     for name in (wheel(version), *(f"{package}-{version}.crate" for package in SDK_CRATES)):
@@ -414,7 +414,7 @@ def main():
     workspace = tomllib.loads((repo / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
     version = workspace["package"]["version"]
     schema = distribution_format(workspace)
-    require(schema == 3, "the container build requires the server distribution format")
+    require(schema in (3, 4), "the container build requires the server distribution format")
     out = args.output.resolve()
     host_sha = disk_sha(args.host_archive)
     with tempfile.TemporaryDirectory(prefix="distribution-", dir=args.scratch) as work:

@@ -6,8 +6,10 @@ import subprocess
 import tempfile
 import time
 import traceback
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+from cluster_installer_roles import verify_operator_service
+from kubernetes_bundle import run_wizard
 from kubernetes_gvisor_stage import KindFixture, call, digest_file
 
 
@@ -213,6 +215,57 @@ class Contract:
         return dict(objects=found,namespace_uid=uid,node_uid=node_uid,exact_reapply=True,
                     stale_node_and_unregistered_pool_refused=True,scoped_identities_enforced=True)
 
+    def verify_wizard(self):
+        # Fresh namespaces avoid touching the separately tested manual installation objects.
+        script = self.operator.with_name('goldenhoop-cluster.py')
+        assert script.is_file()
+        receipts = {}
+        for backend in ('gvisor', 'kata', 'firecracker'):
+            namespace = 'gh-wizard-' + backend
+            uid = self.namespace(namespace, 'restricted' if backend == 'firecracker' else 'baseline')
+            scope = {'namespace': namespace, 'namespaceUid': uid}
+            if backend == 'firecracker':
+                node = self.cluster.node
+                scope.update(installation=str(uuid4()), pool='fixture', reservationImage=PINNED_FIXTURE_IMAGE,
+                             eligibleNodes={node:self.observe('node',node)['metadata']['uid']})
+            else:
+                name = 'gh-installed-' + backend
+                scope.update(installationId=str(uuid4()), runtimeClasses={name:self.observe('runtimeclass',name)['metadata']['uid']})
+                section = {'runtimeClass':name, 'guardImage':PINNED_FIXTURE_IMAGE}
+                if backend == 'gvisor':
+                    scope.update(gvisorLoopback=section, agentImage=PINNED_FIXTURE_IMAGE)
+                else:
+                    section['agent'] = {'image':PINNED_FIXTURE_IMAGE, 'guestTaskLimit':128}
+                    scope['kataDetached'] = section
+            path = self.cluster.root / (backend + '-wizard-scope.json')
+            path.write_text(json.dumps(scope), encoding='utf-8')
+            node = self.cluster.node
+            roles = {}
+            for role in (("node",) if backend == "firecracker" else ("node","operator")):
+                observation = {}
+                def check_component(folder, result):
+                    comp = result["component"]
+                    assert comp["staged_on_installer_host"] and not comp["service_started"]
+                    prog = folder / "component" / comp["binary"]
+                    assert digest_file(prog) == comp["sha256"]
+                    subprocess.run([str(prog), "--help"], check=True, stdout=subprocess.DEVNULL)
+                    if role == "operator":
+                        observation.update(verify_operator_service(script, folder, self.cluster.kubeconfig, self.cluster.context))
+                placed = run_wizard(script, backend, path, self.cluster.kubeconfig, self.cluster.context, role=role,
+                                    node=node if role=="node" else None, inspect_install=check_component)
+                roles[role] = {"objects":placed["objects"], "component_sha256":placed["component"]["sha256"], **observation}
+                # The role may observe original resources, never secrets; only the Pod operator may create a workload.
+                ident = UUID(scope.get("installationId") or scope["installation"]).hex
+                actor = "goldenhoop-" + ("reservations" if role=="operator" else "vm-reader" if backend=="firecracker" else "node-reader") + "-" + ident
+                self.can(namespace, actor, "get", "pods", True)
+                self.can(namespace, actor, "get", "secrets", False)
+                self.can(namespace, actor, "create", "pods", role=="operator")
+            receipt = run_wizard(script, backend, path, self.cluster.kubeconfig, self.cluster.context)
+            same = run_wizard(script, backend, path, self.cluster.kubeconfig, self.cluster.context)
+            assert same['objects'] == receipt['objects']
+            receipts[backend] = {**receipt, 'reapply_same_uids':True, 'roles':roles}
+        return {'wizard_sha256':digest_file(script), 'backends':receipts}
+
     def exercise(self):
         self.cluster.on_node('test','!','-e',OPERATOR)
         call(['docker','cp',self.operator,f'{self.cluster.node}:{OPERATOR}'],timeout=110)
@@ -221,6 +274,7 @@ class Contract:
         self.context=self.cluster.on_node('kubectl','--kubeconfig',ADMIN,'config','current-context')
         self.report['pod']=self.pod()
         self.report['firecracker']=self.firecracker()
+        self.report['packaged_wizard']=self.verify_wizard()
 
 
 def main():
@@ -236,7 +290,8 @@ def main():
     paths=('Cargo.toml','Cargo.lock','crates/kubernetes/src/bin/operator.rs','crates/kubernetes/src/install.rs',
            'crates/kubernetes/src/lib.rs','crates/kubernetes/src/rbac.rs','crates/kubernetes/src/network.rs',
            'crates/kubernetes/src/node_vm.rs','crates/kubernetes/src/admission.rs','tests/kubernetes_bundle.py',
-           'tests/kubernetes_installation_contract.py','tests/kubernetes_gvisor_stage.py')
+           'tests/kubernetes_installation_contract.py','tests/kubernetes_gvisor_stage.py',
+           'tests/cluster_installer_roles.py','packaging/installer/cluster.py')
     report=dict(scope='actual Kubernetes API installation and authorization; no runtime boot or storage provisioning',
                 checkout_base_commit=head,operator_sha256=digest_file(args.operator),result='failed',cleanup='unknown',
                 source_files_sha256={name:digest_file(REPO/name) for name in paths})

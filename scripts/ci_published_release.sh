@@ -12,7 +12,7 @@ gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$scratch" 
 
 manifest="$scratch/GOLDENHOOP-RELEASE.json"
 revision=$(jq -er --arg tag "$RELEASE_TAG" --arg version "${RELEASE_TAG#v}" --arg repo "$GITHUB_REPOSITORY" \
-  'select((.format == 2 or .format == 3) and .tag == $tag and .version == $version and .repository == $repo) | .source_commit' "$manifest")
+  'select((.format == 2 or .format == 3 or .format == 4) and .tag == $tag and .version == $version and .repository == $repo) | .source_commit' "$manifest")
 base=$(jq -er '.base_commit // .source_commit' "$manifest")
 approval=$(jq -er '.approval_commit // .base_commit // .source_commit' "$manifest")
 [[ "$revision" =~ ^[0-9a-f]{40}$ && "$base" =~ ^[0-9a-f]{40}$ && "$approval" =~ ^[0-9a-f]{40}$ ]]

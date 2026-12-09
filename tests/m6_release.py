@@ -14,17 +14,17 @@ import zipfile
 
 from m4_stage_report import GIT_SHA, SHA256, file_sha, git_hashes, require
 from m5_stage_report import RECEIPTS as M5_RECEIPTS, loaded
-from m6_stage_report import HOST, HOST_BIN, HOST_FILES, JOBS, KUBE, KUBE_BIN, KUBE_FILES, REPORTS
-from m6_stage_report import disk_sha, read_archive, verify_host
+from m6_stage_report import HOST, JOBS, KUBE, REPORTS, disk_sha, package_specs, read_archive, verify_host
 from nvidia_stage_report import REPORT as NVIDIA_REPORT, SIGNATURE as NVIDIA_SIGNATURE, needs_nvidia
 from nvidia_stage_report import unpack_evidence, verify_signature, verify_report as verify_nvidia_report
 from release_distribution import ARTIFACT as DISTRIBUTION, RECEIPT as DISTRIBUTION_RECEIPT
 from release_distribution import distribution_format, files as distribution_files, read_receipt as read_distribution
+import release_installer as installer
 
 
 STAGE = ".github/workflows/stage-acceptance.yml"
 RELEASE = ".github/workflows/release-linux.yml"
-PACKAGE_SPECS = {HOST: (HOST_FILES, HOST_BIN), KUBE: (KUBE_FILES, KUBE_BIN)}
+PACKAGE_NAMES = (HOST, KUBE)
 STAGE_ARTIFACT = "release-acceptance-report"
 STAGE_REPORT = STAGE_ARTIFACT + ".json"
 STAGE_ZIP = STAGE_ARTIFACT + ".zip"
@@ -32,9 +32,9 @@ BENCHMARK = "single-host-benchmark.json"
 NOTES = "RELEASE-NOTES.md"
 MANIFEST = "GOLDENHOOP-RELEASE.json"
 SUMS = "SHA256SUMS"
-ACKNOWLEDGED = {STAGE_ARTIFACT, "single-host-benchmark", *(name + "-candidate" for name in PACKAGE_SPECS)}
+ACKNOWLEDGED = {STAGE_ARTIFACT, "single-host-benchmark", *(name + "-candidate" for name in PACKAGE_NAMES)}
 DOWNLOADED = ACKNOWLEDGED - {STAGE_ARTIFACT}
-ARCHIVE_ASSETS = {name + ".tar.gz" + suffix for name in PACKAGE_SPECS for suffix in ("", ".sha256")}
+ARCHIVE_ASSETS = {name + ".tar.gz" + suffix for name in PACKAGE_NAMES for suffix in ("", ".sha256")}
 CONTENT_NAMES = {STAGE_REPORT, BENCHMARK, NOTES, *ARCHIVE_ASSETS}
 SEAL_NAMES = CONTENT_NAMES | {MANIFEST, SUMS}
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-(?:alpha|beta|rc)\.[1-9][0-9]*)?")
@@ -67,9 +67,9 @@ def stage_identity(run, repository, revision, run_id, branch=None):
     return attempt
 
 
-def stage_artifacts(items, run, revision, distribution=False):
+def stage_artifacts(items, run, revision, distribution=False, installers=False):
     result = {}
-    required = ACKNOWLEDGED | ({DISTRIBUTION} if distribution else set())
+    required = ACKNOWLEDGED | ({DISTRIBUTION} if distribution else set()) | ({installer.ARTIFACT} if installers else set())
     for item in items:
         name = item["name"]
         if name not in required:
@@ -113,7 +113,7 @@ def verify_stage_report(receipt, revision, run_id, attempt, version):
             and all(type(proof.get("verified_source_inputs")) is int and proof["verified_source_inputs"] > 0
                     for name, proof in reports.items() if name != "retained"),
             "acceptance report omits a required runtime result")
-    require(set(receipt["archives"]) == set(PACKAGE_SPECS), "acceptance report omits a required tested archive")
+    require(set(receipt["archives"]) == set(PACKAGE_NAMES), "acceptance report omits a required tested archive")
 
 
 def checkout_metadata(root, revision):
@@ -142,7 +142,8 @@ def digest_files(root, names):
     digests = {}
     for name in sorted(names):
         file = root / name
-        require(file.is_file() and not file.is_symlink() and 0 < file.stat().st_size <= 512 * 1024**2,
+        large = name.startswith(("goldenhoop-desktop-linux-amd64-", "goldenhoop-offline-linux-amd64-"))
+        require(file.is_file() and not file.is_symlink() and 0 < file.stat().st_size <= (installer.MAX if large else 512 * 1024**2),
                 f"invalid release file {name}")
         digests[name] = {"sha256": disk_sha(file), "bytes": file.stat().st_size}
     return digests
@@ -156,6 +157,8 @@ def required_assets(version, schema=1):
     content = CONTENT_NAMES | ({NVIDIA_REPORT, NVIDIA_SIGNATURE} if needs_nvidia(version) else set())
     if schema >= 2:
         content |= distribution_files(version, schema) | {DISTRIBUTION_RECEIPT}
+    if schema >= 4:
+        content |= {installer.INSTALL, *installer.names(version)}
     return content, content | {MANIFEST, SUMS}
 
 
@@ -169,7 +172,7 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
     require(bool(nvidia_packet) == needs_nvidia(version),
             "stable v1 and later require signed physical NVIDIA evidence")
     require(type(attempt) is int and attempt > 0, "invalid stage attempt")
-    require(set(index["artifacts"]) == ACKNOWLEDGED | ({DISTRIBUTION} if distro else set())
+    require(set(index["artifacts"]) == ACKNOWLEDGED | ({DISTRIBUTION} if distro else set()) | ({installer.ARTIFACT} if schema >= 4 else set())
             and all(type(row["id"]) is int and row["id"] > 0 and valid_digest(row["sha256"])
                     for row in index["artifacts"].values()), "invalid verified run index")
     report_zip = incoming / STAGE_ZIP
@@ -180,9 +183,10 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
     report = json.loads(report_raw)
     verify_stage_report(report, revision, run_id, attempt, version)
 
-    source = git_hashes(repo, revision, {member for files, _ in PACKAGE_SPECS.values() for member in files.values()})
+    specs = package_specs(schema)
+    source = git_hashes(repo, revision, {member for files, _ in specs.values() for member in files.values()})
     archives = {}
-    for name, (files, binaries) in PACKAGE_SPECS.items():
+    for name, (files, binaries) in specs.items():
         archive = read_archive(incoming, name, revision, files, binaries)
         actual = {"filename": archive.filename, "sha256": archive.sha256, "files_sha256": archive.files}
         require(actual == report["archives"][name], f"{name} differs from the archive tested in acceptance")
@@ -199,6 +203,9 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
         read_distribution(incoming / DISTRIBUTION, version, revision, run_id, attempt, archives[HOST].sha256, schema, repo)
         require(disk_sha(incoming / DISTRIBUTION / DISTRIBUTION_RECEIPT) == report.get("distribution_sha256"),
                 "distribution differs from the combined stage report")
+    if schema >= 4:
+        installer.verify(incoming, incoming / installer.ARTIFACT, version, revision, run_id, attempt,
+                         repo, expected=report["installer"])
     nvidia_raw, nvidia_sig, nvidia_summary = None, None, None
     if nvidia_packet:
         nvidia_raw, nvidia_sig = unpack_evidence(nvidia_packet)
@@ -223,6 +230,10 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
         require(disk_sha(output / DISTRIBUTION_RECEIPT) == report["distribution_sha256"],
                 "release copy differs from the accepted distribution receipt")
     write(output / STAGE_REPORT, report_raw)
+    if schema >= 4:
+        for name in (installer.INSTALL, *installer.names(version)):
+            shutil.copyfile(incoming / installer.ARTIFACT / name, output / name)
+            require(disk_sha(output / name) == report["installer"]["assets"][name], "installer changed during promotion")
     shutil.copyfile(incoming / "single-host-benchmark" / BENCHMARK, output / BENCHMARK)
     source_url = f"https://github.com/{repository}/blob/{revision}/docs"
     trailer = (f"\n\nSource: `{revision}`. [Release acceptance, attempt {attempt}]({stage_url}).\n\n"
@@ -254,7 +265,7 @@ def load_payload(root, revision, repository, manifest_sha):
             and disk_sha(file) == manifest_sha, "release manifest changed after verification")
     data = json.loads(file.read_bytes())
     version = data["version"]
-    require(type(data["format"]) is int and data["format"] in (1, 2, 3)
+    require(type(data["format"]) is int and data["format"] in (1, 2, 3, 4)
             and data["source_commit"] == revision and data["repository"] == repository
             and VERSION.fullmatch(version) and data["tag"] == "v" + version, "release identity mismatch")
     pool = data.get("nvidia_pool")
@@ -305,12 +316,12 @@ class GitHub:
                        check=True, timeout=600)
 
 
-def inspect(api, revision, run_id, incoming, index_path, distribution=False, base=None, branch=None, approval=None):
+def inspect(api, revision, run_id, incoming, index_path, distribution=False, base=None, branch=None, approval=None, installers=False):
     identity(api.repository, revision, run_id)
     run = api.request(f"actions/runs/{run_id}")
     attempt = stage_identity(run, api.repository, revision, run_id, branch)
     pages = api.request(f"actions/runs/{run_id}/artifacts?per_page=100", pages=True)
-    bindings = stage_artifacts((item for page in pages for item in page["artifacts"]), run, revision, distribution)
+    bindings = stage_artifacts((item for page in pages for item in page["artifacts"]), run, revision, distribution, installers)
     report = bindings[STAGE_ARTIFACT]
     blob = api.report_zip(report["id"])
     report_from_zip(blob, report["sha256"])
@@ -323,7 +334,7 @@ def inspect(api, revision, run_id, incoming, index_path, distribution=False, bas
         index["candidate_branch"] = branch
         index["approval_commit"] = approval
     write_json(index_path, index)
-    downloads = DOWNLOADED | ({DISTRIBUTION} if distribution else set())
+    downloads = DOWNLOADED | ({DISTRIBUTION} if distribution else set()) | ({installer.ARTIFACT} if installers else set())
     return ",".join(str(bindings[name]["id"]) for name in sorted(downloads))
 
 
@@ -454,9 +465,9 @@ def main():
                 and re.fullmatch(r"release-candidates/v[0-9a-z.-]+/[1-9][0-9]{0,19}-[1-9][0-9]{0,19}", branch),
                 "invalid release source, branch or repository")
         if args.mode == "inspect":
+            schema = distribution_format(checkout_metadata(Path.cwd().resolve(), revision))
             ids = inspect(GitHub(repo), revision, args.stage_run, args.incoming, args.index,
-                          distribution_format(checkout_metadata(Path.cwd().resolve(), revision)) >= 2,
-                          base, branch, approval)
+                          schema >= 2, base, branch, approval, installers=schema >= 4)
             print(f"download_ids={ids}")
         elif args.mode == "prepare":
             require(args.index.stat().st_size <= 64 * 1024, "stage index too large")

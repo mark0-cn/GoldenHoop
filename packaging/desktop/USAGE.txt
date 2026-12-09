@@ -1,0 +1,41 @@
+GoldenHoop on one Linux x86-64 KVM host
+
+Use the release installer to verify this archive before running its contents as
+root. This bundle uses its embedded binaries, kernel, guest disk and viewer.
+It does not download software or configure a public listener.
+
+  sudo ./install.sh --check          Verify this bundle and host; make no changes.
+  sudo ./install.sh                  Install the Firecracker desktop service.
+  sudo ./install.sh --commands-only  Install the command/file API without a desktop.
+
+Select one mode on a fresh host. The installer's combined Docker + Firecracker
+option passes a locally verified agent image ID to --both. Docker and runsc
+must already be available for that mode. Neither native-only mode uses Docker.
+
+The host needs systemd 254+, unified cgroup v2, /dev/kvm, and Python 3.10+.
+Allow space for the installed guest disk and memory checkpoints. The API listens
+on 127.0.0.1:17892. For the desktop, open http://127.0.0.1:17892/desktop/ on
+the host. From another machine, forward the same loopback port with SSH:
+  ssh -L 127.0.0.1:17892:127.0.0.1:17892 user@your-host
+The bootstrap token is in /etc/goldenhoop-desktop/token, readable only by
+root. Keep it off the command line, out of URLs and out of shared logs.
+In command-only mode use the API or SDK and the local-firecracker profile;
+the image ID is recorded under "image" in /etc/goldenhoop-desktop/firecracker.json.
+With the default SDK request, one guest gets 1 GiB of memory. The packaged
+policy budgets 2176 MiB in total for that guest, the VMM and the manager.
+Allow additional host memory for Linux and the control services.
+There is no desktop viewer, enrollment or desktop lifecycle API in that mode.
+Both modes use the same packaged guest image; command-only does not start Xfce.
+
+  sudo goldenhoop-desktop doctor     Verify installed payloads, services and live identity.
+  sudo goldenhoop-desktop repair     Start only this installation's original services.
+  sudo goldenhoop-desktop smoke      Run one real workload; check its resources were collected.
+  sudo goldenhoop-desktop uninstall  Retire services once all workloads and snapshots are collected.
+
+To resume an interrupted install, rerun the same verified archive in the same
+mode. A different version, mode, systemd override or unrecognized installation
+will not be adopted. Uninstall removes its services and launcher after the
+supervisor relinquishes its systemd descriptors; it preserves configuration,
+versioned payloads, SQLite and native records. It does not delete retained
+workspaces or make them portable. A retired installation is not an empty host.
+The supported desktop checkpoint path restores on the same host and boot.

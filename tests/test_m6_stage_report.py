@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from m6_stage_report import Archive, HOST, HOST_BIN, HOST_FILES, file_sha, read_archive
-from m6_stage_report import verify_host, verify_namespace, verify_retained
+from m6_stage_report import KUBE, package_specs, verify_gvisor_payload, verify_host, verify_namespace, verify_retained
 
 
 MILESTONE_RECEIPTS = Path(__file__).resolve().parent / "fixtures" / "milestone-receipts"
@@ -20,6 +20,41 @@ def archived(name):
 
 
 class ReleaseEvidence(unittest.TestCase):
+    def test_gvisor_payload_is_bound_to_the_archive_generation_and_the_exercised_case(self):
+        # The lifecycle installer copies the CLI, wizard and service; CSI tests
+        # install only the three common programs, but apply two additional journals.
+        helpers = {"goldenhoop-cluster.py", "goldenhoop-cluster-service.py"}
+        common = {"goldenhoopd", "goldenhoop-kube-node-route", "goldenhoop-kube-operator"}
+        for schema in (1, 2, 3, 4):
+            files, binaries = package_specs(schema)[KUBE]
+            archive = Archive(KUBE, "unused", {p: file_sha(p.encode()) for p in
+                              {*files, *(f"bin/{n}" for n in binaries)}})
+            expected_helpers = helpers if schema >= 4 else set()
+            self.assertEqual({p[4:] for p in files if p.startswith("bin/")}, expected_helpers)
+            for key in ("gvisor-lifecycle", "gvisor-volumes"):
+                names = common | ({"goldenhoop"} | expected_helpers if key == "gvisor-lifecycle" else set())
+                sql = {"allocation-journal-v1.sql"}
+                if key == "gvisor-volumes":
+                    sql |= {"volume-journal-v1.sql", "volume-leases-v1.sql"}
+                installed = {"installed_binaries_sha256": archive.selected("bin", names),
+                             "applied_journals_sha256": archive.selected("sql", sql)}
+                bundle = {"image_agent_sha256": archive.files["bin/goldenhoop-agent"]}
+                verify_gvisor_payload(key, installed, bundle, archive)
+                for name in helpers:
+                    forged = deepcopy(installed)
+                    programs = forged["installed_binaries_sha256"]
+                    if name in programs:
+                        del programs[name]
+                        with self.subTest(schema=schema, case=key, missing=name), self.assertRaisesRegex(ValueError, "program digests"):
+                            verify_gvisor_payload(key, forged, bundle, archive)
+                    programs[name] = "0" * 64
+                    with self.subTest(schema=schema, case=key, altered_or_added=name), self.assertRaisesRegex(ValueError, "program digests"):
+                        verify_gvisor_payload(key, forged, bundle, archive)
+                with self.assertRaisesRegex(ValueError, "journal digests"):
+                    verify_gvisor_payload(key, dict(installed, applied_journals_sha256={}), bundle, archive)
+                with self.assertRaisesRegex(ValueError, "image agent digest"):
+                    verify_gvisor_payload(key, installed, {"image_agent_sha256": "0" * 64}, archive)
+
     def test_new_attempt_cannot_reuse_a_passing_retained_stage(self):
         report = archived("m5-stage-46636319506-verified.json")["kubernetes"]
         revision, run_id, attempt = (report[name] for name in ("source_commit", "run_id", "run_attempt"))

@@ -36,6 +36,7 @@ async fn private_call() {
     assert_eq!(input.next().unwrap().unwrap(), "go");
     let key = call.key.as_deref().unwrap_or("");
     let result = match call.action.as_str() {
+        "create" => json!(client.create_workspace_desktop(key).await.unwrap()),
         "start" => json!(
             client
                 .start_desktop_service(call.sandbox, 1140, key)

@@ -88,6 +88,9 @@ def pull_request(paths, base=None, head=None, *, repo=ROOT):
         chosen.add("desktop-continuation")
     if not ROUTING_INPUTS.isdisjoint(paths):
         return software, lint, "audit", chosen
+    if any(p.startswith(("packaging/installer/", "packaging/desktop/", "tests/installer_", "tests/release_installer",
+                         "tests/test_release_installer", "scripts/build_desktop_bundle")) for p in paths):
+        return software, lint, "audit", chosen
 
     for path in paths:
         fixture = path.removeprefix("tests/")
@@ -229,12 +232,16 @@ def select(profile, requested=(), software="all"):
         # A PR touching CI routing still needs explicitly selected cases that
         # have no scheduled or release phase, such as the source quickstart.
         selected = [row for row in rows if row.get("phase") in PHASES[profile]
+                    or (profile in ("audit", "release") and row["case"] == "desktop-continuation")
                     or (profile == "audit" and row["case"] in requested)]
     else:
         raise ValueError("unknown CI profile")
     for row in selected:
         if row["case"] == "python":
             row["params"]["suite"] = software if profile == "pr" else "all"
+        elif row["case"] == "desktop-continuation" and profile in ("audit", "release"):
+            row.setdefault("params", {})["installer"] = True
+            row["timeout"] = 100  # also boot the shipped artifact in two clean installation modes
     return selected
 
 

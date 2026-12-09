@@ -18,6 +18,7 @@ import m4_stage_report as runtime
 import m5_stage_report as cluster
 import m6_stage_report as release
 from release_distribution import ARTIFACT as DISTRIBUTION
+import release_installer as installers
 
 
 def save(path, data):
@@ -46,6 +47,7 @@ def report_names(profile):
         generated = {"runtime-acceptance-report", "cluster-acceptance-report"}
         names.update({artifact for artifact, _, _ in release.REPORTS.values()} - generated)
         names.update({f"{release.HOST}-candidate", f"{release.KUBE}-candidate", DISTRIBUTION})
+        names.add(installers.DESKTOP_ARTIFACT)
     return names
 
 
@@ -85,6 +87,8 @@ def report_owners(profile, rows):
             names.update({f"{release.HOST}-candidate", DISTRIBUTION})
         elif case == "kubernetes-package":
             names = {f"{release.KUBE}-candidate"}
+        elif case == "desktop-continuation" and profile in {"audit", "release"}:
+            names = {installers.DESKTOP_ARTIFACT}
         else:
             continue
         if names & owners.keys():
@@ -298,7 +302,9 @@ def verify(profile, rows, receipts, reports, download, needs, case_attempts=None
                         **report_jobs(rows, cases, "release")}
         host_attempt = case_attempts["host-release"] if case_attempts is not None else attempt
         passed_release = stage("release", lambda: release.verify(repo, revision, receipts, release_jobs, download,
-                                                                 run_id, attempt, distribution_attempt=host_attempt))
+                                                                 run_id, attempt, distribution_attempt=host_attempt,
+                                                                 desktop_attempt=case_attempts["desktop-continuation"]
+                                                                 if case_attempts else attempt))
     return (not errors and all(status == "success" for status in cases.values())
             and passed_runtime and passed_cluster and passed_release)
 

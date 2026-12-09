@@ -54,7 +54,12 @@ HOST_FILES = {
     "systemd/goldenhoop-worker.service": "packaging/systemd/goldenhoop-worker.service",
     "sysusers.d/goldenhoop.conf": "packaging/sysusers.d/goldenhoop.conf",
 }
+KUBE_INSTALLER_FILES = {
+    "bin/goldenhoop-cluster.py": "packaging/installer/cluster.py",
+    "bin/goldenhoop-cluster-service.py": "packaging/installer/cluster_service.py",
+}
 KUBE_FILES = {
+    **KUBE_INSTALLER_FILES,
     "LICENSE": "LICENSE", "config/agent.dockerfile": "images/agent/Dockerfile",
     "config/microvm-guest.json": "images/microvm/guest.json",
     "config/firecracker-instance.service": "packaging/systemd/goldenhoop-firecracker@.service",
@@ -70,6 +75,12 @@ KUBE_BIN = HOST_BIN + ("goldenhoop-kube-operator", "goldenhoop-kube-node-route",
                       "goldenhoop-kube-firecracker-node", "goldenhoop-kube-nvidia-check",
                       "goldenhoop-firecracker", "goldenhoop-images",
                       "goldenhoop-agent", "goldenhoop-init", "goldenhoop-kube-guard")
+
+
+def package_specs(schema):
+    # The schema comes from Cargo.toml at the accepted commit, never from an archive or receipt.
+    kube = KUBE_FILES if schema >= 4 else {k: v for k, v in KUBE_FILES.items() if k not in KUBE_INSTALLER_FILES}
+    return {HOST: (HOST_FILES, HOST_BIN), KUBE: (kube, KUBE_BIN)}
 
 
 @dataclass(frozen=True)
@@ -243,6 +254,27 @@ def verify_scope(install, profile, archive):
             and SHA256.fullmatch(install["manifest_sha256"]), "cluster scope was not applied by the shipped operator")
 
 
+def verify_gvisor_payload(key, installed, bundle, archive):
+    programs = ("goldenhoopd", "goldenhoop-kube-operator", "goldenhoop-kube-node-route")
+    journals = ("allocation-journal-v1.sql",)
+    if key == "gvisor-lifecycle":
+        programs += ("goldenhoop",)
+        # Only the lifecycle fixture installs the bundled wizard and service.
+        # read_archive already required the exact candidate format's member set.
+        if KUBE_INSTALLER_FILES.keys() <= archive.files.keys():
+            programs += tuple(path.removeprefix("bin/") for path in KUBE_INSTALLER_FILES)
+    elif key == "gvisor-volumes":
+        journals += ("volume-journal-v1.sql", "volume-leases-v1.sql")
+    else:
+        raise ValueError(f"unknown installed gVisor case {key}")
+    require(installed["installed_binaries_sha256"] == archive.selected("bin", programs),
+            "gVisor installed program digests differ from the release archive")
+    require(installed["applied_journals_sha256"] == archive.selected("sql", journals),
+            "gVisor applied journal digests differ from the release archive")
+    require(bundle["image_agent_sha256"] == archive.files["bin/goldenhoop-agent"],
+            "gVisor image agent digest differs from the release archive")
+
+
 def verify_kube(key, receipt, archive, revision):
     if key == "foundation":
         true_fields(receipt, "owned_cluster_network_and_volumes_absent", "temporary_directory_absent")
@@ -255,12 +287,8 @@ def verify_kube(key, receipt, archive, revision):
         installed = receipt["public"]["installed_bundle"]
         true_fields(installed, "operator_rendered_and_applied")
         require(installed["applied_objects"] > 0, "gVisor installed no administrative objects")
-        programs = ("goldenhoopd", "goldenhoop-kube-operator", "goldenhoop-kube-node-route")
-        journals = ("allocation-journal-v1.sql",)
-        if key == "gvisor-lifecycle":
-            programs += ("goldenhoop",)
-        else:
-            journals += ("volume-journal-v1.sql", "volume-leases-v1.sql")
+        verify_gvisor_payload(key, installed, receipt["bundle"], archive)
+        if key == "gvisor-volumes":
             images = receipt["csi_driver"]["images"]
             require(images.keys() == {tag for tag, _ in CSI_IMAGES.values()}, "CSI images are missing")
             for tag, pinned in CSI_IMAGES.values():
@@ -268,10 +296,6 @@ def verify_kube(key, receipt, archive, revision):
                 require(obs["expected"] == pinned and obs["node_image_id"] == obs["archive_config_id"]
                         and re.fullmatch(r"sha256:[0-9a-f]{64}", obs["archive_config_id"]),
                         "CSI did not load the exact pinned single-platform image")
-        require(installed["installed_binaries_sha256"] == archive.selected("bin", programs)
-                and installed["applied_journals_sha256"] == archive.selected("sql", journals)
-                and receipt["bundle"]["image_agent_sha256"] == archive.files["bin/goldenhoop-agent"],
-                "gVisor programs, agent or journals differ from the release archive")
         true_fields(receipt["bundle"], "image_export_container_absent")
         return
     if key == "kata":
@@ -366,7 +390,7 @@ def verify_native(key, receipt, archive, revision):
                 "native original backing or installation identity is incomplete")
 
 
-def verify(repo, revision, receipts, jobs, download, run_id, attempt, *, distribution_attempt=None):
+def verify(repo, revision, receipts, jobs, download, run_id, attempt, *, distribution_attempt=None, desktop_attempt=None):
     require(GIT_SHA.fullmatch(revision) and re.fullmatch(r"[1-9][0-9]*", run_id)
             and re.fullmatch(r"[1-9][0-9]*", attempt), "invalid release revision or Actions identity")
     actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True, timeout=30).strip()
@@ -385,8 +409,11 @@ def verify(repo, revision, receipts, jobs, download, run_id, attempt, *, distrib
     for name, verdict in result["jobs"].items():
         if verdict != "success":
             failed.append(f"{name}: {verdict}")
-    package_specs = {HOST: (HOST_FILES, HOST_BIN), KUBE: (KUBE_FILES, KUBE_BIN)}
-    for name, (files, binaries) in package_specs.items():
+    from release_distribution import ARTIFACT, RECEIPT, distribution_format, read_receipt
+
+    schema = distribution_format(workspace)
+    specs = package_specs(schema)
+    for name, (files, binaries) in specs.items():
         try:
             archive = read_archive(receipts, name, revision, files, binaries)
             archives[name] = archive
@@ -421,7 +448,7 @@ def verify(repo, revision, receipts, jobs, download, run_id, attempt, *, distrib
             failed.append(f"{key}: {error}")
     source_names = {path for group in inputs.values() for path in group}
     for name in archives:
-        source_names.update(package_specs[name][0].values())
+        source_names.update(specs[name][0].values())
     observed = git_hashes(repo, revision, source_names)
     for key, bindings in inputs.items():
         changed = sorted(path for path, digest in bindings.items() if observed.get(path) != digest)
@@ -430,16 +457,13 @@ def verify(repo, revision, receipts, jobs, download, run_id, attempt, *, distrib
         else:
             claims[key]["verified_source_inputs"] = len(bindings)
     for name, archive in archives.items():
-        files = package_specs[name][0]
+        files = specs[name][0]
         changed = sorted(member for member, path in files.items() if archive.files[member] != observed.get(path))
         if changed:
             failed.append(f"{name}: shipped configuration, SQL or documentation differs for {changed[0]}")
         else:
             result["archives"][name] = {"filename": archive.filename, "sha256": archive.sha256,
                                         "files_sha256": archive.files}
-    from release_distribution import ARTIFACT, RECEIPT, distribution_format, read_receipt
-
-    schema = distribution_format(workspace)
     if schema >= 2:
 
         try:
@@ -451,6 +475,14 @@ def verify(repo, revision, receipts, jobs, download, run_id, attempt, *, distrib
             result["distribution_sha256"] = disk_sha(root / RECEIPT)
         except (KeyError, TypeError, ValueError, OSError) as error:
             failed.append(f"release distribution: {error}")
+    if not failed:
+        if schema >= 4:
+            import release_installer as installer
+            try:
+                result["installer"] = installer.verify(receipts, receipts / installer.ARTIFACT, version, revision,
+                                                      run_id, attempt, repo, desktop_attempt=desktop_attempt)
+            except (OSError, KeyError, ValueError, TypeError, tarfile.TarError) as error:
+                failed.append(f"installer: {error}")
     if not failed:
         result["result"] = "passed"
     return result

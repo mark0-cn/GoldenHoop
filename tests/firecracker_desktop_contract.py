@@ -191,7 +191,9 @@ def failure_cleanup(client, workspace, endpoint, token, database, root, sandboxe
         lineage()
 
 
-def exercise(client, endpoint, token, cfg, complete, terminate, record, manager, report, sandboxes, snapshots):
+def exercise(client, endpoint, token, cfg, complete, terminate, record, manager, report, sandboxes, snapshots,
+             *, database=None, installed_sdk=False):
+    db = (database if database is not None else Path(cfg['data_root']).parent/'public.db').as_uri() + '?mode=ro'
     observed = report['observations']['desktop'] = {}
     probe_dir = Path(cfg['data_root']) / 'memory-probes'
     probes = [json.loads(path.read_bytes()) for path in probe_dir.glob('*.json')]
@@ -219,19 +221,39 @@ def exercise(client, endpoint, token, cfg, complete, terminate, record, manager,
         manager.wait_collected(native, time.monotonic() + 10, samples)
         return {'sandbox': client.sandbox(sid), 'owner': native['owner'], 'host': samples[-1]}
 
-    created = client.create(request, 'desktop-source')
-    source = created['sandbox']['id']
-    sandboxes.append(source)
+    key = 'installed-desktop-'+uuid.uuid4().hex if installed_sdk else 'desktop-source'
+    if installed_sdk:
+        try:
+            state = client.create_workspace_desktop(key)
+        except Exception:
+            # Locate a partly admitted create by its unique key, without issuing another create.
+            with closing(sqlite3.connect(db,uri=True)) as conn:
+                found = conn.execute("SELECT i.resource_id FROM idempotency i JOIN sandboxes s ON s.id=i.resource_id "
+                                     "WHERE i.scope='sandboxes:create' AND i.client_key=?",(key,)).fetchone()
+            if found:
+                sandboxes.append(str(uuid.UUID(found[0])))
+            raise
+        source = state['workspace_id']
+        sandboxes.append(source)
+        assert state['sandbox_id'] == source and state['generation'] == 1 and state['phase'] == 'active', state
+    else:
+        created = client.create(request,key)
+        source = created['sandbox']['id']
+        sandboxes.append(source)
+        complete(created['operation'])
     observed['source'] = source
-    complete(created['operation'])
 
     def rust_call(action, b, **args):
         with rust(action, endpoint, token, b, **args) as execute:
             return execute()
 
     initial = {'workspace_id':source, 'sandbox_id':source, 'generation':1}
-    gui = client.start_desktop_service(source, 1140, 'start-desktop')['id']
-    assert rust_call('start', initial, key='start-desktop') == gui
+    if installed_sdk:
+        assert rust_call('create', initial, key=key) == state
+    # The convenience SDK has already started this exact operation; both SDKs must reuse it.
+    start_key = 'desktop-start-'+source if installed_sdk else 'start-desktop'
+    gui = client.start_desktop_service(source, 1140, start_key)['id']
+    assert rust_call('start', initial, key=start_key) == gui
     gui_ready = observed['desktop_ready'] = stdout_json(client, gui, live=True)
     assert gui_ready['ready'] is True, gui_ready
     job = client.start(source, Command(['python3', '-c', RESIDENT], timeout_seconds=1140,
@@ -325,13 +347,11 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
         # A terminal command output ACK prevents memory admission until the worker
         # settles it. Observe that precondition; do not retry the competing SDK calls.
         deadline = time.monotonic()+20
-        db = (Path(cfg['data_root']).parent/'public.db').as_uri() + '?mode=ro'
         with closing(sqlite3.connect(db, uri=True)) as conn:
             while conn.execute('SELECT 1 FROM execution_output_acks WHERE sandbox_id=? LIMIT 1',(sid,)).fetchone():
                 assert time.monotonic() < deadline, 'terminal command output ACK remained pending'
                 time.sleep(.1)
 
-    db = (Path(cfg['data_root']).parent/'public.db').as_uri() + '?mode=ro'
     with closing(sqlite3.connect(db, uri=True, timeout=0)) as ledger, browser() as (browser_info, drive):
         ledger.row_factory = sqlite3.Row
         observed['browser'] = browser_info
