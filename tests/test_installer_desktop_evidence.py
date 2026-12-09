@@ -14,6 +14,29 @@ from installer_desktop_evidence import compact, observe, report
 
 
 class ColdFailureEvidence(unittest.TestCase):
+    def test_disabled_route_only_records_the_two_observed_numeric_statuses(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GITHUB_SHA="f"*40,
+                                                              GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1"):
+            root = Path(tmp)
+            (root/"commands-only.check-disabled-route.rc").write_text("1")
+            for anon, auth, expected in (
+                (401, 200, {"anonymous_http_status":401, "desktop_http_status":200}),
+                (100, 599, {"anonymous_http_status":100, "desktop_http_status":599}),
+                (True, False, {}),
+                (99, 600, {}),
+                ({"token":"SECRET"}, "404", {}),
+                (None, 404, {"desktop_http_status":404}),
+            ):
+                with self.subTest(anonymous=anon, authenticated=auth):
+                    (root/"commands-only.check-disabled-route.json").write_text(json.dumps({
+                        "anonymous_http_status":anon, "desktop_http_status":auth, "headers":{"Authorization":"SECRET"},
+                        "response_body":"SECRET", "http_status":200, "sandbox_id":str(uuid4())}))
+                    observed = report(root, "commands-only", "check-disabled-route", 1)
+                    step = observed["installations"]["commands-only"]["check-disabled-route"]
+                    self.assertEqual(step["exit_code"], 1)
+                    self.assertEqual(step["receipt"], expected)
+                    self.assertNotIn("SECRET", json.dumps(observed))
+
     def test_two_installations_primary_error_and_private_payloads(self):
         first, second, sandbox, op = (str(uuid4()) for _ in range(4))
         with tempfile.TemporaryDirectory() as tmp:

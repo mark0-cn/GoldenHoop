@@ -131,7 +131,7 @@ def verify(root, output, version, revision, run_id, attempt, repo, expected=None
     require(isinstance(install_id, str) and UUID(install_id).int and install_id != clients["installation_id"]
             and isinstance(sandbox, str) and UUID(sandbox).int and commands == {
                 "installation_id": install_id, "sandbox_id": sandbox, "profile":"local-firecracker", "command":True,
-                "files":"verified", "cleanup":"complete", "desktop_http_status":404, "retired":install_id}
+                "files":"verified", "cleanup":"complete", "anonymous_http_status":401, "desktop_http_status":404, "retired":install_id}
             and commands["command"] is True, "missing independent command-only KVM install, execution or collection")
     require(cold == {**want, "clients_sha256": clients["sha256"], "commands_only":commands},
             "missing exact desktop cold-install evidence")

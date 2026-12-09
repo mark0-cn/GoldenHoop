@@ -323,6 +323,8 @@ class ReleasePromotion(unittest.TestCase):
             args = [incoming, source, version, index["source_commit"], "71", 2, repo]
             for nested, key, value in [("installed_clients","completed_kvm_cycles",1), ("desktop_cold_install","run_attempt","1"),
                                        ("desktop_cold_install","commands_only",{}),
+                                       ("desktop_cold_install","commands_only",{**proof["desktop_cold_install"]["commands_only"], "desktop_http_status":401}),
+                                       ("desktop_cold_install","commands_only",{**proof["desktop_cold_install"]["commands_only"], "anonymous_http_status":200}),
                                        ("local_and_cluster","namespace_uid",str(UUID(int=8))),
                                        ("offline_cold_install","initial_images",1)]:
                 forged = deepcopy(proof)
@@ -588,7 +590,7 @@ def synthetic_installer(incoming, revision, version, template, packages):
               "desktop_cold_install":{**identity,"archive_sha256":public[desktop],"clients_sha256":"5"*64,"result":"passed",
                    "kernel":"kvm","commands_only":{"installation_id":str(UUID(int=5)),"sandbox_id":sandbox,
                    "profile":"local-firecracker","command":True,"files":"verified","cleanup":"complete",
-                   "desktop_http_status":404,"retired":str(UUID(int=5))},**yes("install","doctor","smoke","uninstall")},
+                   "anonymous_http_status":401,"desktop_http_status":404,"retired":str(UUID(int=5))},**yes("install","doctor","smoke","uninstall")},
               "offline_cold_install":{"network":"loopback-only","initial_images":0,"engine":"isolated","runtime":"runsc",
                    "command":"goldenhoop-offline-ok","cleanup":"complete","archive_sha256":public[offline]},
               "combined":{"local_smoke":"passed","cleanup":"complete","runtime":"runsc","command":"both-gvisor-ok",

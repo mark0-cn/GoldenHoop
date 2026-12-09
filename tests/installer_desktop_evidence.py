@@ -11,7 +11,7 @@ from pathlib import Path
 
 UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 SHA = re.compile(r"[a-f0-9]{64}")
-STEPS = ("install", "doctor", "smoke", "clients", "retire")
+STEPS = ("install", "doctor", "smoke", "clients", "check-disabled-route", "retire")
 STATES = set("pending queued starting running succeeded failed cancelled timed_out unknown active inactive "
              "complete not_required terminated stopping paused pausing resuming collected prepared "
              "created preparing launch_intent launching tracked collecting absent new stopped draining drained "
@@ -166,7 +166,12 @@ def report(scratch, mode, phase, exit_code):
             if status.isdigit():
                 raw = read(scratch/f"{item}.{step}.json",65537)
                 data = decode(raw)
-                entry = {"exit_code":int(status),"receipt":clients_receipt(data) if step=="clients" else compact(data)}
+                if step == "check-disabled-route":
+                    receipt = {key: data[key] for key in ("anonymous_http_status", "desktop_http_status")
+                               if type(data.get(key)) is int and 100 <= data[key] <= 599}
+                else:
+                    receipt = clients_receipt(data) if step=="clients" else compact(data)
+                entry = {"exit_code":int(status),"receipt":receipt}
                 if data:
                     entry["receipt_sha256"] = hashlib.sha256(raw).hexdigest()
                 if step == "smoke" and int(status):

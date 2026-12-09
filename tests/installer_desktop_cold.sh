@@ -91,18 +91,19 @@ bash "$scratch/goldenhoop-desktop/install.sh" --check --commands-only 3>&-
 record install bash "$scratch/goldenhoop-desktop/install.sh" --commands-only
 record doctor "$ctl" doctor
 record smoke "$ctl" smoke
-stage=check-disabled-route
-status=$(curl --noproxy '*' --silent --show-error --max-time 5 --output /dev/null --write-out '%{http_code}' http://127.0.0.1:17892/desktop/defaults.json)
-[[ $status == 404 ]]
+record check-disabled-route python3 -IB tests/installer_desktop_fixture.py check-disabled-route "$scratch"
 record retire "$ctl" uninstall
 stage=verify-receipts
 command_report=$(jq -ces --arg first "$(jq -er .retired "$scratch/first-retired.json")" --arg v "$version" '
-  .[0] as $d | .[1] as $s | .[2] as $u | select($d.mode=="commands-only" and $d.version==$v and
+  .[0] as $d | .[1] as $s | .[2] as $route | .[3] as $u | select($d.mode=="commands-only" and $d.version==$v and
     $d.installation_id!=$first and $d.installation_id==$u.retired and $s.profile=="local-firecracker" and
-    $s.desktop=="disabled" and $s.command==true and $s.files=="verified" and $s.cleanup=="complete") |
+    $s.desktop=="disabled" and $s.command==true and $s.files=="verified" and $s.cleanup=="complete" and
+    $route.anonymous_http_status==401 and $route.desktop_http_status==404) |
   {installation_id:$d.installation_id,sandbox_id:$s.sandbox_id,profile:$s.profile,command:$s.command,
-    files:$s.files,cleanup:$s.cleanup,desktop_http_status:404,retired:$u.retired}' \
-  "$scratch/commands-only.doctor.json" "$scratch/commands-only.smoke.json" "$scratch/commands-only.retire.json")
+    files:$s.files,cleanup:$s.cleanup,anonymous_http_status:$route.anonymous_http_status,
+    desktop_http_status:$route.desktop_http_status,retired:$u.retired}' \
+  "$scratch/commands-only.doctor.json" "$scratch/commands-only.smoke.json" \
+  "$scratch/commands-only.check-disabled-route.json" "$scratch/commands-only.retire.json")
 clients=$(sha256sum "$report"); clients=${clients%% *}
 jq -n --arg version "$version" --arg sha "$hash" --arg src "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
   --arg attempt "$GITHUB_RUN_ATTEMPT" --arg clients "$clients" --argjson commands "$command_report" '{version:$version, archive_sha256:$sha, source_commit:$src,run_id:$run, clients_sha256:$clients,commands_only:$commands,
