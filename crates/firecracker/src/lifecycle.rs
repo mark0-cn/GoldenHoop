@@ -92,6 +92,9 @@ pub struct DriverConfig {
     pub artifacts: BootInput,
     pub supervisor: Artifact,
     pub image: String,
+    /// Opt in only the configured fixed rootfs, by its exact SHA-256, for desktop access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_rootfs_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared_images: Option<PreparedImagePolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -132,6 +135,9 @@ impl DriverConfig {
                 )
             })
             || self.image != format!("sha256:{}", self.artifacts.rootfs.sha256)
+            || self.desktop_rootfs_sha256.as_ref().is_some_and(|sha| {
+                sha != &self.artifacts.rootfs.sha256 || self.checkpoints.is_none()
+            })
             || self.max_resources.cpu_millis == 0
             || self.max_resources.cpu_millis > 8000
             || self.max_resources.memory_bytes < 128 * MIB

@@ -131,7 +131,8 @@ async fn capture_ready(
     stored.snapshot.cleanup = CleanupState::Pending;
     stored.runtime_reference = Some(reference.clone());
     save(tx, stored).await?;
-    operation(tx, stored.create_operation, OperationState::Succeeded, None).await
+    operation(tx, stored.create_operation, OperationState::Succeeded, None).await?;
+    super::desktop::lifecycle::capture_ready(tx, stored).await
 }
 
 async fn record_capture_refusal(
@@ -497,6 +498,7 @@ impl Store {
             sqlx::query("INSERT INTO snapshot_execution_candidates(snapshot_id,source_execution_id,payload,spec,cursor) SELECT $1,id,payload,spec,cursor FROM executions WHERE sandbox_id=$2 AND state='running'")
                 .bind(id.to_string()).bind(source.to_string()).execute(&mut *tx).await.map_err(db)?;
         }
+        super::desktop::lifecycle::admitted_capture(&mut tx, source, request.kind, key, id).await?;
         tx.commit().await.map_err(db)?;
         Ok(SnapshotCreated {
             snapshot,

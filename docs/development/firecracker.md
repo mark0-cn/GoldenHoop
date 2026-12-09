@@ -65,5 +65,14 @@ in-memory value, and checks that the start was recorded only once.
 
 Inspect the job's `firecracker-desktop` artifact for its result, observations
 and final cleanup. A successful command-only `memory-public` job does not
-test these GUI operations. This fixture does not expose VNC on the host or
-provide a browser desktop API.
+test these GUI operations. On an opted-in installation a browser can attach
+through the [authenticated desktop gateway](../control.md). The guest has no
+NIC: the worker connects to the specific VMM's Unix socket, guest-init checks
+the current generation and relays only to the local display. VNC does not
+listen on a host TCP port.
+
+The two-cycle desktop case checks three generations of one workspace. It
+compares browser input with the live GTK buffer and X11 pointer, races the
+Rust and Python clients' hibernate/resume requests, and checks for one new VM
+per generation. A link or PNG from a simulated display is not a substitute for
+this KVM result. See [SDK usage](../clients.md) for the public calls.

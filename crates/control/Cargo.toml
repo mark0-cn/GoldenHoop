@@ -34,6 +34,7 @@ serde_json.workspace = true
 tokio.workspace = true
 tower.workspace = true
 futures-util.workspace = true
+tokio-tungstenite.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 clap.workspace = true
@@ -52,4 +53,3 @@ goldenhoop-kubernetes = { workspace = true, optional = true, features = ["runtim
 [dev-dependencies]
 sqlx.workspace = true
 tempfile.workspace = true
-tokio-tungstenite.workspace = true

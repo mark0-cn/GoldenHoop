@@ -70,11 +70,13 @@ mod artifacts;
 mod batches;
 mod contexts;
 mod credentials;
+mod desktop;
 mod events;
 mod isolated;
 mod pools;
 mod security;
 pub use credentials::CredentialCa;
+pub use desktop::DesktopViewerLink;
 pub use goldenhoop_credentials::{
     BindingSpec, CredentialBinding, CredentialState, Injection, Scheme, Secret, SecretSource,
     SubstituteAt, Substitution, WriteCredential,
@@ -330,6 +332,22 @@ impl Client {
     pub async fn profiles(&self) -> Result<Vec<RuntimeProfile>> {
         self.get("v1/profiles").await
     }
+
+    /// Read the sandbox and generation currently bound to a workspace desktop.
+    /// Query again after a restore. This call does not start a desktop or open a socket.
+    pub async fn workspace_desktop(&self, workspace_id: Uuid) -> Result<WorkspaceDesktop> {
+        if workspace_id.is_nil() {
+            return Err(Error::Protocol("workspace ID is nil"));
+        }
+        let desktop: WorkspaceDesktop = self
+            .get(&format!("v1/workspaces/{workspace_id}/desktop"))
+            .await?;
+        if desktop.workspace_id != workspace_id || desktop.sandbox_id.is_nil() {
+            return Err(Error::Protocol("workspace desktop identity mismatch"));
+        }
+        Ok(desktop)
+    }
+
     /// Submit a sandbox request and return its record and creation operation.
     ///
     /// Keep `key` for retries. Wait for [`Client::wait_operation`] and check [`Client::sandbox`]

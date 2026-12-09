@@ -1,0 +1,140 @@
+use axum::{
+    Router,
+    http::{HeaderValue, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+
+// These assets contain no user data. All three authenticated requests are handled
+// by the ordinary API router; embedding the viewer does not confer sandbox access.
+pub(super) fn routes() -> Router {
+    Router::new()
+        .route(
+            "/v1/workspaces/{id}/desktop/{generation}/viewer",
+            get(|| async { asset("text/html; charset=utf-8", HTML) }),
+        )
+        .route(
+            "/v1/workspaces/{id}/desktop/{generation}/viewer.js",
+            get(|| async { asset("application/javascript; charset=utf-8", JS) }),
+        )
+        .route(
+            "/v1/workspaces/{id}/desktop/{generation}/viewer.css",
+            get(|| async { asset("text/css; charset=utf-8", CSS) }),
+        )
+}
+
+/// Serve only the exact, locally installed noVNC release. Nothing is downloaded
+/// by the daemon, and request paths never become filesystem paths.
+pub fn desktop_asset_routes(path: &std::path::Path) -> std::io::Result<Router> {
+    use axum::{body::Bytes, extract::Path, http::StatusCode};
+    use sha2::{Digest, Sha256};
+    use std::{
+        collections::HashMap,
+        io::{Error, ErrorKind, Read},
+        sync::Arc,
+    };
+
+    const SIZE: u64 = 628191;
+    const DIGEST: &str = "b2f53eb00e7ec13b3c5112e66042d7a3ae49ab4b44fd341e33a294a4f6fc110e";
+    let file = std::fs::File::open(path)?;
+    let meta = file.metadata()?;
+    let invalid = || {
+        Error::new(
+            ErrorKind::InvalidData,
+            "desktop assets must match the pinned noVNC bundle",
+        )
+    };
+    if !meta.is_file() || meta.len() != SIZE {
+        return Err(invalid());
+    }
+    let mut data = Vec::with_capacity(SIZE as usize);
+    file.take(SIZE + 1).read_to_end(&mut data)?;
+    if format!("{:x}", Sha256::digest(&data)) != DIGEST {
+        return Err(invalid());
+    }
+    let files: HashMap<String, String> = serde_json::from_slice(&data)?;
+    let files: Arc<HashMap<_, _>> = Arc::new(
+        files
+            .into_iter()
+            .map(|(k, v)| (k, Bytes::from(v)))
+            .collect(),
+    );
+    Ok(Router::new().route(
+        "/desktop-assets/novnc/{*file}",
+        get(move |Path(name): Path<String>| {
+            let files = files.clone();
+            async move {
+                let Some(body) = files.get(&name) else {
+                    return StatusCode::NOT_FOUND.into_response();
+                };
+                let kind = if name.ends_with(".js") {
+                    "application/javascript; charset=utf-8"
+                } else {
+                    "text/plain; charset=utf-8"
+                };
+                (
+                    [
+                        (header::CONTENT_TYPE, kind),
+                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                        (header::CACHE_CONTROL, "no-cache"),
+                    ],
+                    body.clone(),
+                )
+                    .into_response()
+            }
+        }),
+    ))
+}
+
+fn asset(media_type: &'static str, body: &'static str) -> Response {
+    let mut response = body.into_response();
+    let h = response.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(media_type));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"));
+    response
+}
+
+const HTML: &str = r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Desktop · GoldenHoop</title><link rel="stylesheet" href="viewer.css">
+<script type="module" src="viewer.js"></script></head><body>
+<header><strong>GoldenHoop Desktop</strong><span role="status" id="status">Connecting…</span></header>
+<main id="screen" aria-label="Remote desktop"></main>
+<noscript>Enable JavaScript to connect to the desktop.</noscript></body></html>"#;
+
+const CSS: &str = r#"*{box-sizing:border-box}body{margin:0;height:100dvh;display:flex;flex-direction:column;background:#172a25;color:#f5f4ed;font:16px system-ui,sans-serif}
+header{padding:.65rem 1rem;display:flex;flex-wrap:wrap;align-items:center;gap:1rem;background:#203830}#status{font-size:.875rem}#screen{flex:1;min-height:0;overflow:hidden}"#;
+
+const JS: &str = r#"const status = document.getElementById('status');
+const fragment = location.hash;
+history.replaceState(null, '', location.pathname);
+async function attach() {
+    const match = /^#ticket=([0-9a-f]{64})$/.exec(fragment);
+    if (!match) throw new Error('Open a new desktop link from your SDK.');
+    // Load assets before consuming the one-time ticket. Never send it to an asset URL.
+    const {default: RFB} = await import('../../../../../desktop-assets/novnc/core/rfb.js');
+    const response = await fetch(new URL('exchange', location.href), {
+        method: 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+        headers: {'Content-Type':'application/json'}, body: JSON.stringify({ticket:match[1]})
+    });
+    if (response.status !== 204) throw new Error('This desktop link was rejected. Open a new one from your SDK.');
+    const socket = new URL('socket', location.href);
+    socket.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const rfb = new RFB(document.getElementById('screen'), socket.href);
+    rfb.scaleViewport = true;
+    rfb.addEventListener('connect', () => { status.textContent = 'Connected'; });
+    rfb.addEventListener('disconnect', () => { status.textContent = 'Disconnected. Open a new desktop link to reconnect.'; });
+    rfb.addEventListener('securityfailure', () => { status.textContent = 'The desktop rejected the connection.'; });
+    window.addEventListener('pagehide', () => rfb.disconnect(), {once:true});
+}
+attach().catch(e => { status.textContent = e instanceof TypeError ? 'Desktop assets or gateway unavailable.' : e.message; });"#;

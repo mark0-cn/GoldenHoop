@@ -237,6 +237,7 @@ fn worker(
         network_options: None,
         credentials: None,
         network_tasks: Mutex::new(HashMap::new()),
+        desktop_streams: Default::default(),
     })
 }
 type Pools = Arc<StdMutex<Vec<Store>>>;

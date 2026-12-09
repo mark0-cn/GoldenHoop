@@ -113,6 +113,7 @@ pub(super) async fn require_unreferenced(
 ) -> Result<(), ApiError> {
     super::rootfs_restorations::require_unreferenced(tx, snapshot).await?;
     super::templates::require_unreferenced(tx, snapshot).await?;
+    super::desktop::lifecycle::require_releasable(tx, snapshot).await?;
     let crate::DbFlag(retained) = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM snapshot_restorations WHERE snapshot_id=$1 AND collected=0)
           OR EXISTS(SELECT 1 FROM volume_snapshot_restorations WHERE snapshot_id=$2 AND phase NOT IN('active','discarded'))",
@@ -382,6 +383,8 @@ impl Store {
             )
             .await?;
         }
+        super::desktop::lifecycle::admitted_restore(&mut tx, snapshot, target, request, key)
+            .await?;
         tx.commit().await.map_err(db)?;
         self.restored(target).await
     }
@@ -504,6 +507,7 @@ impl Store {
                 .map_err(db)?;
         }
         settle(&mut tx, &r, OperationState::Succeeded, None).await?;
+        super::desktop::lifecycle::restore_active(&mut tx, &r).await?;
         tx.commit().await.map_err(db)
     }
     /// Worker calls this only for undispatched intent or a positive backend close.

@@ -306,8 +306,9 @@ def main():
     if args.memory_public_contract:
         sources += [root / 'tests/firecracker_memory_public_contract.py', root / '.github/actions/ci-firecracker/action.yml']
     if args.desktop_contract:
-        sources += [root / 'tests/firecracker_desktop_contract.py', root / '.github/actions/ci-firecracker/action.yml']
-        sources += [root / 'images/microvm/desktop/desktop.py']
+        sources += sorted((root / 'tests').glob('firecracker_desktop*.py'))
+        sources += [root / '.github/actions/ci-firecracker/action.yml',
+                    root / 'scripts/install_desktop_viewer.py', root / 'images/microvm/desktop/desktop.py']
     if args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract or args.template_startup_contract:
         sources += [root/'tests'/name for name in [
             'firecracker_rootfs_public_contract.py', 'firecracker_rootfs_producer_contract.py',

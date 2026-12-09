@@ -233,9 +233,30 @@ runs:
         --memory-public-contract --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --control "$PWD/target/release/goldenhoopd"
         --cli "$PWD/target/release/goldenhoop" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-memory-public.json"
       shell: bash
+    - name: Prepare the loopback browser and Rust SDK for the desktop case
+      if: ${{ inputs.variant == 'firecracker-desktop' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        python -m pip install playwright==1.61.0
+        if command -v google-chrome >/dev/null; then
+          echo GH_DESKTOP_BROWSER_CHANNEL=chrome >> "$GITHUB_ENV"
+        else
+          python -m playwright install chromium
+          echo GH_DESKTOP_BROWSER_CHANNEL=chromium >> "$GITHUB_ENV"
+        fi
+        assets="$RUNNER_TEMP/goldenhoop-novnc-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+        python -B scripts/install_desktop_viewer.py "$assets"
+        echo "GH_DESKTOP_ASSETS=$assets" >> "$GITHUB_ENV"
+        driver=$(cargo test --locked --release -p goldenhoop-client --test desktop_live --no-run --message-format=json-render-diagnostics |
+          jq -ers '[.[] | select(.reason == "compiler-artifact" and .target.name == "desktop_live" and .executable != null) | .executable] | select(length == 1) | first')
+        test -x "$driver"
+        echo "GH_DESKTOP_RUST_DRIVER=$driver" >> "$GITHUB_ENV"
     - name: Restore an unsaved desktop and an independent running command on KVM
       if: ${{ inputs.variant == 'firecracker-desktop' }}
-      run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --public-contract
+      run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" GH_DESKTOP_ASSETS="$GH_DESKTOP_ASSETS"
+        GH_DESKTOP_BROWSER_CHANNEL="$GH_DESKTOP_BROWSER_CHANNEL" GH_DESKTOP_RUST_DRIVER="$GH_DESKTOP_RUST_DRIVER"
+        "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --public-contract
         --desktop-contract --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --control "$PWD/target/release/goldenhoopd"
         --cli "$PWD/target/release/goldenhoop" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-desktop.json"
       shell: bash

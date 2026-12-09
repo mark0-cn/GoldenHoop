@@ -41,6 +41,8 @@ class RoutingTest(unittest.TestCase):
 
     def test_desktop_requires_its_own_guest_only_on_affected_paths(self):
         for path in ("tests/firecracker_desktop_contract.py", "images/microvm/desktop/desktop.py",
+                     "crates/control/src/worker/desktop.rs", "tests/firecracker_desktop_clients.py",
+                     "scripts/install_desktop_viewer.py", "crates/client/src/desktop.rs",
                      "images/agent/Dockerfile", "tests/firecracker_public_contract.py"):
             with self.subTest(path=path):
                 self.assertIn("desktop-continuation", {row["id"] for row in self.plan(path)})

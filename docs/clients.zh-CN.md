@@ -116,6 +116,88 @@ with Client(os.environ["GOLDENHOOP_ENDPOINT"], os.environ["GOLDENHOOP_API_TOKEN"
 
 在 asyncio 应用里，用 `async with AsyncClient(...) as client` 打开客户端，`async with client.lease(spec) as sandbox` 管理沙箱，再 `await client.run(...)`。要传入文件并核对读回的数据，可接着看 [Python 快速开始](quickstart.zh-CN.md#3-创建并使用沙箱)。
 
+## 打开工作区桌面
+
+服务端和 SDK 都需要包含工作区桌面功能，管理员还要明确配置一个 `local-firecracker` 桌面。普通沙箱和已发布的 beta.2 SDK 没有这个入口。
+
+用管理员给你的工作区 ID 读取当前沙箱和代数。SDK 会复核两者，再为这次打开操作申请一张一次性票据。API 密钥需要对**最初的沙箱和当前沙箱**同时持有 **Read** 和 **Execute** 权限。服务端已配置查看器时，可以把链接直接交给浏览器：
+
+```python
+import webbrowser
+
+desktop = client.workspace_desktop(workspace_id)
+link = client.desktop_viewer_link(desktop)
+webbrowser.open_new_tab(link.url)
+```
+
+使用 Python 的 `AsyncClient` 时，在两次客户端调用前加 `await`。Rust 的调用方式如下：
+
+```rust
+let desktop = client.workspace_desktop(workspace_id).await?;
+let link = client.desktop_viewer_link(&desktop).await?;
+// 将 link.as_str() 交给应用打开浏览器。
+```
+
+链接保留客户端配置的 API 域名、端口和路径前缀。`#ticket=…` 中是短期有效的凭据，不要记录或分享链接。恢复工作区后要重新读取绑定并申请新链接。成功拿到票据只表示可以尝试连接，不能据此判断桌面已经显示。
+
+### 启动桌面，再用代码操作窗口
+
+先用运维配置的桌面镜像创建 `local-firecracker` 沙箱，等创建操作成功，再启动显示服务。给这次启动取一个固定的幂等键，响应丢失后可以用同一个键重试：
+
+```python
+service = client.start_desktop_service(sandbox_id, timeout_seconds=540, key="start-display")
+```
+
+这个命令会持续运行。等它的标准输出出现 `{"ready": true}` 后，再调用 `client.enroll_workspace_desktop(sandbox_id)` 登记第一代工作区。登记需要全局 **Write** 和 **Execute** 权限；worker 会核实镜像和实际运行的桌面。拿到了命令 ID 并不意味着桌面已经可以连接。
+
+后续操作都以沙箱内的普通用户身份执行。每个操作使用独立的幂等键。截图是 1024×768 的 PNG；图片内容也会保留在该命令的标准输出中。
+
+```python
+from pathlib import Path
+
+desktop = client.workspace_desktop(workspace_id)
+client.desktop_launch(desktop, "mousepad", key="open-editor")
+client.desktop_type(desktop, "notes for tomorrow", key="write-notes")
+client.desktop_key(desktop, "Return", key="newline")
+Path("workspace.png").write_bytes(client.desktop_screenshot(desktop, key="frame-1"))
+# 坐标从左上角算起，按钮 1 表示单击左键。
+client.desktop_click(desktop, 320, 240, 1, key="select-window")
+```
+
+Rust 的方法名相同，传入当前的 `&desktop`：
+
+```rust
+client.desktop_type(&desktop, "notes for tomorrow", "write-notes").await?;
+let frame = client.desktop_screenshot(&desktop, "frame-1").await?;
+std::fs::write("workspace.png", frame)?;
+```
+
+### 保存当前工作，下次从原处继续
+
+保留**工作区 ID 和当前代号**。休眠会先保存内存和磁盘，再回收原虚拟机。查询 `workspace_desktop_state`：`hibernating` 表示仍在执行；`hibernated` 才表示原虚拟机已经回收。这两个步骤都不需要浏览器票据。
+
+```python
+state = client.hibernate_workspace(workspace_id, desktop["generation"])
+# 下次连接时，确认 workspace_desktop_state(workspace_id)["phase"] 为 "hibernated"：
+state = client.resume_workspace(workspace_id, desktop["generation"])
+```
+
+恢复会创建一个新的沙箱，因此需要全局 **Write** 权限。给状态轮询设定超时；遇到 `failed` 或 `unavailable` 应先检查状态。等下一代工作区变为 `active`，再读取新的桌面绑定和浏览器链接。不需要重新启动显示服务，恢复的虚拟机内已经有原来的进程。如果休眠或恢复请求的响应丢失，可以用**原代号**重试。
+
+```rust
+let state = client.workspace_desktop_state(workspace_id).await?;
+let sleeping = client.hibernate_workspace(workspace_id, state.generation).await?;
+// 等到状态为 Hibernated：
+let waking = client.resume_workspace(workspace_id, sleeping.generation).await?;
+```
+
+如果决定不再恢复，等状态变为 `hibernated`，然后调用
+`client.discard_workspace(workspace_id, generation)`。Rust 参数相同，调用时加
+`.await?`。这会永久删除保存的内存和磁盘，不会重启虚拟机。Write 权限必须覆盖工作区和当前绑定的沙箱。
+查询 `workspace_desktop_state`：`discarding` 表示仍在回收，只有 `discarded` 才能确认空间已释放。
+响应丢失时可以用原代号重试。如果恢复已经开始，丢弃请求会被拒绝。这个操作只回收当前代的快照。
+要删除更早的快照，请按各自的源沙箱查询，等对应的恢复目标已经回收，再删除。
+
 ## CLI
 
 Linux x86-64 的[主机安装包](quickstart.zh-CN.md#download-release)里有 `bin/goldenhoop`。用 Compose 安装时，可以[直接调用 API 容器里的 CLI](quickstart.zh-CN.md#docker-compose)。开发时也可以在源码目录执行 `cargo build --locked -p goldenhoop-cli`。

@@ -38,6 +38,7 @@ const CGROUP: &str = "/sys/fs/cgroup/goldenhoop";
 const WORKLOAD_GROUP: &str = "/sys/fs/cgroup/goldenhoop/workloads";
 
 mod barrier;
+mod desktop;
 mod volumes;
 
 fn invalid(message: &'static str) -> io::Error {
@@ -543,6 +544,7 @@ pub async fn run() -> io::Result<()> {
     let pid = child.id();
     let barrier = Arc::new(barrier::Barrier::new(identity.generation, pid)?);
     let listener = GuestControlListener::bind(config.control_port)?;
+    let _desktop = desktop::start_if_installed(barrier.clone())?;
     let permits = Arc::new(Semaphore::new(8));
     let mut reap = tokio::time::interval(Duration::from_millis(100));
     println!(

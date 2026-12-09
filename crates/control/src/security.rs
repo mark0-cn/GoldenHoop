@@ -14,11 +14,13 @@ use goldenhoop_store::Store;
 use uuid::Uuid;
 
 use crate::http::{BearerAuth, HttpError};
+mod desktop;
 
 #[derive(Clone)]
 pub struct Authorizer {
     pub bootstrap: BearerAuth,
     pub store: Store,
+    pub(crate) desktop_browser: Option<std::sync::Arc<crate::desktop_grants::DesktopBrowserAuth>>,
 }
 
 #[derive(Clone)]
@@ -84,6 +86,43 @@ fn denied() -> ApiError {
     )
 }
 
+async fn authorize_desktop(
+    store: &Store,
+    principal: &Principal,
+    pattern: &str,
+    method: &Method,
+    uri: &axum::http::Uri,
+    presented: Option<&desktop::BrowserBinding>,
+) -> Result<WorkspaceDesktop, ApiError> {
+    principal.require(permission(pattern, method).ok_or_else(denied)?)?;
+    let id = uri
+        .path()
+        .split('/')
+        .nth(3)
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+        .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest, "invalid workspace ID"))?;
+    if uri.query().is_some() {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "desktop routes do not accept query parameters",
+        ));
+    }
+    let resources = principal
+        .key
+        .as_ref()
+        .map_or(&KeyResources::All, |key| &key.resources);
+    // A short-lived ticket or cookie does not extend the original API key. Check it
+    // before any lookup that could disclose the target's current state.
+    if presented.is_some() {
+        principal.check(store).await?;
+    }
+    let binding = store.scoped_desktop_binding(id, resources).await?;
+    if presented.is_some_and(|grant| binding != grant.0) {
+        return Err(denied());
+    }
+    Ok(binding)
+}
+
 fn failure(mut error: ApiError, request_id: Uuid) -> Response {
     error.request_id = Some(request_id);
     HttpError::from(error).into_response()
@@ -110,7 +149,12 @@ fn permission(pattern: &str, method: &Method) -> Option<KeyPermission> {
     {
         return None;
     }
-    if pattern.ends_with("/socket") {
+    if pattern.ends_with("/socket")
+        || matches!(
+            pattern,
+            crate::api::desktop::TICKETS_PATH | crate::api::desktop::EXCHANGE_PATH
+        )
+    {
         return Some(KeyPermission::Execute);
     }
     if pattern.contains("/credentials") && method != Method::GET && method != Method::HEAD {
@@ -204,6 +248,13 @@ async fn authorize(
     if !key.permissions.contains(&required) {
         return Err(denied());
     }
+    if pattern == crate::api::desktop::ENROLL_PATH
+        && (!matches!(key.resources, KeyResources::All)
+            || !key.permissions.contains(&KeyPermission::Write)
+            || !key.permissions.contains(&KeyPermission::Execute))
+    {
+        return Err(denied());
+    }
     if pattern == "/v1/sandbox-batches"
         || pattern == "/v1/sandbox-batches/{id}"
         || pattern == "/v1/sandbox-pools"
@@ -222,6 +273,21 @@ async fn authorize(
             .transpose()
             .map_err(|_| denied())?;
         return Ok((target, None));
+    }
+    if crate::api::desktop_lifecycle::is_route(pattern) {
+        if pattern == crate::api::desktop_lifecycle::RESUME_PATH
+            && key.resources != KeyResources::All
+        {
+            return Err(denied());
+        }
+        let id = uri
+            .path()
+            .split('/')
+            .nth(3)
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .ok_or_else(denied)?;
+        let current = store.scoped_desktop_state(id, &key.resources).await?;
+        return Ok((Some(id), Some(current.sandbox_id)));
     }
     if pattern.starts_with("/v1/templates") {
         let grant = if pattern == "/v1/templates/{id}/allocations" && method == Method::POST {
@@ -305,6 +371,25 @@ async fn authorize(
     Ok((None, Some(sandbox)))
 }
 
+async fn bearer_principal(
+    auth: &Authorizer,
+    headers: &HeaderMap,
+    request_id: Uuid,
+) -> Result<Principal, ApiError> {
+    let token = bearer(headers).ok_or_else(|| {
+        ApiError::new(
+            ErrorCode::Unauthorized,
+            "valid bearer authentication is required",
+        )
+    })?;
+    let key = if auth.bootstrap.accepts(headers) {
+        None
+    } else {
+        Some(auth.store.authenticate_api_key(token).await?)
+    };
+    Ok(Principal { key, request_id })
+}
+
 pub async fn authenticate(
     State(auth): State<Authorizer>,
     mut request: Request,
@@ -317,29 +402,40 @@ pub async fn authenticate(
         .map_or("", MatchedPath::as_str)
         .to_owned();
     let action = action(&pattern, request.method());
-    let principal =
-        if bearer(request.headers()).is_some() && auth.bootstrap.accepts(request.headers()) {
-            Ok(Principal {
-                key: None,
-                request_id,
-            })
-        } else if let Some(token) = bearer(request.headers()) {
-            auth.store
-                .authenticate_api_key(token)
-                .await
-                .map(|key| Principal {
-                    key: Some(key),
-                    request_id,
-                })
-        } else {
-            Err(ApiError::new(
-                ErrorCode::Unauthorized,
-                "valid bearer authentication is required",
-            ))
-        };
+    let desktop = desktop::is_route(&pattern);
+    let principal = if desktop {
+        desktop::principal(&auth, &pattern, &mut request, request_id).await
+    } else {
+        bearer_principal(&auth, request.headers(), request_id).await
+    };
     let (principal, target, sandbox, error) = match principal {
         Ok(principal) => {
-            if let Err(error) = public_pool_visibility(&auth.store, &pattern, request.uri()).await {
+            if desktop {
+                match authorize_desktop(
+                    &auth.store,
+                    &principal,
+                    &pattern,
+                    request.method(),
+                    request.uri(),
+                    request.extensions().get(),
+                )
+                .await
+                {
+                    Ok(binding) => {
+                        // Give the handler exactly the binding that was authorized and audited.
+                        request.extensions_mut().insert(binding);
+                        (
+                            principal,
+                            Some(binding.workspace_id),
+                            Some(binding.sandbox_id),
+                            None,
+                        )
+                    }
+                    Err(error) => (principal, None, None, Some(error)),
+                }
+            } else if let Err(error) =
+                public_pool_visibility(&auth.store, &pattern, request.uri()).await
+            {
                 (principal, None, None, Some(error))
             } else if let Some(key) = &principal.key {
                 match authorize(&auth.store, key, &pattern, request.method(), request.uri()).await {
@@ -357,6 +453,7 @@ pub async fn authenticate(
             }
         }
         Err(error) => {
+            let response = failure(error, request_id);
             let event = AuditEvent {
                 actor: AuditActor::Anonymous,
                 key_id: None,
@@ -365,12 +462,12 @@ pub async fn authenticate(
                 sandbox_id: None,
                 action,
                 phase: AuditPhase::AuthorizationDenied,
-                http_status: Some(401),
+                http_status: Some(response.status().as_u16()),
             };
             if let Err(error) = auth.store.append_audit(&event).await {
                 return failure(error, request_id);
             }
-            return failure(error, request_id);
+            return response;
         }
     };
     let mut event = principal.event(

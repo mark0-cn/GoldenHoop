@@ -6,6 +6,8 @@ mod contexts;
 pub use contexts::ContextEventError;
 mod controllers;
 pub use controllers::{ControllerAbsence, ControllerPhase, NetworkController};
+mod desktop;
+pub use desktop::lifecycle::{DesktopHibernatePlan, DesktopResumePlan};
 mod executions;
 pub use executions::ExecutionOutputAck;
 mod image_jobs;
@@ -274,7 +276,7 @@ async fn reserve(
 }
 
 /// Latest SQLite metadata format written by this build.
-pub const SQLITE_SCHEMA_VERSION: u32 = 32;
+pub const SQLITE_SCHEMA_VERSION: u32 = 33;
 
 impl Store {
     pub async fn open(path: &Path) -> Result<Self, ApiError> {
@@ -602,6 +604,7 @@ impl Store {
             (30, include_str!("schema-v30.sql")),
             (31, include_str!("schema-v31.sql")),
             (32, include_str!("schema-v32.sql")),
+            (33, include_str!("schema-v33.sql")),
         ];
         for (target, migration) in migrations {
             if version < target {

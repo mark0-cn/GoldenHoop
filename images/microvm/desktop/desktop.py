@@ -123,9 +123,100 @@ def edit(action, text):
     raise RuntimeError(f"timed out reading back the edit after 5 seconds: {detail}")
 
 
+APPLICATIONS = {
+    "mousepad": ("/usr/bin/mousepad", "--disable-server"),
+    "xterm": ("/usr/bin/xterm",),
+}
+KEY = re.compile(r"[a-zA-Z0-9]|F(?:[1-9]|1[0-2])|Return|Escape|Tab|BackSpace|Delete|Insert|Home|End|Left|Right|Up|Down|Page_Up|Page_Down|space")
+
+
+def take_screenshot():
+    import gi
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk
+
+    root = Gdk.get_default_root_window()
+    if root is None:
+        raise RuntimeError("no X11 root window")
+    width, height = root.get_width(), root.get_height()
+    if (width, height) != (1024, 768):
+        raise RuntimeError("unexpected desktop geometry")
+    pixels = Gdk.pixbuf_get_from_window(root, 0, 0, width, height)
+    if pixels is None:
+        raise RuntimeError("cannot read X11 framebuffer")
+    ok, png = pixels.save_to_bufferv("png", [], [])
+    if not ok or not 0 < len(png) <= 4 * 1024 * 1024:
+        raise RuntimeError("could not encode bounded screenshot")
+    sys.stdout.buffer.write(png)
+
+
+def send_input(args):
+    if args.action == "key":
+        keys = args.chord.split("+")
+        mods = [key.lower() for key in keys[:-1]]
+        if (len(keys) > 4 or len(set(mods)) != len(mods) or
+                any(key not in {"ctrl", "alt", "shift", "super"} for key in mods)
+                or not KEY.fullmatch(keys[-1])):
+            raise ValueError("invalid key combination")
+        output("xdotool", "key", "--clearmodifiers", "+".join([*mods, keys[-1]]))
+    elif args.action == "type":
+        if (not 0 < len(args.text.encode("utf-8")) <= 1024 or
+                any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in args.text)):
+            raise ValueError("expected a single line of up to 1024 UTF-8 bytes")
+        subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "1", "--", args.text],
+                       check=True, timeout=10)
+    else:
+        if not (0 <= args.x < 1024 and 0 <= args.y < 768):
+            raise ValueError("click lies outside the 1024 by 768 desktop")
+        output("xdotool", "mousemove", str(args.x), str(args.y), "click", str(args.button))
+
+
+def request_application(name):
+    # The long-lived service owns the application. The short SDK command may
+    # exit (and have its own process group collected) without killing the app.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(8)
+        conn.connect(str(SESSION / "applications.sock"))
+        conn.sendall(name.encode("ascii") + b"\n")
+        conn.shutdown(socket.SHUT_WR)
+        with conn.makefile("rb") as reply:
+            if reply.readline(8) != b"ok\n":
+                raise RuntimeError(f"could not open {name}")
+
+
+def service_application(listener, apps, log):
+    try:
+        conn, _ = listener.accept()
+    except TimeoutError:
+        return
+    with conn:
+        conn.settimeout(1)
+        try:
+            with conn.makefile("rb") as request:
+                name = request.readline(16).removesuffix(b"\n").decode("ascii")
+            if name not in APPLICATIONS:
+                return
+            child = apps.get(name)
+            if child is None or child.poll() is not None:
+                child = apps[name] = subprocess.Popen(APPLICATIONS[name], stdout=log, stderr=log)
+            until = time.monotonic() + 4
+            while time.monotonic() < until and child.poll() is None:
+                match = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(child.pid)],
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=1)
+                if match.returncode == 0 and match.stdout.splitlines():
+                    xid = str(int(match.stdout.splitlines()[-1]))
+                    output("xdotool", "windowactivate", "--sync", xid)
+                    conn.sendall(b"ok\n")
+                    return
+                time.sleep(.05)
+        except (OSError, UnicodeError, ValueError, subprocess.SubprocessError):
+            return
+
+
 def serve():
     SESSION.mkdir(mode=0o700)
     processes = []
+    apps = {}
     try:
         with (SESSION / "services.log").open("w") as log:
             def launch(*args):
@@ -158,22 +249,26 @@ def serve():
             launch("xfwm4", "--compositor=off")
             wait_for(wm_ready)
             launch("xfdesktop")
-            launch("mousepad", "--disable-server")
+            apps["mousepad"] = subprocess.Popen(APPLICATIONS["mousepad"], stdout=log, stderr=log)
             launch("x11vnc", "-display", DISPLAY, "-auth", str(auth), "-listen", "127.0.0.1",
                    "-no6", "-rfbportv6", "0", "-rfbport", "5900", "-noshm", "-nopw", "-forever", "-shared",
                    "-noremote", "-novncconnect", "-noclipboard")
             wait_for(observe)
-            print(json.dumps({"ready": True}), flush=True)
-            while not (SESSION / "stop").exists():
-                check_services()
-                time.sleep(.2)
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                listener.bind(str(SESSION / "applications.sock"))
+                listener.listen(4)
+                listener.settimeout(.2)
+                print(json.dumps({"ready": True}), flush=True)
+                while not (SESSION / "stop").exists():
+                    check_services()
+                    service_application(listener, apps, log)
     except Exception:
         log_path = SESSION / "services.log"
         if log_path.exists():
             print(log_path.read_bytes()[-4000:].decode(errors="replace"), file=sys.stderr)
         raise
     finally:
-        for child in reversed(processes):
+        for child in [*apps.values(), *reversed(processes)]:
             child.terminate()
             try:
                 child.wait(timeout=2)
@@ -197,6 +292,14 @@ def main():
         modes.add_parser(name)
     for name in ("seed", "append"):
         modes.add_parser(name).add_argument("text")
+    modes.add_parser("screenshot")
+    modes.add_parser("launch").add_argument("app", choices=sorted(APPLICATIONS))
+    modes.add_parser("key").add_argument("chord")
+    modes.add_parser("type").add_argument("text")
+    click = modes.add_parser("click")
+    click.add_argument("x", type=int)
+    click.add_argument("y", type=int)
+    click.add_argument("button", type=int, choices=(1, 2, 3))
     args = parser.parse_args()
     if os.getuid() != 1000 or os.geteuid() != 1000:
         parser.error("run as the guest workload user (UID 1000)")
@@ -206,6 +309,12 @@ def main():
                       DBUS_SESSION_BUS_ADDRESS=f"unix:path={SESSION}/bus", LANG="C.UTF-8")
     if args.action == "serve":
         serve()
+    elif args.action == "screenshot":
+        take_screenshot()
+    elif args.action == "launch":
+        request_application(args.app)
+    elif args.action in {"key", "type", "click"}:
+        send_input(args)
     elif args.action == "stop":
         (SESSION / "stop").touch(exist_ok=False)
     elif args.action == "observe":

@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import time
 import traceback
@@ -46,6 +47,12 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
     artifact_id = None
     manager = None
     memory_snapshots = []
+    if desktop_contract:
+        # The viewer requires a concrete exact Origin; leave discovery on port 0
+        # for other suites. A bind collision fails startup rather than changing origin.
+        with socket.socket() as reservation:
+            reservation.bind(('127.0.0.1', 0))
+            desktop_address = f'127.0.0.1:{reservation.getsockname()[1]}'
 
     def event_lines(name, event):
         values = []
@@ -65,11 +72,18 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
         before = len(event_lines(name, event))
         args = [str(control), '--database', str(database), name]
         if name == 'api':
-            args += ['--bind', '127.0.0.1:0', '--token', token]
+            args += ['--bind', desktop_address if desktop_contract else '127.0.0.1:0']
+            if desktop_contract:
+                args += ['--desktop-origin', 'http://' + desktop_address]
+            else:
+                args += ['--token', token]
         else:
             args += ['--runtime', 'firecracker', '--firecracker-config', str(config),
                      '--artifact-root', str(fixture / 'public-artifacts')]
         process_env = env
+        if name == 'api' and desktop_contract:
+            process_env = dict(env, GOLDENHOOP_DESKTOP_ORIGIN='http://' + desktop_address,
+                               GOLDENHOOP_DESKTOP_ASSETS=os.environ['GH_DESKTOP_ASSETS'])
         if name == 'worker' and task_contract:
             process_env = dict(env, GOLDENHOOP_TRACE_EXECUTION_DISPATCH='1')
         with logs[name].open('ab') as output:
@@ -135,10 +149,11 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
         if memory_enabled:
             # A restored desktop reserves two 2 GiB disks and the capture's
             # staging and immutable copies of guest RAM and VMM state.
-            cfg['checkpoints'] = {'max_bytes': (6 if desktop_contract else 4) * 1024**3,
+            cfg['checkpoints'] = {'max_bytes': (11 if desktop_contract else 4) * 1024**3,
                                   'max_checkpoints': 2}
         if desktop_contract:
-            cfg['max_ttl_seconds'] = 600
+            cfg['max_ttl_seconds'] = 1200
+            cfg['desktop_rootfs_sha256'] = boot['rootfs']['sha256']
         if rootfs_contract:
             from firecracker_rootfs_producer_contract import policy
             cfg['rootfs'] = policy(inspector_image, inspector_owner, boot['rootfs']['size'], inspector_parent=True)
@@ -170,7 +185,7 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
             return report
         if desktop_contract:
             from firecracker_desktop_contract import exercise
-            exercise(client, cfg, complete, terminate, record, manager, report, sandboxes, memory_snapshots)
+            exercise(client, endpoint, token, cfg, complete, terminate, record, manager, report, sandboxes, memory_snapshots)
             report['result'] = 'passed'
             return report
         if memory_contract:
@@ -330,6 +345,18 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
         if (memory_enabled or rootfs_contract) and client:
             # Use public desired state while the worker is still alive. This
             # also closes an admitted target that never acquired a VM journal.
+            if desktop_contract and report['result'] != 'passed' and sandboxes:
+                try:
+                    from firecracker_desktop_contract import failure_cleanup
+                    wid = report['observations']['desktop']['source']
+                    assert sandboxes[0] == wid
+                    evidence = report['observations']['desktop_failure_cleanup'] = {}
+                    failure_cleanup(client,wid,endpoint,token,database,root,sandboxes,memory_snapshots,evidence)
+                except ApiError as error:
+                    if error.status != 404 or memory_snapshots:  # enrollment may not have happened
+                        cleanup_errors.append(f'desktop cleanup: {error.code}')
+                except Exception as error:
+                    cleanup_errors.append(f'desktop cleanup: {type(error).__name__}')
             for sid in sandboxes:
                 try:
                     terminate(sid)

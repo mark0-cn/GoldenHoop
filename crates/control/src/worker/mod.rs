@@ -2,6 +2,7 @@ mod artifacts;
 mod contexts;
 mod credential_probe;
 mod credentials;
+mod desktop;
 mod driver;
 mod executions;
 mod lifecycle;
@@ -67,6 +68,7 @@ pub struct Worker {
     network_options: Option<NetworkOptions>,
     credentials: Option<Arc<CredentialSetup>>,
     network_tasks: Mutex<HashMap<Uuid, network_policy::NetworkTask>>,
+    desktop_streams: desktop::DesktopStreams,
 }
 
 impl Worker {
@@ -309,6 +311,7 @@ impl Worker {
             network_options,
             credentials,
             network_tasks: Mutex::new(HashMap::new()),
+            desktop_streams: Default::default(),
         });
         if worker.network_options.is_some() {
             let agent_image = agent_image.ok_or_else(|| {
@@ -354,6 +357,11 @@ impl Worker {
     pub fn router(self: &Arc<Self>) -> Result<Router, ApiError> {
         let auth = BearerAuth::new(&self.registration.token)?;
         Ok(Router::new()
+            .route(desktop::PATH, axum::routing::get(desktop::connect))
+            .route(
+                "/internal/desktop-enroll/{sandbox}/{worker}",
+                post(desktop::enroll).layer(DefaultBodyLimit::max(16)),
+            )
             .route("/internal/files", post(files))
             .route(
                 "/internal/snapshots",

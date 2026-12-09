@@ -1,0 +1,270 @@
+//! Private worker attachment to the existing, verified desktop runtime handle.
+use super::*;
+use crate::desktop_relay::{BANNER, Endpoint, OPEN_TIMEOUT, PRIVATE_PROTOCOL, bounded, bridge};
+use axum::{
+    body::Bytes,
+    extract::ws::{Message, WebSocketUpgrade},
+    http::{HeaderMap, Uri, header},
+};
+use std::num::NonZeroU64;
+use tokio::io::AsyncReadExt;
+
+pub(super) const PATH: &str = "/internal/desktops/{workspace}/{generation}/{sandbox}/{worker}";
+
+/// Per-worker rather than process-global: a worker cannot open or drain another owner's sessions.
+#[derive(Clone, Default)]
+pub(super) struct DesktopStreams(Arc<std::sync::Mutex<HashMap<Uuid, watch::Sender<bool>>>>);
+
+struct Lease {
+    active: DesktopStreams,
+    id: Uuid,
+    cancel: watch::Receiver<bool>,
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let mut streams = self.active.0.lock().unwrap_or_else(|e| e.into_inner());
+        streams.remove(&self.id);
+    }
+}
+impl DesktopStreams {
+    fn reserve(&self, id: Uuid) -> Result<Lease, ApiError> {
+        let mut active = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if active.contains_key(&id) {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "this workspace already has a desktop connection",
+            ));
+        }
+        if active.len() >= 16 {
+            return Err(ApiError::new(
+                ErrorCode::QuotaExceeded,
+                "worker desktop connection limit reached",
+            ));
+        }
+        let (tx, rx) = watch::channel(false);
+        active.insert(id, tx);
+        Ok(Lease {
+            active: self.clone(),
+            id,
+            cancel: rx,
+        })
+    }
+    pub(super) async fn drain(&self, id: Uuid) -> Result<(), ApiError> {
+        let current = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .cloned();
+        if let Some(signal) = current {
+            signal.send_replace(true);
+            tokio::time::timeout(OPEN_TIMEOUT, signal.closed())
+                .await
+                .map_err(|_| {
+                    ApiError::new(
+                        ErrorCode::BackendUnavailable,
+                        "desktop relay has not closed",
+                    )
+                })?;
+        }
+        Ok(())
+    }
+}
+async fn owned(worker: &Worker) -> bool {
+    worker.store.check_worker_ownership().await.is_ok()
+        && worker
+            .store
+            .worker()
+            .await
+            .is_ok_and(|w| w.id == worker.registration.id)
+}
+async fn current(worker: &Worker, original: WorkspaceDesktop, handle: &RuntimeHandle) -> bool {
+    owned(worker).await
+        && worker
+            .store
+            .desktop_binding(original.workspace_id)
+            .await
+            .is_ok_and(|b| b == original)
+        && worker
+            .store
+            .sandbox(original.sandbox_id)
+            .await
+            .is_ok_and(|s| s.handle.as_ref() == Some(handle))
+}
+
+async fn verified_guest(
+    worker: &Worker,
+    handle: &RuntimeHandle,
+) -> Result<Box<dyn crate::desktop_relay::DesktopIo>, ApiError> {
+    if handle.profile != "local-firecracker" {
+        return Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "desktop requires local Firecracker",
+        ));
+    }
+    let backend = worker
+        .drivers
+        .get("local-firecracker")
+        .and_then(|d| d.desktop_backend())
+        .ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "worker has no verified desktop backend",
+            )
+        })?;
+    tokio::time::timeout(OPEN_TIMEOUT, async {
+        let mut guest = backend.connect_desktop(handle).await?;
+        let mut banner = [0; BANNER.len()];
+        if guest.read_exact(&mut banner).await.is_err() || &banner != BANNER {
+            return Err(ApiError::new(
+                ErrorCode::BackendUnavailable,
+                "guest did not supply the expected desktop protocol",
+            ));
+        }
+        Ok(guest)
+    })
+    .await
+    .map_err(|_| {
+        ApiError::new(
+            ErrorCode::BackendUnavailable,
+            "desktop connection timed out",
+        )
+    })?
+}
+
+pub(super) async fn enroll(
+    State(worker): State<Arc<Worker>>,
+    ApiPath((id, owner)): ApiPath<(Uuid, Uuid)>,
+    uri: Uri,
+    ApiJson(()): ApiJson<()>,
+) -> Result<Json<WorkspaceDesktop>, HttpError> {
+    if uri.query().is_some() {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "invalid private enrollment request",
+        )
+        .into());
+    }
+    if worker.registration.id != owner || !owned(&worker).await {
+        return Err(
+            ApiError::new(ErrorCode::Conflict, "private worker incarnation changed").into(),
+        );
+    }
+    let _guard = tokio::time::timeout(OPEN_TIMEOUT, worker.lock(id).await.lock_owned())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::BackendUnavailable, "desktop admission is busy"))?;
+    let stored = worker.store.sandbox(id).await?;
+    let handle = stored
+        .handle
+        .as_ref()
+        .filter(|h| h.sandbox_id == id)
+        .ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::InvalidState,
+                "desktop has no running runtime handle",
+            )
+        })?;
+    worker
+        .store
+        .authorize_work(id, Capability::MemorySnapshot)
+        .await?;
+    let _lease = worker.desktop_streams.reserve(id)?;
+    let guest = verified_guest(&worker, handle).await?;
+    if !owned(&worker).await {
+        return Err(
+            ApiError::new(ErrorCode::Conflict, "private worker incarnation changed").into(),
+        );
+    }
+    let result = worker
+        .store
+        .register_verified_desktop_binding(id, handle)
+        .await?;
+    drop(guest);
+    Ok(Json(result))
+}
+
+pub(super) async fn connect(
+    State(worker): State<Arc<Worker>>,
+    ApiPath((id, generation, sandbox, owner)): ApiPath<(Uuid, NonZeroU64, Uuid, Uuid)>,
+    uri: Uri,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Result<Response, HttpError> {
+    let mut protocol = headers.get_all(header::SEC_WEBSOCKET_PROTOCOL).iter();
+    if uri.query().is_some()
+        || protocol.next().map(|v| v.as_bytes()) != Some(PRIVATE_PROTOCOL.as_bytes())
+        || protocol.next().is_some()
+    {
+        return Err(
+            ApiError::new(ErrorCode::InvalidRequest, "invalid private desktop request").into(),
+        );
+    }
+    if worker.registration.id != owner {
+        return Err(
+            ApiError::new(ErrorCode::Conflict, "private worker incarnation changed").into(),
+        );
+    }
+    let _guard = tokio::time::timeout(OPEN_TIMEOUT, worker.lock(sandbox).await.lock_owned())
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::BackendUnavailable, "desktop admission is busy"))?;
+    let expected = WorkspaceDesktop {
+        workspace_id: id,
+        sandbox_id: sandbox,
+        generation,
+        transport: DesktopTransport::Novnc,
+    };
+    if !owned(&worker).await || worker.store.desktop_binding(id).await? != expected {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "desktop binding or worker is no longer current",
+        )
+        .into());
+    }
+    let stored = worker.store.sandbox(sandbox).await?;
+    let handle = stored
+        .handle
+        .filter(|h| h.sandbox_id == sandbox && h.profile == "local-firecracker")
+        .ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::InvalidState,
+                "desktop has no local Firecracker runtime handle",
+            )
+        })?;
+    let mut lease = worker.desktop_streams.reserve(sandbox)?;
+    let guest = verified_guest(&worker, &handle).await?;
+    if !current(&worker, expected, &handle).await {
+        return Err(ApiError::new(ErrorCode::Conflict, "desktop changed during admission").into());
+    }
+    Ok(bounded(ws).protocols([PRIVATE_PROTOCOL]).on_upgrade(move|mut socket|async move {
+        // Drop the relay future (and therefore both transports) before the receiver confirming drain.
+        tokio::select!{
+            biased;
+            _=lease.cancel.changed()=>{},
+            _=async {
+                if !current(&worker,expected,&handle).await {return;}
+                if !matches!(tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Binary(Bytes::from_static(BANNER)))).await,Ok(Ok(()))){return;}
+                bridge(Endpoint::Socket(socket),Endpoint::guest(guest),||current(&worker,expected,&handle)).await;
+            }=>{}
+        }
+        drop(lease);
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn snapshot_waits_for_the_only_desktop_connection_to_release() {
+        let streams = DesktopStreams::default();
+        let id = Uuid::new_v4();
+        let mut lease = streams.reserve(id).unwrap();
+        assert!(streams.reserve(id).is_err());
+        let other = streams.clone();
+        let drain = tokio::spawn(async move { other.drain(id).await });
+        lease.cancel.changed().await.unwrap();
+        assert!(!drain.is_finished());
+        drop(lease);
+        drain.await.unwrap().unwrap();
+        assert!(streams.reserve(id).is_ok());
+    }
+}

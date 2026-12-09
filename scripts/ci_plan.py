@@ -79,8 +79,12 @@ def pull_request(paths, base=None, head=None, *, repo=ROOT):
     if software == "docs":
         return software, lint, "pr", chosen
 
-    if any(p in {"images/agent/Dockerfile", "tests/firecracker_guest_contract.py",
-                 "tests/firecracker_public_contract.py"} for p in paths):
+    desktop_shared = {"images/agent/Dockerfile", "tests/firecracker_guest_contract.py",
+                      "tests/firecracker_public_contract.py", "scripts/install_desktop_viewer.py",
+                      ".github/actions/ci-firecracker/action.yml"}
+    if any(p in desktop_shared or (
+            p.startswith(("crates/", "sdk/python/", "tests/", "images/microvm/"))
+            and "desktop" in p) for p in paths):
         chosen.add("desktop-continuation")
     if not ROUTING_INPUTS.isdisjoint(paths):
         return software, lint, "audit", chosen

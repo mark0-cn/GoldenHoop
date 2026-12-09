@@ -26,6 +26,10 @@ use uuid::Uuid;
 
 const ADMIN: &str = "snapshot-http-admin-token-0123456789abcdef";
 const PRIVATE: &str = "snapshot-http-private-token-0123456789abcdef";
+#[path = "snapshots_http/desktop.rs"]
+mod desktop;
+#[path = "snapshots_http/desktop_browser.rs"]
+mod desktop_browser;
 #[path = "snapshots_http/restoration.rs"]
 mod restoration;
 #[path = "snapshots_http/rootfs.rs"]
@@ -39,10 +43,13 @@ fn intent() -> CreateSnapshot {
     }
 }
 async fn source(store: &Store, key: &str) -> Uuid {
+    source_with_profile(store, key, &profile()).await
+}
+async fn source_with_profile(store: &Store, key: &str, profile: &RuntimeProfile) -> Uuid {
     let id = store
         .create_sandbox(
-            &profile(),
-            &CreateSandbox::new(profile().id, "synthetic-image"),
+            profile,
+            &CreateSandbox::new(&profile.id, "synthetic-image"),
             key,
         )
         .await
@@ -55,7 +62,7 @@ async fn source(store: &Store, key: &str) -> Uuid {
     row.sandbox.state = SandboxState::Running;
     row.handle = Some(RuntimeHandle {
         sandbox_id: id,
-        profile: profile().id,
+        profile: profile.id.clone(),
         backend_ref: format!("private-generation-{}", Uuid::new_v4()),
     });
     store.observe(row).await.unwrap();

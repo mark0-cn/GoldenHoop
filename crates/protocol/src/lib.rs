@@ -63,6 +63,7 @@
 mod agent;
 mod artifacts;
 mod contexts;
+mod desktop;
 mod error;
 mod gpu_probe;
 mod isolated;
@@ -77,6 +78,7 @@ mod volumes;
 pub use agent::*;
 pub use artifacts::*;
 pub use contexts::*;
+pub use desktop::*;
 pub use error::*;
 pub use gpu_probe::*;
 pub use isolated::*;

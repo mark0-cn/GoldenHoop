@@ -116,6 +116,92 @@ The SDK returns the execution record as a dictionary and stdout/stderr as bytes.
 
 For asyncio, use `async with AsyncClient(...) as client`, `async with client.lease(spec) as sandbox` and `await client.run(...)`. For an example that writes and reads back a file, see the [Python quickstart](quickstart.md#3-create-and-use-a-sandbox).
 
+## Open a workspace desktop
+
+This requires a server and SDK built with the workspace desktop feature and an explicitly provisioned `local-firecracker` desktop. Ordinary sandboxes and the published beta.2 SDK do not provide this entry point.
+
+Use the workspace ID your operator supplied. The SDK resolves it to a sandbox and generation, checks that binding again, and asks for a single-use ticket. Your key needs **Read** and **Execute** on both the workspace's original sandbox and its current sandbox. With a configured viewer, give the resulting link directly to the browser:
+
+```python
+import webbrowser
+
+desktop = client.workspace_desktop(workspace_id)
+link = client.desktop_viewer_link(desktop)
+webbrowser.open_new_tab(link.url)
+```
+
+With Python's `AsyncClient`, await both client calls. In Rust:
+
+```rust
+let desktop = client.workspace_desktop(workspace_id).await?;
+let link = client.desktop_viewer_link(&desktop).await?;
+// Give link.as_str() to your application's browser launcher.
+```
+
+The URL keeps your configured API origin and path prefix. Its `#ticket=…` fragment contains a short-lived credential; do not log or share the link. After a restore, read the workspace again and obtain a new link. A ticket only authorizes a connection attempt: it does not prove the guest's display is reachable.
+
+### Start the display and use it from code
+
+For a fresh sandbox, create it with the operator's configured desktop image on `local-firecracker` and wait for its create operation. Start the display once, using a key you can reuse if the reply gets lost:
+
+```python
+service = client.start_desktop_service(sandbox_id, timeout_seconds=540, key="start-display")
+```
+
+The returned execution is long-running. When its stdout reports `{"ready": true}`, call `client.enroll_workspace_desktop(sandbox_id)` to get the first binding. Enrollment requires installation-wide **Write** and **Execute**. The worker verifies the image and the live guest display; a successful command submission alone does not enroll the sandbox.
+
+The following commands run in the current guest, with the permissions of its workload user. Each action takes a separate idempotency key. The frame is a 1024×768 PNG; its bytes are also retained in command stdout.
+
+```python
+from pathlib import Path
+
+desktop = client.workspace_desktop(workspace_id)
+client.desktop_launch(desktop, "mousepad", key="open-editor")
+client.desktop_type(desktop, "notes for tomorrow", key="write-notes")
+client.desktop_key(desktop, "Return", key="newline")
+Path("workspace.png").write_bytes(client.desktop_screenshot(desktop, key="frame-1"))
+# Coordinates count from the top left; button 1 is a left click.
+client.desktop_click(desktop, 320, 240, 1, key="select-window")
+```
+
+In Rust the methods have the same names and take `&desktop`:
+
+```rust
+client.desktop_type(&desktop, "notes for tomorrow", "write-notes").await?;
+let frame = client.desktop_screenshot(&desktop, "frame-1").await?;
+std::fs::write("workspace.png", frame)?;
+```
+
+### Put the workspace away and return to it
+
+Keep the **workspace ID and generation**. Hibernation takes a memory-and-disk snapshot before collecting the original VM. Poll `workspace_desktop_state`: `hibernating` means work is in progress; `hibernated` means the source has actually been collected. A viewer ticket is not needed for either request.
+
+```python
+state = client.hibernate_workspace(workspace_id, desktop["generation"])
+# Later, after workspace_desktop_state(workspace_id)["phase"] reports "hibernated":
+state = client.resume_workspace(workspace_id, desktop["generation"])
+```
+
+Resume requires installation-wide **Write** because it creates a new sandbox. Poll with a deadline. For `failed` or `unavailable`, inspect the workspace before taking another action. When the workspace is `active` in the next generation, read a fresh binding and request a fresh viewer link. Do not start the desktop service again: the restored guest already contains that process. If either request lost its response, retry it with the **original generation**.
+
+```rust
+let state = client.workspace_desktop_state(workspace_id).await?;
+let sleeping = client.hibernate_workspace(workspace_id, state.generation).await?;
+// Once the phase is Hibernated:
+let waking = client.resume_workspace(workspace_id, sleeping.generation).await?;
+```
+
+If you no longer want the workspace, wait for `hibernated` and call
+`client.discard_workspace(workspace_id, generation)` instead of resuming.
+Rust takes the same arguments and uses `.await?`. This permanently removes the
+saved memory and disk without starting another VM. The Write grant must cover
+the workspace and its bound sandbox. Poll `workspace_desktop_state` until
+`discarded`: `discarding` means collection is still outstanding. After a
+lost response, retry the same generation. If resume has already started, discard
+is rejected. This collects the current generation's checkpoint. To remove older
+snapshots, list them by their source sandbox and delete them after their restore
+targets have been collected.
+
 ## CLI
 
 The Linux x86-64 [host archive](quickstart.md#download-release) includes `bin/goldenhoop`. On a Compose installation you can use the [CLI inside the API container](quickstart.md#docker-compose). From a checkout, `cargo build --locked -p goldenhoop-cli` builds it for development.

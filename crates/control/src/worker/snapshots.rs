@@ -121,6 +121,7 @@ impl Worker {
                         created_at: Utc::now(),
                     })?;
                 self.store.authorize_work(source, capability).await?;
+                self.desktop_streams.drain(source).await?;
                 while self
                     .flush_output_ack_batch(&handle, driver.as_ref())
                     .await?

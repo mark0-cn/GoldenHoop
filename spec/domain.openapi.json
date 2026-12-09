@@ -539,6 +539,50 @@
         }
       }
     },
+    "/v1/sandboxes/{id}/desktop": {
+      "post": {
+        "tags": [
+          "desktop"
+        ],
+        "summary": "Enroll an existing running desktop sandbox",
+        "description": "Requires installation-wide Write and Execute. Supply no query parameters or body. The worker checks the configured desktop image, current Firecracker incarnation, and live RFB service before registering the sandbox as a workspace.",
+        "operationId": "enrollWorkspaceDesktop",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Original, running local-firecracker sandbox",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Verified desktop binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceDesktop"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Sandbox cannot be enrolled or access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/sandboxes/{id}/files": {
       "get": {
         "tags": [],
@@ -631,6 +675,467 @@
           },
           "default": {
             "description": "Request rejected or a backend is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{id}/desktop": {
+      "get": {
+        "tags": [
+          "desktop"
+        ],
+        "summary": "Read the active desktop binding",
+        "description": "Requires Read on the original workspace sandbox and its current sandbox. Only explicitly provisioned local-firecracker desktops have a binding. This describes the attachment protocol, not gateway availability.",
+        "operationId": "getWorkspaceDesktop",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Stable workspace ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceDesktop"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Workspace has no desktop binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Current sandbox cannot serve the desktop",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request rejected or backend unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{id}/desktop-state": {
+      "get": {
+        "tags": [
+          "desktop_lifecycle"
+        ],
+        "summary": "Read a workspace across hibernation and restoration",
+        "operationId": "getDesktopLifecycle",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Stable workspace ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current durable state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopLifecycleState"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Rejected or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{id}/desktop/{generation}/discard": {
+      "post": {
+        "tags": [
+          "desktop_lifecycle"
+        ],
+        "summary": "Permanently collect a hibernated workspace without starting a VM",
+        "operationId": "discardDesktop",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workspace",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "generation",
+            "in": "path",
+            "description": "Hibernated generation",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Collection admitted or replayed; poll for Discarded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopLifecycleState"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Rejected or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{id}/desktop/{generation}/exchange": {
+      "post": {
+        "tags": [
+          "desktop"
+        ],
+        "summary": "Exchange a one-time ticket for a desktop socket cookie",
+        "description": "For the browser viewer. The configured HTTPS Origin, original key grant, current sandbox and generation are checked. Submit only the ticket as JSON, without Authorization. The single-use cookie is scoped to the exact socket path.",
+        "operationId": "exchangeDesktopTicket",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Stable workspace ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "generation",
+            "in": "path",
+            "description": "Current desktop generation",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DesktopTicket"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "HttpOnly desktop socket cookie issued"
+          },
+          "default": {
+            "description": "Ticket rejected or gateway unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/v1/workspaces/{id}/desktop/{generation}/hibernate": {
+      "post": {
+        "tags": [
+          "desktop_lifecycle"
+        ],
+        "summary": "Capture the current workspace and collect its source VM",
+        "operationId": "hibernateDesktop",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workspace",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "generation",
+            "in": "path",
+            "description": "Expected generation",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Capture admitted or replayed; poll the workspace state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopLifecycleState"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Rejected or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{id}/desktop/{generation}/resume": {
+      "post": {
+        "tags": [
+          "desktop_lifecycle"
+        ],
+        "summary": "Restore a hibernated workspace into its one continuation VM",
+        "operationId": "resumeDesktop",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workspace",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "generation",
+            "in": "path",
+            "description": "Hibernated generation",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Restore admitted or replayed; poll for the next active generation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopLifecycleState"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Rejected or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{id}/desktop/{generation}/socket": {
+      "get": {
+        "tags": [
+          "desktop"
+        ],
+        "summary": "Request a connection to a specific desktop generation",
+        "description": "Requires Execute on both the original workspace sandbox and the current sandbox. Authenticate with a bearer header or a single-use, same-origin desktop cookie. Query parameters are not accepted. The worker verifies the active Firecracker desktop before upgrade. Only binary RFB traffic is accepted; revocation, suspension, or change of generation closes the connection.",
+        "operationId": "connectWorkspaceDesktop",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Stable workspace ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "generation",
+            "in": "path",
+            "description": "Generation returned by getWorkspaceDesktop",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Connected to the active desktop"
+          },
+          "409": {
+            "description": "Stale generation or unavailable sandbox state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Desktop gateway is not available",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request rejected or backend unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "desktopCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/workspaces/{id}/desktop/{generation}/tickets": {
+      "post": {
+        "tags": [
+          "desktop"
+        ],
+        "summary": "Issue a one-time ticket for a browser to connect to this desktop",
+        "description": "Requires a bearer with Execute on the workspace and its current sandbox, a matching generation, and a configured desktop origin. A ticket is short-lived and can be exchanged once. Ticket issuance does not establish a desktop connection.",
+        "operationId": "issueDesktopTicket",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Stable workspace ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "generation",
+            "in": "path",
+            "description": "Current desktop generation",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One-time secret",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopTicket"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request rejected or gateway unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -1500,6 +2005,67 @@
           "running",
           "paused",
           "terminated"
+        ]
+      },
+      "DesktopLifecycleState": {
+        "type": "object",
+        "description": "Durable state, readable even when the previous VM has already been collected.",
+        "required": [
+          "workspace_id",
+          "sandbox_id",
+          "generation",
+          "phase"
+        ],
+        "properties": {
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "phase": {
+            "$ref": "#/components/schemas/DesktopPhase"
+          },
+          "sandbox_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "workspace_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "DesktopPhase": {
+        "type": "string",
+        "enum": [
+          "active",
+          "hibernating",
+          "hibernated",
+          "resuming",
+          "discarding",
+          "discarded",
+          "failed",
+          "unavailable"
+        ]
+      },
+      "DesktopTicket": {
+        "type": "object",
+        "description": "Short-lived, single-use secret exchanged by the browser, scoped to a desktop generation.\nTransport it in the viewer URL fragment or a POST body, never in the query string.",
+        "required": [
+          "ticket"
+        ],
+        "properties": {
+          "ticket": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DesktopTransport": {
+        "type": "string",
+        "description": "Protocol designated for the desktop connection, not a probe of gateway availability.",
+        "enum": [
+          "novnc"
         ]
       },
       "ErrorCode": {
@@ -3466,6 +4032,35 @@
           "collected"
         ]
       },
+      "WorkspaceDesktop": {
+        "type": "object",
+        "description": "The workspace's current desktop binding. Re-read it after restoring a workspace;\na client holding the previous generation must not control the replacement sandbox.",
+        "required": [
+          "workspace_id",
+          "sandbox_id",
+          "generation",
+          "transport"
+        ],
+        "properties": {
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Starts at one and advances when the workspace moves to a restored sandbox.",
+            "minimum": 1
+          },
+          "sandbox_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "transport": {
+            "$ref": "#/components/schemas/DesktopTransport"
+          },
+          "workspace_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "WriteFile": {
         "type": "object",
         "required": [
@@ -3489,6 +4084,11 @@
       "bearer": {
         "type": "http",
         "scheme": "bearer"
+      },
+      "desktopCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "goldenhoop_desktop"
       }
     }
   },

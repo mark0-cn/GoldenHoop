@@ -150,6 +150,12 @@ pub fn idempotency_key(headers: &HeaderMap) -> Result<&str, ApiError> {
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok())
         .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest, "Idempotency-Key is required"))?;
+    if key.starts_with("gh-desktop:") {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "reserved idempotency key",
+        ));
+    }
     goldenhoop_core::validate_idempotency_key(key)?;
     Ok(key)
 }
