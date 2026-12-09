@@ -415,6 +415,7 @@ class Wizard:
                 shutil.copyfileobj(f, out)
             require(file_digest(dest) == component["sha256"], "Staged role binary changed after approval")
             dest.chmod(0o755)
+            require(os.access(dest, os.X_OK), "Stage the approved component on a private filesystem that permits execution")
             save(component_path / "service.json", component)
             receipt["component"] = {"binary": component["binary"], "sha256": component["sha256"], "node_uid": component["node_uid"],
                                     "staged_on_installer_host": True, "service_started": False,

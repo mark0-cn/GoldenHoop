@@ -22,6 +22,12 @@ The first command inventories the host. The second displays a numbered menu. Rea
 | Run trusted local development code | `3 → 7` | Explicitly enables local-runc-dev. The normal installer stops if runsc is missing. |
 | Use an existing Kubernetes cluster, optionally alongside a local service | `3 → 3` or `3 → 5` | Choose one backend per cluster installation. A local and a cluster instance use separate endpoints, stores and credentials. |
 
+## Restart an existing installation
+
+Use the installer from the **same release** and choose `3 → 4`. For a managed Docker installation, choose Docker, then **diagnose and restart**: Compose starts the services using the existing credentials and named volumes. For an installed Firecracker desktop that has not been retired, run `sudo /usr/local/bin/goldenhoop-desktop doctor`; if its services have stopped, run `sudo /usr/local/bin/goldenhoop-desktop repair`. These steps restart services; they do not roll back a database or resume a hibernated workspace.
+
+For a version change, keep the original instance and consult the [offline SQLite upgrade guide](single-host-upgrade.md). It explains how to stop writes and verify a migration on a copy of the metadata database. Keep the original credentials, artifact files and data volumes separately. The guide does not switch Compose versions or restore desktop disks.
+
 ## Connect to the desktop
 
 Open `http://127.0.0.1:17892/desktop/` on the server. For Edge on a Windows client, forward the loopback port over SSH:
@@ -39,5 +45,7 @@ With the matching SDK version, call `client.create_workspace_desktop(key)` in Py
 Prepare a trusted kubeconfig, exact context, dedicated namespace and a CNI that enforces network policies. For gVisor and Kata, prepare the matching RuntimeClass and nodes. For Firecracker, prepare the KVM node pool. The [cluster installation guide](kubernetes-installation.md) covers node routes, images and storage. Provision another independent scope, store and credentials if you need a second backend.
 
 Choosing the administrative scope applies and reads back Kubernetes objects. Choosing just Operator or Node stages that role and its permissions. API and worker are configured as a pair and require the installation's PostgreSQL, artifact storage and private connection credentials. Keep those credentials and the installer kubeconfig out of workloads. The installer records plans and receipts under `/var/lib/goldenhoop-installer/cluster-plans/`. Read what each receipt actually verified: staged configuration, a running service, an available profile, or a real sandbox command and cleanup.
+
+To start the API and worker, follow [the service role instructions](kubernetes-installation.md#run-the-api-and-worker-together-using-the-signed-installer) for the service file, plan check and supervisor command.
 
 When combining local and cluster services, you preview the cluster plan first. The installer then starts the local service and rechecks the cluster target. A cluster error leaves the local service intact. Check their separate receipts and endpoints before retrying. Run a command against each installation and verify its exit code and `cleanup: complete`.

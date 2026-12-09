@@ -9,7 +9,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import quote
 from uuid import uuid4
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -78,6 +78,7 @@ class RealPostgres(unittest.TestCase):
         def execute(server,user,stmt):
             return docker("exec","-i",server,"psql","-XAtqw","-v","ON_ERROR_STOP=1","-U",user,"-d","postgres",data=stmt.encode())
         private={"POSTGRES_PASSWORD":secrets.token_urlsafe(32)}
+        account_password=secrets.token_urlsafe(26)+"@:/"
         try:
             for i in range(2):
                 name=owner+str(i)
@@ -89,7 +90,8 @@ class RealPostgres(unittest.TestCase):
                 while subprocess.run(["docker","exec",ident,"pg_isready","-q","-h","127.0.0.1"],capture_output=True).returncode:
                     self.assertLess(time.monotonic(),until);time.sleep(.25)
             plan={"installation_id":str(uuid4()),"namespace_uid":str(uuid4()),"backend":"gvisor"}
-            init=("CREATE ROLE installer LOGIN; CREATE SCHEMA goldenhoop_control; "
+            create_role="CREATE ROLE installer LOGIN PASSWORD '"+account_password+"'; "
+            init=(create_role+"CREATE SCHEMA goldenhoop_control; "
                   "CREATE TABLE goldenhoop_control.meta (key text PRIMARY KEY,value text NOT NULL); "
                   "CREATE TABLE goldenhoop_control.metadata (singleton boolean, installation_id uuid); "
                   "INSERT INTO goldenhoop_control.metadata VALUES (true,'"+plan["installation_id"]+"'); "
@@ -98,12 +100,19 @@ class RealPostgres(unittest.TestCase):
                   "GRANT SELECT ON goldenhoop_control.metadata TO installer; GRANT SELECT,INSERT ON goldenhoop_control.meta TO installer; ")
             journal=(ROOT/"crates/kubernetes/src/allocation-journal-v1.sql").read_text()
             for i,server in enumerate(servers):
-                execute(server,"postgres",(init if i==0 else "CREATE ROLE installer LOGIN; ")+journal+
+                execute(server,"postgres",(init if i==0 else create_role)+journal+
                         " GRANT SELECT,INSERT,UPDATE ON goldenhoop_kube_allocations_v1,goldenhoop_kube_allocation_gates_v1 TO installer;")
-            meta="postgres://installer@127.0.0.1:5432/postgres?sslmode=disable"
+            meta="postgres://installer:"+quote(account_password,safe="")+"@127.0.0.1:5432/postgres?sslmode=disable"
             second=meta.replace("5432","5433")
+            real_sql,real_run=service.sql,subprocess.run
             def query(c,url,stmt):
-                return execute(servers[urlsplit(url).port-5432],"installer",stmt)
+                def exec_in_private_server(argv,*,env,**kwargs):
+                    self.assertTrue(all(account_password not in arg for arg in argv))
+                    selected=servers[int(env["PGPORT"])-5432]
+                    pgvars=[v for k in env if k.startswith("PG") for v in ("-e",k)]
+                    return real_run(["docker","exec",*pgvars,selected,*argv],env={**env,"PGPORT":"5432"},**kwargs)
+                with patch.object(service.subprocess,"run",exec_in_private_server):
+                    return real_sql(c,url,stmt)
             with patch.object(service,"sql",query):
                 first=service.postgres(core,meta,meta,plan,"127.0.0.1:8181")
                 self.assertEqual(first,service.postgres(core,meta,second,plan,"127.0.0.1:8181"))

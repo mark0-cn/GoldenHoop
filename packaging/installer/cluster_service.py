@@ -138,7 +138,8 @@ def kube(c, path, plan, account):
         review = {"apiVersion":"authorization.k8s.io/v1","kind":"SelfSubjectAccessReview",
                   "spec":{"resourceAttributes":{"verb":verb,"resource":resource.split(".")[0],
                   **({"namespace":plan["namespace"]} if resource == "secrets" else {"group":"rbac.authorization.k8s.io"})}}}
-        result = json.loads(c.invoke(base + ["create","-f","-","-o","json"],c.canonical(review)))["status"]
+        result = json.loads(c.invoke(base + ["create","--raw","/apis/authorization.k8s.io/v1/selfsubjectaccessreviews",
+                                            "-f","-"],c.canonical(review)))["status"]
         c.require(result.get("allowed") is False and not result.get("evaluationError"), "Kubernetes service account has excessive permissions")
 
 
@@ -177,7 +178,11 @@ def node_routes(c, worker, scope):
 def reserve_port(c, addr):
     with socket.socket(socket.AF_INET6 if ":" in addr[0] else socket.AF_INET) as probe:
         try:
+            # The retired bootstrap listener may still have TIME_WAIT replies.
+            # Match the daemon's listener semantics; a live listener still fails.
+            probe.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             probe.bind(addr)
+            probe.listen(1)
         except OSError:
             raise c.Refused("Selected loopback API port is occupied; use a separate endpoint") from None
 

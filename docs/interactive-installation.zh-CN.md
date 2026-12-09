@@ -22,6 +22,12 @@ sudo bash goldenhoop-install.sh
 | 只在自己的机器执行可信开发代码 | `3 → 7` | 显式启用 local-runc-dev。普通安装即使缺少 runsc 也不会转入此模式。 |
 | 使用已有 Kubernetes；或同时保留本机服务 | `3 → 3`；或 `3 → 5` | 每个集群实例选一种后端。组合安装有独立的 API 地址、凭据、存储和安装身份。 |
 
+## 重启已有实例
+
+使用**原版本**的向导，选择 `3 → 4` 管理已有实例。由向导安装的 Docker 服务，选 Docker，再选「诊断并重新启动」；Compose 会沿用原凭据和命名卷。已经安装、尚未退役的 Firecracker 桌面，先运行 `sudo /usr/local/bin/goldenhoop-desktop doctor`；如果只是服务停了，可运行 `sudo /usr/local/bin/goldenhoop-desktop repair`。这些操作用于恢复服务，不会回滚数据库，也不会自动唤醒休眠的工作区。
+
+要换版本，先保留原实例，按[单机 SQLite 离线升级指南（英文）](single-host-upgrade.md)停止写入，在元数据库的副本上验证迁移。另行保存原凭据、产物文件和数据卷。该指南不负责切换 Compose 版本或恢复桌面磁盘。
+
 ## 进入本机桌面
 
 在安装机上打开 `http://127.0.0.1:17892/desktop/`。如果浏览器在 Windows，可以转发这个回环端口：
@@ -39,5 +45,7 @@ ssh -N -L 127.0.0.1:17892:127.0.0.1:17892 user@linux-host
 准备受信任的 kubeconfig、准确的 context、实例独占的命名空间和可执行网络策略的 CNI。gVisor 和 Kata 需要相应 RuntimeClass 和节点；Firecracker 需要已配置的 KVM 节点池。按[集群安装指南](kubernetes-installation.zh-CN.md)准备镜像、节点路由和存储。每个集群实例单独选后端；要再用一个后端，就给新实例准备独立的数据、作用范围和凭据。
 
 管理范围只应用并核对对象；单独选择 Operator 或 Node 只准备该角色及其权限。API 和 worker 成组配置，需为该实例准备 PostgreSQL、产物存储和私有连接凭据。不要把安装 kubeconfig 或服务凭据交给工作负载。每项计划和回执保存在安装机的 `/var/lib/goldenhoop-installer/cluster-plans/`。配置已写入、进程已启动、运行时可接单、沙箱真实执行并回收，是四个不同的结果。只有最后一项证明任务路径可用。
+
+要启动 API 和 worker，请看[集群服务角色的配置与启动步骤（英文）](kubernetes-installation.md#run-the-api-and-worker-together-using-the-signed-installer)，其中列出了所需配置文件、计划核对步骤和启动命令。
 
 组合安装先预览集群计划，再启动本机实例并复核集群目标；集群步骤失败时，本机服务仍保留。不要删数据库重新试。先看回执和两个实例各自的服务地址，再用对应 SDK 发一条命令，核对退出码和 `cleanup: complete`。

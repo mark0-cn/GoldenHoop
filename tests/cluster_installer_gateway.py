@@ -65,7 +65,9 @@ def main():
     assert Path(f"/proc/{pid}/exe").resolve()==BIN/"goldenhoopd"
     os.kill(pid,signal.SIGINT)
     wait(lambda:not Path(f"/proc/{pid}").exists(),15)
-    with tempfile.TemporaryDirectory(dir=PUB,prefix="service-check-") as tmp:
+    # kind mounts /run noexec. Keep credentials there but stage the verified
+    # daemon on a private, executable filesystem for the actual service test.
+    with tempfile.TemporaryDirectory(dir="/var/lib",prefix="gh-installer-service-") as tmp:
         root=Path(tmp)
         def write(name,obj):
             p=root/name

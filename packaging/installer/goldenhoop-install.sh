@@ -239,7 +239,7 @@ combined() {
     case $REPLY in 1) cluster_install docker;; 2) cluster_install desktop;; 3) cluster_install both;; 0) return 0;; *) fail '未知本机组合。';; esac
 }
 manage() {
-    ask '管理哪一个实例？1 Docker/gVisor  2 Firecracker 桌面  0 返回：'
+    ask '管理已有实例：1 Docker/gVisor  2 Firecracker 桌面  3 查看跨版本升级和备份指南  0 返回：'
     local mode=$REPLY tool=/usr/local/bin/goldenhoop-desktop
     case $mode in
       1) linux_host
@@ -251,10 +251,13 @@ manage() {
          bash "$scratch/$launcher" manage "$docker_home" "$version" "$mode";;
       2) linux_host
          [[ -x $tool ]] || fail '未发现由向导安装的桌面实例。'
-         ask '1 诊断  2 真实沙箱验证  3 卸载（保留数据）  0 返回：'
-         case $REPLY in 1) mode=doctor;; 2) mode=smoke;; 3) mode=uninstall;; 0) return;; *) fail '未知操作';; esac
+         ask '1 诊断  2 真实沙箱验证  3 卸载（保留数据）  4 修复并启动原版本服务  0 返回：'
+         case $REPLY in 1) mode=doctor;; 2) mode=smoke;; 3) mode=uninstall;; 4) mode=repair;; 0) return;; *) fail '未知操作';; esac
          [[ $mode == doctor ]] || { confirm || return 0; }
          "$tool" "$mode";;
+      3) say '现有实例保持原样。跨版本前先核对安装 ID、排空任务、停写，并按实际存储位置备份。'
+         say 'SQLite 升级指南验证的是停服后的数据库副本；Compose 数据卷、制品和凭据需要分别保留。'
+         say 'https://mark0-cn.github.io/GoldenHoop/docs/single-host-upgrade.html';;
       0) return;; *) fail '未知实例类别';;
     esac
 }
