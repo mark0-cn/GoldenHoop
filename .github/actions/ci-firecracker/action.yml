@@ -275,6 +275,8 @@ runs:
       run: |
         set -euo pipefail
         package="$RUNNER_TEMP/gh-desktop-package-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
+          /usr/bin/python3 -IB tests/installer_ci_parent.py
         sudo -n env GH_TEST_RUNNER="$GH_TEST_RUNNER" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
             PYTHONPATH="$PWD/sdk/python/src" DESKTOP_PYTHON="$pythonLocation/bin/python3" \
             GH_DESKTOP_BROWSER_CHANNEL="$GH_DESKTOP_BROWSER_CHANNEL" GH_DESKTOP_RUST_DRIVER="$GH_DESKTOP_RUST_DRIVER" \

@@ -452,14 +452,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_ARTIFACT_IDS: ${{ steps.index.outputs.artifact-ids }}
         run: python3 -B scripts/ci_download_receipts.py
+      # A matched artifact pattern can download successfully even when a failed
+      # producer never uploaded its package. Verify the case verdicts below in
+      # that situation; don't report the missing archive as a cold-install error.
       - uses: ./.github/actions/setup-runsc
-        if: (env.CI_PROFILE == 'release' || env.CI_PROFILE == 'audit') && (steps.recovered.outcome == 'success' || steps.receipts.outcome == 'success')
+        id: installer_runtime
+        if: >-
+          (env.CI_PROFILE == 'release' || env.CI_PROFILE == 'audit') &&
+          needs.checks.result == 'success' && needs.package.result == 'success' &&
+          needs.gvisor_build.result == 'success' &&
+          !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
+          (steps.recovered.outcome == 'success' || steps.receipts.outcome == 'success')
         with:
           register-docker: 'true'
       - name: Assemble exact installer assets and cold install without a network route
         id: installer
-        if: (env.CI_PROFILE == 'release' || env.CI_PROFILE == 'audit') && (steps.recovered.outcome == 'success' || steps.receipts.outcome == 'success')
-        run: python3 -B tests/release_installer.py build "$CI_EVIDENCE_DIR/receipts"
+        if: steps.installer_runtime.outcome == 'success'
+        env:
+          GH_TEST_RUNNER: ${{ runner.environment }}
+        run: |
+          sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
+            /usr/bin/python3 -IB tests/installer_ci_parent.py
+          python3 -B tests/release_installer.py build "$CI_EVIDENCE_DIR/receipts"
       - uses: ./.github/actions/ci-shared-binaries
         if: steps.installer.outcome == 'success'
         with:
@@ -491,6 +505,7 @@ jobs:
           fi
       - name: Require every selected case and verify the scoped reports
         id: verify
+        if: ${{ !cancelled() && steps.directory.outcome == 'success' && (env.CI_PROFILE == 'pr' || steps.index.outcome == 'success') }}
         env:
           CI_DOWNLOAD_RESULT: ${{ steps.index.outputs.artifact-ids != '' && steps.recovered.outcome || steps.receipts.outcome }}
           CI_JOB_RESULTS: ${{ toJSON(needs) }}
