@@ -21,6 +21,9 @@ The bootstrap token is in /etc/goldenhoop-desktop/token, readable only by
 root. Keep it off the command line, out of URLs and out of shared logs.
 In command-only mode use the API or SDK and the local-firecracker profile;
 the image ID is recorded under "image" in /etc/goldenhoop-desktop/firecracker.json.
+With the default SDK request, one guest gets 1 GiB of memory. The packaged
+policy budgets 2176 MiB in total for that guest, the VMM and the manager.
+Allow additional host memory for Linux and the control services.
 There is no desktop viewer, enrollment or desktop lifecycle API in that mode.
 Both modes use the same packaged guest image; command-only does not start Xfce.
 

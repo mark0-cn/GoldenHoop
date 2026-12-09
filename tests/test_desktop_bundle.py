@@ -1,5 +1,6 @@
 """Offline desktop packaging and installation safety. These are not KVM workload tests."""
-from contextlib import closing
+from contextlib import closing, redirect_stderr
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -114,6 +115,13 @@ class DesktopBundle(unittest.TestCase):
             self.assertNotIn('desktop_rootfs_sha256',commands)
             self.assertGreaterEqual(commands['max_resources']['memory_bytes'],1024**3)
             self.assertGreaterEqual(commands['max_ttl_seconds'],1800)
+            # Compare the actual packaged policies. Firecracker reserves VMM
+            # overhead and its checkpoint manager before writing any VM journal.
+            reserve = (256 + 768 + 128) * 1024**2
+            self.assertIn('checkpoints', commands)
+            self.assertLess(c['capacity']['memory_bytes'] - reserve, 1024**3)
+            self.assertGreaterEqual(c['capacity']['memory_bytes'] - reserve, c['max_resources']['memory_bytes'])
+            self.assertGreaterEqual(commands['capacity']['memory_bytes'] - reserve, 1024**3)
             self.assertEqual(ctl.endpoint({'commands_only':True}),{'mode':'commands-only','endpoint':'http://127.0.0.1:17892'})
 
     def test_do_not_claim_available_if_runtime_or_memory_missing(self):
@@ -141,11 +149,90 @@ class DesktopBundle(unittest.TestCase):
                 self.assertEqual(p,path+'/files?path=install-proof.copy&max_bytes=24')
                 return {'data_base64':'' if flag['corrupt'] else written['data']}
         with patch.object(ctl,'http',side_effect=api):
-            self.assertEqual(ctl.command_smoke(path),{'command':True,'files':'verified','desktop':'disabled'})
+            fields = {}
+            self.assertEqual(ctl.command_smoke(path,fields),{'command':True,'files':'verified','desktop':'disabled'})
+            self.assertEqual(fields, {'execution_id':eid,'state':'succeeded'})
             flag['corrupt']=True
-            with self.assertRaisesRegex(ValueError,'different file content'): ctl.command_smoke(path)
+            with self.assertRaisesRegex(ValueError,'different file content'): ctl.command_smoke(path,{})
             flag['corrupt']=False;flag['cleanup']='pending'
-            with self.assertRaisesRegex(ValueError,'command failed'): ctl.command_smoke(path)
+            with self.assertRaisesRegex(ValueError,'command failed'): ctl.command_smoke(path,{})
+
+    def test_create_http_rejection_reports_status_without_guessing_a_sandbox_to_delete(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root/'firecracker.json').write_text(json.dumps({'image':'sha256:'+'a'*64}))
+            rejection = ctl.error.HTTPError('http://localhost/v1/sandboxes', 422, 'private detail', {}, None)
+            messages = StringIO()
+            with patch.object(ctl, 'ETC', root), patch.object(ctl, 'ready', return_value={'mode':'commands-only'}), \
+                 patch.object(ctl, 'http', side_effect=rejection) as api, redirect_stderr(messages):
+                with self.assertRaises(ctl.error.HTTPError) as caught:
+                    ctl.smoke()
+            self.assertIs(caught.exception, rejection)
+            self.assertEqual(api.call_count, 1)
+            self.assertEqual(json.loads(messages.getvalue().removeprefix('goldenhoop-smoke: ')),
+                             {'stage':'create', 'sandbox_id':None, 'http_status':422})
+
+    def test_smoke_preserves_create_error_and_requires_both_collection_receipts(self):
+        sid, inst, create, delete, other = (str(uuid.uuid4()) for _ in range(5))
+        path = '/v1/sandboxes/' + sid
+        cases = (
+            ('collected', None), ('public_pending', 'receipts did not agree'),
+            ('native_missing', 'native collection receipt missing'), ('wrong_installation', 'receipts did not agree'),
+            ('wrong_public_id', 'receipts did not agree'), ('delete_failed', 'conflict'),
+            ('create_failed_no_record', 'create operation .*quota_exceeded'),
+        )
+        for case, failure in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                (root/'records').mkdir()
+                (root/'firecracker.json').write_text(json.dumps({'image':'sha256:'+'a'*64}))
+                if case not in ('native_missing', 'create_failed_no_record'):
+                    (root/'records'/(sid+'.json')).write_text(json.dumps({'phase':'collected', 'owner':{
+                        'sandbox_id':sid, 'installation_id':other if case == 'wrong_installation' else inst}}))
+                calls = []
+                def api(p, method='GET', data=None, key=None):
+                    calls.append((method, p))
+                    if method == 'POST':
+                        self.assertEqual((p, data), ('/v1/sandboxes', {'profile':'local-firecracker','image':'sha256:'+'a'*64}))
+                        return {'sandbox':{'id':sid}, 'operation':{'id':create,'resource_id':sid}}
+                    if method == 'DELETE':
+                        self.assertTrue(key)
+                        self.assertEqual(p, path)
+                        return {'id':delete,'resource_id':sid}
+                    if p == path:
+                        return {'id':other if case == 'wrong_public_id' else sid, 'state':'terminated',
+                                'cleanup':'pending' if case == 'public_pending' else 'complete'}
+                    oid = p.removeprefix('/v1/operations/')
+                    self.assertIn(oid, (create, delete))
+                    code = ('quota_exceeded' if oid == create and case == 'create_failed_no_record' else
+                            'conflict' if oid == delete and case == 'delete_failed' else None)
+                    return {'id':oid, 'resource_id':sid, 'state':'failed' if code else 'succeeded',
+                            'error':{'code':code, 'message':'secret guest text'} if code else None}
+                messages = StringIO()
+                with patch.multiple(ctl, ETC=root, NATIVE=root), redirect_stderr(messages), \
+                     patch.object(ctl, 'ready', return_value={'installation_id':inst, 'mode':'commands-only'}), \
+                     patch.object(ctl, 'http', side_effect=api), patch.object(ctl, 'command_smoke', return_value={'command':True}) as work:
+                    if failure:
+                        with self.assertRaisesRegex(ValueError, failure):
+                            ctl.smoke()
+                    else:
+                        self.assertEqual(ctl.smoke(), {'sandbox_id':sid,'profile':'local-firecracker','cleanup':'complete','command':True})
+                self.assertEqual(calls.count(('DELETE', path)), 1)
+                self.assertEqual(calls.count(('GET', path)), int(case != 'delete_failed'))
+                self.assertEqual(work.call_count, int(case != 'create_failed_no_record'))
+                rows = [json.loads(line.removeprefix('goldenhoop-smoke: ')) for line in messages.getvalue().splitlines()]
+                if case == 'create_failed_no_record':
+                    self.assertEqual([r['stage'] for r in rows], ['create', 'collection'])
+                    self.assertEqual(rows[0]['operation_id'], create)
+                    self.assertEqual(rows[0]['code'], 'quota_exceeded')
+                    self.assertEqual(rows[1]['native_phase'], 'missing')
+                    self.assertNotIn('secret guest text', messages.getvalue())
+                elif case == 'delete_failed':
+                    self.assertEqual([(r['stage'], r['operation_id'], r['code']) for r in rows], [('delete', delete, 'conflict')])
+                elif failure:
+                    self.assertEqual([r['stage'] for r in rows], ['collection'])
+                else:
+                    self.assertEqual(rows, [])
 
     def test_retirement_preserves_even_a_hibernated_workspace(self):
         with tempfile.TemporaryDirectory() as d:

@@ -277,6 +277,7 @@ runs:
           --cli "$PWD/target/release/goldenhoop" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-desktop.json" "${args[@]}"
       shell: bash
     - name: Install and boot the exact packaged desktop on KVM
+      id: desktop_cold
       if: inputs.variant == 'firecracker-desktop' && fromJSON(inputs.params).installer
       shell: bash
       env:
@@ -284,13 +285,37 @@ runs:
       run: |
         set -euo pipefail
         package="$RUNNER_TEMP/gh-desktop-package-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        diagnostics=$(mktemp -d "$RUNNER_TEMP/gh-desktop-cold.XXXXXXXX")/desktop-cold-failure.json
+        stage=check-installation-parents
+        finish() {
+          local rc=$?
+          if (( rc )); then
+            if [[ ! -s $diagnostics ]]; then
+              jq -n --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" --arg a "$GITHUB_RUN_ATTEMPT" \
+                --arg s "$stage" --argjson rc "$rc" \
+                '{result:"failed",source_commit:$sha,run_id:$run,run_attempt:$a,failed_step:$s,exit_code:$rc}' > "$diagnostics"
+            fi
+            printf 'diagnostics=%s\n' "$diagnostics" >> "$GITHUB_OUTPUT"
+          else
+            rm -f -- "$diagnostics"; rmdir -- "${diagnostics%/*}"
+          fi
+        }
+        trap finish EXIT
         sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
           /usr/bin/python3 -IB tests/installer_ci_parent.py --check
+        stage=start-cold-install
         sudo -n env GH_TEST_RUNNER="$GH_TEST_RUNNER" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
             PYTHONPATH="$PWD/sdk/python/src" DESKTOP_PYTHON="$pythonLocation/bin/python3" \
             GH_DESKTOP_BROWSER_CHANNEL="$GH_DESKTOP_BROWSER_CHANNEL" GH_DESKTOP_RUST_DRIVER="$GH_DESKTOP_RUST_DRIVER" \
             GH_DESKTOP_BROWSER_UID="$(id -u)" PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" \
-          bash tests/installer_desktop_cold.sh "$package"
+          bash tests/installer_desktop_cold.sh "$package" > "$diagnostics"
+    - name: Upload the observed installation stages after a cold-package failure
+      if: failure() && steps.desktop_cold.outcome == 'failure' && steps.desktop_cold.outputs.diagnostics != ''
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: desktop-cold-install-diagnostics
+        path: ${{ steps.desktop_cold.outputs.diagnostics }}
+        if-no-files-found: error
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       if: success() && inputs.variant == 'firecracker-desktop' && fromJSON(inputs.params).installer
       with:

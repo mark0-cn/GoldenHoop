@@ -348,6 +348,10 @@ def config(dest, manifest, i, commands_only=False):
         # keep their independently exercised 512 MiB, 20-minute desktop contract.
         policy["max_resources"]["memory_bytes"] = 1024**3
         policy["max_ttl_seconds"] = 1800
+        # Native admission also reserves 256 MiB for the VMM and 896 MiB for
+        # the checkpoint-enabled manager, even before the first VM is recorded.
+        minimum = policy["max_resources"]["memory_bytes"] + (256 + 896) * 1024**2
+        policy["capacity"]["memory_bytes"] = max(policy["capacity"]["memory_bytes"], minimum)
     return {**policy, "installation_id":identity(i),
             "data_root":str(NATIVE), "supervisor":entry("bin/goldenhoop-firecracker"),
             "artifacts":{n:entry("boot/"+("rootfs.ext4" if n=="rootfs" else n))
@@ -488,24 +492,71 @@ def repair():
     return ready()
 
 
-def operation(op):
-    oid = identity(op["id"])
+def known(value, choices):
+    return value if value in choices.split() else "unknown"
+
+
+@contextmanager
+def smoke_stage(stage, sid):
+    # Only typed state/code values and validated IDs belong in these diagnostics.
+    # Service errors, stdout and native journal contents can contain guest data.
+    fields = {"stage":stage, "sandbox_id":sid}
+    try:
+        yield fields
+    except Exception as exc:
+        if isinstance(exc, error.HTTPError):
+            fields["http_status"] = exc.code
+        print("goldenhoop-smoke: " + json.dumps(fields, sort_keys=True), file=sys.stderr)
+        raise
+
+
+def operation(op, fields):
+    fields["operation_id"] = oid = identity(op["id"])
+    sid = fields["sandbox_id"]
+    need(op["resource_id"] == sid, f"operation {oid} belongs to another resource")
     def done():
         data = http("/v1/operations/" + oid)
-        need(data["id"] == oid and data["state"] not in ("failed", "cancelled", "timed_out"),
-             f"operation {oid} failed (see service journal)")
-        return data["state"] == "succeeded"
+        need(data["id"] == oid and data["resource_id"] == sid, f"operation {oid} identity changed")
+        state = fields["state"] = known(data["state"], "pending running succeeded failed cancelled timed_out")
+        if state in ("pending", "running", "succeeded"):
+            return state == "succeeded"
+        code = fields["code"] = known((data.get("error") or {}).get("code"),
+             "invalid_request unauthorized forbidden not_found conflict invalid_state unsupported_capability "
+             "backend_unavailable quota_exceeded deadline_exceeded internal")
+        raise ValueError(f"{fields['stage']} operation {oid} for sandbox {sid}: {state} ({code})")
     poll(done, 180, "operation " + oid)
 
 
-def command_smoke(path):
+def collect_smoke(sid, installation):
+    path = "/v1/sandboxes/" + sid
+    with smoke_stage("delete", sid) as fields:
+        operation(http(path, "DELETE", key=uuid.uuid4().hex), fields)
+    with smoke_stage("collection", sid) as fields:
+        public = http(path)
+        fields["public_state"] = known(public["state"], "pending starting running pausing paused resuming stopping terminated failed unknown")
+        fields["public_cleanup"] = known(public["cleanup"], "pending not_required complete unknown")
+        try:
+            native = json.loads((NATIVE/"records"/(sid+".json")).read_bytes())
+        except FileNotFoundError as exc:
+            fields["native_phase"] = "missing"
+            raise ValueError(f"sandbox {sid}: native collection receipt missing; "
+                             f"public state={fields['public_state']} cleanup={fields['public_cleanup']}") from exc
+        fields["native_phase"] = known(native["phase"], "reserved preparing launch_intent tracked running paused "
+                                       "collecting vm_collected collected unknown")
+        need(public["id"] == sid and public["state"] == "terminated" and public["cleanup"] == "complete" and
+             native["owner"]["sandbox_id"] == sid and native["owner"]["installation_id"] == installation
+             and native["phase"] == "collected", f"sandbox {sid}: public and native collection receipts did not agree")
+
+
+def command_smoke(path, fields):
     name = "install-proof"
     proof = base64.b64encode(secrets.token_bytes(24)).decode()
     http(path+"/files","PUT",{"path":name, "data_base64":proof})
     cmd = {"argv":["/bin/cp","/workspace/"+name,"/workspace/"+name+".copy"],"timeout_seconds":60,"max_output_bytes":8192}
-    eid = identity(http(path+"/commands","POST",cmd,uuid.uuid4().hex)["id"])
+    fields["execution_id"] = eid = identity(http(path+"/commands","POST",cmd,uuid.uuid4().hex)["id"])
     def completed():
         e = http("/v1/executions/"+eid)
+        fields["state"] = known(e["state"], "queued pending running succeeded failed cancelled timed_out")
         if e["state"] in ("queued","pending","running"):
             return False
         need(e["state"] == "succeeded" and e["exit_code"] == 0 and e["cleanup"] == "complete",
@@ -528,35 +579,42 @@ def smoke():
         create = {"profile":"local-firecracker","image":conf["image"]}
     key = uuid.uuid4().hex
     # A transport error can leave a create admitted. Fetch its original result with the original key.
-    try:
-        admitted = http("/v1/sandboxes", "POST", create, key)
-    except (TimeoutError, error.URLError) as err:
-        if isinstance(err, error.HTTPError):
-            raise
-        admitted = http("/v1/sandboxes", "POST", create, key)
-    sid = identity(admitted["sandbox"]["id"])
+    with smoke_stage("create", None):
+        try:
+            admitted = http("/v1/sandboxes", "POST", create, key)
+        except (TimeoutError, error.URLError) as err:
+            if isinstance(err, error.HTTPError):
+                raise
+            admitted = http("/v1/sandboxes", "POST", create, key)
+        sid = identity(admitted["sandbox"]["id"])
     path = "/v1/sandboxes/"+sid
     try:
-        operation(admitted["operation"])
-        result = command_smoke(path) if info["mode"]=="commands-only" else desktop_smoke(sid,path)
-    finally:
-        operation(http(path, "DELETE", key=uuid.uuid4().hex))
-        public = http(path)
-        native = json.loads((NATIVE/"records"/(sid+".json")).read_bytes())
-        need(public["state"] == "terminated" and public["cleanup"] == "complete" and
-             native["owner"]["sandbox_id"] == sid and native["owner"]["installation_id"] == info["installation_id"]
-             and native["phase"] == "collected", "public and native collection receipts did not agree")
+        with smoke_stage("create", sid) as fields:
+            operation(admitted["operation"], fields)
+        with smoke_stage("workload", sid) as fields:
+            result = command_smoke(path, fields) if info["mode"]=="commands-only" else desktop_smoke(sid,path,fields)
+    except BaseException:
+        try:
+            collect_smoke(sid, info["installation_id"])
+        except Exception:
+            pass  # collect_smoke already reported its failing stage. Keep the original cause.
+        raise
+    collect_smoke(sid, info["installation_id"])
     return {"sandbox_id":sid,"profile":"local-firecracker","cleanup":"complete",**result}
 
 
-def desktop_smoke(sid, path):
+def desktop_smoke(sid, path, fields):
     def execute(args):
         cmd = {"argv":["/usr/local/bin/goldenhoop-desktop", *args], "timeout_seconds":240, "max_output_bytes":8192}
-        return identity(http(path+"/commands", "POST", cmd, uuid.uuid4().hex)["id"])
+        fields.pop("execution_id", None)
+        fields.pop("state", None)
+        fields["execution_id"] = eid = identity(http(path+"/commands", "POST", cmd, uuid.uuid4().hex)["id"])
+        return eid
     gui = execute(["serve"])
     # Enrollment verifies the exact runtime and an actual RFB greeting from the guest.
     def enroll():
         e = http("/v1/executions/"+gui)
+        fields["state"] = known(e["state"], "queued running pending succeeded failed cancelled timed_out")
         need(e["state"] in ("queued","running","pending"), "desktop service stopped before enrollment")
         try:
             return http(path+"/desktop", "POST")
@@ -570,6 +628,7 @@ def desktop_smoke(sid, path):
     cmd = execute(["observe"])
     def completed():
         e = http("/v1/executions/"+cmd)
+        fields["state"] = known(e["state"], "queued running pending succeeded failed cancelled timed_out")
         if e["state"] in ("queued","running","pending"):
             return None
         need(e["state"] == "succeeded" and e["exit_code"] == 0 and e["cleanup"] == "complete",
