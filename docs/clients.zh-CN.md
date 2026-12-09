@@ -174,7 +174,7 @@ std::fs::write("workspace.png", frame)?;
 
 ### 保存当前工作，下次从原处继续
 
-保留**工作区 ID 和当前代号**。休眠会先保存内存和磁盘，再回收原虚拟机。查询 `workspace_desktop_state`：`hibernating` 表示仍在执行；`hibernated` 才表示原虚拟机已经回收。这两个步骤都不需要浏览器票据。
+保留**工作区 ID 和当前代号**，用 `workspace_desktop_state` 查询进度。看到 `hibernating` 时继续查询同一个工作区：快照元数据繁忙时，worker 会再次核对原来那份快照。等到 `hibernated` 再恢复，此时 GoldenHoop 已验证内存和磁盘快照，并确认原虚拟机已回收。休眠和恢复都不需要浏览器票据。
 
 ```python
 state = client.hibernate_workspace(workspace_id, desktop["generation"])

@@ -174,7 +174,7 @@ std::fs::write("workspace.png", frame)?;
 
 ### Put the workspace away and return to it
 
-Keep the **workspace ID and generation**. Hibernation takes a memory-and-disk snapshot before collecting the original VM. Poll `workspace_desktop_state`: `hibernating` means work is in progress; `hibernated` means the source has actually been collected. A viewer ticket is not needed for either request.
+Keep the **workspace ID and generation** and poll `workspace_desktop_state`. While the phase is `hibernating`, the worker is still processing the original capture: it may need to check the snapshot again if its metadata is busy. Keep polling the same workspace. Wait for `hibernated` before resuming: only then has GoldenHoop verified the memory-and-disk snapshot and confirmed collection of the source VM. Neither request needs a viewer ticket.
 
 ```python
 state = client.hibernate_workspace(workspace_id, desktop["generation"])

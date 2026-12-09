@@ -1,7 +1,7 @@
 """Continue an unsaved editor window and an independent command through public KVM restore."""
 import base64
 from contextlib import closing
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -60,6 +60,73 @@ def window(value, expected_text):
     identity = tuple(value[field] for field in ('pid', 'start_ticks', 'window_id'))
     assert all(isinstance(field, int) and field > 0 for field in identity), value
     return identity
+
+
+class CaptureReceipts:
+    """Observe the exact generation by primary key. Never select references, tokens or raw errors."""
+    def __init__(self, conn, binding, trace):
+        self.conn = conn
+        self.binding = binding
+        self.history = trace['lifecycle_receipts'] = {
+            'workspace_id':binding['workspace_id'], 'source_sandbox_id':binding['sandbox_id'],
+            'generation':binding['generation'], 'public':[], 'ledger':[]}
+
+    def save(self, name, observation):
+        rows = self.history[name]
+        if rows and rows[-1]['observed'] == observation:
+            return
+        entry = {'unix_ms':time.time_ns() // 1_000_000, 'observed':observation}
+        if len(rows) == 32:
+            # Keep the earliest 31 transitions and the newest, even on a failed run.
+            rows[-1] = entry
+            self.history[name+'_elided'] = self.history.get(name+'_elided', 0) + 1
+        else:
+            rows.append(entry)
+
+    def observe(self, public=None):
+        if public is not None:
+            assert public['workspace_id'] == self.binding['workspace_id']
+            self.save('public', {k:public[k] for k in ('generation','sandbox_id','phase')})
+        try:
+            row = self.conn.execute("""
+                SELECT b.state AS source_state,b.desired AS source_desired,b.cleanup AS source_cleanup,
+                    g.hibernate_snapshot_id AS capture_id,s.source_sandbox_id AS capture_source_id,
+                    s.state AS capture_state,json_extract(s.payload,'$.cleanup') AS capture_cleanup,
+                    json_extract(s.payload,'$.error.code') AS capture_error_code,
+                    coalesce(instr(json_extract(s.payload,'$.error.message'),'native checkpoint metadata is busy')>0,0)
+                       AS metadata_busy,
+                    s.dispatched,s.source_fenced,s.source_collected,s.runtime_reference IS NOT NULL AS has_reference,
+                    cap.id AS capture_operation,cap.state AS capture_operation_state,
+                    json_extract(cap.payload,'$.error.code') AS capture_operation_error_code,
+                    g.resume_sandbox_id AS restore_target,r.snapshot_id AS restore_capture,
+                    op.id AS restore_operation,op.state AS restore_operation_state,
+                    json_extract(op.payload,'$.error.code') AS restore_operation_error_code
+                FROM desktop_workspace_generations g JOIN sandboxes b ON b.id=g.sandbox_id
+                LEFT JOIN snapshots s ON s.id=g.hibernate_snapshot_id
+                LEFT JOIN operations cap ON cap.id=s.create_operation AND cap.resource_id=s.id
+                    AND cap.kind='snapshot_capture'
+                LEFT JOIN snapshot_restorations r ON r.target_id=g.resume_sandbox_id
+                LEFT JOIN operations op ON op.id=r.operation_id AND op.resource_id=r.target_id
+                    AND op.kind='snapshot_restore'
+                WHERE g.workspace_id=? AND g.generation=? AND g.sandbox_id=?
+            """, (self.binding['workspace_id'],self.binding['generation'],self.binding['sandbox_id'])).fetchone()
+        except sqlite3.OperationalError as error:
+            # A diagnostic lock must not delay or replace the original lifecycle failure.
+            if (getattr(error, 'sqlite_errorcode', 0) & 255) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            self.history['ledger_busy_reads'] = self.history.get('ledger_busy_reads',0) + 1
+            return None
+        assert row is not None, 'no ledger entry for the enrolled desktop generation'
+        item = dict(row)
+        for k in ('metadata_busy','has_reference','dispatched','source_fenced','source_collected'):
+            if item[k] is not None:
+                item[k] = bool(item[k])
+        self.save('ledger', item)
+        if item['capture_id']:
+            assert item['capture_source_id'] == self.binding['sandbox_id'] and item['capture_operation'], item
+        if item['restore_target']:
+            assert item['restore_capture'] == item['capture_id'] and item['restore_operation'], item
+        return item
 
 
 def failure_cleanup(client, workspace, endpoint, token, database, root, sandboxes, snapshots, evidence):
@@ -196,16 +263,33 @@ def exercise(client, endpoint, token, cfg, complete, terminate, record, manager,
     output = os.environ.get('GH_DESKTOP_PRIVATE_SCREENSHOTS')
     screenshots = (Path(output).resolve(strict=True) / ('desktop-' + source)) if output else None
 
-    def state(phase, generation):
+    def state(phase, generation, receipts, *, capture=None):
+        binding = receipts.binding
+        assert (phase, generation, capture is None) in (
+            ('hibernated', binding['generation'], True), ('active', binding['generation']+1, False))
         deadline = time.monotonic()+180
         while True:
             value = client.workspace_desktop_state(source)
-            if value['phase'] == phase and value['generation'] == generation:
-                return value
+            row = receipts.observe(value)
             assert value['phase'] not in ('failed', 'unavailable') and time.monotonic() < deadline, value
+            # The public response and the zero-wait ledger SELECT are separate
+            # observations. Return only this poll's matching pair, never an older row.
+            if (value['phase'] == phase and value['generation'] == generation and row is not None
+                    and row['capture_source_id'] == binding['sandbox_id'] and row['capture_id']
+                    and row['capture_state'] == 'ready' and row['capture_operation']
+                    and row['capture_operation_state'] == 'succeeded' and row['dispatched']
+                    and row['source_collected'] and row['source_fenced'] is False and row['has_reference']):
+                if (phase == 'hibernated' and value['sandbox_id'] == binding['sandbox_id']
+                        and row['restore_target'] is None and row['restore_operation'] is None):
+                    return value, row
+                if (phase == 'active' and value['sandbox_id'] != binding['sandbox_id']
+                        and row['capture_id'] == row['restore_capture'] == capture
+                        and row['restore_target'] == value['sandbox_id'] and row['restore_operation']
+                        and row['restore_operation_state'] == 'succeeded'):
+                    return value, row
             time.sleep(.15)
 
-    def simultaneous(action, b):
+    def simultaneous(action, b, receipts):
         py = client.hibernate_workspace if action == 'hibernate' else client.resume_workspace
         with rust(action, endpoint, token, b) as run_rust, ThreadPoolExecutor(2) as pool:
             barrier = threading.Barrier(2, timeout=10)
@@ -214,6 +298,15 @@ def exercise(client, endpoint, token, cfg, complete, terminate, record, manager,
                 return f()
             first = pool.submit(request, lambda: py(source, b['generation']))
             second = pool.submit(request, run_rust)
+            pending = {first, second}
+            while pending:
+                done, pending = wait(pending, timeout=.15)
+                for future in done:
+                    if future.exception() is None:
+                        value = future.result()
+                        assert value['workspace_id'] == source
+                        receipts.save('public', {k:value[k] for k in ('generation','sandbox_id','phase')})
+                receipts.observe()
             return {'python': first.result(), 'rust': second.result()}
 
     def geometry(sid, xid):
@@ -238,13 +331,16 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
                 assert time.monotonic() < deadline, 'terminal command output ACK remained pending'
                 time.sleep(.1)
 
-    with browser() as (browser_info, drive):
+    db = (Path(cfg['data_root']).parent/'public.db').as_uri() + '?mode=ro'
+    with closing(sqlite3.connect(db, uri=True, timeout=0)) as ledger, browser() as (browser_info, drive):
+        ledger.row_factory = sqlite3.Row
         observed['browser'] = browser_info
         for generation in (1, 2, 3):
             sid = target
             bound = client.workspace_desktop(source)
             assert bound['generation'] == generation and bound['sandbox_id'] == sid
             trace = {'binding':bound, 'stage_unix_ms':{}}
+            receipts = None
             def mark(stage):
                 trace['stage_unix_ms'][stage] = time.time_ns() // 1_000_000
             cycles.append(trace)
@@ -340,20 +436,23 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
                 assert client.read_file(sid, 'command-starts') == b'started\n'
                 if generation == 3:
                     break
+                receipts = CaptureReceipts(ledger, bound, trace)
+                receipts.observe()
                 ready_for_capture(sid)
                 active_vms = {s['id'] for s in client.list()['items']}
                 original_vm = record(sid)
                 assert original_vm['phase'] == 'running' and original_vm['process'] and original_vm['supervisor']
-                trace['hibernate_calls'] = simultaneous('hibernate', bound)
+                trace['hibernate_calls'] = simultaneous('hibernate', bound, receipts)
                 for s in trace['hibernate_calls'].values():
                     assert s['generation'] == generation and s['phase'] in ('hibernating','hibernated'), s
                 trace['socket_closed_by_hibernation'] = drive('disconnected')
-                trace['hibernated'] = state('hibernated', generation)
+                trace['hibernated'], captured_row = state('hibernated', generation, receipts)
                 same = client.hibernate_workspace(source,generation)
                 assert same == trace['hibernated']
                 snap = client.list_snapshots(sid)['items']
                 assert len(snap) == 1 and snap[0]['source_sandbox_id'] == sid, snap
                 snapshot = snap[0]['id']
+                assert captured_row['capture_id'] == snapshot
                 snapshots.append(snapshot)
                 captured = client.snapshot(snapshot)
                 assert captured['kind'] == 'memory_and_disk' and captured['state'] == 'ready'
@@ -364,10 +463,11 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
                 assert native['owner'] == original_vm['owner'] and native['phase'] == 'collected'
                 assert client.sandbox(sid)['cleanup'] == 'complete'
                 trace.update(snapshot_id=snapshot, source_vm_owner=native['owner'], source_collection=samples[-1])
-                trace['resume_calls'] = simultaneous('resume', bound)
+                trace['resume_calls'] = simultaneous('resume', bound, receipts)
                 for s in trace['resume_calls'].values():
                     assert (s['generation'], s['phase']) in ((generation, 'resuming'), (generation+1, 'active')), s
-                resumed_state = trace['resumed'] = state('active', generation+1)
+                resumed_state, terminal = state('active', generation+1, receipts, capture=snapshot)
+                trace['resumed'] = resumed_state
                 assert client.resume_workspace(source,generation) == resumed_state
                 stale = httpx.post(f'{endpoint}/v1/workspaces/{source}/desktop/{generation}/tickets',
                                    headers={'Authorization':'Bearer '+token},trust_env=False,timeout=15)
@@ -378,6 +478,11 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
                 sandboxes.append(target)
                 restored = client.snapshot_restoration(target)
                 assert restored['snapshot_id'] == snapshot and restored['operation']['state'] == 'succeeded'
+                assert (terminal['capture_id'],terminal['restore_capture'],terminal['restore_target'],
+                        terminal['restore_operation']) == (snapshot,snapshot,target,restored['operation']['id'])
+                trace['restored_from_capture'] = {'generation':generation,'source_sandbox_id':sid,
+                    'capture_id':snapshot,'capture_operation':terminal['capture_operation'],
+                    'target_sandbox_id':target,'restore_operation':restored['operation']['id']}
                 bindings = {b['source_execution_id']:b['execution']['id'] for b in restored['executions']}
                 assert set(bindings) == {current_gui,current_job} and len(set(bindings.values())) == 2
                 assert not set(bindings).intersection(bindings.values())
@@ -388,8 +493,12 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
                     assert exe['started_at'] == running[old]['started_at']
                 trace.update(restored_executions=bindings, restore_operation=restored['operation']['id'])
             finally:
-                mark('viewer_grant_revocation_started')
-                client.revoke_api_key(issued['key']['id'])
+                try:
+                    if receipts is not None:
+                        receipts.observe()
+                finally:
+                    mark('viewer_grant_revocation_started')
+                    client.revoke_api_key(issued['key']['id'])
     report['cases'] += ['real_browser_socket_mouse_key_and_rendered_screenshots_on_three_generations',
                         'real_Python_and_Rust_desktop_service_enroll_launch_screenshot_key_click_type',
                         'parallel_real_Rust_and_Python_SDK_hibernation_and_resume_produce_one_capture_and_one_successor_per_generation',

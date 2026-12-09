@@ -369,16 +369,23 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
                     assert value['state'] == 'collected' and value['cleanup'] == 'complete', value
                 except Exception as error:
                     collection_attempt_errors.append(f'public snapshot collection: {type(error).__name__}: {error}')
-            if desktop_contract and collection_attempt_errors:
-                # A native drain cannot establish public resource collection.
-                for read, ids, state in [(client.sandbox, sandboxes, 'terminated'),
-                                         (client.snapshot, memory_snapshots, 'collected')]:
+            if desktop_contract:
+                # Record the public result before shutting down the control plane.
+                # Manager teardown can remove native objects even if this API still
+                # reports unknown; it cannot supply the missing public receipt.
+                public_gc = report['observations']['desktop_public_collection'] = []
+                for kind, read, ids, state in [('sandbox', client.sandbox, sandboxes, 'terminated'),
+                                               ('snapshot', client.snapshot, memory_snapshots, 'collected')]:
                     for identity in ids:
+                        receipt = {'kind':kind, 'id':identity}
+                        public_gc.append(receipt)
                         try:
                             value = read(identity)
-                            assert value['state'] == state and value['cleanup'] == 'complete', value
+                            receipt.update(state=value['state'], cleanup=value['cleanup'])
+                            assert value['id'] == identity and (value['state'],value['cleanup']) == (state,'complete'), receipt
                         except Exception as error:
-                            cleanup_errors.append(f'public collection unconfirmed for {identity}: {error}')
+                            receipt['error'] = type(error).__name__
+                            cleanup_errors.append(f'public collection unconfirmed: {receipt}')
         for name in ['worker', 'api']:
             try:
                 stop(name)

@@ -48,6 +48,14 @@ impl Store {
             "SELECT b.*,g.generation,g.lifecycle_nonce,g.hibernate_snapshot_id,g.resume_sandbox_id,
                 s.state AS capture_state,op.state AS restore_state,g.discard_operation_id,
                 gc.state AS discard_state,
+                CASE WHEN s.state='unknown' AND s.source_sandbox_id=b.id AND s.dispatched=1
+                     AND json_extract(s.request,'$.kind')='memory_and_disk'
+                     AND s.capture_refusal IS NULL AND s.collect_operation IS NULL AND s.runtime_reference IS NULL
+                     AND ((s.source_fenced=1 AND s.source_collected=0 AND s.source_handle=b.handle)
+                       OR (s.source_fenced=0 AND s.source_collected=1 AND b.cleanup='complete'))
+                     AND EXISTS(SELECT 1 FROM operations cap WHERE cap.id=s.create_operation
+                         AND cap.resource_id=s.id AND cap.kind='snapshot_capture' AND cap.state='running')
+                   THEN json_extract(s.payload,'$.error') END AS capture_observation_error,
                 (s.runtime_reference IS NULL AND json_extract(s.payload,'$.cleanup')='complete') AS reclaimed,
                 EXISTS(SELECT 1 FROM snapshots f WHERE f.source_sandbox_id=b.id AND f.source_fenced=1) AS fenced,
                 (g.generation=1 OR EXISTS(SELECT 1 FROM snapshot_restorations restored
@@ -123,6 +131,21 @@ impl Store {
                 }
                 (Some(_), Some("pending" | "capturing" | "ready"), None, None) => {
                     DesktopPhase::Hibernating
+                }
+                (Some(_), Some("unknown"), None, None) => {
+                    // The worker still inspects this exact dispatch; it has no permission
+                    // to capture again. A missed observation is not proof of hibernation.
+                    let error = row
+                        .try_get::<Option<&str>, _>("capture_observation_error")
+                        .map_err(db)?
+                        .map(decode::<ApiError>)
+                        .transpose()?;
+                    if error.is_some_and(|e| e.code == ErrorCode::BackendUnavailable && e.retryable)
+                    {
+                        DesktopPhase::Hibernating
+                    } else {
+                        DesktopPhase::Unavailable
+                    }
                 }
                 _ => DesktopPhase::Unavailable,
             }

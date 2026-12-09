@@ -270,7 +270,34 @@ async fn fully_hibernate(store: &Store, id: Uuid, snap: Uuid, handle: &RuntimeHa
     let first = NonZeroU64::MIN;
     let source = store.sandbox(id).await.unwrap();
     let captured = store.snapshot(snap).await.unwrap().snapshot;
-    store.begin_snapshot_capture(snap, handle).await.unwrap();
+    let dispatch = store.begin_snapshot_capture(snap, handle).await.unwrap();
+    assert!(dispatch.first_dispatch);
+    let operation = dispatch.snapshot.create_operation;
+    let busy = ApiError::new(ErrorCode::BackendUnavailable, "checkpoint observation busy");
+    store.snapshot_capture_unknown(snap, &busy).await.unwrap();
+    let unconfirmed = store.snapshot(snap).await.unwrap();
+    assert_eq!(unconfirmed.snapshot.state, SnapshotState::Unknown);
+    assert_eq!(unconfirmed.snapshot.cleanup, CleanupState::Unknown);
+    assert_eq!(
+        store.operation(operation).await.unwrap().state,
+        OperationState::Running
+    );
+    assert_eq!(
+        store.scoped_desktop_state(id, &all).await.unwrap().phase,
+        DesktopPhase::Hibernating
+    );
+    assert!(
+        store
+            .desktop_hibernate_plan(id, first, &all)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.desktop_resume_plan(id, first, &all).await.is_err());
+    assert!(store.discard_desktop(id, first, &all).await.is_err());
+    let inspection = store.begin_snapshot_capture(snap, handle).await.unwrap();
+    assert!(!inspection.first_dispatch);
+    assert_eq!(inspection.snapshot.create_operation, operation);
     let mut m = manifest(snap, &source.sandbox);
     m.created_at = captured.created_at;
     store
@@ -290,6 +317,73 @@ async fn fully_hibernate(store: &Store, id: Uuid, snap: Uuid, handle: &RuntimeHa
         store.scoped_desktop_state(id, &all).await.unwrap().phase,
         DesktopPhase::Hibernated
     );
+}
+
+#[tokio::test]
+async fn unknown_capture_requires_a_running_operation_and_retryable_observation() {
+    use sqlx::{
+        Connection,
+        sqlite::{SqliteConnectOptions, SqliteConnection},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("missing-proof.db");
+    let store = Store::open(&path).await.unwrap();
+    let (id, snap, handle) = managed_capture(&store).await;
+    let dispatch = store.begin_snapshot_capture(snap, &handle).await.unwrap();
+    let all = KeyResources::All;
+    let phase = || store.scoped_desktop_state(id, &all);
+
+    let mut hard = ApiError::new(ErrorCode::BackendUnavailable, "no trusted observation");
+    hard.retryable = false;
+    let mut conflict = ApiError::new(ErrorCode::Conflict, "source does not match");
+    conflict.retryable = true;
+    for error in [&hard, &conflict] {
+        store.snapshot_capture_unknown(snap, error).await.unwrap();
+        assert_eq!(phase().await.unwrap().phase, DesktopPhase::Unavailable);
+    }
+
+    let busy = ApiError::new(ErrorCode::BackendUnavailable, "no trusted observation");
+    store.snapshot_capture_unknown(snap, &busy).await.unwrap();
+    assert_eq!(phase().await.unwrap().phase, DesktopPhase::Hibernating);
+    // Lose only the corroborating running receipt in this disposable database:
+    // the snapshot and retry hint are unchanged, so neither can stand in for it.
+    let mut db = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    let changed = sqlx::query("UPDATE operations SET state='pending',payload=json_set(payload,'$.state','pending') WHERE id=$1")
+        .bind(dispatch.snapshot.create_operation.to_string()).execute(&mut db).await.unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    assert_eq!(phase().await.unwrap().phase, DesktopPhase::Unavailable);
+    assert!(
+        store
+            .desktop_resume_plan(id, NonZeroU64::MIN, &all)
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .discard_desktop(id, NonZeroU64::MIN, &all)
+            .await
+            .is_err()
+    );
+    db.close().await.unwrap();
+    // A positive failure receipt from the original backend settles the operation
+    // even when its reported error happens to suggest retrying.
+    store
+        .snapshot_capture_failed(snap, &handle, &busy)
+        .await
+        .unwrap();
+    assert_eq!(phase().await.unwrap().phase, DesktopPhase::Failed);
+    assert_eq!(
+        store
+            .operation(dispatch.snapshot.create_operation)
+            .await
+            .unwrap()
+            .state,
+        OperationState::Failed
+    );
+    store.close().await;
 }
 
 pub(super) async fn managed_resume(
