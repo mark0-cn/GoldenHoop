@@ -244,7 +244,9 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
             sid = target
             bound = client.workspace_desktop(source)
             assert bound['generation'] == generation and bound['sandbox_id'] == sid
-            trace = {'binding':bound}
+            trace = {'binding':bound, 'stage_unix_ms':{}}
+            def mark(stage):
+                trace['stage_unix_ms'][stage] = time.time_ns() // 1_000_000
             cycles.append(trace)
             # Use only a short-lived scoped grant in this viewer. The browser never
             # inherits the issuer/admin bearer and never sees a long-lived token.
@@ -260,10 +262,16 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
                     with Client(endpoint, issued['token']) as scoped:
                         url = scoped.desktop_viewer_link(bound).url
                     trace['viewer_sdk'] = 'python'
+                mark('attach_start')
                 trace['attach'] = drive('open', url=url)
+                mark('attach_connected')
+                mark('observe_start')
                 before_reconnect = desktop(sid, 'observe')
+                mark('observe_end')
                 assert window(before_reconnect, text) == original_window and before_reconnect['title'] == before['title']
+                mark('first_screen_start')
                 trace['before_input'] = screenshot(drive, f'g{generation}-before', screenshots)
+                mark('first_screen_verified')
                 (x,y,w,h), prior_pointer = geometry(sid, original_window[2])
                 candidates = [(x+w//3,y+h//2), (x+2*w//3,y+2*h//3)]
                 point = next(p for p in candidates if 0 < p[0] < 1024 and 0 < p[1] < 768
@@ -282,7 +290,8 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
                 _, new_pointer = geometry(sid, original_window[2])
                 assert max(abs(a-b) for a,b in zip(point,new_pointer)) <= 2, (point,new_pointer)
                 trace.update(guest_pointer=new_pointer, window=edited)
-                trace['after_input'] = screenshot(drive, f'g{generation}-after', screenshots)
+                trace['after_input'] = screenshot(drive, f'g{generation}-after', screenshots,
+                                                  different_from=trace['before_input']['png_sha256'])
                 assert trace['after_input']['png_sha256'] != trace['before_input']['png_sha256']
                 if generation < 3:
                     # Exercise each SDK's native guest actions independently of the browser input.
@@ -379,6 +388,7 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
                     assert exe['started_at'] == running[old]['started_at']
                 trace.update(restored_executions=bindings, restore_operation=restored['operation']['id'])
             finally:
+                mark('viewer_grant_revocation_started')
                 client.revoke_api_key(issued['key']['id'])
     report['cases'] += ['real_browser_socket_mouse_key_and_rendered_screenshots_on_three_generations',
                         'real_Python_and_Rust_desktop_service_enroll_launch_screenshot_key_click_type',

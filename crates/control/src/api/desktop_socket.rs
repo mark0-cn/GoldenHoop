@@ -1,10 +1,10 @@
 use super::*;
 use crate::desktop_relay::{
-    BANNER, Endpoint, OPEN_TIMEOUT, PRIVATE_PROTOCOL, bounded, bridge, client_limits,
+    BANNER, Endpoint, Hop, OPEN_TIMEOUT, PRIVATE_PROTOCOL, Reason, RelayEnd, bounded, bridge,
+    client_limits, send_banner,
 };
 use crate::security::Principal;
-use axum::body::Bytes;
-use axum::extract::ws::{Message, WebSocketUpgrade, rejection::WebSocketUpgradeRejection};
+use axum::extract::ws::{WebSocketUpgrade, rejection::WebSocketUpgradeRejection};
 use futures_util::StreamExt;
 use goldenhoop_store::WorkerRegistration;
 use tokio::{net::TcpStream, time::timeout};
@@ -133,23 +133,19 @@ pub(super) async fn connect(
         .on_upgrade(move |mut socket| async move {
             let _permit = permit;
             if !current(&app, &principal, binding, id).await {
+                RelayEnd::session(Reason::AuthorizationRejected).record(Hop::ApiWorker, binding);
                 return;
             }
-            if !matches!(
-                timeout(
-                    Duration::from_secs(2),
-                    socket.send(Message::Binary(Bytes::from_static(BANNER)))
-                )
-                .await,
-                Ok(Ok(()))
-            ) {
+            if let Err(end) = send_banner(&mut socket).await {
+                end.record(Hop::ApiWorker, binding);
                 return;
             }
-            if bridge(Endpoint::Socket(socket), Endpoint::Peer(upstream), || {
+            let end = bridge(Endpoint::Socket(socket), Endpoint::Peer(upstream), || {
                 current(&app, &principal, binding, id)
             })
-            .await
-            {
+            .await;
+            end.record(Hop::ApiWorker, binding);
+            if end.revoked() {
                 let event = principal.event(
                     AuditAction::Execute,
                     AuditPhase::StreamRevoked,

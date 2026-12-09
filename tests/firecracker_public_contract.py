@@ -62,7 +62,7 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
                     value = json.loads(line)
                 except ValueError:
                     continue
-                if value.get('event') == event:
+                if isinstance(value, dict) and value.get('event') == event:
                     values.append(value)
         return values
 
@@ -496,8 +496,27 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
                     report['observations']['rootfs_remaining_provider_resources'] = observe_owned(manager.cfg)
                 except Exception as observation_error:
                     report['observations']['rootfs_provider_observation_error'] = str(observation_error)
-        report['observations']['service_log_tails'] = {name: path.read_text(errors='replace')[-5000:]
-                                                       for name, path in logs.items() if path.exists()}
+        if desktop_contract:
+            # Relay records use host wall time so an early close can be compared
+            # with attach, guest observation and the test's own grant revocation.
+            # Never copy raw logs, peer close text, URLs or frame contents.
+            closures = []
+            wid = report['observations'].get('desktop', {}).get('source')
+            reasons = {'authorization_rejected', 'authorization_timeout', 'read_eof', 'peer_close',
+                       'peer_reset', 'protocol_error', 'read_error', 'read_timeout', 'write_error',
+                       'write_timeout', 'rate_limit', 'idle', 'snapshot_drain'}
+            for service, hop in [('api', 'api_worker'), ('worker', 'worker_guest')]:
+                for row in event_lines(service, 'desktop_relay_closed'):
+                    if (not wid or row.get('workspace_id') != wid or row.get('hop') != hop
+                            or row.get('direction') not in {'client_to_backend', 'backend_to_client', 'session'}
+                            or row.get('reason') not in reasons or type(row.get('generation')) is not int
+                            or type(row.get('at_unix_ms')) is not int):
+                        continue
+                    closures.append({k:row[k] for k in ('hop','generation','direction','reason','at_unix_ms')})
+            report['observations']['desktop_relay_closures'] = sorted(closures, key=lambda r:r['at_unix_ms'])
+        else:
+            report['observations']['service_log_tails'] = {name: path.read_text(errors='replace')[-5000:]
+                                                           for name, path in logs.items() if path.exists()}
         report['cleanup'] = 'complete' if not cleanup_errors else 'unknown'
         if cleanup_errors:
             report['cleanup_errors'] = cleanup_errors

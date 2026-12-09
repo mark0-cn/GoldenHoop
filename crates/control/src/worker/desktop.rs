@@ -1,9 +1,11 @@
 //! Private worker attachment to the existing, verified desktop runtime handle.
 use super::*;
-use crate::desktop_relay::{BANNER, Endpoint, OPEN_TIMEOUT, PRIVATE_PROTOCOL, bounded, bridge};
+use crate::desktop_relay::{
+    BANNER, Endpoint, Hop, OPEN_TIMEOUT, PRIVATE_PROTOCOL, Reason, RelayEnd, bounded, bridge,
+    send_banner,
+};
 use axum::{
-    body::Bytes,
-    extract::ws::{Message, WebSocketUpgrade},
+    extract::ws::WebSocketUpgrade,
     http::{HeaderMap, Uri, header},
 };
 use std::num::NonZeroU64;
@@ -235,18 +237,23 @@ pub(super) async fn connect(
     if !current(&worker, expected, &handle).await {
         return Err(ApiError::new(ErrorCode::Conflict, "desktop changed during admission").into());
     }
-    Ok(bounded(ws).protocols([PRIVATE_PROTOCOL]).on_upgrade(move|mut socket|async move {
-        // Drop the relay future (and therefore both transports) before the receiver confirming drain.
-        tokio::select!{
+    Ok(bounded(ws).protocols([PRIVATE_PROTOCOL]).on_upgrade(move |mut socket| async move {
+        // The selected future must drop both transports before the receiver confirms drain.
+        let end = tokio::select! {
             biased;
-            _=lease.cancel.changed()=>{},
-            _=async {
-                if !current(&worker,expected,&handle).await {return;}
-                if !matches!(tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Binary(Bytes::from_static(BANNER)))).await,Ok(Ok(()))){return;}
-                bridge(Endpoint::Socket(socket),Endpoint::guest(guest),||current(&worker,expected,&handle)).await;
-            }=>{}
-        }
+            _ = lease.cancel.changed() => RelayEnd::session(Reason::SnapshotDrain),
+            end = async {
+                if !current(&worker, expected, &handle).await {
+                    return RelayEnd::session(Reason::AuthorizationRejected);
+                }
+                if let Err(end) = send_banner(&mut socket).await {
+                    return end;
+                }
+                bridge(Endpoint::Socket(socket), Endpoint::guest(guest), || current(&worker, expected, &handle)).await
+            } => end,
+        };
         drop(lease);
+        end.record(Hop::WorkerGuest, expected);
     }))
 }
 

@@ -99,8 +99,8 @@ def browser():
         pipe.close()
 
 
-def screenshot(call, label, output):
-    value = call('screen', keep_private=bool(output))
+def screenshot(call, label, output, *, different_from=None):
+    value = call('screen', keep_private=bool(output), different_from=different_from)
     if output:
         # Only an explicitly selected local directory can retain image content.
         # CI records only the checksum, dimensions and byte count in its report.

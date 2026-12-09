@@ -19,7 +19,9 @@ import threading
 import time
 import urllib.request
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
+
+from firecracker_desktop_browser import DISPLAY
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,11 +41,12 @@ def build_fixture():
 
 
 @contextmanager
-def server(binary, with_worker, asset_bundle):
+def server(binary, mode, asset_bundle):
+    assert mode in ('0', '1', 'desktop', 'disconnect')
     process = subprocess.Popen([
         str(binary.resolve()), '--exact', 'desktop_browser::serve', '--ignored', '--nocapture',
     ], cwd=ROOT, env=dict(os.environ, GOLDENHOOP_BROWSER_FIXTURE='1',
-                         GH_DESKTOP_ASSETS=str(asset_bundle), GOLDENHOOP_BROWSER_RFB='1' if with_worker else '0'), stdin=subprocess.PIPE,
+                         GH_DESKTOP_ASSETS=str(asset_bundle), GOLDENHOOP_BROWSER_RFB=mode), stdin=subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8')
     ready = queue.Queue()
     events = []
@@ -63,7 +66,10 @@ def server(binary, with_worker, asset_bundle):
         info = ready.get(timeout=30)
         if not info:
             raise RuntimeError('browser fixture exited before opening its loopback listener')
-        yield info, events
+        def release_frame():
+            process.stdin.write('f')
+            process.stdin.flush()
+        yield info, events, release_frame
     finally:
         process.stdin.close()
         try:
@@ -112,6 +118,61 @@ def wait_request(events, *, path, status, origin, upgrade=False, cookie=False):
     raise AssertionError(f'{path} expected {status} with cookie={cookie}; observed {observed}')
 
 
+def first_frame(binary, bundle, mode, channel):
+    from firecracker_desktop_clients import browser
+    os.environ['GH_DESKTOP_BROWSER_CHANNEL'] = channel
+    with server(binary, mode, bundle) as (fixture, _, release), browser() as (_, drive):
+        binding = fixture['binding']
+        base = (f"{fixture['origin']}/v1/workspaces/{binding['workspace_id']}"
+                f"/desktop/{binding['generation']}")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req = urllib.request.Request(base+'/tickets', method='POST',
+                                     headers={'Authorization':'Bearer ' + fixture['issuer']})
+        with opener.open(req, timeout=5) as response:
+            ticket = json.load(response)['ticket']
+        opened = drive('open', url=base+'/viewer#ticket='+ticket)
+        initial = opened['initial_display']
+        assert opened['ws'] == 101 and initial['viewer'] == 'connected'
+        assert (initial['width'], initial['height']) == (1024, 768)
+        assert initial['distinct_sampled_colors'] <= 1, initial
+        release()
+        if mode == 'desktop':
+            frame = drive('screen')
+            assert frame['framebuffer_size'] == [1024, 768] and frame['distinct_sampled_colors'] > 16
+            # The second rectangle changes pixels but has exactly the same number
+            # of sampled colors. Wait for the composited image to change.
+            later = threading.Timer(.4, release)
+            later.start()
+            try:
+                changed = drive('screen', different_from=frame['png_sha256'])
+            finally:
+                later.join()
+            assert changed['png_sha256'] != frame['png_sha256']
+            assert changed['distinct_sampled_colors'] == frame['distinct_sampled_colors']
+            # No further rectangle is sent: a populated but stale PNG must fail.
+            try:
+                drive('screen', different_from=changed['png_sha256'])
+            except AssertionError as error:
+                diag = error.args[0]['diagnostic']
+                assert diag['reason'] == 'unchanged_frame_deadline' and diag['unchanged_captures'] > 0, diag
+                assert diag['display']['viewer'] == 'connected', diag
+            else:
+                raise AssertionError('unchanged pixels incorrectly counted as a rendered update')
+            return {'colors_before_update':initial['distinct_sampled_colors'], **frame,
+                    'changed_png_sha256':changed['png_sha256'], 'stale_frame_rejected':True}
+        try:
+            drive('screen')
+        except AssertionError as err:
+            diag = err.args[0]['diagnostic']
+            assert diag['reason'] == 'viewer_left_connected_state' and ticket not in json.dumps(diag)
+            assert diag['stage'] == 'framebuffer' and diag['display']['viewer'] == 'disconnected', diag
+            assert diag['display']['displays'] == 0 and diag['handshakes'] == [101], diag
+            assert diag['display']['close_code'] in (1000, 1005, 1006, 1008, 1011), diag
+            assert diag['binary_frames'] > 0 and diag['ws_closed'] == 1, diag
+            return diag
+        raise AssertionError('the disconnected synthetic RFB worker was incorrectly accepted')
+
+
 def exercise(args, fixture, events, *, with_worker):
     origin = fixture['origin']
     binding = fixture['binding']
@@ -155,7 +216,7 @@ def exercise(args, fixture, events, *, with_worker):
             if not with_worker:
                 return first['status']
             # Read the decoded RFB pixels from the real noVNC display in Edge.
-            canvas = page.locator('#screen canvas')
+            canvas = page.locator(DISPLAY)
             pixel = []
             until = time.monotonic() + 5
             while time.monotonic() < until:
@@ -215,9 +276,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix='goldenhoop-desktop-viewer-') as temp:
         bundle = Path(temp) / 'novnc.json'
         digest = INSTALL['install'](bundle, args.novnc_archive)
-        with server(binary, False, bundle) as (fixture, events):
+        with server(binary, '0', bundle) as (fixture, events, _):
             offline_status = exercise(args, fixture, events, with_worker=False)
-        with server(binary, True, bundle) as (fixture, events):
+        with server(binary, '1', bundle) as (fixture, events, _):
             result = exercise(args, fixture, events, with_worker=True)
             if args.rust_driver:
                 from firecracker_desktop_clients import browser, rust
@@ -228,6 +289,8 @@ def main():
                 with browser() as (identity, drive):
                     result['live_drivers'] = {'browser':identity, 'sdk':'rust',
                                               'handshake':drive('open',url=link)}
+        result['delayed_synthetic_frame'] = first_frame(binary, bundle, 'desktop', args.channel)
+        result['disconnected_before_first_frame'] = first_frame(binary, bundle, 'disconnect', args.channel)
     result['production_asset_bundle_sha256'] = digest
     result['unregistered_worker_status'] = offline_status
     if args.output:
@@ -236,4 +299,8 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except PlaywrightError as error:
+        # An unsuccessful Playwright navigation can include the unconsumed ticket.
+        raise SystemExit(f'Browser contract failed: {type(error).__name__}') from None

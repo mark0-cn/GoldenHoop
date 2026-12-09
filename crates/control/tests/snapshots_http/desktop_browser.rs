@@ -45,7 +45,18 @@ async fn send(ws: &mut WebSocket, bytes: &[u8]) {
         .unwrap();
 }
 
-async fn framebuffer(mut ws: WebSocket) {
+#[derive(Clone, Copy)]
+enum Frame {
+    Pixel,
+    Desktop,
+    Disconnect,
+}
+
+async fn framebuffer(
+    mut ws: WebSocket,
+    frame: Frame,
+    mut release: tokio::sync::watch::Receiver<u8>,
+) {
     let mut queue = VecDeque::new();
     let banner = b"RFB 003.008\n";
     send(&mut ws, banner).await;
@@ -54,9 +65,14 @@ async fn framebuffer(mut ws: WebSocket) {
     assert_eq!(receive(&mut ws, &mut queue, 1).await, [1]);
     send(&mut ws, &[0; 4]).await;
     receive(&mut ws, &mut queue, 1).await; // ClientInit
-    let mut server_init = vec![
-        0, 4, 0, 3, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0,
-    ];
+    let (w, h): (u16, u16) = if matches!(frame, Frame::Pixel) {
+        (4, 3)
+    } else {
+        (1024, 768)
+    };
+    let mut server_init = w.to_be_bytes().to_vec();
+    server_init.extend_from_slice(&h.to_be_bytes());
+    server_init.extend_from_slice(&[32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]);
     server_init.extend_from_slice(&4u32.to_be_bytes());
     server_init.extend_from_slice(b"test");
     send(&mut ws, &server_init).await;
@@ -89,18 +105,44 @@ async fn framebuffer(mut ws: WebSocket) {
             kind => panic!("unexpected RFB initialization message {kind}"),
         }
     }
-    // Raw rectangle encoded in the client-selected RGB channel layout.
-    let pixel = (27u32 << shifts[0]) | (149u32 << shifts[1]) | (215u32 << shifts[2]);
-    let bytes = if big_endian {
-        pixel.to_be_bytes()
+    let updates = if matches!(frame, Frame::Desktop) {
+        2
     } else {
-        pixel.to_le_bytes()
+        1
     };
-    let mut update = vec![0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 3, 0, 0, 0, 0];
-    for _ in 0..12 {
-        update.extend_from_slice(&bytes);
+    for sequence in 0..updates {
+        // Private stdin releases this gate only after the real browser reported
+        // 101 + Connected. No timing assumptions about the machine are needed.
+        if !matches!(frame, Frame::Pixel)
+            && (release.wait_for(|&ready| ready > sequence).await.is_err()
+                || matches!(frame, Frame::Disconnect))
+        {
+            return;
+        }
+        let mut update = vec![0, 0, 0, 1, 0, 0, 0, 0];
+        update.extend_from_slice(&w.to_be_bytes());
+        update.extend_from_slice(&h.to_be_bytes());
+        update.extend_from_slice(&[0; 4]); // one raw RFB rectangle
+        for y in 0..h {
+            for x in 0..w {
+                let rgb = [
+                    27 + u32::from(x / 8),
+                    149 + u32::from(y / 8),
+                    215 - 30 * u32::from(sequence),
+                ];
+                let pixel = (rgb[0] << shifts[0]) | (rgb[1] << shifts[1]) | (rgb[2] << shifts[2]);
+                let bytes = if big_endian {
+                    pixel.to_be_bytes()
+                } else {
+                    pixel.to_le_bytes()
+                };
+                update.extend_from_slice(&bytes);
+            }
+        }
+        for chunk in update.chunks(32 * 1024) {
+            send(&mut ws, chunk).await;
+        }
     }
-    send(&mut ws, &update).await;
     while matches!(
         ws.recv().await,
         Some(Ok(Message::Binary(_) | Message::Pong(_) | Message::Ping(_)))
@@ -111,6 +153,8 @@ async fn synthetic_worker(
     store: Store,
     desktop: WorkspaceDesktop,
     profile: RuntimeProfile,
+    frame: Frame,
+    release: tokio::sync::watch::Receiver<u8>,
 ) -> Server {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let registration = WorkerRegistration {
@@ -127,15 +171,16 @@ async fn synthetic_worker(
     let bearer = format!("Bearer {}", registration.token);
     let worker = Router::new().route(
         &path,
-        get(
-            move |headers: HeaderMap, upgrade: WebSocketUpgrade| async move {
+        get(move |headers: HeaderMap, upgrade: WebSocketUpgrade| {
+            let release = release.clone();
+            async move {
                 assert_eq!(headers[header::AUTHORIZATION], bearer);
                 assert_eq!(headers[header::SEC_WEBSOCKET_PROTOCOL], "goldenhoop-rfb-v1");
                 upgrade
                     .protocols(["goldenhoop-rfb-v1"])
-                    .on_upgrade(framebuffer)
-            },
-        ),
+                    .on_upgrade(move |ws| framebuffer(ws, frame, release))
+            }
+        }),
     );
     store.register_worker(&registration).await.unwrap();
     Server(tokio::spawn(async move {
@@ -176,10 +221,17 @@ async fn serve() {
         .register_verified_desktop_binding(workspace, stored.handle.as_ref().unwrap())
         .await
         .unwrap();
-    let worker = if std::env::var("GOLDENHOOP_BROWSER_RFB").as_deref() == Ok("1") {
-        Some(synthetic_worker(store.clone(), desktop, profile).await)
-    } else {
-        None
+    let (release, gate) = tokio::sync::watch::channel(0u8);
+    let frame = match std::env::var("GOLDENHOOP_BROWSER_RFB").as_deref() {
+        Ok("0") => None,
+        Ok("1") => Some(Frame::Pixel),
+        Ok("desktop") => Some(Frame::Desktop),
+        Ok("disconnect") => Some(Frame::Disconnect),
+        _ => panic!("unknown private fixture mode"),
+    };
+    let worker = match frame {
+        Some(frame) => Some(synthetic_worker(store.clone(), desktop, profile, frame, gate).await),
+        None => None,
     };
     let scoped = store
         .issue_api_key(
@@ -215,10 +267,12 @@ async fn serve() {
     );
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(240),
-                tokio::io::stdin().read_u8(),
-            )
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(240), async move {
+                let mut input = tokio::io::stdin();
+                while let Ok(b'f') = input.read_u8().await {
+                    release.send_modify(|n| *n = n.saturating_add(1));
+                }
+            })
             .await;
         })
         .await
