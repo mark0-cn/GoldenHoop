@@ -55,6 +55,8 @@ HOST_FILES = {
     "sysusers.d/goldenhoop.conf": "packaging/sysusers.d/goldenhoop.conf",
 }
 KUBE_FILES = {
+    "bin/goldenhoop-cluster.py": "packaging/installer/cluster.py",
+    "bin/goldenhoop-cluster-service.py": "packaging/installer/cluster_service.py",
     "LICENSE": "LICENSE", "config/agent.dockerfile": "images/agent/Dockerfile",
     "config/microvm-guest.json": "images/microvm/guest.json",
     "config/firecracker-instance.service": "packaging/systemd/goldenhoop-firecracker@.service",
@@ -366,7 +368,7 @@ def verify_native(key, receipt, archive, revision):
                 "native original backing or installation identity is incomplete")
 
 
-def verify(repo, revision, receipts, jobs, download, run_id, attempt, *, distribution_attempt=None):
+def verify(repo, revision, receipts, jobs, download, run_id, attempt, *, distribution_attempt=None, desktop_attempt=None):
     require(GIT_SHA.fullmatch(revision) and re.fullmatch(r"[1-9][0-9]*", run_id)
             and re.fullmatch(r"[1-9][0-9]*", attempt), "invalid release revision or Actions identity")
     actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True, timeout=30).strip()
@@ -451,6 +453,14 @@ def verify(repo, revision, receipts, jobs, download, run_id, attempt, *, distrib
             result["distribution_sha256"] = disk_sha(root / RECEIPT)
         except (KeyError, TypeError, ValueError, OSError) as error:
             failed.append(f"release distribution: {error}")
+    if not failed:
+        if schema >= 4:
+            import release_installer as installer
+            try:
+                result["installer"] = installer.verify(receipts, receipts / installer.ARTIFACT, version, revision,
+                                                      run_id, attempt, repo, desktop_attempt=desktop_attempt)
+            except (OSError, KeyError, ValueError, TypeError, tarfile.TarError) as error:
+                failed.append(f"installer: {error}")
     if not failed:
         result["result"] = "passed"
     return result

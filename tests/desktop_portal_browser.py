@@ -1,0 +1,139 @@
+"""Drive the production portal in a desktop browser against a local HTTP fixture (no VM)."""
+import argparse
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import platform
+import secrets
+import threading
+from pathlib import Path
+from uuid import uuid4
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def exercise(channel):
+    assets = Path(__file__).resolve().parents[1] / "crates/control/src/api"
+    static = {"": ("html", "text/html; charset=utf-8"), "app.js": ("js", "application/javascript"),
+              "app.css": ("css", "text/css")}
+    image = "sha256:" + "1" * 64
+    sid, op, eid = (str(uuid4()) for _ in range(3))
+    token, ticket = secrets.token_hex(32), secrets.token_hex(32)
+    binding = {"workspace_id": sid, "sandbox_id": sid, "generation": 1, "phase": "active"}
+    keys, commands = [], []
+    faults = []
+    class Fixture(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+        def reply(self, body, code=200, mime="application/json"):
+            if not isinstance(body, bytes):
+                body = json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def do_GET(self):
+            f = self.path.removeprefix("/desktop/")
+            if self.path.startswith("/desktop/") and f in static:
+                ext, mime = static[f]
+                return self.reply((assets / ("desktop_portal." + ext)).read_bytes(), mime=mime)
+            if self.path == "/favicon.ico":
+                return self.reply(b"", 404)
+            self.serve(False)
+        def do_POST(self):
+            self.serve(True)
+        def serve(self, post):
+            if self.headers.get("Authorization") != "Bearer " + token:
+                return self.reply({"code":"unauthorized"}, 401)
+            opts = json.loads(self.rfile.read(int(self.headers.get("Content-Length",0))) or b"{}")
+            if self.path == "/desktop/defaults.json" and not post:
+                return self.reply({"image":image})
+            if self.path == "/v1/sandboxes" and post:
+                keys.append(self.headers["Idempotency-Key"])
+                if len(keys) == 1:  # outcome uncertain; reuse the exact key
+                    return self.reply({"code":"backend_unavailable"}, 503)
+                assert opts["profile"] == "local-firecracker" and opts["image"] == image
+                return self.reply({"sandbox":{"id":sid,**opts},"operation":{"id":op,"resource_id":sid}})
+            if self.path == "/v1/operations/" + op and not post:
+                return self.reply({"id":op,"resource_id":sid,"state":"succeeded"})
+            if self.path == f"/v1/sandboxes/{sid}/commands" and post:
+                commands.append(self.headers["Idempotency-Key"])
+                assert opts["argv"] == ["/usr/local/bin/goldenhoop-desktop","serve"]
+                return self.reply({"id":eid,"sandbox_id":sid})
+            if self.path == f"/v1/executions/{eid}" and not post:
+                return self.reply({"id":eid,"sandbox_id":sid,"state":"running"})
+            if self.path == f"/v1/sandboxes/{sid}/desktop" and post:
+                return self.reply({**binding,"transport":"novnc"})
+            path = f"/v1/workspaces/{sid}/desktop"
+            if self.path == path+"-state" and not post:
+                if not commands:
+                    return self.reply({"code":"not_found"}, 404)
+                return self.reply(binding)
+            if self.path == path and not post:
+                return self.reply({**binding,"transport":"novnc"})
+            if post:
+                root = path + "/" + str(binding["generation"])
+                if self.path == root + "/tickets":
+                    return self.reply({"ticket":ticket})
+                if self.path == root + "/hibernate" and binding["phase"] == "active":
+                    binding["phase"] = "hibernated"
+                    return self.reply(binding)
+                if self.path == root + "/resume" and binding["phase"] == "hibernated":
+                    binding.update(sandbox_id=str(uuid4()), generation=binding["generation"]+1, phase="active")
+                    return self.reply(binding)
+            faults.append(self.path)
+            return self.reply({"code":"not_found"}, 404)
+    with ThreadingHTTPServer(("127.0.0.1",0),Fixture) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(channel=channel)
+                try:
+                    page = browser.new_page()
+                    url = f"http://127.0.0.1:{server.server_port}/desktop/"
+                    page.goto(url)
+                    status = page.locator("#status")
+                    page.locator("#token").fill(token)
+                    page.locator("#create").click()
+                    expect(status).to_contain_text("HTTP 503")
+                    page.locator("#create").click()
+                    expect(status).to_contain_text("第 1 代")
+                    assert keys[0] == keys[1] and len(keys) == 2 and commands == ["desktop-start-"+sid]
+                    for generation in (1, 2):
+                        page.locator("#connect").click()
+                        expect(page.locator("#viewer")).to_have_attribute("href",
+                            f"{url.removesuffix('desktop/')}v1/workspaces/{sid}/desktop/{generation}/viewer#ticket={ticket}")
+                        page.locator("#hibernate").click()
+                        expect(status).to_contain_text("已休眠")
+                        expect(page.locator("#viewer")).to_be_hidden()
+                        page.locator("#resume").click()
+                        expect(status).to_contain_text(f"第 {generation+1} 代")
+                    page.reload()
+                    expect(page.locator("#token")).to_have_value("")
+                    expect(page.locator("#workspace")).to_have_value(sid)
+                    persisted = page.evaluate("JSON.stringify([localStorage, sessionStorage])")
+                    assert token not in persisted and ticket not in persisted and not faults
+                    return dict(result="passed", server="loopback HTTP fixture; no KVM", os=platform.system(),
+                                browser=channel, version=browser.version, cycles=2, generation=3,
+                                retry_reused_key=True, credential_persisted=False,
+                                sha256={ext: hashlib.sha256((assets/("desktop_portal."+ext)).read_bytes()).hexdigest()
+                                        for ext,_ in static.values()})
+                finally:
+                    browser.close()
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--channel", default="msedge")
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    result = json.dumps(exercise(args.channel), indent=2)
+    if args.output:
+        with args.output.open("x", encoding="utf-8") as f:
+            f.write(result+"\n")
+    print(result)

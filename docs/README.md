@@ -7,6 +7,8 @@
 
 ## Getting started
 
+[Use the interactive installer](interactive-installation.md) for a local host, an existing cluster, or both.
+
 On a Linux x86-64 Docker host, [start the packaged service with Compose](quickstart.md#docker-compose). If you have a service URL and API token, go straight to the SDK for your project.
 
 - [Run your first sandbox with Python or the CLI](quickstart.md) · [中文快速开始](quickstart.zh-CN.md).

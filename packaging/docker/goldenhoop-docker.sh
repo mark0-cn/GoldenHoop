@@ -85,7 +85,126 @@ install_server() (
   printf '%s\n' 'Check readiness: docker compose exec -T api goldenhoop profiles'
 )
 
+# Offline and online installs both consume these exact verified distribution
+# archives. Never substitute a registry tag for a missing archive.
+accepted_image() (
+  local root=$1 version=$2 role=$3 data archive expected run attempt tag existing
+  data="$root/GOLDENHOOP-DISTRIBUTION.json"
+  jq -e --arg v "$version" '.version == $v and .cleanup == "complete"' "$data" >/dev/null
+  run=$(jq -er '.run_id|tostring|select(test("^[1-9][0-9]*$"))' "$data")
+  attempt=$(jq -er '.run_attempt|tostring|select(test("^[1-9][0-9]*$"))' "$data")
+  archive="goldenhoop-$role-linux-amd64.tar.gz"
+  local sum
+  sum=$(jq -er --arg name "$archive" '.files[$name]|select(test("^[0-9a-f]{64}$"))' "$data")
+  (cd "$root" && printf '%s  %s\n' "$sum" "$archive" | sha256sum --strict --status -c -) || die "归档摘要不匹配：$archive"
+  if [[ $role == agent ]]; then expected=$(jq -er '.image_id' "$data"); else expected=$(jq -er '.server.image_id' "$data"); fi
+  sha_id "$expected" || die "无效的验收镜像身份：$role"
+  tag="goldenhoop-host-install-$role:$run-$attempt"
+  # A load can overwrite a tag. Reuse only an already matching immutable image.
+  if docker image inspect "$tag" >/dev/null 2>&1; then
+    resolve_agent "$tag" "$expected"; exit
+  fi
+  docker image load -i "$root/$archive" >&2
+  resolve_agent "$tag" "$expected"
+)
+managed_env() {
+  [[ $EUID == 0 && -S /var/run/docker.sock ]] || die '需要 root 和本机 Docker Engine'
+  unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_API_VERSION COMPOSE_PROJECT_NAME COMPOSE_PROFILES \
+    COMPOSE_FILE COMPOSE_ENV_FILES GOLDENHOOP_API_TOKEN GOLDENHOOP_PORT GOLDENHOOP_AGENT_LOCAL_ID \
+    GOLDENHOOP_SERVER_IMAGE GOLDENHOOP_VERSION GOLDENHOOP_DOCKER_GID GOLDENHOOP_ALLOW_RUNC_DEVELOPMENT
+  export DOCKER_HOST=unix:///var/run/docker.sock
+}
+private_dir() {
+  [[ -d $1 && ! -L $1 && $(stat -c '%u:%a' -- "$1") == 0:700 ]] || die "需要 root 独占的目录（0700）：$1"
+}
+compose_managed() { docker compose -p goldenhoop-managed --env-file .env -f compose.yaml "$@"; }
+managed_ready() {
+  local rows='' i profile
+  profile=$(jq -er '.profile | select(. == "local-gvisor" or . == "local-runc-dev")' receipt)
+  for ((i=0;i<60;i++)); do
+    if rows=$(compose_managed exec -T api goldenhoop profiles 2>/dev/null) &&
+        jq -e --arg p "$profile" 'any(.[]; .id==$p and .availability=="available")' <<<"$rows" >/dev/null; then
+      printf '已就绪：%s，API http://127.0.0.1:18080。凭据保存在 %s/.env（仅 root 可读）。\n' "$profile" "$PWD"
+      return 0
+    fi
+    sleep 2
+  done
+  jq -r --arg p "$profile" '.[]|select(.id==$p)|.reason' <<<"$rows" >&2 || :
+  die "$profile 尚未就绪。请从向导选择诊断；原实例和持久卷已保留。"
+}
+verify_files() {
+  private_dir "$PWD"
+  local f
+  for f in .env receipt compose.yaml; do
+    [[ -f $f && ! -L $f && $(stat -c %u:%a -- "$f") == 0:600 ]] || die "实例文件缺失或权限错误：$f"
+  done
+  jq -e --arg v "$1" '.version == $v and .kind=="goldenhoop-managed-docker"' receipt >/dev/null ||
+    die '不是同版向导实例：请用原版诊断。升级需先按主机升级合同停止服务并备份，不能覆盖旧实例。'
+  local checksum
+  checksum=$(jq -er '.compose_sha256|select(test("^[a-f0-9]{64}$"))' receipt)
+  printf '%s  compose.yaml\n' "$checksum" | sha256sum --strict --status -c - || die '实例的 Compose 配置已更改。'
+}
+managed_install() (
+  set -euo pipefail
+  umask 077
+  local src=$1 version=$2 base=/var/lib/goldenhoop-installer tmp='' sid aid token compose_sha
+  managed_env
+  local profile=local-gvisor dev=0
+  case ${3:-isolated} in
+    isolated) docker info --format '{{json .Runtimes}}' | jq -e 'has("runsc")' >/dev/null || die '请先在本机 Docker 配置 runsc';;
+    trusted) profile=local-runc-dev; dev=1;;
+    *) die '无效的运行时模式';;
+  esac
+  [[ -d $base ]] || mkdir -m 700 -- "$base"
+  private_dir "$base"
+  exec 9<"$base"; flock -n 9 || die '另一个安装或维护操作正在进行'
+  if [[ -e $base/docker || -L $base/docker ]]; then
+    private_dir "$base/docker"; cd "$base/docker"; verify_files "$version"
+    [[ $(jq -r .profile receipt) == "$profile" ]] || die '已安装实例的隔离模式不同；不会改写。'
+    [[ $(jq -r .compose_sha256 receipt) == $(sha256sum "$src/goldenhoop-compose.yaml" | cut -d' ' -f1) ]] ||
+        die '已有配置与本版验收配置不同。'
+  else
+    local owners volumes
+    owners=$(docker ps -aq --filter label=com.docker.compose.project=goldenhoop-managed)
+    volumes=$(docker volume ls -q --filter label=com.docker.compose.project=goldenhoop-managed)
+    [[ -z $owners && -z $volumes ]] || die '已有同名资源但没有安装收据；不会接管。'
+    python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",18080)); s.close()' ||
+      die '127.0.0.1:18080 已被占用；请检查原实例。'
+    tmp=$(mktemp -d "$base/.prepare.XXXXXXXX"); trap 'if [[ -n $tmp ]]; then rm -rf -- "$tmp"; fi' EXIT
+    aid=$(accepted_image "$src" "$version" agent); sid=$(accepted_image "$src" "$version" server)
+    compose_sha=$(sha256sum "$src/goldenhoop-compose.yaml" | cut -d' ' -f1)
+    [[ $(docker image inspect --format '{{index .Config.Labels "dev.goldenhoop.compose-sha256"}}' "$sid") == "$compose_sha" ]] ||
+      die '服务镜像不匹配 Compose 文件。'
+    install -m 600 "$src/goldenhoop-compose.yaml" "$tmp/compose.yaml"
+    token=$(openssl rand -hex 32)
+    printf '%s\n' "GOLDENHOOP_VERSION=v$version" "GOLDENHOOP_API_TOKEN=$token" "GOLDENHOOP_SERVER_IMAGE=$sid" \
+      "GOLDENHOOP_AGENT_LOCAL_ID=$aid" "GOLDENHOOP_DOCKER_GID=$(stat -Lc %g /var/run/docker.sock)" \
+      "GOLDENHOOP_ALLOW_RUNC_DEVELOPMENT=$dev" 'GOLDENHOOP_PORT=18080' >"$tmp/.env"
+    jq -n --arg v "$version" --arg c "$compose_sha" --arg image "$aid" --arg profile "$profile" \
+      '{kind:"goldenhoop-managed-docker",version:$v,compose_sha256:$c,workload_image:$image,profile:$profile}' >"$tmp/receipt"
+    mv -T -- "$tmp" "$base/docker"; tmp=''; cd "$base/docker"
+  fi
+  # This also resumes an interrupted compose up without rotating credentials.
+  compose_managed up --pull never -d
+  managed_ready
+)
+managed_action() (
+  managed_env
+  [[ $1 == /var/lib/goldenhoop-installer/docker ]] || die '未知安装目录'
+  private_dir /var/lib/goldenhoop-installer
+  exec 9</var/lib/goldenhoop-installer; flock -n 9 || die '另一个操作正在进行'
+  private_dir "$1"; cd "$1"; verify_files "$2"
+  case $3 in
+    status) compose_managed ps && compose_managed exec -T api goldenhoop doctor --limit 1;;
+    repair) compose_managed up --pull never -d && managed_ready;;
+    uninstall) compose_managed down && printf '已卸载服务；命名卷、凭据和安装收据保留在原处。\n';;
+    *) die '未知维护操作';;
+  esac
+)
 case ${1:-} in
+  load-accepted-agent) [[ $# == 3 ]] || die 'expected directory and version'; managed_env; accepted_image "$2" "$3" agent;;
+  install-accepted) [[ $# == 3 || $# == 4 ]] || die 'expected directory, version and optional mode'; managed_install "${@:2}";;
+  manage) [[ $# == 4 ]] || die 'expected directory, version and action'; managed_action "$2" "$3" "$4";;
   up) [[ $# == 2 || $# == 3 ]] || die "Usage: $0 up vX.Y.Z [--trusted-local]"
       install_server "${@:2}";;
   resolve-agent) [[ $# == 3 ]] || die "Usage: $0 resolve-agent IMAGE EXPECTED_CONFIG_ID"

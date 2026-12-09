@@ -1,0 +1,689 @@
+#!/usr/bin/python3
+"""Install and operate one loopback-only native GoldenHoop desktop on this Linux host."""
+import argparse
+import base64
+from contextlib import closing, contextmanager
+import ctypes
+import hashlib
+import http.client as http_client
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import secrets
+import shutil
+import socket
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from urllib import error
+import uuid
+
+ETC = Path("/etc/goldenhoop-desktop")
+OPT = Path("/opt/goldenhoop-desktop")
+STATE = Path("/var/lib/gh-desktop")
+NATIVE = STATE / "n"  # AF_UNIX includes the jail's UUID and the longest vsock filename.
+API_DATA = Path("/var/lib/goldenhoop-desktop-api")
+DATABASE = API_DATA / "control.db"
+UNITS = Path("/etc/systemd/system")
+COMMAND = Path("/usr/local/bin/goldenhoop-desktop")
+API, WORKER = "goldenhoop-desktop-api.service", "goldenhoop-desktop-worker.service"
+MANAGER = "goldenhoop-firecracker@{}.service"
+PORT = 17892
+ADDRESS = f"127.0.0.1:{PORT}"
+ORIGIN = "http://" + ADDRESS
+VERSION = re.compile(r"(?:0|[1-9][0-9]{0,19})(?:\.(?:0|[1-9][0-9]{0,19})){2}(?:-(?:alpha|beta|rc)\.[1-9][0-9]{0,19})?")
+FILES = {"install.sh", "desktopctl.py", "manifest.json", "dependencies.json", "LICENSE", "USAGE.txt",
+         "bin/goldenhoopd", "bin/goldenhoop", "bin/goldenhoop-firecracker", "viewer.json",
+         "boot/firecracker", "boot/jailer", "boot/kernel", "boot/rootfs.ext4",
+         "config/policy.json", "config/firecracker-instance.service"}
+MANIFEST = "manifest.json"
+MARKER = "install.json"
+
+
+def need(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def document(value):
+    return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
+
+
+def command(*args, timeout=120):
+    return subprocess.run([str(x) for x in args], check=True, text=True, stdout=subprocess.PIPE,
+                          timeout=timeout).stdout.strip()
+
+
+def sc(*args, timeout=120):
+    return command("/usr/bin/systemctl", *args, timeout=timeout)
+
+
+def unit_property(unit, prop):
+    p = subprocess.run(["/usr/bin/systemctl", "show", unit, "-p", prop, "--value"], text=True,
+                       stdout=subprocess.PIPE, timeout=20)
+    # A systemd version can return EXIT_UNKNOWN when querying a nonexistent unit.
+    if p.returncode not in (0, 4):
+        p.check_returncode()
+    return p.stdout.strip()
+
+
+def sha(path):
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for b in iter(lambda: stream.read(1024*1024), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def identity(value):
+    need(isinstance(value, str) and str(uuid.UUID(value)) == value, "noncanonical installation/resource UUID")
+    return value
+
+
+def metadata(source):
+    data = json.loads((source / MANIFEST).read_bytes())
+    need(data["schema"] == 1 and data["product"] == "goldenhoop-desktop" and data["platform"] == "linux-amd64"
+         and VERSION.fullmatch(data["version"]) and re.fullmatch("[a-f0-9]{40}", data["source_commit"]),
+         "unexpected desktop bundle manifest")
+    need(set(data["files"]) == FILES - {MANIFEST}, "incomplete desktop bundle")
+    for row in data["files"].values():
+        need(type(row["size"]) is int and row["size"] > 0 and re.fullmatch("[a-f0-9]{64}", row["sha256"]),
+             "invalid desktop asset record")
+    return data
+
+
+def trusted_parent(path):
+    for parent in reversed(path.parents):
+        info = parent.lstat()
+        need(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+             f"untrusted installation directory {parent}")
+
+
+def private_dir(path, mode=0o700):
+    trusted_parent(path)
+    try:
+        path.mkdir(mode=mode)
+    except FileExistsError:
+        pass
+    else:
+        path.chmod(mode)  # install.sh uses a deliberately restrictive umask.
+    info = path.lstat()
+    need(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == mode,
+         f"unexpected permissions or owner: {path}")
+
+
+def exists(path):
+    return os.path.lexists(path)
+
+
+def safe_regular(path):
+    info = path.lstat()
+    need(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022 and info.st_nlink == 1,
+         f"refusing foreign, linked or writable file: {path}")
+    return info
+
+
+def publish(staged, path):
+    """An interrupted publish leaves either the private staging file or the single-link final file."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renameat2(-100, os.fsencode(staged), -100, os.fsencode(path), 1) != 0:  # RENAME_NOREPLACE
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), path)
+
+
+def put(path, data, mode):
+    """Publish without ever overwriting an existing file; identical owned bytes are resumable."""
+    trusted_parent(path)
+    if exists(path):
+        info = safe_regular(path)
+        need(stat.S_IMODE(info.st_mode) == mode and path.read_bytes() == data, f"existing file differs: {path}")
+        return
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+            os.fchmod(out.fileno(), mode)
+            publish(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def ensure_assets(src, dest, manifest, check=False):
+    for name, record in manifest["files"].items():
+        f = src / name
+        need(f.resolve() == src.resolve() / name and stat.S_ISREG(f.lstat().st_mode)
+             and f.stat().st_size == record["size"], f"wrong or linked payload: {name}")
+        mode = payload_mode(name)
+        if check:
+            need(sha(f) == record["sha256"], f"digest mismatch: {name}")
+            continue
+        target = dest / name
+        if target.parent != dest:
+            private_dir(target.parent, 0o755)
+        if exists(target):
+            info = safe_regular(target)
+            need(stat.S_IMODE(info.st_mode) == mode and sha(target) == record["sha256"],
+                 f"existing payload differs: {name}")
+            continue
+        # Copy into a private temporary file and verify those very bytes before making it visible.
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
+            tmp = Path(out.name)
+            try:
+                with f.open("rb") as inp:
+                    shutil.copyfileobj(inp, out, length=1024*1024)
+                out.flush()
+                os.fsync(out.fileno())
+                need(sha(tmp) == record["sha256"], f"digest mismatch: {name}")
+                os.fchmod(out.fileno(), mode)
+                publish(tmp, target)
+            finally:
+                tmp.unlink(missing_ok=True)
+
+
+def requirements(both=None):
+    import fcntl
+    need(sys.platform == "linux" and platform.machine() == "x86_64" and os.geteuid() == 0,
+         "requires root on a Linux x86-64 host")
+    need(Path("/proc/1/exe").resolve().name == "systemd" and Path("/sys/fs/cgroup/cgroup.controllers").is_file(),
+         "requires a systemd host and unified cgroup v2")
+    need(int(sc("--version").split()[1]) >= 254, "systemd 254 or newer is required")
+    with os.scandir("/proc/1/fd") as fds:
+        need(next(fds, None) is not None, "systemd descriptors are inaccessible")
+    with open("/dev/kvm", "rb+", buffering=0) as kvm:
+        need(fcntl.ioctl(kvm, 0xae00) == 12, "KVM API version 12 is required")
+    if both is not None:
+        need(re.fullmatch("sha256:[a-f0-9]{64}", both), "expected a verified immutable local agent image ID")
+        args = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
+        need(command(*args, "image", "inspect", "--format", "{{.Id}}", both) == both
+             and "runsc" in json.loads(command(*args, "info", "--format", "{{json .Runtimes}}")),
+             "local Docker agent image or registered runsc runtime is missing")
+
+
+def server_owns_connection(local_port, dest):
+    pid = sc("show", API, "-p", "MainPID", "--value")
+    need(pid.isdigit() and int(pid) > 1, "local API is not running")
+    proc = Path("/proc") / pid
+    need(os.path.samefile(proc / "exe", dest/"bin/goldenhoopd"), "local API executable differs from the installation")
+    # Check the other end of this established connection, not just a previously observed listener.
+    def owns():
+        expected = {"socket:["+r[9]+"]" for r in (line.split() for line in Path("/proc/net/tcp").read_text().splitlines()[1:])
+                    if r[1:4] == [f"0100007F:{PORT:04X}", f"0100007F:{local_port:04X}", "01"] and r[9] != "0"}
+        for entry in (proc/"fd").iterdir():
+            try:
+                if os.readlink(entry) in expected:
+                    return True
+            except FileNotFoundError:
+                continue
+        return False
+    poll(owns, 3, "connected peer is not the installed API")
+
+
+def http(path, method="GET", data=None, key=None):
+    dest = OPT / marked()["version"]
+    conn = http_client.HTTPConnection("127.0.0.1", PORT, timeout=30)
+    try:
+        conn.connect()
+        server_owns_connection(conn.sock.getsockname()[1], dest)
+        headers = {"Authorization":"Bearer "+(ETC/"token").read_text().strip(),"Content-Type":"application/json"}
+        if key is not None:
+            headers["Idempotency-Key"] = key
+        conn.request(method, path, body=None if data is None else document(data), headers=headers)
+        result = conn.getresponse()
+        if not 200 <= result.status < 300:
+            raise error.HTTPError(ORIGIN+path, result.status, "local API rejected the request", None, None)
+        raw = result.read(2**20)
+        return json.loads(raw) if raw else None
+    finally:
+        conn.close()
+
+
+def poll(test, limit, label):
+    end = time.monotonic() + limit
+    while True:
+        value = test()
+        if value:
+            return value
+        need(time.monotonic() < end, "timed out: " + label)
+        time.sleep(0.5)
+
+
+def profile_ok(profiles, both):
+    good = {p["id"]:set(p["capabilities"]) for p in profiles if p["availability"] == "available"}
+    return ({"commands", "files", "memory_snapshot"} <= good.get("local-firecracker", set())
+            and (both is None or "commands" in good.get("local-gvisor", set())))
+
+
+def ready():
+    state = marked()
+    i = identity((ETC / "installation-id").read_text().strip())
+    health = http("/healthz")
+    need(health["installation_id"] == i and health["version"] == state["version"] and health["worker_ready"],
+         "API version, worker readiness or installation identity mismatch")
+    need(profile_ok(http("/v1/profiles"), state["both"]), "missing ready Firecracker desktop or requested Docker profile")
+    if state["commands_only"]:
+        try:
+            http("/desktop/defaults.json")
+        except error.HTTPError as exc:
+            if exc.code != 404:
+                raise
+        else:
+            raise ValueError("desktop entry is exposed by a command-only installation")
+    return {"installation_id":i, "version":state["version"], **endpoint(state)}
+
+
+def endpoint(state):
+    if state["commands_only"]:
+        return {"mode":"commands-only", "endpoint":ORIGIN}
+    return {"mode":"both" if state["both"] else "firecracker", "workbench":ORIGIN+"/desktop/"}
+
+
+def marked():
+    marker = ETC / MARKER
+    trusted_parent(marker)
+    need(stat.S_IMODE(safe_regular(marker).st_mode) == 0o600, "unsafe install receipt")
+    value = json.loads(marker.read_bytes())
+    need(value.get("product") == "goldenhoop-desktop" and VERSION.fullmatch(value["version"])
+         and re.fullmatch("[a-f0-9]{64}", value["manifest"]) and
+         type(value["commands_only"]) is bool and (value["both"] is None or
+         (not value["commands_only"] and re.fullmatch("sha256:[a-f0-9]{64}", value["both"]))), "invalid install receipt")
+    return value
+
+
+def validate_loaded(unit):
+    fragment = unit_property(unit, "FragmentPath")
+    need(fragment == str(UNITS/unit), f"systemd is not loading the installed unit: {unit}")
+    for path in unit_property(unit, "DropInPaths").split():
+        need(not Path(path).parent.name.startswith(("goldenhoop-", "goldenhoop.")),
+             "a local unit override must be reconciled first: " + unit)
+
+
+def payload_mode(name):
+    if name.startswith("bin/") or name in ("boot/firecracker", "boot/jailer", "install.sh"):
+        return 0o555
+    return 0o400 if name.startswith("boot/") else 0o444
+
+
+def units(dest, image, i=None, both=None, commands_only=False):
+    daemon = dest / "bin/goldenhoopd"
+    common = f"Type=notify\nNotifyAccess=main\nUMask=0077\nKillSignal=SIGINT\nRestart=on-failure\nRestartSec=2s\n"
+    enabled = "\n[Install]\nWantedBy=multi-user.target\n"
+    api = ("[Unit]\nDescription=GoldenHoop desktop local API\n[Service]\n" + common
+           + "DynamicUser=yes\nUser=gh-desktop-api\nStateDirectory=goldenhoop-desktop-api\nStateDirectoryMode=0700\n"
+           + "NoNewPrivileges=yes\nCapabilityBoundingSet=\nPrivateDevices=yes\nPrivateTmp=yes\nProtectHome=yes\n"
+           + "ProtectSystem=strict\nInaccessiblePaths=-/run/docker.sock\n"
+           + f"LoadCredential=bootstrap-token:{ETC}/token\n"
+           + ("" if commands_only else f"Environment=GOLDENHOOP_DESKTOP_IMAGE={image}\n")
+           + f"ExecStart={daemon} --systemd-notify --database {DATABASE} api --bind {ADDRESS} --systemd-credential bootstrap-token"
+           + (" --disable-desktop\n" if commands_only else f" --desktop-origin {ORIGIN} --desktop-assets {dest}/viewer.json\n") + enabled)
+    if i is None:
+        return {API:api}
+    manager = MANAGER.format(identity(i))
+    config = ETC / "firecracker.json"
+    service = (dest / "config/firecracker-instance.service").read_text()
+    exact = "/usr/local/libexec/goldenhoop-firecracker manage-installed --installation %i --config /etc/goldenhoop/%i/firecracker.json"
+    need(service.count(exact) == 1, "unrecognized supervisor unit")
+    service = service.replace(exact, f"{dest}/bin/goldenhoop-firecracker manage-installed --installation {i} --config {config}")
+    runtime = "firecracker" if both is None else f"both --agent-image {both}"
+    worker = (f"[Unit]\nDescription=GoldenHoop desktop worker\nAfter={API} {manager}\nRequires={API} {manager}\n"
+              + "[Service]\n" + common + "User=root\nTimeoutStartSec=900s\nTimeoutStopSec=120s\n"
+              + f"ExecStart={daemon} --systemd-notify --database {DATABASE} worker --runtime {runtime} "
+              + f"--firecracker-config {config} --artifact-root {STATE}/artifacts\n" + enabled)
+    return {API:api, manager:service, WORKER:worker}
+
+
+def config(dest, manifest, i, commands_only=False):
+    def entry(name):
+        return {"path":str(dest/name), **manifest["files"][name]}
+    disk = manifest["files"]["boot/rootfs.ext4"]["sha256"]
+    policy = json.loads((dest/"config/policy.json").read_bytes())
+    if commands_only:
+        # A default SDK/CLI create requests 1 GiB and 30 minutes. Desktop sessions
+        # keep their independently exercised 512 MiB, 20-minute desktop contract.
+        policy["max_resources"]["memory_bytes"] = 1024**3
+        policy["max_ttl_seconds"] = 1800
+    return {**policy, "installation_id":identity(i),
+            "data_root":str(NATIVE), "supervisor":entry("bin/goldenhoop-firecracker"),
+            "artifacts":{n:entry("boot/"+("rootfs.ext4" if n=="rootfs" else n))
+                         for n in ("firecracker", "jailer", "kernel", "rootfs")},
+            "image":"sha256:"+disk, **({} if commands_only else {"desktop_rootfs_sha256":disk})}
+
+
+@contextmanager
+def lock():
+    import fcntl
+    # Lock a pre-existing, root-owned directory. No leftover lock file and never two concurrent installers.
+    fd = os.open("/etc", os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def free_instance():
+    for p in (ETC, OPT, STATE, API_DATA, Path("/var/lib/private/goldenhoop-desktop-api"),
+              COMMAND, UNITS/API, UNITS/WORKER):
+        need(not exists(p), f"existing path belongs to another or unrecognized installation: {p}")
+    for unit in (API, WORKER):
+        need(unit_property(unit, "LoadState") == "not-found", "existing systemd unit: " + unit)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", PORT))
+
+
+def namespace_ready():
+    p = NATIVE/"installation-mount-namespace.json"
+    return p.is_file() and json.loads(p.read_bytes())["phase"] == "active" and (NATIVE/"manager.sock").is_socket()
+
+
+def install(src, check, both, commands_only=False):
+    need(not (both and commands_only), "command-only mode cannot enable the Docker runtime")
+    requirements(both)
+    manifest = metadata(src)
+    desired = {"product":"goldenhoop-desktop", "version":manifest["version"], "manifest":sha(src / MANIFEST),
+               "both":both, "commands_only":commands_only}
+    fresh = not exists(ETC / MARKER)
+    if fresh:
+        free_instance()
+        for root in (Path("/opt"), Path("/var/lib")):
+            need(shutil.disk_usage(root).free >= (3 if root == Path("/opt") else 12)*1024**3,
+                 "insufficient free disk at " + str(root))
+    else:
+        need(marked() == desired and not exists(ETC/"retiring"), "another version, mode or retired installation exists")
+    dest = OPT / manifest["version"]
+    ensure_assets(src, dest, manifest, check=True)
+    if check:
+        return {"plan":"new" if fresh else "resume or verify the same installation", "version":manifest["version"],
+                **endpoint(desired)}
+    # Publish the identity atomically before creating any system-wide files. An unrecognized directory is never adopted.
+    if fresh:
+        draft = Path(tempfile.mkdtemp(prefix=".goldenhoop-desktop-", dir=ETC.parent))
+        try:
+            put(draft/MARKER, document(desired), 0o600)
+            publish(draft, ETC)
+        finally:
+            if draft.is_dir():
+                (draft/MARKER).unlink(missing_ok=True)
+                draft.rmdir()
+    private_dir(OPT, 0o755)
+    private_dir(dest, 0o755)
+    private_dir(STATE)
+    ensure_assets(src, dest, manifest)
+    put(dest/MANIFEST, (src/MANIFEST).read_bytes(), 0o444)
+    token = ETC/"token"
+    if not exists(token):
+        put(token, (secrets.token_hex(32)+"\n").encode(), 0o600)
+    need(stat.S_IMODE(safe_regular(token).st_mode) == 0o600 and re.fullmatch("[0-9a-f]{64}\n", token.read_text()),
+         "existing bootstrap token has unsafe permissions or format")
+    image = "sha256:"+manifest["files"]["boot/rootfs.ext4"]["sha256"]
+    put(UNITS/API, units(dest, image, commands_only=commands_only)[API].encode(), 0o644)
+    put(COMMAND, f'#!/bin/sh\nexec /usr/bin/python3 -IB {dest}/desktopctl.py "$@"\n'.encode(), 0o755)
+    sc("daemon-reload")
+    validate_loaded(API)
+    sc("enable", "--now", API)
+    health = http("/healthz")
+    need(health["version"] == manifest["version"], "API did not start with the bundled version")
+    i = identity(health["installation_id"])
+    if not exists(ETC/"installation-id"):
+        u = MANAGER.format(i)
+        need(unit_property(u, "FragmentPath") in ("", str(UNITS/"goldenhoop-firecracker@.service"))
+             and unit_property(u, "ActiveState") == "inactive"
+             and not exists(UNITS/u), "foreign supervisor instance")
+    put(ETC/"installation-id", (i+"\n").encode(), 0o600)
+    put(ETC/"firecracker.json", document(config(dest, manifest, i, commands_only)), 0o600)
+    for unit, content in units(dest, image, i, both, commands_only).items():
+        put(UNITS/unit, content.encode(), 0o644)
+    sc("daemon-reload")
+    for unit in (MANAGER.format(i), WORKER):
+        validate_loaded(unit)
+    sc("enable", "--now", MANAGER.format(i))
+    # A freshly provisioned supervisor intentionally restarts after depositing its namespace descriptor.
+    poll(namespace_ready, 180, "native supervisor readiness")
+    sc("enable", "--now", WORKER, timeout=910)
+    return ready()
+
+
+def check_installed():
+    r = marked()
+    need(not exists(ETC/"retiring"), "the original installation is being retired")
+    dest = OPT/r["version"]
+    pin = dest/MANIFEST
+    safe_regular(pin)
+    need(sha(pin) == r["manifest"], "installed manifest differs from its initial receipt")
+    m = metadata(dest)
+    i = identity((ETC/"installation-id").read_text().strip())
+    cfg = config(dest, m, i, r["commands_only"])
+    conf_file = ETC/"firecracker.json"
+    need(stat.S_IMODE(safe_regular(conf_file).st_mode) == 0o600 and conf_file.read_bytes() == document(cfg),
+         "Firecracker config differs from this installation")
+    need(stat.S_IMODE(safe_regular(ETC/"token").st_mode) == 0o600, "unsafe bootstrap token permissions")
+    for name, row in m["files"].items():
+        path = dest/name
+        trusted_parent(path)
+        f = safe_regular(path)
+        need(stat.S_IMODE(f.st_mode) == payload_mode(name) and f.st_size == row["size"] and sha(path) == row["sha256"],
+             "changed installed payload: " + name)
+    for name, value in units(dest,cfg["image"],i,r["both"],r["commands_only"]).items():
+        p = UNITS/name
+        safe_regular(p)
+        need(p.read_bytes() == value.encode(), "changed systemd unit: " + name)
+        validate_loaded(name)
+    return i
+
+
+def repair():
+    # Never issue a restart, reinstall or delete a sandbox to recover a service.
+    i = check_installed()
+    requirements(marked()["both"])
+    sc("start", API)
+    sc("start", MANAGER.format(i))
+    poll(namespace_ready, 180, "original supervisor namespace")
+    sc("start", WORKER, timeout=910)
+    return ready()
+
+
+def operation(op):
+    oid = identity(op["id"])
+    def done():
+        data = http("/v1/operations/" + oid)
+        need(data["id"] == oid and data["state"] not in ("failed", "cancelled", "timed_out"),
+             f"operation {oid} failed (see service journal)")
+        return data["state"] == "succeeded"
+    poll(done, 180, "operation " + oid)
+
+
+def command_smoke(path):
+    name = "install-proof"
+    proof = base64.b64encode(secrets.token_bytes(24)).decode()
+    http(path+"/files","PUT",{"path":name, "data_base64":proof})
+    cmd = {"argv":["/bin/cp","/workspace/"+name,"/workspace/"+name+".copy"],"timeout_seconds":60,"max_output_bytes":8192}
+    eid = identity(http(path+"/commands","POST",cmd,uuid.uuid4().hex)["id"])
+    def completed():
+        e = http("/v1/executions/"+eid)
+        if e["state"] in ("queued","pending","running"):
+            return False
+        need(e["state"] == "succeeded" and e["exit_code"] == 0 and e["cleanup"] == "complete",
+             "native guest command failed")
+        return True
+    poll(completed, 75, "command and file round-trip")
+    need(http(path+"/files?path="+name+".copy&max_bytes=24")["data_base64"]==proof,
+         "native guest returned different file content")
+    return {"command":True,"files":"verified","desktop":"disabled"}
+
+
+def smoke():
+    """One disposable desktop: issue real commands and prove the native VM was collected."""
+    info = ready()
+    conf = json.loads((ETC/"firecracker.json").read_bytes())
+    create = {"profile":"local-firecracker", "image":conf["image"], "ttl_seconds":300,
+              "resources":{"cpu_millis":1000,"pids":256,"memory_bytes":512*1024**2},
+              "required_capabilities":["commands","files","memory_snapshot","network_isolation"]}
+    if info["mode"]=="commands-only":
+        create = {"profile":"local-firecracker","image":conf["image"]}
+    key = uuid.uuid4().hex
+    # A transport error can leave a create admitted. Fetch its original result with the original key.
+    try:
+        admitted = http("/v1/sandboxes", "POST", create, key)
+    except (TimeoutError, error.URLError) as err:
+        if isinstance(err, error.HTTPError):
+            raise
+        admitted = http("/v1/sandboxes", "POST", create, key)
+    sid = identity(admitted["sandbox"]["id"])
+    path = "/v1/sandboxes/"+sid
+    try:
+        operation(admitted["operation"])
+        result = command_smoke(path) if info["mode"]=="commands-only" else desktop_smoke(sid,path)
+    finally:
+        operation(http(path, "DELETE", key=uuid.uuid4().hex))
+        public = http(path)
+        native = json.loads((NATIVE/"records"/(sid+".json")).read_bytes())
+        need(public["state"] == "terminated" and public["cleanup"] == "complete" and
+             native["owner"]["sandbox_id"] == sid and native["owner"]["installation_id"] == info["installation_id"]
+             and native["phase"] == "collected", "public and native collection receipts did not agree")
+    return {"sandbox_id":sid,"profile":"local-firecracker","cleanup":"complete",**result}
+
+
+def desktop_smoke(sid, path):
+    def execute(args):
+        cmd = {"argv":["/usr/local/bin/goldenhoop-desktop", *args], "timeout_seconds":240, "max_output_bytes":8192}
+        return identity(http(path+"/commands", "POST", cmd, uuid.uuid4().hex)["id"])
+    gui = execute(["serve"])
+    # Enrollment verifies the exact runtime and an actual RFB greeting from the guest.
+    def enroll():
+        e = http("/v1/executions/"+gui)
+        need(e["state"] in ("queued","running","pending"), "desktop service stopped before enrollment")
+        try:
+            return http(path+"/desktop", "POST")
+        except error.HTTPError as exc:
+            if exc.code not in (409, 422, 503):
+                raise
+            return None
+    binding = poll(enroll, 115, "Xfce and loopback RFB")
+    need(binding["workspace_id"] == sid and binding["sandbox_id"] == sid and binding["generation"] == 1,
+         "desktop enrollment returned a different sandbox")
+    cmd = execute(["observe"])
+    def completed():
+        e = http("/v1/executions/"+cmd)
+        if e["state"] in ("queued","running","pending"):
+            return None
+        need(e["state"] == "succeeded" and e["exit_code"] == 0 and e["cleanup"] == "complete",
+             "desktop observe command failed")
+        return True
+    poll(completed, 75, "guest window observation")
+    return {"desktop":"enrolled","observed":True}
+
+
+def quiet_database():
+    # The API must be stopped before the final query so a new sandbox cannot race retirement.
+    with closing(sqlite3.connect(DATABASE.as_uri()+"?mode=ro", uri=True)) as db:
+        for table, predicate in (
+            ("sandboxes", "state='terminated' AND cleanup='complete'"),
+            ("snapshots", "state IN ('collected','failed') AND json_extract(payload,'$.cleanup')='complete'"),
+            ("artifacts", "state IN ('deleted','failed') AND cleanup='complete'"),
+        ):
+            count, = db.execute(f"SELECT count(*) FROM {table} WHERE NOT coalesce(({predicate}), 0)").fetchone()
+            need(count == 0, f"retirement refused: {count} uncollected {table}; remove them via the original API")
+
+
+def uninstall():
+    receipt = marked()
+    dest = OPT / receipt["version"]
+    manifest = metadata(dest)
+    need(sha(dest/MANIFEST) == receipt["manifest"], "installed manifest changed")
+    i = identity((ETC/"installation-id").read_text().strip())
+    cfg = config(dest,manifest,i,receipt["commands_only"])
+    image = cfg["image"]
+    stored = ETC/"firecracker.json"
+    need(stat.S_IMODE(safe_regular(stored).st_mode)==0o600 and stored.read_bytes()==document(cfg),
+         "installed supervisor configuration changed; refusing retirement")
+    supervisor = dest/"bin/goldenhoop-firecracker"
+    trusted_parent(supervisor)
+    need(stat.S_IMODE(safe_regular(supervisor).st_mode)==payload_mode("bin/goldenhoop-firecracker")
+         and sha(supervisor)==cfg["supervisor"]["sha256"], "changed supervisor; refusing retirement")
+    expected = units(dest, image, i, receipt["both"],receipt["commands_only"])
+    for unit, body in expected.items():
+        if exists(UNITS/unit):
+            safe_regular(UNITS/unit)
+            need((UNITS/unit).read_text() == body, "unit was changed; reconcile before removal: " + unit)
+            validate_loaded(unit)
+    record = NATIVE/"installation-mount-namespace.json"
+    def phase():
+        value = json.loads(record.read_bytes())
+        need(value["installation"] == i, "different supervisor installation")
+        return value["phase"]
+    mgr = MANAGER.format(i)
+    if not exists(ETC/"retiring"):
+        quiet_database()
+        sc("stop", WORKER, API, timeout=180)
+        try:
+            quiet_database()
+        except Exception:
+            sc("start", API, WORKER, timeout=920)
+            raise
+        put(ETC/"retiring", (i+"\n").encode(), 0o600)
+    need((ETC/"retiring").read_text().strip() == i, "wrong retirement identity")
+    if phase() == "active":
+        sc("stop", mgr, timeout=200)
+    if phase() == "drained":
+        command(dest/"bin/goldenhoop-firecracker", "request-retirement", "--config", ETC/"firecracker.json")
+    if phase() in ("retirement_requested", "release_pending"):
+        sc("start", mgr)
+    def retired():
+        return phase() == "retired" and (not exists(UNITS/mgr) or
+                  (sc("show", mgr, "-p", "ActiveState", "--value") == "inactive"
+                   and sc("show", mgr, "-p", "NFileDescriptorStore", "--value") == "0"))
+    poll(retired, 120, "systemd native retirement and descriptor release")
+    for unit in (WORKER, API, mgr):
+        if exists(UNITS/unit):
+            sc("disable", unit)
+            (UNITS/unit).unlink()
+    sc("daemon-reload")
+    expected_cmd = f'#!/bin/sh\nexec /usr/bin/python3 -IB {dest}/desktopctl.py "$@"\n'
+    if exists(COMMAND):
+        safe_regular(COMMAND)
+        need(COMMAND.read_text() == expected_cmd, "installed command changed; refusing removal")
+        COMMAND.unlink()
+    return {"retired":i, "removed":"services and launcher", "preserved":[str(ETC), str(STATE), str(API_DATA), str(OPT)]}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    subs = parser.add_subparsers(dest="action", required=True)
+    p = subs.add_parser("install")
+    p.add_argument("--check", action="store_true", help="read-only verification and preflight")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--both", metavar="AGENT_IMAGE_ID", help="also enable the already configured local Docker runtime")
+    mode.add_argument("--commands-only", action="store_true", help="use Firecracker commands and files; disable every desktop route")
+    for name in ("doctor", "repair", "smoke", "uninstall"):
+        subs.add_parser(name)
+    args = parser.parse_args(argv)
+    need(sys.platform == "linux" and os.geteuid() == 0, "run with sudo on the Linux installation host")
+    os.umask(0o077)
+    with lock():
+        if args.action == "install":
+            result = install(Path(__file__).resolve().parent, args.check, args.both, args.commands_only)
+        elif args.action == "doctor":
+            check_installed()
+            requirements(marked()["both"])
+            result = ready()
+        elif args.action == "repair":
+            result = repair()
+        elif args.action == "smoke":
+            result = smoke()
+        else:
+            result = uninstall()
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.SubprocessError) as exc:
+        print(f"goldenhoop-desktop: {exc}", file=sys.stderr)
+        sys.exit(1)

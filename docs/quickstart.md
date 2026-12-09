@@ -6,6 +6,8 @@ connect to a running service or start the released service locally with Docker.
 
 [简体中文](quickstart.zh-CN.md) · [Rust Quick Start](quickstart-rust.md)
 
+If your release includes `goldenhoop-install.sh`, the [interactive installer](interactive-installation.md) also supports desktop, offline and cluster setups.
+
 <!-- pages:shared start -->
 
 ## 1. Start the local service

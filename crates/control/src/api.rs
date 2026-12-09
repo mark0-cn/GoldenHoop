@@ -26,7 +26,7 @@ pub(crate) mod desktop;
 pub(crate) mod desktop_lifecycle;
 mod desktop_socket;
 mod desktop_viewer;
-pub use desktop_viewer::desktop_asset_routes;
+pub use desktop_viewer::{desktop_asset_routes, desktop_portal_routes};
 mod isolated;
 mod network_policy;
 mod observability;
@@ -69,6 +69,23 @@ pub fn router_with_desktop_origin(
     vault: Option<goldenhoop_credentials::VaultKey>,
     origin: Option<&str>,
 ) -> Result<Router, ApiError> {
+    router_with_desktop_mode(store, token, vault, origin, true)
+}
+
+/// Command-only installations omit all desktop routes, including SDK enrollment.
+pub fn router_with_desktop_mode(
+    store: Store,
+    token: &str,
+    vault: Option<goldenhoop_credentials::VaultKey>,
+    origin: Option<&str>,
+    enabled: bool,
+) -> Result<Router, ApiError> {
+    if !enabled && origin.is_some() {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "desktop origin requires desktop support",
+        ));
+    }
     let desktop_browser = origin
         .map(crate::desktop_grants::DesktopBrowserAuth::new)
         .transpose()?
@@ -124,24 +141,11 @@ pub fn router_with_desktop_origin(
                 .layer(DefaultBodyLimit::max(64 * 1024)),
         )
         .route("/v1/profiles", get(profiles))
-        .route(desktop_lifecycle::STATE_PATH, get(desktop_lifecycle::state))
-        .route(
-            desktop_lifecycle::DISCARD_PATH,
-            post(desktop_lifecycle::discard),
-        )
-        .route(
-            desktop_lifecycle::HIBERNATE_PATH,
-            post(desktop_lifecycle::hibernate),
-        )
-        .route(
-            desktop_lifecycle::RESUME_PATH,
-            post(desktop_lifecycle::resume),
-        )
-        .route(desktop::METADATA_PATH, get(desktop::metadata))
-        .route(desktop::ENROLL_PATH, post(desktop::enroll))
-        .route(desktop::SOCKET_PATH, get(desktop::socket))
-        .route(desktop::TICKETS_PATH, post(desktop::ticket))
-        .route(desktop::EXCHANGE_PATH, post(desktop::exchange))
+        .merge(if enabled {
+            private_desktop_routes()
+        } else {
+            Router::new()
+        })
         .route(
             "/v1/templates",
             get(templates::list).post(templates::create),
@@ -280,6 +284,28 @@ pub fn router_with_desktop_origin(
     } else {
         routes
     })
+}
+
+fn private_desktop_routes() -> Router<AppState> {
+    Router::new()
+        .route(desktop_lifecycle::STATE_PATH, get(desktop_lifecycle::state))
+        .route(
+            desktop_lifecycle::DISCARD_PATH,
+            post(desktop_lifecycle::discard),
+        )
+        .route(
+            desktop_lifecycle::HIBERNATE_PATH,
+            post(desktop_lifecycle::hibernate),
+        )
+        .route(
+            desktop_lifecycle::RESUME_PATH,
+            post(desktop_lifecycle::resume),
+        )
+        .route(desktop::METADATA_PATH, get(desktop::metadata))
+        .route(desktop::ENROLL_PATH, post(desktop::enroll))
+        .route(desktop::SOCKET_PATH, get(desktop::socket))
+        .route(desktop::TICKETS_PATH, post(desktop::ticket))
+        .route(desktop::EXCHANGE_PATH, post(desktop::exchange))
 }
 
 #[derive(serde::Serialize, utoipa::ToSchema)]

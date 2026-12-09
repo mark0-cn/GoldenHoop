@@ -149,6 +149,11 @@ class RoutingTest(unittest.TestCase):
                      "scripts/ci_shared_binaries.py"):
             with self.subTest(path=path):
                 self.assertEqual(pull_request([path])[2], "audit")
+                self.assertIn("desktop-continuation", {row["id"] for row in self.plan(path)})
+        self.assertIn("desktop-continuation", {row["id"] for row in select("release")})
+        for profile in ("audit", "release", "weekly", "pr"):
+            row, = (row for row in select(profile, ["desktop-continuation"]) if row["id"] == "desktop-continuation")
+            self.assertEqual(row.get("params", {}).get("installer", False), profile in ("audit", "release"))
 
     def test_only_six_language_consumers_wait_for_maven(self):
         for cases, consumers in [(["agent-kernel"], set()), (["network"], set()),

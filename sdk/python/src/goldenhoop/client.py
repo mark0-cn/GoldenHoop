@@ -87,6 +87,40 @@ class Client(CodeClientMixin, TemplateClientMixin):
     def profiles(self) -> list[Json]:
         return self._request("GET", "v1/profiles")
 
+    def create_workspace_desktop(self, key: str) -> _desktop.DesktopLifecycleState:
+        """Create and enroll the installed desktop image. Retain key across retries.
+
+        A timeout leaves the sandbox and any running helper intact. Retrying the
+        same key returns the existing workspace, including after hibernation.
+        """
+        request = _desktop.sandbox_request(self._request("GET", "desktop/defaults.json"))
+        created = self.create(request, key)
+        sid = _desktop.resource_id(created["sandbox"]["id"])
+        op = self.wait_operation(created["operation"]["id"], timeout=90)
+        if op.get("resource_id") != sid:
+            raise ProtocolError("desktop create operation identity mismatch")
+        try:
+            return self.workspace_desktop_state(sid)
+        except ApiError as exc:
+            if exc.status != 404 or exc.code != "not_found":
+                raise
+        service = self.start_desktop_service(sid, 1140, "desktop-start-" + sid)
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            proc = self.execution(service["id"])
+            if proc.get("sandbox_id") != sid or proc.get("state") not in ("pending", "running"):
+                raise ProtocolError(f"desktop helper is not live for sandbox {sid}")
+            if proc["state"] == "running":
+                try:
+                    self.enroll_workspace_desktop(sid)
+                except ApiError as exc:
+                    if not (exc.status == 503 and exc.code == "backend_unavailable" and exc.retryable):
+                        raise
+                else:
+                    return self.workspace_desktop_state(sid)
+            time.sleep(0.5)
+        raise WaitTimeout(sid)
+
     def workspace_desktop(self, workspace_id: str) -> _desktop.WorkspaceDesktop:
         """Look up the current desktop binding after a restore, without opening a connection."""
         wid = _desktop.resource_id(workspace_id)

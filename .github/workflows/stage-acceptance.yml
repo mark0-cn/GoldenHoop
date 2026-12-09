@@ -412,7 +412,7 @@ jobs:
     needs: [plan, checks, network_build, network, gvisor_build, gvisor, installed_gvisor, maven_seed, languages, guest_assets, guest, package, installed]
     if: ${{ always() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 28
+    timeout-minutes: 90
     env:
       CI_PROFILE: ${{ needs.plan.outputs.profile }}
       CI_CASES: ${{ inputs.cases || '[]' }}
@@ -452,12 +452,56 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_ARTIFACT_IDS: ${{ steps.index.outputs.artifact-ids }}
         run: python3 -B scripts/ci_download_receipts.py
+      - uses: ./.github/actions/setup-runsc
+        if: (env.CI_PROFILE == 'release' || env.CI_PROFILE == 'audit') && (steps.recovered.outcome == 'success' || steps.receipts.outcome == 'success')
+        with:
+          register-docker: 'true'
+      - name: Assemble exact installer assets and cold install without a network route
+        id: installer
+        if: (env.CI_PROFILE == 'release' || env.CI_PROFILE == 'audit') && (steps.recovered.outcome == 'success' || steps.receipts.outcome == 'success')
+        run: python3 -B tests/release_installer.py build "$CI_EVIDENCE_DIR/receipts"
+      - uses: ./.github/actions/ci-shared-binaries
+        if: steps.installer.outcome == 'success'
+        with:
+          mode: restore
+          family: gvisor
+          artifact-id: ${{ needs.gvisor_build.outputs.artifact-id }}
+          sha256: ${{ needs.gvisor_build.outputs.sha256 }}
+          source-tools: ${{ needs.plan.outputs.gvisor != '[]' }}
+      - uses: ./.github/actions/ci-cluster
+        if: steps.installer.outcome == 'success'
+        with:
+          variant: kubernetes-gvisor-stage
+          params: '{"installation_bundle":true,"combined_installer":true}'
+          options: '{"cases":"lifecycle"}'
+      - name: Verify local service survived the cluster workload and collect its evidence
+        if: steps.installer.outcome == 'success'
+        run: python3 -B tests/release_installer.py finish "$CI_EVIDENCE_DIR/receipts"
+      - name: Collect the owned combined test service
+        if: always() && steps.installer.outcome == 'success'
+        run: |
+          set -euo pipefail
+          if [[ -f "$CI_EVIDENCE_DIR/installer-local.intent" ]] &&
+            sudo -n test -f /var/lib/goldenhoop-installer/docker/receipt; then
+            sudo -n bash -ec 'cd /var/lib/goldenhoop-installer/docker
+              jq -e ".kind == \"goldenhoop-managed-docker\"" receipt >/dev/null
+              docker compose -p goldenhoop-managed --env-file .env -f compose.yaml down --volumes'
+            test -z "$(docker ps -aq --filter label=com.docker.compose.project=goldenhoop-managed)"
+            test -z "$(docker volume ls -q --filter label=com.docker.compose.project=goldenhoop-managed)"
+          fi
       - name: Require every selected case and verify the scoped reports
         id: verify
         env:
           CI_DOWNLOAD_RESULT: ${{ steps.index.outputs.artifact-ids != '' && steps.recovered.outcome || steps.receipts.outcome }}
           CI_JOB_RESULTS: ${{ toJSON(needs) }}
         run: python3 -B scripts/ci_evidence.py verify
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.verify.outcome == 'success' && (env.CI_PROFILE == 'release' || env.CI_PROFILE == 'audit')
+        with:
+          name: goldenhoop-installers-candidate
+          path: ${{ steps.directory.outputs.path }}/receipts/goldenhoop-installers-candidate/*
+          compression-level: 0
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && steps.verify.outcome != 'skipped' && env.CI_PROFILE != 'pr'
         with:

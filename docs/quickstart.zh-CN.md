@@ -6,6 +6,8 @@ Docker 和官方发布包在本机启动服务。
 
 [English](quickstart.md) · [Rust 快速开始](quickstart-rust.zh-CN.md)
 
+如果所选版本有 `goldenhoop-install.sh`，也可以用[交互安装向导](interactive-installation.zh-CN.md)配置桌面、离线或集群环境。
+
 <!-- pages:shared start -->
 
 ## 1. 启动本机服务

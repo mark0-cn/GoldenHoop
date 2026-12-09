@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>工作区桌面 · GoldenHoop</title><link rel="stylesheet" href="app.css"><script type="module" src="app.js"></script>
+<main><header>GoldenHoop / 单机工作区</header><h1>工作区桌面</h1>
+<p>休眠会保存内存和磁盘。下次输入同一个工作区 ID，即可恢复未保存的文档和正在运行的命令。</p>
+<label for="token">本实例 API 令牌</label><input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="令牌仅在本页内存中使用">
+<label for="workspace">工作区 ID</label><input id="workspace" autocomplete="off" spellcheck="false" placeholder="创建后自动填写，建议另存这个 ID">
+<section aria-label="桌面操作"><button id="create">创建桌面</button><button id="state">查看状态</button><button id="connect">连接桌面</button><button id="hibernate">休眠</button><button id="resume">恢复</button></section>
+<p id="status" role="status" aria-live="polite">请输入令牌。创建新桌面，或填入已有工作区 ID。</p>
+<p><a id="viewer" target="_blank" rel="noopener noreferrer" hidden>打开本次桌面连接 ↗</a></p>
+<footer>可用时长取决于本实例的 TTL。休眠前先关闭正在使用的查看器。连接票据只能使用一次。</footer></main></html>

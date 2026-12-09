@@ -14,7 +14,9 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
+import tomllib
 import time
 import urllib.error
 import urllib.parse
@@ -123,6 +125,8 @@ def main():
     parser.add_argument('--owner', required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--source-commit', required=True)
+    parser.add_argument('--desktop-package-dir', type=Path,
+                        help='Package the same binaries, disk, kernel and viewer only after the desktop contract passes')
     parser.add_argument('--driver-contract', action='store_true')
     parser.add_argument('--public-contract', action='store_true')
     parser.add_argument('--agent-task-contract', action='store_true')
@@ -163,6 +167,8 @@ def main():
     parser.add_argument('--kind', type=Path)
     parser.add_argument('--shared-upstream', type=Path, help='Read the pinned VMM and kernel from this directory offline')
     args = parser.parse_args()
+    if args.desktop_package_dir and not args.desktop_contract:
+        parser.error('--desktop-package-dir requires the desktop KVM contract')
     kubernetes_firecracker = args.kubernetes_node_worker_test or args.kubernetes_public_node
     if (bool(kubernetes_firecracker) != bool(args.kind)
             or (args.kubernetes_node_worker_test and args.kubernetes_public_node)
@@ -600,6 +606,14 @@ def main():
             if args.desktop_contract or args.agent_task_contract or args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract or args.template_startup_contract:
                 report['scope'] = public['scope']
             assert public['result'] == 'passed' and guest_collected, public.get('error', 'native public collection unconfirmed')
+            if args.desktop_package_dir:
+                version = tomllib.loads(Path('Cargo.toml').read_text(encoding='utf-8'))['workspace']['package']['version']
+                subprocess.run([sys.executable, '-B', 'scripts/build_desktop_bundle.py', '--version', version,
+                                '--revision', args.source_commit, '--output-dir', str(args.desktop_package_dir),
+                                '--control', str(args.control), '--cli', str(args.cli), '--supervisor', str(binary),
+                                '--firecracker', boot['firecracker']['path'], '--jailer', boot['jailer']['path'],
+                                '--kernel', boot['kernel']['path'], '--rootfs', boot['rootfs']['path'],
+                                '--viewer', os.environ['GH_DESKTOP_ASSETS']], check=True, timeout=900)
             report['runtime_capabilities_verified'] = True
             if args.manager_recovery_contract:
                 report['scope'] = 'actual basic native public lifecycle and same-boot manager crash recovery; earlier unacknowledged allocation, snapshots/templates and full M4 remain unaccepted'

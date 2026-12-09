@@ -153,7 +153,9 @@ def software(kind):
                       "test_manual_benchmark", "test_manual_benchmark_profile", "test_manual_benchmark_stack_symbols",
                       "test_benchmark_report", "test_benchmark_history",
                       "test_m4_stage_report", "test_m5_stage_report",
-                      "test_m6_stage_report", "test_m6_release", "test_release_pipeline", "test_server_launcher"):
+                      "test_m6_stage_report", "test_m6_release", "test_release_pipeline", "test_server_launcher",
+                      "test_interactive_install", "test_cluster_installer", "test_cluster_installer_service",
+                      "test_desktop_bundle"):
             run(sys.executable, "-B", f"tests/{check}.py", "-v")
 
 

@@ -1,0 +1,84 @@
+use super::*;
+
+#[derive(serde::Deserialize)]
+struct Defaults {
+    image: String,
+}
+
+impl Client {
+    /// Start the desktop image pinned by this installation and wait for enrollment.
+    /// Keep `key` to recover after a lost response or timeout. A retry with the
+    /// same key returns the current workspace without starting a second display.
+    /// Timeouts leave the sandbox in place. Use its ID to inspect or stop it.
+    pub async fn create_workspace_desktop(&self, key: &str) -> Result<DesktopLifecycleState> {
+        let Defaults { image } = self.get("desktop/defaults.json").await?;
+        if !image.strip_prefix("sha256:").is_some_and(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }) {
+            return Err(Error::Protocol(
+                "installation has no verified desktop image",
+            ));
+        }
+        let mut spec = CreateSandbox::new("local-firecracker", image);
+        spec.ttl_seconds = 1200;
+        spec.resources.memory_bytes = 512 * 1024 * 1024;
+        spec.required_capabilities = [
+            Capability::Commands,
+            Capability::Files,
+            Capability::MemorySnapshot,
+            Capability::NetworkIsolation,
+        ]
+        .into_iter()
+        .collect();
+        let created = self.create(&spec, key).await?;
+        let sid = created.sandbox.id;
+        let op = self
+            .wait_operation(created.operation.id, Duration::from_secs(90))
+            .await?;
+        if op.resource_id != sid {
+            return Err(Error::Protocol(
+                "desktop create operation identity mismatch",
+            ));
+        }
+        match self.workspace_desktop_state(sid).await {
+            Err(Error::Api(e)) if e.code == ErrorCode::NotFound => (),
+            other => return other,
+        }
+        let service = self
+            .start_desktop_service(sid, 1140, &format!("desktop-start-{sid}"))
+            .await?;
+        let observe = async {
+            loop {
+                let proc = self.execution(service.id).await?;
+                if proc.sandbox_id != sid
+                    || !matches!(
+                        proc.state,
+                        ExecutionState::Pending | ExecutionState::Running
+                    )
+                {
+                    return Err(Error::Observation(
+                        service.id,
+                        Box::new(Error::Protocol("desktop helper is not live")),
+                    ));
+                }
+                if proc.state == ExecutionState::Running {
+                    match self.enroll_workspace_desktop(sid).await {
+                        Ok(_) => return self.workspace_desktop_state(sid).await,
+                        Err(Error::Api(e))
+                            if e.code == ErrorCode::BackendUnavailable && e.retryable =>
+                        {
+                            // The guest may still be opening its display.
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(90), observe)
+            .await
+            .map_err(|_| Error::Timeout(sid))?
+    }
+}

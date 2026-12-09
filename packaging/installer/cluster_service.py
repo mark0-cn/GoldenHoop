@@ -1,0 +1,361 @@
+"""Private Kubernetes API/worker service configuration and foreground supervision.
+
+All configuration is provisioned by the administrator. This module writes no user
+credentials, never accepts a kubeconfig for cluster admin, and does not deploy a
+database, object store, CNI, CRI, or remote daemon.
+"""
+import datetime
+import hashlib
+import hmac
+import http.client
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import ssl
+import subprocess
+import struct
+import time
+from urllib.parse import parse_qs, unquote, urlsplit
+from uuid import UUID, uuid4
+
+
+FIELDS = {"bind", "metadataUrlFile", "tokenFile", "workerConfig", "s3Endpoint", "s3Bucket", "s3Region",
+          "s3AccessKeyFile", "s3SecretKeyFile"}
+WORKER = {"scope", "isolation", "writerKubeconfig", "readerKubeconfig", "journalUrlFile", "routes",
+          "nodeCa", "certificate", "key"}
+BIND_KEY = "installer_kubernetes_service_v1"
+
+
+def address(c, raw, *, local=False):
+    u = urlsplit("//" + raw)
+    addr = ipaddress.ip_address(u.hostname)
+    c.require(not u.path and not u.query and not u.fragment and not u.username and not u.password and
+              u.port and (addr.is_loopback if local else (addr.is_private or addr.is_loopback))
+              and not (addr.is_unspecified or addr.is_multicast or addr.is_link_local),
+              "Use a literal loopback API address or a private node route, with an explicit port")
+    return str(addr), u.port
+
+
+def literal_loopback(host):
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def private_text(c, p):
+    path = Path(c.protected_file(p, private=True))
+    c.require(path.stat().st_size <= 8192, "Provision bounded private credentials")
+    s = path.read_text(encoding="utf-8").strip()
+    c.require(bool(s) and s.isprintable(), "Invalid private credential value")
+    return s
+
+
+def database(c, url):
+    u = urlsplit(url)
+    qs = parse_qs(u.query, strict_parsing=True)
+    c.require(u.scheme in ("postgres", "postgresql") and u.hostname and u.username and not u.fragment and
+              re.fullmatch(r"/[a-zA-Z0-9_-]+", u.path) and set(qs) <= {"sslmode", "sslrootcert"} and
+              all(len(v) == 1 for v in qs.values()) and
+              (qs.get("sslmode") == ["verify-full"] or literal_loopback(u.hostname) and
+               qs.get("sslmode") in (None, ["disable"])), "Use a dedicated PostgreSQL URL, verified TLS off loopback")
+    return u.hostname, u.port or 5432, u.path
+
+
+def sql(c, url, statement):
+    # libpq's PGDATABASE environment value is a database name, not an expanded
+    # connection URI. Keep all private connection fields out of argv.
+    database(c,url)
+    parsed=urlsplit(url)
+    query=parse_qs(parsed.query)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+    env.update(PGHOST=parsed.hostname,PGPORT=str(parsed.port or 5432),PGUSER=unquote(parsed.username),
+               PGDATABASE=unquote(parsed.path[1:]),PGCONNECT_TIMEOUT="7",PGOPTIONS="-c statement_timeout=12000 -c lock_timeout=5000")
+    if parsed.password is not None:
+        env["PGPASSWORD"]=unquote(parsed.password)
+    for key,field in (("sslmode","PGSSLMODE"),("sslrootcert","PGSSLROOTCERT")):
+        if key in query:env[field]=query[key][0]
+    try:
+        proc = subprocess.run(["psql", "-XAtqw", "-v", "ON_ERROR_STOP=1", "-c", statement], env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        raise c.Refused("PostgreSQL preflight needs psql and a reachable, prepared database") from None
+    c.require(proc.returncode == 0, "PostgreSQL identity, binding or schema check failed")
+    return proc.stdout.decode().strip()
+
+
+def check_bucket(c, spec, access, secret):
+    u = urlsplit(spec["s3Endpoint"])
+    bucket, region = spec["s3Bucket"], spec["s3Region"]
+    c.require(u.hostname and (u.scheme == "https" or u.scheme == "http" and literal_loopback(u.hostname)) and
+              u.path in ("", "/") and not (u.query or u.fragment or u.username or u.password) and
+              re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket) and ".." not in bucket and
+              re.fullmatch(r"[a-z0-9-]{1,64}", region), "Provide a private, certificate-verified S3 endpoint and bucket")
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    day, uri = now[:8], "/" + bucket
+    empty = hashlib.sha256(b"").hexdigest()
+    names = "host;x-amz-content-sha256;x-amz-date"
+    headers = {"host":u.netloc, "x-amz-content-sha256":empty, "x-amz-date":now}
+    canonical_headers = "".join(k + ":" + headers[k] + "\n" for k in names.split(";"))
+    canonical = "\n".join(("HEAD",uri,"",canonical_headers,names,empty))
+    scope = day + "/" + region + "/s3/aws4_request"
+    to_sign = "\n".join(("AWS4-HMAC-SHA256",now,scope,hashlib.sha256(canonical.encode()).hexdigest()))
+    key = ("AWS4" + secret).encode()
+    for term in (day,region,"s3","aws4_request"):
+        key = hmac.digest(key,term.encode(),"sha256")
+    headers["Authorization"] = ("AWS4-HMAC-SHA256 Credential=" + access + "/" + scope + ", SignedHeaders=" + names +
+                                ", Signature=" + hmac.new(key,to_sign.encode(),"sha256").hexdigest())
+    conn = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.hostname,u.port,timeout=8)
+    try:
+        conn.request("HEAD",uri,headers=headers)
+        c.require(conn.getresponse().status == 200, "Authenticated S3 HeadBucket failed")
+    except (OSError, http.client.HTTPException):
+        raise c.Refused("Cannot authenticate the selected S3 bucket") from None
+    finally:
+        conn.close()
+
+
+def kube(c, path, plan, account):
+    base = ["kubectl","--kubeconfig",path,"--request-timeout=15s"]
+    def get(*args):
+        return json.loads(c.invoke(base + list(args)))
+    cluster = get("config","view","--minify","-o","json")["clusters"]
+    c.require(len(cluster) == 1 and cluster[0]["cluster"]["server"].startswith("https://") and
+              not cluster[0]["cluster"].get("insecure-skip-tls-verify"), "Both scoped kubeconfigs must verify TLS")
+    subject = "system:serviceaccount:" + plan["namespace"] + ":goldenhoop-" + account + "-" + UUID(plan["installation_id"]).hex
+    user = get("auth","whoami","-o","json")["status"]["userInfo"]
+    c.require(user["username"] == subject and "system:masters" not in user.get("groups", []), "Wrong scoped Kubernetes account")
+    ns = get("get","namespace",plan["namespace"],"-o","json")["metadata"]
+    c.require(ns["uid"] == plan["namespace_uid"] and not ns.get("deletionTimestamp") and
+              ns["labels"].get("pod-security.kubernetes.io/enforce") == plan["pod_security_enforce"], "Scoped account resolves a different namespace")
+    # An explicitly confirmed SelfSubjectAccessReview must deny secret access: a
+    # transport failure or a failure to resolve credentials is not a denial.
+    for verb, resource in (("get","secrets"),("create","clusterrolebindings.rbac.authorization.k8s.io")):
+        review = {"apiVersion":"authorization.k8s.io/v1","kind":"SelfSubjectAccessReview",
+                  "spec":{"resourceAttributes":{"verb":verb,"resource":resource.split(".")[0],
+                  **({"namespace":plan["namespace"]} if resource == "secrets" else {"group":"rbac.authorization.k8s.io"})}}}
+        result = json.loads(c.invoke(base + ["create","-f","-","-o","json"],c.canonical(review)))["status"]
+        c.require(result.get("allowed") is False and not result.get("evaluationError"), "Kubernetes service account has excessive permissions")
+
+
+def node_routes(c, worker, scope):
+    routes = json.loads(Path(worker["routes"]).read_bytes())
+    c.require(isinstance(routes,list) and 0 < len(routes) <= 128, "Provide the explicit prepared node routes")
+    context = ssl.create_default_context(cafile=worker["nodeCa"])
+    context.set_alpn_protocols(["h2"])
+    context.load_cert_chain(worker["certificate"],worker["key"])
+    nodes = set()
+    for route in routes:
+        c.require(set(route) == {"node","address","tlsName","certificateSha256"} and
+                  re.fullmatch(r"[0-9a-f]{64}",route["certificateSha256"]), "Invalid node route/pin")
+        name = c.dns(route["node"],"node",dotted=True)
+        c.require(name not in nodes,"Duplicate node route")
+        nodes.add(name)
+        addr = address(c,route["address"])
+        with socket.create_connection(addr,timeout=5) as tcp:
+            with context.wrap_socket(tcp,server_hostname=c.dns(route["tlsName"],"TLS name",dotted=True)) as tls:
+                c.require(hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest() == route["certificateSha256"] and
+                          tls.selected_alpn_protocol() == "h2","Node route did not prove its pinned gRPC identity")
+                # TLS 1.3 may deliver a rejected client-certificate alert after
+                # wrap_socket() returns. Wait for the authenticated HTTP/2 peer.
+                tls.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + bytes.fromhex("000000040000000000"))
+                header = bytearray()
+                while len(header) < 9:
+                    part = tls.recv(9-len(header))
+                    c.require(part, "Node rejected the configured controller identity")
+                    header.extend(part)
+                c.require(header[3] == 4 and header[4] == 0 and header[5:] == bytes(4),
+                          "Node did not accept the authenticated HTTP/2 connection")
+    c.require("eligibleNodes" not in scope or nodes == set(scope["eligibleNodes"]), "Routes must exactly cover the Firecracker pool")
+    return len(nodes)
+
+
+def reserve_port(c, addr):
+    with socket.socket(socket.AF_INET6 if ":" in addr[0] else socket.AF_INET) as probe:
+        try:
+            probe.bind(addr)
+        except OSError:
+            raise c.Refused("Selected loopback API port is occupied; use a separate endpoint") from None
+
+
+def postgres(c, meta, journal, plan, api_bind):
+    # A DB name identifies neither a PostgreSQL server nor a service instance.
+    # Resolve each schema through its provisioned credentials and require its
+    # actual operations. Metadata and placement may be in the same database.
+    database(c,meta)
+    database(c,journal)
+    instance=sql(c,meta,"SELECT installation_id::text FROM goldenhoop_control.metadata WHERE singleton")
+    c.require(instance==plan["installation_id"]==sql(c,meta,"SELECT value FROM goldenhoop_control.meta WHERE key='installation_id'"),
+              "Metadata installation UUID must match the reviewed scope")
+    def permissions(url, tables, verbs):
+        checks=["has_table_privilege(current_user,to_regclass('"+table+"'),'"+verb+"') IS TRUE"
+                for table in tables for verb in verbs]
+        c.require(sql(c,url,"SELECT "+" AND ".join(checks))=="t","Provision the schema and its required table permissions")
+    permissions(meta,["goldenhoop_control.meta"],["SELECT","INSERT"])
+    tables=(["goldenhoop_kube_firecracker_boots_v1","goldenhoop_kube_firecracker_requests_v1","goldenhoop_kube_firecracker_request_gates_v1"]
+            if plan["backend"]=="firecracker" else ["goldenhoop_kube_allocations_v1","goldenhoop_kube_allocation_gates_v1"])
+    permissions(journal,tables,["SELECT","INSERT","UPDATE"])
+    binding=c.digest([instance,plan["backend"],plan["namespace_uid"],api_bind])
+    existing=sql(c,meta,"SELECT value FROM goldenhoop_control.meta WHERE key='"+BIND_KEY+"'")
+    c.require(existing in ("",binding),"This installation metadata is already bound to another backend, namespace or endpoint")
+    return binding,tables
+
+
+def inspect(c, path, scope, plan, *, port_check=True):
+    spec = json.loads(Path(c.protected_file(str(path),private=True)).read_bytes())
+    c.require(isinstance(spec,dict) and set(spec) == FIELDS and all(isinstance(s,str) and s.isprintable() for s in spec.values()),
+              "Service JSON requires precisely: " + ", ".join(sorted(FIELDS)))
+    addr = address(c,spec["bind"],local=True)
+    if port_check:
+        reserve_port(c, addr)
+    for f in ("metadataUrlFile","tokenFile","workerConfig","s3AccessKeyFile","s3SecretKeyFile"):
+        c.protected_file(spec[f],private=True)
+    c.require(len(private_text(c,spec["tokenFile"])) >= 32,"Provision a private API bearer with at least 32 characters")
+    worker = json.loads(Path(spec["workerConfig"]).read_bytes())
+    backend = plan["backend"]
+    extra = {"podPidLimit"} if backend == "gvisor" else {"image","maxResources","maxTtlSeconds"} if backend == "firecracker" else set()
+    c.require(set(worker) == WORKER | extra and worker["isolation"] == backend, "Worker must select only the reviewed backend and fixed configuration")
+    for f in WORKER - {"isolation"}:
+        c.protected_file(worker[f],private=f in {"writerKubeconfig","readerKubeconfig","journalUrlFile","key"})
+    c.require(json.loads(Path(worker["scope"]).read_bytes()) == scope and
+              worker["writerKubeconfig"] != worker["readerKubeconfig"], "Worker scope or credential separation differs")
+    if backend == "gvisor":
+        c.require(type(worker["podPidLimit"]) is int and 0 < worker["podPidLimit"] <= 2**32-1,"Invalid fixed kubelet PID limit")
+    if backend == "firecracker":
+        limits=worker["maxResources"]
+        c.require(re.fullmatch(r"sha256:[0-9a-f]{64}",worker["image"]) and set(limits) == {"cpu_millis","memory_bytes","pids"} and
+                  all(type(x) is int and x>0 for x in limits.values()) and type(worker["maxTtlSeconds"]) is int and
+                  0 < worker["maxTtlSeconds"] <= 86400,"Invalid Firecracker image, limits or TTL")
+    meta, journal = private_text(c,spec["metadataUrlFile"]),private_text(c,worker["journalUrlFile"])
+    binding,tables=postgres(c,meta,journal,plan,spec["bind"])
+    kube(c,worker["writerKubeconfig"],plan,"vm-writer" if backend=="firecracker" else "control")
+    kube(c,worker["readerKubeconfig"],plan,"vm-reader" if backend=="firecracker" else "node-reader")
+    count = node_routes(c,worker,scope)
+    access, secret = private_text(c,spec["s3AccessKeyFile"]),private_text(c,spec["s3SecretKeyFile"])
+    check_bucket(c,spec,access,secret)
+    reviewed = {"private_api_bind":spec["bind"],"metadata_identity_verified":True,"metadata_binding":binding,
+                "metadata_action":"claim one backend/namespace/API endpoint (insert-once key "+BIND_KEY+")",
+                "scoped_service_accounts_verified":True,"placement_tables":tables,"authenticated_node_routes":count,
+                "bucket_head_verified":True,"worker_configuration_sha256":c.digest(worker),
+                "routes_sha256":c.file_digest(Path(worker["routes"])), "service_spec_sha256":c.digest(spec)}
+    return reviewed,spec,meta
+
+
+def bind(c, url, expected):
+    c.require(re.fullmatch("[0-9a-f]{64}",expected),"Invalid metadata binding")
+    sql(c,url,"INSERT INTO goldenhoop_control.meta (key,value) VALUES ('"+BIND_KEY+"','"+expected+"') ON CONFLICT (key) DO NOTHING")
+    c.require(sql(c,url,"SELECT value FROM goldenhoop_control.meta WHERE key='"+BIND_KEY+"'") == expected,
+              "Another service won the metadata binding; refusing to start")
+
+
+def commands(binary,spec):
+    base=[str(binary),"--postgres-url-file",spec["metadataUrlFile"]]
+    return (base+["api","--bind",spec["bind"],"--token-file",spec["tokenFile"]],
+            base+["worker","--runtime","kubernetes","--kubernetes-config",spec["workerConfig"]])
+
+
+def owns_listener(pid, addr):
+    # Check Linux socket ownership before sending the bootstrap bearer to the
+    # connected loopback peer; a port preflight by itself cannot close the race.
+    packed=ipaddress.ip_address(addr[0]).packed
+    ip="".join(format(v[0],"08X") for v in struct.iter_unpack("=I",packed))
+    endpoint=f"{ip}:{addr[1]:04X}"
+    proc=Path("/proc")/str(pid)
+    try:
+        rows=(proc/"net"/("tcp6" if len(packed)==16 else "tcp")).read_text().splitlines()[1:]
+        inodes={"socket:["+row[9]+"]" for line in rows if len(row:=line.split())>9 and row[1]==endpoint and row[3]=="0A"}
+        for fd in (proc/"fd").iterdir():
+            try:
+                if os.readlink(fd) in inodes:return True
+            except FileNotFoundError:pass
+    except OSError:pass
+    return False
+
+
+def fetch(addr, token, route, pid):
+    conn=http.client.HTTPConnection(*addr,timeout=3)
+    try:
+        conn.connect()
+        if not owns_listener(pid,addr):
+            return None
+        conn.request("GET",route,headers={"Authorization":"Bearer "+token})
+        resp=conn.getresponse()
+        if resp.status==200:
+            return json.loads(resp.read(256*1024))
+    except (OSError,http.client.HTTPException,ValueError):
+        pass
+    finally:
+        conn.close()
+    return None
+
+
+def run(c, folder, plan, scope, path, *, check=False):
+    binary=folder/"component"/"goldenhoopd"
+    c.require(plan["component"]["binary"]=="goldenhoopd" and not binary.is_symlink() and
+              c.file_digest(binary)==plan["component"]["sha256"],"Staged API/worker binary changed")
+    reviewed,spec,url=inspect(c,path,scope,plan)
+    c.require(plan["service"]==reviewed and sql(c,url,"SELECT value FROM goldenhoop_control.meta WHERE key='"+BIND_KEY+"'")==reviewed["metadata_binding"],
+              "Service identity or reviewed dependencies changed")
+    if check:
+        print(json.dumps({"service_configuration_verified":True,"service_started":False,"runtime_verified":False}))
+        return
+    api,worker=commands(binary,spec)
+    # This role has no implicit desktop, runc, storage, bootstrap or worker settings.
+    base={k:v for k,v in os.environ.items() if not k.startswith("GOLDENHOOP_")}
+    artifacts={"GOLDENHOOP_ARTIFACT_BACKEND":"s3","GOLDENHOOP_ARTIFACT_ENDPOINT":spec["s3Endpoint"],
+               "GOLDENHOOP_ARTIFACT_BUCKET":spec["s3Bucket"],"GOLDENHOOP_ARTIFACT_REGION":spec["s3Region"],
+               "GOLDENHOOP_ARTIFACT_ACCESS_KEY":private_text(c,spec["s3AccessKeyFile"]),
+               "GOLDENHOOP_ARTIFACT_SECRET_KEY":private_text(c,spec["s3SecretKeyFile"])}
+    addr,token=address(c,spec["bind"],local=True),private_text(c,spec["tokenFile"])
+    children=[]
+    def start(cmd,env):
+        children.append(subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=env))
+    def await_state(read, limit, message):
+        until=time.monotonic()+limit
+        while time.monotonic()<until:
+            c.require(all(p.poll() is None for p in children),"An owned API/worker process exited before readiness")
+            result=read()
+            if result is not None:
+                return result
+            time.sleep(.5)
+        raise c.Refused(message)
+    def stop(_sig,_stack):
+        raise KeyboardInterrupt()
+    signals={s:signal.signal(s,stop) for s in (signal.SIGINT,signal.SIGTERM)}
+    try:
+        start(api,base)
+        health=await_state(lambda: fetch(addr,token,"/healthz",children[0].pid),30,"Owned API did not report its identity")
+        c.require(health["installation_id"]==plan["installation_id"] and health["worker_ready"] is False,
+                  "Metadata identity changed or another worker is already registered")
+        start(worker,{**base,**artifacts})
+        def available():
+            h=fetch(addr,token,"/healthz",children[0].pid)
+            if not h or h.get("installation_id")!=plan["installation_id"] or h.get("worker_ready") is not True:
+                return None
+            profiles=fetch(addr,token,"/v1/profiles",children[0].pid)
+            if isinstance(profiles,list) and len(profiles)==1 and profiles[0].get("id")=="kubernetes-"+plan["backend"] and profiles[0].get("availability")=="available":
+                return True
+            return None
+        await_state(available,420,"Worker did not publish the selected available runtime profile")
+        receipt={"installation_id":plan["installation_id"],"namespace_uid":plan["namespace_uid"],"backend":plan["backend"],
+                 "plan_sha256":c.digest(plan),"api_identity_verified":True,"private_api_bind":spec["bind"],
+                 "worker_ready":True,"available_profile":"kubernetes-"+plan["backend"],"public_workload_probe":"not_run",
+                 "observed_at":datetime.datetime.now(datetime.timezone.utc).isoformat()}
+        name="service-observation-"+str(uuid4())+".json"
+        c.save(folder/name,receipt)
+        print(json.dumps({"observation":name,**receipt}),flush=True)
+        while all(p.poll() is None for p in children): time.sleep(.5)
+        raise c.Refused("An owned API/worker process stopped")
+    except KeyboardInterrupt:
+        return
+    finally:
+        for p in reversed(children):
+            if p.poll() is None: p.send_signal(signal.SIGINT)
+            try: p.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                p.kill(); p.wait(timeout=5)
+        for s,prev in signals.items(): signal.signal(s,prev)

@@ -4,6 +4,8 @@
 
 ## 快速开始
 
+要配置单机、已有集群或两者并行，先看[交互安装向导](interactive-installation.zh-CN.md)。
+
 第一次试用，在 Linux x86-64 主机[用 Docker Compose 启动预装好的服务](quickstart.zh-CN.md#docker-compose)。选 [Rust](quickstart-rust.zh-CN.md)
 或 [Python / CLI](quickstart.zh-CN.md)，跑完后确认沙箱已回收。[场景示例](examples.zh-CN.md)介绍一次性任务、保留产物和 Python 会话。
 

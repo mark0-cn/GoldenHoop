@@ -135,7 +135,7 @@ jobs:
     needs: route
     if: needs.route.outputs.ready == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     permissions:
       actions: read
       contents: read
@@ -226,6 +226,7 @@ jobs:
         with:
           name: goldenhoop-linux-release-verified
           path: ${{ steps.directory.outputs.path }}/verified/*
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
       - name: Remove the owned verification directory
@@ -243,7 +244,7 @@ jobs:
     needs: [route, verify]
     if: '!inputs.validate_only'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     concurrency:
       group: goldenhoop-release-publication
       cancel-in-progress: false

@@ -1,0 +1,245 @@
+"""Assemble and verify the installer from the actual outputs of its three producers."""
+import argparse
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import tomllib
+
+from uuid import UUID
+
+from m4_stage_report import git_hashes, require
+from m6_stage_report import HOST, HOST_BIN, HOST_FILES, KUBE, KUBE_BIN, KUBE_FILES, disk_sha, read_archive
+from release_distribution import ARTIFACT as DIST, COMPOSE, IMAGE, LAUNCHER, RECEIPT, SERVER_IMAGE, read_receipt
+
+ARTIFACT = "goldenhoop-installers-candidate"
+DESKTOP_ARTIFACT = "goldenhoop-desktop-candidate"
+INSTALL = "goldenhoop-install.sh"
+PROOF = "installer-acceptance.json"
+CLUSTER = "combined-gvisor-lifecycle.json"
+COLD = "desktop-cold-install.json"
+CLIENTS = "desktop-installed-clients.json"
+TEMPLATE = "packaging/installer/goldenhoop-install.sh"
+MAX = 2**31 - 1  # Strictly below GitHub's 2 GiB limit for a single release asset.
+VERSION = re.compile(r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}(?:-(?:alpha|beta|rc)\.[1-9]\d*)?", re.ASCII)
+
+
+def names(version):
+    require(VERSION.fullmatch(version), "invalid installer version")
+    return (f"goldenhoop-desktop-linux-amd64-{version}.tar.gz",
+            f"goldenhoop-offline-linux-amd64-{version}.tar.gz")
+
+
+def dependencies(root, version):
+    return {**{name + ".tar.gz": root / (name + "-candidate") / (name + ".tar.gz") for name in (HOST, KUBE)},
+            **{name: root / DIST / name for name in (COMPOSE, IMAGE, LAUNCHER, RECEIPT, SERVER_IMAGE)},
+            names(version)[0]: root / DESKTOP_ARTIFACT / names(version)[0]}
+
+
+def sums(digests):
+    return "".join(f"{value}  {key}\n" for key, value in sorted(digests.items())).encode("ascii")
+
+
+def render(template, version, digests):
+    names(version)
+    for token, value in [(b"@GOLDENHOOP_VERSION@", version.encode()),
+                         (b"@GOLDENHOOP_INSTALLER_DIGESTS@", sums(digests).rstrip(b"\n"))]:
+        require(template.count(token) == 1, f"expected exactly one {token!r} in the installer")
+        template = template.replace(token, value)
+    return template
+
+
+def regular(path, limit=MAX):
+    require(not path.is_symlink() and path.is_file() and 0 < path.stat().st_size <= limit, f"invalid file: {path.name}")
+    return path
+
+
+def create_offline(path, inputs, hashes):
+    checksums = sums(hashes)
+    with path.open("xb") as dest, gzip.GzipFile(filename="", mode="wb", fileobj=dest, mtime=0,
+                                                compresslevel=1) as gz, tarfile.open(fileobj=gz, mode="w|") as archive:
+        for name in sorted([*inputs, "SHA256SUMS"]):
+            item = tarfile.TarInfo(name)
+            item.mode = 0o755 if name.endswith(".sh") else 0o644
+            item.size = len(checksums) if name == "SHA256SUMS" else regular(inputs[name]).stat().st_size
+            with (io.BytesIO(checksums) if name == "SHA256SUMS" else inputs[name].open("rb")) as stream:
+                archive.addfile(item, stream)
+    regular(path)
+
+
+def verify_offline(path, hashes):
+    expected = {**hashes, "SHA256SUMS": hashlib.sha256(sums(hashes)).hexdigest()}
+    with tarfile.open(regular(path), "r|gz") as archive:
+        for entry in archive:
+            require(entry.name in expected and entry.type == tarfile.REGTYPE and 0 < entry.size <= MAX
+                    and entry.mode == (0o755 if entry.name.endswith(".sh") else 0o644),
+                    f"unexpected, duplicate or unsafe offline member: {entry.name}")
+            with archive.extractfile(entry) as source:
+                require(hashlib.file_digest(source, "sha256").hexdigest() == expected.pop(entry.name),
+                        f"offline member differs from accepted producer: {entry.name}")
+    require(not expected, "missing offline archive members")
+
+
+def identity(revision, run_id, attempt, version):
+    require(re.fullmatch(r"[0-9a-f]{40}", revision) and all(re.fullmatch(r"[1-9]\d*", str(n))
+            for n in (run_id, attempt)) and VERSION.fullmatch(version), "invalid installer identity")
+    return dict(source_commit=revision, run_id=str(run_id), run_attempt=str(attempt), version=version)
+
+
+def verify(root, output, version, revision, run_id, attempt, repo, expected=None, desktop_attempt=None):
+    desktop, offline = names(version)
+    # Promotion downloads the desktop as part of the final installer artifact. All other
+    # upstream package bytes are checked again against their independently accepted artifacts.
+    inputs = dependencies(root, version)
+    inputs[desktop] = output / desktop
+    bound = {name: disk_sha(regular(path)) for name, path in inputs.items()}
+    proof = json.loads(regular(output / PROOF, 64 * 1024).read_bytes())
+    current = identity(revision, run_id, attempt, version)
+    require(all(proof.get(k) == v for k, v in current.items()) and proof["dependencies"] == bound,
+            "installer evidence differs from this release")
+    require({p.name for p in output.iterdir()} == {INSTALL, desktop, offline, PROOF, CLUSTER}, "unexpected installer artifact")
+    template = subprocess.check_output(["git", "show", f"{revision}:{TEMPLATE}"], cwd=repo, timeout=30)
+    require(regular(output / INSTALL, 1024**2).read_bytes() == render(template, version, bound),
+            "rendered installer differs from its source and inputs")
+    public = {name: disk_sha(regular(output / name)) for name in (INSTALL, desktop, offline)}
+    require(proof["assets"] == public and (expected is None or proof == expected), "installer acceptance changed")
+    want = {**identity(revision, run_id, desktop_attempt or attempt, version), "archive_sha256": bound[desktop],
+            "result": "passed", "kernel": "kvm", "install": True, "doctor": True, "smoke": True, "uninstall": True}
+    clients = proof["installed_clients"]
+    browser, host = clients["browser"], clients["kvm_host"]
+    platform = (browser["os"], browser["channel"])
+    require(host["os"] == "Linux" and host["kernel"] and host["machine"] == "x86_64" and browser["version"]
+            and platform in (("Windows","msedge"), ("Linux","chrome"), ("Linux","chromium"))
+            and clients["windows_edge_against_kvm"] is (platform == ("Windows","msedge"))
+            and clients["linux_chrome_against_kvm"] is (platform == ("Linux","chrome")),
+            "incorrect browser identity or KVM host")
+    require(clients["source_commit"] == revision and UUID(clients["installation_id"]).int
+            and clients["result"] == "passed" and clients["completed_kvm_cycles"] == 2 and clients["browser_generations"] == 3
+            and clients["same_process"] is True and clients["python_rust"] is True
+            and clients["public_cleanup"] == clients["native_cleanup"] == "complete"
+            and re.fullmatch("[a-f0-9]{64}", clients["sha256"]), "missing installed KVM client evidence")
+    cold = proof["desktop_cold_install"]
+    commands = cold.get("commands_only", {})
+    install_id, sandbox = commands.get("installation_id"), commands.get("sandbox_id")
+    require(isinstance(install_id, str) and UUID(install_id).int and install_id != clients["installation_id"]
+            and isinstance(sandbox, str) and UUID(sandbox).int and commands == {
+                "installation_id": install_id, "sandbox_id": sandbox, "profile":"local-firecracker", "command":True,
+                "files":"verified", "cleanup":"complete", "desktop_http_status":404, "retired":install_id}
+            and commands["command"] is True, "missing independent command-only KVM install, execution or collection")
+    require(cold == {**want, "clients_sha256": clients["sha256"], "commands_only":commands},
+            "missing exact desktop cold-install evidence")
+    require(proof["offline_cold_install"] == {"network": "loopback-only", "initial_images": 0,
+            "engine": "isolated", "runtime": "runsc", "command": "goldenhoop-offline-ok", "cleanup": "complete",
+            "archive_sha256": public[offline]}, "missing exact Docker offline cold-install evidence")
+    combined = proof["combined"]
+    require(combined["local_smoke"] == "passed" and combined["cleanup"] == "complete" and combined["runtime"] == "runsc"
+            and combined["command"] == "both-gvisor-ok" and UUID(combined["installation_id"]).int
+            and UUID(combined["sandbox_id"]).int, "missing local dual-runtime installation proof")
+    # This second run used the actual advanced menu before the original public
+    # gVisor workload; merely applying its administrative scope is insufficient.
+    from m6_stage_report import verify_kube
+    raw = regular(output / CLUSTER, 8 * 1024**2)
+    observed = json.loads(raw.read_bytes())
+    simultaneous = proof["local_and_cluster"]
+    require(disk_sha(raw) == simultaneous["report_sha256"] and observed["source_commit"] == revision
+            and observed["result"] == "passed" and simultaneous["menu"] == [3, 5, 1, 1, 1]
+            and simultaneous["local_before"] == simultaneous["local_after"]
+            and re.fullmatch("[0-9a-f]{64}", simultaneous["local_after"]["container_id"])
+            and simultaneous["local_after"]["started_at"] and UUID(simultaneous["local_sandbox_id"]).int
+            and simultaneous["local_command"] == "coexist-ok" and simultaneous["local_cleanup"] == "complete",
+            "live local service and Kubernetes workload were not observed together")
+    archive = read_archive(root, KUBE, revision, KUBE_FILES, KUBE_BIN)
+    verify_kube("gvisor-lifecycle", observed, archive, revision)
+    scope = observed["public"]["installed_bundle"]
+    service = observed["public"].get("installer_service", {})
+    require(service.get("installation_id") == scope["installation_id"] and service.get("namespace_uid") == scope["namespace_uid"]
+            and service.get("daemon_sha256") == archive.files["bin/goldenhoopd"]
+            and service.get("available_profile") == "kubernetes-gvisor" and service.get("command_output_exact") is True
+            and service.get("sandbox_cleanup") == "complete" and isinstance(service.get("sandbox_id"), str)
+            and UUID(service["sandbox_id"]).int, "missing bundled Kubernetes service workload or ownership proof")
+    require(scope["combined_menu"] is True and scope["scope_verified"] is True
+            and UUID(scope["installation_id"]).int and UUID(scope["namespace_uid"]).int
+            and simultaneous["cluster_installation"] == scope["installation_id"]
+            and simultaneous["namespace_uid"] == scope["namespace_uid"]
+            and simultaneous["plan_sha256"] == scope["plan_sha256"]
+            and scope["wizard_sha256"] == archive.files["bin/goldenhoop-cluster.py"],
+            "Kubernetes sandbox did not use the combined installation")
+    verify_offline(output / offline, {**bound, INSTALL: public[INSTALL]})
+    return proof
+
+
+def build(root, output, version, revision, run_id, attempt, repo, scratch):
+    desktop, offline = names(version)
+    inputs = dependencies(root, version)
+    bound = {n: disk_sha(regular(p)) for n, p in inputs.items()}
+    current = identity(revision, run_id, attempt, version)
+    for name, files, programs in ((HOST, HOST_FILES, HOST_BIN), (KUBE, KUBE_FILES, KUBE_BIN)):
+        arc = read_archive(root, name, revision, files, programs)
+        source = git_hashes(repo, revision, set(files.values()))
+        require(all(arc.files[k] == source[v] for k, v in files.items()), "installer package differs from source")
+    host_attempt = json.loads(regular(root / DIST / RECEIPT, 16*1024).read_bytes())["run_attempt"]
+    read_receipt(root / DIST, version, revision, run_id, host_attempt, bound[HOST + ".tar.gz"], 4, repo)
+    template = subprocess.check_output(["git", "show", f"{revision}:{TEMPLATE}"], cwd=repo, timeout=30)
+    output.mkdir()
+    try:
+        os.link(inputs[desktop], output / desktop)
+    except OSError:
+        shutil.copyfile(inputs[desktop], output / desktop)
+    entry = output / INSTALL
+    entry.write_bytes(render(template, version, bound))
+    entry.chmod(0o755)
+    create_offline(output / offline, {**inputs, INSTALL: entry}, {**bound, INSTALL: disk_sha(entry)})
+    record = regular(root / DESKTOP_ARTIFACT / CLIENTS, 2*1024**2)
+    clients = json.loads(record.read_bytes())
+    cold_install = json.loads(regular(root / DESKTOP_ARTIFACT / COLD, 8192).read_bytes())
+    require(cold_install["archive_sha256"] == bound[desktop] and cold_install["source_commit"] == revision
+            and cold_install["run_id"] == str(run_id) and cold_install["version"] == version
+            and cold_install["result"] == "passed" and cold_install["clients_sha256"] == disk_sha(record)
+            and clients["source_commit"] == revision and clients["result"] == "passed",
+            "desktop producer supplied inconsistent archive or cold-install identity")
+    with tempfile.TemporaryDirectory() as tmp:
+        evidence = Path(tmp) / "cold.json"
+        subprocess.run(["sudo", "-n", "unshare", "--net", "--mount", "--pid", "--fork", "--kill-child",
+                        "--mount-proc", "--propagation", "private", "bash", str(repo / "tests/installer_offline_cold.sh"),
+                        str(entry.resolve()), str((output / offline).resolve()), str(evidence)], check=True, timeout=900)
+        cold = json.loads(evidence.read_bytes())
+        from installer_combined import check
+        combined = check(entry, output / offline, version)
+    keys = ("source_commit", "installation_id", "result", "completed_kvm_cycles", "browser_generations",
+            "same_process", "python_rust", "public_cleanup", "native_cleanup", "browser", "kvm_host",
+            "windows_edge_against_kvm", "linux_chrome_against_kvm")
+    proof = {**current, "dependencies": bound, "assets": {n: disk_sha(output / n) for n in (INSTALL, desktop, offline)},
+             "installed_clients": {**{k: clients[k] for k in keys}, "sha256": disk_sha(record)},
+             "desktop_cold_install": cold_install,
+             "offline_cold_install": cold, "combined": combined}
+    (scratch / "installer-build.json").write_text(json.dumps(proof), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("step", choices=("build", "finish"))
+    ap.add_argument("receipts", type=Path)
+    args = ap.parse_args()
+    repo = Path.cwd()
+    version = tomllib.loads((repo / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+    root = args.receipts.resolve()
+    desktop, _ = names(version)
+    output = root / ARTIFACT
+    if args.step == "build":
+        build(root, output, version, os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"],
+              os.environ["GITHUB_RUN_ATTEMPT"], repo, root.parent)
+    else:
+        from installer_combined_menu import finish
+        raw = Path("evidence/gvisor-lifecycle.json")
+        observation = finish(root.parent / "installer-local.json")
+        proof = json.loads((root.parent / "installer-build.json").read_bytes())
+        proof["local_and_cluster"] = {**observation, "report_sha256": disk_sha(regular(raw, 8 * 1024**2))}
+        shutil.copyfile(raw, output / CLUSTER)
+        (output / PROOF).write_text(json.dumps(proof, indent=2, sort_keys=True) + "\n", encoding="utf-8")

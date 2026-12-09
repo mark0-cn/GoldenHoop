@@ -39,7 +39,7 @@ prepare() {
   local roles=(agent)
   case "$schema" in
     2) ;; # Existing releases never accepted a server image.
-    3) roles+=(server)
+    3|4) roles+=(server)
        jq -e '.server.smoke == "passed" and .server.cleanup == "complete" and .server.image_id != .image_id' "$receipt" >/dev/null ;;
     *) return 1 ;;
   esac

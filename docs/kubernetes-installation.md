@@ -165,6 +165,45 @@ If the cluster changes between these commands, render again before applying. Kee
 
 <a name="configure-and-start-the-services"></a>
 
+### Run the API and worker together using the signed installer
+
+On a trusted Linux amd64 service host, the bundle's `bin/goldenhoop-cluster.py` can supervise both processes for **one** supervised backend. Use its `--role scope` plan and confirmation in place of manual `kubectl apply` above: it records ownership and the instance binding, and refuses to adopt unmarked resources. Start the selected node services and, for gVisor/Kata, the scoped Pod operator. The installer does not provision PostgreSQL, S3, the CNI or a node runtime.
+
+Use the installation UUID obtained above and stop your bootstrap API before choosing the same loopback endpoint. Keep the original metadata database. Prepare the worker JSON described below with an explicit `isolation` of `gvisor`, `kata` or `firecracker`. In the private service file, use absolute paths to credentials owned by the service account with mode `0600`. A service file looks like this:
+
+```json
+{
+  "bind": "127.0.0.1:8080",
+  "metadataUrlFile": "/etc/goldenhoop/metadata-url",
+  "tokenFile": "/etc/goldenhoop/api-token",
+  "workerConfig": "/etc/goldenhoop/worker.json",
+  "s3Endpoint": "https://artifacts.example.internal",
+  "s3Bucket": "goldenhoop-a",
+  "s3Region": "us-east-1",
+  "s3AccessKeyFile": "/etc/goldenhoop/s3-access-key",
+  "s3SecretKeyFile": "/etc/goldenhoop/s3-secret-key"
+}
+```
+
+Install Python 3, `kubectl` and `psql` on the service host. Use a dedicated API bearer of at least 32 characters. The S3 credentials must allow signed `HeadBucket` on the selected bucket as well as the worker's artifact operations. Supply distinct, restricted worker and reader ServiceAccount kubeconfigs, verified private node routes and client certificates. PostgreSQL URLs off loopback must use `sslmode=verify-full`. Control and placement may share one database if the expected schemas and privileges are available; **separate GoldenHoop installations** each need independent metadata, API endpoint and credentials.
+
+```bash
+wizard="$install/bin/goldenhoop-cluster.py"
+service=/etc/goldenhoop/cluster-service.json
+review="$work/service-plan"
+args=(--backend "$backend" --role service --scope "$scope" --kubeconfig "$config"
+      --context "$context" --namespace "$ns" --output "$review" --service-files "$service")
+python3 -I "$wizard" "${args[@]}" --plan-only
+# Inspect the complete plan and enter its displayed SHA-256 yourself.
+read -r -p 'Approved service plan SHA-256: ' approved
+python3 -I "$wizard" "${args[@]}" --confirm-plan "$approved"
+python3 -I "$wizard" --serve-from "$review" --service-files "$service" --check-service
+# Run the following foreground command under your Linux service supervisor.
+python3 -I "$wizard" --serve-from "$review" --service-files "$service"
+```
+
+The service role checks the complete existing scope. Confirming stages the signed binary and claims one immutable backend, namespace UID and loopback endpoint in this installation's metadata. No service starts at confirmation. On startup the supervisor rechecks these dependencies, starts its API and worker, and writes a dated `service-observation-*.json` only upon observing the original API UUID, worker heartbeat and single available Kubernetes profile. Use the public create/file/exec/delete check below to verify the caller's workload and cleanup. The observation records the time it was true; use authenticated health and profiles for current service status. Storage expansion, GPU and multi-backend configurations require their dedicated guides. The desktop viewer is local-only.
+
 ### Connect the worker to the nodes
 
 Install the schema in the intended placement database as its administrator **before starting journal writers**. For gVisor/Kata use `sql/allocation-journal-v1.sql`; for Firecracker use `sql/node-vm-journal-v1.sql`. For managed volumes install both `sql/volume-journal-v1.sql` and `sql/volume-leases-v1.sql` in their configured databases. Grant the service roles the [journal permissions](kubernetes-reservation.md#postgresql-dispatch-journal) for their path. The worker's `journalUrlFile` is the placement connection; `metadata_url_file` still selects the public database used by the API.

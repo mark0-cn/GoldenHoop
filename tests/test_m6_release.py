@@ -17,6 +17,7 @@ import nvidia_stage_report as nvidia
 
 import m6_release as release
 import release_distribution as distribution
+import release_installer as installer
 
 
 MILESTONE_RECEIPTS = Path(__file__).resolve().parent / "fixtures" / "milestone-receipts"
@@ -208,9 +209,11 @@ class ReleasePromotion(unittest.TestCase):
                  f"docs/releases/{version}.md": b"# Release notes for fixture\n"}
         if schema >= 2:
             files["Cargo.toml"] += f"\n[workspace.metadata.goldenhoop]\ndistribution = {schema}\n".encode()
-        if schema == 3:
+        if schema >= 3:
             files.update({source: f"fixture bytes for {name}\n".encode()
                           for name, source in distribution.DEPLOY_FILES.items()})
+        if schema >= 4:
+            files[installer.TEMPLATE] = b"v=@GOLDENHOOP_VERSION@\n@GOLDENHOOP_INSTALLER_DIGESTS@\n"
         for assets, _ in release.PACKAGE_SPECS.values():
             files.update({path: (path + "\n").encode() for path in assets.values()})
         if nvidia.needs_nvidia(version):
@@ -275,7 +278,7 @@ class ReleasePromotion(unittest.TestCase):
             host_sha = packages[release.HOST]["sha256"]
             image_id = "sha256:" + "d" * 64
             extra = {}
-            if schema == 3:
+            if schema >= 3:
                 for name, source in distribution.DEPLOY_FILES.items():
                     (root / name).write_bytes(files[source])
                 image_id = image_archive(root / distribution.IMAGE, "goldenhoop-host-install-agent:71-2", {})
@@ -296,11 +299,52 @@ class ReleasePromotion(unittest.TestCase):
             })
             receipt["distribution_sha256"] = release.disk_sha(root / distribution.RECEIPT)
             index["artifacts"][distribution.ARTIFACT] = {"id": 555, "sha256": "5" * 64}
+        if schema >= 4:
+            receipt["installer"] = synthetic_installer(incoming, revision, version, files[installer.TEMPLATE], packages)
+            index["artifacts"][installer.ARTIFACT] = {"id": 556, "sha256": "6" * 64}
         path = incoming / release.STAGE_ZIP
         with zipfile.ZipFile(path, "w") as archive:
             archive.writestr(release.STAGE_REPORT, json.dumps(receipt))
         index["artifacts"][release.STAGE_ARTIFACT]["sha256"] = release.disk_sha(path)
         return repo, incoming, index
+
+    def test_installer_assets_survive_prepare_and_require_both_real_contract_receipts(self):
+        # Software fixture: checks promotion rules, not Docker/KVM performance or hardware availability.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            version = "0.1.0-alpha.2"
+            repo, incoming, index = self.prepare_fixture(root, version, schema=4)
+            output = root / "release"
+            digest = release.prepare(repo, incoming, index, output)
+            _, assets = release.load_payload(output, index["source_commit"], index["repository"], digest)
+            self.assertEqual(set(assets), release.required_assets(version, 3)[1] | {installer.INSTALL, *installer.names(version)})
+            source = incoming / installer.ARTIFACT
+            proof = json.loads((source / installer.PROOF).read_bytes())
+            args = [incoming, source, version, index["source_commit"], "71", 2, repo]
+            for nested, key, value in [("installed_clients","completed_kvm_cycles",1), ("desktop_cold_install","run_attempt","1"),
+                                       ("desktop_cold_install","commands_only",{}),
+                                       ("local_and_cluster","namespace_uid",str(UUID(int=8))),
+                                       ("offline_cold_install","initial_images",1)]:
+                forged = deepcopy(proof)
+                forged[nested][key] = value
+                snapshot(source / installer.PROOF, forged)
+                with self.subTest(field=key), self.assertRaises(ValueError):
+                    installer.verify(*args)
+            snapshot(source / installer.PROOF, proof)
+            offline = source / installer.names(version)[1]
+            dependencies = installer.dependencies(incoming, version)
+            dependencies[installer.names(version)[0]] = source / installer.names(version)[0]
+            dependencies[installer.INSTALL] = source / installer.INSTALL
+            hashes = {n:release.disk_sha(p) for n,p in dependencies.items()}
+            altered = root / "bad"
+            altered.write_bytes(b"different archive member, same presence")
+            dependencies[installer.INSTALL] = altered
+            offline.unlink()
+            installer.create_offline(offline, dependencies, hashes)
+            proof["assets"][offline.name] = proof["offline_cold_install"]["archive_sha256"] = release.disk_sha(offline)
+            snapshot(source / installer.PROOF, proof)
+            with self.assertRaisesRegex(ValueError, "offline member differs"):
+                installer.verify(*args)
 
     def test_distribution_binds_the_exact_cold_install_to_promotion(self):
         with tempfile.TemporaryDirectory(prefix="gh-distribution-contract-") as folder:
@@ -488,6 +532,72 @@ class ReleasePromotion(unittest.TestCase):
             self.assertTrue(url.endswith("/v1.0.0"))
             self.assertFalse(api.record["prerelease"])
             self.assertEqual(api.writes, ["POST git/refs", "POST releases", "upload", "PATCH releases/113"])
+
+
+def synthetic_installer(incoming, revision, version, template, packages):
+    """Software-only shapes for exercising the signed release manifest boundaries."""
+    folder = incoming / installer.ARTIFACT
+    folder.mkdir()
+    desktop, offline = installer.names(version)
+    (folder / desktop).write_bytes(b"fixture desktop image bytes")
+    inputs = installer.dependencies(incoming, version)
+    inputs[desktop] = folder / desktop
+    bound = {n:release.disk_sha(p) for n,p in inputs.items()}
+    entry = folder / installer.INSTALL
+    entry.write_bytes(installer.render(template, version, bound))
+    installer.create_offline(folder / offline, {**inputs, installer.INSTALL:entry},
+                             {**bound, installer.INSTALL:release.disk_sha(entry)})
+    public = {n:release.disk_sha(folder / n) for n in (desktop, offline, installer.INSTALL)}
+    identity = installer.identity(revision, "71", 2, version)
+    kube = packages[release.KUBE]
+    binaries = kube["files_sha256"]
+    observation = dict(container_id="1"*64, started_at="2026-01-01T00:00:00Z")
+    def yes(*fields):
+        return dict.fromkeys(fields, True)
+    instance, ns, sandbox = (str(UUID(int=i)) for i in (1,2,3))
+    binding = {**yes("operator_rendered_and_applied","scope_verified","combined_menu"),
+               "applied_objects":1, "plan_sha256":"d"*64, "namespace_uid":ns, "installation_id":instance,
+               "wizard_sha256":binaries["bin/goldenhoop-cluster.py"],
+               "installed_binaries_sha256":{n:binaries[f"bin/{n}"] for n in ("goldenhoopd","goldenhoop",
+                   "goldenhoop-kube-operator","goldenhoop-kube-node-route")},
+               "applied_journals_sha256":{"allocation-journal-v1.sql":binaries["sql/allocation-journal-v1.sql"]}}
+    raw = {"bundle":{"image_export_container_absent":True, "archive_sha256":kube["sha256"],"source_revision":revision,
+                     "verified_files_sha256":binaries, "image_agent_sha256":binaries["bin/goldenhoop-agent"]},
+           **yes("owned_workloads_absent_before_cluster_removal","owned_cluster_absent","owned_volumes_absent",
+                 "owned_network_absent","temporary_directory_absent"),
+           "source_commit":revision,"result":"passed","cleanup":"complete","suite":"kubernetes-gvisor-lifecycle",
+           "public":{"installed_bundle":binding,"runtime":"kubernetes-gvisor","metadata_backend":"postgres",
+                     "installer_service":{"installation_id":instance,"namespace_uid":ns,"daemon_sha256":binaries["bin/goldenhoopd"],
+                        "available_profile":"kubernetes-gvisor","command_output_exact":True,"sandbox_cleanup":"complete","sandbox_id":sandbox},
+                     **yes("backend_fixtures_absent","postgres_session_loss","worker_restart_kept_original_and_no_command_replay",
+                           "event_resume_matches_original_history","public_delete_collected_original","ttl_collected_original",
+                           "s3_artifact_recovered_and_collected"),
+                     "batch":yes("duplicate_create_returned_original_members","worker_restart_preserved_observed_kubernetes_allocations",
+                                 "workspaces_distinct","individual_delete_preserved_siblings","all_original_pods_and_allocations_collected",
+                                 "actual_rust_cli_create_get_list_and_terminate"),
+                     "warm_pool":yes("worker_restart_reused_original_reservation","one_concurrent_claim_for_one_ready_slot",
+                                     "new_claim_pod_and_workspace_distinct","retirement_collected_only_unclaimed_standby",
+                                     "all_original_pods_and_allocations_collected","actual_rust_cli_exercised")}}
+    snapshot(folder / installer.CLUSTER, raw)
+    report = {**identity,"dependencies":bound,"assets":public,
+              "installed_clients":{"source_commit":revision, "installation_id":instance,"result":"passed",
+                   "completed_kvm_cycles":2,"browser_generations":3,"same_process":True,"python_rust":True,
+                   "public_cleanup":"complete","native_cleanup":"complete","sha256":"5"*64,
+                   "browser":{"os":"Linux","channel":"chrome","version":"1"},"kvm_host":{"os":"Linux","kernel":"test","machine":"x86_64"},
+                   "windows_edge_against_kvm":False,"linux_chrome_against_kvm":True},
+              "desktop_cold_install":{**identity,"archive_sha256":public[desktop],"clients_sha256":"5"*64,"result":"passed",
+                   "kernel":"kvm","commands_only":{"installation_id":str(UUID(int=5)),"sandbox_id":sandbox,
+                   "profile":"local-firecracker","command":True,"files":"verified","cleanup":"complete",
+                   "desktop_http_status":404,"retired":str(UUID(int=5))},**yes("install","doctor","smoke","uninstall")},
+              "offline_cold_install":{"network":"loopback-only","initial_images":0,"engine":"isolated","runtime":"runsc",
+                   "command":"goldenhoop-offline-ok","cleanup":"complete","archive_sha256":public[offline]},
+              "combined":{"local_smoke":"passed","cleanup":"complete","runtime":"runsc","command":"both-gvisor-ok",
+                   "installation_id":instance,"sandbox_id":sandbox},
+              "local_and_cluster":{"menu":[3,5,1,1,1],"local_before":observation,"local_after":observation,
+                   "local_sandbox_id":sandbox,"local_command":"coexist-ok","local_cleanup":"complete","cluster_installation":instance,
+                   "namespace_uid":ns,"plan_sha256":"d"*64,"report_sha256":release.disk_sha(folder / installer.CLUSTER)}}
+    snapshot(folder / installer.PROOF, report)
+    return report
 
 
 def signing_key(path):

@@ -71,6 +71,35 @@ pub(in crate::reservation::tests) async fn install_bundled_crd() -> Option<Strin
 }
 
 async fn install_bundled_scope(node: &FixtureNode<'_>, executable: &str, scope: &Scope) {
+    if let Some(script) = env::var_os("GH_KIND_GVISOR_WIZARD") {
+        use std::process::Stdio;
+        use tokio::io::AsyncWriteExt;
+        // The real guest fixture supplies the original scope/UID, rather than
+        // letting the installer or a second fixture invent another installation.
+        let mut command = tokio::process::Command::new("python3");
+        command.args(["-B", "tests/kubernetes_bundle.py", "--gvisor-wizard"]);
+        command.arg(script);
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("host wizard collector");
+        let mut input = child.stdin.take().unwrap();
+        input
+            .write_all(&serde_json::to_vec(scope).unwrap())
+            .await
+            .unwrap();
+        drop(input);
+        let output = child.wait_with_output().await.unwrap();
+        assert!(output.status.success(), "packaged gVisor wizard failed");
+        let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(receipt["namespace_uid"], scope.namespace_uid);
+        assert_eq!(receipt["scope_verified"], true);
+        println!("goldenhoop-kubernetes-public-installation={receipt}");
+        return;
+    }
+
     let context = node
         .run(
             &[
@@ -294,6 +323,35 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
             put(&worker, "volume-writer.json", &kubeconfig(volume_token)).await;
         }
         Box::pin(gateway::verify(&worker, fixture, &executable, image)).await;
+        if env::var_os("GH_KIND_GVISOR_WIZARD").is_some() {
+            // Original gateway worker has exited; original verified node route,
+            // operator and metadata are still alive for the packaged supervisor.
+            let obs = timeout(
+                Duration::from_secs(660),
+                tokio::process::Command::new("docker")
+                    .kill_on_drop(true)
+                    .args([
+                        "exec",
+                        worker.node,
+                        "python3",
+                        "-I",
+                        "/run/goldenhoop-gateway-contract/service-test.py",
+                    ])
+                    .output(),
+            )
+            .await
+            .expect("service fixture expired")
+            .expect("run service fixture");
+            assert!(
+                obs.status.success(),
+                "service fixture: {}",
+                String::from_utf8_lossy(&obs.stderr)
+            );
+            let seen: Value = serde_json::from_slice(&obs.stdout).unwrap();
+            assert_eq!(seen["namespace_uid"], scope.namespace_uid);
+            assert_eq!(seen["public_workload_probe"], "passed");
+            println!("goldenhoop-kubernetes-public-installer-service={seen}");
+        }
         worker.stop().await;
         stop_operator(&worker, &operator_binary).await;
         worker.run(&["rm", "-r", "--", ROOT], None).await;

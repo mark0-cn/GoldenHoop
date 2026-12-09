@@ -85,6 +85,40 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
     async def profiles(self) -> list[Json]:
         return await self._request("GET", "v1/profiles")
 
+    async def create_workspace_desktop(self, key: str) -> _desktop.DesktopLifecycleState:
+        """Create and enroll the installed desktop image. Retain key across retries.
+
+        A timeout leaves the sandbox and any running helper intact. Retrying the
+        same key returns the existing workspace, including after hibernation.
+        """
+        request = _desktop.sandbox_request(await self._request("GET", "desktop/defaults.json"))
+        created = await self.create(request, key)
+        sid = _desktop.resource_id(created["sandbox"]["id"])
+        op = await self.wait_operation(created["operation"]["id"], timeout=90)
+        if op.get("resource_id") != sid:
+            raise ProtocolError("desktop create operation identity mismatch")
+        try:
+            return await self.workspace_desktop_state(sid)
+        except ApiError as exc:
+            if exc.status != 404 or exc.code != "not_found":
+                raise
+        service = await self.start_desktop_service(sid, 1140, "desktop-start-" + sid)
+        deadline = asyncio.get_running_loop().time() + 90
+        while asyncio.get_running_loop().time() < deadline:
+            proc = await self.execution(service["id"])
+            if proc.get("sandbox_id") != sid or proc.get("state") not in ("pending", "running"):
+                raise ProtocolError(f"desktop helper is not live for sandbox {sid}")
+            if proc["state"] == "running":
+                try:
+                    await self.enroll_workspace_desktop(sid)
+                except ApiError as exc:
+                    if not (exc.status == 503 and exc.code == "backend_unavailable" and exc.retryable):
+                        raise
+                else:
+                    return await self.workspace_desktop_state(sid)
+            await asyncio.sleep(0.5)
+        raise WaitTimeout(sid)
+
     async def workspace_desktop(self, workspace_id: str) -> _desktop.WorkspaceDesktop:
         """Look up the current desktop binding after a restore, without opening a connection."""
         wid = _desktop.resource_id(workspace_id)

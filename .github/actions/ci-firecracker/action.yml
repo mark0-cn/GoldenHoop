@@ -254,12 +254,39 @@ runs:
         echo "GH_DESKTOP_RUST_DRIVER=$driver" >> "$GITHUB_ENV"
     - name: Restore an unsaved desktop and an independent running command on KVM
       if: ${{ inputs.variant == 'firecracker-desktop' }}
-      run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" GH_DESKTOP_ASSETS="$GH_DESKTOP_ASSETS"
-        GH_DESKTOP_BROWSER_CHANNEL="$GH_DESKTOP_BROWSER_CHANNEL" GH_DESKTOP_RUST_DRIVER="$GH_DESKTOP_RUST_DRIVER"
-        "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --public-contract
-        --desktop-contract --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --control "$PWD/target/release/goldenhoopd"
-        --cli "$PWD/target/release/goldenhoop" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-desktop.json"
+      env:
+        GH_BUILD_INSTALLER: ${{ fromJSON(inputs.params).installer && 'yes' || 'no' }}
+      run: |
+        args=()
+        if [[ $GH_BUILD_INSTALLER == yes ]]; then
+          args+=(--desktop-package-dir "$RUNNER_TEMP/gh-desktop-package-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")
+        fi
+        sudo -n env PYTHONPATH="$PWD/sdk/python/src" GH_DESKTOP_ASSETS="$GH_DESKTOP_ASSETS" \
+          GH_DESKTOP_BROWSER_CHANNEL="$GH_DESKTOP_BROWSER_CHANNEL" GH_DESKTOP_RUST_DRIVER="$GH_DESKTOP_RUST_DRIVER" \
+          "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --public-contract \
+          --desktop-contract --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --control "$PWD/target/release/goldenhoopd" \
+          --cli "$PWD/target/release/goldenhoop" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-desktop.json" "${args[@]}"
       shell: bash
+    - name: Install and boot the exact packaged desktop on KVM
+      if: inputs.variant == 'firecracker-desktop' && fromJSON(inputs.params).installer
+      shell: bash
+      env:
+        GH_TEST_RUNNER: ${{ runner.environment }}
+      run: |
+        set -euo pipefail
+        package="$RUNNER_TEMP/gh-desktop-package-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        sudo -n env GH_TEST_RUNNER="$GH_TEST_RUNNER" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            PYTHONPATH="$PWD/sdk/python/src" DESKTOP_PYTHON="$pythonLocation/bin/python3" \
+            GH_DESKTOP_BROWSER_CHANNEL="$GH_DESKTOP_BROWSER_CHANNEL" GH_DESKTOP_RUST_DRIVER="$GH_DESKTOP_RUST_DRIVER" \
+            GH_DESKTOP_BROWSER_UID="$(id -u)" PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" \
+          bash tests/installer_desktop_cold.sh "$package"
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      if: success() && inputs.variant == 'firecracker-desktop' && fromJSON(inputs.params).installer
+      with:
+        name: goldenhoop-desktop-candidate
+        path: ${{ runner.temp }}/gh-desktop-package-${{ github.run_id }}-${{ github.run_attempt }}/*
+        compression-level: 0
+        if-no-files-found: error
     - name: Collect the exact owned image and observe absence
       if: ${{ always() && (inputs.variant == 'firecracker-memory-public' || inputs.variant == 'firecracker-desktop') }}
       shell: python
