@@ -115,6 +115,15 @@ runs:
           'M4_OWNER' "$M4_OWNER" \
           'M4_BUILDER' "$M4_BUILDER" \
           'M4_CGROUP_BUILD' "$M4_CGROUP_BUILD" >> "$GITHUB_ENV"
+    - name: Preflight cold desktop installation before building the guest
+      id: desktop_install_parents
+      if: inputs.variant == 'firecracker-desktop' && fromJSON(inputs.params).installer
+      shell: bash
+      env:
+        GH_TEST_RUNNER: ${{ runner.environment }}
+      run: |
+        sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
+          /usr/bin/python3 -IB tests/installer_ci_parent.py
     - uses: ./.github/actions/setup-rust
       with:
         cache-profile: ${{ inputs.variant == 'firecracker-prerequisites' && 'debug' || 'release' }}
@@ -276,7 +285,7 @@ runs:
         set -euo pipefail
         package="$RUNNER_TEMP/gh-desktop-package-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
         sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
-          /usr/bin/python3 -IB tests/installer_ci_parent.py
+          /usr/bin/python3 -IB tests/installer_ci_parent.py --check
         sudo -n env GH_TEST_RUNNER="$GH_TEST_RUNNER" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
             PYTHONPATH="$PWD/sdk/python/src" DESKTOP_PYTHON="$pythonLocation/bin/python3" \
             GH_DESKTOP_BROWSER_CHANNEL="$GH_DESKTOP_BROWSER_CHANNEL" GH_DESKTOP_RUST_DRIVER="$GH_DESKTOP_RUST_DRIVER" \
@@ -304,7 +313,7 @@ runs:
             subprocess.run(['docker', 'image', 'rm', tag], check=True)
         assert not listed()
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-      if: ${{ always() && (inputs.variant == 'firecracker-memory-public' || inputs.variant == 'firecracker-desktop') }}
+      if: ${{ always() && steps.desktop_install_parents.outcome != 'failure' && (inputs.variant == 'firecracker-memory-public' || inputs.variant == 'firecracker-desktop') }}
       with:
         name: ${{ inputs.variant }}
         path: evidence/*.json

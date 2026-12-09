@@ -1,4 +1,4 @@
-"""Root tests use a private root fd; the real host /opt is never modified."""
+"""Root tests operate on a synthetic installation tree, never the runner's actual directories."""
 from contextlib import redirect_stdout
 import importlib.util
 from io import StringIO
@@ -25,15 +25,73 @@ class ParentPreparation(unittest.TestCase):
         self.fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
         self.addCleanup(os.close, self.fd)
         self.opt = self.root / "opt"
+        self.bin = self.root / "usr/local/bin"
         os.chown(self.opt, 1001, 123)
         self.opt.chmod(0o2775)
         self.output = StringIO()
         self.check_units = prep.no_units
         self.systemd = self.enterContext(mock.patch.object(prep, "no_units"))
 
-    def run_prepare(self):
+    def run_prepare(self, *, check_only=False):
         with redirect_stdout(self.output):
-            prep.prepare(self.fd)
+            prep.prepare(self.fd, check_only=check_only)
+
+    def before_records(self):
+        rows = [json.loads(line) for line in self.output.getvalue().splitlines()]
+        return {r["path"]: r for r in rows if r["phase"] == "before"}
+
+    def test_observed_runner_with_two_world_writable_directories(self):
+        for path in (self.opt, self.bin):
+            os.chown(path, 0, 0)
+            path.chmod(0o777)
+        child = self.bin / "runner-tool"
+        child.touch()
+        child.chmod(0o775)
+        with mock.patch.object(os, "fchown", side_effect=AssertionError), \
+             mock.patch.object(os, "fchmod", wraps=os.fchmod) as change:
+            self.run_prepare()
+            self.assertEqual(change.call_count, 2)
+        before = self.before_records()
+        self.assertEqual(set(before), {str(p) for p in (*prep.PARENTS, *prep.TARGETS)})
+        for path in prep.HOSTED_DIRS:
+            row = before[str(path)]
+            self.assertEqual((row["uid"], row["gid"], row["mode"]), (0, 0, "0777"))
+            final = (self.root/path.relative_to("/")).stat()
+            self.assertEqual((final.st_ino, stat.S_IMODE(final.st_mode)), (row["ino"], 0o755))
+        self.assertEqual(stat.S_IMODE(child.stat().st_mode), 0o775)
+        with mock.patch.object(os, "fchown", side_effect=AssertionError), \
+             mock.patch.object(os, "fchmod", side_effect=AssertionError):
+            self.run_prepare(check_only=True)
+            self.run_prepare()  # already trusted
+
+    def test_check_rejects_mode_drift_without_repair(self):
+        self.run_prepare()
+        self.bin.chmod(0o775)
+        with mock.patch.object(os, "fchown", side_effect=AssertionError), \
+             mock.patch.object(os, "fchmod", side_effect=AssertionError), \
+             self.assertRaisesRegex(RuntimeError, "untrusted installation parent: /usr/local/bin"):
+            self.run_prepare(check_only=True)
+        self.assertEqual(stat.S_IMODE(self.bin.stat().st_mode), 0o775)
+
+    def test_complete_inventory_on_unknown_bad_parents_before_any_repair(self):
+        self.bin.chmod(0o777)
+        (self.root / "usr").chmod(0o775)
+        (self.root / "etc/systemd").rename(self.root / "systemd-elsewhere")
+        (self.root / "etc/systemd").symlink_to(self.root / "systemd-elsewhere")
+        (self.root / "var/lib/goldenhoop-installer").mkdir()
+        with mock.patch.object(os, "fchown", side_effect=AssertionError), \
+             mock.patch.object(os, "fchmod", side_effect=AssertionError), self.assertRaises(RuntimeError) as errors:
+            self.run_prepare()
+        for phrase in ("untrusted installation parent: /usr", "non-directory parent: /etc/systemd",
+                       "pre-existing installation path: /var/lib/goldenhoop-installer"):
+            self.assertIn(phrase, str(errors.exception))
+        rows = self.before_records()
+        self.assertEqual(set(rows), {str(p) for p in (*prep.PARENTS, *prep.TARGETS)})
+        self.assertEqual(rows["/etc/systemd"]["type"], "l")
+        self.assertEqual(rows["/etc/systemd/system"]["type"], "unavailable")
+        self.assertEqual(rows["/usr/local/bin"]["mode"], "0777")
+        self.assertEqual(self.opt.stat().st_uid, 1001)
+        self.assertEqual(stat.S_IMODE(self.bin.stat().st_mode), 0o777)
 
     def test_production_trust_refuses_before_and_accepts_after(self):
         # Use the actual unmodified production predicate inside a private chroot.
@@ -42,6 +100,7 @@ class ParentPreparation(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("desktopctl_under_test", source)
         ctl = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(ctl)
+        self.bin.chmod(0o777)
         sdk = self.opt / "hostedtoolcache"
         sdk.mkdir()
         os.chown(sdk, 1111, 2222)
@@ -54,11 +113,12 @@ class ParentPreparation(unittest.TestCase):
             try:
                 os.chroot(self.root)
                 os.chdir("/")
-                dest = Path("/opt/goldenhoop-desktop")
-                with self.assertRaisesRegex(ValueError, "untrusted installation directory /opt"):
-                    ctl.trusted_parent(dest)
+                for dest in (ctl.OPT, ctl.COMMAND):
+                    with self.assertRaisesRegex(ValueError, f"untrusted installation directory {dest.parent}"):
+                        ctl.trusted_parent(dest)
                 self.run_prepare()
-                ctl.trusted_parent(dest)
+                for dest in (ctl.OPT, ctl.COMMAND):
+                    ctl.trusted_parent(dest)
             except BaseException:
                 import traceback
                 traceback.print_exc()
@@ -118,13 +178,26 @@ class ParentPreparation(unittest.TestCase):
             self.run_prepare()
         self.assertEqual((self.root / "old").stat().st_uid, 1001)
 
-    def test_self_hosted_and_extra_cli_arguments_refused(self):
-        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "GH_TEST_RUNNER": "self-hosted"}), \
-             mock.patch.object(sys, "argv", ["tool"]), self.assertRaises(RuntimeError):
-            prep.runner_only()
-        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "GH_TEST_RUNNER": "github-hosted"}), \
-             mock.patch.object(sys, "argv", ["tool", "--root", "/anywhere"]), self.assertRaises(RuntimeError):
-            prep.runner_only()
+    def test_only_prepare_and_check_on_disposable_runner(self):
+        hosted = {"GITHUB_ACTIONS": "true", "GH_TEST_RUNNER": "github-hosted"}
+        with mock.patch.object(prep.platform, "freedesktop_os_release", return_value={"ID": "ubuntu"}):
+            for args, check_only in (([], False), (["--check"], True)):
+                with mock.patch.dict(os.environ, hosted), mock.patch.object(sys, "argv", ["tool", *args]):
+                    self.assertIs(prep.runner_only(), check_only)
+                with mock.patch.dict(os.environ, dict(hosted, GH_TEST_RUNNER="self-hosted")), \
+                     mock.patch.object(sys, "argv", ["tool", *args]), self.assertRaises(RuntimeError):
+                    prep.runner_only()
+            for args in (["--root", "/anywhere"], ["--check", "--check"]):
+                with mock.patch.dict(os.environ, hosted), mock.patch.object(sys, "argv", ["tool", *args]), \
+                     self.assertRaises(RuntimeError):
+                    prep.runner_only()
+
+    def test_unknown_parent_became_writable_after_inventory(self):
+        self.systemd.side_effect = lambda: (self.root / "var/lib").chmod(0o777)
+        with mock.patch.object(os, "fchown", side_effect=AssertionError), \
+             mock.patch.object(os, "fchmod", side_effect=AssertionError), \
+             self.assertRaisesRegex(RuntimeError, "untrusted installation parent: /var/lib"):
+            self.run_prepare()
 
     def test_systemd_requires_both_units_absent_and_inactive(self):
         empty = mock.Mock(returncode=4, stdout="ActiveState=inactive\nLoadState=not-found\n")
