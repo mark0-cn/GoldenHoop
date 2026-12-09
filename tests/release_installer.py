@@ -27,6 +27,8 @@ CLUSTER = "combined-gvisor-lifecycle.json"
 COLD = "desktop-cold-install.json"
 CLIENTS = "desktop-installed-clients.json"
 TEMPLATE = "packaging/installer/goldenhoop-install.sh"
+OVERLAP_SOURCES = {"tests/installer_combined_menu.py", "tests/cluster_installer_gateway.py",
+                   "crates/kubernetes/src/reservation/tests/node_route/exit.rs"}
 MAX = 2**31 - 1  # Strictly below GitHub's 2 GiB limit for a single release asset.
 VERSION = re.compile(r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}(?:-(?:alpha|beta|rc)\.[1-9]\d*)?", re.ASCII)
 
@@ -147,6 +149,9 @@ def verify(root, output, version, revision, run_id, attempt, repo, expected=None
     from m6_stage_report import verify_kube
     raw = regular(output / CLUSTER, 8 * 1024**2)
     observed = json.loads(raw.read_bytes())
+    expected_sources = git_hashes(repo, revision, OVERLAP_SOURCES)
+    require(all(observed.get("source_files_sha256", {}).get(path) == sha for path, sha in expected_sources.items()),
+            "combined workload drivers differ from the verified checkout")
     simultaneous = proof["local_and_cluster"]
     require(disk_sha(raw) == simultaneous["report_sha256"] and observed["source_commit"] == revision
             and observed["result"] == "passed" and simultaneous["menu"] == [3, 5, 1, 1, 1]
@@ -164,6 +169,22 @@ def verify(root, output, version, revision, run_id, attempt, repo, expected=None
             and service.get("available_profile") == "kubernetes-gvisor" and service.get("command_output_exact") is True
             and service.get("sandbox_cleanup") == "complete" and isinstance(service.get("sandbox_id"), str)
             and UUID(service["sandbox_id"]).int, "missing bundled Kubernetes service workload or ownership proof")
+    from installer_combined_menu import digest
+    during = simultaneous.get("during", {})
+    overlap = service.get("overlap", {})
+    checkpoint = overlap.get("checkpoint", {})
+    local = simultaneous["local_before"]
+    nonce = checkpoint.get("nonce")
+    require(isinstance(nonce, str) and str(UUID(nonce)) == nonce and UUID(nonce).version == 4
+            and type(checkpoint.get("supervisor_pid")) is int and checkpoint["supervisor_pid"] > 1
+            and checkpoint == {"nonce": nonce, "supervisor_pid": checkpoint["supervisor_pid"], "cluster_sandbox": service["sandbox_id"],
+                               "cluster_installation": service["installation_id"], "namespace_uid": scope["namespace_uid"]}
+            and service.get("supervisor_stopped") is True and UUID(local["installation_id"]).int
+            and local["installation_id"] != service["installation_id"] and simultaneous["local_sandbox_id"] != service["sandbox_id"]
+            and during == {"checkpoint": checkpoint, "local_instance": local, "sandbox_id": simultaneous["local_sandbox_id"],
+                           "runtime": "runsc", "output": "coexist-ok " + nonce, "cleanup": "complete"}
+            and overlap.get("local_receipt_sha256") == digest(during) and overlap.get("ready_after_local_cleanup") is True,
+            "missing same-instance local workload while the packaged cluster service was live")
     require(scope["combined_menu"] is True and scope["scope_verified"] is True
             and UUID(scope["installation_id"]).int and UUID(scope["namespace_uid"]).int
             and simultaneous["cluster_installation"] == scope["installation_id"]

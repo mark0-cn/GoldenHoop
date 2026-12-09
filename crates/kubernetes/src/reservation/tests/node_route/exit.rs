@@ -326,18 +326,27 @@ pub(in crate::reservation::tests) async fn verify(admin: Config, fixture: &Fixtu
         if env::var_os("GH_KIND_GVISOR_WIZARD").is_some() {
             // Original gateway worker has exited; original verified node route,
             // operator and metadata are still alive for the packaged supervisor.
-            let obs = timeout(
-                Duration::from_secs(660),
-                tokio::process::Command::new("docker")
-                    .kill_on_drop(true)
-                    .args([
+            let (mut service_test, seconds) =
+                if let Some(driver) = env::var_os("GH_KIND_GVISOR_MENU_DRIVER") {
+                    let mut cmd = tokio::process::Command::new("python3");
+                    cmd.arg("-B")
+                        .arg(driver)
+                        .args(["--overlap-node", worker.node]);
+                    (cmd, 940)
+                } else {
+                    let mut cmd = tokio::process::Command::new("docker");
+                    cmd.args([
                         "exec",
                         worker.node,
                         "python3",
                         "-I",
                         "/run/goldenhoop-gateway-contract/service-test.py",
-                    ])
-                    .output(),
+                    ]);
+                    (cmd, 660)
+                };
+            let obs = timeout(
+                Duration::from_secs(seconds),
+                service_test.kill_on_drop(true).output(),
             )
             .await
             .expect("service fixture expired")

@@ -214,7 +214,9 @@ class ReleasePromotion(unittest.TestCase):
                           for name, source in distribution.DEPLOY_FILES.items()})
         if schema >= 4:
             files[installer.TEMPLATE] = b"v=@GOLDENHOOP_VERSION@\n@GOLDENHOOP_INSTALLER_DIGESTS@\n"
-        for assets, _ in release.PACKAGE_SPECS.values():
+            files.update({path: (path + "\n").encode() for path in installer.OVERLAP_SOURCES})
+        specs = release.package_specs(schema)
+        for assets, _ in specs.values():
             files.update({path: (path + "\n").encode() for path in assets.values()})
         if nvidia.needs_nvidia(version):
             files.update({path: (path + "\n").encode() for path in nvidia.RUN_SOURCE})
@@ -234,7 +236,7 @@ class ReleasePromotion(unittest.TestCase):
                  "stage_run_attempt": 2, "artifacts": {name: {"id": i, "sha256": "1" * 64}
                                                      for i, name in enumerate(sorted(release.ACKNOWLEDGED), 100)}}
         packages = {}
-        for name, (assets, binaries) in release.PACKAGE_SPECS.items():
+        for name, (assets, binaries) in specs.items():
             folder = incoming / (name + "-candidate")
             folder.mkdir()
             archive = folder / (name + ".tar.gz")
@@ -326,12 +328,26 @@ class ReleasePromotion(unittest.TestCase):
                                        ("desktop_cold_install","commands_only",{**proof["desktop_cold_install"]["commands_only"], "desktop_http_status":401}),
                                        ("desktop_cold_install","commands_only",{**proof["desktop_cold_install"]["commands_only"], "anonymous_http_status":200}),
                                        ("local_and_cluster","namespace_uid",str(UUID(int=8))),
+                                       ("local_and_cluster","during",{}),
+                                       ("local_and_cluster","during",{**proof["local_and_cluster"]["during"], "output":"coexist-ok stale"}),
                                        ("offline_cold_install","initial_images",1)]:
                 forged = deepcopy(proof)
                 forged[nested][key] = value
                 snapshot(source / installer.PROOF, forged)
                 with self.subTest(field=key), self.assertRaises(ValueError):
                     installer.verify(*args)
+            raw = json.loads((source / installer.CLUSTER).read_bytes())
+            for key, value in [("ready_after_local_cleanup", False), ("local_receipt_sha256", "0"*64),
+                               ("checkpoint", {**raw["public"]["installer_service"]["overlap"]["checkpoint"],
+                                               "cluster_installation": str(UUID(int=9))})]:
+                changed, forged = deepcopy(raw), deepcopy(proof)
+                changed["public"]["installer_service"]["overlap"][key] = value
+                snapshot(source / installer.CLUSTER, changed)
+                forged["local_and_cluster"]["report_sha256"] = release.disk_sha(source / installer.CLUSTER)
+                snapshot(source / installer.PROOF, forged)
+                with self.subTest(overlap=key), self.assertRaisesRegex(ValueError, "while the packaged cluster service was live"):
+                    installer.verify(*args)
+            snapshot(source / installer.CLUSTER, raw)
             snapshot(source / installer.PROOF, proof)
             offline = source / installer.names(version)[1]
             dependencies = installer.dependencies(incoming, version)
@@ -414,7 +430,7 @@ class ReleasePromotion(unittest.TestCase):
             manifest, assets = release.load_payload(output, index["source_commit"], index["repository"], digest)
             self.assertEqual(manifest["stage_run_attempt"], 2)
             self.assertEqual(set(assets), release.SEAL_NAMES)
-            for name in release.PACKAGE_SPECS:
+            for name in release.PACKAGE_NAMES:
                 source = incoming / (name + "-candidate") / (name + ".tar.gz")
                 self.assertEqual((output / source.name).read_bytes(), source.read_bytes())
 
@@ -553,24 +569,32 @@ def synthetic_installer(incoming, revision, version, template, packages):
     identity = installer.identity(revision, "71", 2, version)
     kube = packages[release.KUBE]
     binaries = kube["files_sha256"]
-    observation = dict(container_id="1"*64, started_at="2026-01-01T00:00:00Z")
+    from installer_combined_menu import digest
+    observation = dict(container_id="1"*64, started_at="2026-01-01T00:00:00Z", installation_id=str(UUID(int=11)))
     def yes(*fields):
         return dict.fromkeys(fields, True)
     instance, ns, sandbox = (str(UUID(int=i)) for i in (1,2,3))
+    nonce, local_sid = str(UUID(int=7, version=4)), str(UUID(int=12))
+    checkpoint = {"nonce":nonce, "supervisor_pid":24, "cluster_sandbox":sandbox, "cluster_installation":instance, "namespace_uid":ns}
+    during = {"checkpoint":checkpoint, "local_instance":observation, "sandbox_id":local_sid, "runtime":"runsc",
+              "output":"coexist-ok " + nonce, "cleanup":"complete"}
     binding = {**yes("operator_rendered_and_applied","scope_verified","combined_menu"),
                "applied_objects":1, "plan_sha256":"d"*64, "namespace_uid":ns, "installation_id":instance,
                "wizard_sha256":binaries["bin/goldenhoop-cluster.py"],
                "installed_binaries_sha256":{n:binaries[f"bin/{n}"] for n in ("goldenhoopd","goldenhoop",
-                   "goldenhoop-kube-operator","goldenhoop-kube-node-route")},
+                   "goldenhoop-kube-operator","goldenhoop-kube-node-route","goldenhoop-cluster.py","goldenhoop-cluster-service.py")},
                "applied_journals_sha256":{"allocation-journal-v1.sql":binaries["sql/allocation-journal-v1.sql"]}}
     raw = {"bundle":{"image_export_container_absent":True, "archive_sha256":kube["sha256"],"source_revision":revision,
                      "verified_files_sha256":binaries, "image_agent_sha256":binaries["bin/goldenhoop-agent"]},
            **yes("owned_workloads_absent_before_cluster_removal","owned_cluster_absent","owned_volumes_absent",
                  "owned_network_absent","temporary_directory_absent"),
            "source_commit":revision,"result":"passed","cleanup":"complete","suite":"kubernetes-gvisor-lifecycle",
+           "source_files_sha256":{path:release.file_sha((path+"\n").encode()) for path in installer.OVERLAP_SOURCES},
            "public":{"installed_bundle":binding,"runtime":"kubernetes-gvisor","metadata_backend":"postgres",
                      "installer_service":{"installation_id":instance,"namespace_uid":ns,"daemon_sha256":binaries["bin/goldenhoopd"],
-                        "available_profile":"kubernetes-gvisor","command_output_exact":True,"sandbox_cleanup":"complete","sandbox_id":sandbox},
+                        "available_profile":"kubernetes-gvisor","command_output_exact":True,"sandbox_cleanup":"complete","sandbox_id":sandbox,
+                        "supervisor_stopped":True, "overlap":{"checkpoint":checkpoint, "local_receipt_sha256":digest(during),
+                                                            "ready_after_local_cleanup":True}},
                      **yes("backend_fixtures_absent","postgres_session_loss","worker_restart_kept_original_and_no_command_replay",
                            "event_resume_matches_original_history","public_delete_collected_original","ttl_collected_original",
                            "s3_artifact_recovered_and_collected"),
@@ -596,7 +620,7 @@ def synthetic_installer(incoming, revision, version, template, packages):
               "combined":{"local_smoke":"passed","cleanup":"complete","runtime":"runsc","command":"both-gvisor-ok",
                    "installation_id":instance,"sandbox_id":sandbox},
               "local_and_cluster":{"menu":[3,5,1,1,1],"local_before":observation,"local_after":observation,
-                   "local_sandbox_id":sandbox,"local_command":"coexist-ok","local_cleanup":"complete","cluster_installation":instance,
+                   "during":during,"local_sandbox_id":local_sid,"local_command":"coexist-ok","local_cleanup":"complete","cluster_installation":instance,
                    "namespace_uid":ns,"plan_sha256":"d"*64,"report_sha256":release.disk_sha(folder / installer.CLUSTER)}}
     snapshot(folder / installer.PROOF, report)
     return report

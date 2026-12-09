@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -119,11 +120,29 @@ def main():
             with (out/"component"/"goldenhoopd").open("rb") as daemon:
                 sha=hashlib.file_digest(daemon,"sha256").hexdigest()
             assert sha==plan["plan"]["component"]["sha256"]
+            overlap = {}
+            if sys.argv[1:] == ["--overlap"]:
+                def ready():
+                    status = health()
+                    assert proc.poll() is None and status["installation_id"] == instance and status["worker_ready"]
+                    profiles = json.loads(call([*cli, "profiles"], env=env))
+                    assert any(p["id"] == "kubernetes-gvisor" and p["availability"] == "available" for p in profiles)
+                ready()
+                checkpoint = {"nonce": str(uuid4()), "cluster_installation": instance, "cluster_sandbox": sid,
+                              "namespace_uid": scope["namespaceUid"], "supervisor_pid": proc.pid}
+                print(json.dumps(checkpoint), flush=True)
+                assert select.select([sys.stdin], [], [], 280)[0], "local workload did not acknowledge the checkpoint"
+                ack = json.loads(sys.stdin.buffer.readline(1025))
+                assert set(ack) == {"nonce", "sha256"} and ack["nonce"] == checkpoint["nonce"]
+                assert re.fullmatch(r"[a-f0-9]{64}", ack["sha256"])
+                ready()  # Still the same live child, authenticated API, worker, and profile after local cleanup.
+                overlap = {"overlap": {"checkpoint": checkpoint, "local_receipt_sha256": ack["sha256"],
+                                       "ready_after_local_cleanup": True}}
         finally:
             if proc.poll() is None:proc.terminate()
             assert proc.wait(timeout=48)==0
         print(json.dumps({**seen,"daemon_sha256":sha,"public_workload_probe":"passed","sandbox_id":sid,
-                          "sandbox_cleanup":"complete","command_output_exact":True,"supervisor_stopped":True}),flush=True)
+                          "sandbox_cleanup":"complete","command_output_exact":True,"supervisor_stopped":True,**overlap}),flush=True)
 
 
 if __name__=="__main__":

@@ -1,26 +1,29 @@
 """Drive the release menu in the real, uniquely named installed gVisor fixture."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from uuid import UUID
 
 
-def run(*args, **kwargs):
-    return subprocess.run(args, check=True, capture_output=True, text=True, timeout=kwargs.pop("timeout", 90),
-                          **kwargs).stdout.strip()
+def run(*args, exact=False, **kwargs):
+    output = subprocess.run(args, check=True, capture_output=True, text=not exact, timeout=kwargs.pop("timeout", 90),
+                            **kwargs).stdout
+    return output if exact else output.strip()
 
 
-def sudo(*args):
-    return run("sudo", "-n", *args)
+def sudo(*args, **kwargs):
+    return run("sudo", "-n", *args, **kwargs)
 
 
-def compose(*args):
+def compose(*args, **kwargs):
     # .env contains the generated bootstrap secret. Keep it inside the managed project.
     return sudo("bash", "-ec", 'cd /var/lib/goldenhoop-installer/docker; exec docker compose -p goldenhoop-managed '
-                '--env-file .env -f compose.yaml "$@"', "project", *args)
+                '--env-file .env -f compose.yaml "$@"', "project", *args, **kwargs)
 
 
 def live():
@@ -30,7 +33,9 @@ def live():
     assert started["Running"] is True and not started["Restarting"]
     profiles = json.loads(compose("exec", "-T", "api", "goldenhoop", "profiles"))
     assert any(row["id"] == "local-gvisor" and row["availability"] == "available" for row in profiles)
-    return {"container_id": api, "started_at": started["StartedAt"]}
+    health = json.loads(compose("exec", "-T", "api", "goldenhoop", "doctor", "--limit", "1"))["health"]
+    assert health["worker_ready"] is True
+    return {"container_id": api, "started_at": started["StartedAt"], "installation_id": str(UUID(health["installation_id"]))}
 
 
 def menu(a):
@@ -73,9 +78,11 @@ def menu(a):
         "plan_sha256":receipt["plan_sha256"]}), encoding="utf-8")
 
 
-def finish(observation):
-    record = json.loads(observation.read_bytes())
-    assert record["local_before"] == live(), "local service changed during cluster workloads"
+def local_work(record, checkpoint):
+    original = live()
+    assert original == record["local_before"] and original["installation_id"] != checkpoint["cluster_installation"]
+    assert checkpoint["cluster_installation"] == record["cluster_installation"] and checkpoint["namespace_uid"] == record["namespace_uid"]
+    nonce = str(UUID(checkpoint["nonce"]))
     def api(*args):
         return compose("exec", "-T", "api", "goldenhoop", *args)
     image_id = sudo("jq", "-er", ".workload_image", "/var/lib/goldenhoop-installer/docker/receipt")
@@ -84,23 +91,78 @@ def finish(observation):
     tags = [t for t in image["RepoTags"] if re.fullmatch(r"goldenhoop-host-install-agent:[0-9]+-[0-9]+", t)]
     assert len(tags) == 1 and image["Id"] == image_id
     tag = tags[0]
-    # The local runtime must still serve real work after cluster workloads completed.
+    # The original cluster supervisor issued this nonce after collecting its sandbox and is waiting for our receipt.
     sandbox = str(UUID(json.loads(api("create", "--profile", "local-gvisor", "--image", tag, "--ttl", "300"))["sandbox"]["id"]))
     try:
         ids = run("docker", "ps", "-q", "--filter", "label=dev.goldenhoop.sandbox=" + sandbox,
                   "--filter", "label=dev.goldenhoop.role=sandbox").splitlines()
         assert len(ids) == 1 and run("docker", "inspect", "-f", "{{.HostConfig.Runtime}}", ids[0]) == "runsc"
-        assert api("exec", sandbox, "--", "/bin/echo", "coexist-ok") == "coexist-ok"
+        output = "coexist-ok " + nonce
+        assert compose("exec", "-T", "api", "goldenhoop", "exec", sandbox, "--", "/bin/echo", "coexist-ok", nonce,
+                       exact=True) == (output + "\n").encode("ascii")
     finally:
         api("delete", sandbox)
     result = json.loads(api("get", sandbox))
     assert (result["state"], result["cleanup"]) == ("terminated", "complete")
     assert not run("docker", "ps", "-aq", "--filter", "label=dev.goldenhoop.sandbox=" + sandbox)
-    return {**record, "local_after":live(), "local_sandbox_id":sandbox, "local_command":"coexist-ok",
-            "local_cleanup":"complete"}
+    assert live() == original
+    return {"checkpoint": checkpoint, "local_instance": original, "sandbox_id": sandbox, "runtime": "runsc",
+            "output": output, "cleanup": "complete"}
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def exchange(proc, record, work):
+    """A successful process exit alone cannot certify that both services were available together."""
+    checkpoint = json.loads(proc.stdout.readline(4096))
+    during = work(record, checkpoint)
+    sha = digest(during)
+    raw, _ = proc.communicate(json.dumps({"nonce": checkpoint["nonce"], "sha256": sha}) + "\n", timeout=110)
+    assert proc.returncode == 0
+    receipt = json.loads(raw)
+    assert receipt["overlap"] == {"checkpoint": checkpoint, "local_receipt_sha256": sha, "ready_after_local_cleanup": True}
+    return during, receipt
+
+
+def overlap(node):
+    context = os.environ["GH_KIND_FIXTURE_CONTEXT"]
+    assert re.fullmatch(r"kind-gh-m5-res-pg-[0-9a-f]{12}", context) and node == context[5:] + "-control-plane"
+    assert run("docker", "inspect", "--format", '{{index .Config.Labels "io.x-k8s.kind.cluster"}}', node) == context[5:]
+    observation = Path(os.environ["INSTALLER_OBSERVATION"])
+    record = json.loads(observation.read_bytes())
+    with subprocess.Popen(["docker", "exec", "-i", node, "python3", "-I",
+                           "/run/goldenhoop-gateway-contract/service-test.py", "--overlap"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+        try:
+            during, receipt = exchange(proc, record, local_work)
+            observation.write_text(json.dumps({**record, "during": during}), encoding="utf-8")
+            print(json.dumps(receipt), flush=True)
+        finally:
+            # Closing stdin on a failed local probe wakes the node so it can stop its own supervisor.
+            if proc.stdin and not proc.stdin.closed:
+                proc.stdin.close()
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=55)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+
+def finish(observation):
+    record = json.loads(observation.read_bytes())
+    final = live()
+    during = record["during"]
+    assert record["local_before"] == during["local_instance"] == final, "local service changed during cluster workloads"
+    return {**record, "local_after": final, "local_sandbox_id": during["sandbox_id"], "local_command": "coexist-ok",
+            "local_cleanup": during["cleanup"]}
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--overlap-node":
+        overlap(sys.argv[2])
+        sys.exit(0)
     p = argparse.ArgumentParser(description=__doc__)
     for key in ("scope", "output", "kubeconfig"):
         p.add_argument("--" + key, required=True, type=Path)

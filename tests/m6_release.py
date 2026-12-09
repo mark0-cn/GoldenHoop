@@ -14,8 +14,7 @@ import zipfile
 
 from m4_stage_report import GIT_SHA, SHA256, file_sha, git_hashes, require
 from m5_stage_report import RECEIPTS as M5_RECEIPTS, loaded
-from m6_stage_report import HOST, HOST_BIN, HOST_FILES, JOBS, KUBE, KUBE_BIN, KUBE_FILES, REPORTS
-from m6_stage_report import disk_sha, read_archive, verify_host
+from m6_stage_report import HOST, JOBS, KUBE, REPORTS, disk_sha, package_specs, read_archive, verify_host
 from nvidia_stage_report import REPORT as NVIDIA_REPORT, SIGNATURE as NVIDIA_SIGNATURE, needs_nvidia
 from nvidia_stage_report import unpack_evidence, verify_signature, verify_report as verify_nvidia_report
 from release_distribution import ARTIFACT as DISTRIBUTION, RECEIPT as DISTRIBUTION_RECEIPT
@@ -25,7 +24,7 @@ import release_installer as installer
 
 STAGE = ".github/workflows/stage-acceptance.yml"
 RELEASE = ".github/workflows/release-linux.yml"
-PACKAGE_SPECS = {HOST: (HOST_FILES, HOST_BIN), KUBE: (KUBE_FILES, KUBE_BIN)}
+PACKAGE_NAMES = (HOST, KUBE)
 STAGE_ARTIFACT = "release-acceptance-report"
 STAGE_REPORT = STAGE_ARTIFACT + ".json"
 STAGE_ZIP = STAGE_ARTIFACT + ".zip"
@@ -33,9 +32,9 @@ BENCHMARK = "single-host-benchmark.json"
 NOTES = "RELEASE-NOTES.md"
 MANIFEST = "GOLDENHOOP-RELEASE.json"
 SUMS = "SHA256SUMS"
-ACKNOWLEDGED = {STAGE_ARTIFACT, "single-host-benchmark", *(name + "-candidate" for name in PACKAGE_SPECS)}
+ACKNOWLEDGED = {STAGE_ARTIFACT, "single-host-benchmark", *(name + "-candidate" for name in PACKAGE_NAMES)}
 DOWNLOADED = ACKNOWLEDGED - {STAGE_ARTIFACT}
-ARCHIVE_ASSETS = {name + ".tar.gz" + suffix for name in PACKAGE_SPECS for suffix in ("", ".sha256")}
+ARCHIVE_ASSETS = {name + ".tar.gz" + suffix for name in PACKAGE_NAMES for suffix in ("", ".sha256")}
 CONTENT_NAMES = {STAGE_REPORT, BENCHMARK, NOTES, *ARCHIVE_ASSETS}
 SEAL_NAMES = CONTENT_NAMES | {MANIFEST, SUMS}
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-(?:alpha|beta|rc)\.[1-9][0-9]*)?")
@@ -114,7 +113,7 @@ def verify_stage_report(receipt, revision, run_id, attempt, version):
             and all(type(proof.get("verified_source_inputs")) is int and proof["verified_source_inputs"] > 0
                     for name, proof in reports.items() if name != "retained"),
             "acceptance report omits a required runtime result")
-    require(set(receipt["archives"]) == set(PACKAGE_SPECS), "acceptance report omits a required tested archive")
+    require(set(receipt["archives"]) == set(PACKAGE_NAMES), "acceptance report omits a required tested archive")
 
 
 def checkout_metadata(root, revision):
@@ -184,9 +183,10 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
     report = json.loads(report_raw)
     verify_stage_report(report, revision, run_id, attempt, version)
 
-    source = git_hashes(repo, revision, {member for files, _ in PACKAGE_SPECS.values() for member in files.values()})
+    specs = package_specs(schema)
+    source = git_hashes(repo, revision, {member for files, _ in specs.values() for member in files.values()})
     archives = {}
-    for name, (files, binaries) in PACKAGE_SPECS.items():
+    for name, (files, binaries) in specs.items():
         archive = read_archive(incoming, name, revision, files, binaries)
         actual = {"filename": archive.filename, "sha256": archive.sha256, "files_sha256": archive.files}
         require(actual == report["archives"][name], f"{name} differs from the archive tested in acceptance")
