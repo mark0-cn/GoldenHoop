@@ -370,8 +370,16 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
                 mark('first_screen_verified')
                 (x,y,w,h), prior_pointer = geometry(sid, original_window[2])
                 candidates = [(x+w//3,y+h//2), (x+2*w//3,y+2*h//3)]
-                point = next(p for p in candidates if 0 < p[0] < 1024 and 0 < p[1] < 768
-                             and max(abs(a-b) for a,b in zip(p,prior_pointer)) > 5)
+                # Revisit the same browser coordinates after the SDK moved the X
+                # pointer elsewhere. Choosing a fresh point would hide stale VNC coordinates.
+                if generation == 1:
+                    point = next(p for p in candidates if 0 < p[0] < 1024 and 0 < p[1] < 768
+                                 and max(abs(a-b) for a,b in zip(p,prior_pointer)) > 5)
+                else:
+                    point = tuple(cycles[0]['input']['mouse'])
+                    assert x < point[0] < x+w and y < point[1] < y+h, (point,(x,y,w,h))
+                    assert max(abs(a-b) for a,b in zip(point,prior_pointer)) > 5, (point,prior_pointer)
+                trace['guest_pointer_before'] = prior_pointer
                 suffix = '-g'+str(generation)+'-'+uuid.uuid4().hex[:10]
                 trace['input'] = drive('input', point=point, text=suffix)
                 text += suffix
@@ -384,8 +392,8 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
                     time.sleep(.1)
                 assert window(edited,text) == original_window
                 _, new_pointer = geometry(sid, original_window[2])
-                assert max(abs(a-b) for a,b in zip(point,new_pointer)) <= 2, (point,new_pointer)
                 trace.update(guest_pointer=new_pointer, window=edited)
+                assert max(abs(a-b) for a,b in zip(point,new_pointer)) <= 2, (point,new_pointer)
                 trace['after_input'] = screenshot(drive, f'g{generation}-after', screenshots,
                                                   different_from=trace['before_input']['png_sha256'])
                 assert trace['after_input']['png_sha256'] != trace['before_input']['png_sha256']
@@ -418,7 +426,7 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
                         "for i in $(seq 60); do if ! xdotool search --onlyvisible --class '^XTerm$' >/dev/null; "
                         "then exit 0; fi; sleep 0.1; done; exit 1"],timeout_seconds=10))
                     assert ensure_closed.execution['exit_code'] == 0
-                    sdk_point = candidates[0] if tuple(point) != candidates[0] else candidates[1]
+                    sdk_point = max(candidates, key=lambda p: max(abs(a-b) for a,b in zip(p,point)))
                     action('click',sdk_point)
                     _, sdk_pointer = geometry(sid, original_window[2])
                     assert tuple(sdk_pointer) == sdk_point

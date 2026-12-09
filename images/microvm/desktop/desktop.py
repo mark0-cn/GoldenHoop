@@ -250,9 +250,11 @@ def serve():
             wait_for(wm_ready)
             launch("xfdesktop")
             apps["mousepad"] = subprocess.Popen(APPLICATIONS["mousepad"], stdout=log, stderr=log)
+            # SDK actions move the X pointer independently of x11vnc. A browser
+            # click at its previous coordinates must land there, not at the SDK's last position.
             launch("x11vnc", "-display", DISPLAY, "-auth", str(auth), "-listen", "127.0.0.1",
                    "-no6", "-rfbportv6", "0", "-rfbport", "5900", "-noshm", "-nopw", "-forever", "-shared",
-                   "-noremote", "-novncconnect", "-noclipboard")
+                   "-noremote", "-novncconnect", "-noclipboard", "-always_inject")
             wait_for(observe)
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
                 listener.bind(str(SESSION / "applications.sock"))

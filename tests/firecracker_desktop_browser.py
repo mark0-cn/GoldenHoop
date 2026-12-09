@@ -69,6 +69,20 @@ def console_category(message):
     return None
 
 
+def pointer_frame(event):
+    # noVNC flushes each RFB pointer event as its own binary frame. Keep only
+    # the button mask and coordinates; never log keyboard or clipboard traffic.
+    frame = event['response']
+    payload = frame['payloadData']
+    if frame['opcode'] != 2 or len(payload) not in (8, 12):
+        return None
+    raw = base64.b64decode(payload, validate=True)
+    if len(raw) not in (6, 7) or raw[0] != 5 or bool(raw[1] & 128) != (len(raw) == 7):
+        return None
+    return {'buttons': (raw[1] & 127) | ((raw[6] << 7) if len(raw) == 7 else 0),
+            'point': [int.from_bytes(raw[2:4], 'big'), int.from_bytes(raw[4:6], 'big')]}
+
+
 @contextmanager
 def diagnose(page, stats):
     try:
@@ -193,12 +207,34 @@ def drive():
                         box = canvas.bounding_box()
                         x, y = request['point']
                         assert 0 < x < dims[0] and 0 < y < dims[1]
-                        page.mouse.click(box['x'] + (x+.5)*box['width']/dims[0],
-                                         box['y'] + (y+.5)*box['height']/dims[1])
-                        page.keyboard.press('Control+End')
-                        assert re.fullmatch('[a-z0-9-]{1,64}', request['text'])
-                        page.keyboard.type(request['text'], delay=18)
-                        result = {'mouse': [x,y], 'keyboard_chars': len(request['text'])}
+                        # Observe this generation's canvas and outgoing pointer messages
+                        # without manufacturing a mousemove or replacing any noVNC handler.
+                        canvas.evaluate("""c => {
+                            c.__ghMouse = [];
+                            for (const type of ['mousedown','mouseup']) c.addEventListener(type,e => {
+                                const b = c.getBoundingClientRect();
+                                c.__ghMouse.push({type, trusted:e.isTrusted,
+                                    point:[Math.floor((e.clientX-b.x)*c.width/b.width),
+                                           Math.floor((e.clientY-b.y)*c.height/b.height)]});
+                            }, {capture:true, once:true, passive:true});
+                        }""")
+                        wire = []
+                        def sent(event):
+                            point = pointer_frame(event)
+                            if point is not None and len(wire) < 16:
+                                wire.append(point)
+                        cdp.on('Network.webSocketFrameSent', sent)
+                        try:
+                            page.mouse.click(box['x'] + (x+.5)*box['width']/dims[0],
+                                             box['y'] + (y+.5)*box['height']/dims[1])
+                            page.keyboard.press('Control+End')
+                            assert re.fullmatch('[a-z0-9-]{1,64}', request['text'])
+                            page.keyboard.type(request['text'], delay=18)
+                            dom = canvas.evaluate('c => c.__ghMouse')
+                        finally:
+                            cdp.remove_listener('Network.webSocketFrameSent', sent)
+                        result = {'mouse': [x,y], 'canvas_mouse':dom, 'rfb_pointer':wire,
+                                  'keyboard_chars': len(request['text'])}
                     elif op == 'screen':
                         # A connection banner or an empty canvas is not a framebuffer.
                         stats['stage'] = 'framebuffer'
