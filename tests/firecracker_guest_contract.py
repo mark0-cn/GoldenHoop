@@ -127,6 +127,8 @@ def main():
     parser.add_argument('--public-contract', action='store_true')
     parser.add_argument('--agent-task-contract', action='store_true')
     parser.add_argument('--memory-public-contract', action='store_true')
+    parser.add_argument('--desktop-contract', action='store_true',
+                        help='Verify unsaved desktop state and an independent execution across a real restore')
     parser.add_argument('--rootfs-public-contract', action='store_true')
     parser.add_argument('--rootfs-prepared-contract', action='store_true')
     parser.add_argument('--memory-prepared-contract', action='store_true')
@@ -175,7 +177,13 @@ def main():
         parser.error('Rust inspector parent requires the original Rust producer contract')
     if args.rootfs_coldboot_contract and not args.rootfs_inspector_parent_contract:
         parser.error('Rootfs cold boot requires the Rust inspector parent contract')
-    if args.public_contract and (not (args.driver_contract or args.agent_task_contract or args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract or args.template_startup_contract) or not args.control or not args.cli):
+    if args.desktop_contract:
+        other = [name for name, value in vars(args).items() if value and name.endswith('_contract')
+                 and name not in ('public_contract', 'desktop_contract')]
+        if (not args.public_contract or other or any((args.cgroup_test_manifest, args.prepared_image_placement,
+                args.images_binary, args.builder_image, args.builder_owner))):
+            parser.error('the desktop needs its dedicated public KVM case and desktop guest')
+    if args.public_contract and (not (args.desktop_contract or args.driver_contract or args.agent_task_contract or args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract or args.template_startup_contract) or not args.control or not args.cli):
         parser.error('public contract requires a driver or snapshot-public contract, --control and --cli')
     if args.agent_task_contract:
         other = [name for name, value in vars(args).items() if name.endswith('_contract')
@@ -297,6 +305,9 @@ def main():
                     root/'.github/actions/ci-firecracker/action.yml']
     if args.memory_public_contract:
         sources += [root / 'tests/firecracker_memory_public_contract.py', root / '.github/actions/ci-firecracker/action.yml']
+    if args.desktop_contract:
+        sources += [root / 'tests/firecracker_desktop_contract.py', root / '.github/actions/ci-firecracker/action.yml']
+        sources += [root / 'images/microvm/desktop/desktop.py']
     if args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract or args.template_startup_contract:
         sources += [root/'tests'/name for name in [
             'firecracker_rootfs_public_contract.py', 'firecracker_rootfs_producer_contract.py',
@@ -403,6 +414,8 @@ def main():
         assert image['Config']['Labels'].get('dev.goldenhoop.run') == args.owner
         assert image['Config']['Labels'].get('dev.goldenhoop.task') == 'm4-guest'
         assert image['Config']['Labels'].get('dev.goldenhoop.microvm') == 'rootfs'
+        if args.desktop_contract:
+            assert image['Config']['Labels'].get('dev.goldenhoop.desktop') == 'xfce', 'expected the desktop guest target'
         image_id = image['Id']
         report['image'] = {'id': image_id, 'owner': args.owner, 'guest_container_started': False}
         container = run(['docker', 'create', '--network', 'none', '--label', 'dev.goldenhoop.task=m4-guest-export',
@@ -423,7 +436,8 @@ def main():
             assert report['bundle']['guest_config_sha256'] == bundle.file_hashes['config/microvm-guest.json']
         disk = fixture / 'rootfs.ext4'
         # Offline ext4 construction: no filesystem is mounted on the host.
-        run(['mkfs.ext4', '-q', '-F', '-b', '4096', '-d', str(contents), str(disk), '262144'], timeout=120)
+        blocks = 524288 if args.desktop_contract else 262144
+        run(['mkfs.ext4', '-q', '-F', '-b', '4096', '-d', str(contents), str(disk), str(blocks)], timeout=120)
         disk.chmod(0o400)
         binary = fixture / 'goldenhoop-firecracker'
         shutil.copyfile(args.binary.resolve(strict=True), binary)
@@ -577,12 +591,12 @@ def main():
                 public = public_suite(*tools, binary, boot, fixture, manager_recovery=args.manager_recovery_contract,
                                       memory_contract=args.memory_public_contract, rootfs_contract=args.rootfs_public_contract,
                                       inspector_image=args.builder_image, inspector_owner=args.builder_owner,
-                                      task_contract=args.agent_task_contract)
+                                      task_contract=args.agent_task_contract, desktop_contract=args.desktop_contract)
             report['public'] = public
             guest_collected = public['cleanup'] == 'complete'
             report['cases'] += ['public:' + case for case in public['cases']]
             report['scope'] = 'actual basic native public API/SDK/CLI lifecycle; snapshots/templates and full M4 remain unaccepted'
-            if args.agent_task_contract or args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract or args.template_startup_contract:
+            if args.desktop_contract or args.agent_task_contract or args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract or args.template_startup_contract:
                 report['scope'] = public['scope']
             assert public['result'] == 'passed' and guest_collected, public.get('error', 'native public collection unconfirmed')
             report['runtime_capabilities_verified'] = True

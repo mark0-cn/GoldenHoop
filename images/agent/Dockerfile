@@ -70,6 +70,15 @@ COPY --from=build /goldenhoop-init /sbin/goldenhoop-init
 COPY images/microvm/guest.json /etc/goldenhoop/guest.json
 ENTRYPOINT ["/sbin/goldenhoop-init"]
 
+# The desktop workload is opt-in; it uses only guest-local display and VNC sockets.
+FROM microvm-rootfs AS microvm-desktop
+LABEL dev.goldenhoop.desktop="xfce"
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        at-spi2-core dbus-daemon fonts-dejavu-core gir1.2-atspi-2.0 mousepad python3-gi \
+        x11-utils x11vnc xauth xdotool xfdesktop4 xfwm4 xvfb \
+    && rm -rf /var/lib/apt/lists/*
+COPY --chmod=0555 images/microvm/desktop/desktop.py /usr/local/bin/goldenhoop-desktop
+
 # An installed runtime takes its executables from the verified package context.
 # The ordinary agent and microvm-rootfs targets continue to build from source.
 FROM agent-environment AS packaged-agent

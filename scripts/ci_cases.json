@@ -22,6 +22,7 @@
   {"id": "memory-restore", "case": "memory-restore", "action": "firecracker", "variant": "firecracker-managed-restore", "batch": "checks", "os": "ubuntu-latest", "timeout": 45, "phase": "runtime", "report": "memory_restore"},
   {"id": "memory-cut", "case": "memory-cut", "action": "firecracker", "variant": "firecracker-restore-cut", "batch": "checks", "os": "ubuntu-latest", "timeout": 45, "phase": "runtime", "report": "memory_cut"},
   {"id": "memory-public", "case": "memory-public", "action": "firecracker", "variant": "firecracker-memory-public", "batch": "checks", "os": "ubuntu-latest", "timeout": 45, "phase": "runtime", "report": "memory_public"},
+  {"id": "desktop-continuation", "case": "desktop-continuation", "action": "firecracker", "variant": "firecracker-desktop", "batch": "checks", "os": "ubuntu-latest", "timeout": 60, "phase": "weekly"},
   {"id": "image-placement", "case": "image-placement", "action": "firecracker", "variant": "firecracker-image-placement", "batch": "checks", "os": "ubuntu-latest", "timeout": 45, "phase": "runtime", "report": "image_placement"},
   {"id": "image-prepare", "case": "image-prepare", "action": "images", "variant": "image-prepare", "batch": "checks", "os": "ubuntu-latest", "timeout": 35, "phase": "runtime", "report": "image_prepare"},
   {"id": "image-recovery", "case": "image-recovery", "action": "images", "variant": "image-recovery", "batch": "checks", "os": "ubuntu-latest", "timeout": 35, "phase": "runtime", "report": "image_recovery"},

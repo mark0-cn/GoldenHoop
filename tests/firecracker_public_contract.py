@@ -24,9 +24,13 @@ def recovery_program(nonce, workspace='/workspace'):
 
 
 def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_contract=False,
-          rootfs_contract=False, inspector_image=None, inspector_owner=None, task_contract=False):
+          rootfs_contract=False, inspector_image=None, inspector_owner=None, task_contract=False,
+          desktop_contract=False):
+    memory_enabled = memory_contract or desktop_contract
     report = {'result': 'failed', 'cleanup': 'unknown', 'cases': [], 'observations': {},
               'scope': 'basic native public lifecycle only; full M4 remains unaccepted'}
+    if desktop_contract:
+        report['scope'] = 'public memory-and-disk continuation of a guest-local graphical desktop and a concurrent ordinary command'
     database = fixture / 'public.db'
     token = uuid.uuid4().hex + uuid.uuid4().hex
     env = dict(os.environ, GOLDENHOOP_API_TOKEN=token,
@@ -71,7 +75,7 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
         with logs[name].open('ab') as output:
             processes[name] = subprocess.Popen(args, stdin=subprocess.DEVNULL,
                                                stdout=output, stderr=subprocess.STDOUT, env=process_env)
-        until = time.monotonic() + (720 if memory_contract or rootfs_contract else 180)
+        until = time.monotonic() + (720 if memory_enabled or rootfs_contract else 180)
         while len(event_lines(name, event)) <= before:
             assert processes[name].poll() is None, f'public {name} exited before readiness'
             assert time.monotonic() < until, f'public {name} readiness deadline'
@@ -128,8 +132,13 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
                'max_resources': {'cpu_millis': 2000, 'memory_bytes': 512 * 1024**2, 'pids': 256},
                'capacity': {'cpu_millis': 2000, 'memory_bytes': 2 * 1024**3, 'max_vms': 2},
                'max_ttl_seconds': 300}
-        if memory_contract:
-            cfg['checkpoints'] = {'max_bytes': 4 * 1024**3, 'max_checkpoints': 2}
+        if memory_enabled:
+            # A restored desktop reserves two 2 GiB disks and the capture's
+            # staging and immutable copies of guest RAM and VMM state.
+            cfg['checkpoints'] = {'max_bytes': (6 if desktop_contract else 4) * 1024**3,
+                                  'max_checkpoints': 2}
+        if desktop_contract:
+            cfg['max_ttl_seconds'] = 600
         if rootfs_contract:
             from firecracker_rootfs_producer_contract import policy
             cfg['rootfs'] = policy(inspector_image, inspector_owner, boot['rootfs']['size'], inspector_parent=True)
@@ -143,7 +152,7 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
         assert len(profiles) == 1 and profiles[0]['id'] == 'local-firecracker', profiles
         assert profiles[0]['availability'] == 'available', profiles
         expected = {'commands', 'files', 'pause', 'network_isolation', 'artifacts'}
-        if memory_contract:
+        if memory_enabled:
             expected.add('memory_snapshot')
         if rootfs_contract:
             expected.add('rootfs_snapshot')
@@ -157,6 +166,11 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
             exercise(client, endpoint, token, cli, native, config, fixture, root,
                      manager, start, stop, report, sandboxes, memory_snapshots)
             report['scope'] = 'actual native public rootfs capture, two independent targets, content GC and same-generation recovery; full M4-M6 remain unaccepted'
+            report['result'] = 'passed'
+            return report
+        if desktop_contract:
+            from firecracker_desktop_contract import exercise
+            exercise(client, cfg, complete, terminate, record, manager, report, sandboxes, memory_snapshots)
             report['result'] = 'passed'
             return report
         if memory_contract:
@@ -313,7 +327,7 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
             # admission fails before the public rootfs exercise can begin.
             report['observations']['rootfs_probe_receipts'] = [
                 json.loads(path.read_bytes()) for path in sorted((root/'rootfs-probes').glob('*.json'))]
-        if (memory_contract or rootfs_contract) and client:
+        if (memory_enabled or rootfs_contract) and client:
             # Use public desired state while the worker is still alive. This
             # also closes an admitted target that never acquired a VM journal.
             for sid in sandboxes:
@@ -328,6 +342,16 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
                     assert value['state'] == 'collected' and value['cleanup'] == 'complete', value
                 except Exception as error:
                     collection_attempt_errors.append(f'public snapshot collection: {type(error).__name__}: {error}')
+            if desktop_contract and collection_attempt_errors:
+                # A native drain cannot establish public resource collection.
+                for read, ids, state in [(client.sandbox, sandboxes, 'terminated'),
+                                         (client.snapshot, memory_snapshots, 'collected')]:
+                    for identity in ids:
+                        try:
+                            value = read(identity)
+                            assert value['state'] == state and value['cleanup'] == 'complete', value
+                        except Exception as error:
+                            cleanup_errors.append(f'public collection unconfirmed for {identity}: {error}')
         for name in ['worker', 'api']:
             try:
                 stop(name)
@@ -392,7 +416,7 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
                         for process in after['processes'].values()),after
                 except Exception as error:
                     cleanup_errors.append(f'final drain observation: {type(error).__name__}: {error}')
-        if memory_contract and manager:
+        if memory_enabled and manager:
             # Shutdown aborts client calls, drains capture producers and collects
             # every native generation. Re-inventory afterward: an interrupted
             # probe may have published a journal after the earlier inventory.
@@ -427,6 +451,11 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
                     cleanup_errors.append(f'final checkpoint collection: {type(error).__name__}: {error}')
             report['observations']['records_after_final_drain'] = final_records
             report['observations']['checkpoints_after_final_collection'] = captures
+            if desktop_contract and report['result'] == 'passed':
+                proof = report['observations']['desktop']['memory_capability_probe']
+                expected_captures = set(memory_snapshots) | {proof['capture']}
+                if {item['capture'] for item in captures} != expected_captures:
+                    cleanup_errors.append('missing or unexpected desktop checkpoint collection receipt')
         if collection_attempt_errors:
             report['collection_attempt_errors']=collection_attempt_errors
         if rootfs_contract and manager:

@@ -53,3 +53,17 @@ Verify original VM recovery and eventual collection with real KVM. Unit,
 component and private-manager tests do not establish a public or installed
 capability. See the [retained stage](verification.md#retained-acceptance-by-milestone)
 and the [targeted Firecracker workflows](../../.github/workflows).
+
+### Does a desktop survive the checkpoint?
+
+The `desktop-continuation` check starts a separate `microvm-desktop` guest
+and uses two ordinary executions. One owns the X display and an editor with
+unsaved text. The other prints a random value held in memory and records
+each start on disk. After the source VM is collected, the check reconnects
+to the restored executions: it reads and edits the same window, compares the
+in-memory value, and checks that the start was recorded only once.
+
+Inspect the job's `firecracker-desktop` artifact for its result, observations
+and final cleanup. A successful command-only `memory-public` job does not
+test these GUI operations. This fixture does not expose VNC on the host or
+provide a browser desktop API.

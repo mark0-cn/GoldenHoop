@@ -79,6 +79,9 @@ def pull_request(paths, base=None, head=None, *, repo=ROOT):
     if software == "docs":
         return software, lint, "pr", chosen
 
+    if any(p in {"images/agent/Dockerfile", "tests/firecracker_guest_contract.py",
+                 "tests/firecracker_public_contract.py"} for p in paths):
+        chosen.add("desktop-continuation")
     if not ROUTING_INPUTS.isdisjoint(paths):
         return software, lint, "audit", chosen
 
@@ -98,6 +101,7 @@ def pull_request(paths, base=None, head=None, *, repo=ROOT):
             "firecracker_rootfs_public_contract.py": "rootfs-public",
             "firecracker_memory_prepared_contract.py": "memory-prepared",
             "firecracker_memory_public_contract.py": "memory-public",
+            "firecracker_desktop_contract.py": "desktop-continuation",
             "firecracker_managed_restore_contract.py": "memory-restore",
             "firecracker_restore_cut_contract.py": "memory-cut",
             "firecracker_native_volume_contract.py": "volume-kvm",
@@ -118,6 +122,8 @@ def pull_request(paths, base=None, head=None, *, repo=ROOT):
         }
         if path.startswith("tests/") and fixture in specific:
             chosen.add(specific[fixture])
+        elif path.startswith("images/microvm/desktop/"):
+            chosen.add("desktop-continuation")
         elif path.startswith("crates/firecracker/") or fixture.startswith("firecracker_"):
             chosen.update({"kvm-prerequisites", "kvm-core"})
             if any(word in path for word in ("template", "rootfs", "prepared")):
