@@ -201,7 +201,7 @@ class GitHubFixture:
 
 
 class ReleasePromotion(unittest.TestCase):
-    def prepare_fixture(self, root, version="0.1.0-alpha.1", schema=1):
+    def prepare_fixture(self, root, version="0.1.0-alpha.1", schema=1, legacy_menu=False):
         repo, incoming = root / "checkout", root / "incoming"
         for folder in (repo, incoming):
             folder.mkdir()
@@ -214,6 +214,8 @@ class ReleasePromotion(unittest.TestCase):
                           for name, source in distribution.DEPLOY_FILES.items()})
         if schema >= 4:
             files[installer.TEMPLATE] = b"v=@GOLDENHOOP_VERSION@\n@GOLDENHOOP_INSTALLER_DIGESTS@\n"
+            if not legacy_menu:
+                files[installer.TEMPLATE] = b"# installer-menu-contract: 2\n" + files[installer.TEMPLATE]
             files.update({path: (path + "\n").encode() for path in installer.OVERLAP_SOURCES})
         specs = release.package_specs(schema)
         for assets, _ in specs.values():
@@ -302,7 +304,8 @@ class ReleasePromotion(unittest.TestCase):
             receipt["distribution_sha256"] = release.disk_sha(root / distribution.RECEIPT)
             index["artifacts"][distribution.ARTIFACT] = {"id": 555, "sha256": "5" * 64}
         if schema >= 4:
-            receipt["installer"] = synthetic_installer(incoming, revision, version, files[installer.TEMPLATE], packages)
+            route = [3, 5, 1, 1, 1] if legacy_menu else [7, 1, 1, 1]
+            receipt["installer"] = synthetic_installer(incoming, revision, version, files[installer.TEMPLATE], packages, route)
             index["artifacts"][installer.ARTIFACT] = {"id": 556, "sha256": "6" * 64}
         path = incoming / release.STAGE_ZIP
         with zipfile.ZipFile(path, "w") as archive:
@@ -328,6 +331,8 @@ class ReleasePromotion(unittest.TestCase):
                                        ("desktop_cold_install","commands_only",{**proof["desktop_cold_install"]["commands_only"], "desktop_http_status":401}),
                                        ("desktop_cold_install","commands_only",{**proof["desktop_cold_install"]["commands_only"], "anonymous_http_status":200}),
                                        ("local_and_cluster","namespace_uid",str(UUID(int=8))),
+                                       ("local_and_cluster","menu",[3,5,1,1,1]),
+                                       ("local_and_cluster","menu",[7,True,1,1]),
                                        ("local_and_cluster","during",{}),
                                        ("local_and_cluster","during",{**proof["local_and_cluster"]["during"], "output":"coexist-ok stale"}),
                                        ("offline_cold_install","initial_images",1)]:
@@ -363,6 +368,21 @@ class ReleasePromotion(unittest.TestCase):
             snapshot(source / installer.PROOF, proof)
             with self.assertRaisesRegex(ValueError, "offline member differs"):
                 installer.verify(*args)
+
+    def test_historical_installer_uses_its_original_menu_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            version = "0.1.0-alpha.2"
+            repo, incoming, index = self.prepare_fixture(Path(directory), version, schema=4, legacy_menu=True)
+            source = incoming / installer.ARTIFACT
+            args = [incoming, source, version, index["source_commit"], "71", 2, repo]
+            proof = installer.verify(*args)
+            proof["local_and_cluster"]["menu"] = [7,1,1,1]
+            snapshot(source / installer.PROOF, proof)
+            with self.assertRaisesRegex(ValueError, "not observed together"):
+                installer.verify(*args)
+        for marker in (b"# installer-menu-contract: 3", b"# installer-menu-contract: 2\n# installer-menu-contract: 2"):
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "unknown or ambiguous"):
+                installer.combined_menu_path(marker)
 
     def test_distribution_binds_the_exact_cold_install_to_promotion(self):
         with tempfile.TemporaryDirectory(prefix="gh-distribution-contract-") as folder:
@@ -552,7 +572,7 @@ class ReleasePromotion(unittest.TestCase):
             self.assertEqual(api.writes, ["POST git/refs", "POST releases", "upload", "PATCH releases/113"])
 
 
-def synthetic_installer(incoming, revision, version, template, packages):
+def synthetic_installer(incoming, revision, version, template, packages, route):
     """Software-only shapes for exercising the signed release manifest boundaries."""
     folder = incoming / installer.ARTIFACT
     folder.mkdir()
@@ -619,7 +639,7 @@ def synthetic_installer(incoming, revision, version, template, packages):
                    "command":"goldenhoop-offline-ok","cleanup":"complete","archive_sha256":public[offline]},
               "combined":{"local_smoke":"passed","cleanup":"complete","runtime":"runsc","command":"both-gvisor-ok",
                    "installation_id":instance,"sandbox_id":sandbox},
-              "local_and_cluster":{"menu":[3,5,1,1,1],"local_before":observation,"local_after":observation,
+              "local_and_cluster":{"menu":route,"local_before":observation,"local_after":observation,
                    "during":during,"local_sandbox_id":local_sid,"local_command":"coexist-ok","local_cleanup":"complete","cluster_installation":instance,
                    "namespace_uid":ns,"plan_sha256":"d"*64,"report_sha256":release.disk_sha(folder / installer.CLUSTER)}}
     snapshot(folder / installer.PROOF, report)

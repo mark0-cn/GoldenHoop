@@ -11,16 +11,21 @@ bash goldenhoop-install.sh --check
 sudo bash goldenhoop-install.sh
 ```
 
-The first command inventories the host. The second displays a numbered menu. Read the target and ports; enter `1` to approve the plan. For a disconnected host, also copy the matching `goldenhoop-offline-linux-amd64-<version>.tar.gz`, select `4`, enter its path, then choose the installation. The archive contains GoldenHoop assets. Provision the OS, Docker/runsc, or your existing cluster and databases separately.
+The first command inventories the host. The second opens the main menu. Choose where to install, review the target and ports, then enter `1` to approve the plan.
+
+For an offline install, copy `goldenhoop-offline-linux-amd64-<version>.tar.gz` from the same release. Select `4` and enter the archive path. When the main menu returns, choose the deployment you need: for example, `6` for an existing cluster. The archive supplies GoldenHoop assets; the OS, runtimes, cluster and databases must already be in place for the selected deployment.
 
 | Task | Menu | Requirements and result |
 | --- | --- | --- |
 | Hibernate a desktop and resume the same programs | `1` | Native Firecracker, KVM, systemd 254+ and cgroup v2. The API listens on 127.0.0.1:17892. |
 | Run isolated commands with Docker | `2` | Docker Engine, Compose v2 and a registered runsc runtime. The API listens on 127.0.0.1:18080. |
+| [Use an existing Kubernetes cluster](#connect-an-existing-cluster) | `6` | Choose a backend, then the role to install. No local sandbox service is installed. |
+| [Run a local service alongside an existing cluster](#install-on-a-host-and-a-cluster) | `7` | Choose the local service first, then the cluster backend and role. Each installation has its own endpoint, credentials and storage. |
 | Use both runtimes on one host | `3 → 2` | One API, worker and SQLite database. Choose a profile per sandbox. Only the native Firecracker desktop can hibernate. |
 | Run native Firecracker commands without serving a desktop | `3 → 6` | Requires KVM and uses the desktop installation's port. Choose one of the two modes. |
 | Run trusted local development code | `3 → 7` | Explicitly enables local-runc-dev. The normal installer stops if runsc is missing. |
-| Use an existing Kubernetes cluster, optionally alongside a local service | `3 → 3` or `3 → 5` | Choose one backend per cluster installation. A local and a cluster instance use separate endpoints, stores and credentials. |
+
+If your release’s main menu ends at `5`, look under **Advanced** (`3`): choose `3 → 3` for a cluster or `3 → 5` for local and cluster together. These paths still work in installers with main-menu choices `6` and `7`.
 
 ## Restart an existing installation
 
@@ -42,7 +47,7 @@ With the matching SDK version, call `client.create_workspace_desktop(key)` in Py
 
 ## Install on a host and a cluster
 
-Choose `3 → 5` to keep two independent installations: one on this Linux host and one using an existing Kubernetes cluster. The next number selects **only the local service**:
+Choose `7` from the main menu to keep two independent installations: one on this Linux host and one using an existing Kubernetes cluster. The next number selects **only the local service**:
 
 | Local choice | What starts on this host | Requirements |
 | --- | --- | --- |
@@ -51,13 +56,13 @@ Choose `3 → 5` to keep two independent installations: one on this Linux host a
 | `3` Both runtimes | One local API at `127.0.0.1:17892` for Docker/gVisor and native Firecracker | Both sets of prerequisites above |
 | `4` Firecracker commands | The native API at `127.0.0.1:17892`, without a desktop viewer | Same KVM host as choice 2; Docker is not required for this local service |
 
-For example, to run native commands locally and use Kata in Kubernetes, choose `3 → 5 → 4`, then **cluster backend 2**. If you only want the local command service, choose `3 → 6` instead. The cluster side has its own endpoint, credentials and metadata. Give its API a different free port if it shares a host with the local API.
+For example, to run native commands locally and use Kata in Kubernetes, choose `7 → 4` (local Firecracker commands), then `2` (Kata) in the cluster backend menu. If you only want the local command service, choose `3 → 6` instead. The cluster side has its own endpoint, credentials and metadata. Give its API a different free port if it shares a host with the local API.
 
 <a name="connect-an-existing-cluster"></a>
 
 ## Choose the cluster backend and role
 
-For a cluster alone start at `3 → 3`; with a local installation, continue from the previous menu. The backend numbers are **1 gVisor, 2 Kata, 3 Firecracker**. Pick one per cluster installation. gVisor and Kata require prepared nodes and the corresponding RuntimeClass. Firecracker uses a registered KVM node pool and runs command sandboxes; it does not expose the hibernating desktop.
+For a cluster alone, start at `6` in the main menu; with a local installation, continue from the previous menu. The backend numbers are **1 gVisor, 2 Kata, 3 Firecracker**. Pick one per cluster installation. gVisor and Kata require prepared nodes and the corresponding RuntimeClass. Firecracker uses a registered KVM node pool and runs command sandboxes; it does not expose the hibernating desktop.
 
 Next choose **what to install**. The role numbers stay the same for every backend; Firecracker has no role 2.
 

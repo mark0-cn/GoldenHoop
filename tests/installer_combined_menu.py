@@ -60,7 +60,8 @@ def menu(a):
         f.write(a.context)
     line = sudo("bash", "-ec", "shopt -s nullglob; for f in /var/lib/goldenhoop-installer/cluster-plans/plan.????????/cluster/receipt.json; do echo \"$f\"; done")
     before = set(line.splitlines())
-    keys = [4, archives[0], 3, 5, 1, 1, 1, config, a.context, a.namespace, scope, 1, 0]
+    route = [7, 1, 1, 1]  # Combined installation, local Docker, cluster gVisor, administrative scope.
+    keys = [4, archives[0], *route, config, a.context, a.namespace, scope, 1, 0]
     assert all("\n" not in str(k) for k in keys)
     subprocess.run(["sudo", "-n", "bash", str(entry)], input="".join(f"{k}\n" for k in keys),
                    text=True, check=True, timeout=500)
@@ -73,7 +74,7 @@ def menu(a):
     receipt = json.loads((a.output / "receipt.json").read_bytes())
     assert receipt["namespace_uid"] == spec["namespaceUid"] and receipt["installation_id"] == spec["installationId"]
     original = live()
-    observation.write_text(json.dumps({"menu":[3, 5, 1, 1, 1], "local_before":original,
+    observation.write_text(json.dumps({"menu":route, "local_before":original,
         "cluster_installation":receipt["installation_id"], "namespace_uid":receipt["namespace_uid"],
         "plan_sha256":receipt["plan_sha256"]}), encoding="utf-8")
 
