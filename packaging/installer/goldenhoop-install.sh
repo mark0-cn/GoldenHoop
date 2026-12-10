@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# installer-menu-contract: 2
 # Rendered with the version and dependency hashes of a single accepted candidate.
 set -euo pipefail
 umask 077
@@ -241,8 +242,13 @@ cluster_install() {
     say "计划将保存在 $folder。预览期间不会写入集群。"
     python3 -I "$scratch/kube/bin/goldenhoop-cluster.py" "${args[@]}" --output "$folder/cluster" --plan-only
     plan_id=$(python3 -I -c 'import hashlib,json,sys; print(hashlib.sha256(json.dumps(json.load(open(sys.argv[1])),sort_keys=True,separators=(",",":"),ensure_ascii=True).encode("ascii")).hexdigest())' "$folder/cluster/plan.json")
-    printf '本机：%s；集群：%s / %s，后端：%s，角色：%s。\n' "$local_mode" "$context" "$ns" "$backend" "$role"
-    say '确认后先安装所选本机服务，再复核并应用上述集群计划。集群失败时保留已安装的本机实例。'
+    if [[ $local_mode != none ]]; then printf '本机：%s。\n' "$local_mode"; fi
+    printf '集群：%s / %s，后端：%s，角色：%s。\n' "$context" "$ns" "$backend" "$role"
+    if [[ $local_mode == none ]]; then
+        say '确认后仅应用上述集群计划，不安装本机沙箱服务。'
+    else
+        say '确认后先安装所选本机服务，再复核并应用上述集群计划。集群失败时保留已安装的本机实例。'
+    fi
     confirm || return 0
     case $local_mode in
       docker) docker_install approved;; desktop) desktop_install no approved;;
@@ -307,6 +313,8 @@ while :; do
     say '3  高级部署：双运行时、已有 Kubernetes 或管理现有安装'
     say '4  离线包：从同一 Release 的本机制品安装'
     say '5  只检查环境'
+    say '6  部署到已有 Kubernetes 集群：请先准备好目标集群'
+    say '7  单机 + Kubernetes 集群：本机和已有集群各运行一个独立实例'
     say '0  退出'
     ask '请输入编号：'
     case $REPLY in
@@ -314,6 +322,7 @@ while :; do
       4) ask "离线包路径（goldenhoop-offline-linux-amd64-$version.tar.gz）："
          [[ -f $REPLY && -r $REPLY ]] || fail '离线包不存在或不可读。'
          offline=$(realpath -e -- "$REPLY"); say '已切换为离线模式；请选择要部署的服务。';;
-      5) environment;; 0) exit;; *) say '请输入 0 到 5 之间的编号。';;
+      5) environment;; 6) cluster_install;; 7) combined;;
+      0) exit;; *) say '请输入 0 到 7 之间的编号。';;
     esac
 done

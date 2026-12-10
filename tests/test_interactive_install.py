@@ -2,6 +2,7 @@
 import hashlib
 import io
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -70,10 +71,14 @@ class InstallerEntry(unittest.TestCase):
     @unittest.skipUnless(BASH, "requires Bash")
     def test_cancel_mixed_install_before_fetch_or_platform_check(self):
         command = [BASH, str(self.entry)]
-        result = subprocess.run(command, input=b"3\n5\n0\n0\n", capture_output=True, timeout=15)
+        result = subprocess.run(command, input=b"?\n3\n5\n0\n0\n", cwd=self.root, capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("同时部署".encode(), result.stderr)
         self.assertIn(b"0.1.0-beta.3", result.stdout)
+        menu = result.stdout.decode().split("高级部署\n", 1)[0]
+        self.assertRegex(menu, r"(?m)^6\s+[^\n]*(?:Kubernetes|集群)")
+        self.assertRegex(menu, r"(?m)^7\s+[^\n]*(?:单机|本机)[^\n]*(?:Kubernetes|集群)")
+        self.assertIn("0 到 7", menu)
         self.assertNotIn(b"@", self.entry.read_bytes().split(b"readonly version=", 1)[1].splitlines()[0])
 
     @unittest.skipUnless(BASH, "requires Bash")
@@ -96,7 +101,13 @@ linux_host() { :; }
 require_kvm() { :; }
 need() { echo "NEED:$1"; }
 docker_check() { :; }
-fetch_assets() { echo "FETCH:$*"; }
+fetch_assets() {
+    echo "FETCH:$*"
+    if [[ -z $offline ]]; then echo SOURCE:online
+    elif [[ $offline -ef "$PWD/offline.tar.gz" ]]; then echo SOURCE:offline
+    else exit 83; fi
+}
+activate_cluster() { echo "unexpected service activation" >&2; exit 84; }
 stat() { [[ $3 == -- && $4 == "$PWD/plans"* ]] || exit 79; echo 0:700; }
 tar() { :; }
 python3() {
@@ -124,6 +135,56 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
         run = subprocess.run([BASH, str(driver)], cwd=self.root, input="".join(f"{k}\n" for k in keys).encode(),
                              capture_output=True, timeout=15)
         return subprocess.CompletedProcess(run.args, run.returncode, run.stdout.decode(), run.stderr.decode())
+
+    @unittest.skipUnless(BASH, "requires Bash")
+    def test_main_cluster_shortcuts_use_the_same_online_and_offline_install_plans(self):
+        data = self.root / self.name
+        data.write_bytes(self.content)
+        create_offline(self.archive, {self.name: data}, self.pins)
+        for direct, legacy, local in [(6, 3, []), (7, 5, [1])]:
+            for source in ("online", "offline"):
+                with self.subTest(direct=direct, source=source):
+                    prefix = [4, self.archive.name] if source == "offline" else []
+                    steps = [*local, 1, 1, "TEST_CONFIG", "selected-ctx", "selected-ns", "", 1, 0]
+                    effects = []
+                    for route in ([direct], [3, legacy]):
+                        run = self.routed([*prefix, *route, *steps])
+                        self.assertEqual(run.returncode, 0, run.stderr)
+                        self.assertEqual(run.stderr.count("确认执行以上计划"), 1)
+                        lines = run.stdout.splitlines()
+                        self.assertEqual([s for s in lines if s.startswith("SOURCE:")],
+                                         [f"SOURCE:{source}"] * (2 if local else 1))
+                        self.assertEqual([s for s in lines if s.startswith("INSTALL:")],
+                                         ["INSTALL:docker isolated"] if local else [])
+                        preview, apply = [s for s in lines if s.startswith("CLUSTER:")]
+                        self.assertIn("--backend gvisor --role scope", preview)
+                        self.assertIn("--context selected-ctx --namespace selected-ns", preview)
+                        self.assertTrue(preview.endswith(" --plan-only"), preview)
+                        self.assertEqual(apply, preview.removesuffix("--plan-only") + "--confirm-plan " + "0" * 63 + "1")
+                        # Only the per-invocation plan directory should differ between aliases.
+                        effects.append([re.sub(r"/plan\.[^/]+/cluster", "/PLAN/cluster", s) for s in lines
+                                        if s.startswith(("FETCH:", "CLUSTER:", "INSTALL:"))])
+                    self.assertEqual(*effects)
+
+    @unittest.skipUnless(BASH, "requires Bash")
+    def test_main_cluster_shortcuts_return_cancel_or_exit_without_applying(self):
+        # A trailing exit must end input processing; keys after it must never reach a submenu.
+        for route, tail, prompt, previewed in [
+            ([6], [0], "集群后端", False),
+            ([7], [0], "本机选择", False),
+            ([7, 1], [1, 0], "集群组件", False),
+            ([6], [1, 1, "TEST_CONFIG", "ctx", "ns", "", 0], "确认执行以上计划", True),
+            ([7, 1], [1, 1, "TEST_CONFIG", "ctx", "ns", "", 0], "确认执行以上计划", True),
+        ]:
+            with self.subTest(route=route, tail=tail):
+                run = self.routed([*route, *tail, 0, 7, 9])
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn(prompt, run.stderr)
+                self.assertEqual(run.stderr.count("请输入编号"), 2)
+                self.assertEqual("--plan-only" in run.stdout, previewed)
+                self.assertEqual("FETCH:" in run.stdout, previewed)
+                self.assertNotIn("INSTALL:", run.stdout)
+                self.assertNotIn("--confirm-plan", run.stdout)
 
     @unittest.skipUnless(BASH, "requires Bash")
     def test_combined_choices_dispatch_to_the_selected_installer_after_one_confirmation(self):

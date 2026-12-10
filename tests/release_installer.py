@@ -58,6 +58,15 @@ def render(template, version, digests):
     return template
 
 
+def combined_menu_path(template):
+    # Select the evidence contract from the verified revision, never the submitted receipt.
+    markers = [line for line in template.splitlines() if line.startswith(b"# installer-menu-contract")]
+    if not markers:  # First installer release format: advanced > combined.
+        return [3, 5, 1, 1, 1]
+    require(markers == [b"# installer-menu-contract: 2"], "unknown or ambiguous installer menu contract")
+    return [7, 1, 1, 1]
+
+
 def regular(path, limit=MAX):
     require(not path.is_symlink() and path.is_file() and 0 < path.stat().st_size <= limit, f"invalid file: {path.name}")
     return path
@@ -144,7 +153,7 @@ def verify(root, output, version, revision, run_id, attempt, repo, expected=None
     require(combined["local_smoke"] == "passed" and combined["cleanup"] == "complete" and combined["runtime"] == "runsc"
             and combined["command"] == "both-gvisor-ok" and UUID(combined["installation_id"]).int
             and UUID(combined["sandbox_id"]).int, "missing local dual-runtime installation proof")
-    # This second run used the actual advanced menu before the original public
+    # This second run used the actual installer menu before the original public
     # gVisor workload; merely applying its administrative scope is insufficient.
     from m6_stage_report import verify_kube
     raw = regular(output / CLUSTER, 8 * 1024**2)
@@ -154,7 +163,8 @@ def verify(root, output, version, revision, run_id, attempt, repo, expected=None
             "combined workload drivers differ from the verified checkout")
     simultaneous = proof["local_and_cluster"]
     require(disk_sha(raw) == simultaneous["report_sha256"] and observed["source_commit"] == revision
-            and observed["result"] == "passed" and simultaneous["menu"] == [3, 5, 1, 1, 1]
+            and observed["result"] == "passed" and simultaneous["menu"] == combined_menu_path(template)
+            and all(type(n) is int for n in simultaneous["menu"])
             and simultaneous["local_before"] == simultaneous["local_after"]
             and re.fullmatch("[0-9a-f]{64}", simultaneous["local_after"]["container_id"])
             and simultaneous["local_after"]["started_at"] and UUID(simultaneous["local_sandbox_id"]).int
