@@ -106,6 +106,15 @@ PY
     fi
 }
 need() { command -v "$1" >/dev/null || fail "缺少 $1。$2"; }
+find_kubectl() {
+    command -v kubectl >/dev/null && return
+    local bin=/var/lib/goldenhoop-installer/k3s
+    if [[ -f $bin/kubectl && ! -L $bin && ! -L $bin/kubectl &&
+          $(stat -c '%u:%a' -- "$bin" "$bin/kubectl") == $'0:700\n0:700' ]]; then
+        export PATH="$bin:$PATH"
+    fi
+    command -v kubectl >/dev/null
+}
 linux_host() {
     [[ $(uname -s)/$(uname -m) == Linux/x86_64 ]] || fail '服务端需要 Linux x86-64。Windows 可用 Edge 或 SDK 接入。'
     [[ $EUID == 0 ]] || fail '部署需要 sudo；仅检查环境可用普通用户。'
@@ -177,7 +186,7 @@ mode_checks() {
         printf '  6 → 1 新建 K3s：%s\n' "$got"
     else say "  6 → 1 新建 K3s：需要人工处理。$got"; fi
     home=$(getent passwd "${SUDO_USER:-$(id -un)}" | cut -d: -f6)
-    if command -v kubectl >/dev/null; then
+    if find_kubectl; then
         for path in "${KUBECONFIG:-}" "$home/.kube/config" /etc/kubernetes/admin.conf /etc/rancher/k3s/k3s.yaml \
             /var/lib/goldenhoop-installer/k3s/installation-kubeconfig.json; do
             if [[ $path == /* && -f $path && -r $path ]]; then
@@ -402,7 +411,7 @@ cluster_online() {
     [[ -z $offline ]] || fail '完整集群部署会联网准备依赖；断网且已准备集群时仍可选择单角色路径。'
     cluster_bootstrap_helpers
     if [[ $mode == existing ]]; then
-        need kubectl '接入已有集群需要 kubectl。'
+        find_kubectl || fail '接入已有集群需要 kubectl 或向导已安装的 K3s 客户端。'
         select_cluster || return 0
         kubectl --kubeconfig "$config" --context "$context" --request-timeout=20s get nodes
         node=$(hostname | tr '[:upper:]' '[:lower:]')

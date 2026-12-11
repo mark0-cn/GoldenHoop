@@ -28,6 +28,7 @@ GVISOR_SHA512 = (
 )
 GVISOR_URL = f"https://storage.googleapis.com/gvisor/releases/release/{GVISOR_RELEASE}/x86_64/gvisor.tar.bz2"
 GVISOR_DIR = ROOT / f"gvisor-{GVISOR_RELEASE}"
+PENDING_RUNSC = ROOT / "docker-runsc-pending.json"
 
 
 class Refused(RuntimeError):
@@ -213,6 +214,28 @@ def docker_config():
     return raw, stat.S_IMODE(info.st_mode), config
 
 
+def config_hash(raw):
+    return hashlib.sha256(raw).hexdigest() if raw is not None else None
+
+
+def runsc_pending(raw, config):
+    if not os.path.lexists(PENDING_RUNSC):
+        return None
+    protected(ROOT, directory=True)
+    require(stat.S_IMODE(protected(PENDING_RUNSC).st_mode) == 0o600, "Docker 续跑收据权限不符。")
+    pending = json.loads(PENDING_RUNSC.read_bytes())
+    require(set(pending) == {"format", "before", "target", "mode"} and pending["format"] == 1 and
+            (pending["before"] is None or re.fullmatch(r"[a-f0-9]{64}", pending["before"])) and
+            re.fullmatch(r"[a-f0-9]{64}", pending["target"]) and pending["mode"] & 0o022 == 0,
+            "Docker 续跑收据无效。")
+    current = config_hash(raw)
+    require(current in (pending["before"], pending["target"]), "Docker 配置在未完成的安装后已改变，请检查该收据。")
+    if current == pending["target"]:
+        require(config.get("runtimes", {}).get("runsc") == {"path": str(GVISOR_DIR / "runsc")},
+                "未生效的 runsc 不是本向导的配置。")
+    return pending
+
+
 def port_available(port):
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -258,26 +281,68 @@ def docker_plan(offline):
     config = None
     if update:
         raw, _, current = docker_config()
-        config = hashlib.sha256(raw).hexdigest() if raw is not None else None
+        config = config_hash(raw)
+        pending = runsc_pending(raw, current)
         if active:
             dockerd_pid(service["MainPID"])
-            require("runsc" not in current.get("runtimes", {}), "配置中的 runsc 尚未生效；请检查原 Docker 服务。")
+            require("runsc" not in current.get("runtimes", {}) or pending and pending["target"] == config,
+                    "配置中的 runsc 尚未生效；请检查原 Docker 服务。")
         if not os.path.lexists(GVISOR_DIR) and "runsc" not in current.get("runtimes", {}):
             require(not offline, "离线安装需要提前在 Docker 注册 gVisor（runsc）。")
     plan = {"packages": packages, "start_docker": not active, "ensure_runsc": update,
             "docker_pid": service["MainPID"], "daemon_json": config}
+    if update and pending:
+        plan["resume_runsc"] = pending["target"]
     return plan
 
 
-def register_runsc():
-    if "runsc" in runtime_map():
+def rollback_runsc(pending, pid):
+    if config_hash(docker_config()[0]) != pending["target"] or unit("docker.service")["MainPID"] != pid:
         return
+    old = pending["before"]
+    if old is None:
+        DOCKER_CONFIG.unlink()
+    else:
+        backup = ROOT / f"docker-daemon.{old}.json"
+        protected(backup)
+        require(digest_file(backup) == old, "Docker 配置备份与原摘要不符。")
+        atomic(DOCKER_CONFIG, backup.read_bytes(), pending["mode"])
+    run(["systemctl", "reload", "docker.service"])
+    PENDING_RUNSC.unlink()
+
+
+def reload_runsc(pending, pid):
+    try:
+        run(["systemctl", "reload", "docker.service"])
+        for _ in range(25):
+            require(unit("docker.service")["MainPID"] == pid, "Docker 进程在配置期间改变。")
+            if runtime_map().get("runsc", {}).get("path") == str(GVISOR_DIR / "runsc"):
+                require(config_hash(docker_config()[0]) == pending["target"], "Docker 配置在 reload 期间改变。")
+                PENDING_RUNSC.unlink()
+                return
+            time.sleep(1)
+        raise Refused("Docker reload 后仍未读到受验的 runsc 路径。")
+    except (OSError, ValueError, Refused):
+        rollback_runsc(pending, pid)
+        raise
+
+
+def register_runsc():
     raw, mode, config = docker_config()
+    pending = runsc_pending(raw, config)
+    if "runsc" in runtime_map():
+        if pending and pending["target"] == config_hash(raw):
+            require(runtime_map()["runsc"].get("path") == str(GVISOR_DIR / "runsc"), "现有 runsc 与续跑收据不一致。")
+            PENDING_RUNSC.unlink()
+        return
+    install_gvisor()
+    pid = unit("docker.service")["MainPID"]
+    daemon = dockerd_pid(pid)
+    if pending and pending["target"] == config_hash(raw):
+        reload_runsc(pending, pid)
+        return
     runtimes = config.setdefault("runtimes", {})
     require("runsc" not in runtimes, "Docker 配置已经包含未生效的 runsc。")
-    install_gvisor()
-    before = unit("docker.service")["MainPID"]
-    daemon = dockerd_pid(before)
     runtimes["runsc"] = {"path": str(GVISOR_DIR / "runsc")}
     staged = (json.dumps(config, indent=2, sort_keys=True) + "\n").encode()
     DOCKER_CONFIG.parent.mkdir(mode=0o755, exist_ok=True)
@@ -286,29 +351,21 @@ def register_runsc():
         file.write(staged)
         file.flush()
         run([daemon, "--validate", "--config-file", file.name])
-    require(docker_config()[0] == raw and unit("docker.service")["MainPID"] == before,
+    require(docker_config()[0] == raw and unit("docker.service")["MainPID"] == pid,
             "Docker 进程或配置已改变，保留现有服务。")
+    old = config_hash(raw)
     if raw is not None:
-        backup = ROOT / ("docker-daemon." + hashlib.sha256(raw).hexdigest() + ".json")
+        backup = ROOT / f"docker-daemon.{old}.json"
         if not os.path.lexists(backup):
             atomic(backup, raw)
+        protected(backup)
+        require(digest_file(backup) == old, "原 Docker 配置备份摘要不符。")
+    receipt = {"format": 1, "before": old, "target": config_hash(staged), "mode": mode}
+    require(not pending or pending == receipt, "Docker 续跑收据与重新计算的配置不同。")
+    if not pending:
+        atomic(PENDING_RUNSC, json.dumps(receipt, sort_keys=True).encode())
     atomic(DOCKER_CONFIG, staged, mode)
-    try:
-        run(["systemctl", "reload", "docker.service"])
-        for _ in range(25):
-            require(unit("docker.service")["MainPID"] == before, "Docker 进程在配置期间改变。")
-            if runtime_map().get("runsc", {}).get("path") == str(GVISOR_DIR / "runsc"):
-                return
-            time.sleep(1)
-        raise Refused("Docker reload 后仍未读到受验的 runsc 路径。")
-    except (OSError, ValueError, Refused):
-        if docker_config()[0] == staged:
-            if raw is None:
-                DOCKER_CONFIG.unlink()
-            else:
-                atomic(DOCKER_CONFIG, raw, mode)
-            run(["systemctl", "reload", "docker.service"], check=False)
-        raise
+    reload_runsc(receipt, pid)
 
 
 def docker_action(args):
@@ -319,7 +376,7 @@ def docker_action(args):
             install_packages(saved["packages"])
             if saved["start_docker"]:
                 run(["systemctl", "start", "docker.service"], timeout=90)
-            if "runsc" not in runtime_map():
+            if "runsc" not in runtime_map() or os.path.lexists(PENDING_RUNSC):
                 require(not args.offline or GVISOR_DIR.exists(), "离线安装未准备 gVisor。")
                 register_runsc()
             local_docker("compose", "version")
@@ -337,7 +394,10 @@ def docker_action(args):
     if plan["start_docker"]:
         print("将启动本机 docker.service。")
     if plan["ensure_runsc"]:
-        print(f"缺少已生效的 runsc 时，准备 gVisor {GVISOR_RELEASE}，仅增加 {DOCKER_CONFIG} 中的 runsc 并 reload Docker。")
+        if plan.get("resume_runsc"):
+            print("确认后继续本向导已记录的 runsc 注册，并在同一 Docker 进程上完成 reload。")
+        else:
+            print(f"缺少已生效的 runsc 时，准备 gVisor {GVISOR_RELEASE}，仅增加 {DOCKER_CONFIG} 中的 runsc 并 reload Docker。")
 
 
 def main():

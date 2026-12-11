@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import shutil
 import subprocess
 import tempfile
@@ -100,6 +101,59 @@ def cold_docker():
     assert output("systemctl", "show", "docker.service", "-p", "LoadState", "--value") == "not-found"
 
 
+def interrupt_docker_reload(assets):
+    # Interpose an owned systemd drop-in on the disposable VM. The installer
+    # writes its real configuration and hits ExecReload before we stop it.
+    name = uuid4().hex[:10]
+    marker = Path(f"/run/gh-reload-{name}")
+    folder = Path("/etc/systemd/system/docker.service.d")
+    directory_created = not folder.exists()
+    folder.mkdir(exist_ok=True)
+    config = folder / f"99-goldenhoop-contract-{name}.conf"
+    snapshot = set(Path("/var/tmp").glob("goldenhoop-wizard.*"))
+    proc = None
+    with config.open("x") as file:
+        file.write(f"[Service]\nExecReload=\nExecReload=/bin/sh -c 'touch {marker}; sleep 8'\n")
+    try:
+        run("systemctl", "daemon-reload")
+        proc = subprocess.Popen(["bash", assets / "goldenhoop-install.sh", "--cached-release", assets],
+                                stdin=subprocess.PIPE, start_new_session=True)
+        proc.stdin.write(b"2\n1\n0\n")
+        proc.stdin.close()
+        until = time.monotonic() + 800
+        while not marker.is_file() and proc.poll() is None and time.monotonic() < until:
+            time.sleep(.1)
+        assert proc.poll() is None and marker.is_file(), "did not reach the interrupted reload"
+        os.killpg(proc.pid, signal.SIGKILL)
+        assert proc.wait(timeout=20) == -signal.SIGKILL
+        pid = output("systemctl", "show", "docker.service", "-p", "MainPID", "--value")
+        assert pid.isdigit() and int(pid) > 1
+        raw = Path("/etc/docker/daemon.json").read_bytes()
+        pending = json.loads((ROOT / "docker-runsc-pending.json").read_bytes())
+        assert pending["target"] == hashlib.sha256(raw).hexdigest()
+        assert "runsc" not in json.loads(output("docker", "info", "--format", "{{json .Runtimes}}"))
+        return pid
+    finally:
+        if proc and proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=20)
+        config.unlink()
+        marker.unlink(missing_ok=True)
+        if directory_created:
+            folder.rmdir()
+        until = time.monotonic() + 20
+        while "docker.service" in output("systemctl", "list-jobs", "--no-legend"):
+            assert time.monotonic() < until, "interposed reload did not end"
+            time.sleep(.25)
+        run("systemctl", "daemon-reload")
+        created = set(Path("/var/tmp").glob("goldenhoop-wizard.*")) - snapshot
+        assert len(created) <= 1
+        for path in created:
+            assert re.fullmatch(r"goldenhoop-wizard\.[a-zA-Z0-9]{8}", path.name) and path.resolve() == path
+            assert path.stat().st_uid == 0 and path.stat().st_mode & 0o777 == 0o700
+            shutil.rmtree(path)
+
+
 def docker_contract(assets):
     before = output("systemctl", "--version").splitlines()[0]
     distro = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)
@@ -114,10 +168,12 @@ def docker_contract(assets):
     menu(assets, [2, 0, 0])
     assert not shutil.which("docker"), "cancel started installation"
     try:
+        pid_before_reload = interrupt_docker_reload(assets)
         menu(assets, [2, 1, 0])
         assert output("docker", "compose", "version")
         assert "2 普通沙箱：可用" in output("bash", assets / "goldenhoop-install.sh", "--check")
         daemon = output("systemctl", "show", "docker.service", "-p", "MainPID", "--value")
+        assert daemon == pid_before_reload and not (ROOT / "docker-runsc-pending.json").exists()
         receipt = json.loads((ROOT / "docker/receipt").read_bytes())
         credentials = hashlib.sha256((ROOT / "docker/.env").read_bytes()).hexdigest()
         health = json.loads(compose("exec", "-T", "api", "goldenhoop", "doctor", "--limit", "1"))["health"]
@@ -142,6 +198,7 @@ def docker_contract(assets):
                                   "local-gvisor", image)
         assert not output("docker", "ps", "-aq", "--filter", f"label=dev.goldenhoop.sandbox={sandbox}")
         return {"ubuntu": version, "systemd": before, "docker_initially_absent": True, "runtime": "runsc", "installation_preserved": True,
+                "reload_interruption_recovered_with_same_pid": True,
                 "sandbox": sandbox, "container": ident, "workload": "passed", "cleanup": "complete"}
     finally:
         if (ROOT / "docker/receipt").is_file():

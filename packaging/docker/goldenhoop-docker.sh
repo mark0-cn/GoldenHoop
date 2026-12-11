@@ -192,6 +192,9 @@ managed_smoke() (
   set -euo pipefail
   umask 077
   managed_env
+  private_dir /var/lib/goldenhoop-installer
+  exec 9</var/lib/goldenhoop-installer
+  flock -n 9 || die '另一个安装或维护操作正在进行'
   cd /var/lib/goldenhoop-installer/docker
   verify_files "$2"
   local profile image tag result sandbox='' proof observed stopped

@@ -664,8 +664,12 @@ def install_service(kube, config, plan, state, source, assets, owner):
     else:
         require(plan["node_receipt"] == node, "已有集群的节点或 PID 设置发生变化。")
     name = "goldenhoop-" + owner
+    schedule = plan.get("runtime_scheduling", {})
+    selector = {**schedule.get("nodeSelector", {}), "kubernetes.io/hostname": node["hostname"]}
     rt = resource("node.k8s.io/v1", "RuntimeClass", name, owner, handler="runsc-loopback",
-                  scheduling={"nodeSelector": {"kubernetes.io/hostname": node["hostname"]}})
+                  scheduling={**schedule, "nodeSelector": selector})
+    if plan.get("runtime_overhead") is not None:
+        rt["overhead"] = plan["runtime_overhead"]
     cls_uid = create(kube, rt)["metadata"]["uid"]
     create_crd(kube, operator)
     after = [K3S_UNIT] if plan["mode"] == "k3s" else []
@@ -755,10 +759,14 @@ def existing_plan(args):
     meta = cls["metadata"]
     require(cls["handler"] == "runsc-loopback" and not meta.get("deletionTimestamp"),
             "请选择已准备的 runsc-loopback RuntimeClass。")
+    schedule = cls.get("scheduling") or {}
+    labels = kube.get("node", args.node)["metadata"]["labels"]
+    require(all(labels.get(k) == v for k, v in schedule.get("nodeSelector", {}).items()),
+            "目标节点不在所选 RuntimeClass 的调度范围。")
     Runtime("existing", args.cri_socket).check()
     return {"kubeconfig": str(config), "kubeconfig_sha256": digest_file(config), "context": args.context,
             "kubectl": executable, "identity": identity, "node_receipt": node, "runtime_class_uid": meta["uid"],
-            "runtime_class": args.runtime_class}
+            "runtime_class": args.runtime_class, "runtime_scheduling": schedule, "runtime_overhead": cls.get("overhead")}
 
 
 def read_plan(args):
