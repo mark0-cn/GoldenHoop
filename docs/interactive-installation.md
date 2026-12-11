@@ -30,6 +30,10 @@ Download `goldenhoop-install.sh` and `SHA256SUMS` for the chosen version from [G
 
 For releases that predate the installer, use [Docker Compose or the native host package](quickstart.md#docker-compose).
 
+For releases with Ubuntu amd64 dependency packs, place the applicable pack beside the GoldenHoop offline release archive. Choose `4` first, then select a deployment. The installer chooses a pack by Ubuntu version and mode and verifies its digest against the release's installer. Use the Docker pack for menu `2`, the K3s pack for menu `6`, or the combined pack for menu `7` with local Docker. K3s still needs a private IP and a default route within the isolated network.
+
+To prepare a custom pack, run `sudo python3 scripts/prepare_installer_offline.py --help` from the matching source revision on a connected Ubuntu machine. Use the intended base image's dpkg status and a signed [Ubuntu archive snapshot](https://snapshot.ubuntu.com/). Check the output digest independently, then pass the pack and digest with `--offline-deps "$dependencies" "$sha256"`. The K3s pack includes the pinned binary, K3s system images and PostgreSQL/S3 images. The installer reads packages through a private file source for that run.
+
 ## Choose a deployment
 
 | Task | Menu | Requirements and result |
@@ -81,7 +85,7 @@ For example, with the K3s submenu, choose `7 → 4 → 3 → 2` for local Firecr
 
 ## Set up Kubernetes
 
-If menu `6` offers a K3s submenu, choose `1` to create a dedicated single-node K3s cluster with gVisor, `2` to install gVisor into an existing cluster, or `3` to install an individual role. The two full installation paths need a connected systemd host. In an offline installation, select `3` with a prepared cluster. In v0.1.0-beta.3, menu `6` opens the individual role path directly.
+If menu `6` offers a K3s submenu, choose `1` to create a dedicated single-node K3s cluster with gVisor, `2` to install gVisor into an existing cluster, or `3` to install an individual role. The two full paths require a systemd host and reachability to their private cluster and storage. In an offline environment, supply the matching system dependency pack for the full paths. The individual role path can use a prepared offline cluster. In v0.1.0-beta.3, menu `6` opens the individual role path directly.
 
 For a new K3s host, free the private listener ports shown in the plan and check that the pod and service networks do not overlap the host's routes. The installer sets up a dedicated K3s service, a private containerd, PostgreSQL and S3 with persistent volumes, and a loopback GoldenHoop API. The plan lists the system package changes, paths, and ports before you approve it.
 

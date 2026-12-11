@@ -10,7 +10,7 @@ readonly kube=goldenhoop-kubernetes-linux-amd64.tar.gz
 readonly agent=goldenhoop-agent-linux-amd64.tar.gz server=goldenhoop-server-linux-amd64.tar.gz
 readonly receipt=GOLDENHOOP-DISTRIBUTION.json launcher=goldenhoop-docker.sh compose=goldenhoop-compose.yaml
 readonly docker_home=/var/lib/goldenhoop-installer/docker
-offline='' scratch='' docker_plan='' cached_release=''
+offline='' scratch='' docker_plan='' cached_release='' dependency_cache='' dependency_selection=''
 fail() { printf 'GoldenHoop：%s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
 ask() { printf '%s ' "$1" >&2; IFS= read -r REPLY || exit 0; }
@@ -33,6 +33,36 @@ bootstrap_helper() {
 GOLDENHOOP_BOOTSTRAP
     fi
 }
+offline_dependency_helper() {
+    scratch_dir
+    [[ ! -f $scratch/offline_deps.py ]] || return 0
+    cat >"$scratch/offline_deps.py" <<'GOLDENHOOP_OFFLINE_DEPS'
+@GOLDENHOOP_INSTALLER_OFFLINE_DEPS@
+GOLDENHOOP_OFFLINE_DEPS
+}
+load_offline_dependencies() {
+    offline_dependency_helper
+    dependency_cache=$(mktemp -d "$scratch/dependencies.XXXXXXXX")
+    python3 -IB "$scratch/offline_deps.py" "$1" "$2" "$dependency_cache" "$version"
+}
+autoselect_offline_dependencies() {
+    [[ -n $offline && $dependency_selection != custom ]] || return 0
+    if [[ $dependency_selection == "$offline:$1" ||
+          ($dependency_selection == "$offline:both" && ($1 == docker || $1 == k3s)) ]]; then return 0; fi
+    dependency_cache=''
+    dependency_selection=''
+    local name expected archive
+    offline_dependency_helper
+    name=$(python3 -IB "$scratch/offline_deps.py" --name "$version" "$1" 2>/dev/null) || return 0
+    expected=$(pins | awk -v name="$name" '$2 == name { print $1 }')
+    archive="${offline%/*}/$name"
+    # Only the rendered release entry supplies the digest. A file next to the
+    # release archive never grants itself permission to install system packages.
+    if [[ $expected =~ ^[a-f0-9]{64}$ && -r $archive ]]; then
+        load_offline_dependencies "$archive" "$expected"
+        dependency_selection="$offline:$1"
+    fi
+}
 cluster_bootstrap_helpers() {
     bootstrap_helper
     if [[ ! -f $scratch/cluster_bootstrap.py ]]; then
@@ -50,6 +80,7 @@ fetch_assets() {
     local name digest
     [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.[1-9][0-9]*)?$ ]] ||
         fail '这是源码模板，请使用 GitHub Release 中的 goldenhoop-install.sh。'
+    [[ -z $dependency_cache || -n $offline ]] || fail '请先选择 4 并指定同版 GoldenHoop 离线发行包。'
     scratch_dir
     pins >"$scratch/pins"
     if [[ -n $offline ]]; then
@@ -168,7 +199,7 @@ environment() {
 }
 mode_checks() {
     local got home path
-    local -a flags=()
+    local -a flags=() cluster_flags=()
     if got=$(desktop_check 2>&1); then say '  1 可休眠桌面：可用。主机满足 KVM、systemd、cgroup 和空间检查。'
     else say "  1 可休眠桌面：需要系统前提。$got"; fi
     if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$ ]] ||
@@ -178,11 +209,13 @@ mode_checks() {
     fi
     cluster_bootstrap_helpers
     [[ -z $offline ]] || flags=(--offline)
+    [[ -z $offline ]] || cluster_flags=(--offline)
+    if [[ -n $offline && -n $dependency_cache ]]; then flags+=(--dependency-dir "$dependency_cache" --release "$version"); fi
     if got=$(python3 -IB "$scratch/bootstrap.py" docker --check "${flags[@]}" 2>&1); then
         printf '  2 普通沙箱：%s\n' "$got"
     else say "  2 普通沙箱：需要人工处理。$got"; fi
-    if [[ -n $offline ]]; then say '  6 → 1 新建 K3s：此版本的完整路径需要联网。'
-    elif got=$(python3 -IB "$scratch/cluster_bootstrap.py" --check-k3s 2>&1); then
+    if [[ -n $offline && -z $dependency_cache ]]; then say '  6 → 1 新建 K3s：请另备同版 K3s 离线系统依赖包。'
+    elif got=$(python3 -IB "$scratch/cluster_bootstrap.py" --check-k3s "${cluster_flags[@]}" 2>&1); then
         printf '  6 → 1 新建 K3s：%s\n' "$got"
     else say "  6 → 1 新建 K3s：需要人工处理。$got"; fi
     home=$(getent passwd "${SUDO_USER:-$(id -un)}" | cut -d: -f6)
@@ -221,14 +254,20 @@ desktop_install() {
 docker_preview() {
     linux_host; need python3 '安装向导需要 Python 3.10+。'
     bootstrap_helper
+    autoselect_offline_dependencies docker
     local flags=()
     [[ -z $offline ]] || flags=(--offline)
+    if [[ -n $dependency_cache ]]; then
+        [[ -n $offline ]] || fail '请先选择 4 并指定同版 GoldenHoop 离线发行包。'
+        flags+=(--dependency-dir "$dependency_cache" --release "$version")
+    fi
     docker_plan="$(mktemp -d "$scratch/docker-plan.XXXXXXXX")/plan.json"
     python3 -IB "$scratch/bootstrap.py" docker --plan "$docker_plan" "${flags[@]}"
 }
 docker_apply() {
     local flags=()
     [[ -z $offline ]] || flags=(--offline)
+    [[ -z $dependency_cache ]] || flags+=(--dependency-dir "$dependency_cache" --release "$version")
     python3 -IB "$scratch/bootstrap.py" docker --plan "$docker_plan" "${flags[@]}" --apply
     docker_plan=''
     docker_check
@@ -407,8 +446,15 @@ select_cluster() {
 cluster_online() {
     local mode=$1 local_mode=$2 config='' context='' node runtime_class cri_socket ns storage_class spec plan
     local -a args=()
-    linux_host; need python3 '集群向导需要 Python 3.10+。'; need curl '需要从上游取已固定的制品。'
-    [[ -z $offline ]] || fail '完整集群部署会联网准备依赖；断网且已准备集群时仍可选择单角色路径。'
+    linux_host; need python3 '集群向导需要 Python 3.10+。'
+    if [[ $local_mode == docker || $local_mode == both ]]; then autoselect_offline_dependencies both
+    else autoselect_offline_dependencies k3s; fi
+    if [[ -z $offline ]]; then
+        [[ -z $dependency_cache ]] || fail '请先选择 4 并指定同版 GoldenHoop 离线发行包。'
+        need curl '需要从上游取已固定的制品。'
+    else
+        [[ -n $dependency_cache ]] || fail '请另备同版 K3s 离线系统依赖包，或从单角色路径部署到已准备的集群。'
+    fi
     cluster_bootstrap_helpers
     if [[ $mode == existing ]]; then
         find_kubectl || fail '接入已有集群需要 kubectl 或向导已安装的 K3s 客户端。'
@@ -444,6 +490,7 @@ cluster_online() {
     esac
     plan="$(mktemp -d "$scratch/cluster-plan.XXXXXXXX")/plan.json"
     args+=(--namespace "$ns" --version "$version" --plan "$plan")
+    [[ -z $dependency_cache ]] || args+=(--dependency-dir "$dependency_cache")
     python3 -IB "$scratch/cluster_bootstrap.py" "$mode" "${args[@]}"
     confirm || { docker_plan=''; return 0; }
     fetch_assets "$kube" "$receipt" "$agent"
@@ -512,9 +559,16 @@ advanced() {
 }
 case $# in
   0) ;;
-  1) case $1 in --check) environment; exit;; -h|--help) say '用法：sudo bash goldenhoop-install.sh [--cached-release 同版制品目录]；只读检查：bash goldenhoop-install.sh --check'; exit;; *) fail '未知参数';; esac;;
+  1) case $1 in --check) environment; exit;; -h|--help)
+       say '用法：sudo bash goldenhoop-install.sh [--cached-release 同版制品目录]'
+       say '离线系统依赖：sudo bash goldenhoop-install.sh --offline-deps 依赖包 SHA256'
+       say '只读检查：bash goldenhoop-install.sh --check'; exit;; *) fail '未知参数';; esac;;
   2) [[ $1 == --cached-release && -d $2 ]] || fail '请指定已下载的同版发行包目录。'
      cached_release=$(realpath -e -- "$2");;
+  3) [[ $1 == --offline-deps && -r $2 && $3 =~ ^[a-f0-9]{64}$ ]] || fail '需要离线依赖包和可信 SHA-256。'
+     linux_host
+     need python3 '离线依赖需要 Python 3.10+。'
+     load_offline_dependencies "$(realpath -e -- "$2")" "$3"; dependency_selection=custom;;
   *) fail '无需输入版本或运行时参数';;
 esac
 while :; do

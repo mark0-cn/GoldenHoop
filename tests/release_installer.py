@@ -18,6 +18,7 @@ from uuid import UUID
 from m4_stage_report import git_hashes, require
 from m6_stage_report import HOST, HOST_BIN, HOST_FILES, KUBE, KUBE_BIN, KUBE_FILES, disk_sha, read_archive
 from release_distribution import ARTIFACT as DIST, COMPOSE, IMAGE, LAUNCHER, RECEIPT, SERVER_IMAGE, read_receipt
+import installer_dependency_release as offline_deps
 
 ARTIFACT = "goldenhoop-installers-candidate"
 DESKTOP_ARTIFACT = "goldenhoop-desktop-candidate"
@@ -31,6 +32,7 @@ BOOTSTRAP_SOURCES = {
     b"@GOLDENHOOP_INSTALLER_BOOTSTRAP@": "packaging/installer/bootstrap.py",
     b"@GOLDENHOOP_INSTALLER_CLUSTER_BOOTSTRAP@": "packaging/installer/cluster_bootstrap.py",
     b"@GOLDENHOOP_INSTALLER_CLUSTER_STORAGE@": "packaging/installer/cluster_storage.py",
+    b"@GOLDENHOOP_INSTALLER_OFFLINE_DEPS@": "packaging/installer/offline_deps.py",
 }
 OVERLAP_SOURCES = {"tests/installer_combined_menu.py", "tests/cluster_installer_gateway.py",
                    "crates/kubernetes/src/reservation/tests/node_route/exit.rs"}
@@ -65,7 +67,8 @@ def render(template, version, digests, bootstrap=None):
             body = (bootstrap[marker] if bootstrap is not None else
                     (Path(__file__).resolve().parents[1] / path).read_bytes().replace(b"\r\n", b"\n"))
             require(template.count(marker) == 1 and not any(
-                line in (b"GOLDENHOOP_BOOTSTRAP", b"GOLDENHOOP_CLUSTER_BOOTSTRAP", b"GOLDENHOOP_CLUSTER_STORAGE")
+                line in (b"GOLDENHOOP_BOOTSTRAP", b"GOLDENHOOP_CLUSTER_BOOTSTRAP", b"GOLDENHOOP_CLUSTER_STORAGE",
+                         b"GOLDENHOOP_OFFLINE_DEPS")
                 for line in body.splitlines()), "invalid embedded installer dependency helper")
             template = template.replace(marker, body.rstrip(b"\n"))
     return template
@@ -140,7 +143,12 @@ def verify(root, output, version, revision, run_id, attempt, repo, expected=None
             "installer evidence differs from this release")
     require({p.name for p in output.iterdir()} == {INSTALL, desktop, offline, PROOF, CLUSTER}, "unexpected installer artifact")
     template = subprocess.check_output(["git", "show", f"{revision}:{TEMPLATE}"], cwd=repo, timeout=30)
-    require(regular(output / INSTALL, 1024**2).read_bytes() == render_revision(repo, revision, version, bound),
+    dep_pins = {}
+    if offline_deps.active(repo, revision):
+        dep_pins = offline_deps.pins(offline_deps.validate_records(proof["offline_dependency_packs"], version, revision, run_id))
+    else:
+        require("offline_dependency_packs" not in proof, "historical installer cannot claim extra offline packages")
+    require(regular(output / INSTALL, 1024**2).read_bytes() == render_revision(repo, revision, version, {**bound, **dep_pins}),
             "rendered installer differs from its source and inputs")
     public = {name: disk_sha(regular(output / name)) for name in (INSTALL, desktop, offline)}
     require(proof["assets"] == public and (expected is None or proof == expected), "installer acceptance changed")
@@ -240,13 +248,15 @@ def build(root, output, version, revision, run_id, attempt, repo, scratch):
         require(all(arc.files[k] == source[v] for k, v in files.items()), "installer package differs from source")
     host_attempt = json.loads(regular(root / DIST / RECEIPT, 16*1024).read_bytes())["run_attempt"]
     read_receipt(root / DIST, version, revision, run_id, host_attempt, bound[HOST + ".tar.gz"], 4, repo)
+    dependencies = offline_deps.records(scratch / "dependencies-index.json", version, revision, run_id) if (
+        offline_deps.active(repo, revision)) else {}
     output.mkdir()
     try:
         os.link(inputs[desktop], output / desktop)
     except OSError:
         shutil.copyfile(inputs[desktop], output / desktop)
     entry = output / INSTALL
-    entry.write_bytes(render_revision(repo, revision, version, bound))
+    entry.write_bytes(render_revision(repo, revision, version, {**bound, **offline_deps.pins(dependencies)}))
     entry.chmod(0o755)
     create_offline(output / offline, {**inputs, INSTALL: entry}, {**bound, INSTALL: disk_sha(entry)})
     record = regular(root / DESKTOP_ARTIFACT / CLIENTS, 2*1024**2)
@@ -272,6 +282,8 @@ def build(root, output, version, revision, run_id, attempt, repo, scratch):
              "installed_clients": {**{k: clients[k] for k in keys}, "sha256": disk_sha(record)},
              "desktop_cold_install": cold_install,
              "offline_cold_install": cold, "combined": combined}
+    if dependencies:
+        proof["offline_dependency_packs"] = dependencies
     (scratch / "installer-build.json").write_text(json.dumps(proof), encoding="utf-8")
 
 
