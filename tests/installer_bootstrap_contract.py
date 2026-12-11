@@ -1,6 +1,7 @@
 """Run the online installer against real runtimes on a disposable Linux VM."""
 
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -12,9 +13,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
+import xml.etree.ElementTree as ET
 from uuid import UUID, uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from artifact_contract import Contract as S3Fixture, IMAGE as S3_IMAGE
 from kubernetes_runtime_policy_contract import DIAL, pod
+from postgres_metadata_contract import PostgresFixture
 
 
 ROOT = Path("/var/lib/goldenhoop-installer")
@@ -47,7 +52,12 @@ def packet(assets, bits):
     return checksum.hexdigest()
 
 
-def workload(cli, live, check_restart, profile, image):
+def bucket_objects(store):
+    document = ET.fromstring(store.admin("GET", query={"list-type": "2"}))
+    return {element.text for element in document.iter() if element.tag.rsplit("}", 1)[-1] == "Key"}
+
+
+def workload(cli, live, check_restart, profile, image, *, external_s3=None):
     created = json.loads(cli("create", "--profile", profile, "--image", image, "--ttl", "1200",
                              "--memory-bytes", str(384 * 1024**2), "--cpu-millis", "250", "--pids", "128",
                              "--idempotency-key", str(uuid4())))
@@ -66,6 +76,19 @@ def workload(cli, live, check_restart, profile, image):
             target = root / "received"
             cli("file-get", sandbox, "proof.txt", str(target))
             assert target.read_bytes() == content
+            if external_s3 is not None:
+                before = bucket_objects(external_s3)
+                response = json.loads(cli("artifact-capture", sandbox, "proof.txt", "--name", "external-proof.txt"))
+                artifact = str(UUID(response["id"]))
+                try:
+                    exported = root / "artifact"
+                    cli("artifact-download", artifact, str(exported))
+                    assert exported.read_bytes() == content
+                    assert before < bucket_objects(external_s3), "configured external bucket did not receive the artifact"
+                finally:
+                    result = json.loads(cli("artifact-delete", artifact))
+                    assert result["state"] == "deleted" and result["cleanup"] == "complete"
+                assert bucket_objects(external_s3) == before
     finally:
         cli("delete", sandbox)
     result = json.loads(cli("get", sandbox))
@@ -288,14 +311,14 @@ def verify_cni(cluster, image):
             k("delete", "namespace", ns, "--wait=true", "--timeout=30s")
 
 
-def cluster_workload(assets, ns, route):
+def cluster_workload(assets, ns, route, *, external_s3=None):
     state, installed = selected_state(ns)
     assert installed["public_workload_probe"]["cleanup"] == "complete"
     assert installed["public_workload_probe"]["cri_runtime"] == "io.containerd.runsc.v1"
     scope = json.loads((state / "scope.json").read_bytes())
     token = Path(installed["token_file"]).read_bytes()
     credentials = {p.name: p.read_bytes() for p in state.glob("*.kubeconfig")}
-    assert len(credentials) == 4  # API and reader, operator, storage forwarder.
+    assert len(credentials) == (3 if external_s3 is not None else 4)
     api = [state / "bundle/bin/goldenhoop", "--endpoint", installed["endpoint"]]
     env = {k: v for k, v in os.environ.items() if not k.startswith("GOLDENHOOP_")}
     env["GOLDENHOOP_API_TOKEN"] = token.decode().strip()
@@ -334,7 +357,7 @@ def cluster_workload(assets, ns, route):
         assert later["public_workload_probe"]["cleanup"] == "complete" and Path(later["token_file"]).read_bytes() == token
         assert {p.name: p.read_bytes() for p in state.glob("*.kubeconfig")} == credentials
 
-    sandbox, obj = workload(cli, live, restart, "kubernetes-gvisor", scope["agentImage"])
+    sandbox, obj = workload(cli, live, restart, "kubernetes-gvisor", scope["agentImage"], external_s3=external_s3)
     assert not json.loads(k("get", "pods", "-n", ns, "-l", obj["selector"], "-o", "json"))["items"]
     native = json.loads(output(K3S / "crictl", "pods", "-o", "json")).get("items", [])
     assert not any(p["metadata"]["uid"] == obj["uid"] for p in native)
@@ -369,33 +392,89 @@ def stop_cluster(namespaces):
         assert run("systemctl", "is-active", "goldenhoop-k3s.service", check=False).returncode != 0
 
 
+def external_storage_contract(assets, route, namespace, resources):
+    run("docker", "pull", "postgres:17-bookworm", timeout=240)
+    run("docker", "pull", S3_IMAGE, timeout=240)
+    metadata, journal = PostgresFixture(), PostgresFixture()
+    for db in (metadata, journal):
+        resources.callback(db.clean)
+        db.start()
+    assert metadata.url != journal.url
+    metadata.query("CREATE TABLE gh_installer_fixture (value text NOT NULL);\n"
+                   "INSERT INTO gh_installer_fixture VALUES ('keep');\n")
+
+    store = S3Fixture(SimpleNamespace(remove_image=False))
+    resources.callback(store.cleanup)
+    store.start()
+    sentinel = "fixture-keep.txt"
+    content = b"preserve existing fixture content\n"
+    store.admin("PUT", sentinel, data=content)
+
+    config = Path(resources.enter_context(tempfile.TemporaryDirectory(prefix="gh-external-store-")))
+    def private(name, value):
+        path = config / name
+        path.write_text(value + "\n", encoding="utf-8")
+        assert path.stat().st_mode & 0o077 == 0
+        return str(path)
+
+    settings = private("storage.json", json.dumps({
+        "metadataUrlFile": private("metadata.url", metadata.url),
+        "journalUrlFile": private("journal.url", journal.url),
+        "s3Endpoint": store.endpoint,
+        "s3Bucket": store.bucket,
+        "s3Region": "us-east-1",
+        "s3AccessKeyFile": private("s3-access", store.access),
+        "s3SecretKeyFile": private("s3-secret", store.secret),
+    }))
+    selected = [*route, 2, settings, namespace, 1, 0]
+    menu(assets, selected)
+    proof = cluster_workload(assets, namespace, selected, external_s3=store)
+    assert not k("get", "namespace", namespace + "-data", "--ignore-not-found", "-o", "name")
+    assert metadata.query("SELECT installation_id::text FROM goldenhoop_control.metadata WHERE singleton;") == proof["installation"]
+    assert metadata.query("SELECT value FROM gh_installer_fixture;") == "keep"
+    instance, sandbox = str(UUID(proof["installation"])), str(UUID(proof["sandbox"]))
+    assert journal.query(
+        f"SELECT EXISTS (SELECT 1 FROM goldenhoop_kube_allocations_v1 WHERE installation_id = '{instance}' "
+        f"AND sandbox_id = '{sandbox}' AND receipt IS NOT NULL AND collection IS NOT NULL);"
+    ) == "t"
+    assert store.admin("GET", sentinel) == content
+    assert bucket_objects(store) == {sentinel}
+    proof.update(external_metadata=True, external_journal=True, external_s3_artifact=True,
+                 existing_data_preserved=True, managed_storage_namespace_absent=True)
+    return proof
+
+
 def cluster_contract(assets):
     assert not ROOT.exists() and not Path(NODE_SOCKET).exists()
     assert "6 → 1 新建 K3s：确认后可自动补齐" in output("bash", assets / "goldenhoop-install.sh", "--check")
     assert not ROOT.exists()
     suffix = uuid4().hex[:8]
-    first, second = "gh-k3s-" + suffix, "gh-existing-" + suffix
+    first, second, third = (prefix + suffix for prefix in ("gh-k3s-", "gh-existing-", "gh-external-"))
     new = [6, 1, first, 1, 0]
-    try:
-        menu(assets, [6, 1, first, 0, 0])
-        assert not ROOT.exists(), "cancel created a cluster"
-        menu(assets, new)
-        assert "6 → 1 新建 K3s：可用" in output("bash", assets / "goldenhoop-install.sh", "--check")
-        managed = cluster_workload(assets, first, new)
-        _, found = selected_state(first)
-        cni = verify_cni(found["cluster"]["cluster_uid"], found["agent"])
-        kubeconf = K3S / "installation-kubeconfig.json"
-        node = found["node"]
-        reattach = [6, 2, str(kubeconf), "default", node, found["runtime_class"], NODE_SOCKET,
-                    1, "local-path", second, 1, 0]
-        menu(assets, reattach)
-        existing = cluster_workload(assets, second, reattach)
-        assert managed["installation"] != existing["installation"] and managed["namespace_uid"] != existing["namespace_uid"]
-        assert k("get", "node", node, "-o", "jsonpath={.status.nodeInfo.kubeletVersion}") == "v1.36.7+k3s1"
-        return {"k3s": managed, "existing": existing, "cni": cni, "k3s_version": "v1.36.7+k3s1",
-                "same_live_cluster_independent_installations": True}
-    finally:
-        stop_cluster((first, second))
+    with ExitStack() as stores:
+        try:
+            menu(assets, [6, 1, first, 0, 0])
+            assert not ROOT.exists(), "cancel created a cluster"
+            menu(assets, new)
+            assert "6 → 1 新建 K3s：可用" in output("bash", assets / "goldenhoop-install.sh", "--check")
+            managed = cluster_workload(assets, first, new)
+            _, found = selected_state(first)
+            cni = verify_cni(found["cluster"]["cluster_uid"], found["agent"])
+            kubeconf = K3S / "installation-kubeconfig.json"
+            node = found["node"]
+            select = [6, 2, str(kubeconf), "default", node, found["runtime_class"], NODE_SOCKET]
+            reattach = [*select, 1, "local-path", second, 1, 0]
+            menu(assets, reattach)
+            existing = cluster_workload(assets, second, reattach)
+            external = external_storage_contract(assets, select, third, stores)
+            placements = (managed, existing, external)
+            assert len({item["installation"] for item in placements}) == len(placements)
+            assert len({item["namespace_uid"] for item in placements}) == len(placements)
+            assert k("get", "node", node, "-o", "jsonpath={.status.nodeInfo.kubeletVersion}") == "v1.36.7+k3s1"
+            return {"k3s": managed, "existing": existing, "external": external, "cni": cni, "k3s_version": "v1.36.7+k3s1",
+                    "same_live_cluster_independent_installations": True}
+        finally:
+            stop_cluster((first, second, third))
 
 
 def main():
