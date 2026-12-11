@@ -65,7 +65,7 @@ jobs:
           python3 -B tests/installer_public_host_upgrade.py --help >/dev/null
           python3 -B tests/installer_public_kube_upgrade.py --help >/dev/null
           python3 -B tests/test_installer_public_kube_upgrade.py
-          python3 -B tests/test_interactive_install.py K3sReadiness InstallerAssembly
+          python3 -B tests/test_interactive_install.py K3sReadiness InstallerAssembly PackageProvisioning
           python3 -B tests/test_installer_multinode.py
           archive=$(mktemp "$RUNNER_TEMP/ruff.XXXXXXXX")
           lint=$(mktemp "$RUNNER_TEMP/ruff-run.XXXXXXXX")

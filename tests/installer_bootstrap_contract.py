@@ -162,6 +162,8 @@ def interrupt_docker_reload(assets):
         until = time.monotonic() + 800
         while not marker.is_file() and proc.poll() is None and time.monotonic() < until:
             time.sleep(.1)
+        if proc.poll() is not None:
+            raise AssertionError(f"installer exited with {proc.returncode} before Docker reload; see installer output")
         assert proc.poll() is None and marker.is_file(), "did not reach the interrupted reload"
         os.killpg(proc.pid, signal.SIGKILL)
         assert proc.wait(timeout=20) == -signal.SIGKILL

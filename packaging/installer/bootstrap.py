@@ -110,19 +110,47 @@ def offline_apt(directory, names, release, scope, *, check_only):
     install(directory, names, release, scope, check_only=check_only)
 
 
+def apt_step(args, phase, env, timeout):
+    result = run(args, env=env, timeout=timeout, check=False)
+    if result is None:
+        raise Refused(f"APT {phase}无法运行或超时。")
+    if not result.returncode:
+        return result.stdout
+    # Package-manager output can contain private repository URLs or proxy
+    # credentials. Report fixed reasons, never the underlying output.
+    errors = (result.stderr[-8192:] + b"\n" + result.stdout[-8192:]).decode(errors="replace").lower()
+    reasons = (
+        (r"could not get lock|unable to acquire .*lock", "APT 锁被其他进程占用"),
+        (r"no_pubkey|expkeysig|badsig|is not signed|signatures couldn't be verified", "软件源签名未通过验证"),
+        (r"\b(?:401\s+unauthorized|403\s+forbidden)\b", "软件源拒绝访问"),
+        (r"\b404\s+not found\b|does not have a release file", "软件源索引或软件包不存在"),
+        (r"hash sum mismatch|file has unexpected size", "下载的软件包或索引未通过完整性检查"),
+        (r"temporary failure resolving|could not resolve", "无法解析软件源的主机名"),
+        (r"\b(?:429\s+too many requests|500\s+internal server error|502\s+bad gateway|"
+         r"503\s+service unavailable|504\s+gateway time-?out)\b", "软件源限流或返回服务错误"),
+        (r"could not connect|connection timed out|network is unreachable", "无法连接软件源"),
+        (r"unable to locate package|has no installation candidate", "当前软件源中没有所需软件包"),
+        (r"unmet dependencies|held broken packages|packages need to be removed", "软件包依赖冲突或需要移除已有软件包"),
+        (r"dpkg: error|sub-process .{0,100}dpkg.{0,100} error code", "dpkg 执行失败"),
+    )
+    reason = next((message for pattern, message in reasons if re.search(pattern, errors)),
+                  "APT 没有返回可识别的原因，请检查本机的软件源、软件包状态和 APT 日志")
+    raise Refused(f"APT {phase}失败（{result.returncode}）：{reason}。")
+
+
 def install_packages(names, directory=None, release=None, scope="docker"):
     if directory:
         return offline_apt(directory, names, release, scope, check_only=False)
     if not names:
         return
     require(tested_ubuntu() and shutil.which("apt-get"), "自动安装系统软件包支持 Ubuntu 22.04 和 24.04。")
-    env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
-    run(["apt-get", "-q", "-o", "Acquire::Retries=2", "update"], env=env, timeout=300)
+    env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive", "LC_ALL": "C"}
+    apt_step(["apt-get", "-q", "-o", "Acquire::Retries=2", "update"], "更新软件源索引", env, 300)
     install = ["apt-get", "-q", "--no-remove", "--no-install-recommends", "install", *names]
-    simulation = output([*install[:1], "-s", *install[1:]], env=env, timeout=90)
+    simulation = apt_step([*install[:1], "-s", *install[1:]], "模拟依赖安装", env, 90).decode()
     require(not any(re.match(r"^(?:Remv |Inst \S+ \[)", row) for row in simulation.splitlines()),
             "软件包操作会替换已安装的系统软件；请先检查 APT 计划。")
-    run([*install[:1], "-y", *install[1:]], env=env, timeout=420)
+    apt_step([*install[:1], "-y", *install[1:]], "安装依赖", env, 420)
 
 
 def digest_file(path, algorithm="sha256"):
