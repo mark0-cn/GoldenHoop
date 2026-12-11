@@ -9,9 +9,11 @@ import re
 import signal
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from uuid import UUID, uuid4
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kubernetes_runtime_policy_contract import DIAL, pod
 
 

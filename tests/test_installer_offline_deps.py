@@ -11,7 +11,8 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
-from installer_dependency_release import passes, successful_execution
+from installer_dependency_release import VARIANTS, label, passes, successful_execution
+import m6_release
 
 
 path = Path(__file__).resolve().parents[1] / "packaging/installer/offline_deps.py"
@@ -140,6 +141,31 @@ class OfflineBundleTest(unittest.TestCase):
         self.assertEqual(actual["id"], 7)
         with self.assertRaisesRegex(ValueError, "matching execution"):
             successful_execution([retained], {1: first, 2: second}, 2, job["head_sha"], title)
+
+    def test_publication_checks_each_offline_pack_against_the_vm_result(self):
+        content, expected = m6_release.required_assets(self.release, 5)
+        for name in content:
+            (self.root / name).write_text(name)
+        files = m6_release.digest_files(self.root, content)
+        report = {label(ubuntu, mode): {"job_id": i + 2, "artifact_id": i + 12, "attempt": 1,
+                                      "report_sha256": "a" * 64,
+                                      "pack_sha256": files[deps.filename(self.release, ubuntu, mode)]["sha256"]}
+                  for i, (ubuntu, mode) in enumerate(VARIANTS)}
+        manifest = {"format": 5, "source_commit": "a" * 40, "repository": "mark0-cn/GoldenHoop",
+                    "version": self.release, "tag": "v" + self.release, "files": files,
+                    "offline_acceptance": report}
+        path = self.root / m6_release.MANIFEST
+
+        def seal():
+            path.write_text(json.dumps(manifest, sort_keys=True))
+            (self.root / m6_release.SUMS).write_bytes(m6_release.checksum_text(
+                m6_release.digest_files(self.root, expected - {m6_release.SUMS})))
+            return deps.sha256(path)
+
+        m6_release.load_payload(self.root, manifest["source_commit"], manifest["repository"], seal())
+        report[label(*VARIANTS[0])]["pack_sha256"] = "d" * 64
+        with self.assertRaisesRegex(ValueError, "acceptance summary"):
+            m6_release.load_payload(self.root, manifest["source_commit"], manifest["repository"], seal())
 
 
 if __name__ == "__main__":

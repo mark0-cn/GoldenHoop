@@ -300,6 +300,17 @@ def load_payload(root, revision, repository, manifest_sha):
     require(data["files"] == {name: assets[name] for name in content}
             and (root / SUMS).read_bytes() == checksum_text({name: assets[name] for name in expected - {SUMS}}),
             "release payload changed after verification")
+    if data["format"] >= 5:
+        offline = data.get("offline_acceptance", {})
+        require(set(offline) == {offline_deps.label(ubuntu, mode) for ubuntu, mode in offline_deps.VARIANTS},
+                "release manifest does not cover the offline VM cases")
+        for ubuntu, mode in offline_deps.VARIANTS:
+            accepted = offline[offline_deps.label(ubuntu, mode)]
+            name = offline_deps.filename(version, ubuntu, mode)
+            require(valid_digest(accepted["report_sha256"]) and
+                    all(type(accepted.get(k)) is int and accepted[k] > 0 for k in ("job_id", "artifact_id", "attempt"))
+                    and accepted["pack_sha256"] == assets[name]["sha256"],
+                    "release dependency bytes do not match the offline acceptance summary")
     return data, assets
 
 
