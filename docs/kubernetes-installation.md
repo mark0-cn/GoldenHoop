@@ -6,7 +6,7 @@
 
 Use this guide if you administer the cluster that will run the sandboxes. By the end you will have run a command inside one sandbox, checked its output, and confirmed that the worker collected it. If someone has already given you an endpoint and token, start with the [client guide](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/clients.md) instead.
 
-In the current `goldenhoop-install.sh` main menu, choose `6` to [install a cluster role](interactive-installation.md#connect-an-existing-cluster), or `7` to [keep a separate local service as well](interactive-installation.md#install-on-a-host-and-a-cluster). The installer guide also lists the older menu paths. For releases without the script, follow the bundle instructions below.
+For menu-driven deployment, start with the [interactive installer](interactive-installation.md#start-installer). This guide covers cluster prerequisites, bundle verification and service configuration.
 
 ## Prerequisites
 

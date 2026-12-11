@@ -6,7 +6,7 @@ connect to a running service or start the released service locally with Docker.
 
 [简体中文](quickstart.zh-CN.md) · [Rust Quick Start](quickstart-rust.md)
 
-If your release includes `goldenhoop-install.sh`, the [interactive installer](interactive-installation.md) also supports desktop, offline and cluster setups.
+For service deployment, including desktop, offline and cluster setups, use the [interactive installer](interactive-installation.md#start-installer).
 
 <!-- pages:shared start -->
 
@@ -16,7 +16,7 @@ If your release includes `goldenhoop-install.sh`, the [interactive installer](in
 
 <a name="docker-compose"></a>
 
-### Recommended: start the release with Docker Compose
+### Start the demo service with Docker Compose
 
 Use Linux x86-64 with Docker Engine, Compose v2, Bash, curl, jq, OpenSSL, tar and sha256sum.
 Choose a [release](https://github.com/mark0-cn/GoldenHoop/releases) that lists
