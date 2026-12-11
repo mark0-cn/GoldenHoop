@@ -47,9 +47,9 @@ def packet(assets, bits):
     return checksum.hexdigest()
 
 
-def workload(cli, live, check_restart, profile, image):
+def workload(cli, live, check_restart, profile, image, *, pids):
     created = json.loads(cli("create", "--profile", profile, "--image", image, "--ttl", "1200",
-                             "--memory-bytes", str(384 * 1024**2), "--cpu-millis", "250", "--pids", "128",
+                             "--memory-bytes", str(384 * 1024**2), "--cpu-millis", "250", "--pids", str(pids),
                              "--idempotency-key", str(uuid4())))
     sandbox = str(UUID(created["sandbox"]["id"]))
     witness = None
@@ -213,7 +213,7 @@ def docker_contract(assets):
             again = json.loads(compose("exec", "-T", "api", "goldenhoop", "doctor", "--limit", "1"))["health"]
             assert again["installation_id"] == health["installation_id"] and again["worker_ready"] is True
 
-        sandbox, ident = workload(docker_cli, live, restart, "local-gvisor", image)
+        sandbox, ident = workload(docker_cli, live, restart, "local-gvisor", image, pids=128)
         assert not output("docker", "ps", "-aq", "--filter", f"label=dev.goldenhoop.sandbox={sandbox}")
         return {"ubuntu": version, "systemd": before, "docker_initially_absent": True, "runtime": "runsc", "installation_preserved": True,
                 "reload_interruption_recovered_with_same_pid": True,
@@ -290,8 +290,11 @@ def verify_cni(cluster, image):
 
 def cluster_workload(assets, ns, route):
     state, installed = selected_state(ns)
-    assert installed["public_workload_probe"]["cleanup"] == "complete"
-    assert installed["public_workload_probe"]["cri_runtime"] == "io.containerd.runsc.v1"
+    pid_limit = json.loads((state / "worker.json").read_bytes())["podPidLimit"]
+    assert type(pid_limit) is int and 0 < pid_limit <= 2**32 - 1
+    probe = installed["public_workload_probe"]
+    assert probe["cleanup"] == "complete" and probe["cri_runtime"] == "io.containerd.runsc.v1"
+    assert probe["pod_pid_limit"] == pid_limit
     scope = json.loads((state / "scope.json").read_bytes())
     token = Path(installed["token_file"]).read_bytes()
     credentials = {p.name: p.read_bytes() for p in state.glob("*.kubeconfig")}
@@ -332,15 +335,16 @@ def cluster_workload(assets, ns, route):
         assert {k: v for k, v in later.items() if k != "public_workload_probe"} == {
             k: v for k, v in installed.items() if k != "public_workload_probe"}
         assert later["public_workload_probe"]["cleanup"] == "complete" and Path(later["token_file"]).read_bytes() == token
+        assert later["public_workload_probe"]["pod_pid_limit"] == pid_limit
         assert {p.name: p.read_bytes() for p in state.glob("*.kubeconfig")} == credentials
 
-    sandbox, obj = workload(cli, live, restart, "kubernetes-gvisor", scope["agentImage"])
+    sandbox, obj = workload(cli, live, restart, "kubernetes-gvisor", scope["agentImage"], pids=pid_limit)
     assert not json.loads(k("get", "pods", "-n", ns, "-l", obj["selector"], "-o", "json"))["items"]
     native = json.loads(output(K3S / "crictl", "pods", "-o", "json")).get("items", [])
     assert not any(p["metadata"]["uid"] == obj["uid"] for p in native)
     return {"installation": installed["installation_id"], "namespace_uid": installed["namespace_uid"],
             "runtime": "runsc-loopback", "guest_marker": True, "loopback_only": True, "scoped_accounts": True,
-            "default_deny": True, "installation_preserved": True, "sandbox": sandbox,
+            "default_deny": True, "installation_preserved": True, "sandbox": sandbox, "pod_pid_limit": pid_limit,
             "pod_uid": obj["uid"], "workload": "passed", "cleanup": "complete"}
 
 

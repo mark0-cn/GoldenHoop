@@ -609,7 +609,7 @@ def verify_ready(service, bind, token, instance):
     return False
 
 
-def smoke(bundle, kube, runtime, namespace, receipt, unit_name, port, token):
+def smoke(bundle, kube, runtime, namespace, receipt, unit_name, port, token, *, pod_pid_limit):
     cli = [bundle / "bin/goldenhoop", "--endpoint", receipt["endpoint"]]
     env = {k: v for k, v in os.environ.items() if not k.startswith("GOLDENHOOP_")}
     env["GOLDENHOOP_API_TOKEN"] = token
@@ -621,7 +621,7 @@ def smoke(bundle, kube, runtime, namespace, receipt, unit_name, port, token):
 
     key = str(uuid4())
     created = json.loads(api("create", "--profile", "kubernetes-gvisor", "--image", receipt["agent"], "--ttl", "240",
-                             "--cpu-millis", "250", "--memory-bytes", str(384 * 1024**2), "--pids", "128",
+                             "--cpu-millis", "250", "--memory-bytes", str(384 * 1024**2), "--pids", str(pod_pid_limit),
                              "--idempotency-key", key))
     sandbox = rules.uid(created["sandbox"]["id"])
     selector = "goldenhoop.io/sandbox=" + sandbox
@@ -664,7 +664,7 @@ test "$(awk 'NR>2 {print $1}' /proc/net/dev)" = 'lo:'""")
     native = json.loads(output([*runtime.cri, "pods", "-o", "json"])).get("items", [])
     require(not any(x["metadata"]["uid"] == pod_uid for x in native), "CRI 中仍有原沙箱。")
     return {"sandbox": sandbox, "pod_uid": pod_uid, "guest_marker": True, "loopback_only": True,
-            "cri_runtime": "io.containerd.runsc.v1", "cleanup": "complete"}
+            "cri_runtime": "io.containerd.runsc.v1", "pod_pid_limit": pod_pid_limit, "cleanup": "complete"}
 
 
 def install_service(kube, config, plan, state, source, assets, owner):
@@ -760,7 +760,8 @@ def install_service(kube, config, plan, state, source, assets, owner):
                "runtime_class": name, "runtime_handler": "runsc-loopback", "node": node["name"],
                "agent": agent, "guard": guard, "endpoint": f"http://127.0.0.1:{port}", "token_file": str(token),
                "service": unit_name, "worker_ready": True}
-    receipt["public_workload_probe"] = smoke(bundle, kube, runtime, n, receipt, unit_name, port, bearer)
+    receipt["public_workload_probe"] = smoke(bundle, kube, runtime, n, receipt, unit_name, port, bearer,
+                                             pod_pid_limit=node["pod_pid_limit"])
     record(state / "installed.json", receipt)
     print(f"已验证真实 gVisor 沙箱的读写、执行与回收。API {receipt['endpoint']}；凭据文件：{token}")
 
