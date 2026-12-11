@@ -137,7 +137,51 @@ class VersionSwitch:
         assert all(process_start(item["pid"]) != item["start_ticks"] for item in self.last_processes)
 
     def stage(self):
-        fixture.install_type(self.bundle / "goldenhoop-cluster.py")
+        units = [unit for unit, _ in self.roles.values()]
+        self.assert_stopped(units)
+        assert not self.candidate
+        node, executable = self.roles["node"]
+        path = SYSTEM_UNITS / node
+        assert path.lstat().st_ino == self.inodes[node] and path.read_bytes() == self.original[node]
+
+        def assert_writers_fenced():
+            assert all(state_of(unit, "MainPID") == "0" and state_of(unit, "ActiveState") == "inactive"
+                       for unit in units if unit != node)
+            assert all(process_start(item["pid"]) != item["start_ticks"] for item in self.last_processes)
+
+        probe = None
+        try:
+            # Plan inspection authenticates the existing mTLS route. Bring
+            # back only the scoped old node reader, after storage recovery.
+            run("systemctl", "start", node, timeout=95)
+            probe = pid_file(int(state_of(node, "MainPID")), self.old / executable)
+            assert_writers_fenced()
+            fixture.install_type(self.bundle / "goldenhoop-cluster.py")
+            worker = fixture.read(self.state / "worker.json")
+            scope = fixture.read(self.state / "scope.json")
+
+            def route_ready():
+                assert_writers_fenced()
+                assert pid_file(int(state_of(node, "MainPID")), self.old / executable) == probe
+                try:
+                    return fixture.services.node_routes(fixture.rules, worker, scope) == 1
+                except OSError:
+                    return False
+
+            fixture.wait(route_ready, 25, "the published node reader did not prove its pinned mTLS route")
+            self.stage_plan()
+            assert_writers_fenced()
+            assert pid_file(int(state_of(node, "MainPID")), self.old / executable) == probe
+        finally:
+            run("systemctl", "stop", node, timeout=95)
+            self.assert_stopped(units)
+            if probe:
+                assert process_start(probe["pid"]) != probe["start_ticks"]
+        self.report["candidate_plan_node_reader"] = {
+            **probe, "authenticated_mtls_routes": 1, "writers_remained_stopped": True, "stopped_before_switch": True,
+        }
+
+    def stage_plan(self):
         rules = fixture.rules
         scope_path = self.state / "scope.json"
         wizard = rules.Wizard("gvisor", self.config, self.kube.context, self.namespace,
@@ -155,6 +199,7 @@ class VersionSwitch:
         assert (observed["installation_id"], observed["namespace_uid"], observed["objects"]) == (
             old["installation_id"], old["namespace_uid"], old["objects"])
         assert observed["component"]["sha256"] == checksum(self.bundle / "goldenhoopd")
+        assert plan["service"]["authenticated_node_routes"] == 1
         self.report["candidate_plan_sha256"] = approved
 
     def switch(self, *, candidate):
