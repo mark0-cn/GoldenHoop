@@ -61,7 +61,7 @@ jobs:
           set -euo pipefail
           python3 -IB packaging/installer/cluster_bootstrap.py --help >/dev/null
           python3 -IB tests/installer_bootstrap_contract.py --help >/dev/null
-          python3 -B tests/test_interactive_install.py K3sReadiness
+          python3 -B tests/test_interactive_install.py K3sReadiness InstallerAssembly
           archive=$(mktemp "$RUNNER_TEMP/ruff.XXXXXXXX")
           lint=$(mktemp "$RUNNER_TEMP/ruff-run.XXXXXXXX")
           trap 'rm -f -- "$archive" "$lint"' EXIT
@@ -70,7 +70,10 @@ jobs:
           printf '%s  %s\n' c94fc1dc71f054d06d9f1149442dcb471516aa2b7d4b7e8124e05d082d4c91d3 "$archive" | sha256sum --check
           tar -xOzf "$archive" ruff-x86_64-unknown-linux-gnu/ruff > "$lint"
           chmod +x "$lint"
-          "$lint" check --isolated --no-cache --select F821 packaging/installer tests/installer_bootstrap_contract.py
+          "$lint" check --isolated --no-cache --select F821,F823 packaging/installer \
+            tests/installer_bootstrap_contract.py tests/release_installer.py tests/release_distribution.py \
+            tests/installer_dependency_release.py tests/m6_release.py tests/m6_stage_report.py \
+            scripts/prepare_installer_offline.py scripts/ci_download_receipts.py
 
 
   checks:

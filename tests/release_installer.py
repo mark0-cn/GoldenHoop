@@ -17,7 +17,9 @@ from uuid import UUID
 
 from m4_stage_report import git_hashes, require
 from m6_stage_report import HOST, HOST_BIN, HOST_FILES, KUBE, KUBE_BIN, KUBE_FILES, disk_sha, read_archive
-from release_distribution import ARTIFACT as DIST, COMPOSE, IMAGE, LAUNCHER, RECEIPT, SERVER_IMAGE, read_receipt
+from release_distribution import (
+    ARTIFACT as DIST, COMPOSE, IMAGE, LAUNCHER, RECEIPT, SERVER_IMAGE, distribution_format, read_receipt,
+)
 import installer_dependency_release as offline_deps
 
 ARTIFACT = "goldenhoop-installers-candidate"
@@ -246,17 +248,21 @@ def build(root, output, version, revision, run_id, attempt, repo, scratch):
         arc = read_archive(root, name, revision, files, programs)
         source = git_hashes(repo, revision, set(files.values()))
         require(all(arc.files[k] == source[v] for k, v in files.items()), "installer package differs from source")
+    workspace = tomllib.loads(subprocess.check_output(
+        ["git", "show", f"{revision}:Cargo.toml"], cwd=repo, timeout=30).decode())["workspace"]
+    schema = distribution_format(workspace)
     host_attempt = json.loads(regular(root / DIST / RECEIPT, 16*1024).read_bytes())["run_attempt"]
-    read_receipt(root / DIST, version, revision, run_id, host_attempt, bound[HOST + ".tar.gz"], 4, repo)
-    dependencies = offline_deps.records(scratch / "dependencies-index.json", version, revision, run_id) if (
-        offline_deps.active(repo, revision)) else {}
+    read_receipt(root / DIST, version, revision, run_id, host_attempt, bound[HOST + ".tar.gz"], schema, repo)
+    offline_packages = {}
+    if schema >= 5:
+        offline_packages = offline_deps.records(scratch / "dependencies-index.json", version, revision, run_id)
     output.mkdir()
     try:
         os.link(inputs[desktop], output / desktop)
     except OSError:
         shutil.copyfile(inputs[desktop], output / desktop)
     entry = output / INSTALL
-    entry.write_bytes(render_revision(repo, revision, version, {**bound, **offline_deps.pins(dependencies)}))
+    entry.write_bytes(render_revision(repo, revision, version, {**bound, **offline_deps.pins(offline_packages)}))
     entry.chmod(0o755)
     create_offline(output / offline, {**inputs, INSTALL: entry}, {**bound, INSTALL: disk_sha(entry)})
     record = regular(root / DESKTOP_ARTIFACT / CLIENTS, 2*1024**2)
@@ -282,8 +288,8 @@ def build(root, output, version, revision, run_id, attempt, repo, scratch):
              "installed_clients": {**{k: clients[k] for k in keys}, "sha256": disk_sha(record)},
              "desktop_cold_install": cold_install,
              "offline_cold_install": cold, "combined": combined}
-    if dependencies:
-        proof["offline_dependency_packs"] = dependencies
+    if offline_packages:
+        proof["offline_dependency_packs"] = offline_packages
     (scratch / "installer-build.json").write_text(json.dumps(proof), encoding="utf-8")
 
 
