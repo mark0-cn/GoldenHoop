@@ -153,7 +153,40 @@ environment() {
     fi
     say '普通沙箱：使用本机 Docker + Compose v2 + runsc；Ubuntu 22.04 / 24.04 联网时可按计划补齐。'
     say '新建 K3s：需要运行中的 systemd、私网接口和空闲的集群端口。已有集群：选择证书校验的 kubeconfig 和已准备的本机节点。'
+    if [[ $(uname -s)/$(uname -m) == Linux/x86_64 ]]; then mode_checks
+    else say '服务端各模式均需要 Linux x86-64。'; fi
     say '环境检查未创建服务、工作区或集群资源。'
+}
+mode_checks() {
+    local got home path
+    local -a flags=()
+    if got=$(desktop_check 2>&1); then say '  1 可休眠桌面：可用。主机满足 KVM、systemd、cgroup 和空间检查。'
+    else say "  1 可休眠桌面：需要系统前提。$got"; fi
+    if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$ ]] ||
+       ! command -v python3 >/dev/null; then
+        say '  2、6 详细检查需要已渲染的发行版向导和 Python 3.10+。'
+        return
+    fi
+    cluster_bootstrap_helpers
+    [[ -z $offline ]] || flags=(--offline)
+    if got=$(python3 -IB "$scratch/bootstrap.py" docker --check "${flags[@]}" 2>&1); then
+        printf '  2 普通沙箱：%s\n' "$got"
+    else say "  2 普通沙箱：需要人工处理。$got"; fi
+    if [[ -n $offline ]]; then say '  6 → 1 新建 K3s：此版本的完整路径需要联网。'
+    elif got=$(python3 -IB "$scratch/cluster_bootstrap.py" --check-k3s 2>&1); then
+        printf '  6 → 1 新建 K3s：%s\n' "$got"
+    else say "  6 → 1 新建 K3s：需要人工处理。$got"; fi
+    home=$(getent passwd "${SUDO_USER:-$(id -un)}" | cut -d: -f6)
+    if command -v kubectl >/dev/null; then
+        for path in "${KUBECONFIG:-}" "$home/.kube/config" /etc/kubernetes/admin.conf /etc/rancher/k3s/k3s.yaml \
+            /var/lib/goldenhoop-installer/k3s/installation-kubeconfig.json; do
+            if [[ $path == /* && -f $path && -r $path ]]; then
+                say '  6 → 2 已有 Kubernetes：发现 kubeconfig。选择 context 后核对节点、权限和存储。'
+                return
+            fi
+        done
+    fi
+    say '  6 → 2 已有 Kubernetes：需准备 kubectl 和可读的 kubeconfig，或在向导中指定路径。'
 }
 desktop_install() {
     local both=$1 args=()

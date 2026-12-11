@@ -843,6 +843,18 @@ def apply_plan(args, plan):
 
 
 def main():
+    if sys.argv[1:] == ["--check-k3s"]:
+        require(Path("/proc/1/comm").read_text().strip() == "systemd" and Path("/run/systemd/system").is_dir(),
+                "新建 K3s 需要运行中的 systemd。")
+        require(all(shutil.which(t) for t in ("ip", "curl")), "请先安装 iproute2 和 curl。")
+        host = k3s_preflight()
+        if (K3S_HOME / "installation-kubeconfig.json").is_file() and unit(K3S_UNIT)["ActiveState"] == "active":
+            print("可用。发现由向导管理的 K3s 实例，可继续同版安装。")
+        else:
+            require(tested_ubuntu() or all(shutil.which(t) for t in ("psql", "openssl")),
+                    "请先准备 psql 和 openssl。")
+            print(f"确认后可自动补齐。可使用私网地址 {host['address']} 创建专用 K3s/gVisor。")
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["k3s", "existing"])
     parser.add_argument("--version", required=True)

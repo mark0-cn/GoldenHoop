@@ -325,10 +325,13 @@ def docker_action(args):
             local_docker("compose", "version")
         return
     plan = docker_plan(args.offline)
-    with args.plan.open("x") as file:
-        json.dump(plan, file)
+    if args.plan:
+        with args.plan.open("x") as file:
+            json.dump(plan, file)
     if not any((plan["packages"], plan["start_docker"], plan["ensure_runsc"])):
-        print("Docker Engine、Compose v2 和 runsc 已可用。")
+        print("可用。Docker Engine、Compose v2 和 runsc 已就绪。")
+    elif args.check:
+        print("确认后可自动补齐。实际缺项如下。")
     if plan["packages"]:
         print("将从系统签名软件源安装：" + " ".join(plan["packages"]))
     if plan["start_docker"]:
@@ -340,10 +343,14 @@ def docker_action(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", choices=["docker"])
-    parser.add_argument("--plan", type=Path, required=True)
+    parser.add_argument("--plan", type=Path)
     parser.add_argument("--offline", action="store_true")
-    parser.add_argument("--apply", action="store_true")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--apply", action="store_true")
+    action.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    if not args.check and not args.plan:
+        parser.error("--plan is required outside --check")
     os.umask(0o077)
     docker_action(args)
 

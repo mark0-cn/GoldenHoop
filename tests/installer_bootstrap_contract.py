@@ -109,11 +109,14 @@ def docker_contract(assets):
     if version == "22.04":
         assert before.startswith("systemd 249 ") and "需要 systemd 254+" in status
     cold_docker()
+    assert "2 普通沙箱：确认后可自动补齐" in output("bash", assets / "goldenhoop-install.sh", "--check")
+    assert not ROOT.exists()
     menu(assets, [2, 0, 0])
     assert not shutil.which("docker"), "cancel started installation"
     try:
         menu(assets, [2, 1, 0])
         assert output("docker", "compose", "version")
+        assert "2 普通沙箱：可用" in output("bash", assets / "goldenhoop-install.sh", "--check")
         daemon = output("systemctl", "show", "docker.service", "-p", "MainPID", "--value")
         receipt = json.loads((ROOT / "docker/receipt").read_bytes())
         credentials = hashlib.sha256((ROOT / "docker/.env").read_bytes()).hexdigest()
@@ -293,6 +296,8 @@ def stop_cluster(namespaces):
 
 def cluster_contract(assets):
     assert not ROOT.exists() and not Path(NODE_SOCKET).exists()
+    assert "6 → 1 新建 K3s：确认后可自动补齐" in output("bash", assets / "goldenhoop-install.sh", "--check")
+    assert not ROOT.exists()
     suffix = uuid4().hex[:8]
     first, second = "gh-k3s-" + suffix, "gh-existing-" + suffix
     new = [6, 1, first, 1, 0]
@@ -300,6 +305,7 @@ def cluster_contract(assets):
         menu(assets, [6, 1, first, 0, 0])
         assert not ROOT.exists(), "cancel created a cluster"
         menu(assets, new)
+        assert "6 → 1 新建 K3s：可用" in output("bash", assets / "goldenhoop-install.sh", "--check")
         managed = cluster_workload(assets, first, new)
         _, found = selected_state(first)
         cni = verify_cni(found["cluster"]["cluster_uid"], found["agent"])
