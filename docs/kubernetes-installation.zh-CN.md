@@ -6,7 +6,7 @@
 
 这份指南写给负责运行沙箱的集群管理员。安装是否成功，要看客户端能不能创建一个沙箱、在里面读到刚写入的文件，以及删除后能不能确认它已回收。如果你已经拿到了服务地址和令牌，直接看[客户端接入](clients.zh-CN.md)即可。
 
-新版 `goldenhoop-install.sh` 的主菜单提供两个集群入口：选 `6` 可[安装集群角色](interactive-installation.zh-CN.md#已有集群要准备什么)；还要单独运行本机服务，则选 `7` [组合安装](interactive-installation.zh-CN.md#同时安装本机和集群服务)。向导指南也列出了旧菜单的入口。没有该脚本的版本按下文使用 Kubernetes 发行包。
+通过菜单部署时，从[交互安装向导](interactive-installation.zh-CN.md#start-installer)进入。下面介绍集群前提、发行包校验和服务配置。
 
 <a name="prerequisites"></a>
 

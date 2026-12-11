@@ -2,18 +2,35 @@
 
 [English](interactive-installation.md)
 
-如果已经有服务地址和令牌，直接用 [Python 或 Rust 客户端](clients.zh-CN.md)接入。安装向导用于部署服务端，目标是 Linux x86-64；Windows 可以作为浏览器或 SDK 客户端。选择 [GitHub Release](https://github.com/mark0-cn/GoldenHoop/releases) 时先看附件：没有 `goldenhoop-install.sh` 的旧版本按[原版 Docker/主机包说明](quickstart.zh-CN.md#docker-compose)安装，不要拿另一个版本的向导混用。
+安装向导在 Linux x86-64 主机上运行。已有服务地址和令牌时，可从 Windows 或其他客户端直接接入。[客户端接入指南](clients.zh-CN.md)
 
-从同一个 Release 下载 `goldenhoop-install.sh`，按发布清单核对摘要，在目标主机运行：
+<a name="start-installer"></a>
+
+## 在线启动安装向导
+
+在联网的安装主机上进入一个空目录，把下面整段粘贴到 Bash 运行。命令会从 GitHub 发布订阅获取最新版本（含预发布版），下载脚本，核对同版 `SHA256SUMS`，然后打开安装向导。
 
 ```bash
-bash goldenhoop-install.sh --check
+releases=https://github.com/mark0-cn/GoldenHoop/releases
+tag=$(curl -fsSL --retry 3 --proto '=https' "$releases.atom" |
+  sed -nE 's@.*href="https://github\.com/mark0-cn/GoldenHoop/releases/tag/(v[0-9][a-z0-9.-]*)".*@\1@p' |
+  sed -n '1p') &&
+test -n "$tag" &&
+curl -fsSL --retry 3 --proto '=https' "$releases/download/$tag/goldenhoop-install.sh" -o goldenhoop-install.sh &&
+curl -fsSL --retry 3 --proto '=https' "$releases/download/$tag/SHA256SUMS" |
+  awk '$2 == "goldenhoop-install.sh"' | sha256sum -c - &&
 sudo bash goldenhoop-install.sh
 ```
 
-第一条只显示环境。第二条打开主菜单。先选部署位置，核对目标主机、端口和将写入的位置，再输入 `1` 确认。
+用已下载的脚本执行 `bash goldenhoop-install.sh --check` 可以单独查看主机环境。安装时，选好部署方式后核对目标、端口和写入位置，再输入 `1` 确认。
 
-在断网主机上，把同版的 `goldenhoop-offline-linux-amd64-<版本>.tar.gz` 一并带过去。先选 `4`，输入离线包路径；回到主菜单后再选部署方式，例如用已有集群就选 `6`。离线包提供 GoldenHoop 制品；所选部署方式用到的系统、运行时、集群和数据库仍须提前准备。
+## 指定版本和离线安装
+
+从 [GitHub Releases](https://github.com/mark0-cn/GoldenHoop/releases) 下载指定版本的 `goldenhoop-install.sh` 和 `SHA256SUMS`。断网部署还需要同版的 `goldenhoop-offline-linux-amd64-<版本>.tar.gz`。用 `SHA256SUMS` 校验下载的制品，再在目标主机执行 `sudo bash goldenhoop-install.sh`。离线安装先选 `4` 并输入离线包路径，回到主菜单后再选部署方式。系统、运行时、集群和数据库按所选部署方式提前准备。
+
+尚未提供向导的旧版本可使用 [Docker Compose 或原生主机包](quickstart.zh-CN.md#docker-compose)。
+
+## 选择部署方式
 
 | 我想做什么 | 在向导中选择 | 可用前提与边界 |
 | --- | --- | --- |

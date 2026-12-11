@@ -6,7 +6,7 @@ Docker 和官方发布包在本机启动服务。
 
 [English](quickstart.md) · [Rust 快速开始](quickstart-rust.zh-CN.md)
 
-如果所选版本有 `goldenhoop-install.sh`，也可以用[交互安装向导](interactive-installation.zh-CN.md)配置桌面、离线或集群环境。
+要部署服务，包括桌面、离线或集群环境，请看[交互安装向导](interactive-installation.zh-CN.md#start-installer)。
 
 <!-- pages:shared start -->
 
@@ -16,7 +16,7 @@ Docker 和官方发布包在本机启动服务。
 
 <a name="docker-compose"></a>
 
-### 首选：用 Docker Compose 启动发布版
+### 用 Docker Compose 启动演示服务
 
 准备 Linux x86-64、Docker Engine、Compose v2、Bash、curl、jq、OpenSSL、tar 和 sha256sum。
 在 [Releases](https://github.com/mark0-cn/GoldenHoop/releases) 选择 **Assets** 中有

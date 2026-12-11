@@ -2,18 +2,35 @@
 
 [简体中文](interactive-installation.zh-CN.md)
 
-If someone has given you a service URL and a token, [connect with an SDK](clients.md). The installer is for operators of Linux x86-64 servers. Windows can host the browser or SDK. Check the assets on the [release](https://github.com/mark0-cn/GoldenHoop/releases) you intend to install. If it does not include `goldenhoop-install.sh`, use the [Docker or host package instructions for that release](quickstart.md#docker-compose). Do not mix releases.
+Run the installer on a Linux x86-64 host. If you already have a service URL and token, you can connect from Windows or another client. See the [client guide](clients.md).
 
-Download the entry script from the release and verify its digest against the release manifest. On the server, run:
+<a name="start-installer"></a>
+
+## Start the installer online
+
+On the connected installation host, run this in an empty directory in Bash. It picks the newest version in the GitHub release feed, including prereleases, checks the script against that release's `SHA256SUMS`, and opens the installer menu.
 
 ```bash
-bash goldenhoop-install.sh --check
+releases=https://github.com/mark0-cn/GoldenHoop/releases
+tag=$(curl -fsSL --retry 3 --proto '=https' "$releases.atom" |
+  sed -nE 's@.*href="https://github\.com/mark0-cn/GoldenHoop/releases/tag/(v[0-9][a-z0-9.-]*)".*@\1@p' |
+  sed -n '1p') &&
+test -n "$tag" &&
+curl -fsSL --retry 3 --proto '=https' "$releases/download/$tag/goldenhoop-install.sh" -o goldenhoop-install.sh &&
+curl -fsSL --retry 3 --proto '=https' "$releases/download/$tag/SHA256SUMS" |
+  awk '$2 == "goldenhoop-install.sh"' | sha256sum -c - &&
 sudo bash goldenhoop-install.sh
 ```
 
-The first command inventories the host. The second opens the main menu. Choose where to install, review the target and ports, then enter `1` to approve the plan.
+Run `bash goldenhoop-install.sh --check` with the downloaded script to inspect the host. To install, choose a deployment, review the target, ports and paths, then enter `1` to approve the plan.
 
-For an offline install, copy `goldenhoop-offline-linux-amd64-<version>.tar.gz` from the same release. Select `4` and enter the archive path. When the main menu returns, choose the deployment you need: for example, `6` for an existing cluster. The archive supplies GoldenHoop assets; the OS, runtimes, cluster and databases must already be in place for the selected deployment.
+## Install a specific version or work offline
+
+Download `goldenhoop-install.sh` and `SHA256SUMS` for the chosen version from [GitHub Releases](https://github.com/mark0-cn/GoldenHoop/releases). For offline deployment, also get `goldenhoop-offline-linux-amd64-<version>.tar.gz` from the same release. Verify the downloaded files against `SHA256SUMS` and run `sudo bash goldenhoop-install.sh` on the target host. When installing offline, choose `4` and enter the archive path, then choose a deployment from the main menu. Prepare the OS, runtimes, cluster and databases for the deployment you select.
+
+For releases that predate the installer, use [Docker Compose or the native host package](quickstart.md#docker-compose).
+
+## Choose a deployment
 
 | Task | Menu | Requirements and result |
 | --- | --- | --- |
