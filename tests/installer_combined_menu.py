@@ -60,7 +60,9 @@ def menu(a):
         f.write(a.context)
     line = sudo("bash", "-ec", "shopt -s nullglob; for f in /var/lib/goldenhoop-installer/cluster-plans/plan.????????/cluster/receipt.json; do echo \"$f\"; done")
     before = set(line.splitlines())
-    route = [7, 1, 1, 1]  # Combined installation, local Docker, cluster gVisor, administrative scope.
+    # The overlap fixture exercises the retained, prepared scope path.
+    from release_installer import combined_menu_path
+    route = combined_menu_path(entry.read_bytes())
     keys = [4, archives[0], *route, config, a.context, a.namespace, scope, 1, 0]
     assert all("\n" not in str(k) for k in keys)
     subprocess.run(["sudo", "-n", "bash", str(entry)], input="".join(f"{k}\n" for k in keys),

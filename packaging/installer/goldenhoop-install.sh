@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# installer-menu-contract: 2
+# installer-menu-contract: 3
 # Rendered with the version and dependency hashes of a single accepted candidate.
 set -euo pipefail
 umask 077
@@ -10,7 +10,7 @@ readonly kube=goldenhoop-kubernetes-linux-amd64.tar.gz
 readonly agent=goldenhoop-agent-linux-amd64.tar.gz server=goldenhoop-server-linux-amd64.tar.gz
 readonly receipt=GOLDENHOOP-DISTRIBUTION.json launcher=goldenhoop-docker.sh compose=goldenhoop-compose.yaml
 readonly docker_home=/var/lib/goldenhoop-installer/docker
-offline='' scratch=''
+offline='' scratch='' docker_plan='' cached_release=''
 fail() { printf 'GoldenHoop：%s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
 ask() { printf '%s ' "$1" >&2; IFS= read -r REPLY || exit 0; }
@@ -24,6 +24,25 @@ scratch_dir() {
     [[ -n $scratch ]] && return
     scratch=$(mktemp -d /var/tmp/goldenhoop-wizard.XXXXXXXX)
     trap 'rm -rf -- "$scratch"' EXIT
+}
+bootstrap_helper() {
+    scratch_dir
+    if [[ ! -f $scratch/bootstrap.py ]]; then
+        cat >"$scratch/bootstrap.py" <<'GOLDENHOOP_BOOTSTRAP'
+@GOLDENHOOP_INSTALLER_BOOTSTRAP@
+GOLDENHOOP_BOOTSTRAP
+    fi
+}
+cluster_bootstrap_helpers() {
+    bootstrap_helper
+    if [[ ! -f $scratch/cluster_bootstrap.py ]]; then
+        cat >"$scratch/cluster_bootstrap.py" <<'GOLDENHOOP_CLUSTER_BOOTSTRAP'
+@GOLDENHOOP_INSTALLER_CLUSTER_BOOTSTRAP@
+GOLDENHOOP_CLUSTER_BOOTSTRAP
+        cat >"$scratch/cluster_storage.py" <<'GOLDENHOOP_CLUSTER_STORAGE'
+@GOLDENHOOP_INSTALLER_CLUSTER_STORAGE@
+GOLDENHOOP_CLUSTER_STORAGE
+    fi
 }
 # Offline files are data, never scripts to source. Only requested, regular,
 # pinned members can become files in our private extraction directory.
@@ -73,8 +92,13 @@ PY
             digest=$(awk -v name="$name" '$2 == name { print $1 }' "$scratch/pins")
             [[ $digest =~ ^[a-f0-9]{64}$ ]] || fail "此版本没有登记 $name"
             if [[ ! -f $scratch/$name ]]; then
-                curl -q --fail --silent --show-error --location --retry 2 --proto '=https' --proto-redir '=https' \
-                    "https://github.com/mark0-cn/GoldenHoop/releases/download/v$version/$name" -o "$scratch/$name"
+                if [[ -n $cached_release ]]; then
+                    [[ -f $cached_release/$name && ! -L $cached_release/$name ]] || fail "制品缓存缺少 $name"
+                    cp -- "$cached_release/$name" "$scratch/$name"
+                else
+                    curl -q --fail --silent --show-error --location --retry 2 --proto '=https' --proto-redir '=https' \
+                        "https://github.com/mark0-cn/GoldenHoop/releases/download/v$version/$name" -o "$scratch/$name"
+                fi
             fi
             (cd "$scratch" && printf '%s  %s\n' "$digest" "$name" | sha256sum --strict --status -c -) ||
                 fail "文件与本版验收摘要不符：$name"
@@ -82,11 +106,33 @@ PY
     fi
 }
 need() { command -v "$1" >/dev/null || fail "缺少 $1。$2"; }
+find_kubectl() {
+    command -v kubectl >/dev/null && return
+    local bin=/var/lib/goldenhoop-installer/k3s
+    if [[ -f $bin/kubectl && ! -L $bin && ! -L $bin/kubectl &&
+          $(stat -c '%u:%a' -- "$bin" "$bin/kubectl") == $'0:700\n0:700' ]]; then
+        export PATH="$bin:$PATH"
+    fi
+    command -v kubectl >/dev/null
+}
 linux_host() {
     [[ $(uname -s)/$(uname -m) == Linux/x86_64 ]] || fail '服务端需要 Linux x86-64。Windows 可用 Edge 或 SDK 接入。'
     [[ $EUID == 0 ]] || fail '部署需要 sudo；仅检查环境可用普通用户。'
 }
 require_kvm() { [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]] || fail "$1"; }
+desktop_check() {
+    local systemd_version
+    need systemctl '原生 Firecracker 需要 systemd 254+。'
+    systemd_version=$(systemctl --version | awk 'NR==1 {print $2}')
+    [[ $systemd_version =~ ^[0-9]+$ && $systemd_version -ge 254 && -d /run/systemd/system ]] ||
+        fail "原生 Firecracker 需要运行中的 systemd 254+；检测到 ${systemd_version:-不可用}。可选择 Docker/gVisor。"
+    [[ -f /sys/fs/cgroup/cgroup.controllers ]] || fail '原生 Firecracker 需要 cgroup v2。'
+    require_kvm '当前主机没有可读写的 /dev/kvm。'
+    if [[ ! -e /etc/goldenhoop-desktop/install.json ]]; then
+        python3 -IB -c 'import shutil,sys; checks=(("/opt",3),("/var/lib",12)); low=[f"{p} 需要 {size} GiB 可用空间" for p,size in checks if shutil.disk_usage(p).free<size*1024**3]; sys.exit("；".join(low) if low else 0)' ||
+            fail '原生 Firecracker 安装前空间不足。'
+    fi
+}
 docker_check() {
     need docker '请先安装 Docker Engine 与 Compose v2。'
     unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_API_VERSION
@@ -106,14 +152,56 @@ environment() {
     if [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]]; then say 'KVM：当前用户可读写 /dev/kvm'
     else say 'KVM：未发现可读写的 /dev/kvm，无法安装原生桌面'; fi
     [[ -f /sys/fs/cgroup/cgroup.controllers ]] && say 'cgroup：v2' || say 'cgroup：缺少 v2'
-    if command -v systemctl >/dev/null; then systemctl --version | sed -n '1p'; fi
+    local version_number
+    if command -v systemctl >/dev/null; then
+        systemctl --version | sed -n '1p'
+        version_number=$(systemctl --version | awk 'NR==1 {print $2}')
+        if [[ $version_number =~ ^[0-9]+$ && $version_number -lt 254 ]]; then
+            say '原生 Firecracker：需要 systemd 254+；此版本不能运行。'
+        fi
+    fi
+    say '普通沙箱：使用本机 Docker + Compose v2 + runsc；Ubuntu 22.04 / 24.04 联网时可按计划补齐。'
+    say '新建 K3s：需要运行中的 systemd、私网接口和空闲的集群端口。已有集群：选择证书校验的 kubeconfig 和已准备的本机节点。'
+    if [[ $(uname -s)/$(uname -m) == Linux/x86_64 ]]; then mode_checks
+    else say '服务端各模式均需要 Linux x86-64。'; fi
     say '环境检查未创建服务、工作区或集群资源。'
+}
+mode_checks() {
+    local got home path
+    local -a flags=()
+    if got=$(desktop_check 2>&1); then say '  1 可休眠桌面：可用。主机满足 KVM、systemd、cgroup 和空间检查。'
+    else say "  1 可休眠桌面：需要系统前提。$got"; fi
+    if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$ ]] ||
+       ! command -v python3 >/dev/null; then
+        say '  2、6 详细检查需要已渲染的发行版向导和 Python 3.10+。'
+        return
+    fi
+    cluster_bootstrap_helpers
+    [[ -z $offline ]] || flags=(--offline)
+    if got=$(python3 -IB "$scratch/bootstrap.py" docker --check "${flags[@]}" 2>&1); then
+        printf '  2 普通沙箱：%s\n' "$got"
+    else say "  2 普通沙箱：需要人工处理。$got"; fi
+    if [[ -n $offline ]]; then say '  6 → 1 新建 K3s：此版本的完整路径需要联网。'
+    elif got=$(python3 -IB "$scratch/cluster_bootstrap.py" --check-k3s 2>&1); then
+        printf '  6 → 1 新建 K3s：%s\n' "$got"
+    else say "  6 → 1 新建 K3s：需要人工处理。$got"; fi
+    home=$(getent passwd "${SUDO_USER:-$(id -un)}" | cut -d: -f6)
+    if find_kubectl; then
+        for path in "${KUBECONFIG:-}" "$home/.kube/config" /etc/kubernetes/admin.conf /etc/rancher/k3s/k3s.yaml \
+            /var/lib/goldenhoop-installer/k3s/installation-kubeconfig.json; do
+            if [[ $path == /* && -f $path && -r $path ]]; then
+                say '  6 → 2 已有 Kubernetes：发现 kubeconfig。选择 context 后核对节点、权限和存储。'
+                return
+            fi
+        done
+    fi
+    say '  6 → 2 已有 Kubernetes：需准备 kubectl 和可读的 kubeconfig，或在向导中指定路径。'
 }
 desktop_install() {
     local both=$1 args=()
     [[ $both != commands ]] || args=(--commands-only)
     linux_host
-    require_kvm '当前主机没有可读写的 /dev/kvm。'
+    desktop_check
     if [[ $both == commands ]]; then say '原生 Firecracker 命令实例：127.0.0.1:17892，不启用桌面。'
     else say 'Firecracker 桌面实例：127.0.0.1:17892。'; fi
     say '此实例需要 systemd 254+、cgroup v2 和 KVM。'
@@ -130,15 +218,35 @@ desktop_install() {
     fi
     bash "$scratch/desktop/goldenhoop-desktop/install.sh" "${args[@]}"
 }
+docker_preview() {
+    linux_host; need python3 '安装向导需要 Python 3.10+。'
+    bootstrap_helper
+    local flags=()
+    [[ -z $offline ]] || flags=(--offline)
+    docker_plan="$(mktemp -d "$scratch/docker-plan.XXXXXXXX")/plan.json"
+    python3 -IB "$scratch/bootstrap.py" docker --plan "$docker_plan" "${flags[@]}"
+}
+docker_apply() {
+    local flags=()
+    [[ -z $offline ]] || flags=(--offline)
+    python3 -IB "$scratch/bootstrap.py" docker --plan "$docker_plan" "${flags[@]}" --apply
+    docker_plan=''
+    docker_check
+}
 docker_install() {
-    local mode=${2:-isolated}
-    linux_host; need jq ''; need flock ''; docker_check "$mode"
+    local mode=${2:-isolated} smoke=no
+    linux_host
+    if [[ $mode == trusted || (${1:-interactive} == approved && -z $docker_plan) ]]; then
+        need jq ''; need flock ''; docker_check "$mode"
+    elif [[ ${1:-interactive} != approved ]]; then docker_preview; fi
     if [[ $mode == trusted ]]; then say '仅供本机可信代码使用：将显式启用 local-runc-dev。不要用它运行不受信任的任务。'
     else say '将安装 Docker/gVisor，使用 local-gvisor。'; fi
     say "服务仅监听 127.0.0.1:18080；实例配置保存在 $docker_home。已有数据不会被覆盖。"
     if [[ ${1:-interactive} != approved ]]; then confirm || return 0; fi
     fetch_assets "$receipt" "$agent" "$server" "$compose" "$launcher"
+    if [[ $mode == isolated && -n $docker_plan ]]; then docker_apply; smoke=yes; fi
     bash "$scratch/$launcher" install-accepted "$scratch" "$version" "$mode"
+    if [[ $smoke == yes ]]; then bash "$scratch/$launcher" smoke-accepted "$scratch" "$version"; fi
 }
 # Persist the signed launchers: the extraction directory goes away on exit.
 activate_cluster() {
@@ -188,7 +296,7 @@ cluster_install() {
       docker) need jq ''; need flock ''; docker_check
               say "本机：Docker/gVisor，127.0.0.1:18080，配置 $docker_home，独立数据卷。";;
       desktop|both|commands)
-              require_kvm '组合安装缺少 /dev/kvm。'
+              desktop_check
               if [[ $local_mode == both ]]; then need jq ''; docker_check; fi
               if [[ $local_mode == commands ]]; then
                   say '本机：Firecracker 命令模式，127.0.0.1:17892，使用本地 SQLite，不启用桌面。'
@@ -258,11 +366,112 @@ cluster_install() {
     if [[ $role != scope ]]; then activate_cluster "$folder/cluster" "$scratch/kube/bin" "$service_config"; fi
     say "请在 $folder/cluster/receipt.json 查看已验证范围。服务启动和实际运行时任务须分别验收。"
 }
+select_cluster() {
+    local home path current choice snapshot i=0 j=0
+    local -a available=() contexts=()
+    home=$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)
+    for path in "${KUBECONFIG:-}" "$home/.kube/config" /etc/kubernetes/admin.conf /etc/rancher/k3s/k3s.yaml \
+        /var/lib/goldenhoop-installer/k3s/installation-kubeconfig.json; do
+        [[ $path == /* && -f $path && -r $path ]] || continue
+        if [[ " ${available[*]} " != *" $path "* ]]; then available+=("$path"); fi
+    done
+    for path in "${available[@]}"; do ((i+=1)); printf '%s  %s\n' "$i" "$path"; done
+    ask '输入 kubeconfig 编号，或输入受信任文件的绝对路径（0 返回）：'
+    if [[ $REPLY == 0 ]]; then return 1; fi
+    if [[ $REPLY =~ ^[1-9][0-9]{0,2}$ && $REPLY -le $i ]]; then
+        config=${available[REPLY-1]}
+    else
+        config=$REPLY
+    fi
+    [[ $config == /* && -f $config ]] || fail '未找到指定的 kubeconfig。'
+    mapfile -t contexts < <(kubectl --kubeconfig "$config" config get-contexts -o name)
+    (( ${#contexts[@]} > 0 )) || fail 'kubeconfig 没有可选 context。'
+    current=$(kubectl --kubeconfig "$config" config current-context 2>/dev/null || true)
+    for choice in "${contexts[@]}"; do
+        ((j+=1))
+        if [[ $choice == "$current" ]]; then printf '%s  %s（当前）\n' "$j" "$choice"
+        else printf '%s  %s\n' "$j" "$choice"; fi
+    done
+    ask '输入 context 编号或准确名称（回车使用当前 context）：'
+    if [[ $REPLY =~ ^[1-9][0-9]{0,2}$ && $REPLY -le $j ]]; then context=${contexts[REPLY-1]}
+    else context=${REPLY:-$current}; fi
+    [[ -n $context ]] || fail '请明确选择 context。'
+    snapshot="$(mktemp -d "$scratch/kube-context.XXXXXXXX")/selected.json"
+    kubectl --kubeconfig "$config" --context "$context" config view --minify --flatten --raw -o json >"$snapshot" ||
+        fail '无法读取所选 context。'
+    cat "$snapshot" |
+        python3 -IB -c 'import json,sys; d=json.load(sys.stdin); k=d["clusters"][0]["cluster"]; u=d["users"][0]["user"]; sys.exit(not(k["server"].startswith("https://") and not k.get("insecure-skip-tls-verify") and not {"exec","auth-provider"} & u.keys()))' ||
+        fail '完整路径需要静态、校验证书的 kubeconfig；其他凭据提供方可使用单角色路径。'
+    config=$snapshot
+}
+cluster_online() {
+    local mode=$1 local_mode=$2 config='' context='' node runtime_class cri_socket ns storage_class spec plan
+    local -a args=()
+    linux_host; need python3 '集群向导需要 Python 3.10+。'; need curl '需要从上游取已固定的制品。'
+    [[ -z $offline ]] || fail '完整集群部署会联网准备依赖；断网且已准备集群时仍可选择单角色路径。'
+    cluster_bootstrap_helpers
+    if [[ $mode == existing ]]; then
+        find_kubectl || fail '接入已有集群需要 kubectl 或向导已安装的 K3s 客户端。'
+        select_cluster || return 0
+        kubectl --kubeconfig "$config" --context "$context" --request-timeout=20s get nodes
+        node=$(hostname | tr '[:upper:]' '[:lower:]')
+        ask "本机在集群中的节点名称（回车用 $node）："; node=${REPLY:-$node}
+        kubectl --kubeconfig "$config" --context "$context" --request-timeout=20s get runtimeclass
+        ask '已准备的 runsc-loopback RuntimeClass 名称：'; runtime_class=$REPLY
+        cri_socket=/run/containerd/containerd.sock
+        if [[ -S /run/k3s/containerd/containerd.sock ]]; then cri_socket=/run/k3s/containerd/containerd.sock; fi
+        ask "本机 containerd CRI socket（回车用 $cri_socket）："; cri_socket=${REPLY:-$cri_socket}
+        args=(--kubeconfig "$config" --context "$context" --node "$node" --runtime-class "$runtime_class" --cri-socket "$cri_socket")
+        ask '存储：1 新建专用 PostgreSQL/S3 和持久卷  2 使用已有外部存储  0 返回：'
+        case $REPLY in
+          1) kubectl --kubeconfig "$config" --context "$context" --request-timeout=20s get storageclass
+             ask '用于这两项服务的 StorageClass：'; storage_class=$REPLY
+             [[ -n $storage_class ]] || fail '请明确选择 StorageClass。'
+             args+=(--storage-class "$storage_class");;
+          2) ask '私有外部存储 JSON 的绝对路径：'; spec=$REPLY
+             [[ $spec == /* && -f $spec ]] || fail '未找到私有外部存储配置。'
+             args+=(--external-storage "$spec");;
+          0) return;; *) fail '未知存储选项';;
+        esac
+    fi
+    ask '专用工作负载命名空间（回车用 goldenhoop）：'; ns=${REPLY:-goldenhoop}
+    case $local_mode in
+      docker) docker_preview
+              say "本机：Docker/gVisor，127.0.0.1:18080，保留 $docker_home 中的凭据与数据。";;
+      desktop|commands) desktop_check; say "本机：原生 Firecracker $local_mode，127.0.0.1:17892，保留原实例数据。";;
+      both) desktop_check; docker_preview
+            say '本机：Docker/gVisor 与 Firecracker 共用 127.0.0.1:17892，独立于集群实例。';;
+    esac
+    plan="$(mktemp -d "$scratch/cluster-plan.XXXXXXXX")/plan.json"
+    args+=(--namespace "$ns" --version "$version" --plan "$plan")
+    python3 -IB "$scratch/cluster_bootstrap.py" "$mode" "${args[@]}"
+    confirm || { docker_plan=''; return 0; }
+    fetch_assets "$kube" "$receipt" "$agent"
+    mkdir -p "$scratch/complete-kube"
+    tar --no-same-owner -xzf "$scratch/$kube" -C "$scratch/complete-kube"
+    case $local_mode in
+      docker) docker_install approved;; desktop) desktop_install no approved;;
+      both) docker_apply; desktop_install yes approved;; commands) desktop_install commands approved;;
+    esac
+    python3 -IB "$scratch/cluster_bootstrap.py" "$mode" "${args[@]}" --apply --assets "$scratch" --bundle "$scratch/complete-kube"
+}
+cluster_deployment() {
+    local local_mode=${1:-none}
+    ask 'Kubernetes：1 新建单节点 K3s + gVisor  2 接入已有集群并完整部署 gVisor  3 单角色高级安装  0 返回：'
+    case $REPLY in
+      1) cluster_online k3s "$local_mode";;
+      2) cluster_online existing "$local_mode";;
+      3) cluster_install "$local_mode";;
+      0) return;;
+      *) fail '未知集群部署方式';;
+    esac
+}
 combined() {
+    local target=${1:-cluster_deployment}
     ask '同时部署独立的本机和集群实例。本机选择：1 Docker/gVisor  2 Firecracker 桌面  3 两种运行时  4 Firecracker 命令模式  0 返回：'
     case $REPLY in
-      1) cluster_install docker;; 2) cluster_install desktop;; 3) cluster_install both;;
-      4) cluster_install commands;; 0) return 0;; *) fail '未知本机组合。';;
+      1) "$target" docker;; 2) "$target" desktop;; 3) "$target" both;;
+      4) "$target" commands;; 0) return 0;; *) fail '未知本机组合。';;
     esac
 }
 manage() {
@@ -299,11 +508,13 @@ advanced() {
     say '7  Docker 可信开发模式：显式允许 local-runc-dev'
     say '0  返回'
     ask '请选择：'
-    case $REPLY in 1) desktop_install no;; 2) desktop_install yes;; 3) cluster_install;; 4) manage;; 5) combined;; 6) desktop_install commands;; 7) docker_install interactive trusted;; 0) return;; *) fail '未知选项';; esac
+    case $REPLY in 1) desktop_install no;; 2) desktop_install yes;; 3) cluster_install;; 4) manage;; 5) combined cluster_install;; 6) desktop_install commands;; 7) docker_install interactive trusted;; 0) return;; *) fail '未知选项';; esac
 }
 case $# in
   0) ;;
-  1) case $1 in --check) environment; exit;; -h|--help) say '用法：sudo bash goldenhoop-install.sh；只读检查：bash goldenhoop-install.sh --check'; exit;; *) fail '未知参数';; esac;;
+  1) case $1 in --check) environment; exit;; -h|--help) say '用法：sudo bash goldenhoop-install.sh [--cached-release 同版制品目录]；只读检查：bash goldenhoop-install.sh --check'; exit;; *) fail '未知参数';; esac;;
+  2) [[ $1 == --cached-release && -d $2 ]] || fail '请指定已下载的同版发行包目录。'
+     cached_release=$(realpath -e -- "$2");;
   *) fail '无需输入版本或运行时参数';;
 esac
 while :; do
@@ -313,8 +524,8 @@ while :; do
     say '3  高级部署：双运行时、已有 Kubernetes 或管理现有安装'
     say '4  离线包：从同一 Release 的本机制品安装'
     say '5  只检查环境'
-    say '6  部署到已有 Kubernetes 集群：请先准备好目标集群'
-    say '7  单机 + Kubernetes 集群：本机和已有集群各运行一个独立实例'
+    say '6  Kubernetes 集群：新建单节点 K3s，或接入已有集群'
+    say '7  单机 + Kubernetes 集群：本机和集群各运行一个独立实例'
     say '0  退出'
     ask '请输入编号：'
     case $REPLY in
@@ -322,7 +533,7 @@ while :; do
       4) ask "离线包路径（goldenhoop-offline-linux-amd64-$version.tar.gz）："
          [[ -f $REPLY && -r $REPLY ]] || fail '离线包不存在或不可读。'
          offline=$(realpath -e -- "$REPLY"); say '已切换为离线模式；请选择要部署的服务。';;
-      5) environment;; 6) cluster_install;; 7) combined;;
+      5) environment;; 6) cluster_deployment;; 7) combined;;
       0) exit;; *) say '请输入 0 到 7 之间的编号。';;
     esac
 done

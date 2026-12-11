@@ -1,6 +1,9 @@
 """Exercise the release entry itself without installing services on a developer machine."""
 import hashlib
+import importlib.util
 import io
+import itertools
+import json
 from pathlib import Path
 import re
 import shutil
@@ -8,7 +11,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from release_installer import create_offline, render, sums, verify_offline
 
@@ -17,6 +22,53 @@ REPO = Path(__file__).resolve().parents[1]
 ENTRY = (REPO / "packaging/installer/goldenhoop-install.sh").read_bytes().replace(b"\r\n", b"\n")
 BASH = shutil.which("bash") if sys.platform != "win32" else next(
     (str(p) for p in (Path("E:/Git/bin/bash.exe"), Path("C:/Program Files/Git/bin/bash.exe")) if p.is_file()), None)
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux cluster bootstrap helper")
+class K3sReadiness(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location(
+            "installer_k3s_check", REPO / "packaging/installer/cluster_bootstrap.py")
+        cls.bootstrap = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "path", sys.path[:]):
+            spec.loader.exec_module(cls.bootstrap)
+
+    def setUp(self):
+        self.now = 0
+
+    def wait(self, replies, seconds):
+        def sleep(delay):
+            self.now += delay
+
+        boot = self.bootstrap
+        kube = boot.Kube("kubectl", "test-kubeconfig", "default", request_timeout=4)
+        clock = SimpleNamespace(monotonic=lambda: self.now, sleep=sleep)
+        with patch.object(boot, "time", clock), patch.object(boot, "run", side_effect=replies) as probe:
+            self.probe = probe
+            boot.wait_for_k3s_node(kube, "test-node", seconds=seconds)
+
+    def node(self, ready, name="test-node"):
+        data = {"kind": "Node", "metadata": {"name": name},
+                "status": {"conditions": [{"type": "Ready", "status": ready}]}}
+        return subprocess.CompletedProcess([], 0, json.dumps(data).encode(), b"")
+
+    def test_waits_for_registration_and_ready_after_early_api_failures(self):
+        self.wait([None, subprocess.CompletedProcess([], 1, b"", b"not serving yet"),
+                   subprocess.CompletedProcess([], 0, b"", b""), self.node("False"), self.node("True")], 8)
+        self.assertEqual(self.probe.call_count, 5)
+        self.assertEqual(self.now, 4)
+
+    def test_not_ready_never_succeeds_and_reads_fit_the_remaining_budget(self):
+        with self.assertRaisesRegex(self.bootstrap.Refused, "未在规定时间内"):
+            self.wait(itertools.repeat(self.node("Unknown")), 2.5)
+        self.assertEqual(self.now, 2.5)
+        self.assertEqual([c.kwargs["timeout"] for c in self.probe.call_args_list], [2.5, 1.5, 0.5])
+
+    def test_ready_does_not_accept_another_node(self):
+        with self.assertRaisesRegex(self.bootstrap.Refused, "与安装计划不符"):
+            self.wait([self.node("True", name="other")], 5)
+        self.assertEqual(self.probe.call_count, 1)
 
 
 class InstallerEntry(unittest.TestCase):
@@ -99,6 +151,7 @@ class InstallerEntry(unittest.TestCase):
 scratch="$PWD/inputs"
 linux_host() { :; }
 require_kvm() { :; }
+desktop_check() { :; }
 need() { echo "NEED:$1"; }
 docker_check() { :; }
 fetch_assets() {
@@ -108,6 +161,7 @@ fetch_assets() {
     else exit 83; fi
 }
 activate_cluster() { echo "unexpected service activation" >&2; exit 84; }
+cluster_online() { echo "ONLINE-CLUSTER:$1:$2"; }
 stat() { [[ $3 == -- && $4 == "$PWD/plans"* ]] || exit 79; echo 0:700; }
 tar() { :; }
 python3() {
@@ -137,6 +191,16 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
         return subprocess.CompletedProcess(run.args, run.returncode, run.stdout.decode(), run.stderr.decode())
 
     @unittest.skipUnless(BASH, "requires Bash")
+    def test_k3s_and_existing_use_the_same_deployer_with_or_without_local_service(self):
+        for keys, expected in [([6, 1], "k3s:none"), ([6, 2], "existing:none"),
+                               ([7, 1, 1], "k3s:docker"), ([7, 4, 2], "existing:commands")]:
+            with self.subTest(keys=keys):
+                run = self.routed([*keys, 0])
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual([line for line in run.stdout.splitlines() if line.startswith("ONLINE-CLUSTER:")],
+                                 ["ONLINE-CLUSTER:" + expected])
+
+    @unittest.skipUnless(BASH, "requires Bash")
     def test_main_cluster_shortcuts_use_the_same_online_and_offline_install_plans(self):
         data = self.root / self.name
         data.write_bytes(self.content)
@@ -147,8 +211,8 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
                     prefix = [4, self.archive.name] if source == "offline" else []
                     steps = [*local, 1, 1, "TEST_CONFIG", "selected-ctx", "selected-ns", "", 1, 0]
                     effects = []
-                    for route in ([direct], [3, legacy]):
-                        run = self.routed([*prefix, *route, *steps])
+                    for route in ([direct, *local, 3], [3, legacy, *local]):
+                        run = self.routed([*prefix, *route, *steps[len(local):]])
                         self.assertEqual(run.returncode, 0, run.stderr)
                         self.assertEqual(run.stderr.count("确认执行以上计划"), 1)
                         lines = run.stdout.splitlines()
@@ -170,11 +234,11 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
     def test_main_cluster_shortcuts_return_cancel_or_exit_without_applying(self):
         # A trailing exit must end input processing; keys after it must never reach a submenu.
         for route, tail, prompt, previewed in [
-            ([6], [0], "集群后端", False),
+            ([6], [0], "Kubernetes：", False),
             ([7], [0], "本机选择", False),
-            ([7, 1], [1, 0], "集群组件", False),
-            ([6], [1, 1, "TEST_CONFIG", "ctx", "ns", "", 0], "确认执行以上计划", True),
-            ([7, 1], [1, 1, "TEST_CONFIG", "ctx", "ns", "", 0], "确认执行以上计划", True),
+            ([7, 1], [3, 1, 0], "集群组件", False),
+            ([6], [3, 1, 1, "TEST_CONFIG", "ctx", "ns", "", 0], "确认执行以上计划", True),
+            ([7, 1], [3, 1, 1, "TEST_CONFIG", "ctx", "ns", "", 0], "确认执行以上计划", True),
         ]:
             with self.subTest(route=route, tail=tail):
                 run = self.routed([*route, *tail, 0, 7, 9])

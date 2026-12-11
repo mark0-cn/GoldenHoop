@@ -1,0 +1,948 @@
+"""Install one complete gVisor service on a managed or a prepared local node."""
+
+import argparse
+import base64
+import hashlib
+import importlib.util
+import io
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bootstrap import (GVISOR_DIR, ROOT, Refused, atomic, digest_file, download, install_gvisor,
+                       install_packages, lock, output, port_available, private_root, protected,
+                       require, run, tested_ubuntu, unit)
+import cluster_storage as storage
+
+
+K3S_RELEASE = "v1.36.7+k3s1"
+K3S_SHA256 = "4fb5ac92de0e3a374e84120d2b4b593aa70e2b48a15a5f75fe5b609bf056122f"
+K3S_IMAGES_SHA256 = "c7b8304be598b57acfe2a992b84e0e51c683ce17f0a609d694405d202689d4a0"
+K3S_DOWNLOAD = "https://github.com/k3s-io/k3s/releases/download/v1.36.7%2Bk3s1/"
+K3S_SOCKET = "/run/k3s/containerd/containerd.sock"
+K3S_UNIT = "goldenhoop-k3s.service"
+K3S_HOME = ROOT / "k3s"
+POD_NETWORK = "10.42.0.0/16"
+SERVICE_NETWORK = "10.43.0.0/16"
+PID_LIMIT = 256
+DEFAULT_PORTS = {"api": 17893, "node": 18443, "postgres": 17432, "s3": 17900}
+OWNER = "goldenhoop.io/bootstrap-id"
+IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def serial(obj):
+    return json.dumps(obj, separators=(",", ":"), sort_keys=True).encode()
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def record(path, obj):
+    atomic(path, serial(obj) + b"\n")
+
+
+def keep(path, data, mode=0o600):
+    if os.path.lexists(path):
+        require(protected(path).st_mode & 0o777 == mode and path.read_bytes() == data,
+                f"保留已有文件，请核对其安装归属和内容：{path}")
+    else:
+        atomic(path, data, mode)
+
+
+def owned_directory(path, enrollment):
+    if not os.path.lexists(path):
+        with tempfile.TemporaryDirectory(dir=path.parent, prefix=".enroll-") as temp:
+            stage = Path(temp) / "install"
+            stage.mkdir(mode=0o700)
+            keep(stage / "owner.json", serial(enrollment) + b"\n")
+            stage.rename(path)
+    private_root(path)
+    keep(path / "owner.json", serial(enrollment) + b"\n")
+
+
+def wait(check, seconds, message):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(1)
+    raise Refused(message)
+
+
+def systemd_start(name, command, *, after=(), path=None, delegate=False):
+    clean = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    # All unit arguments are installer-owned paths or values, never credentials.
+    require(all(re.fullmatch(r"[A-Za-z0-9_./:=@,-]+", str(arg)) for arg in command)
+            and all(re.fullmatch(r"[A-Za-z0-9_.@-]+\.service", x) for x in after), "systemd 启动参数无效。")
+    dependencies = ("Requires=" + " ".join(after) + "\n") if after else ""
+    order = "After=network-online.target " + " ".join(after)
+    delegation = "Delegate=yes\nTasksMax=infinity\nLimitNOFILE=1048576\n" if delegate else ""
+    # K3s' containerd needs traversable OCI roots; its host state stays under a private directory.
+    mask = "0022" if name == K3S_UNIT else "0077"
+    body = ("[Unit]\nDescription=GoldenHoop " + name + "\nWants=network-online.target\n"
+            + order + "\n" + dependencies + "\n[Service]\nType=exec\n"
+            + "Environment=PATH=" + (str(path) + ":" if path else "") + clean + "\n"
+            + "ExecStart=" + " ".join(map(str, command)) + "\n"
+            + f"UMask={mask}\nRestart=on-failure\nRestartSec=5\nKillMode=mixed\nTimeoutStopSec=60\n"
+            + delegation
+            + "\n[Install]\nWantedBy=multi-user.target\n")
+    dest = Path("/etc/systemd/system") / name
+    if not os.path.lexists(dest):
+        require(unit(name)["LoadState"] == "not-found", f"已有系统服务 {name}。")
+    protected(dest.parent, directory=True)
+    keep(dest, body.encode(), 0o644)
+    run(["systemctl", "daemon-reload"])
+    run(["systemctl", "enable", "--now", name], timeout=100)
+
+
+class Kube:
+    def __init__(self, executable, config, context, *, request_timeout=25):
+        self.base = [str(executable), "--kubeconfig", str(config), "--context", context,
+                     f"--request-timeout={request_timeout}s"]
+        self.context = context
+
+    def cmd(self, *args, **kw):
+        return output([*self.base, *args], **kw)
+
+    def get(self, *resource, optional=False):
+        options = ["--ignore-not-found"] if optional else []
+        result = self.cmd("get", *resource, *options, "-o", "json")
+        return json.loads(result) if result else None
+
+    def config(self, *, private=False):
+        flags = ["--raw", "--flatten"] if private else []
+        return json.loads(self.cmd("config", "view", "--minify", *flags, "-o", "json"))
+
+    def identity(self):
+        conf = self.config()
+        require(len(conf.get("contexts", [])) == len(conf.get("clusters", [])) == 1, "无法唯一选择 context。")
+        cluster, = [row["cluster"] for row in conf["clusters"]]
+        server = urlsplit(cluster["server"])
+        require(server.scheme == "https" and server.hostname and not (server.username or server.password or
+                server.query or server.fragment or cluster.get("insecure-skip-tls-verify")), "需要校验证书的 HTTPS kubeconfig。")
+        user = json.loads(self.cmd("auth", "whoami", "-o", "json"))["status"]["userInfo"]["username"]
+        require(user and user != "system:anonymous" and user.isprintable(), "未取得 Kubernetes 身份。")
+        return {"server": cluster["server"], "user": user, "context": self.context,
+                "cluster_uid": self.get("namespace", "kube-system")["metadata"]["uid"]}
+
+
+def matches(live, desired):
+    if isinstance(desired, dict):
+        return isinstance(live, dict) and all(matches(live.get(k), v) for k, v in desired.items())
+    if isinstance(desired, list):
+        return isinstance(live, list) and len(live) == len(desired) and all(map(matches, live, desired))
+    return live == desired
+
+
+def resource(api, kind, name, owner, namespace=None, **body):
+    meta = {"name": name, "annotations": {OWNER: owner}}
+    if namespace is not None:
+        meta["namespace"] = namespace
+    return {"apiVersion": api, "kind": kind, "metadata": meta, **body}
+
+
+def create(kube, wanted):
+    meta = wanted["metadata"]
+    where = ["-n", meta["namespace"]] if "namespace" in meta else []
+    name = [wanted["kind"], meta["name"]]
+    obj = kube.get(*name, *where, optional=True)
+    if obj is None:
+        kube.cmd("create", "--field-manager=goldenhoop-bootstrap", "-f", "-", data=serial(wanted))
+        obj = kube.get(*name, *where)
+    require(matches(obj, wanted) and not obj["metadata"].get("deletionTimestamp"),
+            f"现有 Kubernetes 对象的安装归属或配置不同：{wanted['kind']}/{meta['name']}。")
+    return obj
+
+
+def installed_private_file(raw):
+    path = Path(raw)
+    require(path.is_absolute() and path.resolve(strict=True) == path
+            and protected(path).st_mode & 0o077 == 0, "请提供无符号链接的 root 私有文件。")
+    return path
+
+
+def node_details(kube, name):
+    node = kube.get("node", name)
+    meta, status = node["metadata"], node["status"]
+    labels = meta.get("labels", {})
+    machine = Path("/etc/machine-id").read_text().strip()
+    require(meta["name"] == name and not meta.get("deletionTimestamp") and machine and
+            status["nodeInfo"]["machineID"] == machine and
+            labels.get("kubernetes.io/os") == "linux" and labels.get("kubernetes.io/arch") == "amd64" and
+            any(x.get("type") == "Ready" and x.get("status") == "True" for x in status.get("conditions", [])),
+            "请在目标集群中已 Ready 的本机 Linux x86-64 节点上运行向导。")
+    label = labels.get("kubernetes.io/hostname")
+    require(label and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}", label), "目标节点缺少有效 hostname 标签。")
+    peers = kube.get("nodes", "-l", "kubernetes.io/hostname=" + label)["items"]
+    require(len(peers) == 1 and peers[0]["metadata"]["uid"] == meta["uid"], "目标节点标签不唯一。")
+    config = json.loads(kube.cmd("get", "--raw", f"/api/v1/nodes/{name}/proxy/configz"))
+    limit = config["kubeletconfig"]["podPidsLimit"]
+    require(type(limit) is int and 0 < limit <= 2**32 - 1, "目标 kubelet 需要固定的 Pod PID 上限。")
+    return {"name": name, "uid": meta["uid"], "hostname": label, "pod_pid_limit": limit}
+
+
+def private_address():
+    route, *_ = json.loads(output(["ip", "-j", "route", "get", "192.0.2.1"]))
+    address = ipaddress.IPv4Address(route["prefsrc"])
+    require(any(address in ipaddress.IPv4Network(x) for x in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")),
+            "新建 K3s 需要 RFC1918 私网接口。")
+    return str(address)
+
+
+def k3s_preflight():
+    if os.path.lexists(K3S_HOME):
+        private_root(K3S_HOME)
+        require((K3S_HOME / "owner.json").is_file(), "发现没有安装记录的 K3s 目录。")
+        spec = read(K3S_HOME / "owner.json")
+        require(spec["release"] == K3S_RELEASE and private_address() == spec["address"],
+                "原 K3s 安装的版本或私网 IP 不同。")
+        return spec
+    require(not shutil.which("k3s") and not any(os.path.lexists(Path(p)) for p in
+            ("/etc/rancher/k3s", "/etc/rancher/node/password", "/var/lib/rancher/k3s", "/run/k3s",
+             "/run/flannel/subnet.env", "/var/lib/kubelet/config.yaml", "/etc/kubernetes/manifests/kube-apiserver.yaml"))
+            and unit(K3S_UNIT)["LoadState"] == "not-found", "发现已有 Kubernetes/K3s 主机配置，请选已有集群。")
+    address = private_address()
+    routes = json.loads(output(["ip", "-j", "route", "show", "table", "all"]))
+    subnets = [ipaddress.IPv4Network(n) for n in (POD_NETWORK, SERVICE_NETWORK)]
+    for route in routes:
+        dest = route.get("dst", "default")
+        if dest != "default":
+            network = ipaddress.ip_network(dest, strict=False)
+            require(not any(network.version == n.version and network.overlaps(n) for n in subnets),
+                    f"K3s 网络与已有路由重叠：{dest}")
+    for addr, port in ((address, 6443), ("127.0.0.1", 6444), (address, 10250)):
+        try:
+            with socket.create_server((addr, port)):
+                pass
+        except OSError:
+            raise Refused(f"K3s 所需的端口 {addr}:{port} 已被占用。") from None
+    return {"release": K3S_RELEASE, "address": address, "node": socket.gethostname().lower()}
+
+
+def wait_for_k3s_node(kube, name, *, seconds=240):
+    # K3s writes kubeconfig before the API is ready and before the node registers.
+    deadline = time.monotonic() + seconds
+    command = [*kube.base, "get", "node", name, "--ignore-not-found", "-o", "json"]
+    while (remaining := deadline - time.monotonic()) > 0:
+        reply = run(command, timeout=min(5, remaining), check=False)
+        if reply is not None and reply.returncode == 0 and reply.stdout.strip():
+            node = json.loads(reply.stdout)
+            require(node.get("kind") == "Node" and node.get("metadata", {}).get("name") == name,
+                    "K3s 返回的节点与安装计划不符。")
+            if any(c.get("type") == "Ready" and c.get("status") == "True"
+                   for c in node.get("status", {}).get("conditions", [])):
+                if time.monotonic() <= deadline:
+                    return
+        if (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(1, remaining))
+    raise Refused("K3s 节点未在规定时间内注册并就绪，请检查 goldenhoop-k3s.service。")
+
+
+def bootstrap_k3s(spec):
+    require(k3s_preflight() == spec, "K3s 主机或网络计划已变化。")
+    owned_directory(K3S_HOME, spec)
+    install_gvisor()
+    data = K3S_HOME / "data"
+    agent = data / "agent"
+    conf = agent / "etc" / "containerd"
+    images = agent / "images"
+    for path in (conf, images):
+        path.mkdir(parents=True, exist_ok=True)
+        require(path.resolve() == path, "K3s 数据位置包含符号链接。")
+    binary = K3S_HOME / "k3s"
+    archive = images / "k3s-airgap-images-amd64.tar.zst"
+    with tempfile.TemporaryDirectory(dir=K3S_HOME, prefix=".download-") as temp:
+        for dest, checksum, mode in ((binary, K3S_SHA256, 0o700), (archive, K3S_IMAGES_SHA256, 0o600)):
+            if not os.path.lexists(dest):
+                staged = Path(temp) / dest.name
+                download(K3S_DOWNLOAD + dest.name, staged, checksum)
+                staged.chmod(mode)
+                staged.rename(dest)
+            protected(dest)
+            require(digest_file(dest) == checksum, f"{dest.name} 与固定版本不符。")
+    runsc = K3S_HOME / "runsc.toml"
+    keep(runsc, b'[runsc_config]\n  network = "none"\n  gvisor-marker-file = "true"\n')
+    plugin = '[plugins."io.containerd.cri.v1.runtime".containerd.runtimes.runsc-loopback'
+    template = ('{{ template "base" . }}\n' + plugin + ']\n  runtime_type = "io.containerd.runsc.v1"\n'
+                + plugin + '.options]\n  TypeUrl = "io.containerd.runsc.v1.options"\n'
+                + f'  ConfigPath = "{runsc}"\n')
+    keep(conf / "config-v3.toml.tmpl", template.encode())
+    config, kubeconfig = K3S_HOME / "config.json", K3S_HOME / "admin.yaml"
+    keep(config, serial({"data-dir": str(data), "bind-address": spec["address"],
+                         "advertise-address": spec["address"], "tls-san": [spec["address"]],
+                         "node-ip": spec["address"], "node-name": spec["node"],
+                         "write-kubeconfig": str(kubeconfig), "write-kubeconfig-mode": "0600",
+                         "cluster-cidr": POD_NETWORK, "service-cidr": SERVICE_NETWORK,
+                         "flannel-backend": "host-gw", "secrets-encryption": True,
+                         "disable": ["traefik", "servicelb", "metrics-server"],
+                         "kubelet-arg": [f"pod-max-pids={PID_LIMIT}"]}) + b"\n")
+    systemd_start(K3S_UNIT, [binary, "server", "--data-dir", data, "--config", config], path=GVISOR_DIR, delegate=True)
+    wait(kubeconfig.is_file, 120, "K3s 未生成 kubeconfig，请检查 goldenhoop-k3s.service。")
+    protected(kubeconfig)
+    cri_config = K3S_HOME / "crictl.yaml"
+    keep(cri_config, f"runtime-endpoint: unix://{K3S_SOCKET}\nimage-endpoint: unix://{K3S_SOCKET}\n".encode())
+    for name in ("kubectl", "ctr", "crictl"):
+        keep(K3S_HOME / name,
+             (f"#!/bin/sh\nexport K3S_DATA_DIR={data} CRI_CONFIG_FILE={cri_config}\n"
+              f'exec {binary} {name} "$@"\n').encode(), 0o700)
+    kube_bin = K3S_HOME / "kubectl"
+    # The generated kubeconfig uses loopback even with an explicit server address.
+    k = Kube(kube_bin, kubeconfig, "default")
+    match = k.config(private=True)
+    match["clusters"][0]["cluster"]["server"] = "https://" + spec["address"] + ":6443"
+    install_config = K3S_HOME / "installation-kubeconfig.json"
+    record(install_config, match)
+    wait_for_k3s_node(Kube(kube_bin, install_config, "default", request_timeout=4), spec["node"])
+    return Kube(kube_bin, install_config, "default"), install_config
+
+
+class Runtime:
+    def __init__(self, mode, endpoint):
+        self.endpoint = endpoint
+        require(Path(endpoint).is_socket(), "指定的本机 containerd CRI socket 不存在。")
+        if mode == "k3s" or endpoint == K3S_SOCKET and (K3S_HOME / "crictl").is_file():
+            self.ctr = [str(K3S_HOME / "ctr")]
+            self.cri = [str(K3S_HOME / "crictl")]
+        else:
+            k3s = shutil.which("k3s")
+            if endpoint == K3S_SOCKET and k3s:
+                self.ctr, self.cri = [k3s, "ctr"], [k3s, "crictl"]
+            else:
+                require(shutil.which("ctr") and shutil.which("crictl"), "已有节点需要本机 ctr 和 crictl。")
+                self.ctr, self.cri = ["ctr"], ["crictl"]
+        self.ctr += ["--address", endpoint, "--namespace", "k8s.io"]
+        self.cri += ["--runtime-endpoint", f"unix://{endpoint}", "--image-endpoint", f"unix://{endpoint}"]
+
+    def check(self):
+        info = json.loads(output([*self.cri, "info"]))
+        entry = info["config"]["containerd"]["runtimes"].get("runsc-loopback", {})
+        require(entry.get("runtimeType") == "io.containerd.runsc.v1", "目标 containerd 未注册 runsc-loopback。")
+
+    def target(self, name):
+        rows = output([*self.ctr, "images", "ls"]).splitlines()[1:]
+        matches = [fields[2] for row in rows if len(fields := row.split()) >= 3 and fields[0] == name]
+        require(len(matches) <= 1 and all(IMAGE_DIGEST.fullmatch(x) for x in matches), "无法读取镜像 manifest 摘要。")
+        return matches[0] if matches else None
+
+    def config_digest(self, manifest):
+        image = json.loads(output([*self.ctr, "content", "get", manifest]))
+        if "manifests" in image:
+            match = [x["digest"] for x in image["manifests"] if x.get("platform", {}).get("os") == "linux"
+                     and x.get("platform", {}).get("architecture") == "amd64"]
+            require(len(match) == 1 and IMAGE_DIGEST.fullmatch(match[0]), "镜像缺少唯一的 Linux x86-64 manifest。")
+            image = json.loads(output([*self.ctr, "content", "get", match[0]]))
+        return image["config"]["digest"]
+
+    def import_pinned(self, path, tag, config, manifest=None):
+        existing = self.target(tag)
+        if not existing:
+            run([*self.ctr, "images", "import", "--platform", "linux/amd64", str(path)], timeout=210)
+        actual = self.target(tag)
+        require(actual and (not manifest or actual == manifest) and self.config_digest(actual) == config,
+                "containerd 导入的镜像与已验内容不一致。")
+        alias = tag.rsplit(":", 1)[0] + "@" + actual
+        if not self.target(alias):
+            run([*self.ctr, "images", "tag", tag, alias])
+        require(self.target(alias) == actual and json.loads(output([*self.cri, "inspecti", alias]))["status"]["id"] == config,
+                "CRI 未读到固定摘要引用。")
+        return alias
+
+
+def guard_oci(binary, tar_path, name):
+    def member(tar, path, data, mode=0o644):
+        meta = tarfile.TarInfo(path)
+        meta.size, meta.mode = len(data), mode
+        tar.addfile(meta, io.BytesIO(data))
+
+    layer = io.BytesIO()
+    with tarfile.open(fileobj=layer, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        member(tar, "goldenhoop-kube-guard", binary.read_bytes(), 0o555)
+    layer = layer.getvalue()
+
+    def descriptor(content, mime):
+        return {"size": len(content), "digest": "sha256:" + hashlib.sha256(content).hexdigest(), "mediaType": mime}
+
+    root = "application/vnd.oci.image."
+    fs = descriptor(layer, root + "layer.v1.tar")
+    config = serial({"architecture": "amd64", "os": "linux", "config": {"Entrypoint": ["/goldenhoop-kube-guard"]},
+                     "rootfs": {"type": "layers", "diff_ids": [fs["digest"]]}})
+    image = descriptor(config, root + "config.v1+json")
+    manifest = serial({"schemaVersion": 2, "mediaType": root + "manifest.v1+json", "config": image, "layers": [fs]})
+    index = descriptor(manifest, root + "manifest.v1+json")
+    index.update(annotations={"io.containerd.image.name": name, "org.opencontainers.image.ref.name": name})
+    with tarfile.open(tar_path, "w", format=tarfile.USTAR_FORMAT) as tar:
+        member(tar, "oci-layout", b'{"imageLayoutVersion":"1.0.0"}')
+        member(tar, "index.json", serial({"schemaVersion": 2, "manifests": [index]}))
+        for content, info in ((layer, fs), (config, image), (manifest, index)):
+            member(tar, "blobs/sha256/" + info["digest"].split(":")[1], content)
+    return image["digest"], index["digest"]
+
+
+def use_images(runtime, bundle, assets):
+    archive = assets / "goldenhoop-agent-linux-amd64.tar.gz"
+    receipt = read(assets / "GOLDENHOOP-DISTRIBUTION.json")
+    with tarfile.open(archive, "r:gz") as tar:
+        entries = json.load(tar.extractfile("manifest.json"))
+    tag, = entries[0]["RepoTags"]
+    require(len(entries) == 1 and re.fullmatch(r"goldenhoop-(?:host-install|agent-release)[a-z-]*:[a-z0-9.-]+", tag)
+            and IMAGE_DIGEST.fullmatch(receipt["image_id"]), "已验 Agent 归档包含未知标签。")
+    agent = runtime.import_pinned(archive, "docker.io/library/" + tag, receipt["image_id"])
+    guard_file = bundle / "bin/goldenhoop-kube-guard"
+    tag = "docker.io/library/goldenhoop-guard:" + digest_file(guard_file)[:24]
+    with tempfile.TemporaryDirectory(dir=ROOT, prefix=".guard-") as temp:
+        tar_path = Path(temp) / "guard.oci.tar"
+        config, manifest = guard_oci(guard_file, tar_path, tag)
+        guard = runtime.import_pinned(tar_path, tag, config, manifest)
+    return agent, guard
+
+
+def service_credentials(kube, state, owner, namespace, account):
+    name = account + "-bootstrap-token"
+    require(len(name) <= 253, "服务账号名称超出长度。")
+    account_resource = kube.get("serviceaccount", account, "-n", namespace)
+    # These host services are not pods and cannot receive projected credentials.
+    # A dedicated Secret gives each role a stable, separately revocable identity.
+    secret_resource = resource("v1", "Secret", name, owner, namespace,
+                               type="kubernetes.io/service-account-token")
+    secret_resource["metadata"]["annotations"]["kubernetes.io/service-account.name"] = account
+    original = create(kube, secret_resource)
+
+    def token_document():
+        now = kube.get("secret", name, "-n", namespace)
+        meta = now["metadata"]
+        require(meta["uid"] == original["metadata"]["uid"] and
+                meta.get("annotations", {}).get(OWNER) == owner, "服务凭据归属已变化。")
+        return now if {"token", "ca.crt"} <= now.get("data", {}).keys() else None
+
+    actual = wait(token_document, 30, f"{account} 的专用凭据尚未签发。")
+    require(actual["metadata"]["annotations"]["kubernetes.io/service-account.uid"] ==
+            account_resource["metadata"]["uid"], "服务凭据与账号 UID 不符。")
+    server = kube.identity()["server"]
+    original_config = kube.config(private=True)["clusters"][0]["cluster"]
+    ca = original_config.get("certificate-authority-data") or actual["data"]["ca.crt"]
+    name = namespace + "-" + account
+    p = state / (name + ".kubeconfig")
+    config = {"apiVersion": "v1", "kind": "Config", "current-context": "goldenhoop",
+              "clusters": [{"name": "scoped", "cluster": {"server": server, "certificate-authority-data": ca}}],
+              "contexts": [{"name": "goldenhoop", "context": {"cluster": "scoped", "user": "scoped"}}],
+              "users": [{"name": "scoped", "user": {"token": base64.b64decode(actual["data"]["token"]).decode()}}]}
+    keep(p, serial(config) + b"\n")
+    scoped = Kube(kube.base[0], p, "goldenhoop")
+    user = json.loads(scoped.cmd("auth", "whoami", "-o", "json"))["status"]["userInfo"]
+    require(user["username"] == f"system:serviceaccount:{namespace}:{account}" and
+            "system:masters" not in user.get("groups", []), "运行身份不属于本次安装的服务账号。")
+    return p
+
+
+def stage_assets(source, dest):
+    if not dest.exists():
+        with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".bundle-") as temp:
+            staging = Path(temp) / "bundle"
+            shutil.copytree(source, staging, symlinks=True)
+            require(not any(p.is_symlink() for p in staging.rglob("*")), "发行包包含不可接受的符号链接。")
+            stage_sums = subprocess.run(["sha256sum", "--strict", "--check", "SHA256SUMS"],
+                                        cwd=staging, capture_output=True, timeout=60)
+            require(stage_sums.returncode == 0, "发行包内文件与清单不符。")
+            staging.rename(dest)
+    protected(dest, directory=True)
+    require((source / "SHA256SUMS").read_bytes() == (dest / "SHA256SUMS").read_bytes(),
+            "已安装的归档与本次归档版本不符。")
+    result = subprocess.run(["sha256sum", "--strict", "--check", "SHA256SUMS"],
+                            cwd=dest, capture_output=True, timeout=60)
+    require(result.returncode == 0, "原发行包文件被修改，保留实例。")
+
+
+def install_type(path):
+    global rules, services
+    identifier = "goldenhoop_packaged_cluster"
+    spec = importlib.util.spec_from_file_location(identifier, path)
+    rules = importlib.util.module_from_spec(spec)
+    sys.modules[identifier] = rules
+    spec.loader.exec_module(rules)
+    services = rules.service_helper()
+
+
+def initialize_metadata(binary, spec, token):
+    metadata = Path(spec["metadataUrlFile"]).read_text().strip()
+    services.database(rules, metadata)
+    if services.sql(rules, metadata, "SELECT to_regclass('goldenhoop_control.metadata') IS NOT NULL") == "t":
+        return rules.uid(services.sql(rules, metadata,
+                                     "SELECT installation_id::text FROM goldenhoop_control.metadata WHERE singleton"))
+    with tempfile.TemporaryFile() as log:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GOLDENHOOP_")}
+        child = subprocess.Popen([str(binary), "--postgres-url-file", spec["metadataUrlFile"], "api",
+                                  "--bind", "127.0.0.1:0", "--token-file", str(token)],
+                                 stdout=log, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env)
+        try:
+            def observed():
+                require(child.poll() is None, "API 未能初始化专用 PostgreSQL 元数据。")
+                log.seek(0)
+                return any(line.startswith(b"{") and json.loads(line).get("event") == "api_started"
+                           for line in log.read(65536).splitlines() if line.endswith(b"}"))
+            wait(observed, 35, "API 初始化 PostgreSQL 元数据超时。")
+        finally:
+            if child.poll() is None:
+                child.send_signal(signal.SIGINT)
+            try:
+                child.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
+    return rules.uid(services.sql(rules, metadata,
+                                 "SELECT installation_id::text FROM goldenhoop_control.metadata WHERE singleton"))
+
+
+def apply_scope(kube, config, bundle, state, namespace, scope, *, role="scope", service=None):
+    folder = state / role
+    scope_path = state / "scope.json"
+    wizard = rules.Wizard("gvisor", config, kube.context, namespace, bundle / "bin/goldenhoop-kube-operator",
+                          role=role, service_files=service)
+    if (folder / "receipt.json").is_file():
+        require(protected(folder, directory=True).st_mode & 0o077 == 0, "原计划目录的权限不符。")
+        saved = read(folder / "plan.json")
+        manifest = read(folder / "manifest.json")
+        details = read(folder / "receipt.json")
+        require(saved["scope_sha256"] == rules.digest(scope) and rules.digest(saved) == details["plan_sha256"] and
+                saved["manifest_sha256"] == rules.digest(manifest) and
+                wizard.identity()["namespace_uid"] == saved["namespace_uid"], "已安装的授权范围变化。")
+        found = wizard.read_back(manifest)
+        require(len(found) == len(manifest["items"]) and all(
+            (obj := found.get(rules.key(item))) and rules.includes(obj, item) and not obj["metadata"].get("deletionTimestamp")
+            and details["objects"][rules.key(item)] == obj["metadata"]["uid"]
+            for item in manifest["items"]), "集群中原授权对象被替换，保留已安装服务。")
+        return folder
+    if folder.exists():
+        # Keep unfinished plans as evidence. Replanning reads back only owned
+        # scope objects and completes missing work without issuing a new ID.
+        folder.rename(state / (role + "-pending-" + uuid4().hex[:8]))
+    private_root(folder)
+    plan, manifest = wizard.plan(scope_path)
+    for name, value in (("plan.json", plan), ("scope.json", scope), ("manifest.json", manifest)):
+        record(folder / name, value)
+    wizard.apply(rules.digest(plan), scope_path, folder)
+    return folder
+
+
+def create_crd(kube, binary):
+    declared = json.loads(output([str(binary), "crd"]))
+    name = "podallocations.goldenhoop.io"
+    require(declared["metadata"]["name"] == name, "归档中的 CRD 名称不同。")
+    live = kube.get("crd", name, optional=True)
+    if live is None:
+        kube.cmd("create", "-f", "-", data=serial(declared))
+    else:
+        spec = declared["spec"]
+        require(all(live["spec"].get(k) == spec[k] for k in ("group", "scope")) and
+                all(any(x["name"] == want["name"] and x.get("served") for x in live["spec"]["versions"])
+                    for want in spec["versions"] if want["served"]), "现有 CRD 不兼容，保留集群配置。")
+    kube.cmd("wait", "crd/" + name, "--for=condition=Established", "--timeout=60s", timeout=85)
+
+
+def create_certs(state):
+    ca, ca_key = state / "ca.pem", state / "ca-key.pem"
+    if not ca.is_file():
+        if not ca_key.exists():
+            atomic(ca_key, run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:3072"]).stdout)
+        protected(ca_key)
+        atomic(ca, run(["openssl", "req", "-new", "-x509", "-key", str(ca_key), "-days", "1825",
+                        "-subj", "/CN=GoldenHoop installer CA"]).stdout)
+    protected(ca)
+    protected(ca_key)
+    for item, eku in (("node", "serverAuth"), ("controller", "clientAuth")):
+        cert, key = state / f"{item}.pem", state / f"{item}-key.pem"
+        if not cert.is_file():
+            with tempfile.TemporaryDirectory(dir=state, prefix=".tls-") as temp:
+                tmp = Path(temp)
+                ext = tmp / "extensions"
+                ext.write_text(f"extendedKeyUsage={eku}\nsubjectAltName=DNS:goldenhoop-{item}.local\n")
+                if not key.exists():
+                    atomic(key, run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"]).stdout)
+                protected(key)
+                run(["openssl", "req", "-new", "-key", str(key), "-subj", f"/CN=goldenhoop-{item}.local",
+                     "-out", str(tmp / "csr")])
+                run(["openssl", "x509", "-req", "-in", str(tmp / "csr"), "-CA", str(ca), "-CAkey",
+                     str(ca_key), "-set_serial", "0x" + uuid4().hex, "-days", "365", "-sha256",
+                     "-extfile", str(ext), "-out", str(tmp / "cert")])
+                keep(cert, (tmp / "cert").read_bytes())
+        protected(cert)
+        protected(key)
+        run(["openssl", "verify", "-check_ss_sig", "-CAfile", str(ca), str(cert)])
+        require(run(["openssl", "pkey", "-in", str(key), "-pubout"]).stdout ==
+                run(["openssl", "x509", "-in", str(cert), "-noout", "-pubkey"]).stdout, "节点服务证书与密钥不匹配。")
+    return ca
+
+
+def cert_sha(path):
+    return hashlib.sha256(run(["openssl", "x509", "-in", str(path), "-outform", "DER"]).stdout).hexdigest()
+
+
+def verify_ready(service, bind, token, instance):
+    pid = int(unit(service)["MainPID"])
+    f = Path(f"/proc/{pid}/task/{pid}/children")
+    if not pid or not f.is_file():
+        return False
+    try:
+        for child in map(int, f.read_text().split()):
+            health = services.fetch(bind, token, "/healthz", child)
+            if health and health.get("installation_id") == instance and health.get("worker_ready") is True:
+                profiles = services.fetch(bind, token, "/v1/profiles", child)
+                return isinstance(profiles, list) and len(profiles) == 1 and profiles[0]["id"] == "kubernetes-gvisor" and (
+                    profiles[0]["availability"] == "available")
+    except (OSError, ValueError):
+        return False
+    return False
+
+
+def smoke(bundle, kube, runtime, namespace, receipt, unit_name, port, token, *, pod_pid_limit):
+    cli = [bundle / "bin/goldenhoop", "--endpoint", receipt["endpoint"]]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GOLDENHOOP_")}
+    env["GOLDENHOOP_API_TOKEN"] = token
+
+    def api(*args):
+        require(verify_ready(unit_name, ("127.0.0.1", port), token, receipt["installation_id"]),
+                "安装验证期间 API 或 worker 已改变。")
+        return run([*cli, *args], env=env, timeout=90).stdout
+
+    key = str(uuid4())
+    created = json.loads(api("create", "--profile", "kubernetes-gvisor", "--image", receipt["agent"], "--ttl", "240",
+                             "--cpu-millis", "250", "--memory-bytes", str(384 * 1024**2), "--pids", str(pod_pid_limit),
+                             "--idempotency-key", key))
+    sandbox = rules.uid(created["sandbox"]["id"])
+    selector = "goldenhoop.io/sandbox=" + sandbox
+    print(f"验证沙箱 {sandbox} 的真实运行时、读写、执行和回收。", flush=True)
+    try:
+        pods = kube.get("pods", "-n", namespace, "-l", selector)["items"]
+        require(len(pods) == 1, "未确认本次沙箱的 Pod。")
+        pod = pods[0]
+        pod_uid = rules.uid(pod["metadata"]["uid"])
+        require(pod["spec"]["runtimeClassName"] == receipt["runtime_class"] and
+                kube.get("runtimeclass", receipt["runtime_class"])["handler"] == "runsc-loopback" and
+                any(x.get("state", {}).get("terminated", {}).get("exitCode") == 0
+                    for x in pod["status"].get("initContainerStatuses", [])), "未确认 runsc-loopback 的 Pod 和 guard。")
+        pods = json.loads(output([*runtime.cri, "pods", "--namespace", namespace, "-o", "json"]))["items"]
+        native = [p["id"] for p in pods if p["metadata"]["uid"] == pod_uid]
+        require(len(native) == 1 and re.fullmatch("[0-9a-f]{64}", native[0]), "CRI 没有本次沙箱的唯一记录。")
+        observed = json.loads(output([*runtime.cri, "inspectp", native[0]]))
+        require(observed["status"]["state"] == "SANDBOX_READY" and
+                observed["info"]["runtimeType"] == "io.containerd.runsc.v1", "CRI 未确认实际使用的 gVisor 运行时。")
+        api("exec", sandbox, "--", "/bin/sh", "-ec",
+            """test -r /proc/gvisor/kernel_is_gvisor
+test "$(awk 'NR>2 {print $1}' /proc/net/dev)" = 'lo:'""")
+        policy = kube.get("networkpolicy", "goldenhoop-default-deny", "-n", namespace)["spec"]
+        require(policy["podSelector"] == {} and set(policy["policyTypes"]) == {"Ingress", "Egress"}
+                and not policy.get("ingress") and not policy.get("egress"), "未确认目标命名空间的默认拒绝策略。")
+        with tempfile.TemporaryDirectory(dir=ROOT, prefix=".probe-") as temp:
+            src, dst = Path(temp) / "original", Path(temp) / "received"
+            data = secrets.token_hex(16).encode()
+            src.write_bytes(data)
+            api("file-put", sandbox, str(src), "install-proof")
+            require(api("exec", sandbox, "--", "/bin/cat", "/workspace/install-proof") == data,
+                    "真实命令未读回写入的数据。")
+            api("file-get", sandbox, "install-proof", str(dst))
+            require(dst.read_bytes() == data, "下载的文件不匹配。")
+    finally:
+        api("delete", sandbox)
+    ended = json.loads(api("get", sandbox))
+    require(ended["id"] == sandbox and ended["state"] == "terminated" and ended["cleanup"] == "complete" and
+            not kube.get("pods", "-n", namespace, "-l", selector)["items"], "未确认沙箱和 Pod 已回收。")
+    # Kubelet can stop a Pod before its periodic GC removes the CRI record.
+    cri_states = ["SANDBOX_READY"]
+
+    def collected():
+        native = json.loads(output([*runtime.cri, "pods", "--namespace", namespace, "-o", "json"], timeout=5))["items"]
+        states = {p["state"] for p in native if p["metadata"]["uid"] == pod_uid}
+        require(states <= {"SANDBOX_READY", "SANDBOX_NOTREADY"}, "CRI 返回了未知的沙箱状态。")
+        observed = ",".join(sorted(states)) if states else "absent"
+        if cri_states[-1] != observed:
+            cri_states.append(observed)
+        return not states
+
+    wait(collected, 125, "等待 kubelet 回收原沙箱的 CRI 记录超时。")
+    return {"sandbox": sandbox, "pod_uid": pod_uid, "guest_marker": True, "loopback_only": True,
+            "cri_runtime": "io.containerd.runsc.v1", "pod_pid_limit": pod_pid_limit,
+            "cri_states": cri_states, "cleanup": "complete"}
+
+
+def install_service(kube, config, plan, state, source, assets, owner):
+    bundle = state / "bundle"
+    stage_assets(source, bundle)
+    install_type(bundle / "bin/goldenhoop-cluster.py")
+    daemon = bundle / "bin/goldenhoopd"
+    operator = bundle / "bin/goldenhoop-kube-operator"
+    runtime = Runtime(plan["mode"], plan["cri_socket"])
+    runtime.check()
+    agent, guard = use_images(runtime, bundle, assets)
+    n = plan["namespace"]
+    ns = resource("v1", "Namespace", n, owner)
+    ns["metadata"]["labels"] = {"pod-security.kubernetes.io/enforce": "baseline"}
+    ns_uid = create(kube, ns)["metadata"]["uid"]
+    node = node_details(kube, plan["node"])
+    if plan["mode"] == "k3s":
+        require(node["pod_pid_limit"] == PID_LIMIT, "K3s kubelet 的实际 Pod PID 限制与配置不符。")
+    else:
+        require(plan["node_receipt"] == node, "已有集群的节点或 PID 设置发生变化。")
+    name = "goldenhoop-" + owner
+    schedule = plan.get("runtime_scheduling", {})
+    selector = {**schedule.get("nodeSelector", {}), "kubernetes.io/hostname": node["hostname"]}
+    rt = resource("node.k8s.io/v1", "RuntimeClass", name, owner, handler="runsc-loopback",
+                  scheduling={**schedule, "nodeSelector": selector})
+    if plan.get("runtime_overhead") is not None:
+        rt["overhead"] = plan["runtime_overhead"]
+    cls_uid = create(kube, rt)["metadata"]["uid"]
+    create_crd(kube, operator)
+    after = [K3S_UNIT] if plan["mode"] == "k3s" else []
+    network = {**plan, "hostname": node["hostname"], "after": after}
+    c = sys.modules[__name__]
+    spec = storage.private_config(c, plan["external_storage"]) if plan["external_storage"] else (
+        storage.pods(c, kube, network, state, owner))
+    storage.journal(c, spec, bundle / "sql/allocation-journal-v1.sql")
+    token = state / "api-token"
+    bearer = storage.secret(token)
+    instance = initialize_metadata(daemon, spec, token)
+    scope = {"namespace": n, "namespaceUid": ns_uid, "installationId": instance, "runtimeClasses": {name: cls_uid},
+             "gvisorLoopback": {"runtimeClass": name, "guardImage": guard}, "agentImage": agent}
+    keep(state / "scope.json", serial(scope) + b"\n")
+    apply_scope(kube, config, bundle, state, n, scope)
+    short = instance.replace("-", "")
+    creds = {role: service_credentials(kube, state, owner, n, f"goldenhoop-{role}-{short}")
+             for role in ("node-reader", "reservations", "control")}
+    ca = create_certs(state)
+    node_config = {"node": node["name"], "address": "127.0.0.1:" + str(plan["ports"]["node"]),
+                   "tlsName": "goldenhoop-node.local", "certificateSha256": cert_sha(state / "node.pem")}
+    routes = state / "routes.json"
+    keep(routes, serial([node_config]) + b"\n")
+    nodeservice = name + "-node.service"
+    opsservice = name + "-operator.service"
+    node_args = [bundle / "bin/goldenhoop-kube-node-route", "--scope", state / "scope.json", "--kubeconfig",
+                 creds["node-reader"], "serve", "--node", node["name"], "--listen", node_config["address"],
+                 "--cri-socket", plan["cri_socket"], "--controller-ca", ca, "--controller-certificate-sha256",
+                 cert_sha(state / "controller.pem"), "--certificate", state / "node.pem", "--key", state / "node-key.pem"]
+    systemd_start(nodeservice, node_args, after=after)
+    op_routes = state / "operator-routes.json"
+    keep(op_routes, serial({"routes": [node_config], "nodeCa": str(ca), "certificate": str(state / "controller.pem"),
+                            "key": str(state / "controller-key.pem")}) + b"\n")
+    systemd_start(opsservice, [operator, "run", "--scope", state / "scope.json", "--kubeconfig",
+                               creds["reservations"], "--exit-routes", op_routes], after=after + [nodeservice])
+    worker = state / "worker.json"
+    keep(worker, serial({"scope": str(state / "scope.json"), "isolation": "gvisor",
+                         "writerKubeconfig": str(creds["control"]), "readerKubeconfig": str(creds["node-reader"]),
+                         "journalUrlFile": spec["journalUrlFile"], "routes": str(routes), "nodeCa": str(ca),
+                         "certificate": str(state / "controller.pem"), "key": str(state / "controller-key.pem"),
+                         "podPidLimit": node["pod_pid_limit"]}) + b"\n")
+    service = state / "service.json"
+    port = plan["ports"]["api"]
+    private = {k: v for k, v in spec.items() if k != "journalUrlFile"}
+    keep(service, serial({**private, "bind": f"127.0.0.1:{port}", "tokenFile": str(token),
+                          "workerConfig": str(worker)}) + b"\n")
+    # Ensure the node is answering with the actual controller certificate before
+    # the reviewed API/worker plan verifies the route independently.
+    def node_ready():
+        try:
+            return services.node_routes(rules, read(worker), scope) == 1
+        except (OSError, rules.Refused):
+            return False
+
+    wait(node_ready, 25, "节点的私有 mTLS 路由尚未就绪。")
+    folder = apply_scope(kube, config, bundle, state, n, scope, role="service", service=service)
+    unit_name = name + "-service.service"
+    unit_after = after + [nodeservice, opsservice]
+    if not plan["external_storage"]:
+        unit_after += [name + "-postgres.service", name + "-s3.service"]
+    systemd_start(unit_name, [sys.executable, "-IB", bundle / "bin/goldenhoop-cluster.py", "--serve-from", folder,
+                              "--service-files", service], after=unit_after, path=Path(kube.base[0]).parent)
+    wait(lambda: verify_ready(unit_name, ("127.0.0.1", port), bearer, instance),
+         470, "未读到当前 API/worker 的已验证 gVisor profile；请查看本安装的 systemd 单元。")
+    receipt = {"installation_id": instance, "cluster": kube.identity(), "namespace_uid": ns_uid, "mode": plan["mode"],
+               "runtime_class": name, "runtime_handler": "runsc-loopback", "node": node["name"],
+               "agent": agent, "guard": guard, "endpoint": f"http://127.0.0.1:{port}", "token_file": str(token),
+               "service": unit_name, "worker_ready": True}
+    receipt["public_workload_probe"] = smoke(bundle, kube, runtime, n, receipt, unit_name, port, bearer,
+                                             pod_pid_limit=node["pod_pid_limit"])
+    record(state / "installed.json", receipt)
+    print(f"已验证真实 gVisor 沙箱的读写、执行与回收。API {receipt['endpoint']}；凭据文件：{token}")
+
+
+def existing_plan(args):
+    require(args.kubeconfig and args.context and args.node and args.runtime_class, "请选择已有集群、节点和 RuntimeClass。")
+    config = Path(args.kubeconfig).resolve(strict=True)
+    protected(config)
+    executable = shutil.which("kubectl")
+    require(executable, "已有集群需要 kubectl。")
+    kube = Kube(executable, config, args.context)
+    flattened = kube.config(private=True)
+    require(not any("exec" in x.get("user", {}) or "auth-provider" in x.get("user", {}) for x in flattened["users"]),
+            "一键路径需要静态、证书校验的 kubeconfig。其他凭据提供方可走单角色路径。")
+    identity = kube.identity()
+    node = node_details(kube, args.node)
+    cls = kube.get("runtimeclass", args.runtime_class)
+    meta = cls["metadata"]
+    require(cls["handler"] == "runsc-loopback" and not meta.get("deletionTimestamp"),
+            "请选择已准备的 runsc-loopback RuntimeClass。")
+    schedule = cls.get("scheduling") or {}
+    labels = kube.get("node", args.node)["metadata"]["labels"]
+    require(all(labels.get(k) == v for k, v in schedule.get("nodeSelector", {}).items()),
+            "目标节点不在所选 RuntimeClass 的调度范围。")
+    Runtime("existing", args.cri_socket).check()
+    return {"kubeconfig": str(config), "kubeconfig_sha256": digest_file(config), "context": args.context,
+            "kubectl": executable, "identity": identity, "node_receipt": node, "runtime_class_uid": meta["uid"],
+            "runtime_class": args.runtime_class, "runtime_scheduling": schedule, "runtime_overhead": cls.get("overhead")}
+
+
+def read_plan(args):
+    require(Path("/proc/1/comm").read_text().strip() == "systemd" and Path("/run/systemd/system").is_dir(),
+            "完整集群部署需要运行中的 systemd。")
+    require(re.fullmatch(r"[a-z][a-z0-9-]{1,41}[a-z0-9]", args.namespace) and args.namespace not in (
+        "default", "kube-system", "kube-public", "kube-node-lease"), "请选择长度 3–43 的独占命名空间。")
+    packages = [package for program, package in (("openssl", "openssl"), ("psql", "postgresql-client"))
+                if not shutil.which(program)]
+    require(not packages or tested_ubuntu(), "请先安装系统依赖：" + " ".join(packages))
+    if args.mode == "k3s":
+        require(not args.external_storage and not args.kubeconfig, "新建 K3s 路径使用专用本机存储及 kubeconfig。")
+        host = k3s_preflight()
+        require(re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,62}", host["node"]), "此 Linux 主机名不能用作 K3s Node。")
+        address = host["address"]
+        target = {"host": host, "node": host["node"], "cri_socket": K3S_SOCKET, "storage_class": "local-path"}
+        key = f"k3s:{address}:{args.namespace}"
+    else:
+        target = existing_plan(args)
+        target.update(node=args.node, cri_socket=args.cri_socket, storage_class=args.storage_class)
+        key = f"{target['identity']['cluster_uid']}:{args.namespace}"
+        kube = Kube(target["kubectl"], target["kubeconfig"], target["context"])
+        if not args.external_storage:
+            kube.get("storageclass", args.storage_class)
+    external = str(installed_private_file(args.external_storage)) if args.external_storage else None
+    if external:
+        values = storage.private_config(sys.modules[__name__], external)
+        require(values["metadataUrlFile"] != values["journalUrlFile"], "请分别选择元数据库和分配数据库。")
+        evidence = {k: digest_file(Path(v)) if k.endswith("File") else v for k, v in values.items()}
+        target["external_setup"] = hashlib.sha256(serial(evidence)).hexdigest()
+    stable = {"mode": args.mode, "version": args.version, "namespace": args.namespace,
+              "external_storage": external, **target}
+    # Administrator bearer snapshots are used to bind one approval. A later
+    # review can use rotated credentials with the same verified cluster/node.
+    immutable = {k: v for k, v in stable.items() if k not in ("kubeconfig_sha256", "kubeconfig", "context")}
+    state = ROOT / ("cluster-" + hashlib.sha256(key.encode()).hexdigest()[:20])
+    if os.path.lexists(state):
+        protected(state, directory=True)
+        original = read(state / "owner.json")
+        require(original["identity"] == immutable, "已有安装的集群、主机、运行时、数据库或版本不同。")
+        ports = original["ports"]
+        owner = original["owner"]
+    else:
+        owner = None
+        if args.mode == "existing":
+            for namespace in [args.namespace] + ([] if external else [args.namespace + "-data"]):
+                require(kube.get("namespace", namespace, optional=True) is None,
+                        f"发现已有命名空间 {namespace}，请另选独占名称或使用原单角色路径。")
+        ports = {}
+        for name in ("api", "node") if external else DEFAULT_PORTS:
+            start = DEFAULT_PORTS[name]
+            for port in range(start, start + 20):
+                try:
+                    port_available(port)
+                except Refused:
+                    continue
+                ports[name] = port
+                break
+            require(name in ports, f"找不到 {name} 的可用回环端口。")
+    return {**stable, "state": str(state), "owner": owner, "immutable": immutable,
+            "ports": ports, "packages": packages}
+
+
+def apply_plan(args, plan):
+    with lock("cluster-bootstrap.lock"):
+        require(read_plan(args) == plan, "目标集群、依赖、端口或授权已变化，请重新确认。")
+        state = Path(plan["state"])
+        owner = plan["owner"] or uuid4().hex[:16]
+        owned_directory(state, {"identity": plan["immutable"], "owner": owner, "ports": plan["ports"]})
+        install_packages(plan["packages"])
+        if args.mode == "k3s":
+            print(f"启动专用 K3s {K3S_RELEASE}，等待 Kubernetes Node 就绪。", flush=True)
+            kube, config = bootstrap_k3s(plan["host"])
+            os.environ["PATH"] = str(K3S_HOME) + ":" + os.environ["PATH"]
+        else:
+            config = Path(plan["kubeconfig"])
+            kube = Kube(plan["kubectl"], config, plan["context"])
+            require(kube.identity() == plan["identity"], "Kubernetes 安装身份变化。")
+        require(Path(args.bundle).is_dir() and Path(args.assets).is_dir(), "缺少已校验的安装文件。")
+        print(f"安装 gVisor 范围、存储与服务：{plan['namespace']}（{plan['node']}）。", flush=True)
+        install_service(kube, config, plan, state, Path(args.bundle), Path(args.assets), owner)
+
+
+def main():
+    if sys.argv[1:] == ["--check-k3s"]:
+        require(Path("/proc/1/comm").read_text().strip() == "systemd" and Path("/run/systemd/system").is_dir(),
+                "新建 K3s 需要运行中的 systemd。")
+        require(all(shutil.which(t) for t in ("ip", "curl")), "请先安装 iproute2 和 curl。")
+        host = k3s_preflight()
+        if (K3S_HOME / "installation-kubeconfig.json").is_file() and unit(K3S_UNIT)["ActiveState"] == "active":
+            print("可用。发现由向导管理的 K3s 实例，可继续同版安装。")
+        else:
+            require(tested_ubuntu() or all(shutil.which(t) for t in ("psql", "openssl")),
+                    "请先准备 psql 和 openssl。")
+            print(f"确认后可自动补齐。可使用私网地址 {host['address']} 创建专用 K3s/gVisor。")
+        return
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=["k3s", "existing"])
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--plan", type=Path, required=True)
+    parser.add_argument("--namespace", required=True)
+    parser.add_argument("--kubeconfig")
+    parser.add_argument("--context")
+    parser.add_argument("--node")
+    parser.add_argument("--runtime-class")
+    parser.add_argument("--cri-socket", default="/run/containerd/containerd.sock")
+    parser.add_argument("--storage-class", default="local-path")
+    parser.add_argument("--external-storage")
+    parser.add_argument("--bundle", type=Path)
+    parser.add_argument("--assets", type=Path)
+    parser.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+    os.umask(0o077)
+    if args.apply:
+        return apply_plan(args, read(args.plan))
+    plan = read_plan(args)
+    with args.plan.open("xb") as file:
+        file.write(serial(plan) + b"\n")
+    if args.mode == "k3s":
+        action = "继续" if plan["owner"] else "新建"
+        print(f"{action}专用 K3s {K3S_RELEASE}：{plan['host']['address']}:6443，节点 {plan['node']}。")
+        print(f"Pod 网络 {POD_NETWORK}，服务网络 {SERVICE_NETWORK}；使用专用 containerd 和 runsc-loopback。")
+    else:
+        target = plan["identity"]
+        print(f"已有集群：{target['server']} / {target['context']}，安装身份 {target['user']}，节点 {plan['node']}。")
+        print(f"复用 {plan['runtime_class']} 的 runsc-loopback；不改现有节点 daemon。")
+    print(f"命名空间 {plan['namespace']}，将应用 GoldenHoop CRD（仅缺失时）、独占范围、节点路由与 API/worker。")
+    if plan["external_storage"]:
+        print("使用已选的独立外部 PostgreSQL 和 S3，复用其账号、数据库和桶。")
+    else:
+        print(f"将在 {plan['namespace']}-data 创建专用 PostgreSQL/S3 和 {plan['storage_class']} 持久卷。")
+    print("本机回环端口：" + " ".join(f"{k}={v}" for k, v in plan["ports"].items()))
+    if plan["packages"]:
+        print("将从系统签名软件源安装：" + " ".join(plan["packages"]))
+    print("配置、凭据和收据保存在 " + plan["state"] + "。")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, TypeError, Refused, subprocess.TimeoutExpired) as error:
+        print("GoldenHoop：" + (str(error) if isinstance(error, Refused) else
+              f"安装失败（{type(error).__name__}）。请检查启动阶段和已记录的服务状态。"), file=sys.stderr)
+        sys.exit(1)

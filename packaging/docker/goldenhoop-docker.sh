@@ -188,6 +188,41 @@ managed_install() (
   compose_managed up --pull never -d
   managed_ready
 )
+managed_smoke() (
+  set -euo pipefail
+  umask 077
+  managed_env
+  private_dir /var/lib/goldenhoop-installer
+  exec 9</var/lib/goldenhoop-installer
+  flock -n 9 || die '另一个安装或维护操作正在进行'
+  cd /var/lib/goldenhoop-installer/docker
+  verify_files "$2"
+  local profile image tag result sandbox='' proof observed stopped
+  profile=$(jq -er '.profile | select(.=="local-gvisor")' receipt)
+  image=$(accepted_image "$1" "$2" agent)
+  [[ $image == "$(jq -er .workload_image receipt)" ]] || die '验收 Agent 与运行实例不同。'
+  tag=$(docker image inspect "$image" | jq -er '.[0].RepoTags | map(select(test("^goldenhoop-host-install-agent:[0-9]+-[0-9]+$"))) | select(length==1) | .[0]')
+  cli() { compose_managed exec -T api goldenhoop "$@"; }
+  trap 'if [[ -n $sandbox ]]; then cli delete "$sandbox" >/dev/null || printf "请检查验收沙箱 %s 的回收状态。\n" "$sandbox" >&2; fi' EXIT
+  result=$(cli create --profile "$profile" --image "$tag" --ttl 180 --cpu-millis 250 --memory-bytes 402653184 --pids 128)
+  sandbox=$(jq -er '.sandbox.id | select(test("^[0-9a-f-]{36}$"))' <<<"$result")
+  observed=$(docker ps -q --filter "label=dev.goldenhoop.sandbox=$sandbox" --filter label=dev.goldenhoop.role=sandbox)
+  [[ $observed =~ ^[a-f0-9]{12,64}$ && $(docker inspect -f '{{.HostConfig.Runtime}}' "$observed") == runsc ]] ||
+    die '未观察到本次沙箱使用 runsc。'
+  proof=$(openssl rand -hex 16)
+  printf '%s' "$proof" | cli file-put "$sandbox" /dev/stdin install-proof
+  [[ $(cli exec "$sandbox" -- /bin/cat /workspace/install-proof) == "$proof" ]] || die '沙箱命令没有读回写入内容。'
+  [[ $(compose_managed exec -T api sh -ec 'dir=$(mktemp -d); trap '\''rm -rf -- "$dir"'\'' EXIT
+       goldenhoop file-get "$1" install-proof "$dir/proof"; cat "$dir/proof"' smoke "$sandbox") == "$proof" ]] ||
+    die '从沙箱下载的内容与写入不同。'
+  cli delete "$sandbox" >/dev/null
+  stopped=$(cli get "$sandbox")
+  jq -e --arg id "$sandbox" '.id==$id and .state=="terminated" and .cleanup=="complete"' <<<"$stopped" >/dev/null ||
+    die '未确认验收沙箱已回收。'
+  [[ -z $(docker ps -aq --filter "label=dev.goldenhoop.sandbox=$sandbox") ]] || die '仍有对应 Docker 容器。'
+  printf '已验证真实 runsc 沙箱：写入、执行、读回、回收均成功。API http://127.0.0.1:18080，令牌在 %s/.env 的 GOLDENHOOP_API_TOKEN。\n' "$PWD"
+  sandbox=''
+)
 managed_action() (
   managed_env
   [[ $1 == /var/lib/goldenhoop-installer/docker ]] || die '未知安装目录'
@@ -204,6 +239,7 @@ managed_action() (
 case ${1:-} in
   load-accepted-agent) [[ $# == 3 ]] || die 'expected directory and version'; managed_env; accepted_image "$2" "$3" agent;;
   install-accepted) [[ $# == 3 || $# == 4 ]] || die 'expected directory, version and optional mode'; managed_install "${@:2}";;
+  smoke-accepted) [[ $# == 3 ]] || die 'expected directory and version'; managed_smoke "${@:2}";;
   manage) [[ $# == 4 ]] || die 'expected directory, version and action'; managed_action "$2" "$3" "$4";;
   up) [[ $# == 2 || $# == 3 ]] || die "Usage: $0 up vX.Y.Z [--trusted-local]"
       install_server "${@:2}";;

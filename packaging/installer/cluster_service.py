@@ -80,28 +80,39 @@ def sql(c, url, statement):
     for key,field in (("sslmode","PGSSLMODE"),("sslrootcert","PGSSLROOTCERT")):
         if key in query:env[field]=query[key][0]
     try:
-        proc = subprocess.run(["psql", "-XAtqw", "-v", "ON_ERROR_STOP=1", "-c", statement], env=env,
-                              stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+        proc = subprocess.run(["psql", "-XAtqw", "-v", "ON_ERROR_STOP=1", "-f", "-"], env=env,
+                              input=(statement.rstrip().removesuffix(";") + ";\n").encode(),
+                              capture_output=True, timeout=20)
     except (OSError, subprocess.TimeoutExpired):
         raise c.Refused("PostgreSQL preflight needs psql and a reachable, prepared database") from None
     c.require(proc.returncode == 0, "PostgreSQL identity, binding or schema check failed")
     return proc.stdout.decode().strip()
 
 
-def check_bucket(c, spec, access, secret):
+def check_bucket(c, spec, access, secret, *, provision=False):
     u = urlsplit(spec["s3Endpoint"])
     bucket, region = spec["s3Bucket"], spec["s3Region"]
     c.require(u.hostname and (u.scheme == "https" or u.scheme == "http" and literal_loopback(u.hostname)) and
               u.path in ("", "/") and not (u.query or u.fragment or u.username or u.password) and
               re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket) and ".." not in bucket and
               re.fullmatch(r"[a-z0-9-]{1,64}", region), "Provide a private, certificate-verified S3 endpoint and bucket")
+    if provision:
+        c.require(u.scheme == "http" and literal_loopback(u.hostname), "Only the private managed S3 service can create a bucket")
+    status = bucket_request(u, bucket, region, access, secret, "HEAD")
+    if provision and status == 404:
+        c.require(bucket_request(u, bucket, region, access, secret, "PUT") == 200, "Could not create the private S3 bucket")
+        status = bucket_request(u, bucket, region, access, secret, "HEAD")
+    c.require(status == 200, "Authenticated S3 HeadBucket failed")
+
+
+def bucket_request(u, bucket, region, access, secret, method):
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     day, uri = now[:8], "/" + bucket
     empty = hashlib.sha256(b"").hexdigest()
     names = "host;x-amz-content-sha256;x-amz-date"
     headers = {"host":u.netloc, "x-amz-content-sha256":empty, "x-amz-date":now}
     canonical_headers = "".join(k + ":" + headers[k] + "\n" for k in names.split(";"))
-    canonical = "\n".join(("HEAD",uri,"",canonical_headers,names,empty))
+    canonical = "\n".join((method,uri,"",canonical_headers,names,empty))
     scope = day + "/" + region + "/s3/aws4_request"
     to_sign = "\n".join(("AWS4-HMAC-SHA256",now,scope,hashlib.sha256(canonical.encode()).hexdigest()))
     key = ("AWS4" + secret).encode()
@@ -111,10 +122,12 @@ def check_bucket(c, spec, access, secret):
                                 ", Signature=" + hmac.new(key,to_sign.encode(),"sha256").hexdigest())
     conn = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.hostname,u.port,timeout=8)
     try:
-        conn.request("HEAD",uri,headers=headers)
-        c.require(conn.getresponse().status == 200, "Authenticated S3 HeadBucket failed")
+        conn.request(method,uri,body=b"" if method == "PUT" else None,headers=headers)
+        response = conn.getresponse()
+        response.read(65536)
+        return response.status
     except (OSError, http.client.HTTPException):
-        raise c.Refused("Cannot authenticate the selected S3 bucket") from None
+        return 0
     finally:
         conn.close()
 
