@@ -661,10 +661,22 @@ test "$(awk 'NR>2 {print $1}' /proc/net/dev)" = 'lo:'""")
     ended = json.loads(api("get", sandbox))
     require(ended["id"] == sandbox and ended["state"] == "terminated" and ended["cleanup"] == "complete" and
             not kube.get("pods", "-n", namespace, "-l", selector)["items"], "未确认沙箱和 Pod 已回收。")
-    native = json.loads(output([*runtime.cri, "pods", "-o", "json"])).get("items", [])
-    require(not any(x["metadata"]["uid"] == pod_uid for x in native), "CRI 中仍有原沙箱。")
+    # Kubelet can stop a Pod before its periodic GC removes the CRI record.
+    cri_states = ["SANDBOX_READY"]
+
+    def collected():
+        native = json.loads(output([*runtime.cri, "pods", "--namespace", namespace, "-o", "json"], timeout=5))["items"]
+        states = {p["state"] for p in native if p["metadata"]["uid"] == pod_uid}
+        require(states <= {"SANDBOX_READY", "SANDBOX_NOTREADY"}, "CRI 返回了未知的沙箱状态。")
+        observed = ",".join(sorted(states)) if states else "absent"
+        if cri_states[-1] != observed:
+            cri_states.append(observed)
+        return not states
+
+    wait(collected, 125, "等待 kubelet 回收原沙箱的 CRI 记录超时。")
     return {"sandbox": sandbox, "pod_uid": pod_uid, "guest_marker": True, "loopback_only": True,
-            "cri_runtime": "io.containerd.runsc.v1", "pod_pid_limit": pod_pid_limit, "cleanup": "complete"}
+            "cri_runtime": "io.containerd.runsc.v1", "pod_pid_limit": pod_pid_limit,
+            "cri_states": cri_states, "cleanup": "complete"}
 
 
 def install_service(kube, config, plan, state, source, assets, owner):

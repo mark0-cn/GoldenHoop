@@ -288,6 +288,23 @@ def verify_cni(cluster, image):
             k("delete", "namespace", ns, "--wait=true", "--timeout=30s")
 
 
+def wait_for_cri_collection(namespace, pod_uid):
+    # Two kubelet GC periods plus a small allowance; stopped records still fail if left behind.
+    deadline = time.monotonic() + 125
+    observed = []
+    while time.monotonic() < deadline:
+        native = json.loads(output(K3S / "crictl", "pods", "--namespace", namespace, "-o", "json", timeout=5))["items"]
+        states = {p["state"] for p in native if p["metadata"]["uid"] == pod_uid}
+        assert states <= {"SANDBOX_READY", "SANDBOX_NOTREADY"}
+        current = ",".join(sorted(states)) if states else "absent"
+        if not observed or observed[-1] != current:
+            observed.append(current)
+        if not states:
+            return observed
+        time.sleep(1)
+    raise AssertionError("the original sandbox's CRI record was not collected")
+
+
 def cluster_workload(assets, ns, route):
     state, installed = selected_state(ns)
     pid_limit = json.loads((state / "worker.json").read_bytes())["podPidLimit"]
@@ -295,6 +312,7 @@ def cluster_workload(assets, ns, route):
     probe = installed["public_workload_probe"]
     assert probe["cleanup"] == "complete" and probe["cri_runtime"] == "io.containerd.runsc.v1"
     assert probe["pod_pid_limit"] == pid_limit
+    assert probe["cri_states"][0] == "SANDBOX_READY" and probe["cri_states"][-1] == "absent"
     scope = json.loads((state / "scope.json").read_bytes())
     token = Path(installed["token_file"]).read_bytes()
     credentials = {p.name: p.read_bytes() for p in state.glob("*.kubeconfig")}
@@ -340,12 +358,11 @@ def cluster_workload(assets, ns, route):
 
     sandbox, obj = workload(cli, live, restart, "kubernetes-gvisor", scope["agentImage"], pids=pid_limit)
     assert not json.loads(k("get", "pods", "-n", ns, "-l", obj["selector"], "-o", "json"))["items"]
-    native = json.loads(output(K3S / "crictl", "pods", "-o", "json")).get("items", [])
-    assert not any(p["metadata"]["uid"] == obj["uid"] for p in native)
+    cri_states = wait_for_cri_collection(ns, obj["uid"])
     return {"installation": installed["installation_id"], "namespace_uid": installed["namespace_uid"],
             "runtime": "runsc-loopback", "guest_marker": True, "loopback_only": True, "scoped_accounts": True,
             "default_deny": True, "installation_preserved": True, "sandbox": sandbox, "pod_pid_limit": pid_limit,
-            "pod_uid": obj["uid"], "workload": "passed", "cleanup": "complete"}
+            "pod_uid": obj["uid"], "cri_states": cri_states, "workload": "passed", "cleanup": "complete"}
 
 
 def stop_cluster(namespaces):
