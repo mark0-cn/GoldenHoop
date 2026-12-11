@@ -28,6 +28,7 @@ PEER_STATE = Path("/var/lib/gh-multinode-peer")
 IMAGES = "k3s-airgap-images-amd64.tar.zst"
 WITNESS_IMAGE = "docker.io/rancher/mirrored-library-busybox:1.38.0"
 RECEIPT = "/var/log/goldenhoop-multinode-{}.json"
+DISTRIBUTION = "GOLDENHOOP-DISTRIBUTION.json"
 
 
 def copy_k3s(archive, destination):
@@ -46,6 +47,22 @@ def copy_k3s(archive, destination):
     (destination / "k3s").chmod(0o700)
 
 
+def release_revision(release):
+    revision = None
+    with tarfile.open(release, "r|gz") as tar:
+        # A lookup by name scans to the end before extraction tries to seek back.
+        for item in tar:
+            if item.name != DISTRIBUTION:
+                continue
+            assert revision is None and item.isfile() and 0 < item.size <= 1024**2, "invalid distribution receipt"
+            with tar.extractfile(item) as file:
+                receipt = json.load(file)
+            revision = receipt["source_commit"]
+            assert isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision)
+    assert revision is not None, "missing distribution receipt"
+    return revision
+
+
 def read_inputs(role, report):
     identity = json.loads((MEDIA / "inputs.json").read_bytes())
     assert re.fullmatch(r"[0-9a-f]{40}", identity["source_commit"])
@@ -57,9 +74,7 @@ def read_inputs(role, report):
                         (release, "release_sha256")):
         with path.open("rb") as file:
             assert hashlib.file_digest(file, "sha256").hexdigest() == identity[field], f"wrong {field}"
-    with tarfile.open(release, "r|gz") as tar:
-        dist = json.load(tar.extractfile("GOLDENHOOP-DISTRIBUTION.json"))
-    assert dist["source_commit"] == identity["source_commit"]
+    assert release_revision(release) == identity["source_commit"], "release receipt has wrong source"
     assert output("hostname") == NODES[role][0]
     assert offline_host() == GATEWAY
     report.update(identity, role=role, cold_and_offline=True, private_gateway=GATEWAY)

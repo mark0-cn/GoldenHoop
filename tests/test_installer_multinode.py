@@ -2,12 +2,14 @@
 
 from copy import deepcopy
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -16,6 +18,7 @@ from uuid import uuid4
 
 import installer_multinode_contract as contract
 import installer_multinode_vm as owner
+import installer_multinode_vm_guest as guest
 
 
 class MultiNodeChecks(unittest.TestCase):
@@ -37,6 +40,45 @@ class MultiNodeChecks(unittest.TestCase):
             result = subprocess.run([sys.executable, "-IB", media / "installer_multinode_vm_guest.py", "--help"],
                                     cwd=media, capture_output=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+
+    def test_seed_reads_distribution_before_later_release_members(self):
+        with tempfile.TemporaryDirectory() as temp:
+            media = Path(temp)
+            entry = media / "goldenhoop-install.sh"
+            release = media / "release.tar.gz"
+            pack = media / "goldenhoop-deps-ubuntu-24.04-amd64-k3s-0.1.0-alpha.2.tar.gz"
+            entry.write_bytes(b"fixture entry")
+            pack.write_bytes(b"fixture pack")
+            revision = "a" * 40
+            receipt = json.dumps({"source_commit": revision}).encode()
+            for records, reason in (
+                ([(guest.DISTRIBUTION, receipt)], None),
+                ([(guest.DISTRIBUTION, receipt), (guest.DISTRIBUTION, receipt)], "invalid distribution receipt"),
+                ([], "missing distribution receipt"),
+                ([(guest.DISTRIBUTION, b'{"source_commit":"' + b"b" * 40 + b'"}')], "wrong source"),
+            ):
+                with self.subTest(reason=reason):
+                    with tarfile.open(release, "w:gz") as archive:
+                        # The producer writes the receipt before the much larger program packages.
+                        for name, data in [*records, ("goldenhoop-agent-linux-amd64.tar.gz", b"program" * 32768)]:
+                            member = tarfile.TarInfo(name)
+                            member.size = len(data)
+                            archive.addfile(member, io.BytesIO(data))
+                    identity = {"source_commit": revision, "fixture_id": "d" * 32, "dependency_name": pack.name,
+                                "entry_sha256": hashlib.sha256(entry.read_bytes()).hexdigest(),
+                                "dependency_sha256": hashlib.sha256(pack.read_bytes()).hexdigest(),
+                                "release_sha256": hashlib.sha256(release.read_bytes()).hexdigest()}
+                    (media / "inputs.json").write_text(json.dumps(identity), encoding="utf-8")
+                    with patch.object(guest, "MEDIA", media), patch.object(guest, "offline_host", return_value=guest.GATEWAY), \
+                         patch.object(guest, "output", return_value=guest.NODES["target"][0]):
+                        if reason:
+                            with self.assertRaisesRegex(AssertionError, reason):
+                                guest.read_inputs("target", {})
+                        else:
+                            result = {}
+                            self.assertEqual(guest.read_inputs("target", result), (pack, release))
+                            self.assertEqual(result["source_commit"], revision)
+                            self.assertTrue(result["cold_and_offline"])
 
     @unittest.skipUnless(sys.platform == "linux" and all(shutil.which(x) for x in (
         "cloud-localds", "genisoimage", "ssh-keygen", "qemu-img", "bsdtar",
