@@ -71,9 +71,26 @@ def workload(cli, live, check_restart, profile, image):
     return sandbox, witness
 
 
-def compose(*args):
+def compose(*args, data=None):
     return run("docker", "compose", "--project-directory", str(ROOT / "docker"), "-p", "goldenhoop-managed",
-               "--env-file", str(ROOT / "docker/.env"), "-f", str(ROOT / "docker/compose.yaml"), *args, timeout=150).stdout
+               "--env-file", str(ROOT / "docker/.env"), "-f", str(ROOT / "docker/compose.yaml"),
+               *args, timeout=150, data=data).stdout
+
+
+def docker_cli(*args):
+    if args[0] == "file-put":
+        action, sandbox, source, name = args
+        return compose("exec", "-T", "api", "goldenhoop", action, sandbox, "/dev/stdin", name,
+                       data=Path(source).read_bytes())
+    if args[0] == "file-get":
+        _, sandbox, name, dest = args
+        payload = compose("exec", "-T", "api", "sh", "-ec",
+                          """d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT
+goldenhoop file-get "$1" "$2" "$d/payload"; cat "$d/payload" """, "proof", sandbox, name)
+        with Path(dest).open("xb") as output:
+            output.write(payload)
+        return b""
+    return compose("exec", "-T", "api", "goldenhoop", *args)
 
 
 def cold_docker():
@@ -194,8 +211,7 @@ def docker_contract(assets):
             again = json.loads(compose("exec", "-T", "api", "goldenhoop", "doctor", "--limit", "1"))["health"]
             assert again["installation_id"] == health["installation_id"] and again["worker_ready"] is True
 
-        sandbox, ident = workload(lambda *args: compose("exec", "-T", "api", "goldenhoop", *args), live, restart,
-                                  "local-gvisor", image)
+        sandbox, ident = workload(docker_cli, live, restart, "local-gvisor", image)
         assert not output("docker", "ps", "-aq", "--filter", f"label=dev.goldenhoop.sandbox={sandbox}")
         return {"ubuntu": version, "systemd": before, "docker_initially_absent": True, "runtime": "runsc", "installation_preserved": True,
                 "reload_interruption_recovered_with_same_pid": True,
