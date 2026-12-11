@@ -325,7 +325,7 @@ cluster_install() {
     say "请在 $folder/cluster/receipt.json 查看已验证范围。服务启动和实际运行时任务须分别验收。"
 }
 select_cluster() {
-    local home path current choice i=0 j=0
+    local home path current choice snapshot i=0 j=0
     local -a available=() contexts=()
     home=$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)
     for path in "${KUBECONFIG:-}" "$home/.kube/config" /etc/kubernetes/admin.conf /etc/rancher/k3s/k3s.yaml \
@@ -354,9 +354,13 @@ select_cluster() {
     if [[ $REPLY =~ ^[1-9][0-9]{0,2}$ && $REPLY -le $j ]]; then context=${contexts[REPLY-1]}
     else context=${REPLY:-$current}; fi
     [[ -n $context ]] || fail '请明确选择 context。'
-    kubectl --kubeconfig "$config" --context "$context" config view --minify -o json |
+    snapshot="$(mktemp -d "$scratch/kube-context.XXXXXXXX")/selected.json"
+    kubectl --kubeconfig "$config" --context "$context" config view --minify --flatten --raw -o json >"$snapshot" ||
+        fail '无法读取所选 context。'
+    cat "$snapshot" |
         python3 -IB -c 'import json,sys; d=json.load(sys.stdin); k=d["clusters"][0]["cluster"]; u=d["users"][0]["user"]; sys.exit(not(k["server"].startswith("https://") and not k.get("insecure-skip-tls-verify") and not {"exec","auth-provider"} & u.keys()))' ||
         fail '完整路径需要静态、校验证书的 kubeconfig；其他凭据提供方可使用单角色路径。'
+    config=$snapshot
 }
 cluster_online() {
     local mode=$1 local_mode=$2 config='' context='' node runtime_class cri_socket ns storage_class spec plan

@@ -213,6 +213,7 @@ def verify_cni(cluster, image):
 def cluster_workload(assets, ns, route):
     state, installed = selected_state(ns)
     assert installed["public_workload_probe"]["cleanup"] == "complete"
+    assert installed["public_workload_probe"]["cri_runtime"] == "io.containerd.runsc.v1"
     scope = json.loads((state / "scope.json").read_bytes())
     token = Path(installed["token_file"]).read_bytes()
     credentials = {p.name: p.read_bytes() for p in state.glob("*.kubeconfig")}

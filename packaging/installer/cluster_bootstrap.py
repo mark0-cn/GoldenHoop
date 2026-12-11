@@ -63,6 +63,17 @@ def keep(path, data, mode=0o600):
         atomic(path, data, mode)
 
 
+def owned_directory(path, enrollment):
+    if not os.path.lexists(path):
+        with tempfile.TemporaryDirectory(dir=path.parent, prefix=".enroll-") as temp:
+            stage = Path(temp) / "install"
+            stage.mkdir(mode=0o700)
+            keep(stage / "owner.json", serial(enrollment) + b"\n")
+            stage.rename(path)
+    private_root(path)
+    keep(path / "owner.json", serial(enrollment) + b"\n")
+
+
 def wait(check, seconds, message):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -222,8 +233,7 @@ def k3s_preflight():
 
 def bootstrap_k3s(spec):
     require(k3s_preflight() == spec, "K3s 主机或网络计划已变化。")
-    private_root(K3S_HOME)
-    keep(K3S_HOME / "owner.json", serial(spec) + b"\n")
+    owned_directory(K3S_HOME, spec)
     install_gvisor()
     data = K3S_HOME / "data"
     agent = data / "agent"
@@ -603,6 +613,12 @@ def smoke(bundle, kube, runtime, namespace, receipt, unit_name, port, token):
                 kube.get("runtimeclass", receipt["runtime_class"])["handler"] == "runsc-loopback" and
                 any(x.get("state", {}).get("terminated", {}).get("exitCode") == 0
                     for x in pod["status"].get("initContainerStatuses", [])), "未确认 runsc-loopback 的 Pod 和 guard。")
+        pods = json.loads(output([*runtime.cri, "pods", "--namespace", namespace, "-o", "json"]))["items"]
+        native = [p["id"] for p in pods if p["metadata"]["uid"] == pod_uid]
+        require(len(native) == 1 and re.fullmatch("[0-9a-f]{64}", native[0]), "CRI 没有本次沙箱的唯一记录。")
+        observed = json.loads(output([*runtime.cri, "inspectp", native[0]]))
+        require(observed["status"]["state"] == "SANDBOX_READY" and
+                observed["info"]["runtimeType"] == "io.containerd.runsc.v1", "CRI 未确认实际使用的 gVisor 运行时。")
         api("exec", sandbox, "--", "/bin/sh", "-ec",
             """test -r /proc/gvisor/kernel_is_gvisor
 test "$(awk 'NR>2 {print $1}' /proc/net/dev)" = 'lo:'""")
@@ -625,7 +641,8 @@ test "$(awk 'NR>2 {print $1}' /proc/net/dev)" = 'lo:'""")
             not kube.get("pods", "-n", namespace, "-l", selector)["items"], "未确认沙箱和 Pod 已回收。")
     native = json.loads(output([*runtime.cri, "pods", "-o", "json"])).get("items", [])
     require(not any(x["metadata"]["uid"] == pod_uid for x in native), "CRI 中仍有原沙箱。")
-    return {"sandbox": sandbox, "pod_uid": pod_uid, "guest_marker": True, "loopback_only": True, "cleanup": "complete"}
+    return {"sandbox": sandbox, "pod_uid": pod_uid, "guest_marker": True, "loopback_only": True,
+            "cri_runtime": "io.containerd.runsc.v1", "cleanup": "complete"}
 
 
 def install_service(kube, config, plan, state, source, assets, owner):
@@ -810,8 +827,7 @@ def apply_plan(args, plan):
         require(read_plan(args) == plan, "目标集群、依赖、端口或授权已变化，请重新确认。")
         state = Path(plan["state"])
         owner = plan["owner"] or uuid4().hex[:16]
-        private_root(state)
-        keep(state / "owner.json", serial({"identity": plan["immutable"], "owner": owner, "ports": plan["ports"]}) + b"\n")
+        owned_directory(state, {"identity": plan["immutable"], "owner": owner, "ports": plan["ports"]})
         install_packages(plan["packages"])
         if args.mode == "k3s":
             print(f"启动专用 K3s {K3S_RELEASE}，等待 Kubernetes Node 就绪。", flush=True)
@@ -850,7 +866,8 @@ def main():
     with args.plan.open("xb") as file:
         file.write(serial(plan) + b"\n")
     if args.mode == "k3s":
-        print(f"新建专用 K3s {K3S_RELEASE}：{plan['host']['address']}:6443，节点 {plan['node']}。")
+        action = "继续" if plan["owner"] else "新建"
+        print(f"{action}专用 K3s {K3S_RELEASE}：{plan['host']['address']}:6443，节点 {plan['node']}。")
         print(f"Pod 网络 {POD_NETWORK}，服务网络 {SERVICE_NETWORK}；使用专用 containerd 和 runsc-loopback。")
     else:
         target = plan["identity"]
