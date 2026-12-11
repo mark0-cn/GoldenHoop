@@ -93,11 +93,13 @@ def systemd_start(name, command, *, after=(), path=None, delegate=False):
     dependencies = ("Requires=" + " ".join(after) + "\n") if after else ""
     order = "After=network-online.target " + " ".join(after)
     delegation = "Delegate=yes\nTasksMax=infinity\nLimitNOFILE=1048576\n" if delegate else ""
+    # K3s' containerd needs traversable OCI roots; its host state stays under a private directory.
+    mask = "0022" if name == K3S_UNIT else "0077"
     body = ("[Unit]\nDescription=GoldenHoop " + name + "\nWants=network-online.target\n"
             + order + "\n" + dependencies + "\n[Service]\nType=exec\n"
             + "Environment=PATH=" + (str(path) + ":" if path else "") + clean + "\n"
             + "ExecStart=" + " ".join(map(str, command)) + "\n"
-            + "UMask=0077\nRestart=on-failure\nRestartSec=5\nKillMode=mixed\nTimeoutStopSec=60\n"
+            + f"UMask={mask}\nRestart=on-failure\nRestartSec=5\nKillMode=mixed\nTimeoutStopSec=60\n"
             + delegation
             + "\n[Install]\nWantedBy=multi-user.target\n")
     dest = Path("/etc/systemd/system") / name
@@ -110,8 +112,9 @@ def systemd_start(name, command, *, after=(), path=None, delegate=False):
 
 
 class Kube:
-    def __init__(self, executable, config, context):
-        self.base = [str(executable), "--kubeconfig", str(config), "--context", context, "--request-timeout=25s"]
+    def __init__(self, executable, config, context, *, request_timeout=25):
+        self.base = [str(executable), "--kubeconfig", str(config), "--context", context,
+                     f"--request-timeout={request_timeout}s"]
         self.context = context
 
     def cmd(self, *args, **kw):
@@ -232,6 +235,25 @@ def k3s_preflight():
     return {"release": K3S_RELEASE, "address": address, "node": socket.gethostname().lower()}
 
 
+def wait_for_k3s_node(kube, name, *, seconds=240):
+    # K3s writes kubeconfig before the API is ready and before the node registers.
+    deadline = time.monotonic() + seconds
+    command = [*kube.base, "get", "node", name, "--ignore-not-found", "-o", "json"]
+    while (remaining := deadline - time.monotonic()) > 0:
+        reply = run(command, timeout=min(5, remaining), check=False)
+        if reply is not None and reply.returncode == 0 and reply.stdout.strip():
+            node = json.loads(reply.stdout)
+            require(node.get("kind") == "Node" and node.get("metadata", {}).get("name") == name,
+                    "K3s 返回的节点与安装计划不符。")
+            if any(c.get("type") == "Ready" and c.get("status") == "True"
+                   for c in node.get("status", {}).get("conditions", [])):
+                if time.monotonic() <= deadline:
+                    return
+        if (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(1, remaining))
+    raise Refused("K3s 节点未在规定时间内注册并就绪，请检查 goldenhoop-k3s.service。")
+
+
 def bootstrap_k3s(spec):
     require(k3s_preflight() == spec, "K3s 主机或网络计划已变化。")
     owned_directory(K3S_HOME, spec)
@@ -286,9 +308,8 @@ def bootstrap_k3s(spec):
     match["clusters"][0]["cluster"]["server"] = "https://" + spec["address"] + ":6443"
     install_config = K3S_HOME / "installation-kubeconfig.json"
     record(install_config, match)
-    k = Kube(kube_bin, install_config, "default")
-    k.cmd("wait", "node/" + spec["node"], "--for=condition=Ready", "--timeout=240s", timeout=300)
-    return k, install_config
+    wait_for_k3s_node(Kube(kube_bin, install_config, "default", request_timeout=4), spec["node"])
+    return Kube(kube_bin, install_config, "default"), install_config
 
 
 class Runtime:
