@@ -356,7 +356,7 @@ def wait_for_cri_collection(namespace, pod_uid):
     raise AssertionError("the original sandbox's CRI record was not collected")
 
 
-def cluster_workload(assets, ns, route, invoke_menu=menu, *, external_s3=None):
+def cluster_workload(assets, ns, route, invoke_menu=menu, *, external_s3=None, observe_placement=None):
     state, installed = selected_state(ns)
     pid_limit = json.loads((state / "worker.json").read_bytes())["podPidLimit"]
     assert type(pid_limit) is int and 0 < pid_limit <= 2**32 - 1
@@ -396,7 +396,10 @@ def cluster_workload(assets, ns, route, invoke_menu=menu, *, external_s3=None):
         assert guard["state"]["terminated"]["exitCode"] == 0
         assert cli("exec", sandbox, "--", "/bin/sh", "-ec",
                    "test -r /proc/gvisor/kernel_is_gvisor; test \"$(awk 'NR>2 {print $1}' /proc/net/dev)\" = 'lo:'") == b""
-        return {"name": pod["metadata"]["name"], "uid": pod["metadata"]["uid"], "selector": selector}
+        witness = {"name": pod["metadata"]["name"], "uid": pod["metadata"]["uid"], "selector": selector}
+        if observe_placement is not None:
+            witness["placement"] = observe_placement(installed, pod)
+        return witness
 
     def restart():
         invoke_menu(assets, route)
@@ -410,10 +413,13 @@ def cluster_workload(assets, ns, route, invoke_menu=menu, *, external_s3=None):
     sandbox, obj = workload(cli, live, restart, "kubernetes-gvisor", scope["agentImage"], pids=pid_limit, external_s3=external_s3)
     assert not json.loads(k("get", "pods", "-n", ns, "-l", obj["selector"], "-o", "json"))["items"]
     cri_states = wait_for_cri_collection(ns, obj["uid"])
-    return {"installation": installed["installation_id"], "namespace_uid": installed["namespace_uid"],
-            "runtime": "runsc-loopback", "guest_marker": True, "loopback_only": True, "scoped_accounts": True,
-            "default_deny": True, "installation_preserved": True, "sandbox": sandbox, "pod_pid_limit": pid_limit,
-            "pod_uid": obj["uid"], "cri_states": cri_states, "workload": "passed", "cleanup": "complete"}
+    proof = {"installation": installed["installation_id"], "namespace_uid": installed["namespace_uid"],
+             "runtime": "runsc-loopback", "guest_marker": True, "loopback_only": True, "scoped_accounts": True,
+             "default_deny": True, "installation_preserved": True, "sandbox": sandbox, "pod_pid_limit": pid_limit,
+             "pod_uid": obj["uid"], "cri_states": cri_states, "workload": "passed", "cleanup": "complete"}
+    if observe_placement is not None:
+        proof["placement"] = obj["placement"]
+    return proof
 
 
 def stop_cluster(namespaces):
