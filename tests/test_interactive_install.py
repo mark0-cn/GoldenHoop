@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import itertools
+import os
 import json
 from pathlib import Path
 import re
@@ -15,6 +16,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import installer_offline_vm
 import release_installer
 from release_installer import create_offline, render, sums, verify_offline
 
@@ -73,6 +75,18 @@ class K3sReadiness(unittest.TestCase):
 
 
 class InstallerAssembly(unittest.TestCase):
+    def test_offline_guest_imports_from_declared_media(self):
+        with tempfile.TemporaryDirectory() as directory:
+            media = Path(directory)
+            for filename in installer_offline_vm.SOURCES:
+                shutil.copyfile(REPO / "tests" / filename, media / filename)
+            env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
+            result = subprocess.run(
+                [sys.executable, "-B", "-s", str(media / "installer_offline_vm_guest.py"), "--help"],
+                cwd=media, env=env, capture_output=True, timeout=20,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+
     def test_build_reads_distribution_schema_from_release_source(self):
         version = "0.1.0-beta.3"
         source = "a" * 40

@@ -17,9 +17,7 @@ from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 from uuid import UUID, uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from artifact_contract import Contract as S3Fixture, IMAGE as S3_IMAGE
 from kubernetes_runtime_policy_contract import DIAL, pod
-from postgres_metadata_contract import PostgresFixture
 
 
 ROOT = Path("/var/lib/goldenhoop-installer")
@@ -444,6 +442,9 @@ def stop_cluster(namespaces):
 
 
 def external_storage_contract(assets, route, namespace, resources):
+    from artifact_contract import Contract as S3Fixture, IMAGE as S3_IMAGE
+    from postgres_metadata_contract import PostgresFixture
+
     run("docker", "pull", "postgres:17-bookworm", timeout=240)
     run("docker", "pull", S3_IMAGE, timeout=240)
     metadata, journal = PostgresFixture(), PostgresFixture()
