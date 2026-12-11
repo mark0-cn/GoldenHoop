@@ -32,9 +32,10 @@ class PostgresFixture:
         self.url = None
         self.container_id = None
 
-    def start(self):
+    def start(self, *, port=None):
+        assert port is None or (self.node is None and type(port) is int and 0 < port <= 65535)
         transport = (["--network", f"container:{self.node}"] if self.node
-                     else ["-p", "127.0.0.1::5432"])
+                     else ["-p", f"127.0.0.1:{port or ''}:5432"])
         options = ["-c", "listen_addresses=127.0.0.1"] if self.node else []
         result = subprocess.run(
             ["docker", "run", "-d", "--rm", "--pull", "never", "--name", self.name,

@@ -74,6 +74,7 @@ jobs:
           chmod +x "$lint"
           "$lint" check --isolated --no-cache --select F821,F823 packaging/installer \
             tests/installer_bootstrap_contract.py tests/release_installer.py tests/release_distribution.py \
+            tests/installer_external_recovery_contract.py tests/installer_external_recovery_fixture.py \
             tests/installer_multinode_contract.py tests/installer_multinode_vm.py tests/installer_multinode_vm_guest.py \
             tests/installer_dependency_release.py tests/m6_release.py tests/m6_stage_report.py \
             scripts/prepare_installer_offline.py scripts/ci_download_receipts.py
