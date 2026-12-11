@@ -4,8 +4,11 @@ umask 077
 [[ ${GITHUB_ACTIONS:-} == true && ${GH_TEST_RUNNER:-} == github-hosted && -c /dev/kvm ]]
 [[ $# == 4 || $# == 6 ]]
 action=$1 ubuntu=$2 mode=$3 input=$(realpath -e -- "$4")
-[[ $action == prepare || $action == test ]]
+[[ $action == prepare || $action == test || $action == test-multinode ]]
 [[ $mode == docker || $mode == k3s || $mode == both ]]
+if [[ $action == test-multinode ]]; then
+  [[ $# == 6 && $ubuntu == 24.04 && $mode == k3s ]]
+fi
 case $ubuntu in
   22.04) release=jammy/release-20261210 ;;
   24.04) release=noble/release-20261203 ;;
@@ -71,11 +74,19 @@ verify_pack(Path(packs), item)
 print(item["sha256"])
 PY
 )
-python3 -B tests/installer_offline_vm.py "$mode" --image "$scratch/$image" --image-sha256 "${allowed[0]}" \
+runner=(-B tests/installer_offline_vm.py "$mode")
+if [[ $action == test-multinode ]]; then
+  runner=(-IB tests/installer_multinode_vm.py)
+  export GH_MULTINODE_PACK_ZIP_SHA256
+  GH_MULTINODE_PACK_ZIP_SHA256=$(jq -er --arg name "$dependency_name" --arg id "$GH_MULTINODE_PACK_ARTIFACT" \
+    '.[$name] | select((.artifact_id | tostring) == $id) | .artifact_sha256' "$input/dependencies-index.json")
+fi
+python3 "${runner[@]}" --image "$scratch/$image" --image-sha256 "${allowed[0]}" \
   --entry "$entry" --entry-sha256 "$(sha256sum "$entry" | cut -d' ' -f1)" \
   --release "$release_archive" --release-sha256 "$(sha256sum "$release_archive" | cut -d' ' -f1)" \
   --dependencies "$archive_dir/$dependency_name" --dependency-name "$dependency_name" --dependency-sha256 "$dependency_sha" \
   --output "$report"
+if [[ $action == test-multinode ]]; then exit 0; fi
 PYTHONPATH=tests python3 -B - "$input" "$dependency_name" "$report" "$version" <<'PY'
 import json
 import os
