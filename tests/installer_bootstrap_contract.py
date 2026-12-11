@@ -237,6 +237,26 @@ def selected_state(namespace):
     return path.parent, json.loads(path.read_bytes())
 
 
+def remove_cni_namespaces(owned):
+    pending, failures = [], []
+    for ns, uid in owned.items():
+        try:
+            actual = k("get", "ns", ns, "--ignore-not-found", "-o", "jsonpath={.metadata.uid}")
+            if not actual:
+                continue
+            assert actual == uid, "probe namespace UID changed"
+            k("delete", "namespace", ns, "--ignore-not-found", "--wait=false")
+            pending.append(ns)
+        except (AssertionError, OSError, subprocess.SubprocessError) as error:
+            failures.append((ns, "request", error))
+    for ns in pending:
+        try:
+            k("wait", "--for=delete", "--timeout=75s", "namespace/" + ns)
+        except (OSError, subprocess.SubprocessError) as error:
+            failures.append((ns, "confirm", error))
+    return failures
+
+
 def verify_cni(cluster, image):
     left, right = [f"gh-policy-{uuid4().hex[:10]}" for _ in range(2)]
     marker = uuid4().hex
@@ -261,6 +281,7 @@ def verify_cni(cluster, image):
             probe = pod(name, image, token)
             # The published agent's /workspace belongs to UID/GID 1000, not the probe user.
             probe["spec"]["containers"][0]["workingDir"] = "/"
+            probe["spec"]["terminationGracePeriodSeconds"] = 5
             create(probe)
             k("-n", name, "wait", "--for=condition=Ready", "--timeout=55s", "pod/probe")
         before = {ns: json.loads(k("-n", ns, "get", "pod", "probe", "-o", "json")) for ns in (left, right)}
@@ -283,12 +304,18 @@ def verify_cni(cluster, image):
             after = json.loads(k("-n", namespace, "get", "pod", "probe", "-o", "json"))
             assert after["metadata"]["uid"] == before[namespace]["metadata"]["uid"]
             assert after["status"]["containerStatuses"][0]["containerID"] == before[namespace]["status"]["containerStatuses"][0]["containerID"]
+        print("CNI verified connectivity, isolation, and unchanged local listeners; confirming namespace cleanup.", flush=True)
         return {"policy_uid": applied["metadata"]["uid"], "before": ["connected", "connected"],
                 "after": ["blocked", "blocked"], "same_pods_listening": True}
     finally:
-        for ns, uid in created.items():
-            assert k("get", "ns", ns, "-o", "jsonpath={.metadata.uid}") == uid
-            k("delete", "namespace", ns, "--wait=true", "--timeout=30s")
+        failed = sys.exc_info()[0] is not None
+        failures = remove_cni_namespaces(created)
+        if failures:
+            detail = ", ".join(f"{ns} ({phase}: {type(exc).__name__})" for ns, phase, exc in failures)
+            message = "CNI probe namespace cleanup failed: " + detail
+            if not failed:
+                raise AssertionError(message) from failures[0][2]
+            print(message, file=sys.stderr, flush=True)
 
 
 def wait_for_cri_collection(namespace, pod_uid):
