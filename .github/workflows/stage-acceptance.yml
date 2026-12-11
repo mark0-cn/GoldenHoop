@@ -61,7 +61,9 @@ jobs:
           set -euo pipefail
           python3 -IB packaging/installer/cluster_bootstrap.py --help >/dev/null
           python3 -IB tests/installer_bootstrap_contract.py --help >/dev/null
+          python3 -IB tests/installer_multinode_vm.py --help >/dev/null
           python3 -B tests/test_interactive_install.py K3sReadiness InstallerAssembly
+          python3 -B tests/test_installer_multinode.py
           archive=$(mktemp "$RUNNER_TEMP/ruff.XXXXXXXX")
           lint=$(mktemp "$RUNNER_TEMP/ruff-run.XXXXXXXX")
           trap 'rm -f -- "$archive" "$lint"' EXIT
@@ -72,6 +74,7 @@ jobs:
           chmod +x "$lint"
           "$lint" check --isolated --no-cache --select F821,F823 packaging/installer \
             tests/installer_bootstrap_contract.py tests/release_installer.py tests/release_distribution.py \
+            tests/installer_multinode_contract.py tests/installer_multinode_vm.py tests/installer_multinode_vm_guest.py \
             tests/installer_dependency_release.py tests/m6_release.py tests/m6_stage_report.py \
             scripts/prepare_installer_offline.py scripts/ci_download_receipts.py
 
@@ -805,8 +808,10 @@ jobs:
             ubuntu: '24.04'
           - mode: both
             ubuntu: '24.04'
+          - mode: multinode
+            ubuntu: '24.04'
     runs-on: ubuntu-24.04
-    timeout-minutes: 85
+    timeout-minutes: ${{ matrix.mode == 'multinode' && 110 || 85 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -831,12 +836,22 @@ jobs:
           input=$(mktemp -d "$RUNNER_TEMP/gh-offline-input.XXXXXXXX")
           printf 'GH_OFFLINE_INPUT=%s\n' "$input" >> "$GITHUB_ENV"
           python3 -B scripts/ci_download_receipts.py --fixture "$ARTIFACT_ID" "$input"
+          pack_mode=$TEST_MODE
+          if [[ $TEST_MODE == multinode ]]; then pack_mode=k3s; fi
           version=$(python3 -B -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
-          name="goldenhoop-deps-ubuntu-$TEST_UBUNTU-amd64-$TEST_MODE-$version.tar.gz"
+          name="goldenhoop-deps-ubuntu-$TEST_UBUNTU-amd64-$pack_mode-$version.tar.gz"
           selected=$(jq -er --arg name "$name" '.[$name].artifact_id | numbers' "$input/dependencies-index.json")
           mkdir "$input/pack"
           python3 -B scripts/ci_download_receipts.py --fixture "$selected" "$input/pack"
+          if [[ $TEST_MODE == multinode ]]; then
+            digest=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" \
+              --jq '.digest | select(startswith("sha256:")) | ltrimstr("sha256:")')
+            [[ $digest =~ ^[0-9a-f]{64}$ ]]
+            printf 'GH_MULTINODE_ASSETS_ARTIFACT=%s\nGH_MULTINODE_PACK_ARTIFACT=%s\nGH_MULTINODE_ASSETS_ZIP_SHA256=%s\n' \
+              "$ARTIFACT_ID" "$selected" "$digest" >> "$GITHUB_ENV"
+          fi
       - name: Build the exact dependency bundle and validate the disconnected guest
+        if: matrix.mode != 'multinode'
         shell: bash
         env:
           GH_TEST_RUNNER: ${{ runner.environment }}
@@ -848,6 +863,20 @@ jobs:
             GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
             bash tests/installer_offline_vm_ci.sh test "$TEST_UBUNTU" "$TEST_MODE" "$GH_OFFLINE_INPUT" \
               "$RUNNER_TEMP/offline-vm.json" "$GH_OFFLINE_INPUT/pack"
+      - name: Exercise the installer on two private K3s guests and reclaim the fixture
+        if: matrix.mode == 'multinode'
+        shell: bash
+        env:
+          GH_TEST_RUNNER: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
+            GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            GH_MULTINODE_ASSETS_ARTIFACT="$GH_MULTINODE_ASSETS_ARTIFACT" \
+            GH_MULTINODE_PACK_ARTIFACT="$GH_MULTINODE_PACK_ARTIFACT" \
+            GH_MULTINODE_ASSETS_ZIP_SHA256="$GH_MULTINODE_ASSETS_ZIP_SHA256" \
+            bash tests/installer_offline_vm_ci.sh test-multinode 24.04 k3s "$GH_OFFLINE_INPUT" \
+              "$RUNNER_TEMP/offline-vm.json" "$GH_OFFLINE_INPUT/pack"
       - name: Finalize offline evidence access
         if: always()
         shell: bash
@@ -856,13 +885,23 @@ jobs:
           files=("$RUNNER_TEMP"/offline-vm.*)
           if (( ${#files[@]} )); then sudo -n chown "$(id -u):$(id -g)" "${files[@]}"; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
+        if: always() && matrix.mode != 'multinode'
         with:
           name: installer-offline-${{ matrix.mode }}-${{ matrix.ubuntu }}-receipt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/offline-vm.json
           if-no-files-found: warn
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: failure()
+        if: always() && matrix.mode == 'multinode'
+        with:
+          name: installer-offline-multinode-24.04-receipt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/offline-vm.json
+            ${{ runner.temp }}/offline-vm.seed.json
+            ${{ runner.temp }}/offline-vm.join.json
+            ${{ runner.temp }}/offline-vm.contract.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure() && matrix.mode != 'multinode'
         with:
           name: installer-offline-${{ matrix.mode }}-${{ matrix.ubuntu }}-console-${{ github.run_attempt }}
           path: |

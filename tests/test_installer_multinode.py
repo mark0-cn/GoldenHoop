@@ -15,6 +15,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import installer_multinode_contract as contract
+import installer_multinode_vm as owner
 
 
 class MultiNodeChecks(unittest.TestCase):
@@ -27,6 +28,83 @@ class MultiNodeChecks(unittest.TestCase):
             help_result = subprocess.run([sys.executable, "-IB", media / contract.SOURCES[0], "--help"],
                                          cwd=media, env=env, capture_output=True, timeout=15)
             self.assertEqual(help_result.returncode, 0, help_result.stderr.decode(errors="replace"))
+
+    def test_pair_guest_imports_from_the_exact_media_file_set(self):
+        with tempfile.TemporaryDirectory() as temp:
+            media = Path(temp)
+            for source in owner.SOURCES:
+                shutil.copyfile(Path(__file__).with_name(source), media / source)
+            result = subprocess.run([sys.executable, "-IB", media / "installer_multinode_vm_guest.py", "--help"],
+                                    cwd=media, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+
+    @unittest.skipUnless(sys.platform == "linux" and all(shutil.which(x) for x in (
+        "cloud-localds", "genisoimage", "ssh-keygen", "qemu-img", "bsdtar",
+    )) and Path("/usr/share/OVMF/OVMF_VARS_4M.fd").is_file(), "requires Linux VM media tools")
+    def test_real_seed_media_separates_hosts_and_the_private_network(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            image = root / "base.qcow2"
+            owner.cmd("qemu-img", "create", "-q", "-f", "qcow2", image, "1G")
+            args = SimpleNamespace(image=image, entry=root / "entry", release=root / "release",
+                                   dependencies=root / "pack", dependency_name="fixed-pack.tar.gz")
+            for field in (args.entry, args.release, args.dependencies):
+                field.write_bytes(b"media tool preflight only")
+            identity = {"fixture_id": uuid4().hex}
+            iso = owner.payload(args, root, identity)
+            controller = root / "controller"
+            pub = owner.key(controller)
+            fingerprints = set()
+            for role, (node, ip, mac) in owner.NODES.items():
+                fixture = owner.Guest(role, root, args, identity, "qcow2", iso, controller, pub)
+                def from_seed(name):
+                    return owner.cmd("bsdtar", "-xOf", fixture.root / "seed.iso", name, capture_output=True).stdout
+                config = json.loads(from_seed("network-config"))
+                nic, = config["ethernets"].values()
+                self.assertEqual(nic["addresses"], [ip + "/24"])
+                self.assertEqual(nic["match"], {"macaddress": mac})
+                self.assertEqual(nic["routes"], [{"to": "default", "via": owner.GATEWAY}])
+                self.assertFalse(nic["dhcp4"])
+                meta = from_seed("meta-data").decode()
+                self.assertIn(f"instance-id: gh-multinode-{identity['fixture_id']}-{role}", meta)
+                self.assertIn(f"local-hostname: {node}", meta)
+                cloud = json.loads(from_seed("user-data").decode().split("\n", 1)[1])
+                self.assertEqual(cloud["users"][0]["ssh_authorized_keys"], [pub])
+                self.assertFalse(cloud["ssh_pwauth"])
+                fingerprints.add(cloud["ssh_keys"]["ed25519_public"])
+                self.assertIn(owner.TAP[role], fixture.qemu[fixture.qemu.index("-netdev") + 1])
+                self.assertIn("-enable-kvm", fixture.qemu)
+                self.assertIsNone(fixture.proc)
+            self.assertEqual(len(fingerprints), 2)
+
+    def test_receipts_reject_the_same_guest_fabricated_from_two_attempts(self):
+        uid = lambda: str(uuid4())
+        identity = {"fixture_id": uuid4().hex, "source_commit": "a" * 40, "run_id": "42", "run_attempt": 2}
+        cluster, target, peer, pod = uid(), uid(), uid(), uid()
+        marker = {"container_id": "containerd://peer", "marker_sha256": "c" * 64, "restart_count": 0}
+        nodes = {role: {"name": spec[0], "address": spec[1], "node_uid": node_uid}
+                 for (role, spec), node_uid in zip(owner.NODES.items(), (target, peer))}
+        base = {**identity, "result": "passed"}
+        offline = {**base, "cold_and_offline": True, "private_gateway": owner.GATEWAY}
+        rows = {
+            "seed": {**offline, "role": "target", "stage": "seed_ready", "cluster_uid": cluster, "seed_installation": uid()},
+            "join": {**offline, "role": "peer", "stage": "agent_started"},
+            "contract": {**base, "stage": "complete", "scope": "guest", "fixture_teardown": "awaiting_owner_receipt",
+                         "cluster_uid": cluster, "nodes": nodes, "peer_before": marker, "peer_after": marker,
+                         "trial_retired": {"removed_uids": dict(workload=uid(), storage=uid(), runtime=uid())},
+                         "wrong_target": {"node": nodes["peer"]["name"], "reason": "not-the-local-node",
+                                          "before_confirmation": True, "installation_surface_unchanged": True},
+                         "workload": {"workload": "passed", "cleanup": "complete", "cri_states": ["absent"],
+                                      "pod_uid": pod, "installation": uid(), "placement": {
+                                          "node_uid": target, "pod_uid": pod, "cri_runtime": contract.RUNSC,
+                                          "cri_state": contract.READY}}},
+        }
+        def verify():
+            owner.verify_receipts(identity, {stage: json.dumps(row).encode() for stage, row in rows.items()})
+        verify()
+        rows["join"]["run_attempt"] = 1
+        with self.assertRaisesRegex(AssertionError, "wrong input or run identity"):
+            verify()
 
     def test_two_ready_nodes_must_have_distinct_machine_identity(self):
         nodes = []

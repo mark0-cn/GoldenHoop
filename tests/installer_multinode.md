@@ -5,23 +5,24 @@ cluster. It uses the same file transfer, execution, same-version repair and
 collection checks as the online installer contract. It is not a provisioning
 tool for an existing user cluster.
 
-The fixture owner must prepare two disposable Ubuntu 24.04 x86-64 guests with
-distinct machine IDs, addresses and hostnames. Keep their control network
-private. The K3s `host-gw` backend in the seed installer requires a shared
-layer-2 network, as described in the
-[K3s network options](https://docs.k3s.io/networking/basic-network-options).
-Use the same pinned K3s release on both guests. Run the seed `6 → 1` install
-on the target, join the peer as an agent, and wait for both Nodes to become
-Ready. For the cached online path, restrict package and image downloads to the
-fixture. Use a private per-run join credential; leave it out of reports and logs.
+The existing `Offline installer / multinode / 24.04` job restores the exact
+installer, release archive and K3s dependency bundle by producer ID. It uses
+the same signed Noble image as the K3s-only test, with one disk overlay, UEFI
+state and NoCloud seed per guest. The owner starts both QEMU processes in a new
+network namespace containing only a bridge and its taps. K3s `host-gw`
+requires this shared [private layer-2 network](https://docs.k3s.io/networking/basic-network-options).
+There is no uplink to the runner's network. The target uses menu `4 → 6 → 1`
+and the peer uses the same package's K3s binary and air-gap images. The
+one-run [agent bootstrap token](https://docs.k3s.io/cli/token#bootstrap)
+travels over SSH with separately pinned guest host keys; it is absent from
+the boot media, reports and host command arguments.
 
-On the peer, have the fixture owner start a Pod with one container from a
-pinned image. Pin the witness to the peer, write a fresh 32-character lowercase
-hex marker to `/tmp/gh-peer-nonce` and keep the process alive through the check.
-Create the descriptor below from the actual kube-system, Node, namespace and
-Pod UIDs reported by the fixture; do not use stable placeholders. Hash the
-marker bytes without a trailing newline. Place the descriptor in a root-only
-file on the target.
+After both nodes are Ready the guest helper creates a one-container Pod on
+the peer using a local image from the pinned K3s pack. It keeps a fresh 32-byte
+hex marker in `/tmp/gh-peer-nonce`. The contract observes the actual
+kube-system, Node, namespace and Pod UIDs. For an independently prepared
+fixture, build this descriptor from those same observations, hash the marker
+without a trailing newline and put the result in a root-only file on the target.
 
 ```json
 {
@@ -58,10 +59,10 @@ trial's own units and deletes only its UID-matched namespaces and RuntimeClass
 while K3s keeps running. The peer must retain its original Pod/container
 identity, restart count and readable marker.
 
-The guest can observe its sandbox cleanup while the neighbor is still serving.
-The fixture owner must then confirm its separate teardown of both owned
-guests and temporary inputs. The guest report deliberately says
-`fixture_teardown: awaiting_owner_receipt`; it alone does not prove the
-two-node acceptance passed. Keep the run, attempt, artifact and input hashes
-with both receipts. No workflow calls this contract until a fixture can
-provide those observations.
+The guest observes sandbox and trial installation cleanup while the original
+peer is still serving. The owner then powers off both guests, checks the QEMU
+processes exited, removes their private network and reads the three JSON
+receipts from the stopped disks. The `offline-vm.json` owner receipt is the
+pass condition: it binds the raw guest hashes, source, input digests, artifact
+IDs, run and attempt to observed network and disk cleanup. The guest's
+`fixture_teardown: awaiting_owner_receipt` does not itself establish a pass.

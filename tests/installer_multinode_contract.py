@@ -13,7 +13,7 @@ import time
 from uuid import UUID, uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from installer_bootstrap_contract import K3S, NODE_SOCKET, ROOT, cluster_workload, k, menu, output, run, selected_state
+from installer_bootstrap_contract import K3S, NODE_SOCKET, ROOT, cluster_workload, k, output, run, selected_state
 
 
 READY = "SANDBOX_READY"
@@ -100,11 +100,20 @@ def installation_surface():
     return result
 
 
-def assert_wrong_node_refused(assets, route, namespace):
+def launch_wizard(assets, route, *, timeout=1350, archive=None):
+    command = ["bash", assets / "goldenhoop-install.sh"]
+    if archive is None:
+        command.extend(["--cached-release", assets])
+    else:
+        route = [4, archive, *route]
+    assert all("\n" not in str(field) and "\r" not in str(field) for field in route)
+    return run(*command, data="".join(f"{field}\n" for field in route).encode(), timeout=timeout, check=False)
+
+
+def assert_wrong_node_refused(assets, route, namespace, launch=launch_wizard):
     before = installation_surface()
     assert not any(name in (namespace, namespace + "-data") for name, _ in before["namespaces"])
-    result = run("bash", assets / "goldenhoop-install.sh", "--cached-release", assets,
-                 data="".join(f"{field}\n" for field in route).encode(), timeout=120, check=False)
+    result = launch(assets, route, timeout=120)
     after = installation_surface()
     assert after == before, "the wrong-node request changed the installation surface"
     assert not local_cri("pods", "--namespace", namespace)["items"], "the wrong node admitted a sandbox"
@@ -183,7 +192,7 @@ def retire_trial(cluster_uid, namespace, proof):
     return {"removed_uids": {name: uid for _, name, _, uid in owned}, "inactive_units": units}
 
 
-def contract(assets, fixture, report):
+def contract(assets, fixture, report, launch=launch_wizard):
     report["stage"] = "verify_fixture"
     local_machine = Path("/etc/machine-id").read_text().strip()
     nodes = topology(fixture, local_machine)
@@ -207,13 +216,17 @@ def contract(assets, fixture, report):
     report["stage"] = "refuse_peer"
     prefix = f"gh-multinode-{uuid4().hex[:12]}"
     wrong = prefix + "-wrong"
-    report["wrong_target"] = assert_wrong_node_refused(assets, route(nodes["peer"]["name"], wrong), wrong)
+    report["wrong_target"] = assert_wrong_node_refused(assets, route(nodes["peer"]["name"], wrong), wrong, launch)
     assert peer_witness(fixture["peer"]) == pre, "peer changed during the wrong-node check"
     report["stage"] = "install_and_execute"
     namespace = prefix + "-target"
     selected = route(target["name"], namespace)
-    menu(assets, selected)
-    proof = cluster_workload(assets, namespace, selected, observe_placement=lambda installed, pod: (
+    def install(assets, keys):
+        exit_code = launch(assets, keys).returncode
+        assert exit_code == 0, f"6 -> 2 installer exited {exit_code}"
+
+    install(assets, selected)
+    proof = cluster_workload(assets, namespace, selected, invoke_menu=install, observe_placement=lambda installed, pod: (
         placement(target, namespace, installed, pod)))
     assert proof["installation"] != seed["installation_id"] and proof["namespace_uid"] != seed["namespace_uid"]
     assert proof["pod_uid"] == proof["placement"]["pod_uid"] and proof["cri_states"][-1] == "absent"
