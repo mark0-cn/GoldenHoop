@@ -258,7 +258,10 @@ def verify_cni(cluster, image):
             namespace = create({"apiVersion": "v1", "kind": "Namespace", "metadata": {
                 "name": name, "labels": {"pod-security.kubernetes.io/enforce": "restricted"}}})
             created[name] = namespace["metadata"]["uid"]
-            create(pod(name, image, token))
+            probe = pod(name, image, token)
+            # The published agent's /workspace belongs to UID/GID 1000, not the probe user.
+            probe["spec"]["containers"][0]["workingDir"] = "/"
+            create(probe)
             k("-n", name, "wait", "--for=condition=Ready", "--timeout=55s", "pod/probe")
         before = {ns: json.loads(k("-n", ns, "get", "pod", "probe", "-o", "json")) for ns in (left, right)}
         ips = {ns: item["status"]["podIP"] for ns, item in before.items()}
