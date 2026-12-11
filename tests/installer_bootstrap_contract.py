@@ -13,7 +13,6 @@ import subprocess
 import sys
 import tempfile
 import time
-from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 from uuid import UUID, uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -448,22 +447,20 @@ def stop_cluster(namespaces):
 
 
 def external_storage_contract(assets, route, namespace, resources):
-    from artifact_contract import Contract as S3Fixture, IMAGE as S3_IMAGE
-    from postgres_metadata_contract import PostgresFixture
+    from artifact_contract import IMAGE as S3_IMAGE
+    from installer_external_recovery_contract import recover_external
+    from installer_external_recovery_fixture import ExternalBackends
 
     run("docker", "pull", "postgres:17-bookworm", timeout=240)
     run("docker", "pull", S3_IMAGE, timeout=240)
-    metadata, journal = PostgresFixture(), PostgresFixture()
-    for db in (metadata, journal):
-        resources.callback(db.clean)
-        db.start()
+    backends = ExternalBackends(resources)
+    metadata = backends.postgres("metadata")
+    journal = backends.postgres("journal")
     assert metadata.url != journal.url
     metadata.query("CREATE TABLE gh_installer_fixture (value text NOT NULL);\n"
                    "INSERT INTO gh_installer_fixture VALUES ('keep');\n")
 
-    store = S3Fixture(SimpleNamespace(remove_image=False))
-    resources.callback(store.cleanup)
-    store.start()
+    store = backends.s3()
     sentinel = "fixture-keep.txt"
     content = b"preserve existing fixture content\n"
     store.admin("PUT", sentinel, data=content)
@@ -499,6 +496,7 @@ def external_storage_contract(assets, route, namespace, resources):
     assert bucket_objects(store) == {sentinel}
     proof.update(external_metadata=True, external_journal=True, external_s3_artifact=True,
                  existing_data_preserved=True, managed_storage_namespace_absent=True)
+    proof["recovery"] = recover_external(namespace, backends, sentinel, content)
     return proof
 
 
