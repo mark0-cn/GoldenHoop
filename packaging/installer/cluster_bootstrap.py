@@ -17,6 +17,7 @@ import socket
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -92,11 +93,13 @@ def systemd_start(name, command, *, after=(), path=None, delegate=False):
     dependencies = ("Requires=" + " ".join(after) + "\n") if after else ""
     order = "After=network-online.target " + " ".join(after)
     delegation = "Delegate=yes\nTasksMax=infinity\nLimitNOFILE=1048576\n" if delegate else ""
+    # K3s' containerd needs traversable OCI roots; its host state stays under a private directory.
+    mask = "0022" if name == K3S_UNIT else "0077"
     body = ("[Unit]\nDescription=GoldenHoop " + name + "\nWants=network-online.target\n"
             + order + "\n" + dependencies + "\n[Service]\nType=exec\n"
             + "Environment=PATH=" + (str(path) + ":" if path else "") + clean + "\n"
             + "ExecStart=" + " ".join(map(str, command)) + "\n"
-            + "UMask=0077\nRestart=on-failure\nRestartSec=5\nKillMode=mixed\nTimeoutStopSec=60\n"
+            + f"UMask={mask}\nRestart=on-failure\nRestartSec=5\nKillMode=mixed\nTimeoutStopSec=60\n"
             + delegation
             + "\n[Install]\nWantedBy=multi-user.target\n")
     dest = Path("/etc/systemd/system") / name
@@ -109,8 +112,9 @@ def systemd_start(name, command, *, after=(), path=None, delegate=False):
 
 
 class Kube:
-    def __init__(self, executable, config, context):
-        self.base = [str(executable), "--kubeconfig", str(config), "--context", context, "--request-timeout=25s"]
+    def __init__(self, executable, config, context, *, request_timeout=25):
+        self.base = [str(executable), "--kubeconfig", str(config), "--context", context,
+                     f"--request-timeout={request_timeout}s"]
         self.context = context
 
     def cmd(self, *args, **kw):
@@ -231,6 +235,25 @@ def k3s_preflight():
     return {"release": K3S_RELEASE, "address": address, "node": socket.gethostname().lower()}
 
 
+def wait_for_k3s_node(kube, name, *, seconds=240):
+    # K3s writes kubeconfig before the API is ready and before the node registers.
+    deadline = time.monotonic() + seconds
+    command = [*kube.base, "get", "node", name, "--ignore-not-found", "-o", "json"]
+    while (remaining := deadline - time.monotonic()) > 0:
+        reply = run(command, timeout=min(5, remaining), check=False)
+        if reply is not None and reply.returncode == 0 and reply.stdout.strip():
+            node = json.loads(reply.stdout)
+            require(node.get("kind") == "Node" and node.get("metadata", {}).get("name") == name,
+                    "K3s 返回的节点与安装计划不符。")
+            if any(c.get("type") == "Ready" and c.get("status") == "True"
+                   for c in node.get("status", {}).get("conditions", [])):
+                if time.monotonic() <= deadline:
+                    return
+        if (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(1, remaining))
+    raise Refused("K3s 节点未在规定时间内注册并就绪，请检查 goldenhoop-k3s.service。")
+
+
 def bootstrap_k3s(spec, dependencies=None):
     require(k3s_preflight() == spec, "K3s 主机或网络计划已变化。")
     owned_directory(K3S_HOME, spec)
@@ -289,9 +312,8 @@ def bootstrap_k3s(spec, dependencies=None):
     match["clusters"][0]["cluster"]["server"] = "https://" + spec["address"] + ":6443"
     install_config = K3S_HOME / "installation-kubeconfig.json"
     record(install_config, match)
-    k = Kube(kube_bin, install_config, "default")
-    k.cmd("wait", "node/" + spec["node"], "--for=condition=Ready", "--timeout=240s", timeout=300)
-    return k, install_config
+    wait_for_k3s_node(Kube(kube_bin, install_config, "default", request_timeout=4), spec["node"])
+    return Kube(kube_bin, install_config, "default"), install_config
 
 
 class Runtime:
@@ -599,7 +621,7 @@ def verify_ready(service, bind, token, instance):
     return False
 
 
-def smoke(bundle, kube, runtime, namespace, receipt, unit_name, port, token):
+def smoke(bundle, kube, runtime, namespace, receipt, unit_name, port, token, *, pod_pid_limit):
     cli = [bundle / "bin/goldenhoop", "--endpoint", receipt["endpoint"]]
     env = {k: v for k, v in os.environ.items() if not k.startswith("GOLDENHOOP_")}
     env["GOLDENHOOP_API_TOKEN"] = token
@@ -611,7 +633,7 @@ def smoke(bundle, kube, runtime, namespace, receipt, unit_name, port, token):
 
     key = str(uuid4())
     created = json.loads(api("create", "--profile", "kubernetes-gvisor", "--image", receipt["agent"], "--ttl", "240",
-                             "--cpu-millis", "250", "--memory-bytes", str(384 * 1024**2), "--pids", "128",
+                             "--cpu-millis", "250", "--memory-bytes", str(384 * 1024**2), "--pids", str(pod_pid_limit),
                              "--idempotency-key", key))
     sandbox = rules.uid(created["sandbox"]["id"])
     selector = "goldenhoop.io/sandbox=" + sandbox
@@ -651,10 +673,22 @@ test "$(awk 'NR>2 {print $1}' /proc/net/dev)" = 'lo:'""")
     ended = json.loads(api("get", sandbox))
     require(ended["id"] == sandbox and ended["state"] == "terminated" and ended["cleanup"] == "complete" and
             not kube.get("pods", "-n", namespace, "-l", selector)["items"], "未确认沙箱和 Pod 已回收。")
-    native = json.loads(output([*runtime.cri, "pods", "-o", "json"])).get("items", [])
-    require(not any(x["metadata"]["uid"] == pod_uid for x in native), "CRI 中仍有原沙箱。")
+    # Kubelet can stop a Pod before its periodic GC removes the CRI record.
+    cri_states = ["SANDBOX_READY"]
+
+    def collected():
+        native = json.loads(output([*runtime.cri, "pods", "--namespace", namespace, "-o", "json"], timeout=5))["items"]
+        states = {p["state"] for p in native if p["metadata"]["uid"] == pod_uid}
+        require(states <= {"SANDBOX_READY", "SANDBOX_NOTREADY"}, "CRI 返回了未知的沙箱状态。")
+        observed = ",".join(sorted(states)) if states else "absent"
+        if cri_states[-1] != observed:
+            cri_states.append(observed)
+        return not states
+
+    wait(collected, 125, "等待 kubelet 回收原沙箱的 CRI 记录超时。")
     return {"sandbox": sandbox, "pod_uid": pod_uid, "guest_marker": True, "loopback_only": True,
-            "cri_runtime": "io.containerd.runsc.v1", "cleanup": "complete"}
+            "cri_runtime": "io.containerd.runsc.v1", "pod_pid_limit": pod_pid_limit,
+            "cri_states": cri_states, "cleanup": "complete"}
 
 
 def install_service(kube, config, plan, state, source, assets, owner, dependencies):
@@ -753,7 +787,8 @@ def install_service(kube, config, plan, state, source, assets, owner, dependenci
                "runtime_class": name, "runtime_handler": "runsc-loopback", "node": node["name"],
                "agent": agent, "guard": guard, "endpoint": f"http://127.0.0.1:{port}", "token_file": str(token),
                "service": unit_name, "worker_ready": True}
-    receipt["public_workload_probe"] = smoke(bundle, kube, runtime, n, receipt, unit_name, port, bearer)
+    receipt["public_workload_probe"] = smoke(bundle, kube, runtime, n, receipt, unit_name, port, bearer,
+                                             pod_pid_limit=node["pod_pid_limit"])
     record(state / "installed.json", receipt)
     print(f"已验证真实 gVisor 沙箱的读写、执行与回收。API {receipt['endpoint']}；凭据文件：{token}")
 

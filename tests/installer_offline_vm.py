@@ -51,7 +51,7 @@ def vm(args, root):
     payload = root / "goldenhoop.iso"
     cmd("genisoimage", "-quiet", "-iso-level", "3", "-R", "-V", "GHOFMEDIA", "-o", payload, media, timeout=240)
     access = "/srv/goldenhoop-fixture"
-    script = ("set -euo pipefail\nexec </dev/null >/dev/ttyS0 2>&1\n"
+    script = ("set -euo pipefail\numask 077\nexec </dev/null >/var/log/goldenhoop-offline-fixture.log 2>&1\n"
               f"install -d {access}\n"
               f"mount -o ro,nosuid,nodev LABEL=GHOFMEDIA {access}\n"
               + shlex.join(["python3", "-B", access + "/installer_offline_vm_guest.py", args.mode, access,
@@ -63,7 +63,13 @@ def vm(args, root):
     meta = root / "meta-data"
     meta.write_text("instance-id: goldenhoop-offline-fixture\nlocal-hostname: gh-offline-fixture\n")
     seed = root / "seed.iso"
-    cmd("cloud-localds", seed, user, meta)
+    mac = "52:54:00:02:00:15"
+    network = root / "network-config"
+    network.write_text(json.dumps({"version": 2, "ethernets": {"fixture": {
+        "match": {"macaddress": mac}, "dhcp4": False, "dhcp6": False, "accept-ra": False,
+        "addresses": ["10.0.2.15/24"], "routes": [{"to": "default", "via": "10.0.2.2"}],
+    }}}) + "\n")
+    cmd("cloud-localds", "--network-config", network, seed, user, meta)
     disk = root / "guest.qcow2"
     source = args.image.resolve(strict=True)
     formats = json.loads(cmd("qemu-img", "info", "--output=json", source, capture_output=True).stdout)
@@ -77,7 +83,7 @@ def vm(args, root):
     console = root / "console.txt"
     qemu = ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", "4", "-m", "6144",
             "-display", "none", "-monitor", "none", "-serial", "file:" + str(console), "-no-reboot",
-            "-netdev", "user,id=offline,restrict=on,ipv6=off", "-device", "virtio-net-pci,netdev=offline",
+            "-netdev", "user,id=offline,restrict=on,ipv6=off", "-device", f"virtio-net-pci,netdev=offline,mac={mac}",
             "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={code}",
             "-drive", f"if=pflash,unit=1,format=raw,file={variables}",
             "-drive", f"file={disk},if=virtio,format=qcow2", "-drive", f"file={seed},format=raw,media=cdrom,readonly=on",
@@ -99,9 +105,19 @@ def vm(args, root):
                     proc.wait(timeout=5)
             if console.is_file():
                 shutil.copyfile(console, args.output.with_suffix(".console.txt"))
-        records = [json.loads(line.partition(SIGNAL)[2]) for line in console.read_text(errors="replace").splitlines()
-                   if SIGNAL in line and line.partition(SIGNAL)[2].startswith('{"mode":')]
-        report, = records
+        guest_env = {**os.environ, "LIBGUESTFS_BACKEND": "direct"}
+        def guest_file(name):
+            result = subprocess.run(["virt-cat", "-a", disk, "/var/log/" + name], capture_output=True,
+                                    env=guest_env, timeout=100)
+            return result.stdout if result.returncode == 0 else b""
+
+        log = guest_file("goldenhoop-offline-fixture.log") or guest_file("cloud-init-output.log")
+        secrets = re.compile(r"password|authorization|private key|s3secretkey|access token|postgres(?:ql)?://", re.I)
+        redacted = "\n".join(x for x in log.decode(errors="replace").splitlines() if not secrets.search(x))
+        args.output.with_suffix(".guest.txt").write_text(redacted[-65000:] + "\n", encoding="utf-8")
+        recorded = guest_file("goldenhoop-offline-fixture.json")
+        assert recorded, "Offline guest did not write its receipt"
+        report = json.loads(recorded)
         assert report["mode"] == args.mode and report["archive_sha256"] == args.dependency_sha256
         report.update(entry_sha256=args.entry_sha256, release_sha256=args.release_sha256, vm_image_sha256=args.image_sha256,
                       network="qemu-user-restrict-ipv4")

@@ -17,7 +17,7 @@ import time
 from uuid import UUID, uuid4
 
 from installer_bootstrap_contract import (K3S, NODE_SOCKET, ROOT, cluster_workload, compose, docker_cli, k, output,
-                                          run, selected_state, stop_cluster, verify_cni, workload)
+                                          run, selected_state, stop_cluster, verify_cni, wait_for_cri_collection, workload)
 
 
 def offline_host():
@@ -70,7 +70,7 @@ def prove_docker(args):
         install(args, route)
         assert hashlib.sha256((ROOT / "docker/.env").read_bytes()).digest() == env
         assert json.loads(docker_cli("doctor", "--limit", "1"))["health"]["installation_id"] == instance
-    sandbox, container = workload(docker_cli, docker_live, restart, "local-gvisor", docker_image())
+    sandbox, container = workload(docker_cli, docker_live, restart, "local-gvisor", docker_image(), pids=128)
     assert not output("docker", "ps", "-aq", "--filter", "label=dev.goldenhoop.sandbox=" + sandbox)
     return {"installation": instance, "sandbox": sandbox, "container": container, "runtime": "runsc",
             "write_read_execute": True, "installation_preserved": True, "cleanup": "complete"}
@@ -111,23 +111,25 @@ def cluster_session(namespace):
         assert facts["info"]["runtimeType"] == "io.containerd.runsc.v1"
         return uid
 
-    return cli, live, receipt
+    pid_limit = json.loads((state / "worker.json").read_bytes())["podPidLimit"]
+    return cli, live, receipt, pid_limit
 
 
 def simultaneous(args, namespace):
     install(args, [7, 1, 1, namespace, 1, 0])
-    cluster_cli, cluster_live, cluster = cluster_session(namespace)
+    cluster_cli, cluster_live, cluster, pid_limit = cluster_session(namespace)
     local = json.loads(docker_cli("doctor", "--limit", "1"))["health"]["installation_id"]
     assert local != cluster["installation_id"]
     nonce = uuid4().hex
     gate = Barrier(2, timeout=90)
 
-    def talk(cli, live, profile, image):
+    def talk(cli, live, profile, image, pids):
         sandbox = None
         data = (nonce + ":" + profile + "\n").encode()
         try:
             sandbox = str(UUID(json.loads(cli("create", "--profile", profile, "--image", image,
-                              "--ttl", "300", "--pids", "128", "--idempotency-key", str(uuid4())))["sandbox"]["id"]))
+                              "--ttl", "300", "--pids", str(pids), "--memory-bytes", str(384 * 1024**2),
+                              "--cpu-millis", "250", "--idempotency-key", str(uuid4())))["sandbox"]["id"]))
             identity = live(sandbox)
             with tempfile.TemporaryDirectory(prefix="gh-online-pair-") as temp:
                 sent, received = Path(temp) / "sent", Path(temp) / "received"
@@ -152,14 +154,13 @@ def simultaneous(args, namespace):
                 "workload": "passed", "cleanup": "complete"}
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        host = pool.submit(talk, docker_cli, docker_live, "local-gvisor", docker_image())
-        kube = pool.submit(talk, cluster_cli, cluster_live, "kubernetes-gvisor", cluster["agent"])
+        host = pool.submit(talk, docker_cli, docker_live, "local-gvisor", docker_image(), 128)
+        kube = pool.submit(talk, cluster_cli, cluster_live, "kubernetes-gvisor", cluster["agent"], pid_limit)
         a, b = host.result(), kube.result()
     assert max(a["start_ns"], b["start_ns"]) < min(a["end_ns"], b["end_ns"])
     assert not output("docker", "ps", "-aq", "--filter", "label=dev.goldenhoop.sandbox=" + a["sandbox"])
     assert not json.loads(k("get", "pods", "-n", namespace, "-l", "goldenhoop.io/sandbox=" + b["sandbox"], "-o", "json"))["items"]
-    pods = json.loads(output(K3S / "crictl", "pods", "--namespace", namespace, "-o", "json"))["items"]
-    assert not any(p["metadata"]["uid"] == b["native"] for p in pods)
+    wait_for_cri_collection(namespace, b["native"])
     return {"local_installation": local, "cluster_installation": cluster["installation_id"],
             "local": a, "cluster": b, "verified_overlap": True}
 
@@ -186,12 +187,28 @@ def main():
         else:
             report.update(simultaneous(args, namespaces[0]))
         report["result"] = "passed"
+    except Exception as error:
+        report["failure_type"] = type(error).__name__
+        if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+            err = error.stderr.decode(errors="replace") if isinstance(error.stderr, bytes) else error.stderr
+            hidden = ("password", "token", "credential", "secret", "authorization", "postgres://", "postgresql://")
+            print("Guest command output:", [x[:375] for x in err.splitlines()[-10:]
+                                            if not any(k in x.lower() for k in hidden)], flush=True)
+        raise
     finally:
-        if (ROOT / "docker/receipt").is_file():
-            compose("down", "--volumes")
-        if namespaces:
-            stop_cluster(namespaces)
-        print("GOLDENHOOP_OFFLINE_RESULT " + json.dumps(report, separators=(",", ":")), flush=True)
+        try:
+            if (ROOT / "docker/receipt").is_file():
+                compose("down", "--volumes")
+            if namespaces:
+                stop_cluster(namespaces)
+        except Exception as cleanup_error:
+            report["result"] = "failed"
+            report["fixture_cleanup_failure"] = type(cleanup_error).__name__
+            raise
+        finally:
+            result = json.dumps(report, separators=(",", ":"))
+            Path("/var/log/goldenhoop-offline-fixture.json").write_text(result + "\n", encoding="utf-8")
+            print("GOLDENHOOP_OFFLINE_RESULT " + result, flush=True)
 
 
 if __name__ == "__main__":

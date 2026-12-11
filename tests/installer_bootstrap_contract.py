@@ -47,9 +47,9 @@ def packet(assets, bits):
     return checksum.hexdigest()
 
 
-def workload(cli, live, check_restart, profile, image):
+def workload(cli, live, check_restart, profile, image, *, pids):
     created = json.loads(cli("create", "--profile", profile, "--image", image, "--ttl", "1200",
-                             "--memory-bytes", str(384 * 1024**2), "--cpu-millis", "250", "--pids", "128",
+                             "--memory-bytes", str(384 * 1024**2), "--cpu-millis", "250", "--pids", str(pids),
                              "--idempotency-key", str(uuid4())))
     sandbox = str(UUID(created["sandbox"]["id"]))
     witness = None
@@ -213,7 +213,7 @@ def docker_contract(assets):
             again = json.loads(compose("exec", "-T", "api", "goldenhoop", "doctor", "--limit", "1"))["health"]
             assert again["installation_id"] == health["installation_id"] and again["worker_ready"] is True
 
-        sandbox, ident = workload(docker_cli, live, restart, "local-gvisor", image)
+        sandbox, ident = workload(docker_cli, live, restart, "local-gvisor", image, pids=128)
         assert not output("docker", "ps", "-aq", "--filter", f"label=dev.goldenhoop.sandbox={sandbox}")
         return {"ubuntu": version, "systemd": before, "docker_initially_absent": True, "runtime": "runsc", "installation_preserved": True,
                 "reload_interruption_recovered_with_same_pid": True,
@@ -237,6 +237,26 @@ def selected_state(namespace):
     return path.parent, json.loads(path.read_bytes())
 
 
+def remove_cni_namespaces(owned):
+    pending, failures = [], []
+    for ns, uid in owned.items():
+        try:
+            actual = k("get", "ns", ns, "--ignore-not-found", "-o", "jsonpath={.metadata.uid}")
+            if not actual:
+                continue
+            assert actual == uid, "probe namespace UID changed"
+            k("delete", "namespace", ns, "--ignore-not-found", "--wait=false")
+            pending.append(ns)
+        except (AssertionError, OSError, subprocess.SubprocessError) as error:
+            failures.append((ns, "request", error))
+    for ns in pending:
+        try:
+            k("wait", "--for=delete", "--timeout=75s", "namespace/" + ns)
+        except (OSError, subprocess.SubprocessError) as error:
+            failures.append((ns, "confirm", error))
+    return failures
+
+
 def verify_cni(cluster, image):
     left, right = [f"gh-policy-{uuid4().hex[:10]}" for _ in range(2)]
     marker = uuid4().hex
@@ -258,7 +278,11 @@ def verify_cni(cluster, image):
             namespace = create({"apiVersion": "v1", "kind": "Namespace", "metadata": {
                 "name": name, "labels": {"pod-security.kubernetes.io/enforce": "restricted"}}})
             created[name] = namespace["metadata"]["uid"]
-            create(pod(name, image, token))
+            probe = pod(name, image, token)
+            # The published agent's /workspace belongs to UID/GID 1000, not the probe user.
+            probe["spec"]["containers"][0]["workingDir"] = "/"
+            probe["spec"]["terminationGracePeriodSeconds"] = 5
+            create(probe)
             k("-n", name, "wait", "--for=condition=Ready", "--timeout=55s", "pod/probe")
         before = {ns: json.loads(k("-n", ns, "get", "pod", "probe", "-o", "json")) for ns in (left, right)}
         ips = {ns: item["status"]["podIP"] for ns, item in before.items()}
@@ -280,18 +304,45 @@ def verify_cni(cluster, image):
             after = json.loads(k("-n", namespace, "get", "pod", "probe", "-o", "json"))
             assert after["metadata"]["uid"] == before[namespace]["metadata"]["uid"]
             assert after["status"]["containerStatuses"][0]["containerID"] == before[namespace]["status"]["containerStatuses"][0]["containerID"]
+        print("CNI verified connectivity, isolation, and unchanged local listeners; confirming namespace cleanup.", flush=True)
         return {"policy_uid": applied["metadata"]["uid"], "before": ["connected", "connected"],
                 "after": ["blocked", "blocked"], "same_pods_listening": True}
     finally:
-        for ns, uid in created.items():
-            assert k("get", "ns", ns, "-o", "jsonpath={.metadata.uid}") == uid
-            k("delete", "namespace", ns, "--wait=true", "--timeout=30s")
+        failed = sys.exc_info()[0] is not None
+        failures = remove_cni_namespaces(created)
+        if failures:
+            detail = ", ".join(f"{ns} ({phase}: {type(exc).__name__})" for ns, phase, exc in failures)
+            message = "CNI probe namespace cleanup failed: " + detail
+            if not failed:
+                raise AssertionError(message) from failures[0][2]
+            print(message, file=sys.stderr, flush=True)
+
+
+def wait_for_cri_collection(namespace, pod_uid):
+    # Two kubelet GC periods plus a small allowance; stopped records still fail if left behind.
+    deadline = time.monotonic() + 125
+    observed = []
+    while time.monotonic() < deadline:
+        native = json.loads(output(K3S / "crictl", "pods", "--namespace", namespace, "-o", "json", timeout=5))["items"]
+        states = {p["state"] for p in native if p["metadata"]["uid"] == pod_uid}
+        assert states <= {"SANDBOX_READY", "SANDBOX_NOTREADY"}
+        current = ",".join(sorted(states)) if states else "absent"
+        if not observed or observed[-1] != current:
+            observed.append(current)
+        if not states:
+            return observed
+        time.sleep(1)
+    raise AssertionError("the original sandbox's CRI record was not collected")
 
 
 def cluster_workload(assets, ns, route, invoke_menu=menu):
     state, installed = selected_state(ns)
-    assert installed["public_workload_probe"]["cleanup"] == "complete"
-    assert installed["public_workload_probe"]["cri_runtime"] == "io.containerd.runsc.v1"
+    pid_limit = json.loads((state / "worker.json").read_bytes())["podPidLimit"]
+    assert type(pid_limit) is int and 0 < pid_limit <= 2**32 - 1
+    probe = installed["public_workload_probe"]
+    assert probe["cleanup"] == "complete" and probe["cri_runtime"] == "io.containerd.runsc.v1"
+    assert probe["pod_pid_limit"] == pid_limit
+    assert probe["cri_states"][0] == "SANDBOX_READY" and probe["cri_states"][-1] == "absent"
     scope = json.loads((state / "scope.json").read_bytes())
     token = Path(installed["token_file"]).read_bytes()
     credentials = {p.name: p.read_bytes() for p in state.glob("*.kubeconfig")}
@@ -332,16 +383,16 @@ def cluster_workload(assets, ns, route, invoke_menu=menu):
         assert {k: v for k, v in later.items() if k != "public_workload_probe"} == {
             k: v for k, v in installed.items() if k != "public_workload_probe"}
         assert later["public_workload_probe"]["cleanup"] == "complete" and Path(later["token_file"]).read_bytes() == token
+        assert later["public_workload_probe"]["pod_pid_limit"] == pid_limit
         assert {p.name: p.read_bytes() for p in state.glob("*.kubeconfig")} == credentials
 
-    sandbox, obj = workload(cli, live, restart, "kubernetes-gvisor", scope["agentImage"])
+    sandbox, obj = workload(cli, live, restart, "kubernetes-gvisor", scope["agentImage"], pids=pid_limit)
     assert not json.loads(k("get", "pods", "-n", ns, "-l", obj["selector"], "-o", "json"))["items"]
-    native = json.loads(output(K3S / "crictl", "pods", "-o", "json")).get("items", [])
-    assert not any(p["metadata"]["uid"] == obj["uid"] for p in native)
+    cri_states = wait_for_cri_collection(ns, obj["uid"])
     return {"installation": installed["installation_id"], "namespace_uid": installed["namespace_uid"],
             "runtime": "runsc-loopback", "guest_marker": True, "loopback_only": True, "scoped_accounts": True,
-            "default_deny": True, "installation_preserved": True, "sandbox": sandbox,
-            "pod_uid": obj["uid"], "workload": "passed", "cleanup": "complete"}
+            "default_deny": True, "installation_preserved": True, "sandbox": sandbox, "pod_pid_limit": pid_limit,
+            "pod_uid": obj["uid"], "cri_states": cri_states, "workload": "passed", "cleanup": "complete"}
 
 
 def stop_cluster(namespaces):

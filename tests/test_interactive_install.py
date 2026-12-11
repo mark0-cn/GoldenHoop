@@ -1,6 +1,9 @@
 """Exercise the release entry itself without installing services on a developer machine."""
 import hashlib
+import importlib.util
 import io
+import itertools
+import json
 from pathlib import Path
 import re
 import shutil
@@ -8,7 +11,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from release_installer import create_offline, render, sums, verify_offline
 
@@ -17,6 +22,53 @@ REPO = Path(__file__).resolve().parents[1]
 ENTRY = (REPO / "packaging/installer/goldenhoop-install.sh").read_bytes().replace(b"\r\n", b"\n")
 BASH = shutil.which("bash") if sys.platform != "win32" else next(
     (str(p) for p in (Path("E:/Git/bin/bash.exe"), Path("C:/Program Files/Git/bin/bash.exe")) if p.is_file()), None)
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux cluster bootstrap helper")
+class K3sReadiness(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location(
+            "installer_k3s_check", REPO / "packaging/installer/cluster_bootstrap.py")
+        cls.bootstrap = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "path", sys.path[:]):
+            spec.loader.exec_module(cls.bootstrap)
+
+    def setUp(self):
+        self.now = 0
+
+    def wait(self, replies, seconds):
+        def sleep(delay):
+            self.now += delay
+
+        boot = self.bootstrap
+        kube = boot.Kube("kubectl", "test-kubeconfig", "default", request_timeout=4)
+        clock = SimpleNamespace(monotonic=lambda: self.now, sleep=sleep)
+        with patch.object(boot, "time", clock), patch.object(boot, "run", side_effect=replies) as probe:
+            self.probe = probe
+            boot.wait_for_k3s_node(kube, "test-node", seconds=seconds)
+
+    def node(self, ready, name="test-node"):
+        data = {"kind": "Node", "metadata": {"name": name},
+                "status": {"conditions": [{"type": "Ready", "status": ready}]}}
+        return subprocess.CompletedProcess([], 0, json.dumps(data).encode(), b"")
+
+    def test_waits_for_registration_and_ready_after_early_api_failures(self):
+        self.wait([None, subprocess.CompletedProcess([], 1, b"", b"not serving yet"),
+                   subprocess.CompletedProcess([], 0, b"", b""), self.node("False"), self.node("True")], 8)
+        self.assertEqual(self.probe.call_count, 5)
+        self.assertEqual(self.now, 4)
+
+    def test_not_ready_never_succeeds_and_reads_fit_the_remaining_budget(self):
+        with self.assertRaisesRegex(self.bootstrap.Refused, "未在规定时间内"):
+            self.wait(itertools.repeat(self.node("Unknown")), 2.5)
+        self.assertEqual(self.now, 2.5)
+        self.assertEqual([c.kwargs["timeout"] for c in self.probe.call_args_list], [2.5, 1.5, 0.5])
+
+    def test_ready_does_not_accept_another_node(self):
+        with self.assertRaisesRegex(self.bootstrap.Refused, "与安装计划不符"):
+            self.wait([self.node("True", name="other")], 5)
+        self.assertEqual(self.probe.call_count, 1)
 
 
 class InstallerEntry(unittest.TestCase):
