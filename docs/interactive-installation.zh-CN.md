@@ -30,6 +30,10 @@ sudo bash goldenhoop-install.sh
 
 尚未提供向导的旧版本可使用 [Docker Compose 或原生主机包](quickstart.zh-CN.md#docker-compose)。
 
+如果发布附件里提供了 Ubuntu amd64 系统依赖包，把对应的依赖包和 GoldenHoop 离线发行包放在同一目录。先选 `4`，再选部署方式。向导按 Ubuntu 版本和模式找包，并用同版向导携带的摘要核验。菜单 `2` 用 Docker 包，菜单 `6` 用 K3s 包，菜单 `7` 搭配本机 Docker 时用组合包。K3s 仍需要隔离网络中的私网 IP 和默认路由。
+
+自行制包时，在联网的 Ubuntu 准备机上用同版源码运行 `sudo python3 scripts/prepare_installer_offline.py --help`。传入目标镜像的 dpkg 状态和[官方签名的 Ubuntu 软件源快照](https://snapshot.ubuntu.com/)。单独核对打包命令输出的 SHA-256，再通过 `--offline-deps "$dependencies" "$sha256"` 指定自制包。K3s 包还包含固定版本的二进制、系统镜像及 PostgreSQL/S3 镜像。目标机只在该次安装中使用私有本地软件源。
+
 ## 选择部署方式
 
 | 我想做什么 | 在向导中选择 | 可用前提与边界 |
@@ -81,7 +85,7 @@ ssh -N -L 127.0.0.1:17892:127.0.0.1:17892 user@linux-host
 
 ## 已有集群要准备什么
 
-如果主菜单 `6` 下有 K3s 子菜单，选 `1` 新建 K3s 单节点 gVisor 集群，选 `2` 在已有集群完整部署 gVisor，选 `3` 单独安装集群角色。前两种路径需要可联网的 systemd 主机。断网且集群已经准备好时，可以用单角色路径。v0.1.0-beta.3 的 `6` 会直接进入单角色安装。
+如果主菜单 `6` 下有 K3s 子菜单，选 `1` 新建 K3s 单节点 gVisor 集群，选 `2` 在已有集群完整部署 gVisor，选 `3` 单独安装集群角色。前两种路径需要 systemd 主机和可访问的私有集群或存储。断网时完整部署还需匹配的系统依赖包；集群已准备好时也可用单角色路径。v0.1.0-beta.3 的 `6` 会直接进入单角色安装。
 
 新建 K3s 时，确认安装计划中的私网地址、端口，以及 Pod 和服务网段。向导会启动专用 K3s、设置自己的 containerd 和 runsc，准备有持久卷的 PostgreSQL、S3，并把 GoldenHoop API 绑定到本机回环地址。
 

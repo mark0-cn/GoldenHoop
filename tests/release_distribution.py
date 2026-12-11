@@ -86,12 +86,12 @@ def wheel(version):
 
 def distribution_format(workspace):
     value = workspace.get("metadata", {}).get("goldenhoop", {}).get("distribution", 1)
-    require(type(value) is int and value in (1, 2, 3, 4), "unsupported release distribution format")
+    require(type(value) is int and value in (1, 2, 3, 4, 5), "unsupported release distribution format")
     return value
 
 
 def files(version, schema):
-    require(schema in (2, 3, 4), "unsupported distribution asset set")
+    require(schema in (2, 3, 4, 5), "unsupported distribution asset set")
     sdk_and_agent = {IMAGE, IMAGE_SBOM, BUILD_SBOM, wheel(version), *(f"{p}-{version}.crate" for p in SDK_CRATES)}
     return sdk_and_agent | ({SERVER_IMAGE, SERVER_SBOM, *DEPLOY_FILES} if schema >= 3 else set())
 
@@ -192,7 +192,7 @@ def download_previous(baseline, destination):
         return file
 
     release = json.loads(download("GOLDENHOOP-RELEASE.json", baseline["manifest_sha256"], 64 * 1024).read_bytes())
-    require(release["format"] in (2, 3, 4) and release["version"] == version
+    require(release["format"] in (2, 3, 4, 5) and release["version"] == version
             and release["source_commit"] == baseline["source_commit"]
             and release["repository"] == "mark0-cn/GoldenHoop", "previous release identity differs")
     for name in (wheel(version), *(f"{package}-{version}.crate" for package in SDK_CRATES)):
@@ -414,7 +414,7 @@ def main():
     workspace = tomllib.loads((repo / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
     version = workspace["package"]["version"]
     schema = distribution_format(workspace)
-    require(schema in (3, 4), "the container build requires the server distribution format")
+    require(schema in (3, 4, 5), "the container build requires the server distribution format")
     out = args.output.resolve()
     host_sha = disk_sha(args.host_archive)
     with tempfile.TemporaryDirectory(prefix="distribution-", dir=args.scratch) as work:

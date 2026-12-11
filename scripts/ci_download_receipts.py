@@ -17,6 +17,13 @@ MAX_BYTES = 1024**3  # The largest receipts are compressed distribution packages
 INSTALLER_LIMITS = {"goldenhoop-desktop-candidate": 2**31 + 1024**2,
                     "goldenhoop-installers-candidate": 2**32 + 1024**2}
 COMPONENT = re.compile(r"[a-zA-Z0-9_.+@-]+")
+OFFLINE_DEPENDENCY = re.compile(r"goldenhoop-offline-deps-(?:docker|k3s|both)-(?:22\.04|24\.04)")
+
+
+def byte_limit(name):
+    if OFFLINE_DEPENDENCY.fullmatch(name):
+        return 2**31 + 1024**2
+    return INSTALLER_LIMITS.get(name, MAX_BYTES)
 
 
 def valid_component(name):
@@ -28,7 +35,7 @@ def validate_artifact(item, run_id):
     if (not valid_component(item["name"]) or item["expired"] is not False
             or item["workflow_run"]["id"] != int(run_id)
             or not re.fullmatch(r"sha256:[0-9a-f]{64}", item["digest"] or "")
-            or not 0 < item["size_in_bytes"] <= INSTALLER_LIMITS.get(item["name"], MAX_BYTES)):
+            or not 0 < item["size_in_bytes"] <= byte_limit(item["name"])):
         raise ValueError(f"invalid metadata for selected artifact {item['id']}")
 
 
@@ -79,14 +86,14 @@ def extract(archive, target, *, max_bytes=MAX_BYTES):
 def download_archive(item, repo, tmp, target, timeout=240):
     with tempfile.TemporaryFile(dir=tmp) as blob:
         subprocess.run(["gh", "api", f"repos/{repo}/actions/artifacts/{item['id']}/zip"],
-                       check=True, stdout=blob, timeout=max(timeout, 1200) if item["name"] in INSTALLER_LIMITS else timeout)
+                       check=True, stdout=blob, timeout=max(timeout, 1200) if byte_limit(item["name"]) > MAX_BYTES else timeout)
         if blob.tell() != item["size_in_bytes"]:
             raise ValueError(f"{item['name']}: ZIP size differs")
         blob.seek(0)
         if "sha256:" + hashlib.file_digest(blob, "sha256").hexdigest() != item["digest"]:
             raise ValueError(f"{item['name']}: ZIP digest differs")
         with zipfile.ZipFile(blob) as archive:
-            extract(archive, target, max_bytes=INSTALLER_LIMITS.get(item["name"], MAX_BYTES))
+            extract(archive, target, max_bytes=byte_limit(item["name"]))
 
 
 def fetch_fixture(target, repo, run_id, artifact_id):

@@ -24,7 +24,7 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bootstrap import (GVISOR_DIR, ROOT, Refused, atomic, digest_file, download, install_gvisor,
-                       install_packages, lock, output, port_available, private_root, protected,
+                       install_packages, lock, offline_apt, output, port_available, private_root, protected,
                        require, run, tested_ubuntu, unit)
 import cluster_storage as storage
 
@@ -254,10 +254,10 @@ def wait_for_k3s_node(kube, name, *, seconds=240):
     raise Refused("K3s 节点未在规定时间内注册并就绪，请检查 goldenhoop-k3s.service。")
 
 
-def bootstrap_k3s(spec):
+def bootstrap_k3s(spec, dependencies=None):
     require(k3s_preflight() == spec, "K3s 主机或网络计划已变化。")
     owned_directory(K3S_HOME, spec)
-    install_gvisor()
+    install_gvisor(dependencies)
     data = K3S_HOME / "data"
     agent = data / "agent"
     conf = agent / "etc" / "containerd"
@@ -271,7 +271,11 @@ def bootstrap_k3s(spec):
         for dest, checksum, mode in ((binary, K3S_SHA256, 0o700), (archive, K3S_IMAGES_SHA256, 0o600)):
             if not os.path.lexists(dest):
                 staged = Path(temp) / dest.name
-                download(K3S_DOWNLOAD + dest.name, staged, checksum)
+                if dependencies:
+                    shutil.copyfile(dependencies / dest.name, staged)
+                    require(digest_file(staged) == checksum, f"{dest.name} 的离线版本摘要不符。")
+                else:
+                    download(K3S_DOWNLOAD + dest.name, staged, checksum)
                 staged.chmod(mode)
                 staged.rename(dest)
             protected(dest)
@@ -362,6 +366,14 @@ class Runtime:
         require(self.target(alias) == actual and json.loads(output([*self.cri, "inspecti", alias]))["status"]["id"] == config,
                 "CRI 未读到固定摘要引用。")
         return alias
+
+    def import_storage(self, path, reference):
+        if not self.target(reference):
+            run([*self.ctr, "images", "import", "--platform", "linux/amd64", str(path)], timeout=240)
+        digest = reference.partition("@")[2]
+        require(self.target(reference) == digest and
+                json.loads(output([*self.cri, "inspecti", reference]))["status"]["id"] == self.config_digest(digest),
+                f"CRI 未读到离线存储镜像 {reference}。")
 
 
 def guard_oci(binary, tar_path, name):
@@ -679,7 +691,7 @@ test "$(awk 'NR>2 {print $1}' /proc/net/dev)" = 'lo:'""")
             "cri_states": cri_states, "cleanup": "complete"}
 
 
-def install_service(kube, config, plan, state, source, assets, owner):
+def install_service(kube, config, plan, state, source, assets, owner, dependencies):
     bundle = state / "bundle"
     stage_assets(source, bundle)
     install_type(bundle / "bin/goldenhoop-cluster.py")
@@ -707,7 +719,10 @@ def install_service(kube, config, plan, state, source, assets, owner):
     cls_uid = create(kube, rt)["metadata"]["uid"]
     create_crd(kube, operator)
     after = [K3S_UNIT] if plan["mode"] == "k3s" else []
-    network = {**plan, "hostname": node["hostname"], "after": after}
+    if dependencies and not plan["external_storage"]:
+        runtime.import_storage(dependencies / "postgres.oci.tar", storage.POSTGRES)
+        runtime.import_storage(dependencies / "s3.oci.tar", storage.S3)
+    network = {**plan, "hostname": node["hostname"], "after": after, "offline": bool(dependencies)}
     c = sys.modules[__name__]
     spec = storage.private_config(c, plan["external_storage"]) if plan["external_storage"] else (
         storage.pods(c, kube, network, state, owner))
@@ -812,6 +827,8 @@ def read_plan(args):
     packages = [package for program, package in (("openssl", "openssl"), ("psql", "postgresql-client"))
                 if not shutil.which(program)]
     require(not packages or tested_ubuntu(), "请先安装系统依赖：" + " ".join(packages))
+    if args.dependency_dir:
+        offline_apt(args.dependency_dir, packages, args.version, "k3s", check_only=True)
     if args.mode == "k3s":
         require(not args.external_storage and not args.kubeconfig, "新建 K3s 路径使用专用本机存储及 kubeconfig。")
         host = k3s_preflight()
@@ -833,7 +850,7 @@ def read_plan(args):
         evidence = {k: digest_file(Path(v)) if k.endswith("File") else v for k, v in values.items()}
         target["external_setup"] = hashlib.sha256(serial(evidence)).hexdigest()
     stable = {"mode": args.mode, "version": args.version, "namespace": args.namespace,
-              "external_storage": external, **target}
+              "external_storage": external, "offline_storage": bool(args.dependency_dir and not external), **target}
     # Administrator bearer snapshots are used to bind one approval. A later
     # review can use rotated credentials with the same verified cluster/node.
     immutable = {k: v for k, v in stable.items() if k not in ("kubeconfig_sha256", "kubeconfig", "context")}
@@ -871,10 +888,10 @@ def apply_plan(args, plan):
         state = Path(plan["state"])
         owner = plan["owner"] or uuid4().hex[:16]
         owned_directory(state, {"identity": plan["immutable"], "owner": owner, "ports": plan["ports"]})
-        install_packages(plan["packages"])
+        install_packages(plan["packages"], args.dependency_dir, args.version, scope="k3s")
         if args.mode == "k3s":
             print(f"启动专用 K3s {K3S_RELEASE}，等待 Kubernetes Node 就绪。", flush=True)
-            kube, config = bootstrap_k3s(plan["host"])
+            kube, config = bootstrap_k3s(plan["host"], args.dependency_dir)
             os.environ["PATH"] = str(K3S_HOME) + ":" + os.environ["PATH"]
         else:
             config = Path(plan["kubeconfig"])
@@ -882,14 +899,15 @@ def apply_plan(args, plan):
             require(kube.identity() == plan["identity"], "Kubernetes 安装身份变化。")
         require(Path(args.bundle).is_dir() and Path(args.assets).is_dir(), "缺少已校验的安装文件。")
         print(f"安装 gVisor 范围、存储与服务：{plan['namespace']}（{plan['node']}）。", flush=True)
-        install_service(kube, config, plan, state, Path(args.bundle), Path(args.assets), owner)
+        install_service(kube, config, plan, state, Path(args.bundle), Path(args.assets), owner, args.dependency_dir)
 
 
 def main():
-    if sys.argv[1:] == ["--check-k3s"]:
+    if sys.argv[1:] in (["--check-k3s"], ["--check-k3s", "--offline"]):
         require(Path("/proc/1/comm").read_text().strip() == "systemd" and Path("/run/systemd/system").is_dir(),
                 "新建 K3s 需要运行中的 systemd。")
-        require(all(shutil.which(t) for t in ("ip", "curl")), "请先安装 iproute2 和 curl。")
+        require(shutil.which("ip"), "请先安装 iproute2。")
+        require("--offline" in sys.argv or shutil.which("curl"), "联网需要 curl。")
         host = k3s_preflight()
         if (K3S_HOME / "installation-kubeconfig.json").is_file() and unit(K3S_UNIT)["ActiveState"] == "active":
             print("可用。发现由向导管理的 K3s 实例，可继续同版安装。")
@@ -912,6 +930,7 @@ def main():
     parser.add_argument("--external-storage")
     parser.add_argument("--bundle", type=Path)
     parser.add_argument("--assets", type=Path)
+    parser.add_argument("--dependency-dir", type=Path)
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)

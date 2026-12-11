@@ -10,7 +10,7 @@ license = "Apache-2.0"
 repository = "https://github.com/mark0-cn/GoldenHoop"
 
 [workspace.metadata.goldenhoop]
-distribution = 4
+distribution = 5
 
 [workspace.dependencies]
 goldenhoop-images = { path = "crates/images" }

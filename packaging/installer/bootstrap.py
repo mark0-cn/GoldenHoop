@@ -103,7 +103,16 @@ def tested_ubuntu():
     return fields.get("ID", "").strip('"') == "ubuntu" and fields.get("VERSION_ID", "").strip('"') in {"22.04", "24.04"}
 
 
-def install_packages(names):
+def offline_apt(directory, names, release, scope, *, check_only):
+    # The other renderer-owned helpers are in the same private directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from offline_deps import install
+    install(directory, names, release, scope, check_only=check_only)
+
+
+def install_packages(names, directory=None, release=None, scope="docker"):
+    if directory:
+        return offline_apt(directory, names, release, scope, check_only=False)
     if not names:
         return
     require(tested_ubuntu() and shutil.which("apt-get"), "自动安装系统软件包支持 Ubuntu 22.04 和 24.04。")
@@ -139,14 +148,18 @@ def verify_gvisor(path):
             "已有 gVisor 安装的发行版本不同。")
 
 
-def install_gvisor():
+def install_gvisor(directory=None):
     if os.path.lexists(GVISOR_DIR):
         verify_gvisor(GVISOR_DIR)
         return
     with tempfile.TemporaryDirectory(dir=ROOT, prefix=".gvisor-") as work:
         work = Path(work)
         archive, stage = work / "gvisor.tar.bz2", work / "runtime"
-        download(GVISOR_URL, archive, GVISOR_SHA512, "sha512")
+        if directory:
+            archive = directory / "gvisor.tar.bz2"
+            require(digest_file(archive, "sha512") == GVISOR_SHA512, "离线 gVisor 与本版固定上游摘要不符。")
+        else:
+            download(GVISOR_URL, archive, GVISOR_SHA512, "sha512")
         stage.mkdir(mode=0o700)
         (stage / "gvisor-bin").mkdir(mode=0o700)
         with tarfile.open(archive, "r:bz2") as source:
@@ -246,7 +259,7 @@ def port_available(port):
             raise Refused(f"127.0.0.1:{port} 已被占用。") from None
 
 
-def docker_plan(offline):
+def docker_plan(offline, directory=None, release=None):
     docker = shutil.which("docker")
     visible_socket = os.path.lexists(DOCKER_SOCKET) and stat.S_ISSOCK(DOCKER_SOCKET.stat().st_mode)
     compose = local_docker("compose", "version", check=False) if docker else None
@@ -274,7 +287,7 @@ def docker_plan(offline):
     if not compose or compose.returncode:
         packages.append("docker-compose-v2")
     if packages:
-        require(not offline, "离线安装需要提前准备 Docker Engine 和 Compose v2。")
+        require(not offline or directory, "离线安装需要准备 Docker Engine、Compose v2 或同版离线依赖包。")
         require(tested_ubuntu(), "此系统需要预装依赖；自动补齐支持 Ubuntu 22.04 和 24.04。")
     runtimes = runtime_map() if active else {}
     update = "runsc" not in runtimes
@@ -288,11 +301,13 @@ def docker_plan(offline):
             require("runsc" not in current.get("runtimes", {}) or pending and pending["target"] == config,
                     "配置中的 runsc 尚未生效；请检查原 Docker 服务。")
         if not os.path.lexists(GVISOR_DIR) and "runsc" not in current.get("runtimes", {}):
-            require(not offline, "离线安装需要提前在 Docker 注册 gVisor（runsc）。")
+            require(not offline or directory, "离线安装需要提前注册 runsc 或使用同版离线依赖包。")
     plan = {"packages": packages, "start_docker": not active, "ensure_runsc": update,
             "docker_pid": service["MainPID"], "daemon_json": config}
     if update and pending:
         plan["resume_runsc"] = pending["target"]
+    if directory:
+        offline_apt(directory, packages, release, "docker", check_only=True)
     return plan
 
 
@@ -327,7 +342,7 @@ def reload_runsc(pending, pid):
         raise
 
 
-def register_runsc():
+def register_runsc(directory=None):
     raw, mode, config = docker_config()
     pending = runsc_pending(raw, config)
     if "runsc" in runtime_map():
@@ -335,7 +350,7 @@ def register_runsc():
             require(runtime_map()["runsc"].get("path") == str(GVISOR_DIR / "runsc"), "现有 runsc 与续跑收据不一致。")
             PENDING_RUNSC.unlink()
         return
-    install_gvisor()
+    install_gvisor(directory)
     pid = unit("docker.service")["MainPID"]
     daemon = dockerd_pid(pid)
     if pending and pending["target"] == config_hash(raw):
@@ -372,16 +387,16 @@ def docker_action(args):
     if args.apply:
         with lock("docker-bootstrap.lock"):
             saved = json.loads(args.plan.read_bytes())
-            require(docker_plan(args.offline) == saved, "Docker 安装计划已变化，请重新查看。")
-            install_packages(saved["packages"])
+            require(docker_plan(args.offline, args.dependency_dir, args.release) == saved, "Docker 安装计划已变化，请重新查看。")
+            install_packages(saved["packages"], args.dependency_dir, args.release)
             if saved["start_docker"]:
                 run(["systemctl", "start", "docker.service"], timeout=90)
             if "runsc" not in runtime_map() or os.path.lexists(PENDING_RUNSC):
-                require(not args.offline or GVISOR_DIR.exists(), "离线安装未准备 gVisor。")
-                register_runsc()
+                require(not args.offline or GVISOR_DIR.exists() or args.dependency_dir, "离线安装未准备 gVisor。")
+                register_runsc(args.dependency_dir)
             local_docker("compose", "version")
         return
-    plan = docker_plan(args.offline)
+    plan = docker_plan(args.offline, args.dependency_dir, args.release)
     if args.plan:
         with args.plan.open("x") as file:
             json.dump(plan, file)
@@ -390,7 +405,7 @@ def docker_action(args):
     elif args.check:
         print("确认后可自动补齐。实际缺项如下。")
     if plan["packages"]:
-        print("将从系统签名软件源安装：" + " ".join(plan["packages"]))
+        print(("从已校验的离线依赖包安装：" if args.dependency_dir else "将从系统签名软件源安装：") + " ".join(plan["packages"]))
     if plan["start_docker"]:
         print("将启动本机 docker.service。")
     if plan["ensure_runsc"]:
@@ -405,12 +420,16 @@ def main():
     parser.add_argument("target", choices=["docker"])
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--dependency-dir", type=Path)
+    parser.add_argument("--release")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--apply", action="store_true")
     action.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if not args.check and not args.plan:
         parser.error("--plan is required outside --check")
+    if args.dependency_dir and not args.offline:
+        parser.error("A dependency bundle requires offline mode")
     os.umask(0o077)
     docker_action(args)
 

@@ -67,7 +67,7 @@ def pods(c, kube, plan, state, owner):
         env = [{"name": k, "value": v} for k, v in settings.items()]
         for key in (["POSTGRES_PASSWORD"] if is_pg else ["RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY"]):
             env.append({"name": key, "valueFrom": {"secretKeyRef": {"name": "storage-auth", "key": key}}})
-        container = {"name": name, "image": image, "imagePullPolicy": "IfNotPresent",
+        container = {"name": name, "image": image, "imagePullPolicy": "Never" if plan["offline"] else "IfNotPresent",
                      "env": env, "ports": [{"containerPort": target, "name": name}],
                      "volumeMounts": [{"name": "data", "mountPath": data_path}, *mounts],
                      "securityContext": {"allowPrivilegeEscalation": False},

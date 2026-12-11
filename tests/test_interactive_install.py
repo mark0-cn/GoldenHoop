@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import itertools
+import os
 import json
 from pathlib import Path
 import re
@@ -15,6 +16,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import installer_offline_vm
+import release_installer
 from release_installer import create_offline, render, sums, verify_offline
 
 
@@ -69,6 +72,54 @@ class K3sReadiness(unittest.TestCase):
         with self.assertRaisesRegex(self.bootstrap.Refused, "与安装计划不符"):
             self.wait([self.node("True", name="other")], 5)
         self.assertEqual(self.probe.call_count, 1)
+
+
+class InstallerAssembly(unittest.TestCase):
+    def test_offline_guest_imports_from_declared_media(self):
+        with tempfile.TemporaryDirectory() as directory:
+            media = Path(directory)
+            for filename in installer_offline_vm.SOURCES:
+                shutil.copyfile(REPO / "tests" / filename, media / filename)
+            env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
+            result = subprocess.run(
+                [sys.executable, "-B", "-s", str(media / "installer_offline_vm_guest.py"), "--help"],
+                cwd=media, env=env, capture_output=True, timeout=20,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+
+    def test_build_reads_distribution_schema_from_release_source(self):
+        version = "0.1.0-beta.3"
+        source = "a" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            host = root / "host.tar.gz"
+            host.write_bytes(b"host fixture")
+            dist = root / release_installer.DIST
+            dist.mkdir()
+            (dist / release_installer.RECEIPT).write_text('{"run_attempt": 1}', encoding="utf-8")
+
+            def archive(_root, _name, _source, files, _programs):
+                return SimpleNamespace(files=dict.fromkeys(files, "fixture-digest"))
+
+            def hashes(_repo, _source, files):
+                return dict.fromkeys(files, "fixture-digest")
+
+            for schema in (4, 5):
+                cargo = f"[workspace.metadata.goldenhoop]\ndistribution = {schema}\n".encode()
+                with (
+                    self.subTest(schema=schema),
+                    patch.object(release_installer, "dependencies",
+                                 return_value={release_installer.HOST + ".tar.gz": host}),
+                    patch.object(release_installer, "read_archive", side_effect=archive),
+                    patch.object(release_installer, "git_hashes", side_effect=hashes),
+                    patch.object(release_installer.subprocess, "check_output", return_value=cargo),
+                    patch.object(release_installer, "read_receipt",
+                                 side_effect=RuntimeError("stop before Linux installer execution")) as receipt,
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "stop before Linux installer execution"):
+                        release_installer.build(root, root / "out", version, source, "1", "1", root, root)
+                    receipt.assert_called_once_with(
+                        dist, version, source, "1", 1, hashlib.sha256(host.read_bytes()).hexdigest(), schema, root)
 
 
 class InstallerEntry(unittest.TestCase):
