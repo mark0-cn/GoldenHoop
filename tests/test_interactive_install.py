@@ -99,6 +99,7 @@ class InstallerEntry(unittest.TestCase):
 scratch="$PWD/inputs"
 linux_host() { :; }
 require_kvm() { :; }
+desktop_check() { :; }
 need() { echo "NEED:$1"; }
 docker_check() { :; }
 fetch_assets() {
@@ -108,6 +109,7 @@ fetch_assets() {
     else exit 83; fi
 }
 activate_cluster() { echo "unexpected service activation" >&2; exit 84; }
+cluster_online() { echo "ONLINE-CLUSTER:$1:$2"; }
 stat() { [[ $3 == -- && $4 == "$PWD/plans"* ]] || exit 79; echo 0:700; }
 tar() { :; }
 python3() {
@@ -137,6 +139,16 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
         return subprocess.CompletedProcess(run.args, run.returncode, run.stdout.decode(), run.stderr.decode())
 
     @unittest.skipUnless(BASH, "requires Bash")
+    def test_k3s_and_existing_use_the_same_deployer_with_or_without_local_service(self):
+        for keys, expected in [([6, 1], "k3s:none"), ([6, 2], "existing:none"),
+                               ([7, 1, 1], "k3s:docker"), ([7, 4, 2], "existing:commands")]:
+            with self.subTest(keys=keys):
+                run = self.routed([*keys, 0])
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual([line for line in run.stdout.splitlines() if line.startswith("ONLINE-CLUSTER:")],
+                                 ["ONLINE-CLUSTER:" + expected])
+
+    @unittest.skipUnless(BASH, "requires Bash")
     def test_main_cluster_shortcuts_use_the_same_online_and_offline_install_plans(self):
         data = self.root / self.name
         data.write_bytes(self.content)
@@ -147,8 +159,8 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
                     prefix = [4, self.archive.name] if source == "offline" else []
                     steps = [*local, 1, 1, "TEST_CONFIG", "selected-ctx", "selected-ns", "", 1, 0]
                     effects = []
-                    for route in ([direct], [3, legacy]):
-                        run = self.routed([*prefix, *route, *steps])
+                    for route in ([direct, *local, 3], [3, legacy, *local]):
+                        run = self.routed([*prefix, *route, *steps[len(local):]])
                         self.assertEqual(run.returncode, 0, run.stderr)
                         self.assertEqual(run.stderr.count("确认执行以上计划"), 1)
                         lines = run.stdout.splitlines()
@@ -170,11 +182,11 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
     def test_main_cluster_shortcuts_return_cancel_or_exit_without_applying(self):
         # A trailing exit must end input processing; keys after it must never reach a submenu.
         for route, tail, prompt, previewed in [
-            ([6], [0], "集群后端", False),
+            ([6], [0], "Kubernetes：", False),
             ([7], [0], "本机选择", False),
-            ([7, 1], [1, 0], "集群组件", False),
-            ([6], [1, 1, "TEST_CONFIG", "ctx", "ns", "", 0], "确认执行以上计划", True),
-            ([7, 1], [1, 1, "TEST_CONFIG", "ctx", "ns", "", 0], "确认执行以上计划", True),
+            ([7, 1], [3, 1, 0], "集群组件", False),
+            ([6], [3, 1, 1, "TEST_CONFIG", "ctx", "ns", "", 0], "确认执行以上计划", True),
+            ([7, 1], [3, 1, 1, "TEST_CONFIG", "ctx", "ns", "", 0], "确认执行以上计划", True),
         ]:
             with self.subTest(route=route, tail=tail):
                 run = self.routed([*route, *tail, 0, 7, 9])

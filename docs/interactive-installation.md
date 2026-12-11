@@ -35,14 +35,16 @@ For releases that predate the installer, use [Docker Compose or the native host 
 | Task | Menu | Requirements and result |
 | --- | --- | --- |
 | Hibernate a desktop and resume the same programs | `1` | Native Firecracker, KVM, systemd 254+ and cgroup v2. The API listens on 127.0.0.1:17892. |
-| Run isolated commands with Docker | `2` | Docker Engine, Compose v2 and a registered runsc runtime. The API listens on 127.0.0.1:18080. |
-| [Use an existing Kubernetes cluster](#connect-an-existing-cluster) | `6` | Choose a backend, then the role to install. No local sandbox service is installed. |
-| [Run a local service alongside an existing cluster](#install-on-a-host-and-a-cluster) | `7` | Choose the local service first, then the cluster backend and role. Each installation has its own endpoint, credentials and storage. |
+| Run isolated commands with Docker | `2` | On Ubuntu 22.04 and 24.04 the online installer can prepare Docker Engine, Compose v2 and runsc. Review the plan for your host. The API listens on 127.0.0.1:18080. |
+| [Set up Kubernetes or join an existing cluster](#connect-an-existing-cluster) | `6` | In the installer with a K3s submenu, choose a new single-node K3s cluster, a full gVisor installation on a prepared node, or a single role. |
+| [Run a local service alongside a cluster](#install-on-a-host-and-a-cluster) | `7` | Choose the local service, then the cluster deployment. Each installation has its own endpoint, credentials and storage. |
 | Use both runtimes on one host | `3 → 2` | One API, worker and SQLite database. Choose a profile per sandbox. Only the native Firecracker desktop can hibernate. |
 | Run native Firecracker commands without serving a desktop | `3 → 6` | Requires KVM and uses the desktop installation's port. Choose one of the two modes. |
-| Run trusted local development code | `3 → 7` | Explicitly enables local-runc-dev. The normal installer stops if runsc is missing. |
+| Run trusted local development code | `3 → 7` | Explicitly enables local-runc-dev for code you trust. |
 
 If your release’s main menu ends at `5`, look under **Advanced** (`3`): choose `3 → 3` for a cluster or `3 → 5` for local and cluster together. These paths still work in installers with main-menu choices `6` and `7`.
+
+On a prepared Docker host, the installer uses the existing Docker service. If it needs to register runsc on an existing systemd service, the plan lists the Docker configuration change. It reloads the daemon and verifies a sandbox using runsc. On hosts with systemd 249, choose Docker/gVisor for command sandboxes. Native Firecracker requires systemd 254 or later.
 
 ## Restart an existing installation
 
@@ -64,7 +66,7 @@ With the matching SDK version, call `client.create_workspace_desktop(key)` in Py
 
 ## Install on a host and a cluster
 
-Choose `7` from the main menu to keep two independent installations: one on this Linux host and one using an existing Kubernetes cluster. The next number selects **only the local service**:
+Choose `7` from the main menu to keep a local installation and a separate cluster installation. The next number selects **only the local service**:
 
 | Local choice | What starts on this host | Requirements |
 | --- | --- | --- |
@@ -73,13 +75,23 @@ Choose `7` from the main menu to keep two independent installations: one on this
 | `3` Both runtimes | One local API at `127.0.0.1:17892` for Docker/gVisor and native Firecracker | Both sets of prerequisites above |
 | `4` Firecracker commands | The native API at `127.0.0.1:17892`, without a desktop viewer | Same KVM host as choice 2; Docker is not required for this local service |
 
-For example, to run native commands locally and use Kata in Kubernetes, choose `7 → 4` (local Firecracker commands), then `2` (Kata) in the cluster backend menu. If you only want the local command service, choose `3 → 6` instead. The cluster side has its own endpoint, credentials and metadata. Give its API a different free port if it shares a host with the local API.
+For example, with the K3s submenu, choose `7 → 4 → 3 → 2` for local Firecracker commands and the advanced Kata installation. In v0.1.0-beta.3, omit the `3` because that installer opens the backend menu directly. If you only want the local command service, choose `3 → 6`.
 
 <a name="connect-an-existing-cluster"></a>
 
-## Choose the cluster backend and role
+## Set up Kubernetes
 
-For a cluster alone, start at `6` in the main menu; with a local installation, continue from the previous menu. The backend numbers are **1 gVisor, 2 Kata, 3 Firecracker**. Pick one per cluster installation. gVisor and Kata require prepared nodes and the corresponding RuntimeClass. Firecracker uses a registered KVM node pool and runs command sandboxes; it does not expose the hibernating desktop.
+If menu `6` offers a K3s submenu, choose `1` to create a dedicated single-node K3s cluster with gVisor, `2` to install gVisor into an existing cluster, or `3` to install an individual role. The two full installation paths need a connected systemd host. In an offline installation, select `3` with a prepared cluster. In v0.1.0-beta.3, menu `6` opens the individual role path directly.
+
+For a new K3s host, free the private listener ports shown in the plan and check that the pod and service networks do not overlap the host's routes. The installer sets up a dedicated K3s service, a private containerd, PostgreSQL and S3 with persistent volumes, and a loopback GoldenHoop API. The plan lists the system package changes, paths, and ports before you approve it.
+
+For an existing cluster, run the installer on the target Linux amd64 node. Prepare a working `runsc-loopback` handler and RuntimeClass on that node, a fixed kubelet Pod PID limit, and a CNI that enforces NetworkPolicy. Select the kubeconfig and context, then a new dedicated namespace. Choose a StorageClass for a private PostgreSQL and S3 installation, or supply a root-only JSON file with `metadataUrlFile`, `journalUrlFile`, `s3Endpoint`, `s3Bucket`, `s3Region`, `s3AccessKeyFile`, and `s3SecretKeyFile` for dedicated external storage. Use verified TLS for external endpoints. The administrator kubeconfig is used during installation. The long-running node, operator, worker, and storage port forwards use separate scoped credentials.
+
+After installation, use the printed API URL and token-file path. The full path runs a sandbox to verify gVisor, file operations, a command, and collection. To resume an interrupted installation, use the same installer release, cluster, namespace, node, and storage. The installer checks ownership and reuses the original installation identity and data.
+
+## Choose an individual cluster role
+
+On the individual role path the backend numbers are **1 gVisor, 2 Kata, 3 Firecracker**. Pick one per cluster installation. gVisor and Kata require prepared nodes and the corresponding RuntimeClass. Firecracker uses a registered KVM node pool for command sandboxes. The hibernating desktop uses native Firecracker on a local host.
 
 Next choose **what to install**. The role numbers stay the same for every backend; Firecracker has no role 2.
 

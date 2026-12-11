@@ -1,0 +1,344 @@
+"""Run the online installer against real runtimes on a disposable Linux VM."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from uuid import UUID, uuid4
+from kubernetes_runtime_policy_contract import DIAL, pod
+
+
+ROOT = Path("/var/lib/goldenhoop-installer")
+NODE_SOCKET = "/run/k3s/containerd/containerd.sock"
+K3S = ROOT / "k3s"
+
+
+def run(*args, data=None, timeout=40, env=None, check=True):
+    return subprocess.run(args, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          timeout=timeout, env=env, check=check)
+
+
+def output(*args, **kw):
+    return run(*args, **kw).stdout.decode().strip()
+
+
+def menu(assets, keys):
+    assert all("\n" not in str(x) for x in keys)
+    result = subprocess.run(["bash", assets / "goldenhoop-install.sh", "--cached-release", assets],
+                            input="".join(f"{x}\n" for x in keys).encode(), timeout=1350)
+    assert result.returncode == 0, "installer did not complete the selected menu"
+
+
+def packet(assets, bits):
+    checksum = hashlib.sha256()
+    for piece in bits:
+        with (assets / piece).open("rb") as file:
+            for data in iter(lambda: file.read(1024**2), b""):
+                checksum.update(data)
+    return checksum.hexdigest()
+
+
+def workload(cli, live, check_restart, profile, image):
+    created = json.loads(cli("create", "--profile", profile, "--image", image, "--ttl", "1200",
+                             "--memory-bytes", str(384 * 1024**2), "--cpu-millis", "250", "--pids", "128",
+                             "--idempotency-key", str(uuid4())))
+    sandbox = str(UUID(created["sandbox"]["id"]))
+    witness = None
+    try:
+        witness = live(sandbox)
+        with tempfile.TemporaryDirectory(prefix="gh-install-probe-") as temp:
+            root = Path(temp)
+            original = root / "input"
+            content = f"install-proof:{sandbox}\n".encode()
+            original.write_bytes(content)
+            cli("file-put", sandbox, str(original), "proof.txt")
+            check_restart()
+            assert cli("exec", sandbox, "--", "/bin/cat", "/workspace/proof.txt") == content
+            target = root / "received"
+            cli("file-get", sandbox, "proof.txt", str(target))
+            assert target.read_bytes() == content
+    finally:
+        cli("delete", sandbox)
+    result = json.loads(cli("get", sandbox))
+    assert (result["id"], result["state"], result["cleanup"]) == (sandbox, "terminated", "complete")
+    return sandbox, witness
+
+
+def compose(*args):
+    return run("docker", "compose", "--project-directory", str(ROOT / "docker"), "-p", "goldenhoop-managed",
+               "--env-file", str(ROOT / "docker/.env"), "-f", str(ROOT / "docker/compose.yaml"), *args, timeout=150).stdout
+
+
+def cold_docker():
+    assert not ROOT.exists()
+    existing = output("docker", "ps", "-aq") if shutil.which("docker") else ""
+    assert not existing, "use an empty disposable VM"
+    packages = ["docker-ce", "docker-ce-cli", "docker-ce-rootless-extras", "docker-buildx-plugin",
+                "docker-compose-plugin", "docker.io", "docker-compose-v2", "containerd.io"]
+    installed = [p for p in packages if run("dpkg-query", "-W", "-f=${db:Status-Status}", p, check=False).stdout == b"installed"]
+    if installed:
+        run("systemctl", "stop", "docker.socket", "docker.service", check=False)
+        run("apt-get", "-qy", "purge", *installed, timeout=300)
+        run("systemctl", "daemon-reload")
+    sock = Path("/run/docker.sock")
+    if sock.is_socket():
+        assert sock.lstat().st_uid == 0 and not any("/run/docker.sock" in line
+               for line in output("ss", "-Hxl").splitlines())
+        sock.unlink()
+    if Path("/etc/docker/daemon.json").exists():
+        # This lifecycle is limited to the recognized hosted VM with no workloads.
+        target = Path("/etc/docker/daemon.json.pre-goldenhoop-contract")
+        assert not target.exists()
+        Path("/etc/docker/daemon.json").rename(target)
+    assert not shutil.which("docker") and not Path("/run/docker.sock").is_socket()
+    assert output("systemctl", "show", "docker.service", "-p", "LoadState", "--value") == "not-found"
+
+
+def docker_contract(assets):
+    before = output("systemctl", "--version").splitlines()[0]
+    distro = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)
+    version = distro["VERSION_ID"].strip('"')
+    assert distro["ID"] == "ubuntu" and version in ("22.04", "24.04")
+    status = output("bash", assets / "goldenhoop-install.sh", "--check")
+    if version == "22.04":
+        assert before.startswith("systemd 249 ") and "需要 systemd 254+" in status
+    cold_docker()
+    menu(assets, [2, 0, 0])
+    assert not shutil.which("docker"), "cancel started installation"
+    try:
+        menu(assets, [2, 1, 0])
+        assert output("docker", "compose", "version")
+        daemon = output("systemctl", "show", "docker.service", "-p", "MainPID", "--value")
+        receipt = json.loads((ROOT / "docker/receipt").read_bytes())
+        credentials = hashlib.sha256((ROOT / "docker/.env").read_bytes()).hexdigest()
+        health = json.loads(compose("exec", "-T", "api", "goldenhoop", "doctor", "--limit", "1"))["health"]
+        assert health["worker_ready"] is True
+        tags = json.loads(output("docker", "image", "inspect", receipt["workload_image"]))[0]["RepoTags"]
+        image, = [tag for tag in tags if re.fullmatch(r"goldenhoop-host-install-agent:[0-9]+-[0-9]+", tag)]
+
+        def live(sandbox):
+            ident = output("docker", "ps", "-q", "--filter", f"label=dev.goldenhoop.sandbox={sandbox}",
+                           "--filter", "label=dev.goldenhoop.role=sandbox").splitlines()
+            assert len(ident) == 1 and output("docker", "inspect", "-f", "{{.HostConfig.Runtime}}", ident[0]) == "runsc"
+            return ident[0]
+
+        def restart():
+            menu(assets, [2, 1, 0])
+            assert output("systemctl", "show", "docker.service", "-p", "MainPID", "--value") == daemon
+            assert hashlib.sha256((ROOT / "docker/.env").read_bytes()).hexdigest() == credentials
+            again = json.loads(compose("exec", "-T", "api", "goldenhoop", "doctor", "--limit", "1"))["health"]
+            assert again["installation_id"] == health["installation_id"] and again["worker_ready"] is True
+
+        sandbox, ident = workload(lambda *args: compose("exec", "-T", "api", "goldenhoop", *args), live, restart,
+                                  "local-gvisor", image)
+        assert not output("docker", "ps", "-aq", "--filter", f"label=dev.goldenhoop.sandbox={sandbox}")
+        return {"ubuntu": version, "systemd": before, "docker_initially_absent": True, "runtime": "runsc", "installation_preserved": True,
+                "sandbox": sandbox, "container": ident, "workload": "passed", "cleanup": "complete"}
+    finally:
+        if (ROOT / "docker/receipt").is_file():
+            assert json.loads((ROOT / "docker/receipt").read_bytes())["kind"] == "goldenhoop-managed-docker"
+            compose("down", "--volumes", "--remove-orphans")
+            assert not output("docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=goldenhoop-managed")
+            assert not output("docker", "volume", "ls", "-q", "--filter", "label=com.docker.compose.project=goldenhoop-managed")
+
+
+def k(*args):
+    return output(K3S / "kubectl", "--kubeconfig", K3S / "installation-kubeconfig.json", "--context", "default", *args, timeout=90)
+
+
+def selected_state(namespace):
+    records = [p for p in ROOT.glob("cluster-*/installed.json")
+               if json.loads((p.parent / "owner.json").read_bytes())["identity"]["namespace"] == namespace]
+    path, = records
+    return path.parent, json.loads(path.read_bytes())
+
+
+def verify_cni(cluster, image):
+    left, right = [f"gh-policy-{uuid4().hex[:10]}" for _ in range(2)]
+    marker = uuid4().hex
+    kubeconfig = K3S / "installation-kubeconfig.json"
+    known = k("get", "ns", "kube-system", "-o", "jsonpath={.metadata.uid}")
+    assert known == cluster
+    created = {}
+
+    def create(obj):
+        assert k("get", "ns", "kube-system", "-o", "jsonpath={.metadata.uid}") == known
+        return json.loads(output(K3S / "kubectl", "--kubeconfig", kubeconfig, "create", "-f", "-", "-o", "json",
+                                 data=json.dumps(obj).encode()))
+
+    def dial(src, dest, nonce):
+        return k("-n", src, "exec", "probe", "--", "python3", "-c", DIAL, dest, nonce)
+
+    try:
+        for name, token in ((left, marker), (right, marker[::-1])):
+            namespace = create({"apiVersion": "v1", "kind": "Namespace", "metadata": {
+                "name": name, "labels": {"pod-security.kubernetes.io/enforce": "restricted"}}})
+            created[name] = namespace["metadata"]["uid"]
+            create(pod(name, image, token))
+            k("-n", name, "wait", "--for=condition=Ready", "--timeout=55s", "pod/probe")
+        before = {ns: json.loads(k("-n", ns, "get", "pod", "probe", "-o", "json")) for ns in (left, right)}
+        ips = {ns: item["status"]["podIP"] for ns, item in before.items()}
+        assert ips[left] != ips[right]
+        def endpoints():
+            return [dial(left, ips[right], marker[::-1]), dial(right, ips[left], marker)]
+
+        assert endpoints() == ["connected", "connected"]
+        applied = create({"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+                          "metadata": {"namespace": left, "name": "probe-default-deny"},
+                          "spec": {"podSelector": {}, "policyTypes": ["Ingress", "Egress"]}})
+        deadline = time.monotonic() + 30
+        while endpoints() != ["blocked", "blocked"]:
+            assert time.monotonic() < deadline, "K3s did not enforce both directions"
+            time.sleep(.5)
+        assert endpoints() == ["blocked", "blocked"]
+        for namespace, token in ((left, marker), (right, marker[::-1])):
+            assert dial(namespace, "127.0.0.1", token) == "connected"
+            after = json.loads(k("-n", namespace, "get", "pod", "probe", "-o", "json"))
+            assert after["metadata"]["uid"] == before[namespace]["metadata"]["uid"]
+            assert after["status"]["containerStatuses"][0]["containerID"] == before[namespace]["status"]["containerStatuses"][0]["containerID"]
+        return {"policy_uid": applied["metadata"]["uid"], "before": ["connected", "connected"],
+                "after": ["blocked", "blocked"], "same_pods_listening": True}
+    finally:
+        for ns, uid in created.items():
+            assert k("get", "ns", ns, "-o", "jsonpath={.metadata.uid}") == uid
+            k("delete", "namespace", ns, "--wait=true", "--timeout=30s")
+
+
+def cluster_workload(assets, ns, route):
+    state, installed = selected_state(ns)
+    assert installed["public_workload_probe"]["cleanup"] == "complete"
+    scope = json.loads((state / "scope.json").read_bytes())
+    token = Path(installed["token_file"]).read_bytes()
+    credentials = {p.name: p.read_bytes() for p in state.glob("*.kubeconfig")}
+    assert len(credentials) == 4  # API and reader, operator, storage forwarder.
+    api = [state / "bundle/bin/goldenhoop", "--endpoint", installed["endpoint"]]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GOLDENHOOP_")}
+    env["GOLDENHOOP_API_TOKEN"] = token.decode().strip()
+    network = json.loads(k("get", "networkpolicy", "goldenhoop-default-deny", "-n", ns, "-o", "json"))
+    assert network["metadata"]["namespace"] == ns
+    assert set(network["spec"]["policyTypes"]) == {"Ingress", "Egress"} and network["spec"]["podSelector"] == {}
+    assert not network["spec"].get("ingress") and not network["spec"].get("egress")
+    for name in credentials:
+        conf = state / name
+        cmd = [K3S / "kubectl", "--kubeconfig", conf, "--request-timeout", "15s"]
+        who = json.loads(output(*cmd, "auth", "whoami", "-o", "json"))["status"]["userInfo"]
+        assert who["username"].startswith("system:serviceaccount:") and "system:masters" not in who.get("groups", [])
+        denied = run(*cmd, "auth", "can-i", "get", "secrets", "-n", ns, check=False)
+        assert denied.returncode == 1 and denied.stdout.strip() == b"no"
+
+    def cli(*args):
+        return run(*api, *args, env=env, timeout=180).stdout
+
+    def live(sandbox):
+        selector = "goldenhoop.io/sandbox=" + sandbox
+        pods = json.loads(k("get", "pods", "-n", ns, "-l", selector, "-o", "json"))["items"]
+        pod, = pods
+        assert pod["spec"]["runtimeClassName"] == installed["runtime_class"]
+        assert k("get", "runtimeclass", installed["runtime_class"], "-o", "jsonpath={.handler}") == "runsc-loopback"
+        guard, = pod["status"]["initContainerStatuses"]
+        assert guard["state"]["terminated"]["exitCode"] == 0
+        assert cli("exec", sandbox, "--", "/bin/sh", "-ec",
+                   "test -r /proc/gvisor/kernel_is_gvisor; test \"$(awk 'NR>2 {print $1}' /proc/net/dev)\" = 'lo:'") == b""
+        return {"name": pod["metadata"]["name"], "uid": pod["metadata"]["uid"], "selector": selector}
+
+    def restart():
+        menu(assets, route)
+        _, later = selected_state(ns)
+        assert {k: v for k, v in later.items() if k != "public_workload_probe"} == {
+            k: v for k, v in installed.items() if k != "public_workload_probe"}
+        assert later["public_workload_probe"]["cleanup"] == "complete" and Path(later["token_file"]).read_bytes() == token
+        assert {p.name: p.read_bytes() for p in state.glob("*.kubeconfig")} == credentials
+
+    sandbox, obj = workload(cli, live, restart, "kubernetes-gvisor", scope["agentImage"])
+    assert not json.loads(k("get", "pods", "-n", ns, "-l", obj["selector"], "-o", "json"))["items"]
+    native = json.loads(output(K3S / "crictl", "pods", "-o", "json")).get("items", [])
+    assert not any(p["metadata"]["uid"] == obj["uid"] for p in native)
+    return {"installation": installed["installation_id"], "namespace_uid": installed["namespace_uid"],
+            "runtime": "runsc-loopback", "guest_marker": True, "loopback_only": True, "scoped_accounts": True,
+            "default_deny": True, "installation_preserved": True, "sandbox": sandbox,
+            "pod_uid": obj["uid"], "workload": "passed", "cleanup": "complete"}
+
+
+def stop_cluster(namespaces):
+    if not ROOT.is_dir():
+        return
+    for state in ROOT.glob("cluster-*"):
+        owner = state / "owner.json"
+        if not owner.is_file():
+            continue
+        item = json.loads(owner.read_bytes())
+        if item["identity"]["namespace"] not in namespaces:
+            continue
+        assert re.fullmatch(r"[0-9a-f]{16}", item["owner"])
+        for role in ("service", "operator", "node", "postgres", "s3"):
+            unit = f"goldenhoop-{item['owner']}-{role}.service"
+            if Path("/etc/systemd/system", unit).is_file():
+                run("systemctl", "stop", unit, timeout=95)
+                assert run("systemctl", "is-active", unit, check=False).returncode != 0
+    if (K3S / "installation-kubeconfig.json").is_file():
+        for ns in namespaces:
+            for name in (ns, ns + "-data"):
+                k("delete", "namespace", name, "--ignore-not-found", "--wait=false")
+    if Path("/etc/systemd/system/goldenhoop-k3s.service").is_file():
+        run("systemctl", "stop", "goldenhoop-k3s.service", timeout=95)
+        assert run("systemctl", "is-active", "goldenhoop-k3s.service", check=False).returncode != 0
+
+
+def cluster_contract(assets):
+    assert not ROOT.exists() and not Path(NODE_SOCKET).exists()
+    suffix = uuid4().hex[:8]
+    first, second = "gh-k3s-" + suffix, "gh-existing-" + suffix
+    new = [6, 1, first, 1, 0]
+    try:
+        menu(assets, [6, 1, first, 0, 0])
+        assert not ROOT.exists(), "cancel created a cluster"
+        menu(assets, new)
+        managed = cluster_workload(assets, first, new)
+        _, found = selected_state(first)
+        cni = verify_cni(found["cluster"]["cluster_uid"], found["agent"])
+        kubeconf = K3S / "installation-kubeconfig.json"
+        node = found["node"]
+        reattach = [6, 2, str(kubeconf), "default", node, found["runtime_class"], NODE_SOCKET,
+                    1, "local-path", second, 1, 0]
+        menu(assets, reattach)
+        existing = cluster_workload(assets, second, reattach)
+        assert managed["installation"] != existing["installation"] and managed["namespace_uid"] != existing["namespace_uid"]
+        assert k("get", "node", node, "-o", "jsonpath={.status.nodeInfo.kubeletVersion}") == "v1.36.7+k3s1"
+        return {"k3s": managed, "existing": existing, "cni": cni, "k3s_version": "v1.36.7+k3s1",
+                "same_live_cluster_independent_installations": True}
+    finally:
+        stop_cluster((first, second))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("case", choices=("docker", "cluster"))
+    p.add_argument("assets", type=Path)
+    p.add_argument("report", type=Path)
+    args = p.parse_args()
+    assert os.geteuid() == 0 and os.environ["GITHUB_ACTIONS"] == "true" and os.environ["GH_TEST_RUNNER"] == "github-hosted"
+    assert re.fullmatch(r"[0-9a-f]{40}", os.environ["GITHUB_SHA"])
+    os.umask(0o077)
+    receipt = json.loads((args.assets / "GOLDENHOOP-DISTRIBUTION.json").read_bytes())
+    assert receipt["source_commit"] == os.environ["GITHUB_SHA"]
+    report = {"case": args.case, "source_commit": receipt["source_commit"], "result": "failed",
+              "entry_sha256": packet(args.assets, ["goldenhoop-install.sh"])}
+    try:
+        if args.case == "docker":
+            report.update(docker_contract(args.assets))
+        else:
+            report.update(cluster_contract(args.assets))
+        report["result"] = "passed"
+    finally:
+        args.report.write_text(json.dumps(report, indent=2) + "\n")
+        args.report.chmod(0o644)
+
+
+if __name__ == "__main__":
+    main()

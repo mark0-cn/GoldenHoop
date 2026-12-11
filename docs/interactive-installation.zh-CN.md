@@ -35,14 +35,16 @@ sudo bash goldenhoop-install.sh
 | 我想做什么 | 在向导中选择 | 可用前提与边界 |
 | --- | --- | --- |
 | 关闭虚拟机，下次继续原来的桌面和命令 | `1` 可休眠桌面 | KVM、systemd 254+ 和 cgroup v2。原生 Firecracker，API 在 127.0.0.1:17892。 |
-| 在一台 Docker 主机上隔离执行命令 | `2` 普通沙箱 | Docker Engine、Compose v2 和已注册的 runsc。使用 127.0.0.1:18080。 |
-| [只使用已有 Kubernetes 集群](#已有集群要准备什么) | `6` | 先选集群后端，再选要安装的角色。不会安装本机沙箱服务。 |
-| [在本机和已有集群各运行一套服务](#同时安装本机和集群服务) | `7` | 先选本机服务，再选集群后端和角色。两套实例的地址、凭据和存储各自独立。 |
+| 在一台 Docker 主机上隔离执行命令 | `2` 普通沙箱 | Ubuntu 22.04 和 24.04 联网时可按计划补齐 Docker Engine、Compose v2、runsc。API 在 127.0.0.1:18080。 |
+| [新建或接入 Kubernetes 集群](#已有集群要准备什么) | `6` | 带 K3s 子菜单的向导可以新建单节点集群、在已有节点完整安装 gVisor，或单独装一个角色。 |
+| [在本机和集群各运行一套服务](#同时安装本机和集群服务) | `7` | 先选本机服务，再选集群部署方式。两套实例的地址、凭据和存储各自独立。 |
 | 本机同时用 gVisor 和 Firecracker | `3 → 2` | 一套 API/worker 和 SQLite，按 profile 选运行时。仅本机 Firecracker 桌面支持休眠。 |
 | 本机只要原生 Firecracker 命令，不开放桌面 | `3 → 6` | 仍需 KVM；服务与桌面安装占用相同端口，二选一。 |
-| 只在自己的机器执行可信开发代码 | `3 → 7` | 显式启用 local-runc-dev。普通安装即使缺少 runsc 也不会转入此模式。 |
+| 只在自己的机器执行可信开发代码 | `3 → 7` | 为可信代码显式启用 local-runc-dev。 |
 
 如果你下载的向导主菜单只列到 `5`，从「高级部署」进入：`3 → 3` 用于已有集群，`3 → 5` 用于本机和集群组合。显示主菜单 `6`、`7` 的新版向导也保留了这两个旧入口。
+
+已经装好 Docker 的主机沿用原服务。若需要注册 runsc，先查看计划里列出的配置改动，确认后向导 reload Docker，再用一个真实沙箱验证。systemd 249 的主机可选 Docker/gVisor 跑命令；本机原生 Firecracker 需要 systemd 254 或以上。
 
 ## 重启已有实例
 
@@ -64,7 +66,7 @@ ssh -N -L 127.0.0.1:17892:127.0.0.1:17892 user@linux-host
 
 ## 同时安装本机和集群服务
 
-在主菜单选 `7` 会安装两个独立实例：一个在当前 Linux 主机，另一个使用已有 Kubernetes 集群。接下来的编号**只选择本机服务**：
+在主菜单选 `7` 会安装两个独立实例：一个在当前 Linux 主机，另一个在 Kubernetes 集群。接下来的编号**只选择本机服务**：
 
 | 本机选项 | 本机提供什么 | 需要准备什么 |
 | --- | --- | --- |
@@ -73,13 +75,23 @@ ssh -N -L 127.0.0.1:17892:127.0.0.1:17892 user@linux-host
 | `3` 两种运行时 | Docker/gVisor 和原生 Firecracker 共用本机 API `127.0.0.1:17892` | 同时满足前两行的要求 |
 | `4` Firecracker 命令 | 原生 API 为 `127.0.0.1:17892`，不提供桌面查看器 | 与选项 2 相同的 KVM 主机；这个本机服务不需要 Docker |
 
-例如，本机只跑 Firecracker 命令、集群跑 Kata：先选 `7 → 4`（本机 Firecracker 命令），再在集群后端菜单选 `2`（Kata）。如果只要本机命令服务，直接选 `3 → 6`。集群 API 有自己的服务地址、凭据和元数据；若它与本机 API 在同一主机运行，给它分配另一个空闲端口。
+例如，本机只跑 Firecracker 命令、集群装 Kata 角色，带 K3s 子菜单的向导选 `7 → 4 → 3 → 2`。v0.1.0-beta.3 直接进入后端选择，省去中间的 `3`。如果只要本机命令服务，直接选 `3 → 6`。
 
 <a name="已有集群要准备什么"></a>
 
+## 已有集群要准备什么
+
+如果主菜单 `6` 下有 K3s 子菜单，选 `1` 新建 K3s 单节点 gVisor 集群，选 `2` 在已有集群完整部署 gVisor，选 `3` 单独安装集群角色。前两种路径需要可联网的 systemd 主机。断网且集群已经准备好时，可以用单角色路径。v0.1.0-beta.3 的 `6` 会直接进入单角色安装。
+
+新建 K3s 时，确认安装计划中的私网地址、端口，以及 Pod 和服务网段。向导会启动专用 K3s、设置自己的 containerd 和 runsc，准备有持久卷的 PostgreSQL、S3，并把 GoldenHoop API 绑定到本机回环地址。
+
+接入已有集群时，在目标 Linux amd64 节点运行向导。先准备生效的 `runsc-loopback` handler、RuntimeClass、固定的 kubelet Pod PID 上限和执行 NetworkPolicy 的 CNI。选择 kubeconfig、context 和本次独占的新命名空间。存储可以用指定 StorageClass 安装专用 PostgreSQL/S3，也可以提供 root 私有 JSON，填写 `metadataUrlFile`、`journalUrlFile`、`s3Endpoint`、`s3Bucket`、`s3Region`、`s3AccessKeyFile` 和 `s3SecretKeyFile` 以接入已有的专用存储。远程连接使用校验证书的 TLS。管理员 kubeconfig 用于安装，节点服务、Operator、worker 和存储端口转发分别用限定权限的凭据。
+
+完整安装会创建真实 gVisor 沙箱，验证文件读写、执行和回收，再打印 API 地址和令牌文件路径。安装中断后，用同版向导选择相同集群、命名空间、节点和存储继续，安装 ID、令牌和数据沿用上一次。
+
 ## 选择集群后端和角色
 
-只安装集群时，在主菜单选 `6`；组合安装则从上一步继续。集群后端编号为 **1 gVisor、2 Kata、3 Firecracker**，每个集群实例选一种。gVisor 和 Kata 要预先配置执行节点及对应的 RuntimeClass。Firecracker 使用注册过的 KVM 节点池，提供命令沙箱，不提供可休眠桌面。
+在单角色路径里，后端编号为 **1 gVisor、2 Kata、3 Firecracker**，每个集群实例选一种。gVisor 和 Kata 要预先配置执行节点及对应的 RuntimeClass。Firecracker 使用注册过的 KVM 节点池，提供命令沙箱。可休眠桌面使用本机原生 Firecracker。
 
 接着选**本次要安装的角色**。各后端沿用相同编号；Firecracker 没有角色 2。
 

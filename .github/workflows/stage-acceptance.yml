@@ -413,6 +413,9 @@ jobs:
     if: ${{ always() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    outputs:
+      bootstrap_local: ${{ steps.bootstrap_local.outputs.artifact-id }}
+      bootstrap_cluster: ${{ steps.bootstrap_cluster.outputs.artifact-id }}
     env:
       CI_PROFILE: ${{ needs.plan.outputs.profile }}
       CI_CASES: ${{ inputs.cases || '[]' }}
@@ -526,6 +529,38 @@ jobs:
           path: ${{ steps.directory.outputs.path }}/receipts/goldenhoop-installers-candidate/*
           compression-level: 0
           if-no-files-found: error
+      - name: Prepare the same checked inputs for the online installer jobs
+        if: steps.verify.outcome == 'success' && steps.installer.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          r="$CI_EVIDENCE_DIR/receipts"
+          mkdir "$CI_EVIDENCE_DIR/bootstrap-local" "$CI_EVIDENCE_DIR/bootstrap-cluster"
+          for target in local cluster; do
+            install -m 0644 "$r/goldenhoop-installers-candidate/goldenhoop-install.sh" \
+              "$r/goldenhoop-distribution-candidate/GOLDENHOOP-DISTRIBUTION.json" \
+              "$r/goldenhoop-distribution-candidate/goldenhoop-agent-linux-amd64.tar.gz" "$CI_EVIDENCE_DIR/bootstrap-$target/"
+          done
+          install -m 0644 "$r/goldenhoop-distribution-candidate/"{goldenhoop-compose.yaml,goldenhoop-docker.sh,goldenhoop-server-linux-amd64.tar.gz} \
+            "$CI_EVIDENCE_DIR/bootstrap-local/"
+          install -m 0644 "$r/goldenhoop-kubernetes-linux-amd64-candidate/goldenhoop-kubernetes-linux-amd64.tar.gz" \
+            "$CI_EVIDENCE_DIR/bootstrap-cluster/"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: bootstrap_local
+        if: steps.verify.outcome == 'success' && steps.installer.outcome == 'success'
+        with:
+          name: installer-bootstrap-local-${{ github.run_attempt }}
+          path: ${{ steps.directory.outputs.path }}/bootstrap-local/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: bootstrap_cluster
+        if: steps.verify.outcome == 'success' && steps.installer.outcome == 'success'
+        with:
+          name: installer-bootstrap-cluster-${{ github.run_attempt }}
+          path: ${{ steps.directory.outputs.path }}/bootstrap-cluster/*
+          compression-level: 0
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && steps.verify.outcome != 'skipped' && env.CI_PROFILE != 'pr'
         with:
@@ -553,3 +588,65 @@ jobs:
           [[ "$scratch" == "$(realpath -- "$RUNNER_TEMP")"/gh-ci-evidence.???????? && ! -L "$CI_EVIDENCE_DIR" ]]
           rm -rf -- "$scratch"
           test ! -e "$scratch"
+
+  installer_bootstrap:
+    name: Online installer / ${{ matrix.case }} / ${{ matrix.os }}
+    needs: [plan, evidence]
+    if: needs.plan.outputs.profile == 'audit' || needs.plan.outputs.profile == 'release'
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: docker
+            os: ubuntu-22.04
+          - case: docker
+            os: ubuntu-24.04
+          - case: cluster
+            os: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - name: Restore the checked installation files by producer ID
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ matrix.case == 'docker' && needs.evidence.outputs.bootstrap_local || needs.evidence.outputs.bootstrap_cluster }}
+        run: |
+          set -euo pipefail
+          input=$(mktemp -d "$RUNNER_TEMP/gh-installer-assets.XXXXXXXX")
+          printf 'GH_INSTALLER_INPUT=%s\n' "$input" >> "$GITHUB_ENV"
+          python3 -B scripts/ci_download_receipts.py --fixture "$ARTIFACT_ID" "$input"
+      - name: Install on the disposable VM, test a sandbox and confirm cleanup
+        shell: bash
+        env:
+          GH_TEST_RUNNER: ${{ runner.environment }}
+          BOOTSTRAP_CASE: ${{ matrix.case }}
+        run: |
+          set -euo pipefail
+          sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_SHA="$GITHUB_SHA" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
+            /usr/bin/python3 -IB tests/installer_bootstrap_contract.py "$BOOTSTRAP_CASE" \
+            "$GH_INSTALLER_INPUT" "$RUNNER_TEMP/installer-bootstrap.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: installer-bootstrap-${{ matrix.case }}-${{ matrix.os }}-receipt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/installer-bootstrap.json
+          if-no-files-found: warn
+      - name: Remove the temporary installer inputs
+        if: always() && env.GH_INSTALLER_INPUT != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          input=$(realpath -- "$GH_INSTALLER_INPUT")
+          [[ "$input" == "$(realpath -- "$RUNNER_TEMP")"/gh-installer-assets.???????? && ! -L "$GH_INSTALLER_INPUT" ]]
+          rm -rf -- "$input"
+          test ! -e "$input"
