@@ -123,6 +123,14 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual({row["id"] for row in rows if row["batch"] == "installed_gvisor"},
                          {"installed-gvisor-lifecycle", "installed-gvisor-volumes"})
 
+    def test_public_upgrade_runs_both_real_routes_without_publishing(self):
+        cases = {"public-host-upgrade", "public-kube-upgrade"}
+        for path in ("tests/installer_public_host_upgrade.py", "tests/installer_public_kube_upgrade.py"):
+            rows = self.plan(path)
+            self.assertTrue(cases <= {row["id"] for row in rows})
+        for profile in ("release", "weekly"):
+            self.assertFalse(cases & {row["id"] for row in select(profile)})
+
     def test_only_selected_binary_consumers_require_their_producer(self):
         for case, jobs in (
             ("network", {"network", "network_build", "checks"}),

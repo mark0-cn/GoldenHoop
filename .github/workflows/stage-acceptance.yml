@@ -62,6 +62,8 @@ jobs:
           python3 -IB packaging/installer/cluster_bootstrap.py --help >/dev/null
           python3 -IB tests/installer_bootstrap_contract.py --help >/dev/null
           python3 -IB tests/installer_multinode_vm.py --help >/dev/null
+          python3 -B tests/installer_public_host_upgrade.py --help >/dev/null
+          python3 -B tests/installer_public_kube_upgrade.py --help >/dev/null
           python3 -B tests/test_interactive_install.py K3sReadiness InstallerAssembly
           python3 -B tests/test_installer_multinode.py
           archive=$(mktemp "$RUNNER_TEMP/ruff.XXXXXXXX")
@@ -75,6 +77,7 @@ jobs:
           "$lint" check --isolated --no-cache --select F821,F823 packaging/installer \
             tests/installer_bootstrap_contract.py tests/release_installer.py tests/release_distribution.py \
             tests/installer_external_recovery_contract.py tests/installer_external_recovery_fixture.py \
+            tests/installer_upgrade_inputs.py tests/installer_public_host_upgrade.py tests/installer_public_kube_upgrade.py \
             tests/installer_multinode_contract.py tests/installer_multinode_vm.py tests/installer_multinode_vm_guest.py \
             tests/installer_dependency_release.py tests/m6_release.py tests/m6_stage_report.py \
             scripts/prepare_installer_offline.py scripts/ci_download_receipts.py
