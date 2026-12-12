@@ -28,9 +28,12 @@ def receipt_summary(path):
     site = public.get("failure_site")
     stage = label(data.get("stage", data.get("failed_step")))
     if stage == "clients":
-        receipt = data.get("installations", {}).get("desktop", {}).get("clients", {}).get("receipt", {})
-        browser = receipt.get("browser_failure", {})
-        if browser:
+        receipt = data
+        for key in ("installations", "desktop", "clients", "receipt"):
+            child = receipt.get(key)
+            receipt = child if isinstance(child, dict) else {}
+        browser = receipt.get("browser_failure")
+        if isinstance(browser, dict) and browser:
             return (f"| `{label(path.name)}` | clients / {label(browser.get('stage'))} | "
                     f"{label(browser.get('reason'))} | public {label(receipt.get('public_cleanup'))}, "
                     f"native {label(receipt.get('native_cleanup'))} |")

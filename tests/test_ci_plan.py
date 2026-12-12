@@ -24,7 +24,9 @@ class RoutingTest(unittest.TestCase):
                 "error": "AssertionError: confidential sandbox contents",
                 "failure_site": [{"file": "desktop.py", "function": "hibernate"}]}})
             save(root / "seed.json", {"result": "failed", "stage": "verify_inputs", "failure_type": "StreamError"})
+            save(root / "interrupted.json", {"stage": "clients", "installations": {"desktop": None}})
             summary = summarize_receipts(sorted(root.iterdir()))
+            self.assertIn("interrupted.json` | clients | unknown | unknown", summary)
             self.assertIn("desktop.py / hibernate | AssertionError | unknown", summary)
             self.assertIn("verify_inputs | StreamError", summary)
             self.assertNotIn("confidential", summary)

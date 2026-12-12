@@ -106,6 +106,7 @@ def run(out):
             d = report['observations']['desktop']
             entries = d['generations']
             assert d['completed_kvm_cycles'] == 2 and [t['binding']['generation'] for t in entries] == [1,2,3]
+            assert entries[0]['installed_service_rejoined'] is True
             assert {t['viewer_sdk'] for t in entries} == {'python','rust'}
             results = [{k:v[k] for k in ('pid','start_ticks','ram_nonce_sha256')}
                        for v in (d['resident_ready'], d['resident_after_restore'])]
@@ -113,7 +114,7 @@ def run(out):
             browser = {k:d['browser'][k] for k in ('channel','os','version')}
             assert browser['version'] and browser['channel'] in ('chrome','msedge','chromium')
             proof.update(result='passed', completed_kvm_cycles=2, browser_generations=len(entries), python_rust=True,
-                         same_process=True, resident=results[0], snapshot_ids=caps,
+                         same_process=True, installed_service_rejoined=True, resident=results[0], snapshot_ids=caps,
                          browser=browser, windows_edge_against_kvm=(browser['os'],browser['channel'])==('Windows','msedge'),
                          linux_chrome_against_kvm=(browser['os'],browser['channel'])==('Linux','chrome'),
                          frames=[{'generation':t['binding']['generation'],'before':t['before_input']['png_sha256'],

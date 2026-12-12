@@ -66,6 +66,8 @@ jobs:
           python3 -B tests/installer_public_kube_upgrade.py --help >/dev/null
           python3 -B tests/test_installer_public_kube_upgrade.py
           python3 -B tests/test_interactive_install.py K3sReadiness InstallerAssembly PackageProvisioning
+          sudo -n /usr/bin/python3 -IB tests/test_installer_managed_data.py
+          sudo -n /usr/bin/python3 -EBs tests/test_interactive_install.py InstallerEntry.test_deployment_file_roundtrip_requires_the_same_version_and_fixed_fields
           python3 -B tests/test_installer_multinode.py
           archive=$(mktemp "$RUNNER_TEMP/ruff.XXXXXXXX")
           lint=$(mktemp "$RUNNER_TEMP/ruff-run.XXXXXXXX")
