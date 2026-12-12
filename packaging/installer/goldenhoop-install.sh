@@ -521,8 +521,26 @@ combined() {
       4) "$target" commands;; 0) return 0;; *) fail '未知本机组合。';;
     esac
 }
+discover_local() {
+    say '本机安装记录（只读；发现记录不代表服务健康或拥有操作权限）：'
+    if [[ -d $docker_home && ! -L $docker_home && -f $docker_home/receipt && ! -L $docker_home/receipt ]]; then
+        say '  Docker：发现向导安装记录；请选择 Docker 管理中的查看或诊断以验证。'
+    else say '  Docker：未发现完整的向导安装记录。'; fi
+    if [[ -f /etc/goldenhoop-desktop/install.json && ! -L /etc/goldenhoop-desktop/install.json ]]; then
+        say '  Firecracker：发现安装记录；请选择桌面管理中的诊断以验证。'
+    else say '  Firecracker：未发现安装记录。'; fi
+    if [[ -f /var/lib/goldenhoop-installer/k3s/owner.json && ! -L /var/lib/goldenhoop-installer/k3s/owner.json ]]; then
+        say '  K3s：发现本机所有权记录；不代表集群或工作负载已就绪。'
+        if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null; then
+            if systemctl is-active --quiet goldenhoop-k3s.service; then
+                say '  K3s 服务：active（集群健康尚未验证）。'
+            else say '  K3s 服务：未报告 active；请检查 systemctl status goldenhoop-k3s.service。'; fi
+        else say '  K3s 服务：无法读取本机 systemd 状态。'; fi
+    else say '  K3s：未发现本机所有权记录；已有外部集群不在此检查范围。'; fi
+    say '本次检查未读取凭据，也未修改服务或数据。'
+}
 manage() {
-    ask '管理已有实例：1 Docker/gVisor  2 Firecracker 桌面  3 查看跨版本升级和备份指南  0 返回：'
+    ask '管理已有实例：1 Docker/gVisor  2 Firecracker 桌面  3 查看跨版本升级和备份指南  4 发现本机安装和状态  0 返回：'
     local mode=$REPLY tool=/usr/local/bin/goldenhoop-desktop
     case $mode in
       1) linux_host
@@ -541,6 +559,7 @@ manage() {
       3) say '现有实例保持原样。跨版本前先核对安装 ID、排空任务、停写，并按实际存储位置备份。'
          say 'SQLite 升级指南验证的是停服后的数据库副本；Compose 数据卷、制品和凭据需要分别保留。'
          say 'https://mark0-cn.github.io/GoldenHoop/docs/single-host-upgrade.html';;
+      4) discover_local;;
       0) return;; *) fail '未知实例类别';;
     esac
 }
@@ -580,6 +599,7 @@ while :; do
     say '5  只检查环境'
     say '6  Kubernetes 集群：新建单节点 K3s，或接入已有集群'
     say '7  单机 + Kubernetes 集群：本机和集群各运行一个独立实例'
+    say '8  管理已有安装：发现、状态、诊断与升级指南'
     say '0  退出'
     ask '请输入编号：'
     case $REPLY in
@@ -587,7 +607,7 @@ while :; do
       4) ask "离线包路径（goldenhoop-offline-linux-amd64-$version.tar.gz）："
          [[ -f $REPLY && -r $REPLY ]] || fail '离线包不存在或不可读。'
          offline=$(realpath -e -- "$REPLY"); say '已切换为离线模式；请选择要部署的服务。';;
-      5) environment;; 6) cluster_deployment;; 7) combined;;
-      0) exit;; *) say '请输入 0 到 7 之间的编号。';;
+      5) environment;; 6) cluster_deployment;; 7) combined;; 8) manage;;
+      0) exit;; *) say '请输入 0 到 8 之间的编号。';;
     esac
 done

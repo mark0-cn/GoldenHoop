@@ -181,7 +181,7 @@ class InstallerEntry(unittest.TestCase):
         menu = result.stdout.decode().split("高级部署\n", 1)[0]
         self.assertRegex(menu, r"(?m)^6\s+[^\n]*(?:Kubernetes|集群)")
         self.assertRegex(menu, r"(?m)^7\s+[^\n]*(?:单机|本机)[^\n]*(?:Kubernetes|集群)")
-        self.assertIn("0 到 7", menu)
+        self.assertIn("0 到 8", menu)
         self.assertNotIn(b"@", self.entry.read_bytes().split(b"readonly version=", 1)[1].splitlines()[0])
 
     @unittest.skipUnless(BASH, "requires Bash")
@@ -240,6 +240,40 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
         run = subprocess.run([BASH, str(driver)], cwd=self.root, input="".join(f"{k}\n" for k in keys).encode(),
                              capture_output=True, timeout=15)
         return subprocess.CompletedProcess(run.args, run.returncode, run.stdout.decode(), run.stderr.decode())
+
+    @unittest.skipUnless(BASH, "requires Bash")
+    def test_management_shortcut_and_legacy_route_discover_without_changing_files(self):
+        # Replace only the three discovery paths with private test fixtures.
+        root = self.root / "discovery"
+        docker = root / "docker"
+        docker.mkdir(parents=True)
+        (docker / "receipt").write_text("private-secret", encoding="utf-8")
+        desktop = root / "install.json"
+        desktop.write_text("private-secret", encoding="utf-8")
+        owner = root / "owner.json"
+        owner.write_text("private-secret", encoding="utf-8")
+        source = self.entry.read_text(encoding="utf-8")
+        source = source.replace("readonly docker_home=/var/lib/goldenhoop-installer/docker",
+                                f"readonly docker_home='{docker.as_posix()}'")
+        source = source.replace("/etc/goldenhoop-desktop/install.json", desktop.as_posix())
+        source = source.replace("/var/lib/goldenhoop-installer/k3s/owner.json", owner.as_posix())
+        entry = self.root / "discovery-entry.sh"
+        entry.write_text(source, encoding="utf-8", newline="\n")
+        before = {p: p.read_bytes() for p in (docker / "receipt", desktop, owner)}
+        outputs = []
+        for keys in (b"8\n4\n0\n", b"3\n4\n4\n0\n"):
+            run = subprocess.run([BASH, str(entry)], input=keys, cwd=self.root, check=False,
+                                 capture_output=True, timeout=15)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertNotIn(b"private-secret", run.stdout + run.stderr)
+            output = run.stdout.decode()
+            self.assertIn("Docker：发现向导安装记录", output)
+            self.assertIn("Firecracker：发现安装记录", output)
+            self.assertIn("K3s：发现本机所有权记录", output)
+            self.assertIn("发现记录不代表服务健康", output)
+            outputs.append(output.split("本机安装记录（只读", 1)[1].split("本次检查未读取凭据", 1)[0])
+        self.assertEqual(*outputs)
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
 
     @unittest.skipUnless(BASH, "requires Bash")
     def test_k3s_and_existing_use_the_same_deployer_with_or_without_local_service(self):

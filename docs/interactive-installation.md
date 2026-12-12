@@ -52,6 +52,8 @@ On a prepared Docker host, the installer uses the existing Docker service. If it
 
 ## Restart an existing installation
 
+In an installer with main-menu choice `8`, choose `8 → 4` to discover local Docker, Firecracker and K3s installation records and inspect the local K3s systemd state without changing them. A record or an active service does not prove health; remote clusters are outside this local check. The existing `3 → 4 → 4` path offers the same discovery.
+
 Use the installer from the **same release** and choose `3 → 4`. For a managed Docker installation, choose Docker, then **diagnose and restart**: Compose starts the services using the existing credentials and named volumes. For an installed Firecracker desktop that has not been retired, run `sudo /usr/local/bin/goldenhoop-desktop doctor`; if its services have stopped, run `sudo /usr/local/bin/goldenhoop-desktop repair`. These steps restart services; they do not roll back a database or resume a hibernated workspace.
 
 For a version change, keep the original instance and consult the [offline SQLite upgrade guide](single-host-upgrade.md). It explains how to stop writes and verify a migration on a copy of the metadata database. Keep the original credentials, artifact files and data volumes separately. The guide does not switch Compose versions or restore desktop disks.
