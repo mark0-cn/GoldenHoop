@@ -235,6 +235,28 @@ class K3sJoinTokens(unittest.TestCase):
             self.assertEqual(command.call_count, 1)
             self.assertEqual(json.loads(journal.read_text())["status"], "active")
 
+    def test_binding_does_not_delete_preexisting_private_files(self):
+        reply = subprocess.CompletedProcess([], 0, (self.token + "\n").encode(), b"")
+        kube = SimpleNamespace(get=lambda *_args, **_kwargs: None)
+        admin = (*self.admin[:2], kube, self.admin[3])
+        with patch.object(self.boot, "managed_k3s_admin", return_value=admin), \
+             patch.object(self.boot, "run", return_value=reply), \
+             patch.object(self.boot, "join_secret_records", return_value=[("abcdef", self.expiry)]), \
+             patch.object(self.boot, "k3s_preflight", return_value={"address": "10.8.0.2", "node": "server"}):
+            self.boot.create_join_token()
+            path = self.root / "join-tokens" / (self.request.hex + ".management-key")
+            path.write_text("preexisting")
+            with self.assertRaises(FileExistsError):
+                self.boot.bind_join_target(self.request.hex, "worker-1", "b" * 32, "10.8.0.3")
+            self.assertEqual(path.read_text(), "preexisting")
+            path.unlink()
+            bundle = self.root / "join-tokens" / (self.request.hex + ".join.json")
+            bundle.write_text("preexisting-bundle")
+            with self.assertRaises(FileExistsError):
+                self.boot.bind_join_target(self.request.hex, "worker-1", "b" * 32, "10.8.0.3")
+            self.assertEqual(bundle.read_text(), "preexisting-bundle")
+            self.assertFalse(path.exists())
+
     def test_agent_stages_checked_assets_and_keeps_token_out_of_arguments(self):
         machine = Path("/etc/machine-id").read_text().strip()
         source, images, bundle = self.root / "source-k3s", self.root / "images", self.root / "join.json"
@@ -244,7 +266,8 @@ class K3sJoinTokens(unittest.TestCase):
                                      "server": "https://10.8.0.2:6443",
                                      "cluster_uid": "33333333-3333-4333-8333-333333333333",
                                      "request": self.request.hex, "node": "worker-1", "machine_id": machine,
-                                     "node_ip": "10.8.0.3", "expires": self.expiry, "token": self.token}))
+                                     "node_ip": "10.8.0.3", "expires": self.expiry, "token": self.token,
+                                     "management_key": "c" * 64}))
         bundle.chmod(0o600)
         home = self.root / "agent"
         with patch.object(self.boot, "K3S_AGENT_HOME", home), \
@@ -252,6 +275,7 @@ class K3sJoinTokens(unittest.TestCase):
              patch.object(self.boot, "K3S_IMAGES_SHA256", hashlib.sha256(images.read_bytes()).hexdigest()), \
              patch.object(self.boot, "agent_host_preflight", return_value={"node": "worker-1", "address": "10.8.0.3", "interface": "ghnet0"}), \
              patch.object(self.boot, "systemd_start") as start, \
+             patch.object(self.boot, "agent_unit_fingerprint", return_value="d" * 64), \
              patch.object(self.boot, "agent_cri_ready", return_value=True), \
              patch.object(self.boot, "wait", side_effect=lambda predicate, *_args: predicate()):
             self.boot.join_k3s_agent(bundle, source, images)
@@ -260,6 +284,8 @@ class K3sJoinTokens(unittest.TestCase):
         self.assertNotIn(self.secret, (home / "config.json").read_text())
         self.assertEqual(json.loads((home / "config.json").read_text())["flannel-iface"], "ghnet0")
         self.assertNotIn(self.secret, (home / "owner.json").read_text())
+        self.assertEqual((home / "management-key").stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("c" * 64, (home / "owner.json").read_text())
         self.assertNotIn(self.secret, repr(start.call_args_list))
         self.assertEqual((home / "k3s").read_bytes(), source.read_bytes())
         self.assertEqual((home / "data/agent/images/k3s-airgap-images-amd64.tar.zst").read_bytes(), images.read_bytes())
@@ -273,7 +299,8 @@ class K3sJoinTokens(unittest.TestCase):
                                      "server": "https://10.8.0.2:6443",
                                      "cluster_uid": "33333333-3333-4333-8333-333333333333",
                                      "request": self.request.hex, "node": "wrong-node", "machine_id": machine,
-                                     "node_ip": "10.8.0.3", "expires": self.expiry, "token": self.token}))
+                                     "node_ip": "10.8.0.3", "expires": self.expiry, "token": self.token,
+                                     "management_key": "c" * 64}))
         bundle.chmod(0o600)
         home = self.root / "agent"
         with patch.object(self.boot, "K3S_AGENT_HOME", home), \
@@ -293,7 +320,8 @@ class K3sJoinTokens(unittest.TestCase):
                                      "server": "https://10.8.0.2:6443",
                                      "cluster_uid": "33333333-3333-4333-8333-333333333333",
                                      "request": self.request.hex, "node": "worker-1", "machine_id": machine,
-                                     "node_ip": "10.8.0.3", "expires": self.expiry, "token": self.token}))
+                                     "node_ip": "10.8.0.3", "expires": self.expiry, "token": self.token,
+                                     "management_key": "c" * 64}))
         bundle.chmod(0o600)
         home = self.root / "agent"
         with patch.object(self.boot, "K3S_AGENT_HOME", home), \
@@ -337,6 +365,274 @@ class K3sJoinTokens(unittest.TestCase):
             data = json.loads(journal.read_text())
             self.assertEqual((data["status"], data["node_uid"]), ("finalizing", target["metadata"]["uid"]))
             self.assertTrue(token_file.exists() and bundle.exists())
+
+    def maintenance_fixture(self):
+        directory = self.root / "join-tokens"
+        directory.mkdir(mode=0o700)
+        uid, pod_uid = "22222222-2222-4222-8222-222222222222", "44444444-4444-4444-8444-444444444444"
+        data = {"format": 1, "cluster_uid": "cluster-uid", "description": self.description,
+                "status": "joined", "node_uid": uid,
+                "target": {"node": "worker-1", "machine_id": "b" * 32, "node_ip": "10.8.0.3"}}
+        journal = directory / (self.request.hex + ".json")
+        self.boot.record(journal, data)
+        (directory / (self.request.hex + ".management-key")).write_text("c" * 64 + "\n")
+        (directory / (self.request.hex + ".management-key")).chmod(0o600)
+        node = {"metadata": {"name": "worker-1", "uid": uid, "resourceVersion": "1",
+                             "labels": {"kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"}},
+                "spec": {}, "status": {"nodeInfo": {"machineID": "b" * 32},
+                                       "addresses": [{"type": "InternalIP", "address": "10.8.0.3"}]}}
+        pod = {"metadata": {"name": "work-1", "namespace": "work", "uid": pod_uid,
+                            "ownerReferences": [{"kind": "ReplicaSet", "controller": True}]},
+               "spec": {"nodeName": "worker-1", "volumes": [{"name": "config", "configMap": {}}]}}
+
+        class FakeKube:
+            def __init__(self):
+                self.node, self.pods, self.calls, self.block_eviction, self.deleted = node, [pod], [], False, False
+
+            def get(self, kind, *_args, **_kwargs):
+                value = (None if self.deleted else self.node) if kind == "node" else {"items": self.pods}
+                return json.loads(json.dumps(value))
+
+            def cmd(self, *args, **kwargs):
+                self.calls.append((args, kwargs))
+                if args[0] == "patch":
+                    patch_ops = json.loads(args[-1])
+                    assert patch_ops[0]["value"] == self.node["metadata"]["uid"]
+                    assert patch_ops[1]["value"] == self.node["metadata"]["resourceVersion"]
+                    for op in patch_ops[2:]:
+                        if op["path"] == "/metadata/annotations":
+                            self.node["metadata"]["annotations"] = op["value"]
+                        elif op["path"] == "/metadata/annotations/goldenhoop.io~1maintenance-id":
+                            if op["op"] == "add":
+                                self.node["metadata"].setdefault("annotations", {})["goldenhoop.io/maintenance-id"] = op["value"]
+                            elif op["op"] == "remove":
+                                self.node["metadata"]["annotations"].pop("goldenhoop.io/maintenance-id")
+                        elif op["path"] == "/spec/unschedulable":
+                            self.node["spec"]["unschedulable"] = op["value"]
+                    self.node["metadata"]["resourceVersion"] = str(int(self.node["metadata"]["resourceVersion"]) + 1)
+                elif args[0] == "create":
+                    if self.block_eviction:
+                        raise self_outer.boot.Refused("PDB refused eviction")
+                    eviction = json.loads(kwargs["data"])
+                    assert eviction["deleteOptions"]["preconditions"]["uid"] == pod_uid
+                    self.pods = []
+                elif args[0] == "delete":
+                    options = json.loads(kwargs["data"])
+                    assert options["preconditions"]["uid"] == uid
+                    self.deleted = True
+                else:
+                    raise AssertionError("unexpected operation")
+        self_outer = self
+        return journal, FakeKube(), pod_uid
+
+    def test_managed_node_cordon_evict_and_resume_are_uid_bound(self):
+        journal, kube, pod_uid = self.maintenance_fixture()
+        admin = (*self.admin[:2], kube, self.admin[3])
+        with patch.object(self.boot, "managed_k3s_admin", return_value=admin), \
+             patch.object(self.boot, "k3s_preflight", return_value={"node": "server"}), \
+             patch.object(self.boot.time, "sleep", return_value=None):
+            self.boot.cordon_managed_agent(self.request.hex)
+            self.assertEqual(json.loads(journal.read_text())["maintenance"]["state"], "cordoned")
+            self.boot.drain_managed_agent(self.request.hex)
+            self.assertEqual(json.loads(journal.read_text())["maintenance"]["state"], "drained")
+            self.boot.resume_managed_agent(self.request.hex)
+        self.assertEqual(json.loads(journal.read_text())["maintenance"]["state"], "resumed")
+        self.assertFalse(kube.node["spec"]["unschedulable"])
+        evictions = [(args, kw) for args, kw in kube.calls if args[0] == "create"]
+        self.assertEqual(len(evictions), 1)
+        self.assertIn("/eviction", evictions[0][0][2])
+        self.assertEqual(json.loads(evictions[0][1]["data"])["deleteOptions"]["preconditions"]["uid"], pod_uid)
+        self.assertFalse(any("--force" in args for args, _kw in kube.calls))
+
+    def test_pdb_refusal_and_local_data_leave_node_cordoned(self):
+        journal, kube, _pod_uid = self.maintenance_fixture()
+        admin = (*self.admin[:2], kube, self.admin[3])
+        with patch.object(self.boot, "managed_k3s_admin", return_value=admin), \
+             patch.object(self.boot, "k3s_preflight", return_value={"node": "server"}):
+            self.boot.cordon_managed_agent(self.request.hex)
+            kube.pods[0]["spec"]["volumes"].append({"name": "local", "emptyDir": {}})
+            with self.assertRaisesRegex(self.boot.Refused, "本地数据"):
+                self.boot.drain_managed_agent(self.request.hex)
+            self.assertFalse(any(args[0] == "create" for args, _kw in kube.calls))
+            kube.pods[0]["spec"]["volumes"].pop()
+            kube.block_eviction = True
+            with self.assertRaisesRegex(self.boot.Refused, "PDB"):
+                self.boot.drain_managed_agent(self.request.hex)
+        self.assertEqual(json.loads(journal.read_text())["maintenance"]["state"], "drain_incomplete")
+        self.assertTrue(kube.node["spec"]["unschedulable"])
+
+    def test_resume_does_not_evict_or_discard_a_pod_with_local_data(self):
+        _journal, kube, _pod_uid = self.maintenance_fixture()
+        admin = (*self.admin[:2], kube, self.admin[3])
+        kube.pods[0]["spec"]["volumes"].append({"name": "local", "emptyDir": {}})
+        with patch.object(self.boot, "managed_k3s_admin", return_value=admin), \
+             patch.object(self.boot, "k3s_preflight", return_value={"node": "server"}):
+            self.boot.cordon_managed_agent(self.request.hex)
+            self.boot.resume_managed_agent(self.request.hex)
+        self.assertFalse(kube.node["spec"]["unschedulable"])
+        self.assertEqual(len(kube.pods), 1)
+        self.assertFalse(any(args[0] == "create" for args, _kw in kube.calls))
+
+    def test_changed_uid_control_plane_and_foreign_cordon_are_refused(self):
+        _journal, kube, _pod_uid = self.maintenance_fixture()
+        admin = (*self.admin[:2], kube, self.admin[3])
+        with patch.object(self.boot, "managed_k3s_admin", return_value=admin), \
+             patch.object(self.boot, "k3s_preflight", return_value={"node": "server"}):
+            kube.node["metadata"]["uid"] = "55555555-5555-4555-8555-555555555555"
+            with self.assertRaises(self.boot.Refused):
+                self.boot.cordon_managed_agent(self.request.hex)
+            kube.node["metadata"]["uid"] = "22222222-2222-4222-8222-222222222222"
+            kube.node["metadata"]["labels"]["node-role.kubernetes.io/control-plane"] = ""
+            with self.assertRaises(self.boot.Refused):
+                self.boot.cordon_managed_agent(self.request.hex)
+            del kube.node["metadata"]["labels"]["node-role.kubernetes.io/control-plane"]
+            kube.node["spec"]["unschedulable"] = True
+            with self.assertRaises(self.boot.Refused):
+                self.boot.cordon_managed_agent(self.request.hex)
+        self.assertEqual(kube.calls, [])
+
+    def test_retirement_requires_authenticated_stopped_receipt_and_uid_precondition(self):
+        journal, kube, _pod_uid = self.maintenance_fixture()
+        admin = (*self.admin[:2], kube, self.admin[3])
+        with patch.object(self.boot, "managed_k3s_admin", return_value=admin), \
+             patch.object(self.boot, "k3s_preflight", return_value={"node": "server"}), \
+             patch.object(self.boot.time, "sleep", return_value=None), \
+             patch.object(self.boot, "private_transfer_file", side_effect=Path):
+            self.boot.cordon_managed_agent(self.request.hex)
+            self.boot.drain_managed_agent(self.request.hex)
+            challenge_file = self.boot.retirement_challenge(self.request.hex)
+            challenge = self.boot.checked_retirement_challenge(json.loads(challenge_file.read_text()), bytes.fromhex("c" * 64))
+            payload = {"format": 1, "challenge": challenge, "state": "stopped"}
+            receipt_file = self.root / "receipt.json"
+            forged = {**payload, "mac": "0" * 64}
+            receipt_file.write_text(json.dumps(forged))
+            receipt_file.chmod(0o600)
+            with self.assertRaises(self.boot.Refused):
+                self.boot.retire_confirm(self.request.hex, receipt_file)
+            self.assertFalse(kube.deleted)
+            forged["mac"] = self.boot.signed_management(payload, bytes.fromhex("c" * 64))
+            receipt_file.write_text(json.dumps(forged))
+            self.boot.retire_confirm(self.request.hex, receipt_file)
+            with self.assertRaises(self.boot.Refused):
+                self.boot.retire_confirm(self.request.hex, receipt_file)
+        self.assertEqual(json.loads(journal.read_text())["status"], "retired")
+        deletes = [(args, kw) for args, kw in kube.calls if args[0] == "delete"]
+        self.assertEqual(len(deletes), 1)
+        self.assertEqual(json.loads(deletes[0][1]["data"])["preconditions"]["uid"],
+                         "22222222-2222-4222-8222-222222222222")
+        self.assertIn("--raw", deletes[0][0])
+        self.assertFalse(any("--force" in args for args, _kw in kube.calls))
+
+    def test_local_retirement_refuses_active_sandboxes_before_stopping(self):
+        home = self.root / "agent"
+        home.mkdir(mode=0o700)
+        owner = {"request": self.request.hex, "cluster_uid": "cluster-uid", "node": "worker-1",
+                 "machine_id": Path("/etc/machine-id").read_text().strip(), "node_ip": "10.8.0.3"}
+        self.boot.record(home / "owner.json", owner)
+        self.boot.record(home / "agent-ready.json", {"unit_sha256": "d" * 64})
+        (home / "management-key").write_text("c" * 64 + "\n")
+        (home / "management-key").chmod(0o600)
+        (home / "k3s").write_bytes(b"binary")
+        challenge = {"format": 1, **owner, "node_uid": "22222222-2222-4222-8222-222222222222",
+                     "nonce": "e" * 64, "expires": self.expiry}
+        challenge["mac"] = self.boot.signed_management(challenge, bytes.fromhex("c" * 64))
+        path, dest = self.root / "challenge.json", self.root / "receipt.json"
+        self.boot.record(path, challenge)
+        details = {"LoadState": "loaded", "ActiveState": "active", "MainPID": "123", "ControlGroup": "/system.slice/test"}
+        with patch.object(self.boot, "K3S_AGENT_HOME", home), \
+             patch.object(self.boot.os, "geteuid", return_value=0), \
+             patch.object(self.boot, "private_transfer_file", side_effect=Path), \
+             patch.object(self.boot, "agent_unit_fingerprint", return_value="d" * 64), \
+             patch.object(self.boot, "digest_file", return_value=self.boot.K3S_SHA256), \
+             patch.object(self.boot, "agent_service_details", return_value=details), \
+             patch.object(Path, "samefile", return_value=True), \
+             patch.object(self.boot, "agent_cri_empty", return_value=False), \
+             patch.object(self.boot, "run") as command:
+            with self.assertRaisesRegex(self.boot.Refused, "仍有沙箱"):
+                self.boot.retire_local_agent(path, dest)
+            command.assert_not_called()
+        self.assertFalse(dest.exists())
+        self.assertFalse((home / "retire-checkpoint.json").exists())
+
+    def test_local_retirement_produces_signed_receipt_only_after_stop_and_disable(self):
+        home = self.root / "agent"
+        home.mkdir(mode=0o700)
+        owner = {"request": self.request.hex, "cluster_uid": "cluster-uid", "node": "worker-1",
+                 "machine_id": Path("/etc/machine-id").read_text().strip(), "node_ip": "10.8.0.3"}
+        self.boot.record(home / "owner.json", owner)
+        self.boot.record(home / "agent-ready.json", {"unit_sha256": "d" * 64})
+        (home / "management-key").write_text("c" * 64 + "\n")
+        (home / "management-key").chmod(0o600)
+        (home / "k3s").write_bytes(b"binary")
+        challenge = {"format": 1, **owner, "node_uid": "22222222-2222-4222-8222-222222222222",
+                     "nonce": "e" * 64, "expires": self.expiry}
+        challenge["mac"] = self.boot.signed_management(challenge, bytes.fromhex("c" * 64))
+        path, dest = self.root / "challenge.json", self.root / "receipt.json"
+        self.boot.record(path, challenge)
+        active = {"LoadState": "loaded", "ActiveState": "active", "MainPID": "123",
+                  "ControlGroup": "/system.slice/goldenhoop-k3s-agent.service"}
+        inactive = {**active, "ActiveState": "inactive", "MainPID": "0"}
+        def service_command(args, **_kwargs):
+            output = b"disabled\n" if args[1] == "is-enabled" else b""
+            return subprocess.CompletedProcess(args, 1 if args[1] == "is-enabled" else 0, output, b"")
+        with patch.object(self.boot, "K3S_AGENT_HOME", home), \
+             patch.object(self.boot.os, "geteuid", return_value=0), \
+             patch.object(self.boot, "private_transfer_file", side_effect=Path), \
+             patch.object(self.boot, "agent_unit_fingerprint", return_value="d" * 64), \
+             patch.object(self.boot, "digest_file", return_value=self.boot.K3S_SHA256), \
+             patch.object(self.boot, "agent_service_details", side_effect=[active, inactive]), \
+             patch.object(self.boot, "agent_service_stopped") as stopped, \
+             patch.object(self.boot, "install_agent_retirement_fence") as fence, \
+             patch.object(Path, "samefile", return_value=True), \
+             patch.object(self.boot, "agent_cri_empty", return_value=True), \
+             patch.object(self.boot, "run", side_effect=service_command) as command:
+            self.boot.retire_local_agent(path, dest)
+        fence.assert_called_once()
+        stopped.assert_called_once()
+        self.assertEqual([call.args[0][1] for call in command.call_args_list], ["stop", "disable", "is-enabled"])
+        receipt = json.loads(dest.read_text())
+        mac = receipt.pop("mac")
+        self.assertEqual(mac, self.boot.signed_management(receipt, bytes.fromhex("c" * 64)))
+        self.assertEqual(receipt["state"], "stopped")
+        self.assertNotIn("c" * 64, dest.read_text() + repr(command.call_args_list))
+        self.assertEqual(dest.stat().st_mode & 0o777, 0o600)
+
+    def test_retirement_fence_is_idempotent_and_refuses_foreign_dropins(self):
+        home, systemd = self.root / "agent", self.root / "systemd"
+        home.mkdir(mode=0o700)
+        systemd.mkdir(mode=0o700)
+        with patch.object(self.boot, "K3S_AGENT_HOME", home), \
+             patch.object(self.boot, "SYSTEMD_UNIT_DIR", systemd), \
+             patch.object(self.boot, "run") as command, \
+             patch.object(self.boot, "agent_service_details") as inspect:
+            self.boot.install_agent_retirement_fence("a" * 64)
+            self.boot.install_agent_retirement_fence("a" * 64)
+            fence = home / "retired.fence"
+            dropin = systemd / (self.boot.K3S_AGENT_UNIT + ".d") / "90-goldenhoop-retired.conf"
+            self.assertEqual(fence.read_text().strip(), "a" * 64)
+            self.assertIn("ConditionPathExists=!" + str(fence), dropin.read_text())
+            self.assertEqual(fence.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(dropin.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(command.call_count, 2)
+            self.assertEqual(inspect.call_count, 2)
+            (dropin.parent / "foreign.conf").write_text("foreign")
+            with self.assertRaisesRegex(self.boot.Refused, "其他覆盖文件"):
+                self.boot.install_agent_retirement_fence("a" * 64)
+
+    def test_retirement_refuses_nonempty_or_wrong_cgroup(self):
+        group = self.root / "cgroup/system.slice/goldenhoop-k3s-agent.service"
+        group.mkdir(parents=True)
+        procs = group / "cgroup.procs"
+        procs.write_text("123\n")
+        details = {"ActiveState": "inactive", "MainPID": "0"}
+        with patch.object(self.boot, "CGROUP_ROOT", self.root / "cgroup"), \
+             patch.object(self.boot, "K3S_SOCKET", str(self.root / "absent.sock")):
+            with self.assertRaisesRegex(self.boot.Refused, "仍有进程"):
+                self.boot.agent_service_stopped(details, 999999999, "/system.slice/goldenhoop-k3s-agent.service")
+            procs.write_text("")
+            self.boot.agent_service_stopped(details, 999999999, "/system.slice/goldenhoop-k3s-agent.service")
+            with self.assertRaisesRegex(self.boot.Refused, "cgroup 身份"):
+                self.boot.agent_service_stopped(details, 999999999, "/system.slice/other.service")
 
 
 class InstallerAssembly(unittest.TestCase):
@@ -446,7 +742,7 @@ class InstallerEntry(unittest.TestCase):
         menu = result.stdout.decode().split("高级部署\n", 1)[0]
         self.assertRegex(menu, r"(?m)^6\s+[^\n]*(?:Kubernetes|集群)")
         self.assertRegex(menu, r"(?m)^7\s+[^\n]*(?:单机|本机)[^\n]*(?:Kubernetes|集群)")
-        self.assertIn("0 到 9", menu)
+        self.assertIn("0 到 10", menu)
         self.assertNotIn(b"@", self.entry.read_bytes().split(b"readonly version=", 1)[1].splitlines()[0])
 
     @unittest.skipUnless(BASH, "requires Bash")
@@ -565,7 +861,13 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
                                ([8, 7, 4, 0], "--join-token-records"),
                                ([8, 7, 5, "1" * 32, "worker-1", "b" * 32, "10.8.0.3", 1, 0],
                                 "--join-target-bind " + "1" * 32 + " worker-1 " + "b" * 32 + " 10.8.0.3"),
-                               ([8, 7, 6, "1" * 32, 1, 0], "--join-target-confirm " + "1" * 32)]:
+                               ([8, 7, 6, "1" * 32, 1, 0], "--join-target-confirm " + "1" * 32),
+                               ([8, 7, 7, "1" * 32, 1, 0], "--agent-cordon " + "1" * 32),
+                               ([8, 7, 8, "1" * 32, 1, 0], "--agent-drain " + "1" * 32),
+                               ([8, 7, 9, "1" * 32, 1, 0], "--agent-resume " + "1" * 32),
+                               ([8, 7, 10, "1" * 32, 1, 0], "--agent-retire-prepare " + "1" * 32),
+                               ([8, 7, 11, "1" * 32, "/private/receipt", 1, 0],
+                                "--agent-retire-confirm " + "1" * 32 + " /private/receipt")]:
             run = self.routed(keys)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertIn("K3S-MANAGE:" + expected, run.stdout)
@@ -584,6 +886,16 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
         self.assertEqual(accepted.returncode, 0, accepted.stderr)
         self.assertIn("K3S-MANAGE:--join-k3s-agent /private/join.json /private/k3s /private/images.tar.zst",
                       accepted.stdout)
+
+    @unittest.skipUnless(BASH, "requires Bash")
+    def test_local_agent_retirement_menu_requires_confirmation(self):
+        keys = [10, "/private/request.json", "/private/receipt.json"]
+        cancelled = self.routed([*keys, 0, 0])
+        self.assertEqual(cancelled.returncode, 0, cancelled.stderr)
+        self.assertNotIn("K3S-MANAGE:", cancelled.stdout)
+        accepted = self.routed([*keys, 1, 0])
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertIn("K3S-MANAGE:--agent-retire-local /private/request.json /private/receipt.json", accepted.stdout)
 
     @unittest.skipUnless(sys.platform == "linux" and BASH, "Linux offline SQLite menu")
     def test_offline_sqlite_menu_cancels_or_invokes_the_chosen_binary(self):

@@ -649,7 +649,7 @@ manage() {
       6) prepare_host_sqlite_upgrade;;
       8) managed_data;;
       7) linux_host; need python3 '专用 K3s 管理需要 Python 3。'; cluster_bootstrap_helpers
-         ask '专用 K3s：1 只读列出节点  2 创建短时 agent 凭据  3 撤销凭据  4 查看凭据记录  5 绑定目标并生成加入文件  6 确认 Ready 并撤销凭据  0 返回：'
+         ask '专用 K3s：1 列出节点  2 创建凭据  3 撤销凭据  4 查看记录  5 绑定目标  6 确认加入  7 封锁调度  8 排空  9 恢复调度  10 生成退役请求  11 确认退役  0 返回：'
          case $REPLY in
            1) python3 -IB "$scratch/cluster_bootstrap.py" --list-managed-k3s-nodes;;
            2) say '凭据 10 分钟到期，撤销前可重复使用；只在 root 私有文件中保存。'
@@ -671,6 +671,28 @@ manage() {
               [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
               confirm || return 0
               python3 -IB "$scratch/cluster_bootstrap.py" --join-target-confirm "$join_request";;
+           7|8|9) local node_operation=$REPLY
+              ask '已确认加入的记录编号：'; local join_request=$REPLY
+              [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
+              case $node_operation in
+                7) node_operation=--agent-cordon; say '只封锁本安装记录对应的非控制面 agent。';;
+                8) node_operation=--agent-drain; say '使用 Kubernetes Eviction 并遵守 PDB；本地临时卷和独立 Pod 会阻止排空。';;
+                9) node_operation=--agent-resume; say '只恢复由本向导标记封锁的节点。';;
+              esac
+              confirm || return 0
+              python3 -IB "$scratch/cluster_bootstrap.py" "$node_operation" "$join_request";;
+           10) ask '已排空节点的加入记录编号：'; local join_request=$REPLY
+               [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
+               say '将仅为本实例已确认、已排空且无任何 Pod 的 agent 生成退役请求。'
+               confirm || return 0
+               python3 -IB "$scratch/cluster_bootstrap.py" --agent-retire-prepare "$join_request";;
+           11) ask '加入记录编号：'; local join_request=$REPLY
+               [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
+               ask '目标机生成的 root 私有退役回执绝对路径：'; local retire_receipt=$REPLY
+               [[ $retire_receipt == /* ]] || fail '需要回执绝对路径。'
+               say '将校验目标 agent 停机回执，并以 Node UID 前置条件删除节点对象；不删除目标数据。'
+               confirm || return 0
+               python3 -IB "$scratch/cluster_bootstrap.py" --agent-retire-confirm "$join_request" "$retire_receipt";;
            0) return;; *) fail '未知专用 K3s 操作';;
          esac;;
       0) return;; *) fail '未知实例类别';;
@@ -719,6 +741,7 @@ while :; do
     say '7  单机 + Kubernetes 集群：本机和集群各运行一个独立实例'
     say '8  管理已有安装：状态、组件、备份恢复、版本升级和集群节点'
     say '9  将本机作为 agent 加入专用 K3s'
+    say '10 停止本机专用 K3s agent 并生成退役回执'
     say '0  退出'
     ask '请输入编号：'
     case $REPLY in
@@ -735,6 +758,13 @@ while :; do
          [[ $join_file == /* && $join_binary == /* && $join_images == /* ]] || fail '需要三个绝对路径。'
          confirm || continue
          python3 -IB "$scratch/cluster_bootstrap.py" --join-k3s-agent "$join_file" "$join_binary" "$join_images";;
-      0) exit;; *) say '请输入 0 到 9 之间的编号。';;
+      10) linux_host; need python3 '退役需要 Python 3。'; cluster_bootstrap_helpers
+          ask '控制节点生成的 root 私有退役请求绝对路径：'; retire_request=$REPLY
+          ask '新的 root 私有退役回执绝对路径：'; retire_output=$REPLY
+          [[ $retire_request == /* && $retire_output == /* ]] || fail '需要两个绝对路径。'
+          say '仅在本机 CRI 没有沙箱和容器时停止已验证的专用 agent；保留原数据目录。'
+          confirm || continue
+          python3 -IB "$scratch/cluster_bootstrap.py" --agent-retire-local "$retire_request" "$retire_output";;
+      0) exit;; *) say '请输入 0 到 10 之间的编号。';;
     esac
 done
