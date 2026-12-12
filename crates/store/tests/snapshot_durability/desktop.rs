@@ -1,6 +1,51 @@
 use super::*;
 use std::num::NonZeroU64;
 
+#[tokio::test]
+async fn policy_filters_ordinary_desktops_and_foreground_jobs() {
+    let store = Store::memory().await.unwrap();
+    check_policy_candidates(&store).await;
+}
+
+pub(super) async fn check_policy_candidates(store: &Store) {
+    let runtime = RuntimeProfile {
+        id: "local-firecracker".into(),
+        ..profile()
+    };
+    let mut request = CreateSandbox::new(&runtime.id, "sha256:fixture-image");
+    for opted_in in [false, true] {
+        if opted_in {
+            request
+                .metadata
+                .insert("desktop.policy".into(), "v1".into());
+            request
+                .metadata
+                .insert("desktop.idle_seconds".into(), "30".into());
+        }
+        let (sandbox, handle) = source_request(store, &runtime, &request).await;
+        store
+            .finish_operations(sandbox.id, "create", OperationState::Succeeded, None)
+            .await
+            .unwrap();
+        store
+            .register_verified_desktop_binding(sandbox.id, &handle)
+            .await
+            .unwrap();
+        let display = CommandSpec::new(["/usr/local/bin/goldenhoop-desktop", "serve"]);
+        let execution = running_command(store, sandbox.id, &display).await;
+        let candidates = store.desktop_policy_candidates().await.unwrap();
+        if opted_in {
+            assert!(matches!(candidates.as_slice(),
+                [goldenhoop_store::DesktopPolicy::Idle { desktop, last_input, seconds: 30 }]
+                if desktop.sandbox_id == sandbox.id && *last_input == execution.id));
+            running(store, sandbox.id).await;
+            assert!(store.desktop_policy_candidates().await.unwrap().is_empty());
+        } else {
+            assert!(candidates.is_empty());
+        }
+    }
+}
+
 pub(super) async fn admission_and_restore(store: &Store) -> WorkspaceDesktop {
     let p = RuntimeProfile {
         id: "local-firecracker".into(),
@@ -324,6 +369,49 @@ async fn fully_hibernate(store: &Store, id: Uuid, snap: Uuid, handle: &RuntimeHa
         store.scoped_desktop_state(id, &all).await.unwrap().phase,
         DesktopPhase::Hibernated
     );
+}
+
+#[tokio::test]
+async fn only_due_retention_is_discovered_and_collection_rechecks_the_anchor() {
+    use sqlx::{
+        Connection,
+        sqlite::{SqliteConnectOptions, SqliteConnection},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("policy.db");
+    let store = Store::open(&path).await.unwrap();
+    let (id, snap, handle) = managed_capture(&store).await;
+    fully_hibernate(&store, id, snap, &handle).await;
+    let mut db = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    // Move only this fixture's retention clock. The real discard path re-reads its
+    // snapshot receipt and generation under the normal admission transaction.
+    sqlx::query(r#"UPDATE sandboxes SET request=json_set(request,
+        '$.metadata."desktop.policy"','v1','$.metadata."desktop.retention_seconds"','3600') WHERE id=$1"#)
+        .bind(id.to_string()).execute(&mut db).await.unwrap();
+    assert!(store.desktop_policy_candidates().await.unwrap().is_empty());
+    sqlx::query("UPDATE snapshots SET payload=json_set(payload,'$.observed_at',$1) WHERE id=$2")
+        .bind((Utc::now() - chrono::Duration::hours(2)).to_rfc3339())
+        .bind(snap.to_string())
+        .execute(&mut db)
+        .await
+        .unwrap();
+    db.close().await.unwrap();
+    let candidates = store.desktop_policy_candidates().await.unwrap();
+    let [goldenhoop_store::DesktopPolicy::Expire { desktop, seconds }] = candidates.as_slice()
+    else {
+        panic!("expected one expired desktop");
+    };
+    assert_eq!(desktop.workspace_id, id);
+    assert_eq!(*seconds, 3600);
+    store
+        .expire_desktop_checkpoint(*desktop, *seconds)
+        .await
+        .unwrap();
+    assert!(store.desktop_policy_candidates().await.unwrap().is_empty());
+    store.close().await;
+    dir.close().unwrap();
 }
 
 #[tokio::test]

@@ -1,0 +1,3750 @@
+{
+  "paths": {
+    "/healthz": {
+      "get": {
+        "operationId": "getHealth",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/livez": {
+      "get": {
+        "operationId": "getLiveness",
+        "responses": {
+          "204": {}
+        },
+        "security": []
+      }
+    },
+    "/metrics": {
+      "get": {
+        "operationId": "getMetrics",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "operationId": "getReadiness",
+        "responses": {
+          "204": {},
+          "503": {},
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/executions/{id}": {
+      "get": {
+        "operationId": "getExecution",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Execution"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/executions/{id}/events": {
+      "get": {
+        "operationId": "streamExecutionEvents",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/operations/{id}": {
+      "get": {
+        "operationId": "getOperation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/profiles": {
+      "get": {
+        "operationId": "listProfiles",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RuntimeProfile"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sandboxes": {
+      "get": {
+        "operationId": "listSandboxes",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createSandbox",
+        "parameters": [
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSandbox"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxCreated"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}": {
+      "get": {
+        "operationId": "getSandbox",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteSandbox",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/commands": {
+      "post": {
+        "operationId": "createExecution",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandSpec"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Execution"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/desktop": {
+      "post": {
+        "operationId": "enrollWorkspaceDesktop",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceDesktop"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sandboxes/{id}/files": {
+      "get": {
+        "operationId": "readFile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "max_bytes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileData"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "writeFile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WriteFile"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{id}/desktop": {
+      "get": {
+        "operationId": "getWorkspaceDesktop",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceDesktop"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{id}/desktop-state": {
+      "get": {
+        "operationId": "getDesktopLifecycle",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopLifecycleState"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{id}/desktop/{generation}/discard": {
+      "post": {
+        "operationId": "discardDesktop",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "generation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopLifecycleState"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{id}/desktop/{generation}/exchange": {
+      "post": {
+        "operationId": "exchangeDesktopTicket",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "generation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DesktopTicket"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/v1/workspaces/{id}/desktop/{generation}/hibernate": {
+      "post": {
+        "operationId": "hibernateDesktop",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "generation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopLifecycleState"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{id}/desktop/{generation}/resume": {
+      "post": {
+        "operationId": "resumeDesktop",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "generation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopLifecycleState"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{id}/desktop/{generation}/socket": {
+      "get": {
+        "operationId": "connectWorkspaceDesktop",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "generation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "101": {},
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "desktopCookie": []
+          }
+        ]
+      }
+    },
+    "/v1/workspaces/{id}/desktop/{generation}/tickets": {
+      "post": {
+        "operationId": "issueDesktopTicket",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "generation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopTicket"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "schemas": {
+    "AllocateTemplateVersion": {
+      "type": "object",
+      "required": [
+        "version_id"
+      ],
+      "properties": {
+        "version_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ApiError": {
+      "type": "object",
+      "required": [
+        "code",
+        "message",
+        "retryable"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/components/schemas/ErrorCode"
+        },
+        "message": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      }
+    },
+    "Artifact": {
+      "type": "object",
+      "required": [
+        "id",
+        "sandbox_id",
+        "name",
+        "source_path",
+        "state",
+        "desired_state",
+        "cleanup",
+        "created_at"
+      ],
+      "properties": {
+        "cleanup": {
+          "$ref": "#/components/schemas/CleanupState"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "desired_state": {
+          "$ref": "#/components/schemas/ArtifactDesiredState"
+        },
+        "error": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          ]
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "name": {
+          "type": "string"
+        },
+        "observed_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "sandbox_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "minimum": 0
+        },
+        "source_path": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/components/schemas/ArtifactState"
+        }
+      }
+    },
+    "ArtifactCreated": {
+      "type": "object",
+      "required": [
+        "artifact",
+        "operation"
+      ],
+      "properties": {
+        "artifact": {
+          "$ref": "#/components/schemas/Artifact"
+        },
+        "operation": {
+          "$ref": "#/components/schemas/Operation"
+        }
+      }
+    },
+    "ArtifactDesiredState": {
+      "type": "string",
+      "enum": [
+        "available",
+        "deleted"
+      ]
+    },
+    "ArtifactPage": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Artifact"
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        }
+      }
+    },
+    "ArtifactState": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "uploading",
+        "available",
+        "failed",
+        "deleting",
+        "deleted"
+      ]
+    },
+    "Availability": {
+      "type": "string",
+      "enum": [
+        "available",
+        "unavailable",
+        "unverified"
+      ]
+    },
+    "Capability": {
+      "type": "string",
+      "enum": [
+        "commands",
+        "files",
+        "shell_sessions",
+        "pty",
+        "code_contexts",
+        "isolated_sessions",
+        "pause",
+        "rootfs_snapshot",
+        "managed_volumes",
+        "volume_snapshot",
+        "memory_snapshot",
+        "network_isolation",
+        "network_policy",
+        "secret_injection",
+        "gpu",
+        "artifacts",
+        "diagnostics",
+        "template_startup",
+        "warm_pool"
+      ]
+    },
+    "CleanupState": {
+      "type": "string",
+      "enum": [
+        "not_required",
+        "pending",
+        "complete",
+        "unknown"
+      ]
+    },
+    "CodeContext": {
+      "type": "object",
+      "required": [
+        "id",
+        "sandbox_id",
+        "spec",
+        "state",
+        "cleanup",
+        "created_at"
+      ],
+      "properties": {
+        "cleanup": {
+          "$ref": "#/components/schemas/CleanupState"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "desired_state": {
+          "$ref": "#/components/schemas/CodeContextDesiredState"
+        },
+        "finished_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "kernel_info": {},
+        "ready_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sandbox_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "spec": {
+          "$ref": "#/components/schemas/CodeContextSpec"
+        },
+        "state": {
+          "$ref": "#/components/schemas/CodeContextState"
+        }
+      }
+    },
+    "CodeContextDesiredState": {
+      "type": "string",
+      "enum": [
+        "open",
+        "closed"
+      ]
+    },
+    "CodeContextEvent": {
+      "type": "object",
+      "required": [
+        "sequence",
+        "context_id",
+        "timestamp",
+        "kind",
+        "data"
+      ],
+      "properties": {
+        "context_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "data": {},
+        "kind": {
+          "$ref": "#/components/schemas/CodeContextEventKind"
+        },
+        "run_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "sequence": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "CodeContextEventKind": {
+      "type": "string",
+      "enum": [
+        "ready",
+        "run_started",
+        "stdout",
+        "stderr",
+        "result",
+        "display",
+        "kernel_error",
+        "output_truncated",
+        "run_completed",
+        "diagnostic",
+        "closed"
+      ]
+    },
+    "CodeContextPage": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/CodeContext"
+          }
+        },
+        "next_after": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        }
+      }
+    },
+    "CodeContextSpec": {
+      "type": "object",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "language": {
+          "$ref": "#/components/schemas/CodeLanguage"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CodeContextState": {
+      "type": "string",
+      "enum": [
+        "starting",
+        "ready",
+        "closing",
+        "closed",
+        "failed",
+        "unknown"
+      ]
+    },
+    "CodeLanguage": {
+      "type": "string",
+      "enum": [
+        "python",
+        "java",
+        "go",
+        "typescript",
+        "bash",
+        "javascript"
+      ]
+    },
+    "CodeRun": {
+      "type": "object",
+      "required": [
+        "id",
+        "context_id",
+        "state",
+        "created_at",
+        "output_truncated"
+      ],
+      "properties": {
+        "context_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "events_after": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "finished_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "kernel_status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "output_truncated": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "state": {
+          "$ref": "#/components/schemas/CodeRunState"
+        }
+      }
+    },
+    "CodeRunPage": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/CodeRun"
+          }
+        },
+        "next_after": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        }
+      }
+    },
+    "CodeRunSpec": {
+      "type": "object",
+      "required": [
+        "code"
+      ],
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "max_output_bytes": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "CodeRunState": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "running",
+        "kernel_succeeded",
+        "kernel_failed",
+        "cancelled",
+        "timed_out",
+        "rejected",
+        "unknown"
+      ]
+    },
+    "CommandSpec": {
+      "type": "object",
+      "required": [
+        "argv"
+      ],
+      "properties": {
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "type": "string"
+          }
+        },
+        "max_output_bytes": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateArtifact": {
+      "type": "object",
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateIsolatedSession": {
+      "type": "object",
+      "properties": {
+        "child_budget": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/components/schemas/ResourceLimits"
+            }
+          ]
+        },
+        "feature_limit": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/components/schemas/Capability"
+          },
+          "uniqueItems": true
+        },
+        "image": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "type": "string"
+          }
+        },
+        "network": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/components/schemas/NetworkPolicy"
+            }
+          ]
+        },
+        "required_capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Capability"
+          },
+          "uniqueItems": true
+        },
+        "resources": {
+          "$ref": "#/components/schemas/ResourceLimits"
+        },
+        "ttl_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateSandbox": {
+      "type": "object",
+      "required": [
+        "profile",
+        "image"
+      ],
+      "properties": {
+        "child_budget": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/components/schemas/ResourceLimits"
+            }
+          ]
+        },
+        "feature_limit": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/components/schemas/Capability"
+          },
+          "uniqueItems": true
+        },
+        "gpu_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "maximum": 16,
+          "minimum": 1
+        },
+        "image": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "type": "string"
+          }
+        },
+        "network": {
+          "$ref": "#/components/schemas/NetworkPolicy"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "required_capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Capability"
+          },
+          "uniqueItems": true
+        },
+        "resources": {
+          "$ref": "#/components/schemas/ResourceLimits"
+        },
+        "ttl_seconds": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "volumes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/VolumeMount"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateSandboxBatch": {
+      "type": "object",
+      "required": [
+        "template",
+        "replicas"
+      ],
+      "properties": {
+        "replicas": {
+          "type": "integer",
+          "format": "int32",
+          "maximum": 16,
+          "minimum": 1
+        },
+        "template": {
+          "$ref": "#/components/schemas/CreateSandbox"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateSandboxPool": {
+      "type": "object",
+      "required": [
+        "template",
+        "idle_replicas",
+        "min_remaining_seconds"
+      ],
+      "properties": {
+        "idle_replicas": {
+          "type": "integer",
+          "format": "int32",
+          "maximum": 8,
+          "minimum": 1
+        },
+        "min_remaining_seconds": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0
+        },
+        "template": {
+          "$ref": "#/components/schemas/CreateSandbox"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateSnapshot": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/components/schemas/SnapshotKind"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateTemplate": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "CreateVolume": {
+      "type": "object",
+      "required": [
+        "profile",
+        "capacity_bytes"
+      ],
+      "properties": {
+        "capacity_bytes": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "profile": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DesiredState": {
+      "type": "string",
+      "enum": [
+        "running",
+        "paused",
+        "terminated"
+      ]
+    },
+    "DesktopLifecycleState": {
+      "type": "object",
+      "required": [
+        "workspace_id",
+        "sandbox_id",
+        "generation",
+        "phase"
+      ],
+      "properties": {
+        "generation": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1
+        },
+        "phase": {
+          "$ref": "#/components/schemas/DesktopPhase"
+        },
+        "sandbox_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "workspace_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "DesktopPhase": {
+      "type": "string",
+      "enum": [
+        "active",
+        "hibernating",
+        "hibernated",
+        "resuming",
+        "discarding",
+        "discarded",
+        "failed",
+        "unavailable"
+      ]
+    },
+    "DesktopTicket": {
+      "type": "object",
+      "required": [
+        "ticket"
+      ],
+      "properties": {
+        "ticket": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DesktopTransport": {
+      "type": "string",
+      "enum": [
+        "novnc"
+      ]
+    },
+    "ErrorCode": {
+      "type": "string",
+      "enum": [
+        "invalid_request",
+        "unauthorized",
+        "forbidden",
+        "not_found",
+        "conflict",
+        "invalid_state",
+        "unsupported_capability",
+        "backend_unavailable",
+        "quota_exceeded",
+        "deadline_exceeded",
+        "internal"
+      ]
+    },
+    "EventKind": {
+      "type": "string",
+      "enum": [
+        "started",
+        "stdout",
+        "stderr",
+        "output_truncated",
+        "completed",
+        "diagnostic"
+      ]
+    },
+    "Execution": {
+      "type": "object",
+      "required": [
+        "id",
+        "sandbox_id",
+        "state",
+        "created_at",
+        "output_truncated",
+        "cleanup"
+      ],
+      "properties": {
+        "cleanup": {
+          "$ref": "#/components/schemas/CleanupState"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "finished_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "output_truncated": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sandbox_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "started_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "state": {
+          "$ref": "#/components/schemas/ExecutionState"
+        }
+      }
+    },
+    "ExecutionEvent": {
+      "type": "object",
+      "required": [
+        "sequence",
+        "execution_id",
+        "timestamp",
+        "kind",
+        "data"
+      ],
+      "properties": {
+        "data": {},
+        "execution_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "kind": {
+          "$ref": "#/components/schemas/EventKind"
+        },
+        "sequence": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "ExecutionState": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "timed_out",
+        "unknown"
+      ]
+    },
+    "FileData": {
+      "type": "object",
+      "required": [
+        "data_base64"
+      ],
+      "properties": {
+        "data_base64": {
+          "type": "string"
+        }
+      }
+    },
+    "FileInfo": {
+      "type": "object",
+      "required": [
+        "path",
+        "kind",
+        "size"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/components/schemas/FileKind"
+        },
+        "path": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        }
+      }
+    },
+    "FileKind": {
+      "type": "string",
+      "enum": [
+        "file",
+        "directory",
+        "symlink",
+        "other"
+      ]
+    },
+    "HealthStatus": {
+      "type": "object",
+      "required": [
+        "version",
+        "installation_id",
+        "worker_ready"
+      ],
+      "properties": {
+        "installation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "version": {
+          "type": "string"
+        },
+        "worker_ready": {
+          "type": "boolean"
+        }
+      }
+    },
+    "IsolatedSessionCreated": {
+      "type": "object",
+      "required": [
+        "sandbox",
+        "scope",
+        "operation"
+      ],
+      "properties": {
+        "operation": {
+          "$ref": "#/components/schemas/Operation"
+        },
+        "sandbox": {
+          "$ref": "#/components/schemas/Sandbox"
+        },
+        "scope": {
+          "$ref": "#/components/schemas/SandboxScope"
+        }
+      }
+    },
+    "Isolation": {
+      "type": "string",
+      "enum": [
+        "oci",
+        "gvisor",
+        "kata",
+        "firecracker"
+      ]
+    },
+    "NetworkAction": {
+      "type": "string",
+      "enum": [
+        "deny",
+        "allow"
+      ]
+    },
+    "NetworkPolicy": {
+      "type": "object",
+      "required": [
+        "default_action"
+      ],
+      "properties": {
+        "default_action": {
+          "$ref": "#/components/schemas/NetworkAction"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/NetworkRule"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "NetworkPolicyChanged": {
+      "type": "object",
+      "required": [
+        "policy",
+        "operation"
+      ],
+      "properties": {
+        "operation": {
+          "$ref": "#/components/schemas/Operation"
+        },
+        "policy": {
+          "$ref": "#/components/schemas/NetworkPolicyState"
+        }
+      },
+      "additionalProperties": false
+    },
+    "NetworkPolicyState": {
+      "type": "object",
+      "required": [
+        "sandbox_id",
+        "revision",
+        "policy"
+      ],
+      "properties": {
+        "policy": {
+          "$ref": "#/components/schemas/NetworkPolicy"
+        },
+        "revision": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "sandbox_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "additionalProperties": false
+    },
+    "NetworkRule": {
+      "type": "object",
+      "required": [
+        "destination",
+        "ports",
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "$ref": "#/components/schemas/NetworkAction"
+        },
+        "destination": {
+          "type": "string"
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Operation": {
+      "type": "object",
+      "required": [
+        "id",
+        "resource_id",
+        "state",
+        "created_at"
+      ],
+      "properties": {
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "error": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          ]
+        },
+        "finished_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "resource_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "state": {
+          "$ref": "#/components/schemas/OperationState"
+        }
+      }
+    },
+    "OperationState": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "Placement": {
+      "type": "string",
+      "enum": [
+        "local",
+        "kubernetes"
+      ]
+    },
+    "PublishTemplateVersion": {
+      "type": "object",
+      "required": [
+        "snapshot_id",
+        "definition"
+      ],
+      "properties": {
+        "definition": {
+          "$ref": "#/components/schemas/TemplateSpec"
+        },
+        "expected_current": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ResourceLimits": {
+      "type": "object",
+      "required": [
+        "cpu_millis",
+        "memory_bytes",
+        "pids"
+      ],
+      "properties": {
+        "cpu_millis": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0
+        },
+        "memory_bytes": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "pids": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "ResourceUsage": {
+      "type": "object",
+      "required": [
+        "sampled_at"
+      ],
+      "properties": {
+        "cpu_time_ns": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "minimum": 0
+        },
+        "host_tasks": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "minimum": 0
+        },
+        "memory_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "minimum": 0
+        },
+        "sampled_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "RestoreSnapshot": {
+      "type": "object",
+      "required": [
+        "target"
+      ],
+      "properties": {
+        "target": {
+          "$ref": "#/components/schemas/CreateSandbox"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RestoredExecution": {
+      "type": "object",
+      "required": [
+        "source_execution_id",
+        "execution"
+      ],
+      "properties": {
+        "execution": {
+          "$ref": "#/components/schemas/Execution"
+        },
+        "source_execution_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "RuntimeDiagnostics": {
+      "type": "object",
+      "required": [
+        "sandbox_id",
+        "observed_at"
+      ],
+      "properties": {
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "oom_killed": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "paused": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "running": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "sandbox_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "usage": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/components/schemas/ResourceUsage"
+            }
+          ]
+        },
+        "usage_error": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          ]
+        }
+      }
+    },
+    "RuntimeProfile": {
+      "type": "object",
+      "required": [
+        "id",
+        "placement",
+        "isolation",
+        "availability",
+        "capabilities",
+        "max_resources",
+        "max_ttl_seconds"
+      ],
+      "properties": {
+        "availability": {
+          "$ref": "#/components/schemas/Availability"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Capability"
+          },
+          "uniqueItems": true
+        },
+        "code_languages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/CodeLanguage"
+          },
+          "uniqueItems": true
+        },
+        "id": {
+          "type": "string"
+        },
+        "isolation": {
+          "$ref": "#/components/schemas/Isolation"
+        },
+        "max_resources": {
+          "$ref": "#/components/schemas/ResourceLimits"
+        },
+        "max_ttl_seconds": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "placement": {
+          "$ref": "#/components/schemas/Placement"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "Sandbox": {
+      "type": "object",
+      "required": [
+        "id",
+        "profile",
+        "image",
+        "state",
+        "cleanup",
+        "created_at",
+        "expires_at",
+        "resources",
+        "metadata"
+      ],
+      "properties": {
+        "cleanup": {
+          "$ref": "#/components/schemas/CleanupState"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "desired_state": {
+          "$ref": "#/components/schemas/DesiredState"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "gpu_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "maximum": 16,
+          "minimum": 1
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "image": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "type": "string"
+          }
+        },
+        "observed_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resources": {
+          "$ref": "#/components/schemas/ResourceLimits"
+        },
+        "state": {
+          "$ref": "#/components/schemas/SandboxState"
+        }
+      }
+    },
+    "SandboxBatch": {
+      "type": "object",
+      "required": [
+        "id",
+        "created_at",
+        "expires_at",
+        "members"
+      ],
+      "properties": {
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/SandboxBatchMember"
+          }
+        },
+        "termination_requested_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      }
+    },
+    "SandboxBatchMember": {
+      "type": "object",
+      "required": [
+        "sandbox",
+        "create_operation"
+      ],
+      "properties": {
+        "create_operation": {
+          "$ref": "#/components/schemas/Operation"
+        },
+        "sandbox": {
+          "$ref": "#/components/schemas/Sandbox"
+        },
+        "termination_operation": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/components/schemas/Operation"
+            }
+          ]
+        }
+      }
+    },
+    "SandboxBatchPage": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/SandboxBatch"
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        }
+      }
+    },
+    "SandboxCreated": {
+      "type": "object",
+      "required": [
+        "sandbox",
+        "operation"
+      ],
+      "properties": {
+        "operation": {
+          "$ref": "#/components/schemas/Operation"
+        },
+        "sandbox": {
+          "$ref": "#/components/schemas/Sandbox"
+        }
+      }
+    },
+    "SandboxDiagnostics": {
+      "type": "object",
+      "required": [
+        "sandbox"
+      ],
+      "properties": {
+        "runtime": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/components/schemas/RuntimeDiagnostics"
+            }
+          ]
+        },
+        "sandbox": {
+          "$ref": "#/components/schemas/Sandbox"
+        }
+      }
+    },
+    "SandboxPage": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Sandbox"
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        }
+      }
+    },
+    "SandboxPool": {
+      "type": "object",
+      "required": [
+        "id",
+        "spec",
+        "created_at",
+        "ready",
+        "starting",
+        "collecting",
+        "claimed"
+      ],
+      "properties": {
+        "claimed": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "collecting": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "ready": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0
+        },
+        "refill_error": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          ]
+        },
+        "retired_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "spec": {
+          "$ref": "#/components/schemas/CreateSandboxPool"
+        },
+        "starting": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0
+        }
+      }
+    },
+    "SandboxPoolClaim": {
+      "type": "object",
+      "required": [
+        "pool_id",
+        "claimed_at",
+        "allocation"
+      ],
+      "properties": {
+        "allocation": {
+          "$ref": "#/components/schemas/SandboxCreated"
+        },
+        "claimed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "pool_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "SandboxPoolPage": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/SandboxPool"
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        }
+      }
+    },
+    "SandboxScope": {
+      "type": "object",
+      "required": [
+        "sandbox_id",
+        "root_id",
+        "depth",
+        "envelope",
+        "allocated_to_children",
+        "observed_at"
+      ],
+      "properties": {
+        "allocated_to_children": {
+          "$ref": "#/components/schemas/ResourceLimits"
+        },
+        "child_budget": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/components/schemas/ResourceLimits"
+            }
+          ]
+        },
+        "depth": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0
+        },
+        "envelope": {
+          "$ref": "#/components/schemas/ResourceLimits"
+        },
+        "feature_limit": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/components/schemas/Capability"
+          },
+          "uniqueItems": true
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "parent_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "root_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sandbox_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "SandboxState": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "starting",
+        "running",
+        "pausing",
+        "paused",
+        "resuming",
+        "stopping",
+        "terminated",
+        "failed",
+        "unknown"
+      ]
+    },
+    "Session": {
+      "type": "object",
+      "required": [
+        "execution",
+        "spec"
+      ],
+      "properties": {
+        "execution": {
+          "$ref": "#/components/schemas/Execution"
+        },
+        "spec": {
+          "$ref": "#/components/schemas/SessionSpec"
+        }
+      }
+    },
+    "SessionAction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "data_base64",
+            "kind"
+          ],
+          "properties": {
+            "data_base64": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "write"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "close_input"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "size",
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "resize"
+              ]
+            },
+            "size": {
+              "$ref": "#/components/schemas/TerminalSize"
+            }
+          }
+        }
+      ]
+    },
+    "SessionControl": {
+      "type": "object",
+      "required": [
+        "sequence",
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "$ref": "#/components/schemas/SessionAction"
+        },
+        "sequence": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "SessionControlReceipt": {
+      "type": "object",
+      "required": [
+        "execution_id",
+        "sequence",
+        "state",
+        "observed_at"
+      ],
+      "properties": {
+        "error": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          ]
+        },
+        "execution_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "sequence": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "state": {
+          "$ref": "#/components/schemas/SessionControlState"
+        }
+      }
+    },
+    "SessionControlState": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "applied",
+        "rejected",
+        "unknown"
+      ]
+    },
+    "SessionPage": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Session"
+          }
+        },
+        "next_after": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        }
+      }
+    },
+    "SessionSocketClientMessage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "value",
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "control"
+              ]
+            },
+            "value": {
+              "$ref": "#/components/schemas/SessionControl"
+            }
+          }
+        }
+      ]
+    },
+    "SessionSocketServerMessage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "value",
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "session"
+              ]
+            },
+            "value": {
+              "$ref": "#/components/schemas/Session"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "value",
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "event"
+              ]
+            },
+            "value": {
+              "$ref": "#/components/schemas/ExecutionEvent"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "value",
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "control"
+              ]
+            },
+            "value": {
+              "$ref": "#/components/schemas/SessionControlReceipt"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "value",
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "error"
+              ]
+            },
+            "value": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      ]
+    },
+    "SessionSpec": {
+      "type": "object",
+      "required": [
+        "command"
+      ],
+      "properties": {
+        "command": {
+          "$ref": "#/components/schemas/CommandSpec"
+        },
+        "terminal": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/components/schemas/TerminalSize"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SetNetworkPolicy": {
+      "type": "object",
+      "required": [
+        "expected_revision",
+        "policy"
+      ],
+      "properties": {
+        "expected_revision": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "policy": {
+          "$ref": "#/components/schemas/NetworkPolicy"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Snapshot": {
+      "type": "object",
+      "required": [
+        "id",
+        "source_sandbox_id",
+        "kind",
+        "state",
+        "cleanup",
+        "created_at"
+      ],
+      "properties": {
+        "cleanup": {
+          "$ref": "#/components/schemas/CleanupState"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "error": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          ]
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "kind": {
+          "$ref": "#/components/schemas/SnapshotKind"
+        },
+        "manifest": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/components/schemas/SnapshotManifest"
+            }
+          ]
+        },
+        "observed_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "source_sandbox_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "state": {
+          "$ref": "#/components/schemas/SnapshotState"
+        }
+      }
+    },
+    "SnapshotCreated": {
+      "type": "object",
+      "required": [
+        "snapshot",
+        "operation"
+      ],
+      "properties": {
+        "operation": {
+          "$ref": "#/components/schemas/Operation"
+        },
+        "snapshot": {
+          "$ref": "#/components/schemas/Snapshot"
+        }
+      }
+    },
+    "SnapshotKind": {
+      "type": "string",
+      "enum": [
+        "rootfs",
+        "volumes",
+        "memory_and_disk"
+      ]
+    },
+    "SnapshotManifest": {
+      "type": "object",
+      "required": [
+        "format_version",
+        "id",
+        "source_sandbox_id",
+        "kind",
+        "driver",
+        "architecture",
+        "image_digest",
+        "objects",
+        "runtime_version",
+        "created_at"
+      ],
+      "properties": {
+        "architecture": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "driver": {
+          "type": "string"
+        },
+        "format_version": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "image_digest": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/components/schemas/SnapshotKind"
+        },
+        "objects": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "type": "string"
+          }
+        },
+        "runtime_version": {
+          "type": "string"
+        },
+        "source_sandbox_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "SnapshotPage": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Snapshot"
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        }
+      }
+    },
+    "SnapshotRestored": {
+      "type": "object",
+      "required": [
+        "snapshot_id",
+        "sandbox",
+        "operation",
+        "executions"
+      ],
+      "properties": {
+        "executions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/RestoredExecution"
+          }
+        },
+        "operation": {
+          "$ref": "#/components/schemas/Operation"
+        },
+        "sandbox": {
+          "$ref": "#/components/schemas/Sandbox"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "volumes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/VolumeMount"
+          }
+        }
+      }
+    },
+    "SnapshotState": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "capturing",
+        "ready",
+        "failed",
+        "unknown",
+        "collecting",
+        "collected"
+      ]
+    },
+    "Template": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "created_at",
+        "state",
+        "create_operation"
+      ],
+      "properties": {
+        "create_operation": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "current_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "name": {
+          "type": "string"
+        },
+        "retire_operation": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "state": {
+          "$ref": "#/components/schemas/TemplateState"
+        }
+      }
+    },
+    "TemplateAllocation": {
+      "type": "object",
+      "required": [
+        "template_id",
+        "version_id",
+        "version_sha256",
+        "sandbox",
+        "operation"
+      ],
+      "properties": {
+        "operation": {
+          "$ref": "#/components/schemas/Operation"
+        },
+        "sandbox": {
+          "$ref": "#/components/schemas/Sandbox"
+        },
+        "startup": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/components/schemas/Execution"
+            }
+          ]
+        },
+        "template_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "version_sha256": {
+          "type": "string"
+        }
+      }
+    },
+    "TemplateCreated": {
+      "type": "object",
+      "required": [
+        "template",
+        "operation"
+      ],
+      "properties": {
+        "operation": {
+          "$ref": "#/components/schemas/Operation"
+        },
+        "template": {
+          "$ref": "#/components/schemas/Template"
+        }
+      }
+    },
+    "TemplatePage": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Template"
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        }
+      }
+    },
+    "TemplateSpec": {
+      "type": "object",
+      "required": [
+        "defaults"
+      ],
+      "properties": {
+        "defaults": {
+          "$ref": "#/components/schemas/CreateSandbox"
+        },
+        "startup": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/components/schemas/CommandSpec"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "TemplateState": {
+      "type": "string",
+      "enum": [
+        "active",
+        "retiring",
+        "retired"
+      ]
+    },
+    "TemplateVersion": {
+      "type": "object",
+      "required": [
+        "id",
+        "template_id",
+        "snapshot_id",
+        "definition",
+        "version_sha256",
+        "state",
+        "created_at",
+        "publication_operation"
+      ],
+      "properties": {
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "definition": {
+          "$ref": "#/components/schemas/TemplateSpec"
+        },
+        "error": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          ]
+        },
+        "expected_current": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "publication_operation": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "retire_operation": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "state": {
+          "$ref": "#/components/schemas/TemplateVersionState"
+        },
+        "template_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "version_sha256": {
+          "type": "string"
+        }
+      }
+    },
+    "TemplateVersionCreated": {
+      "type": "object",
+      "required": [
+        "version",
+        "operation"
+      ],
+      "properties": {
+        "operation": {
+          "$ref": "#/components/schemas/Operation"
+        },
+        "version": {
+          "$ref": "#/components/schemas/TemplateVersion"
+        }
+      }
+    },
+    "TemplateVersionPage": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/TemplateVersion"
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        }
+      }
+    },
+    "TemplateVersionState": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "verifying",
+        "ready",
+        "unknown",
+        "retiring",
+        "closed",
+        "legacy_unverified"
+      ]
+    },
+    "TerminalSize": {
+      "type": "object",
+      "required": [
+        "rows",
+        "columns"
+      ],
+      "properties": {
+        "columns": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0
+        },
+        "rows": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "Volume": {
+      "type": "object",
+      "required": [
+        "id",
+        "profile",
+        "capacity_bytes",
+        "state",
+        "cleanup",
+        "created_at"
+      ],
+      "properties": {
+        "capacity_bytes": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        },
+        "cleanup": {
+          "$ref": "#/components/schemas/CleanupState"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/components/schemas/VolumeState"
+        }
+      }
+    },
+    "VolumeMount": {
+      "type": "object",
+      "required": [
+        "volume_id",
+        "mount_name"
+      ],
+      "properties": {
+        "mount_name": {
+          "type": "string"
+        },
+        "read_only": {
+          "type": "boolean"
+        },
+        "volume_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "additionalProperties": false
+    },
+    "VolumePage": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/Volume"
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        }
+      }
+    },
+    "VolumeState": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "provisioning",
+        "ready",
+        "unknown",
+        "deleting",
+        "collected"
+      ]
+    },
+    "WorkspaceDesktop": {
+      "type": "object",
+      "required": [
+        "workspace_id",
+        "sandbox_id",
+        "generation",
+        "transport"
+      ],
+      "properties": {
+        "generation": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 1
+        },
+        "sandbox_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "transport": {
+          "$ref": "#/components/schemas/DesktopTransport"
+        },
+        "workspace_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "WriteFile": {
+      "type": "object",
+      "required": [
+        "path",
+        "data_base64"
+      ],
+      "properties": {
+        "data_base64": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
+  "securitySchemes": {
+    "bearer": {
+      "type": "http",
+      "scheme": "bearer"
+    },
+    "desktopCookie": {
+      "type": "apiKey",
+      "in": "cookie",
+      "name": "goldenhoop_desktop"
+    }
+  },
+  "source": "v0.1.0-beta.3:spec/domain.openapi.json"
+}

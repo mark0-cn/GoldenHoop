@@ -13,108 +13,23 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Set inputs for firecracker-continuation
-      if: ${{ inputs.variant == 'firecracker-continuation' }}
+    - name: Use verified same-run images and checked binaries for the native contracts
+      if: inputs.variant != 'firecracker-prerequisites' && inputs.variant != 'firecracker-desktop'
       shell: bash
-      env:
-        CARGO_BUILD_JOBS: 2
-        CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
-        CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
-        M4_IMAGE: goldenhoop-m4-continuation-rootfs:${{ github.run_id }}-${{ github.run_attempt }}
-        M4_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
-        M4_CGROUP_BUILD: .goldenhoop-cgroup-test-${{ github.run_id }}-${{ github.run_attempt }}.json
       run: |
-        printf '%s=%s\n'  \
-          'CARGO_BUILD_JOBS' "$CARGO_BUILD_JOBS" \
-          'CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS' "$CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS" \
-          'CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS' "$CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS" \
-          'M4_IMAGE' "$M4_IMAGE" \
-          'M4_OWNER' "$M4_OWNER" \
-          'M4_CGROUP_BUILD' "$M4_CGROUP_BUILD" >> "$GITHUB_ENV"
-    - name: Set inputs for firecracker-agent-tasks
-      if: ${{ inputs.variant == 'firecracker-agent-tasks' }}
+        set -euo pipefail
+        : "${CI_GUEST_OWNER:?}" "${CI_GUEST_IMAGE:?}" "${CI_INSPECTOR_IMAGE:?}"
+        printf '%s\n' CARGO_BUILD_JOBS=2 CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true \
+          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true "M4_IMAGE=$CI_GUEST_IMAGE" \
+          "M4_OWNER=$CI_GUEST_OWNER" "M4_BUILDER=$CI_INSPECTOR_IMAGE" \
+          "M4_CGROUP_BUILD=.goldenhoop-cgroup-test-$CI_GUEST_OWNER.json" >> "$GITHUB_ENV"
+    - name: Prepare the dedicated desktop image
+      if: inputs.variant == 'firecracker-desktop'
       shell: bash
-      env:
-        CARGO_BUILD_JOBS: 2
-        CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
-        CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
-        M4_IMAGE: goldenhoop-agent-tasks-guest:${{ github.run_id }}-${{ github.run_attempt }}
-        M4_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
       run: |
-        printf '%s=%s\n'  \
-          'CARGO_BUILD_JOBS' "$CARGO_BUILD_JOBS" \
-          'CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS' "$CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS" \
-          'CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS' "$CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS" \
-          'M4_IMAGE' "$M4_IMAGE" \
-          'M4_OWNER' "$M4_OWNER" >> "$GITHUB_ENV"
-    - name: Set inputs for firecracker-managed-restore
-      if: ${{ inputs.variant == 'firecracker-managed-restore' }}
-      shell: bash
-      env:
-        CARGO_BUILD_JOBS: 2
-        CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
-        CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
-        M4_IMAGE: goldenhoop-m4-managed-restore-rootfs:${{ github.run_id }}-${{ github.run_attempt }}
-        M4_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
-      run: |
-        printf '%s=%s\n'  \
-          'CARGO_BUILD_JOBS' "$CARGO_BUILD_JOBS" \
-          'CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS' "$CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS" \
-          'CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS' "$CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS" \
-          'M4_IMAGE' "$M4_IMAGE" \
-          'M4_OWNER' "$M4_OWNER" >> "$GITHUB_ENV"
-    - name: Set inputs for firecracker-restore-cut
-      if: ${{ inputs.variant == 'firecracker-restore-cut' }}
-      shell: bash
-      env:
-        CARGO_BUILD_JOBS: 2
-        CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
-        CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
-        M4_IMAGE: goldenhoop-m4-restore-cut-rootfs:${{ github.run_id }}-${{ github.run_attempt }}
-        M4_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
-      run: |
-        printf '%s=%s\n'  \
-          'CARGO_BUILD_JOBS' "$CARGO_BUILD_JOBS" \
-          'CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS' "$CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS" \
-          'CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS' "$CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS" \
-          'M4_IMAGE' "$M4_IMAGE" \
-          'M4_OWNER' "$M4_OWNER" >> "$GITHUB_ENV"
-    - name: Set inputs for the public memory and desktop cases
-      if: ${{ inputs.variant == 'firecracker-memory-public' || inputs.variant == 'firecracker-desktop' }}
-      shell: bash
-      env:
-        CARGO_BUILD_JOBS: 2
-        CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
-        CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
-        M4_IMAGE: goldenhoop-${{ inputs.variant }}:${{ github.run_id }}-${{ github.run_attempt }}
-        M4_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
-      run: |
-        printf '%s=%s\n'  \
-          'CARGO_BUILD_JOBS' "$CARGO_BUILD_JOBS" \
-          'CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS' "$CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS" \
-          'CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS' "$CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS" \
-          'M4_IMAGE' "$M4_IMAGE" \
-          'M4_OWNER' "$M4_OWNER" >> "$GITHUB_ENV"
-    - name: Set inputs for firecracker-image-placement
-      if: ${{ inputs.variant == 'firecracker-image-placement' }}
-      shell: bash
-      env:
-        CARGO_BUILD_JOBS: 2
-        CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
-        CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
-        M4_IMAGE: goldenhoop-m4-image-placement-rootfs:${{ github.run_id }}-${{ github.run_attempt }}
-        M4_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}
-        M4_BUILDER: goldenhoop-m4-input-builder:${{ github.run_id }}-${{ github.run_attempt }}
-        M4_CGROUP_BUILD: .goldenhoop-cgroup-test-${{ github.run_id }}-${{ github.run_attempt }}.json
-      run: |
-        printf '%s=%s\n'  \
-          'CARGO_BUILD_JOBS' "$CARGO_BUILD_JOBS" \
-          'CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS' "$CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS" \
-          'CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS' "$CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS" \
-          'M4_IMAGE' "$M4_IMAGE" \
-          'M4_OWNER' "$M4_OWNER" \
-          'M4_BUILDER' "$M4_BUILDER" \
-          'M4_CGROUP_BUILD' "$M4_CGROUP_BUILD" >> "$GITHUB_ENV"
+        printf '%s\n' CARGO_BUILD_JOBS=2 CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true \
+          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true "M4_OWNER=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+          "M4_IMAGE=goldenhoop-firecracker-desktop:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
     - name: Preflight cold desktop installation before building the guest
       id: desktop_install_parents
       if: inputs.variant == 'firecracker-desktop' && fromJSON(inputs.params).installer
@@ -125,6 +40,7 @@ runs:
         sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
           /usr/bin/python3 -IB tests/installer_ci_parent.py
     - uses: ./.github/actions/setup-rust
+      if: contains(fromJSON('["firecracker-prerequisites","firecracker-desktop","firecracker-continuation","firecracker-image-placement"]'), inputs.variant)
       with:
         cache-profile: ${{ inputs.variant == 'firecracker-prerequisites' && 'debug' || 'release' }}
     - name: Build the actual Rust KVM probe
@@ -159,37 +75,11 @@ runs:
         fi
         strace --version
       shell: bash
-    - name: Build the optimized checked Rust API worker CLI manager and supervisor
-      if: ${{ inputs.variant == 'firecracker-continuation' }}
-      run: cargo build --locked --release -p goldenhoop-control -p goldenhoop-cli -p goldenhoop-firecracker
-      shell: bash
-    - name: Build checked API worker CLI driver supervisor and manager
-      if: ${{ inputs.variant == 'firecracker-agent-tasks' }}
-      run: cargo build --locked --release -p goldenhoop-firecracker -p goldenhoop-control -p goldenhoop-cli
-      shell: bash
-    - name: Set up the owned cached guest builder
-      if: ${{ inputs.variant == 'firecracker-agent-tasks' }}
-      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
-    - name: Build identical pinned KVM guest assets
-      if: ${{ inputs.variant == 'firecracker-agent-tasks' }}
-      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
-      with:
-        context: .
-        file: images/agent/Dockerfile
-        target: microvm-rootfs
-        build-args: VALIDATE_WORKSPACE=0
-        load: true
-        tags: ${{ env.M4_IMAGE }}
-        labels: |
-          dev.goldenhoop.task=m4-guest
-          dev.goldenhoop.run=${{ env.M4_OWNER }}
-        cache-from: type=gha,scope=goldenhoop-m4-coldboot-guest-v1
-        cache-to: type=gha,scope=goldenhoop-m4-coldboot-guest-v1,mode=max,timeout=2m,ignore-error=true
     - name: Require independent task cancellation and original live guest recovery
       if: ${{ inputs.variant == 'firecracker-agent-tasks' }}
-      run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --public-contract
-        --agent-task-contract --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --control "$PWD/target/release/goldenhoopd"
-        --cli "$PWD/target/release/goldenhoop" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-agent-tasks.json"
+      run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --shared-upstream "$CI_GUEST_DIR/upstream" --public-contract
+        --agent-task-contract --source-commit "$GITHUB_SHA" --binary "$CI_GUEST_DIR/goldenhoop-firecracker" --control "$CI_GUEST_DIR/goldenhoopd"
+        --cli "$CI_GUEST_DIR/goldenhoop" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-agent-tasks.json"
       shell: bash
     - name: Collect exact owned guest image and confirm absence
       if: ${{ inputs.variant == 'firecracker-agent-tasks' && (always()) }}
@@ -219,26 +109,19 @@ runs:
         fi
         strace --version
       shell: bash
-    - name: Build the optimized checked Rust manager and supervisor
-      if: ${{ contains(fromJSON('["firecracker-managed-restore","firecracker-restore-cut"]'), inputs.variant) }}
-      run: cargo build --locked --release -p goldenhoop-firecracker
+    - name: Build the checked desktop host and browser image
+      if: inputs.variant == 'firecracker-desktop'
       shell: bash
-    - name: Build checked optimized Rust control CLI native driver and supervisor
-      if: ${{ inputs.variant == 'firecracker-memory-public' || inputs.variant == 'firecracker-desktop' }}
-      run: cargo build --locked --release -p goldenhoop-control -p goldenhoop-cli -p goldenhoop-firecracker
-      shell: bash
-    - name: Build the actual Rust guest
-      if: ${{ inputs.variant == 'firecracker-memory-public' || inputs.variant == 'firecracker-desktop' }}
-      env:
-        GUEST_TARGET: ${{ inputs.variant == 'firecracker-desktop' && 'microvm-desktop' || 'microvm-rootfs' }}
-      run: docker build --build-arg VALIDATE_WORKSPACE=0 --target "$GUEST_TARGET" --label dev.goldenhoop.task=m4-guest --label dev.goldenhoop.run="$M4_OWNER"
-        --tag "$M4_IMAGE" --file images/agent/Dockerfile .
-      shell: bash
+      run: |
+        cargo build --locked --release -p goldenhoop-control -p goldenhoop-cli -p goldenhoop-firecracker
+        docker build --build-arg VALIDATE_WORKSPACE=0 --target microvm-desktop \
+          --label dev.goldenhoop.task=m4-guest --label dev.goldenhoop.run="$M4_OWNER" \
+          --tag "$M4_IMAGE" --file images/agent/Dockerfile .
     - name: Require actual public memory capture restore and retained execution recovery
       if: ${{ inputs.variant == 'firecracker-memory-public' }}
-      run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --public-contract
-        --memory-public-contract --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --control "$PWD/target/release/goldenhoopd"
-        --cli "$PWD/target/release/goldenhoop" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-memory-public.json"
+      run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --shared-upstream "$CI_GUEST_DIR/upstream" --public-contract
+        --memory-public-contract --source-commit "$GITHUB_SHA" --binary "$CI_GUEST_DIR/goldenhoop-firecracker" --control "$CI_GUEST_DIR/goldenhoopd"
+        --cli "$CI_GUEST_DIR/goldenhoop" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-memory-public.json"
       shell: bash
     - name: Prepare the loopback browser and Rust SDK for the desktop case
       if: ${{ inputs.variant == 'firecracker-desktop' }}
@@ -347,26 +230,16 @@ runs:
         name: ${{ inputs.variant }}
         path: evidence/*.json
         if-no-files-found: error
-    - name: Build the optimized checked Rust API worker CLI manager and supervisor
-      if: ${{ inputs.variant == 'firecracker-image-placement' }}
-      run: cargo build --locked --release -p goldenhoop-control -p goldenhoop-cli -p goldenhoop-firecracker -p goldenhoop-images
-      shell: bash
     - name: Build the exact explicitly ignored owned cgroup contract
       if: ${{ contains(fromJSON('["firecracker-continuation","firecracker-image-placement"]'), inputs.variant) }}
       run: python -B tests/firecracker_cgroup_contract.py --build-output "$PWD/$M4_CGROUP_BUILD" --owner "$M4_OWNER" --root-recovery-contract
       shell: bash
-    - name: Build the actual Rust guest components
-      if: ${{ contains(fromJSON('["firecracker-continuation","firecracker-managed-restore","firecracker-restore-cut","firecracker-image-placement"]'),
-        inputs.variant) }}
-      run: docker build --build-arg VALIDATE_WORKSPACE=0 --target microvm-rootfs --label dev.goldenhoop.task=m4-guest --label dev.goldenhoop.run="$M4_OWNER"
-        --tag "$M4_IMAGE" --file images/agent/Dockerfile .
-      shell: bash
     - name: Require actual fresh-VMM continuation plus retained managed capture64
       if: ${{ inputs.variant == 'firecracker-continuation' }}
-      run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --continuation-contract
+      run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --shared-upstream "$CI_GUEST_DIR/upstream" --continuation-contract
         --managed-checkpoint-contract --checkpoint-contract --guest-authority-contract --guest-barrier-contract --driver-contract --public-contract
         --manager-recovery-contract --metadata-recovery-contract --cgroup-test-manifest "$PWD/$M4_CGROUP_BUILD" --root-recovery-contract --source-commit
-        "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --control "$PWD/target/release/goldenhoopd" --cli "$PWD/target/release/goldenhoop"
+        "$GITHUB_SHA" --binary "$CI_GUEST_DIR/goldenhoop-firecracker" --control "$CI_GUEST_DIR/goldenhoopd" --cli "$CI_GUEST_DIR/goldenhoop"
         --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-continuation.json"
       shell: bash
     - name: Collect the exact owned test image and positively observe absence
@@ -398,13 +271,13 @@ runs:
         if-no-files-found: error
     - name: Require actual targeted manager restoration and owned crash recovery
       if: ${{ inputs.variant == 'firecracker-managed-restore' }}
-      run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --managed-restore-contract
-        --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-managed-restore.json"
+      run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --shared-upstream "$CI_GUEST_DIR/upstream" --managed-restore-contract
+        --source-commit "$GITHUB_SHA" --binary "$CI_GUEST_DIR/goldenhoop-firecracker" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-managed-restore.json"
       shell: bash
     - name: Require actual unacknowledged launch cut and original native collector proof
       if: ${{ inputs.variant == 'firecracker-restore-cut' }}
-      run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --managed-restore-cut-contract
-        --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-restore-cut.json"
+      run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --shared-upstream "$CI_GUEST_DIR/upstream" --managed-restore-cut-contract
+        --source-commit "$GITHUB_SHA" --binary "$CI_GUEST_DIR/goldenhoop-firecracker" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-restore-cut.json"
       shell: bash
     - name: Collect the exact owned test image and positively observe absence
       if: ${{ contains(fromJSON('["firecracker-managed-restore","firecracker-restore-cut"]'), inputs.variant) && (always()) }}
@@ -435,17 +308,12 @@ runs:
     - name: Install actual gVisor for prepared image conversion
       if: ${{ inputs.variant == 'firecracker-image-placement' }}
       uses: ./.github/actions/setup-runsc
-    - name: Build the pinned static converter
-      if: ${{ inputs.variant == 'firecracker-image-placement' }}
-      run: docker build --build-arg VALIDATE_WORKSPACE=0 --target image-builder --label dev.goldenhoop.task=m4-image-builder-fixture --label dev.goldenhoop.owner="$M4_OWNER"
-        --tag "$M4_BUILDER" --file images/agent/Dockerfile .
-      shell: bash
     - name: Require actual two-image public placement and recovery plus retained root47
       if: ${{ inputs.variant == 'firecracker-image-placement' }}
-      run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --prepared-image-placement
-        --images-binary "$PWD/target/release/goldenhoop-images" --builder-image "$M4_BUILDER" --builder-owner "$M4_OWNER" --driver-contract --public-contract
+      run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --shared-upstream "$CI_GUEST_DIR/upstream" --prepared-image-placement
+        --images-binary "$CI_GUEST_DIR/goldenhoop-images" --builder-image "$M4_BUILDER" --builder-owner "$M4_OWNER" --driver-contract --public-contract
         --manager-recovery-contract --metadata-recovery-contract --cgroup-test-manifest "$PWD/$M4_CGROUP_BUILD" --root-recovery-contract --source-commit
-        "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --control "$PWD/target/release/goldenhoopd" --cli "$PWD/target/release/goldenhoop"
+        "$GITHUB_SHA" --binary "$CI_GUEST_DIR/goldenhoop-firecracker" --control "$CI_GUEST_DIR/goldenhoopd" --cli "$CI_GUEST_DIR/goldenhoop"
         --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-image-placement.json"
       shell: bash
     - name: Collect the exact owned test image and positively observe absence

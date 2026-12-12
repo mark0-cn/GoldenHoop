@@ -33,6 +33,7 @@ mod network_policy;
 mod nodes;
 mod observability;
 mod pools;
+mod quota;
 mod security;
 mod sessions;
 mod snapshots;
@@ -125,6 +126,12 @@ pub fn router_with_desktop_mode(
         .route("/readyz", get(observability::ready))
         .route("/metrics", get(observability::metrics))
         .route("/v1/host-resources", get(console::resources))
+        .route(
+            "/v1/quota",
+            get(quota::read)
+                .put(quota::update)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
         .route("/v1/nodes", get(nodes::list))
         .route("/v1/api-keys", post(security::issue))
         .route(
@@ -275,6 +282,10 @@ pub fn router_with_desktop_mode(
         .route("/v1/code-runs/{id}", get(contexts::run))
         .route("/v1/code-runs/{id}/cancel", post(contexts::cancel))
         .fallback(not_found)
+        .layer(middleware::from_fn_with_state(
+            crate::telemetry::Exporter::new("goldenhoop-api")?,
+            crate::telemetry::record,
+        ))
         .layer(DefaultBodyLimit::max(24 * 1024 * 1024))
         .layer(ConcurrencyLimitLayer::new(64))
         .layer(middleware::from_fn_with_state(
@@ -338,6 +349,8 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         observability::ready,
         observability::metrics,
         console::resources,
+        quota::read,
+        quota::update,
         nodes::list,
         health,
         profiles,
@@ -361,7 +374,78 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         events,
         preview,
         write_file,
-        read_file
+        read_file,
+        security::issue,
+        security::inspect,
+        security::revoke,
+        security::audit,
+        credentials::list,
+        credentials::public_ca,
+        credentials::inspect,
+        credentials::put,
+        credentials::revoke,
+        templates::list,
+        templates::create,
+        templates::inspect,
+        templates::retire,
+        templates::versions,
+        templates::publish,
+        templates::version,
+        templates::retire_version,
+        batches::list,
+        batches::create,
+        batches::inspect,
+        batches::terminate,
+        pools::list,
+        pools::create,
+        pools::inspect,
+        pools::retire,
+        pools::claim,
+        volumes::list,
+        volumes::create,
+        volumes::inspect,
+        volumes::delete,
+        template_allocations::create,
+        template_allocations::inspect,
+        isolated::list,
+        isolated::create,
+        isolated::scope,
+        pause,
+        resume,
+        diagnostics,
+        network_policy::get_policy,
+        network_policy::set_policy,
+        snapshots::create,
+        snapshots::list,
+        snapshots::restore,
+        snapshots::restoration,
+        snapshots::inspect,
+        snapshots::delete,
+        cancel,
+        remove_file,
+        list_files,
+        create_artifact,
+        list_artifacts,
+        artifact,
+        delete_artifact,
+        artifact_content,
+        sessions::create,
+        sessions::list,
+        sessions::get_session,
+        sessions::cancel_session,
+        sessions::session_events,
+        sessions::control,
+        sessions::control_status,
+        sessions::socket,
+        contexts::create,
+        contexts::list,
+        contexts::inspect,
+        contexts::close,
+        contexts::runs,
+        contexts::start,
+        contexts::events,
+        contexts::run,
+        contexts::cancel,
     ))]
     struct Lifecycle;
 
@@ -369,7 +453,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     spec.merge(Lifecycle::openapi());
     spec.info.title = "GoldenHoop API".into();
     spec.info.description = Some(
-        "Core authenticated sandbox lifecycle. See the HTTP reference for optional features."
+        "Authenticated sandbox API. Optional operations depend on the configured backend and permissions."
             .into(),
     );
     let components = spec.components.as_mut().expect("domain models");
@@ -387,6 +471,17 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         "bearer",
         std::iter::empty::<String>(),
     )]);
+    spec.extensions.get_or_insert_with(Default::default).insert(
+        "x-goldenhoop-desktop".into(),
+        serde_json::json!({
+            "ttl_seconds": DESKTOP_TTL_SECONDS,
+            "service_seconds": DESKTOP_SERVICE_SECONDS,
+            "snapshot_reserve_seconds": DESKTOP_SNAPSHOT_RESERVE_SECONDS,
+            "min_idle_seconds": DESKTOP_MIN_IDLE_SECONDS,
+            "max_idle_seconds": DESKTOP_MAX_IDLE_SECONDS,
+            "min_retention_seconds": DESKTOP_MIN_RETENTION_SECONDS,
+        }),
+    );
     spec
 }
 
@@ -473,6 +568,7 @@ async fn create_sandbox(
     {
         return Ok((StatusCode::ACCEPTED, Json(app.store.created(id).await?)));
     }
+    validate_desktop_policy(&request)?;
     let profile = profile(app, &request.profile, None).await?;
     Ok((
         StatusCode::ACCEPTED,
@@ -574,6 +670,12 @@ async fn change_state(
         Json(app.store.set_desired(id, desired, key).await?),
     ))
 }
+#[utoipa::path(
+    post, path = "/v1/sandboxes/{id}/pause", operation_id = "pause", tag = "optional",
+    params(("id" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = Operation),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 async fn pause(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -581,6 +683,12 @@ async fn pause(
 ) -> Result<(StatusCode, Json<Operation>), HttpError> {
     change_state(&app, id, DesiredState::Paused, headers).await
 }
+#[utoipa::path(
+    post, path = "/v1/sandboxes/{id}/resume", operation_id = "resume", tag = "optional",
+    params(("id" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = Operation),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 async fn resume(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -647,6 +755,12 @@ async fn execution(
 ) -> Result<Json<Execution>, HttpError> {
     Ok(Json(app.store.public_execution(id).await?))
 }
+#[utoipa::path(
+    post, path = "/v1/executions/{id}/cancel", operation_id = "cancel", tag = "optional",
+    params(("id" = Uuid, Path)),
+    responses((status = 202, description = "Accepted for processing", body = Execution),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 async fn cancel(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -797,6 +911,12 @@ async fn file_call(
     .await
 }
 
+#[utoipa::path(
+    get, path = "/v1/sandboxes/{id}/diagnostics", operation_id = "diagnostics", tag = "optional",
+    params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Current result", body = SandboxDiagnostics),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 async fn diagnostics(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -862,6 +982,7 @@ async fn worker_call<T: serde::de::DeserializeOwned>(
                 .map_err(|_| ApiError::new(ErrorCode::Internal, "invalid internal route"))?,
         )
         .bearer_auth(&worker.token)
+        .headers(crate::telemetry::child_headers())
         .json(request)
         .send()
         .await
@@ -895,6 +1016,13 @@ async fn worker_call<T: serde::de::DeserializeOwned>(
     })
 }
 
+#[utoipa::path(
+    post, path = "/v1/sandboxes/{id}/artifacts", operation_id = "createArtifact", tag = "optional",
+    request_body = CreateArtifact,
+    params(("id" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = ArtifactCreated),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 async fn create_artifact(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -924,6 +1052,12 @@ async fn create_artifact(
         Json(app.store.create_artifact(id, &request, key).await?),
     ))
 }
+#[utoipa::path(
+    get, path = "/v1/artifacts/{id}", operation_id = "artifact", tag = "optional",
+    params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Current result", body = Artifact),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 async fn artifact(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -937,6 +1071,12 @@ struct ArtifactQuery {
     after: Option<Uuid>,
     limit: Option<u32>,
 }
+#[utoipa::path(
+    get, path = "/v1/artifacts", operation_id = "listArtifacts", tag = "optional",
+    params(("sandbox_id" = Option<Uuid>, Query), ("after" = Option<Uuid>, Query), ("limit" = Option<u32>, Query)),
+    responses((status = 200, description = "Current result", body = ArtifactPage),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 async fn list_artifacts(
     State(app): State<AppState>,
     ApiQuery(query): ApiQuery<ArtifactQuery>,
@@ -947,6 +1087,12 @@ async fn list_artifacts(
             .await?,
     ))
 }
+#[utoipa::path(
+    delete, path = "/v1/artifacts/{id}", operation_id = "deleteArtifact", tag = "optional",
+    params(("id" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = Operation),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 async fn delete_artifact(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -961,6 +1107,12 @@ async fn delete_artifact(
         ),
     ))
 }
+#[utoipa::path(
+    get, path = "/v1/artifacts/{id}/content", operation_id = "artifactContent", tag = "optional",
+    params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Current result", body = Vec<u8>, content_type = "application/octet-stream"),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 async fn artifact_content(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -1084,6 +1236,12 @@ async fn read_file(
 struct PathQuery {
     path: String,
 }
+#[utoipa::path(
+    delete, path = "/v1/sandboxes/{id}/files", operation_id = "removeFile", tag = "optional",
+    params(("id" = Uuid, Path), ("path" = String, Query)),
+    responses((status = 204, description = "Removed"),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 async fn remove_file(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -1094,6 +1252,12 @@ async fn remove_file(
         _ => Err(ApiError::new(ErrorCode::Internal, "unexpected file response").into()),
     }
 }
+#[utoipa::path(
+    get, path = "/v1/sandboxes/{id}/directories", operation_id = "listFiles", tag = "optional",
+    params(("id" = Uuid, Path), ("path" = String, Query)),
+    responses((status = 200, description = "Current result", body = [FileInfo]),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 async fn list_files(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,

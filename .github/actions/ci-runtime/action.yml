@@ -135,7 +135,7 @@ runs:
       with:
         cache-profile: debug
     - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-      if: ${{ contains(fromJSON('["agent-contract","storage-contract-api-s3"]'), inputs.variant) }}
+      if: ${{ contains(fromJSON('["agent-contract","storage-contract-api-s3","storage-contract-postgres-s3-recovery"]'), inputs.variant) }}
       with:
         python-version: '3.11'
     - run: python -m pip install httpx==0.28.1
@@ -369,104 +369,104 @@ runs:
         name: network-prerequisites
         path: evidence/
     - name: Verify guarded source, DNS, destination binding and owned worker collection
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && fromJSON(inputs.params).section == 'policy'
         }}
       run: python3 -B tests/guarded_bootstrap_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --binary target/debug/examples/network_allocation
         --worker-binary target/debug/goldenhoopd --work-dir .test-work --output evidence/guarded-bootstrap-${{ fromJSON(inputs.options).runtime
         }}.json
       shell: bash
     - name: Verify collection after actual process exit before trusted-agent start
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && fromJSON(inputs.params).section == 'policy'
         }}
       run: python3 -B tests/guarded_bootstrap_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --mode prepared-exit --binary target/debug/examples/network_allocation
         --worker-binary target/debug/goldenhoopd --work-dir .test-work --output evidence/guarded-prepared-exit-${{ fromJSON(inputs.options).runtime
         }}.json
       shell: bash
     - name: Verify exact DNS recovery after controller replacement and occupied-port refusal
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && fromJSON(inputs.params).section == 'policy'
         }}
       run: python3 -B tests/dns_recovery_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --binary target/debug/examples/network_allocation
         --worker-binary target/debug/goldenhoopd --readback-binary target/debug/examples/quarantine_readback --work-dir .test-work --output evidence/dns-recovery-${{
         fromJSON(inputs.options).runtime }}.json
       shell: bash
     - name: Verify full protected policy readback, renewal, tightening and expiry
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && fromJSON(inputs.params).section == 'policy'
         }}
       run: python3 -B tests/effective_policy_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --binary target/debug/examples/network_allocation
         --worker-binary target/debug/goldenhoopd --readback-binary target/debug/examples/quarantine_readback --work-dir .test-work --output evidence/effective-policy-${{
         fromJSON(inputs.options).runtime }}.json
       shell: bash
     - name: Verify worker-held policies, Ready gating, renewal and crash recovery
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && fromJSON(inputs.params).section == 'policy'
         }}
       run: python3 -B tests/worker_network_policy_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --binary target/debug/examples/network_allocation
         --worker-binary target/debug/goldenhoopd --policy-binary target/debug/examples/network_policy --work-dir .test-work --output evidence/worker-network-policy-${{
         fromJSON(inputs.options).runtime }}.json
       shell: bash
     - name: Verify public policy API, Rust SDK, native acknowledgement and paused replay
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && fromJSON(inputs.params).section == 'policy'
         }}
       run: python3 -B tests/public_network_policy_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --binary target/debug/examples/network_allocation
         --worker-binary target/debug/goldenhoopd --policy-binary target/debug/examples/network_policy --cli-binary target/debug/goldenhoop --work-dir
         .test-work --output evidence/public-network-policy-${{ fromJSON(inputs.options).runtime }}.json
       shell: bash
     - name: Verify public protected creation, actual availability and five-level policy recovery
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).credential_only) }}
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && fromJSON(inputs.params).section != 'packets' && !fromJSON(inputs.params).credential_only }}
       run: python3 -B tests/public_network_create_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --binary target/debug/goldenhoopd
         --cli target/debug/goldenhoop --work-dir .test-work --output evidence/public-network-create-${{ fromJSON(inputs.options).runtime }}.json
       shell: bash
     - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only) }}
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && fromJSON(inputs.params).section != 'packets' && !fromJSON(inputs.params).creation_only }}
       with:
         python-version: '3.11'
     - name: Install the credential SDK test dependency
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only) }}
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && fromJSON(inputs.params).section != 'packets' && !fromJSON(inputs.params).creation_only }}
       run: python -m pip install httpx==0.28.1
       shell: bash
     - name: Verify production HTTP TLS credentials audit rotation and native collection
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only) }}
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && fromJSON(inputs.params).section != 'packets' && !fromJSON(inputs.params).creation_only }}
       run: python -B tests/credential_broker_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --binary target/debug/goldenhoopd --cli
         target/debug/goldenhoop --sdk-binary target/debug/examples/credential_contract --work-dir .test-work --output evidence/credential-broker-${{
         fromJSON(inputs.options).runtime }}.json
       shell: bash
     - name: Verify the IPv4 routed-filter mechanism and scoped collection
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (fromJSON(inputs.params).section == 'packets')
         }}
       run: python3 -B tests/network_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --receiver-publication routed --ci-host-diagnostics
         --output evidence/network-ipv4-${{ fromJSON(inputs.options).runtime }}.json
       shell: bash
     - name: Verify workload DNS interception, grants, source expiry and controller loss
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (fromJSON(inputs.params).section == 'packets')
         }}
       run: python3 -B tests/frontend_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --receiver-publication routed --resolver-path
         owned --ci-host-diagnostics --output evidence/egress-${{ fromJSON(inputs.options).runtime }}.json
       shell: bash
     - name: Verify Docker embedded resolver compatibility on runc
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (fromJSON(inputs.params).section == 'packets'
         && fromJSON(inputs.options).runtime == 'runc') }}
       run: python3 -B tests/frontend_contract.py --runtime runc --receiver-publication routed --resolver-path embedded --ci-host-diagnostics --output
         evidence/egress-embedded-runc.json
       shell: bash
     - name: Verify immutable Ethernet isolation and raw-frame controls
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (fromJSON(inputs.params).section == 'packets')
         }}
       run: python3 -B tests/ethernet_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --receiver-publication routed --resolver-path
         owned --ci-host-diagnostics --output evidence/ethernet-${{ fromJSON(inputs.options).runtime }}.json
       shell: bash
     - name: Verify actual dual-stack packet grants and DNS interception
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (fromJSON(inputs.params).section == 'packets')
         }}
       run: python3 -B tests/ipv6_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --receiver-publication routed --ci-host-diagnostics
         --output evidence/ipv6-${{ fromJSON(inputs.options).runtime }}.json
       shell: bash
     - name: Verify endpoint source binding and ARP/neighbor integrity
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (fromJSON(inputs.params).section == 'packets')
         }}
       run: python3 -B tests/source_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --receiver-publication routed --ci-host-diagnostics
         --output evidence/source-${{ fromJSON(inputs.options).runtime }}.json
       shell: bash
     - name: Verify protected destinations before and after translation and DNS grants
-      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (!fromJSON(inputs.params).creation_only && !fromJSON(inputs.params).credential_only)
+      if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (fromJSON(inputs.params).section == 'packets')
         }}
       run: python3 -B tests/destination_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --receiver-publication routed --ci-host-diagnostics
         --output evidence/destination-${{ fromJSON(inputs.options).runtime }}.json
@@ -497,8 +497,9 @@ runs:
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       if: ${{ inputs.variant == 'network-contract-routed-ipv4' && (always()) }}
       with:
-        name: network-ipv4-${{ fromJSON(inputs.options).runtime }}
+        name: network-${{ fromJSON(inputs.params).section == 'packets' && 'packets' || 'ipv4' }}-${{ fromJSON(inputs.options).runtime }}
         path: evidence/
+        if-no-files-found: error
     - name: Collect the disposable host controller image
       if: always() && inputs.variant == 'network-contract-host-netfilter'
       shell: bash
@@ -580,7 +581,8 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        cargo build --locked -p goldenhoop-control --features postgres-metadata --bin goldenhoopd
+        cargo build --locked -p goldenhoop-control --features postgres-metadata --bin goldenhoopd -p goldenhoop-cli --bin goldenhoop
+        python -m pip install ./sdk/python
         docker pull postgres:17-bookworm
         docker pull rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
         agent="goldenhoop-storage-agent:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -593,12 +595,31 @@ runs:
       run: python3 -B tests/postgres_metadata_contract.py --binary target/debug/goldenhoopd --work-dir .test-work --image debian:bookworm-slim
         --agent-image "$TEST_AGENT" --recovery
       shell: bash
+    - name: Exercise the release backup CLI against two PostgreSQL stores and RustFS
+      if: inputs.variant == 'storage-contract-postgres-s3-recovery'
+      shell: bash
+      run: |
+        set -euo pipefail
+        tools=$(mktemp -d "$RUNNER_TEMP/gh-backup-tools.XXXXXXXX")
+        trap 'rm -f -- "$tools"/{psql,pg_dump,pg_restore}; rmdir -- "$tools"' EXIT
+        pg=/usr/lib/postgresql/17/bin
+        if [[ -x $pg/psql && -x $pg/pg_dump && -x $pg/pg_restore ]]; then
+          export PATH="$pg:$PATH"
+        else
+          for tool in psql pg_dump pg_restore; do
+            install -m 0755 scripts/ci_postgres_client.sh "$tools/$tool"
+          done
+          export PATH="$tools:$PATH"
+        fi
+        TMPDIR="$tools" python3 -B tests/backup_contract.py --cli target/debug/goldenhoop
     - name: Verify cleanup of the recovery fixture
       if: ${{ inputs.variant == 'storage-contract-postgres-s3-recovery' && (always()) }}
       run: |
         set -euo pipefail
         test -z "$(docker ps -aq --filter label=dev.goldenhoop.installation)"
         test -z "$(docker ps -aq --filter label=dev.goldenhoop.test-postgres)"
+        test -z "$(docker ps -aq --filter label=dev.goldenhoop.backup-client)"
+        test -z "$(docker ps -aq --filter label=dev.goldenhoop.backup-drill)"
         test -z "$(docker volume ls -q --filter label=dev.goldenhoop.installation)"
         if [[ -n "${TEST_AGENT_TAG:-}" ]]; then
           [[ "$(docker image inspect --format '{{index .Config.Labels "dev.goldenhoop.test"}}' "$TEST_AGENT_TAG")" == "$TEST_AGENT_TAG" ]]

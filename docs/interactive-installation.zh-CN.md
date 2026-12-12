@@ -2,6 +2,8 @@
 
 [English](interactive-installation.md)
 
+提供独立 Rust 向导的版本也可以下载 `goldenhoop-install-linux-amd64`。核对同版 `SHA256SUMS` 后，执行 `chmod +x goldenhoop-install-linux-amd64` 和 `sudo ./goldenhoop-install-linux-amd64`。它内嵌同版安装脚本，和 Shell 入口共用菜单及主机依赖。选 **13** 调整实例配额，选 **14** [管理备份与恢复演练](operations.zh-CN.md)。
+
 主菜单包含 **12 · Agent 工具** 时，可以从这里生成 MCP 配置、准备模板、导入离线镜像或为桌面授权联网。操作步骤见 [Agent 工作区指南](agent-workspaces.zh-CN.md)。
 
 安装向导在 Linux x86-64 主机上运行。已有服务地址和令牌时，可从 Windows 或其他客户端直接接入。[客户端接入指南](clients.zh-CN.md)

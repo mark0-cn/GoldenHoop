@@ -99,9 +99,11 @@ PY
     )
     require_image "$CI_GUEST_IMAGE" dev.goldenhoop.run m4-guest
     require_image "$CI_INSPECTOR_IMAGE" dev.goldenhoop.owner m4-image-builder-fixture
-    install -d target/release
+    # A partial rust-cache restore prunes target/ before the cgroup tests
+    # compile. Keep the verified executables in their own per-job directory.
     for bin in goldenhoop-firecracker goldenhoopd goldenhoop goldenhoop-images; do
-      install -m 0755 "$CI_GUEST_DIR/$bin" "target/release/$bin"
+      [[ -f "$CI_GUEST_DIR/$bin" && ! -L "$CI_GUEST_DIR/$bin" ]]
+      chmod 0555 "$CI_GUEST_DIR/$bin"
     done
     ;;
   clean)

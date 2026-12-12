@@ -42,8 +42,9 @@ impl Client {
             idle_seconds,
             retention_seconds,
         } = options;
-        if idle_seconds.is_some_and(|v| !(30..1200).contains(&v))
-            || retention_seconds.is_some_and(|v| v < 3600)
+        if idle_seconds
+            .is_some_and(|v| !(DESKTOP_MIN_IDLE_SECONDS..=DESKTOP_MAX_IDLE_SECONDS).contains(&v))
+            || retention_seconds.is_some_and(|v| v < DESKTOP_MIN_RETENTION_SECONDS)
         {
             return Err(Error::Protocol(
                 "invalid desktop idle or retention interval",
@@ -60,7 +61,7 @@ impl Client {
             ));
         }
         let mut spec = CreateSandbox::new("local-firecracker", image);
-        spec.ttl_seconds = 1200;
+        spec.ttl_seconds = DESKTOP_TTL_SECONDS;
         if size != DesktopSize::default() {
             spec.metadata
                 .insert("desktop.size".into(), size.arguments()[2].into());
@@ -98,7 +99,12 @@ impl Client {
             other => return other,
         }
         let service = self
-            .start_sized_desktop_service(sid, 1140, &format!("desktop-start-{sid}"), size)
+            .start_sized_desktop_service(
+                sid,
+                DESKTOP_SERVICE_SECONDS,
+                &format!("desktop-start-{sid}"),
+                size,
+            )
             .await?;
         let observe = async {
             loop {

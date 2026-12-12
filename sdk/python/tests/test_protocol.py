@@ -24,6 +24,35 @@ def frame(eid, sequence, kind, data):
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_lost_admission_keeps_one_key_and_observe_does_not_resubmit(self):
+        from goldenhoop import UncertainRequest
+        sid, eid = str(uuid4()), str(uuid4())
+        keys = []
+
+        def handler(request):
+            if request.method == "POST":
+                keys.append(request.headers["idempotency-key"])
+                if len(keys) <= 3:
+                    raise httpx.ReadError("reply dropped")
+                return httpx.Response(202, json=execution(sid, eid))
+            self.assertEqual(request.url.path, f"/v1/executions/{eid}/events")
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  content=frame(eid, 1, "completed", execution(sid, eid, True)))
+
+        with Client("http://127.0.0.1", TOKEN) as client:
+            client._http.close()
+            client._http = httpx.Client(base_url="http://127.0.0.1/", transport=httpx.MockTransport(handler))
+            command = Command(["true"])
+            with self.assertRaises(UncertainRequest) as error:
+                client.run(sid, command)
+            key = error.exception.idempotency_key
+            self.assertEqual(client.start(sid, command, key)["id"], eid)
+            with self.assertRaises(WaitTimeout) as timeout:
+                client.observe(sid, eid, timeout=0)
+            self.assertEqual(timeout.exception.identity, eid)
+            self.assertEqual(client.observe(sid, eid).execution["state"], "succeeded")
+            self.assertEqual(keys, [key] * 4)
+
     def test_gpu_create_refuses_cpu_only_or_mismatched_receipts(self):
         sid = str(uuid4())
         seen = []
@@ -160,6 +189,19 @@ class AsyncProtocolTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ObservationError) as failure:
                 await client.run(sid, Command(["true"]))
             self.assertEqual(failure.exception.execution_id, eid)
+
+    async def test_async_observation_can_restart_after_timeout(self):
+        sid, eid = str(uuid4()), str(uuid4())
+        def handler(request):
+            self.assertEqual(request.method, "GET")
+            return httpx.Response(200, headers={"content-type":"text/event-stream"},
+                                  content=frame(eid, 1, "completed", execution(sid, eid, True)))
+        async with AsyncClient("http://127.0.0.1", TOKEN) as client:
+            await client._http.aclose()
+            client._http = httpx.AsyncClient(base_url="http://127.0.0.1/", transport=httpx.MockTransport(handler))
+            with self.assertRaises(WaitTimeout):
+                await client.observe(sid, eid, timeout=0)
+            self.assertEqual((await client.observe(sid, eid)).execution["id"], eid)
 
     async def test_async_wait_deadline_bounds_stalled_http(self):
         eid = str(uuid4())

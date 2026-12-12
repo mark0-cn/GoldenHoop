@@ -23,6 +23,8 @@
 
 ## 部署
 
+[调整实例配额、备份存储并定期演练恢复](operations.zh-CN.md)。
+
 从[运行时选型](choose-runtime.zh-CN.md)开始，选择单机 Docker、原生 Firecracker 或 Kubernetes。
 在 Kubernetes 上部署时，直接看[安装指南](kubernetes-installation.zh-CN.md)：gVisor 和 Kata 用 RuntimeClass，原生 Firecracker 需要 KVM 节点池。[运行时能力和测试平台（英文）](runtime-capabilities.md)列出了可选能力的适用条件。
 

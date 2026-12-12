@@ -6,6 +6,51 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+/// Desktop creation reserves one minute for startup and another for snapshot admission.
+pub const DESKTOP_TTL_SECONDS: u64 = 1_200;
+pub const DESKTOP_SERVICE_SECONDS: u64 = DESKTOP_TTL_SECONDS - 60;
+pub const DESKTOP_SNAPSHOT_RESERVE_SECONDS: u64 = 60;
+pub const DESKTOP_MIN_IDLE_SECONDS: u32 = 30;
+pub const DESKTOP_MAX_IDLE_SECONDS: u32 =
+    (DESKTOP_SERVICE_SECONDS - DESKTOP_SNAPSHOT_RESERVE_SECONDS) as u32;
+pub const DESKTOP_MIN_RETENTION_SECONDS: u32 = 3_600;
+
+/// Validate opt-in desktop policy on new requests. Existing admissions remain replayable.
+pub fn validate_desktop_policy(spec: &crate::CreateSandbox) -> Result<(), crate::ApiError> {
+    if spec.metadata.get("desktop.policy").map(String::as_str) != Some("v1") {
+        return Ok(());
+    }
+    if let Some(value) = spec.metadata.get("desktop.idle_seconds") {
+        let available = spec.ttl_seconds.saturating_sub(
+            DESKTOP_TTL_SECONDS - DESKTOP_SERVICE_SECONDS + DESKTOP_SNAPSHOT_RESERVE_SECONDS,
+        );
+        if !value.parse::<u32>().is_ok_and(|idle| {
+            (DESKTOP_MIN_IDLE_SECONDS..=DESKTOP_MAX_IDLE_SECONDS).contains(&idle)
+                && u64::from(idle) <= available
+        }) {
+            return Err(crate::ApiError::new(
+                crate::ErrorCode::InvalidRequest,
+                "desktop idle time must leave time for startup and snapshot admission",
+            ));
+        }
+    }
+    if spec
+        .metadata
+        .get("desktop.retention_seconds")
+        .is_some_and(|value| {
+            !value
+                .parse::<u32>()
+                .is_ok_and(|keep| keep >= DESKTOP_MIN_RETENTION_SECONDS)
+        })
+    {
+        return Err(crate::ApiError::new(
+            crate::ErrorCode::InvalidRequest,
+            "desktop retention must be at least one hour",
+        ));
+    }
+    Ok(())
+}
+
 /// The workspace's current desktop binding. Re-read it after restoring a workspace;
 /// a client holding the previous generation must not control the replacement sandbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -78,5 +123,29 @@ impl WorkspaceDesktop {
             "/v1/workspaces/{}/desktop/{}/socket",
             self.workspace_id, self.generation
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_window_reserves_time_for_both_startup_and_checkpoint() {
+        let mut spec = crate::CreateSandbox::new("local-firecracker", "desktop");
+        spec.metadata.insert("desktop.policy".into(), "v1".into());
+        for (idle, ttl, valid) in [
+            (29, 1200, false),
+            (30, 150, true),
+            (30, 149, false),
+            (1080, 1200, true),
+            (1081, 1200, false),
+            (1199, 1200, false),
+        ] {
+            spec.ttl_seconds = ttl;
+            spec.metadata
+                .insert("desktop.idle_seconds".into(), idle.to_string());
+            assert_eq!(validate_desktop_policy(&spec).is_ok(), valid);
+        }
     }
 }

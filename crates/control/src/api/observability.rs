@@ -1,5 +1,6 @@
 use std::{fmt::Write, sync::Mutex, time::Duration};
 
+use crate::worker::metrics::{Histogram, Sample};
 use axum::{
     extract::State,
     http::{StatusCode, header},
@@ -7,7 +8,8 @@ use axum::{
 };
 use chrono::Utc;
 use goldenhoop_protocol::{ApiError, ErrorCode};
-use goldenhoop_store::Store;
+use goldenhoop_store::{LATENCY_MILLIS, Store};
+use std::collections::BTreeMap;
 
 use super::{AppState, HttpError};
 
@@ -56,13 +58,15 @@ pub(super) async fn ready(State(app): State<AppState>) -> StatusCode {
 )]
 pub(super) async fn metrics(State(app): State<AppState>) -> Result<impl IntoResponse, HttpError> {
     let now = Utc::now();
-    let (heartbeat, cleanup) = tokio::time::timeout(SAMPLE_DEADLINE, async {
+    let (heartbeat, cleanup, operations, quota) = tokio::time::timeout(SAMPLE_DEADLINE, async {
         let heartbeat = app.store.worker_heartbeat().await?;
         let cleanup = app
             .store
             .cleanup_summary(now - chrono::Duration::seconds(STALE_SECONDS))
             .await?;
-        Ok::<_, ApiError>((heartbeat, cleanup))
+        let operations = app.store.operational_metrics(now).await?;
+        let quota = app.store.installation_quota().await?.available;
+        Ok::<_, ApiError>((heartbeat, cleanup, operations, quota))
     })
     .await
     .map_err(|_| ApiError::new(ErrorCode::BackendUnavailable, "metrics sampling timed out"))??;
@@ -107,6 +111,87 @@ pub(super) async fn metrics(State(app): State<AppState>) -> Result<impl IntoResp
         time.as_secs_f64()
     )
     .expect("String writes are infallible");
+    let mut histograms = BTreeMap::<(String, String), Histogram>::new();
+    for bucket in operations.completed {
+        histograms
+            .entry((bucket.operation, bucket.outcome))
+            .or_default()
+            .add(bucket.upper_ms, bucket.count as u64, bucket.total_ms as u64);
+    }
+    if !histograms.is_empty() {
+        body.push_str("# TYPE goldenhoop_lifecycle_seconds histogram\n");
+        for ((op, outcome), histogram) in histograms {
+            write_histogram(
+                &mut body,
+                "lifecycle",
+                &format!("operation=\"{op}\",outcome=\"{outcome}\""),
+                &histogram,
+            );
+        }
+    }
+    for (name, value) in [
+        ("operations_pending", operations.pending_operations as u64),
+        ("executions_pending", operations.pending_executions as u64),
+        ("snapshots_retained", operations.retained_snapshots as u64),
+        (
+            "snapshots_cleanup_unconfirmed",
+            operations.unconfirmed_snapshots as u64,
+        ),
+        (
+            "artifacts_cleanup_unconfirmed",
+            operations.unconfirmed_artifacts as u64,
+        ),
+        ("quota_sandboxes_available", quota.sandboxes),
+        ("quota_cpu_millis_available", quota.cpu_millis),
+        ("quota_memory_bytes_available", quota.memory_bytes),
+        ("quota_pids_available", quota.pids),
+    ] {
+        gauge(&mut body, name, value);
+    }
+    gauge(
+        &mut body,
+        "oldest_cleanup_seconds",
+        operations.oldest_cleanup_ms as f64 / 1000.0,
+    );
+    let (worker, nodes, disk) = tokio::join!(
+        tokio::time::timeout(
+            SAMPLE_DEADLINE,
+            super::worker_call::<Sample>(&app, "/internal/metrics", &())
+        ),
+        tokio::time::timeout(SAMPLE_DEADLINE, super::nodes::usage()),
+        tokio::time::timeout(
+            SAMPLE_DEADLINE,
+            tokio::task::spawn_blocking(|| fs2::statvfs("/"))
+        ),
+    );
+    if let Ok(Ok(Ok(disk))) = disk {
+        gauge(&mut body, "disk_available_bytes", disk.available_space());
+        gauge(
+            &mut body,
+            "disk_used_bytes",
+            disk.total_space().saturating_sub(disk.free_space()),
+        );
+    }
+    if let Ok(Ok(Some(usage))) = nodes {
+        gauge(&mut body, "nodes_sampled", usage.count);
+        if usage.count > 0 {
+            gauge(&mut body, "nodes_cpu_millis", usage.cpu);
+            gauge(&mut body, "nodes_memory_bytes", usage.ram);
+            gauge(
+                &mut body,
+                "nodes_cpu_utilization_ratio",
+                usage.cpu as f64 / usage.cpu_limit as f64,
+            );
+            gauge(
+                &mut body,
+                "nodes_memory_utilization_ratio",
+                usage.ram as f64 / usage.ram_limit as f64,
+            );
+        }
+    }
+    if let Ok(Ok(worker)) = worker {
+        render_worker(&mut body, worker);
+    }
     Ok((
         [
             (
@@ -117,4 +202,69 @@ pub(super) async fn metrics(State(app): State<AppState>) -> Result<impl IntoResp
         ],
         body,
     ))
+}
+
+fn gauge(body: &mut String, name: &str, value: impl std::fmt::Display) {
+    writeln!(
+        body,
+        "# TYPE goldenhoop_{name} gauge\ngoldenhoop_{name} {value}"
+    )
+    .unwrap();
+}
+
+fn write_histogram(body: &mut String, kind: &str, labels: &str, h: &Histogram) {
+    let name = format!("goldenhoop_{kind}_seconds");
+    for (upper, count) in LATENCY_MILLIS.iter().zip(&h.buckets) {
+        writeln!(
+            body,
+            "{name}_bucket{{{labels},le=\"{}\"}} {count}",
+            *upper as f64 / 1000.0
+        )
+        .unwrap();
+    }
+    writeln!(body, "{name}_bucket{{{labels},le=\"+Inf\"}} {}", h.count).unwrap();
+    writeln!(body, "{name}_count{{{labels}}} {}", h.count).unwrap();
+    writeln!(
+        body,
+        "{name}_sum{{{labels}}} {}",
+        h.total_ms as f64 / 1000.0
+    )
+    .unwrap();
+}
+
+fn render_worker(body: &mut String, sample: Sample) {
+    if let Some((total, free, limit)) = sample.checkpoint_disk {
+        gauge(body, "checkpoint_disk_bytes", total);
+        gauge(body, "checkpoint_disk_available_bytes", free);
+        gauge(body, "checkpoint_limit_bytes", limit);
+    }
+    writeln!(
+        body,
+        "# TYPE goldenhoop_cleanup_failures_total counter\ngoldenhoop_cleanup_failures_total {}",
+        sample.cleanup_failures
+    )
+    .unwrap();
+    writeln!(
+        body,
+        "# TYPE goldenhoop_artifact_residues_total counter\ngoldenhoop_artifact_residues_total {}",
+        sample.residues
+    )
+    .unwrap();
+    body.push_str("# TYPE goldenhoop_worker_action_seconds histogram\n# TYPE goldenhoop_worker_action_failures_total counter\n");
+    for (kind, histogram) in sample.histograms {
+        if !matches!(
+            kind.as_str(),
+            "s3_read" | "s3_write" | "s3_delete" | "s3_list" | "reconcile" | "placement"
+        ) {
+            continue;
+        }
+        let labels = format!("action=\"{kind}\"");
+        write_histogram(body, "worker_action", &labels, &histogram);
+        writeln!(
+            body,
+            "goldenhoop_worker_action_failures_total{{{labels}}} {}",
+            histogram.failures
+        )
+        .unwrap();
+    }
 }

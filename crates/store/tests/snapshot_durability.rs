@@ -46,8 +46,15 @@ async fn source(store: &Store) -> (Sandbox, RuntimeHandle) {
 }
 async fn source_on(store: &Store, profile: &RuntimeProfile) -> (Sandbox, RuntimeHandle) {
     let request = CreateSandbox::new(profile.id.clone(), "sha256:fixture-image");
+    source_request(store, profile, &request).await
+}
+async fn source_request(
+    store: &Store,
+    profile: &RuntimeProfile,
+    request: &CreateSandbox,
+) -> (Sandbox, RuntimeHandle) {
     let created = store
-        .create_sandbox(profile, &request, &Uuid::new_v4().to_string())
+        .create_sandbox(profile, request, &Uuid::new_v4().to_string())
         .await
         .unwrap();
     let mut stored = store.sandbox(created.sandbox.id).await.unwrap();
@@ -106,6 +113,7 @@ async fn postgres_desktop_generations() {
     inspection.close().await;
     assert!(fresh, "desktop fixture requires an unused database");
     let store = Store::open_postgres(&url).await.unwrap();
+    desktop::check_policy_candidates(&store).await;
     let bound = desktop::admission_and_restore(&store).await;
     let (wid, snap, handle) = desktop::managed_capture(&store).await;
     store.close().await;
@@ -124,12 +132,11 @@ async fn postgres_desktop_generations() {
     reopened.close().await;
 }
 async fn running(store: &Store, sandbox: Uuid) -> Execution {
+    running_command(store, sandbox, &CommandSpec::new(["sleep", "120"])).await
+}
+async fn running_command(store: &Store, sandbox: Uuid, request: &CommandSpec) -> Execution {
     let mut value = store
-        .create_execution(
-            sandbox,
-            &CommandSpec::new(["sleep", "120"]),
-            &Uuid::new_v4().to_string(),
-        )
+        .create_execution(sandbox, request, &Uuid::new_v4().to_string())
         .await
         .unwrap();
     value.state = ExecutionState::Running;

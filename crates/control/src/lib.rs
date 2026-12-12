@@ -5,6 +5,7 @@ mod desktop_relay;
 pub mod host_process;
 pub mod http;
 pub mod security;
+mod telemetry;
 pub mod worker;
 
 #[derive(serde::Serialize, serde::Deserialize)]

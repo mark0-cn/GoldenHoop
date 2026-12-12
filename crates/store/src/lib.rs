@@ -8,19 +8,23 @@ mod controllers;
 pub use controllers::{ControllerAbsence, ControllerPhase, NetworkController};
 mod desktop;
 pub use desktop::lifecycle::{DesktopHibernatePlan, DesktopResumePlan};
+pub use desktop::policy::DesktopPolicy;
 mod executions;
 pub use executions::ExecutionOutputAck;
 mod image_jobs;
 mod isolated;
 pub use image_jobs::ImageJob;
 mod lifecycle;
+mod operational_metrics;
 pub use lifecycle::PendingLifecycleOperations;
+pub use operational_metrics::{LATENCY_MILLIS, LifecycleBucket, OperationalMetrics};
 mod network_dispatch;
 mod network_policy;
 mod network_policy_public;
 mod pools;
 #[cfg(feature = "postgres")]
 pub mod postgres;
+mod quota;
 pub use network_dispatch::{NetworkCreateDispatch, NetworkCreateKind};
 pub use network_policy_public::{NetworkOperatorPolicy, NetworkPolicyInputs, NetworkPolicySource};
 pub use pools::POOL_CREATE_SCOPE;
@@ -616,6 +620,13 @@ impl Store {
                     .map_err(db)?;
             }
         }
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS desktop_policy_running ON sandboxes(id)
+                     WHERE state='running' AND desired='running' AND cleanup='pending'",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         sqlx::query(
             "INSERT INTO meta(key,value) VALUES('installation_id',$1) ON CONFLICT(key) DO NOTHING",
         )

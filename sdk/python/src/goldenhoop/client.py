@@ -21,6 +21,7 @@ from ._code_sync import CodeClientMixin
 from ._protocol import CreateIsolatedSession
 from ._isolated import check_scope, check_isolated_created
 from ._network import policy_state, policy_request, policy_change
+from . import protocol as wire
 from . import _credentials, _desktop, _snapshots
 from . import _desktop_actions as _actions
 from ._protocol import CreateSnapshot, RestoreSnapshot
@@ -85,7 +86,7 @@ class Client(CodeClientMixin, TemplateClientMixin):
     def audit(self, after: int = 0, limit: int = 100, through: int | None = None) -> Json:
         return self._request("GET", "v1/audit", params={"after": after, "limit": limit, **({"through": through} if through is not None else {})})
 
-    def profiles(self) -> list[Json]:
+    def profiles(self) -> list[wire.RuntimeProfile]:
         return self._request("GET", "v1/profiles")
 
     def desktops(self, after: str | None = None) -> Json:
@@ -112,7 +113,7 @@ class Client(CodeClientMixin, TemplateClientMixin):
         except ApiError as exc:
             if exc.status != 404 or exc.code != "not_found":
                 raise
-        service = self.start_desktop_service(sid, 1140, "desktop-start-" + sid, size=size)
+        service = self.start_desktop_service(sid, wire.DESKTOP_SERVICE_SECONDS, "desktop-start-" + sid, size=size)
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
             proc = self.execution(service["id"])
@@ -280,11 +281,11 @@ class Client(CodeClientMixin, TemplateClientMixin):
         sid = identity(sandbox_id)
         return _credentials.ca(self._request("GET", f"v1/sandboxes/{sid}/credential-ca"), sid)
 
-    def create(self, request: CreateSandbox | Json, key: str) -> Json:
+    def create(self, request: CreateSandbox | Json, key: str) -> wire.SandboxCreated:
         request = body(request)
         return check_created(self._request("POST", "v1/sandboxes", request, key=key), request)
 
-    def sandbox(self, sandbox_id: str) -> Json:
+    def sandbox(self, sandbox_id: str) -> wire.Sandbox:
         sid = identity(sandbox_id)
         return check_record(self._request("GET", f"v1/sandboxes/{sid}"), sid)
 
@@ -368,7 +369,7 @@ class Client(CodeClientMixin, TemplateClientMixin):
             params["after"] = identity(after)
         return self._request("GET", "v1/sandboxes", params=params)
 
-    def operation(self, operation_id: str) -> Json:
+    def operation(self, operation_id: str) -> wire.Operation:
         oid = identity(operation_id)
         return check_record(self._request("GET", f"v1/operations/{oid}"), oid)
 
@@ -410,17 +411,25 @@ class Client(CodeClientMixin, TemplateClientMixin):
     def wait_operation(self, operation_id: str, timeout: float = 60) -> Json:
         return self._wait(operation_id, "operations", timeout)
 
-    def start(self, sandbox_id: str, command: Command | Json, key: str) -> Json:
+    def start(self, sandbox_id: str, command: Command | Json, key: str) -> wire.Execution:
         sid = identity(sandbox_id)
-        value = check_record(self._request("POST", f"v1/sandboxes/{sid}/commands", body(command), key=key), sid, "sandbox_id")
+        try:
+            response = self._request("POST", f"v1/sandboxes/{sid}/commands", body(command), key=key)
+        except TransportError:
+            raise UncertainRequest(key) from None
+        except ApiError as error:
+            if error.code == "backend_unavailable":
+                raise UncertainRequest(key) from error
+            raise
+        value = check_record(response, sid, "sandbox_id")
         identity(value.get("id"))
         return value
 
-    def execution(self, execution_id: str) -> Json:
+    def execution(self, execution_id: str) -> wire.Execution:
         eid = identity(execution_id)
         return check_record(self._request("GET", f"v1/executions/{eid}"), eid)
 
-    def cancel(self, execution_id: str) -> Json:
+    def cancel(self, execution_id: str) -> wire.Execution:
         eid = identity(execution_id)
         return check_record(self._request("POST", f"v1/executions/{eid}/cancel"), eid)
 
@@ -451,17 +460,16 @@ class Client(CodeClientMixin, TemplateClientMixin):
 
     def run(self, sandbox_id: str, command: Command | Json, key: str | None = None) -> RunOutput:
         sid, command, key = identity(sandbox_id), body(command), key if key is not None else str(uuid4())
-        try:
-            execution = self.start(sid, command, key)
-        except TransportError:
-            raise UncertainRequest(key) from None
-        except ApiError as error:
-            if error.code == "backend_unavailable":
-                raise UncertainRequest(key) from error
-            raise
-        eid = execution["id"]
-        collector = Collector(sid, eid, command.get("max_output_bytes", 4 * 1024 * 1024))
-        deadline = time.monotonic() + command.get("timeout_seconds", 300) + 60
+        execution = self.start(sid, command, key)
+        return self.observe(sid, execution["id"], timeout=command.get("timeout_seconds", 300) + 60,
+                            max_output_bytes=command.get("max_output_bytes", 4 * 1024 * 1024))
+
+    def observe(self, sandbox_id: str, execution_id: str, *, timeout: float = 60,
+                max_output_bytes: int = 4 * 1024 * 1024) -> RunOutput:
+        """Replay an accepted command by ID. Timeout only stops the local wait."""
+        sid, eid = identity(sandbox_id), identity(execution_id)
+        collector = Collector(sid, eid, max_output_bytes)
+        deadline = time.monotonic() + timeout
         try:
             for _ in range(3):
                 if time.monotonic() >= deadline:
@@ -475,7 +483,9 @@ class Client(CodeClientMixin, TemplateClientMixin):
                         if result is not None:
                             return result
                 except TransportError:
-                    time.sleep(0.1)
+                    time.sleep(max(0, min(0.1, deadline - time.monotonic())))
+                    if time.monotonic() >= deadline:
+                        raise WaitTimeout(eid) from None
                 finally:
                     stream.close()
             raise ProtocolError("event stream ended before an explicit terminal result")

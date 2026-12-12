@@ -27,6 +27,32 @@ def snapshot(path, payload):
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
+class CurrentRelease(unittest.TestCase):
+    def test_new_assets_and_old_schema_are_distinct(self):
+        version = "0.1.0-beta.4"
+        old, _ = release.required_assets(version, 5)
+        current, _ = release.required_assets(version, 6)
+        self.assertEqual(current - old, {distribution.node_package(version), distribution.chart_package(version),
+                                         installer.NATIVE_ENTRY})
+        self.assertTrue(old <= current)
+
+    def test_final_report_requires_all_eight_distinct_receipts(self):
+        from ci_installer_report import VARIANTS, verify_summary
+        summary = {f"{route}-{mode}-{ubuntu}": {"attempt": 2, "job_id": i, "artifact_id": 100+i,
+                   "result": "passed", "cleanup": "complete", "report_sha256": "1"*64, "artifact_sha256": "2"*64}
+                   for i, (route, ubuntu, mode) in enumerate(VARIANTS, 1)}
+        self.assertEqual(len(summary), 8)
+        verify_summary(summary, 2)
+        key = "online-docker-22.04"
+        for mismatch in ({"cleanup": "unknown"}, {"result": "failed"}, {"attempt": 1},
+                         {"artifact_id": 102}, {"report_sha256": "invalid"}):
+            with self.subTest(mismatch=mismatch), self.assertRaises(ValueError):
+                verify_summary({**summary, key: {**summary[key], **mismatch}}, 2)
+        summary.pop(key)
+        with self.assertRaises(ValueError):
+            verify_summary(summary, 2)
+
+
 def image_archive(path, tag, labels):
     config = json.dumps({"os": "linux", "architecture": "amd64", "config": {"Labels": labels}}).encode()
     digest = release.file_sha(config)

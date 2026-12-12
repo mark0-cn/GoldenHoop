@@ -22,6 +22,7 @@ from ._template_clients import AsyncTemplateClientMixin
 from ._protocol import CreateIsolatedSession
 from ._isolated import check_scope, check_isolated_created
 from ._network import policy_state, policy_request, policy_change
+from . import protocol as wire
 from . import _credentials, _desktop, _snapshots
 from . import _desktop_actions as _actions
 from ._protocol import CreateSnapshot, RestoreSnapshot
@@ -83,7 +84,7 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
     async def audit(self, after: int = 0, limit: int = 100, through: int | None = None) -> Json:
         return await self._request("GET", "v1/audit", params={"after": after, "limit": limit, **({"through": through} if through is not None else {})})
 
-    async def profiles(self) -> list[Json]:
+    async def profiles(self) -> list[wire.RuntimeProfile]:
         return await self._request("GET", "v1/profiles")
 
     async def desktops(self, after: str | None = None) -> Json:
@@ -110,7 +111,7 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
         except ApiError as exc:
             if exc.status != 404 or exc.code != "not_found":
                 raise
-        service = await self.start_desktop_service(sid, 1140, "desktop-start-" + sid, size=size)
+        service = await self.start_desktop_service(sid, wire.DESKTOP_SERVICE_SECONDS, "desktop-start-" + sid, size=size)
         deadline = asyncio.get_running_loop().time() + 90
         while asyncio.get_running_loop().time() < deadline:
             proc = await self.execution(service["id"])
@@ -278,11 +279,11 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
         sid = identity(sandbox_id)
         return _credentials.ca(await self._request("GET", f"v1/sandboxes/{sid}/credential-ca"), sid)
 
-    async def create(self, request: CreateSandbox | Json, key: str) -> Json:
+    async def create(self, request: CreateSandbox | Json, key: str) -> wire.SandboxCreated:
         request = body(request)
         return check_created(await self._request("POST", "v1/sandboxes", request, key=key), request)
 
-    async def sandbox(self, sandbox_id: str) -> Json:
+    async def sandbox(self, sandbox_id: str) -> wire.Sandbox:
         sid = identity(sandbox_id)
         return check_record(await self._request("GET", f"v1/sandboxes/{sid}"), sid)
 
@@ -372,7 +373,7 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
             params["after"] = identity(after)
         return await self._request("GET", "v1/sandboxes", params=params)
 
-    async def operation(self, operation_id: str) -> Json:
+    async def operation(self, operation_id: str) -> wire.Operation:
         oid = identity(operation_id)
         return check_record(await self._request("GET", f"v1/operations/{oid}"), oid)
 
@@ -411,17 +412,28 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
     async def wait_operation(self, operation_id: str, timeout: float = 60) -> Json:
         return await self._wait(operation_id, "operations", timeout)
 
-    async def start(self, sandbox_id: str, command: Command | Json, key: str) -> Json:
+    async def start(self, sandbox_id: str, command: Command | Json, key: str) -> wire.Execution:
         sid = identity(sandbox_id)
-        value = check_record(await self._request("POST", f"v1/sandboxes/{sid}/commands", body(command), key=key), sid, "sandbox_id")
+        try:
+            response = await self._request("POST", f"v1/sandboxes/{sid}/commands", body(command), key=key)
+        except asyncio.CancelledError as error:
+            error.add_note(f"command acceptance may be uncertain; retry the same request with idempotency key {key}")
+            raise
+        except TransportError:
+            raise UncertainRequest(key) from None
+        except ApiError as error:
+            if error.code == "backend_unavailable":
+                raise UncertainRequest(key) from error
+            raise
+        value = check_record(response, sid, "sandbox_id")
         identity(value.get("id"))
         return value
 
-    async def execution(self, execution_id: str) -> Json:
+    async def execution(self, execution_id: str) -> wire.Execution:
         eid = identity(execution_id)
         return check_record(await self._request("GET", f"v1/executions/{eid}"), eid)
 
-    async def cancel(self, execution_id: str) -> Json:
+    async def cancel(self, execution_id: str) -> wire.Execution:
         eid = identity(execution_id)
         return check_record(await self._request("POST", f"v1/executions/{eid}/cancel"), eid)
 
@@ -463,20 +475,19 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
 
     async def run(self, sandbox_id: str, command: Command | Json, key: str | None = None) -> RunOutput:
         sid, command, key = identity(sandbox_id), body(command), key if key is not None else str(uuid4())
+        execution = await self.start(sid, command, key)
+        return await self.observe(sid, execution["id"], timeout=command.get("timeout_seconds", 300) + 60,
+                                  max_output_bytes=command.get("max_output_bytes", 4 * 1024 * 1024))
+
+    async def observe(self, sandbox_id: str, execution_id: str, *, timeout: float = 60,
+                      max_output_bytes: int = 4 * 1024 * 1024) -> RunOutput:
+        """Replay an accepted command by ID. Timeout only stops the local wait."""
+        sid, eid = identity(sandbox_id), identity(execution_id)
         try:
-            execution = await self.start(sid, command, key)
+            return await asyncio.wait_for(self._collect(sid, eid, max_output_bytes), timeout)
         except asyncio.CancelledError as error:
-            error.add_note(f"command acceptance may be uncertain; retry the same request with idempotency key {key}")
+            error.add_note(f"execution {eid} may still be running; observe it again or cancel it explicitly")
             raise
-        except TransportError:
-            raise UncertainRequest(key) from None
-        except ApiError as error:
-            if error.code == "backend_unavailable":
-                raise UncertainRequest(key) from error
-            raise
-        eid = execution["id"]
-        try:
-            return await asyncio.wait_for(self._collect(sid, eid, command.get("max_output_bytes", 4 * 1024 * 1024)), command.get("timeout_seconds", 300) + 60)
         except TimeoutError:
             raise WaitTimeout(eid) from None
         except Error as error:

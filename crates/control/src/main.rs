@@ -28,7 +28,7 @@ enum ArtifactBackend {
     Local,
     S3,
 }
-#[derive(clap::Args)]
+#[derive(Clone, clap::Args)]
 struct ArtifactOptions {
     #[arg(
         long,
@@ -331,14 +331,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("standby requires Kubernetes and PostgreSQL".into());
             }
             if let Some(dir) = &local_owner {
-                let path = dir.join("active-worker");
-                if let Err(error) = std::fs::remove_file(&path)
-                    && error.kind() != std::io::ErrorKind::NotFound
-                {
-                    return Err(error.into());
+                for name in ["active-worker", "standby-verified"] {
+                    if let Err(error) = std::fs::remove_file(dir.join(name))
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        return Err(error.into());
+                    }
                 }
             }
-            let (store, lock) = metadata.open_worker_when_available(standby).await?;
+            if standby {
+                let candidate = metadata.open_api().await?;
+                let storage = (*artifacts)
+                    .clone()
+                    .connect(&metadata, candidate.installation_id())?;
+                candidate.verify_artifact_backend(storage.binding()).await?;
+                storage.ids().await?;
+                let config = kubernetes_config
+                    .as_deref()
+                    .ok_or("missing Kubernetes configuration")?;
+                Worker::verify_standby(config, candidate.installation_id()).await?;
+                candidate.close().await;
+            }
+            let (store, lock) = metadata
+                .open_worker_when_available(standby, local_owner.as_deref())
+                .await?;
             let artifacts = (*artifacts).connect(&metadata, store.installation_id())?;
             let network_options = network_config
                 .map(
@@ -393,6 +409,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let router = worker.router()?;
             if let Some(dir) = &local_owner {
                 store.check_worker_ownership().await?;
+                let registration = store.worker().await?;
+                if registration.id != worker.registration_id()
+                    || !registration.profiles.iter().any(|profile| {
+                        profile.availability == goldenhoop_protocol::Availability::Available
+                            && profile
+                                .capabilities
+                                .contains(&goldenhoop_protocol::Capability::Artifacts)
+                    })
+                {
+                    return Err("active worker failed its runtime or storage probe".into());
+                }
                 let temp = dir.join(format!("worker-{}", worker.registration_id()));
                 std::fs::write(&temp, worker.registration_id().to_string())?;
                 std::fs::rename(temp, dir.join("active-worker"))?;

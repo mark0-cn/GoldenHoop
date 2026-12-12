@@ -12,6 +12,8 @@ path = "src/main.rs"
 [dependencies]
 futures-util.workspace = true
 goldenhoop-client.workspace = true
+goldenhoop-artifacts.workspace = true
+sqlx.workspace = true
 clap.workspace = true
 chrono.workspace = true
 tokio.workspace = true
@@ -27,3 +29,6 @@ http-body-util = "0.1"
 bytes.workspace = true
 sha2.workspace = true
 serde_yaml_ng = "0.10"
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

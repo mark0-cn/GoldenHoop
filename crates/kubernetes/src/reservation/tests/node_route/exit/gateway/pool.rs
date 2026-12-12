@@ -103,10 +103,7 @@ pub(super) async fn verify(
             .any(|s| s["id"] == first.sandbox.to_string())
     );
 
-    let paused = node.run(&["sh","-ec",
-        "pid=$(cat \"$1\"); test \"$(readlink /proc/$pid/exe)\" = \"$2\"; kill -STOP \"$pid\"; printf '%s' \"$pid\"",
-        "fixture", &format!("{ROOT}/gateway-worker.pid"), executable], None).await;
-    let paused = String::from_utf8(paused.stdout).unwrap();
+    let paused = pause_between_writes(node, executable).await;
     wait_count(api, &pool_path, "ready", 0, 12).await;
     let stale = api
         .request("POST", &claims, "fixture-ready-worker-stopped", None, true)
@@ -270,6 +267,51 @@ pub(super) async fn verify(
             "retired_idle":{"sandbox":idle.sandbox,"allocation_uid":idle.allocation_uid,"pod_uid":idle.pod_uid},
         })
     );
+}
+
+// This case isolates stale readiness from a database outage. Even GET must
+// commit its audit records. Freezing a writer mid-transaction would block the
+// observer itself. A lock probe before SIGSTOP races with a queued write.
+async fn pause_between_writes(node: &FixtureNode<'_>, executable: &str) -> String {
+    let pid_file = format!("{ROOT}/gateway-worker.pid");
+    let mut expected = String::new();
+    for attempt in 0..12 {
+        let paused = node
+            .run(
+                &[
+                    "sh",
+                    "-ec",
+                    r#"pid=$(cat "$1")
+test -z "$3" || test "$pid" = "$3"
+test "$(readlink /proc/$pid/exe)" = "$2"
+kill -STOP "$pid"
+i=0
+until grep -q '^State:[[:space:]]*T' "/proc/$pid/status"; do
+    i=$((i+1))
+    test "$i" -lt 100
+    sleep 0.01
+done
+printf '%s' "$pid""#,
+                    "fixture",
+                    &pid_file,
+                    executable,
+                    &expected,
+                ],
+                None,
+            )
+            .await;
+        expected = String::from_utf8(paused.stdout).unwrap();
+        if !postgres::enabled() || postgres::paused_between_writes(node).await {
+            return expected;
+        }
+        node.run(&[
+            "sh", "-ec",
+            r#"test "$(cat "$1")" = "$3"; test "$(readlink /proc/$3/exe)" = "$2"; kill -CONT "$3""#,
+            "fixture", &pid_file, executable, &expected,
+        ], None).await;
+        sleep(Duration::from_millis(50 + attempt * 13)).await;
+    }
+    panic!("could not pause the original worker between PostgreSQL writes")
 }
 
 fn spec(image: &str, pids: u32) -> Value {

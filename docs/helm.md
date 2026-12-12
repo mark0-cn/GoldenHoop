@@ -31,19 +31,47 @@ name, for example `lab-gh.control.svc.cluster.local` and
 ```bash
 helm upgrade --install lab packaging/helm/goldenhoop --namespace control \
   --set-string image="$CONTROL_IMAGE" --set-string proxyImage="$PROXY_IMAGE" \
-  --wait --timeout 15m
-kubectl -n control get pods,services
+  --atomic --wait --timeout 15m
+kubectl -n control get pods,services,pdb
 ```
 
-The default two replicas share the original PostgreSQL worker lock. Standbys
-wait for ownership. Each API checks its pod-local registration against the
+The default two replicas share the original PostgreSQL worker lock. Before waiting
+for ownership, each standby checks its own private worker configuration, installation ID,
+journal connection, artifact namespace and S3 listing. Only the owner starts
+workload probes. Each API checks its pod-local registration against the
 fresh database heartbeat. HAProxy probes `/console/` on the private peer
 service and routes to the current owner with TLS verification and zero
 automatic retries. During failover, retrieve the operation using its original
 idempotency key. For single-pod operation use `replicas=1`. With
 `observeNodes=false` the chart omits cluster-wide Node listing permission.
 
+The deployment checks each API on the local peer port, the worker's verified
+standby or active marker, and the gateway's service route independently.
+During voluntary disruption the default PodDisruptionBudget allows one
+unavailable Pod for two or more replicas. A single replica has no disruption
+budget. The deployment's rolling update allows one surge Pod and zero
+unavailable Pods. Reserve space for that additional Pod.
+
+Use the same `--atomic --wait` flags when changing the version or Secret
+names. Helm 3 rolls back failed upgrades and removes failed first installs.
+Verify the deployed revision with `helm history lab -n control`, the worker's
+profile and the existing installation ID before admitting new workloads.
+Keep a recovery point for external PostgreSQL, journal, S3 and persistent
+volumes. Helm rollback only covers Kubernetes release resources.
+
+To export traces set `traceEndpoint` to the collector's HTTPS endpoint,
+including `/v1/traces`. See [metrics and tracing](diagnostics.md#monitor-operations).
+
 Connect to the HTTPS service and follow the [workload check](kubernetes-installation.md#verify-the-installation).
 For a failover drill in a disposable cluster, retire the active pod, wait
 for the replacement worker's profile and check the original installation ID,
 stored artifact, a fresh workload and observed cleanup.
+
+Run `python3 tests/helm_contract.py` with Helm 3 and PyYAML for offline lint
+and rendering checks. The online installer cluster job also installs the
+packaged chart on its disposable K3s host. It injects an invalid worker
+configuration, checks automatic rollback, retires the primary Pod, and
+interrupts the node's authenticated route during a running command. The
+receipt binds the chart digest, the old and new control Pods, the original
+workload Pod, the original execution and confirmed CRI collection. This
+drill covers a temporary loss of the node route with the underlying Pod intact.

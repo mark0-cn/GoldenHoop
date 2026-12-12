@@ -20,6 +20,56 @@ they do not measure time in cleanup. Overlapping gauges are not additive.
 The heartbeat age metric is absent until the worker has registered. These
 probes return no sandbox IDs, worker URLs or secrets.
 
+## Monitor operations
+
+Scrape one active API endpoint per installation, or its HA gateway. Use an
+installation-wide read key and a private credentials file. Set Prometheus
+to load [the alert rules](../packaging/monitoring/alerts.yaml), then import
+[the dashboard](../packaging/monitoring/grafana.json) into Grafana and select
+the Prometheus data source. The sample alerts assume the job name below.
+Tune the thresholds after collecting a workload baseline.
+
+```yaml
+scrape_configs:
+  - job_name: goldenhoop
+    scheme: https
+    scrape_interval: 30s
+    scrape_timeout: 8s
+    authorization:
+      credentials_file: /run/secrets/goldenhoop-monitor
+    static_configs:
+      - targets: [lab-gh.control.svc.cluster.local:443]
+```
+
+| Series after the `goldenhoop_` prefix | What the observer measures |
+| --- | --- |
+| `lifecycle_seconds` | Histogram by operation and terminal outcome. Admission to committed create, termination, snapshot capture, restore or collection. Totals come from retained operations in the database. |
+| `operations_pending`, `executions_pending` | Pending and running operations and executions. |
+| `oldest_cleanup_seconds` | Age of the oldest outstanding termination or snapshot collection request. |
+| `worker_action_seconds`, `worker_action_failures_total` | Per-worker reconciliation, Kubernetes placement attempts, and S3 list, read, write and delete requests. Placement includes runtime admission and retries. |
+| `cleanup_failures_total`, `artifact_residues_total` | Failed termination reconciliation attempts and observed late artifacts. Retries can observe the same residue. |
+| `quota_*_available` | Remaining installation capacity after outstanding reservations. |
+| `nodes_sampled`, `nodes_cpu_millis`, `nodes_memory_bytes`, `nodes_*_utilization_ratio` | Count, aggregate usage and utilization against allocatable capacity for recent [capacity samples](agent-workspaces.md#cluster-capacity). |
+| `checkpoint_disk_available_bytes`, `checkpoint_limit_bytes` | Free space on the Firecracker data filesystem and the configured checkpoint policy ceiling. |
+| `disk_used_bytes`, `disk_available_bytes` | Usage and free space on the API process's root filesystem. |
+
+Worker counters reset on restart or failover. If the worker or Node API
+cannot be reached, its measurements are omitted. A scrape may still
+report outstanding work using the metadata store. For startup P95 use
+the successful create bucket rates over the selected time window.
+
+```promql
+histogram_quantile(0.95, sum by (le) (rate(goldenhoop_lifecycle_seconds_bucket{operation="create", outcome="succeeded"}[5m])))
+```
+
+Set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` on the API and worker to an
+OTLP/HTTP JSON collector such as `https://collector.example/v1/traces`.
+Plain HTTP is limited to loopback. The optional exporter follows a W3C
+`traceparent` across authenticated API and private worker HTTP calls.
+Spans carry route templates, timestamps and status codes. The exporter
+uses a bounded queue and drops spans on overload. Asynchronous lifecycle
+completion is measured by the durable operation histogram.
+
 ## Check an installation
 
 With an Alpha 2 or newer CLI, run `goldenhoop doctor` with a read key that

@@ -470,8 +470,13 @@ def verify(repo, revision, receipts, jobs, download, run_id, attempt, *, distrib
             root = receipts / ARTIFACT
             # A PR audit can retain a host-release job from an earlier attempt of
             # this run. The distribution receipt must still match its producer.
-            read_receipt(root, version, revision, run_id, distribution_attempt or attempt,
-                         archives[HOST].sha256, schema, repo)
+            distribution = read_receipt(root, version, revision, run_id, distribution_attempt or attempt,
+                                        archives[HOST].sha256, schema, repo)
+            if schema >= 6:
+                from release_distribution import chart_package
+                result["chart_sha256"] = distribution["files"][chart_package(version)]
+                result["sdk_compatibility"] = {"clients": distribution["clients"],
+                                               "baseline": distribution["previous_sdk_source"]}
             result["distribution_sha256"] = disk_sha(root / RECEIPT)
         except (KeyError, TypeError, ValueError, OSError) as error:
             failed.append(f"release distribution: {error}")

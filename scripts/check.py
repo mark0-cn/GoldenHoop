@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from urllib.parse import unquote, urlsplit
 
@@ -139,7 +140,53 @@ def docs():
     print(f"Checked {links} local links, version metadata, the Rust pin and the bilingual quickstart examples.")
 
 
+# Tests outside the ordinary suite must declare a concrete entry point. Isolated
+# fixtures require separate privileges or dependencies and cannot run on a developer host.
+PYTHON_TESTS = (
+    "test_api_contract", "test_ci_scope", "test_ci_plan", "test_ci_download_receipts", "test_ci_shared_binaries",
+    "test_weekly_dependencies", "test_dependency_diff",
+    "test_manual_benchmark", "test_manual_benchmark_profile", "test_manual_benchmark_stack_symbols",
+    "test_benchmark_report", "test_benchmark_history",
+    "test_m4_stage_report", "test_m5_stage_report", "test_m6_stage_report", "test_m6_release",
+    "test_release_pipeline", "test_server_launcher", "test_interactive_install",
+    "test_installer_offline_deps", "test_cluster_installer", "test_cluster_installer_service",
+    "test_desktop_bundle", "test_installer_desktop_evidence", "test_installer_multinode",
+)
+ISOLATED_TESTS = {
+    "test_installer_ci_parent": "isolated Linux root in Acceptance",
+    "test_installer_managed_data": "isolated Linux root in Acceptance",
+    "test_installer_public_kube_upgrade": "installer preflight",
+    "test_firecracker_fixture_download": "template-allocation",
+    "test_pages": "site builder",
+    "test_pages_gate": "Pages gate",
+    "test_kubernetes_nvidia_public_contract": "separate hardware evidence suite",
+    "test_kubernetes_nvidia_recovery_contract": "separate hardware evidence suite",
+}
+
+
+def verify_test_registry(root=ROOT):
+    actual = {p.stem for p in (root / "tests").glob("test_*.py")}
+    registered = set(PYTHON_TESTS) | ISOLATED_TESTS.keys()
+    need(len(registered) == len(PYTHON_TESTS) + len(ISOLATED_TESTS), "duplicate CI test registration")
+    need(registered == actual, f"Update the CI test registry. Unregistered: {sorted(actual - registered)}. "
+                               f"Missing: {sorted(registered - actual)}")
+
+
+def typescript():
+    npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+    need(npm, "Install Node.js 22 or newer with npm to check the TypeScript client.")
+    # npm ci replaces node_modules. Preserve the developer's installed dependencies.
+    with tempfile.TemporaryDirectory(prefix="goldenhoop-node-") as work:
+        sdk = Path(work) / "sdk"
+        shutil.copytree(ROOT / "sdk/typescript", sdk,
+                        ignore=shutil.ignore_patterns("node_modules", "dist", "*.tgz", ".npmrc"))
+        subprocess.run([npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=sdk, check=True)
+        subprocess.run([npm, "test"], cwd=sdk, check=True)
+
+
 def software(kind):
+    if kind in {"all", "typescript"}:
+        typescript()
     if kind in {"all", "rust"}:
         run("cargo", "fmt", "--all", "--check")
         run("cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings")
@@ -148,14 +195,8 @@ def software(kind):
         env = {**os.environ, "PYTHONPATH": str(ROOT / "sdk/python/src")}
         run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "sdk/python/tests", "-v", env=env)
     if kind in {"all", "python"}:
-        for check in ("test_ci_scope", "test_ci_plan", "test_ci_download_receipts", "test_ci_shared_binaries",
-                      "test_weekly_dependencies", "test_dependency_diff",
-                      "test_manual_benchmark", "test_manual_benchmark_profile", "test_manual_benchmark_stack_symbols",
-                      "test_benchmark_report", "test_benchmark_history",
-                      "test_m4_stage_report", "test_m5_stage_report",
-                      "test_m6_stage_report", "test_m6_release", "test_release_pipeline", "test_server_launcher",
-                      "test_interactive_install", "test_installer_offline_deps", "test_cluster_installer", "test_cluster_installer_service",
-                      "test_desktop_bundle", "test_installer_desktop_evidence", "test_installer_multinode"):
+        verify_test_registry()
+        for check in PYTHON_TESTS:
             run(sys.executable, "-B", f"tests/{check}.py", "-v")
 
 
@@ -281,15 +322,16 @@ def changed_paths(base, head):
 
 
 def scope(base, head):
-    suite, workflow_changed = check_scope(changed_paths(base, head))
-    print(f"suite={suite}")
-    print(f"workflows={str(workflow_changed).lower()}")
+    from ci_plan import plan_changes
+    for name, value in plan_changes(base, head).items():
+        print(f"{name}={value}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("check", nargs="?", default="all",
-                        choices=["docs", "rust", "python", "sdk", "all", "scope", "source-quickstart", "published-quickstart"])
+                        choices=["docs", "rust", "python", "sdk", "typescript", "all", "scope",
+                                 "source-quickstart", "published-quickstart"])
     parser.add_argument("revisions", nargs="*")
     args = parser.parse_args()
     if args.check == "scope":
@@ -299,6 +341,8 @@ def main():
     else:
         if args.check in {"docs", "all"}:
             docs()
+            verify_test_registry()
+            run(sys.executable, "-B", "scripts/api_contract.py", "--check")
         software(args.check)
 
 

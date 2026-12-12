@@ -2,6 +2,13 @@ use goldenhoop_store::BATCH_CREATE_SCOPE;
 
 use super::*;
 
+#[utoipa::path(
+    post, path = "/v1/sandbox-batches", operation_id = "batchesCreate", tag = "optional",
+    request_body = CreateSandboxBatch,
+    params(("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = SandboxBatch),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn create(
     State(app): State<AppState>,
     axum::Extension(principal): axum::Extension<crate::security::Principal>,
@@ -31,6 +38,12 @@ pub(super) async fn create(
     Ok((StatusCode::ACCEPTED, Json(batch)))
 }
 
+#[utoipa::path(
+    get, path = "/v1/sandbox-batches/{id}", operation_id = "batchesInspect", tag = "optional",
+    params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Current result", body = SandboxBatch),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn inspect(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -38,6 +51,12 @@ pub(super) async fn inspect(
     Ok(Json(app.store.sandbox_batch(id).await?))
 }
 
+#[utoipa::path(
+    get, path = "/v1/sandbox-batches", operation_id = "batchesList", tag = "optional",
+    params(("after" = Option<Uuid>, Query), ("limit" = Option<u32>, Query)),
+    responses((status = 200, description = "Current result", body = SandboxBatchPage),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn list(
     State(app): State<AppState>,
     ApiQuery(query): ApiQuery<PageQuery>,
@@ -49,6 +68,12 @@ pub(super) async fn list(
     ))
 }
 
+#[utoipa::path(
+    delete, path = "/v1/sandbox-batches/{id}", operation_id = "batchesTerminate", tag = "optional",
+    params(("id" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = SandboxBatch),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn terminate(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,

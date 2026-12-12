@@ -106,6 +106,18 @@ pub(super) fn routes() -> Router {
             get(move || async move { asset(javascript, include_str!("console.js")) }),
         )
         .route(
+            "/console/ui.js",
+            get(move || async move { asset(javascript, include_str!("console_ui.js")) }),
+        )
+        .route(
+            "/console/quota.js",
+            get(move || async move { asset(javascript, include_str!("console_quota.js")) }),
+        )
+        .route(
+            "/console/evaluation.js",
+            get(move || async move { asset(javascript, include_str!("console_evaluation.js")) }),
+        )
+        .route(
             "/console/provision.js",
             get(move || async move { asset(javascript, include_str!("desktop_provision.js")) }),
         )

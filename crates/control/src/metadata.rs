@@ -69,6 +69,7 @@ impl Metadata {
     pub(crate) async fn open_worker_when_available(
         &self,
         standby: bool,
+        directory: Option<&Path>,
     ) -> Result<(Store, Option<File>), Box<dyn Error>> {
         loop {
             match self.open_worker().await {
@@ -78,12 +79,23 @@ impl Metadata {
                             .downcast_ref::<ApiError>()
                             .is_some_and(|e| e.code == ErrorCode::Conflict && e.retryable) =>
                 {
+                    if let Some(dir) = directory {
+                        std::fs::write(dir.join("standby-verified"), "waiting")?;
+                    }
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_secs(3)) => {}
                         _ = tokio::signal::ctrl_c() => return Err("standby stopped".into()),
                     }
                 }
-                result => return result,
+                result => {
+                    if let Some(dir) = directory
+                        && let Err(error) = std::fs::remove_file(dir.join("standby-verified"))
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        return Err(error.into());
+                    }
+                    return result;
+                }
             }
         }
     }

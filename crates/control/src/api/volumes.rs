@@ -1,6 +1,13 @@
 use super::*;
 use goldenhoop_runtime::volumes::ManagedVolumeSpec;
 
+#[utoipa::path(
+    post, path = "/v1/volumes", operation_id = "volumesCreate", tag = "optional",
+    request_body = CreateVolume,
+    params(("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = Volume),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn create(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -42,6 +49,12 @@ pub(super) async fn create(
     Ok((StatusCode::ACCEPTED, Json(stored.public())))
 }
 
+#[utoipa::path(
+    get, path = "/v1/volumes", operation_id = "volumesList", tag = "optional",
+    params(("after" = Option<Uuid>, Query), ("limit" = Option<u32>, Query)),
+    responses((status = 200, description = "Current result", body = VolumePage),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn list(
     State(app): State<AppState>,
     ApiQuery(query): ApiQuery<PageQuery>,
@@ -53,6 +66,12 @@ pub(super) async fn list(
     ))
 }
 
+#[utoipa::path(
+    get, path = "/v1/volumes/{id}", operation_id = "volumesInspect", tag = "optional",
+    params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Current result", body = Volume),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn inspect(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -60,6 +79,12 @@ pub(super) async fn inspect(
     Ok(Json(app.store.managed_volume(id).await?.public()))
 }
 
+#[utoipa::path(
+    delete, path = "/v1/volumes/{id}", operation_id = "volumesDelete", tag = "optional",
+    params(("id" = Uuid, Path)),
+    responses((status = 202, description = "Accepted for processing", body = Volume),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn delete(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,

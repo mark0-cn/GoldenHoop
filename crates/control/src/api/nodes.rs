@@ -13,6 +13,8 @@ pub(super) struct NodeList {
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
 struct Node {
+    #[serde(skip)]
+    usage: Option<Usage>,
     name: String,
     capacity_tier: Option<String>,
     estimate: Option<CapacityEstimate>,
@@ -72,9 +74,32 @@ fn observation(entry: &Value) -> Result<Node, ApiError> {
         .filter(|name| !name.is_empty())
         .map(str::to_owned)
         .collect();
+    let estimate = estimate(entry);
+    let usage =
+        entry["metadata"]["labels"]["goldenhoop.dev.node-restriction.kubernetes.io/capacity-usage"]
+            .as_str()
+            .and_then(|sample| {
+                let mut pieces = sample.split('.');
+                let at = pieces.next()?.parse::<i64>().ok()?;
+                let cpu = pieces.next()?.parse().ok()?;
+                let ram = pieces.next()?.parse().ok()?;
+                let cpu_limit = pieces.next()?.parse().ok()?;
+                let ram_limit = pieces.next()?.parse().ok()?;
+                (pieces.next().is_none()
+                    && cpu_limit > 0
+                    && ram_limit > 0
+                    && (-10..=120).contains(&chrono::Utc::now().timestamp().saturating_sub(at)))
+                .then_some(Usage {
+                    count: 1,
+                    cpu,
+                    ram,
+                    cpu_limit,
+                    ram_limit,
+                })
+            });
     Ok(Node {
-        estimate: estimate(entry),
-        capacity_tier:
+        usage,
+        capacity_tier: estimate.as_ref().and_then(|_| {
             entry["metadata"]["labels"]["goldenhoop.dev.node-restriction.kubernetes.io/capacity"]
                 .as_str()
                 .filter(|tier| {
@@ -83,7 +108,9 @@ fn observation(entry: &Value) -> Result<Node, ApiError> {
                         "high" | "medium" | "low" | "blocked" | "unknown" | "full"
                     )
                 })
-                .map(str::to_owned),
+                .map(str::to_owned)
+        }),
+        estimate,
         pressure: status["conditions"]
             .as_array()
             .into_iter()
@@ -121,6 +148,32 @@ pub(super) async fn list(
     {
         return Err(ApiError::new(ErrorCode::Forbidden, "global read access required").into());
     }
+    inventory().await
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Usage {
+    pub count: u64,
+    pub cpu: u64,
+    pub ram: u64,
+    pub cpu_limit: u64,
+    pub ram_limit: u64,
+}
+
+pub(super) async fn usage() -> Result<Option<Usage>, HttpError> {
+    let inventory = inventory().await?.0;
+    let mut totals = Usage::default();
+    for sample in inventory.items.iter().filter_map(|node| node.usage) {
+        totals.count += 1;
+        totals.cpu = totals.cpu.saturating_add(sample.cpu);
+        totals.ram = totals.ram.saturating_add(sample.ram);
+        totals.cpu_limit = totals.cpu_limit.saturating_add(sample.cpu_limit);
+        totals.ram_limit = totals.ram_limit.saturating_add(sample.ram_limit);
+    }
+    Ok(inventory.enabled.then_some(totals))
+}
+
+async fn inventory() -> Result<Json<NodeList>, HttpError> {
     let Some(dir) = std::env::var_os("GOLDENHOOP_NODE_OBSERVER_DIR") else {
         return Ok(Json(NodeList {
             enabled: false,

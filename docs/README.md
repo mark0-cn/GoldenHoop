@@ -41,6 +41,7 @@ Use either quickstart below to run a sandbox and verify its cleanup. If you have
 1. [Choose a runtime](choose-runtime.md) · [运行时选型](choose-runtime.zh-CN.md).
 2. Install [Docker with gVisor on one host](single-host-installation.md), [Firecracker on a KVM host](firecracker-installation.md), or [on Kubernetes](kubernetes-installation.md).
 3. Use [runtime diagnostics](diagnostics.md) to check your installation, or follow the [single-host upgrade guide](single-host-upgrade.md).
+4. [Set installation quotas, back up storage and schedule a recovery drill](operations.md).
 
 ## Reference
 

@@ -150,7 +150,12 @@ pub fn desktop_portal_routes(image: &str) -> std::io::Result<Router> {
             get(move || async move {
                 (
                     [(header::CACHE_CONTROL, "no-store")],
-                    axum::Json(serde_json::json!({ "image": image })),
+                    axum::Json(serde_json::json!({
+                        "image": image,
+                        "ttl_seconds": goldenhoop_protocol::DESKTOP_TTL_SECONDS,
+                        "service_seconds": goldenhoop_protocol::DESKTOP_SERVICE_SECONDS,
+                        "max_idle_seconds": goldenhoop_protocol::DESKTOP_MAX_IDLE_SECONDS,
+                    })),
                 )
             }),
         ))

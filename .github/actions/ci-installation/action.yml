@@ -483,6 +483,13 @@ runs:
       uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610
       with:
         syft-version: v1.57.2
+    - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+      if: steps.distribution-syft.outcome == 'success'
+      with:
+        node-version: '22'
+        package-manager-cache: false
+    - uses: ./.github/actions/setup-helm
+      if: steps.distribution-syft.outcome == 'success'
     - name: Cold install the host archive, server and agent images and check the SDKs
       if: ${{ inputs.variant == 'single-host-install-installed' && (fromJSON(inputs.params).release_acceptance || fromJSON(inputs.params).release_distribution)
         }}

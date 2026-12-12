@@ -370,7 +370,13 @@ impl Worker {
         self.store
             .finish_operations(id, "create", OperationState::Running, None)
             .await?;
-        match self.start_workload(&stored, driver, mounts).await {
+        let started = Instant::now();
+        let placement = self.start_workload(&stored, driver, mounts).await;
+        if stored.sandbox.profile.starts_with("kubernetes-") {
+            self.metrics
+                .observe("placement", started.elapsed(), placement.is_ok());
+        }
+        match placement {
             Ok(handle) => stored.handle = Some(handle),
             Err(error) => {
                 return if self.finish_closed_initial_boot(&stored, driver).await? {
@@ -905,6 +911,7 @@ mod tests {
                 context_closures: Mutex::new(HashMap::new()),
                 artifacts,
                 artifact_concurrency: Arc::new(Semaphore::new(1)),
+                metrics: Default::default(),
                 snapshot_concurrency: Arc::new(Semaphore::new(1)),
                 template_concurrency: Arc::new(Semaphore::new(1)),
                 network_controller_image: None,

@@ -2,7 +2,7 @@ name: Get a verified CI tool
 description: Reuse an immutable upstream download and verify its pinned digest before use
 inputs:
   tool:
-    description: kind, gvisor or cni
+    description: kind, gvisor, helm or cni
     required: true
 outputs:
   path:
@@ -28,6 +28,10 @@ runs:
       with:
         path: ${{ steps.pin.outputs.path }}
         key: goldenhoop-tool-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.tool }}-${{ steps.pin.outputs.digest }}
+    - name: Record the tool archive cache lookup
+      if: steps.cache.outcome == 'success'
+      shell: bash
+      run: printf 'tools %s\n' "${{ steps.cache.outputs.cache-hit == 'true' }}" >> "$RUNNER_TEMP/cache-observations.txt"
     - name: Verify the restored file or fetch the pinned release
       shell: bash
       env:

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createServer } from "node:http";
-import { Client, environment } from "../dist/index.js";
+import { Client, environment, ObservationError, UncertainRequest, WaitTimeout, Protocol } from "../dist/index.js";
 
 const box = "11111111-1111-4111-8111-111111111111";
 const eid = "22222222-2222-4222-8222-222222222222";
@@ -15,7 +15,7 @@ async function fixture(t, handle) {
     for await (const chunk of req) data += chunk;
     const body = data ? JSON.parse(data) : null;
     const result = handle(req.url.slice(8), body, req, res);
-    if (!res.writableEnded) {
+    if (!res.writableEnded && !res.destroyed) {
       res.setHeader("Content-Type","application/json");
       res.end(JSON.stringify(result));
     }
@@ -94,4 +94,54 @@ test("stale desktop handles cannot send browser input to a replacement",async t 
   const desk = await client.connect(box);
   generation=2;
   await assert.rejects(desk.browser().click("#approve"),/Stale/);
+});
+
+test("ambiguous commands keep their key and accepted commands resume by execution ID", async t => {
+  const accepted = {id:eid,sandbox_id:box,state:"pending",cleanup:"pending"};
+  const result = {...accepted,state:"succeeded",cleanup:"complete",exit_code:0,output_truncated:false};
+  const keys = [];
+  const client = await fixture(t,(path,body,req,res) => {
+    if (path.endsWith("/commands")) {
+      keys.push(req.headers["idempotency-key"]);
+      assert.deepEqual(body, {argv:["true"]});
+      if (keys.length <= 3) {
+        res.destroy();
+        return;
+      }
+      return accepted;
+    }
+    assert.equal(req.method, "GET");
+    if (path === "v1/executions/"+eid) return result;
+    assert.equal(path, "v1/executions/"+eid+"/events?after=0");
+    const event = {execution_id:eid,sequence:1,kind:"completed",data:result};
+    res.setHeader("Content-Type", "text/event-stream");
+    res.end("id: "+eid+":1\nevent: execution\ndata: "+JSON.stringify(event)+"\n\n");
+  });
+  const command = {argv:["true"]};
+  await assert.rejects(client.run(box,command), error =>
+    error instanceof UncertainRequest && error.idempotencyKey === keys[0]);
+  assert.equal((await client.start(box,command,keys[0])).id,eid);
+  await assert.rejects(client.observe(box,eid,0), error => error instanceof WaitTimeout && error.identity === eid);
+  assert.deepEqual((await client.observe(box,eid)).execution,result);
+  assert.deepEqual(keys,Array(4).fill(keys[0]));
+});
+
+test("a mismatched event cursor identifies the interrupted execution", async t => {
+  const client = await fixture(t, (_,__,___,res) => {
+    res.setHeader("Content-Type","text/event-stream");
+    res.end("id: "+eid+":2\nevent: execution\ndata: "+JSON.stringify({execution_id:eid,sequence:1})+"\n\n");
+  });
+  await assert.rejects(client.observe(box,eid), error => error instanceof ObservationError && error.executionId === eid);
+});
+
+test("desktop policy leaves time for snapshot admission", async t => {
+  const client = await fixture(t,path => {
+    assert.equal(path, "desktop/defaults.json");
+    return {image:"sha256:"+"a".repeat(64)};
+  });
+  assert.equal(Protocol.DESKTOP_MAX_IDLE_SECONDS + Protocol.DESKTOP_SNAPSHOT_RESERVE_SECONDS,
+    Protocol.DESKTOP_SERVICE_SECONDS);
+  for (const idleSeconds of [29,1081,1199]) {
+    await assert.rejects(client.createDesktop("test",{idleSeconds}), /Invalid idle interval/);
+  }
 });

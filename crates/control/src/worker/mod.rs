@@ -8,6 +8,7 @@ mod desktop_policy;
 mod driver;
 mod executions;
 mod lifecycle;
+pub(crate) mod metrics;
 mod network_bootstrap;
 mod network_probe;
 mod pools;
@@ -64,6 +65,7 @@ pub struct Worker {
     context_closures: Mutex<HashMap<Uuid, Instant>>,
     artifacts: goldenhoop_artifacts::BlobStore,
     artifact_concurrency: Arc<Semaphore>,
+    metrics: metrics::WorkerMetrics,
     snapshot_concurrency: Arc<Semaphore>,
     template_concurrency: Arc<Semaphore>,
     network_controller_image: Option<String>,
@@ -191,6 +193,7 @@ impl Worker {
                 drivers.insert(profile.id().into(), driver);
             }
         }
+        let metrics = metrics::WorkerMetrics::default();
         #[cfg(target_os = "linux")]
         if let Some(path) = firecracker_config {
             use goldenhoop_firecracker::lifecycle::{DriverConfig, FirecrackerDriver};
@@ -201,6 +204,9 @@ impl Worker {
                 )
             };
             let cfg = DriverConfig::read(&path).map_err(|_| unavailable())?;
+            if let Some(policy) = &cfg.checkpoints {
+                metrics.set_checkpoint_storage(cfg.data_root.clone(), policy.max_bytes);
+            }
             if cfg.installation_id != store.installation_id() {
                 return Err(ApiError::new(
                     ErrorCode::InvalidRequest,
@@ -307,6 +313,7 @@ impl Worker {
             context_closures: Mutex::new(HashMap::new()),
             artifacts,
             artifact_concurrency: Arc::new(Semaphore::new(2)),
+            metrics,
             snapshot_concurrency: Arc::new(Semaphore::new(1)),
             template_concurrency: Arc::new(Semaphore::new(2)),
             network_controller_image,
@@ -356,6 +363,43 @@ impl Worker {
         Ok(worker)
     }
 
+    /// Open a standby's real configuration and journal before it waits for ownership.
+    /// Only an elected worker may run workload probes or dispatch operations.
+    pub async fn verify_standby(
+        path: &std::path::Path,
+        installation: Uuid,
+    ) -> Result<(), ApiError> {
+        #[cfg(all(target_os = "linux", feature = "kubernetes"))]
+        {
+            if goldenhoop_kubernetes::kubernetes_config_uses_firecracker(path)? {
+                #[cfg(target_arch = "x86_64")]
+                {
+                    Box::pin(goldenhoop_kubernetes::KubernetesFirecrackerDriver::connect(
+                        path,
+                        installation,
+                    ))
+                    .await?;
+                    return Ok(());
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                return Err(ApiError::new(
+                    ErrorCode::UnsupportedCapability,
+                    "Kubernetes Firecracker requires Linux x86-64",
+                ));
+            }
+            goldenhoop_kubernetes::KubernetesDriver::connect(path, installation).await?;
+            Ok(())
+        }
+        #[cfg(not(all(target_os = "linux", feature = "kubernetes")))]
+        {
+            let _ = (path, installation);
+            Err(ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "standby requires the Kubernetes runtime build",
+            ))
+        }
+    }
+
     /// Identify this process incarnation to its co-located API. The worker token
     /// and private endpoint must stay in the registration store.
     pub fn registration_id(&self) -> Uuid {
@@ -389,8 +433,13 @@ impl Worker {
                 post(template_allocations::create).layer(DefaultBodyLimit::max(8192)),
             )
             .route("/internal/diagnostics", post(diagnostics))
+            .route("/internal/metrics", post(metrics::read))
             .route("/internal/artifact-content", post(artifacts::content))
             .fallback(not_found)
+            .layer(middleware::from_fn_with_state(
+                crate::telemetry::Exporter::new("goldenhoop-worker")?,
+                crate::telemetry::record,
+            ))
             .layer(DefaultBodyLimit::max(24 * 1024 * 1024))
             .layer(ConcurrencyLimitLayer::new(16))
             .layer(middleware::from_fn_with_state(
@@ -485,7 +534,17 @@ impl Worker {
                         tasks.spawn(async move {
                             let _guard = guard;
                             let _permit = permit;
-                            if let Err(error) = worker.reconcile(id).await {
+                            let started = Instant::now();
+                            let observation = worker.reconcile(id).await;
+                            worker.metrics.observe(
+                                "reconcile",
+                                started.elapsed(),
+                                observation.is_ok(),
+                            );
+                            if let Err(error) = observation {
+                                if stored.sandbox.desired_state == DesiredState::Terminated {
+                                    worker.metrics.cleanup_failure();
+                                }
                                 if let Err(persist) = worker.record_error(id, &error).await {
                                     report("observation_persist_failed", &persist);
                                 }

@@ -74,6 +74,7 @@ mod desktop;
 mod events;
 mod isolated;
 mod pools;
+mod quota;
 mod security;
 pub use credentials::CredentialCa;
 pub use desktop::{Browser, Desktop, DesktopOptions, DesktopSize, DesktopViewerLink};
@@ -562,26 +563,35 @@ impl Client {
         self.change(id, "resume", key).await
     }
     /// Submit an argv command and return its execution record. Use [`Client::events`] to follow
-    /// output or [`Client::wait_execution`] to poll its state.
+    /// output or [`Client::wait_execution`] to poll its state. An uncertain submission
+    /// returns [`Error::UncertainRequest`] with the original key.
     pub async fn start(
         &self,
         sandbox: Uuid,
         command: &CommandSpec,
         key: &str,
     ) -> Result<Execution> {
-        let value: Execution = Self::json(
-            self.send(
+        let body = serde_json::to_value(command).map_err(|_| Error::Protocol("invalid command"))?;
+        let result = self
+            .send(
                 Method::POST,
                 &format!("v1/sandboxes/{sandbox}/commands"),
-                Some(
-                    serde_json::to_value(command)
-                        .map_err(|_| Error::Protocol("invalid command"))?,
-                ),
+                Some(body),
                 Some(key),
             )
-            .await?,
-        )
-        .await?;
+            .await;
+        let value: Execution = match result {
+            Ok(response) => Self::json(response).await,
+            Err(error) => Err(error),
+        }
+        .map_err(|error| match error {
+            Error::Transport
+            | Error::Api(ApiError {
+                code: ErrorCode::BackendUnavailable,
+                ..
+            }) => Error::UncertainRequest(key.into()),
+            other => other,
+        })?;
         if value.sandbox_id != sandbox || value.id.is_nil() {
             return Err(Error::Protocol("execution identity mismatch"));
         }

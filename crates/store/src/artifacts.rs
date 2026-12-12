@@ -60,6 +60,22 @@ async fn finish(
 }
 
 impl Store {
+    /// Check a candidate's namespace without claiming an uninitialized installation.
+    pub async fn verify_artifact_backend(&self, binding: &str) -> Result<(), ApiError> {
+        let current: Option<String> =
+            sqlx::query_scalar("SELECT value FROM meta WHERE key='artifact_backend'")
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db)?;
+        if current.is_some_and(|current| current != binding) {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "artifact storage namespace changed; explicit migration is required",
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn bind_artifact_backend(&self, binding: &str) -> Result<(), ApiError> {
         if binding.len() != 64
             || !binding

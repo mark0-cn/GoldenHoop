@@ -4,33 +4,17 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 type Id = string;
 type Json = Record<string, unknown>;
-export type Resources = { cpu_millis: number; memory_bytes: number; pids: number };
-export type CreateSandbox = {
-  profile: string;
-  image: string;
-  resources?: Resources;
-  ttl_seconds?: number;
-  metadata?: Record<string, string>;
-  required_capabilities?: string[];
-  network?: Json;
-};
-export type Sandbox = CreateSandbox & {
-  id: Id; state: string; desired_state: string; cleanup: string; expires_at: string;
-};
-export type Profile = { id: string; availability: string; capabilities: string[]; reason?: string };
-export type Operation = { id: Id; resource_id: Id; state: string };
-export type Execution = {
-  id: Id; sandbox_id: Id; state: string; exit_code: number | null;
-  cleanup: string; output_truncated: boolean;
-};
-export type Command = {
-  argv: string[]; timeout_seconds?: number; cwd?: string;
-  max_output_bytes?: number; env?: Record<string, string>;
-};
-export type Workspace = {
-  workspace_id: Id; sandbox_id: Id; generation: number; phase: string;
-};
-type Created = { sandbox: Sandbox; operation: Operation };
+import * as Wire from "./protocol.js";
+export * as Protocol from "./protocol.js";
+export type Resources = Wire.ResourceLimits;
+export type CreateSandbox = Wire.CreateSandbox;
+export type Sandbox = Wire.Sandbox;
+export type Profile = Wire.RuntimeProfile;
+export type Operation = Wire.Operation;
+export type Execution = Wire.Execution;
+export type Command = Wire.CommandSpec;
+export type Workspace = Wire.DesktopLifecycleState;
+type Created = Wire.SandboxCreated;
 type DesktopOptions = {
   size?: "1024x768" | "1280x720" | "1600x900";
   idleSeconds?: number; retentionSeconds?: number;
@@ -43,7 +27,7 @@ export function environment(name: typeof environments[number]): CreateSandbox {
 }
 
 function check(condition: unknown, message: string): asserts condition {
-  if (!condition) throw new Error(message);
+  if (!condition) throw new ProtocolError(message);
 }
 function id(value: Id) {
   check(typeof value === "string" && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)
@@ -55,19 +39,73 @@ function decode(value: string) {
   check(bytes.toString("base64") === value, "Invalid base64");
   return bytes;
 }
-async function poll<T>(read: () => Promise<T | undefined>, timeout: number): Promise<T> {
+async function poll<T>(read: () => Promise<T | undefined>, timeout: number, identity: Id): Promise<T> {
   const end = performance.now() + timeout;
   do {
     const value = await read();
     if (value !== undefined) return value;
     await sleep(250);
   } while (performance.now() < end);
-  throw new Error("Observation timed out. Reuse the original ID or idempotency key.");
+  throw new WaitTimeout(identity);
 }
 
 export class ApiError extends Error {
   constructor(public readonly status: number, public readonly code: string, public readonly retryable: boolean) {
     super("GoldenHoop API " + status + " " + code);
+  }
+}
+
+export class ProtocolError extends Error {}
+export class TransportError extends Error {
+  constructor() { super("API transport is unavailable"); }
+}
+/** Retry the same request with this key if its admission could not be observed. */
+export class UncertainRequest extends Error {
+  constructor(readonly idempotencyKey: string) {
+    super("Request acceptance is unknown. Retry with the original idempotency key.");
+  }
+}
+export class ObservationError extends Error {
+  constructor(readonly executionId: Id, cause: unknown) {
+    super("Execution " + executionId + " observation failed", {cause});
+  }
+}
+export class WaitTimeout extends Error {
+  constructor(readonly identity: Id) {
+    super("Observation timed out for " + identity + ". Work may still be running.");
+  }
+}
+
+async function* executionEvents(response: Response, executionId: Id, after: number) {
+  check(response.body && response.headers.get("content-type")?.startsWith("text/event-stream"), "Expected SSE");
+  const reader = response.body.getReader();
+  const utf8 = new TextDecoder("utf8", {fatal:true});
+  let pending = "";
+  try {
+    for (;;) {
+      const chunk = await reader.read().catch(() => { throw new TransportError(); });
+      if (chunk.done) return;
+      pending += utf8.decode(chunk.value, {stream:true});
+      const frames = pending.split(/\r?\n\r?\n/);
+      pending = frames.pop()!;
+      check(pending.length <= 2 * 1024 * 1024, "Event too large");
+      for (const frame of frames) {
+        check(frame.length <= 2 * 1024 * 1024, "Event too large");
+        const lines = frame.split(/\r?\n/);
+        const fields = lines.filter(line => line.startsWith("data:"));
+        if (!fields.length) continue;
+        const event = JSON.parse(fields.map(line => line.slice(5).trimStart()).join("\n"));
+        const type = lines.find(line => line.startsWith("event:"))?.slice(6).trim();
+        if (type === "error") throw new ApiError(503, event.code, event.retryable === true);
+        const cursor = lines.find(line => line.startsWith("id:"))?.slice(3).trim();
+        check(type === "execution" && event.execution_id === executionId && event.sequence === after + 1
+          && cursor === executionId + ":" + event.sequence, "Execution event mismatch");
+        after = event.sequence;
+        yield event;
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
   }
 }
 
@@ -86,7 +124,7 @@ export class Client {
     this.#token = token;
   }
 
-  async #fetch(path: string, method: string, body?: unknown, key?: string) {
+  async #fetch(path: string, method: string, body?: unknown, key?: string, deadline?: AbortSignal) {
     const url = new URL(path, this.#base);
     check(url.origin === this.#base.origin && url.pathname.startsWith(this.#base.pathname),
       "Invalid relative path");
@@ -98,8 +136,11 @@ export class Client {
     }
     const events = path.includes("/events?");
     if (events) headers.set("Accept", "text/event-stream");
-    const response = await fetch(url, { method, headers, body: JSON.stringify(body),
-      redirect: "error", signal: AbortSignal.timeout(events ? 60000 : 30000) });
+    const timeout = AbortSignal.timeout(events ? 60000 : 30000);
+    const signal = deadline ? AbortSignal.any([timeout, deadline]) : timeout;
+    const encoded = JSON.stringify(body);
+    const response = await fetch(url, { method, headers, body: encoded, redirect: "error", signal })
+      .catch(() => { throw new TransportError(); });
     if (!response.ok) {
       const detail = await response.json().catch(() => ({})) as {code?: string; retryable?: boolean};
       throw new ApiError(response.status, detail.code ?? "unknown", detail.retryable === true);
@@ -108,9 +149,14 @@ export class Client {
   }
 
   /** Call a relative API route. The base path and origin cannot be changed. */
-  async request<T>(path: string, method = "GET", body?: unknown, key?: string): Promise<T> {
-    const response = await this.#fetch(path, method, body, key);
-    return response.status === 204 ? undefined as T : await response.json() as T;
+  async request<T>(path: string, method = "GET", body?: unknown, key?: string, deadline?: AbortSignal): Promise<T> {
+    const response = await this.#fetch(path, method, body, key, deadline);
+    if (response.status === 204) return undefined as T;
+    try { return await response.json() as T; }
+    catch (err) {
+      if (err instanceof SyntaxError) throw new ProtocolError("Invalid JSON response");
+      throw new TransportError();
+    }
   }
   profiles() { return this.request<Profile[]>("v1/profiles"); }
   async previewPorts(sandbox: Id) {
@@ -131,7 +177,7 @@ export class Client {
       check(result.id === operation.id && result.resource_id === operation.resource_id, "Operation mismatch");
       if (result.state === "succeeded") return result;
       check(["pending", "running"].includes(result.state), "Operation " + operation.id + " " + result.state);
-    }, timeoutMs);
+    }, timeoutMs, operation.id);
   }
   async #running(created: Created, spec: CreateSandbox) {
     const sid = id(created.sandbox.id);
@@ -143,11 +189,11 @@ export class Client {
     return box;
   }
   async create(spec: CreateSandbox, key: string) {
-    const created = await this.request<Created>("v1/sandboxes", "POST", spec, key);
+    const created = await this.#submit<Created>("v1/sandboxes", "POST", spec, key);
     return this.#running(created, spec);
   }
   async terminate(sandbox: Id, key: string) {
-    const op = await this.request<Operation>("v1/sandboxes/" + id(sandbox), "DELETE", undefined, key);
+    const op = await this.#submit<Operation>("v1/sandboxes/" + id(sandbox), "DELETE", undefined, key);
     check(op.resource_id === sandbox, "Termination target mismatch");
     await this.waitOperation(op);
     const result = await this.sandbox(sandbox);
@@ -160,7 +206,7 @@ export class Client {
     const source = await this.request<{id:Id;kind:string;state:string;source_sandbox_id:Id}>(path);
     check(source.id === snapshot && source.kind === "rootfs" && source.state === "ready",
       "Fork requires a ready rootfs snapshot");
-    const result = await this.request<Created & {snapshot_id:Id}>(path+"/restore", "POST", {target}, key);
+    const result = await this.#submit<Wire.SnapshotRestored>(path+"/restore", "POST", {target}, key);
     check(result.snapshot_id === snapshot && result.sandbox.id !== source.source_sandbox_id,
       "Fork target mismatch");
     return this.#running(result, target);
@@ -179,61 +225,95 @@ export class Client {
     await this.request("v1/sandboxes/" + id(sandbox) + "/files", "PUT",
       {path, data_base64:bytes.toString("base64")});
   }
+  // Only typed operations with server-side replay protection may retry a write.
+  async #submit<T>(path: string, method: "POST" | "DELETE", request: unknown, key: string): Promise<T> {
+    check(typeof key === "string" && /^[!-~]{1,128}$/.test(key), "Invalid idempotency key");
+    const body = structuredClone(request);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.request<T>(path, method, body, key);
+      } catch (error) {
+        if (error instanceof TransportError && attempt < 2) {
+          await sleep(100 * 2 ** attempt);
+          continue;
+        }
+        if (error instanceof TransportError || (error instanceof ApiError && error.code === "backend_unavailable")) {
+          throw new UncertainRequest(key);
+        }
+        throw error;
+      }
+    }
+  }
+  /** Submit a command once logically, replaying only the frozen payload with the same key. */
   async start(sandbox: Id, command: Command, key: string) {
-    const result = await this.request<Execution>("v1/sandboxes/" + id(sandbox) + "/commands", "POST", command, key);
+    const result = await this.#submit<Execution>("v1/sandboxes/" + id(sandbox) + "/commands", "POST", command, key);
     check(id(result.id) && result.sandbox_id === sandbox, "Execution target mismatch");
     return result;
   }
-  /** Resume event observation from the last verified sequence, without resubmitting the command. */
+  async execution(executionId: Id) {
+    const result = await this.request<Execution>("v1/executions/" + id(executionId));
+    check(result.id === executionId, "Execution identity mismatch");
+    return result;
+  }
+  /** Request cancellation. Call observe to verify completion and cleanup. */
+  async cancel(executionId: Id) {
+    const result = await this.request<Execution>("v1/executions/" + id(executionId) + "/cancel", "POST");
+    check(result.id === executionId, "Cancellation identity mismatch");
+    return result;
+  }
   async run(sandbox: Id, command: Command, key: string = randomUUID()) {
+    const timeoutMs = ((command.timeout_seconds ?? 300) + 60) * 1000;
+    const limit = command.max_output_bytes ?? 4194304;
     const execution = await this.start(sandbox, command, key);
-    const path = "v1/executions/" + execution.id;
+    return this.observe(sandbox, execution.id, timeoutMs, limit);
+  }
+  /** Replay a command from its ID and reconnect at the last confirmed event. Timeout only ends the wait. */
+  async observe(sandbox: Id, executionId: Id, timeoutMs = 60000, maxOutputBytes = 4194304) {
+    id(sandbox);
+    const path = "v1/executions/" + id(executionId);
+    check(Number.isSafeInteger(maxOutputBytes) && maxOutputBytes > 0 && maxOutputBytes <= 67108864,
+      "Invalid execution output limit");
+    check(Number.isSafeInteger(timeoutMs) && timeoutMs >= 0 && timeoutMs <= 2147483647, "Invalid timeout");
+    if (timeoutMs === 0) throw new WaitTimeout(executionId);
+    const deadline = AbortSignal.timeout(timeoutMs);
     let after = 0;
     const stdout: Buffer[] = [], stderr: Buffer[] = [];
     let total = 0;
-    const end = performance.now() + ((command.timeout_seconds ?? 300) + 60) * 1000;
-    do {
-      let pending = "";
-      const response = await this.#fetch(path + "/events?after=" + after, "GET");
-      check(response.body && response.headers.get("content-type")?.startsWith("text/event-stream"), "Expected SSE");
-      const reader = response.body.getReader();
-      const utf8 = new TextDecoder("utf8", {fatal:true});
-      try {
-        for (;;) {
-          let chunk;
-          try { chunk = await reader.read(); } catch { break; }
-          if (chunk.done) break;
-          pending += utf8.decode(chunk.value, {stream:true});
-          const frames = pending.split(/\r?\n\r?\n/);
-          pending = frames.pop()!;
-          check(pending.length <= 2 * 1024 * 1024, "Event too large");
-          for (const frame of frames) {
-            const line = frame.split(/\r?\n/).find(l => l.startsWith("data:"));
-            if (!line) continue;
-            const event = JSON.parse(line.slice(5));
-            check(event.execution_id === execution.id && event.sequence === after+1, "Execution event mismatch");
-            after++;
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const response = await this.#fetch(path + "/events?after=" + after, "GET", undefined, undefined, deadline);
+          for await (const event of executionEvents(response, executionId, after)) {
             if (event.kind === "stdout" || event.kind === "stderr") {
               check(event.data.encoding === "base64", "Invalid output encoding");
               const data = decode(event.data.data);
               total += data.length;
-              check(total <= (command.max_output_bytes ?? 4194304), "Output exceeds limit");
+              check(total <= maxOutputBytes, "Output exceeds limit");
               (event.kind === "stdout" ? stdout : stderr).push(data);
             }
             if (event.kind === "completed") {
-              const result = await this.request<Execution>(path);
-              check(result.id === execution.id && result.sandbox_id === sandbox && result.cleanup === "complete"
-                && result.state === event.data.state && event.data.id === execution.id && event.data.sandbox_id === sandbox
+              // Confirm the durable terminal record before returning the streamed output.
+              const result = await this.request<Execution>(path, "GET", undefined, undefined, deadline);
+              check(result.id === executionId && result.sandbox_id === sandbox && result.cleanup === "complete"
+                && result.id === event.data.id && result.sandbox_id === event.data.sandbox_id
+                && result.state === event.data.state && result.exit_code === event.data.exit_code
+                && result.cleanup === event.data.cleanup && result.output_truncated === event.data.output_truncated
                 && ["succeeded","failed","cancelled","timed_out"].includes(result.state)
                 && (result.state !== "succeeded" || result.exit_code === 0), "Invalid completion");
               return {execution:result, stdout:Buffer.concat(stdout), stderr:Buffer.concat(stderr)};
             }
+            after = event.sequence;
           }
+        } catch (error) {
+          if (!(error instanceof TransportError) || attempt === 2) throw error;
+          await sleep(100, undefined, {signal:deadline});
         }
-      } finally { await reader.cancel().catch(() => {}); }
-      await sleep(150);
-    } while (performance.now() < end);
-    throw new Error("Missing terminal event for execution " + execution.id);
+      }
+      throw new ProtocolError("Missing terminal event");
+    } catch (error) {
+      if (deadline.aborted) throw new WaitTimeout(executionId);
+      throw new ObservationError(executionId, error);
+    }
   }
   async workspace(workspace: Id) {
     const state = await this.request<Workspace>("v1/workspaces/"+id(workspace)+"/desktop-state");
@@ -258,17 +338,19 @@ export class Client {
       argv.push("--size", options.size);
     }
     if (options.idleSeconds !== undefined) {
-      check(Number.isInteger(options.idleSeconds) && options.idleSeconds >= 30 && options.idleSeconds < 1200, "Invalid idle interval");
+      check(Number.isInteger(options.idleSeconds) && options.idleSeconds >= Wire.DESKTOP_MIN_IDLE_SECONDS &&
+        options.idleSeconds <= Wire.DESKTOP_MAX_IDLE_SECONDS, "Invalid idle interval");
       metadata["desktop.idle_seconds"] = String(options.idleSeconds);
       metadata["desktop.policy"] = "v1";
     }
     if (options.retentionSeconds !== undefined) {
-      check(Number.isInteger(options.retentionSeconds) && options.retentionSeconds >= 3600 && options.retentionSeconds < 4294967296, "Invalid retention");
+      check(Number.isInteger(options.retentionSeconds) && options.retentionSeconds >= Wire.DESKTOP_MIN_RETENTION_SECONDS &&
+        options.retentionSeconds < 4294967296, "Invalid retention");
       metadata["desktop.retention_seconds"] = String(options.retentionSeconds);
       metadata["desktop.policy"] = "v1";
     }
-    const created = await this.request<Created>("v1/sandboxes","POST", {
-      profile:"local-firecracker", image, ttl_seconds:1200, metadata,
+    const created = await this.#submit<Created>("v1/sandboxes","POST", {
+      profile:"local-firecracker", image, ttl_seconds:Wire.DESKTOP_TTL_SECONDS, metadata,
       resources:{cpu_millis:1000,memory_bytes:536870912,pids:256},
       required_capabilities:["commands","files","memory_snapshot","network_isolation"]
     },key);
@@ -277,7 +359,7 @@ export class Client {
     await this.waitOperation(created.operation);
     try { return await this.connect(sid); }
     catch (err) { if (!(err instanceof ApiError && err.status === 404 && err.code === "not_found")) throw err; }
-    const process = await this.start(sid,{argv,timeout_seconds:1140,max_output_bytes:16384},"desktop-start-"+sid);
+    const process = await this.start(sid,{argv,timeout_seconds:Wire.DESKTOP_SERVICE_SECONDS,max_output_bytes:16384},"desktop-start-"+sid);
     await poll(async () => {
       const e = await this.request<Execution>("v1/executions/" + process.id);
       check(e.id === process.id && e.sandbox_id === sid && ["running","pending"].includes(e.state),
@@ -290,7 +372,7 @@ export class Client {
       } catch (err) {
         if (!(err instanceof ApiError && err.retryable && err.code === "backend_unavailable")) throw err;
       }
-    }, 90000);
+    }, 90000, sid);
     return this.connect(sid);
   }
   async viewer(state: Workspace) {
@@ -311,9 +393,13 @@ export class Desktop {
   }
   async streamUrl() { await this.#verify(); return this.client.viewer(this.state); }
   async action(...args: string[]) {
+    return this.actionWithKey(randomUUID(), ...args);
+  }
+  /** Reuse the original key and arguments to recover an ambiguous desktop interaction. */
+  async actionWithKey(key: string, ...args: string[]) {
     await this.#verify();
     const timeout = args[0] === "browser" ? 30 : 15;
-    const output = await this.client.run(this.state.sandbox_id, {argv:[helper,...args],timeout_seconds:timeout});
+    const output = await this.client.run(this.state.sandbox_id, {argv:[helper,...args],timeout_seconds:timeout}, key);
     check(output.execution.state === "succeeded" && !output.execution.output_truncated, "Desktop operation failed");
     return output.stdout;
   }
@@ -340,7 +426,7 @@ export class Desktop {
       check(s.phase === goal && s.generation === expected && (action === "resume") === (s.sandbox_id !== sid),
         "Unexpected desktop transition");
       return s;
-    },180000);
+    },180000,wid);
     return this.state;
   }
   hibernate() { return this.#transition("hibernate","active","hibernating","hibernated"); }

@@ -5,6 +5,7 @@ from typing import Literal, TypedDict
 import httpx
 
 from ._protocol import CreateSandbox, ProtocolError, identity
+from . import protocol as wire
 
 
 def sandbox_request(defaults: object, size: str = "1024x768", idle_seconds: int | None = None,
@@ -15,16 +16,16 @@ def sandbox_request(defaults: object, size: str = "1024x768", idle_seconds: int 
         raise ProtocolError("installation has no verified desktop image")
     metadata = {} if size == "1024x768" else {"desktop.size": size}
     if idle_seconds is not None:
-        if type(idle_seconds) is not int or not 30 <= idle_seconds < 1200:
-            raise ProtocolError("idle interval must be between 30 and 1199 seconds")
+        if type(idle_seconds) is not int or not wire.DESKTOP_MIN_IDLE_SECONDS <= idle_seconds <= wire.DESKTOP_MAX_IDLE_SECONDS:
+            raise ProtocolError(f"idle interval must be between {wire.DESKTOP_MIN_IDLE_SECONDS} and {wire.DESKTOP_MAX_IDLE_SECONDS} seconds")
         metadata["desktop.idle_seconds"] = str(idle_seconds)
     if retention_seconds is not None:
-        if type(retention_seconds) is not int or not 3600 <= retention_seconds < 2**32:
+        if type(retention_seconds) is not int or not wire.DESKTOP_MIN_RETENTION_SECONDS <= retention_seconds < 2**32:
             raise ProtocolError("retention interval must be at least one hour")
         metadata["desktop.retention_seconds"] = str(retention_seconds)
     if idle_seconds is not None or retention_seconds is not None:
         metadata["desktop.policy"] = "v1"
-    return CreateSandbox("local-firecracker", image, ttl_seconds=1200, metadata=metadata,
+    return CreateSandbox("local-firecracker", image, ttl_seconds=wire.DESKTOP_TTL_SECONDS, metadata=metadata,
                          resources={"cpu_millis": 1000, "memory_bytes": 536870912, "pids": 256},
                          required_capabilities=["commands", "files", "memory_snapshot", "network_isolation"])
 

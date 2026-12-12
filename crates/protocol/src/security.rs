@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Operation classes granted to a scoped API key. Resource scope and route-specific checks also apply.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, utoipa::ToSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum KeyPermission {
     Read,
@@ -21,7 +23,7 @@ pub enum KeyPermission {
     TemplateUse,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum KeyResources {
     All,
@@ -38,7 +40,7 @@ impl KeyResources {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateApiKey {
     pub permissions: BTreeSet<KeyPermission>,
@@ -48,7 +50,7 @@ pub struct CreateApiKey {
 }
 
 /// Inspectable grant metadata. The bearer token is returned separately at issuance.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ApiKey {
     pub id: Uuid,
     /// Operation classes granted to the key.
@@ -60,14 +62,14 @@ pub struct ApiKey {
 }
 
 /// The bearer token is returned once. No Debug implementation may print it.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ApiKeyIssued {
     pub key: ApiKey,
     /// Secret bearer token for authentication. Store it securely at issuance.
     pub token: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditActor {
     Bootstrap,
@@ -76,7 +78,7 @@ pub enum AuditActor {
     System,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditAction {
     Read,
@@ -98,7 +100,7 @@ pub enum AuditAction {
     TemplateAllocate,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditPhase {
     RequestStarted,
@@ -112,7 +114,7 @@ pub enum AuditPhase {
     StreamRevoked,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct AuditEvent {
     pub actor: AuditActor,
     pub key_id: Option<Uuid>,
@@ -124,7 +126,7 @@ pub struct AuditEvent {
     pub http_status: Option<u16>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct AuditRecord {
     pub sequence: u64,
     pub timestamp: DateTime<Utc>,
@@ -135,7 +137,7 @@ pub struct AuditRecord {
 }
 
 /// A page of the audit log with a fixed upper sequence bound.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct AuditPage {
     pub items: Vec<AuditRecord>,
     /// Exclusive lower cursor for the next page, or `None` at the end.

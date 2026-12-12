@@ -792,6 +792,24 @@ class K3sJoinTokens(unittest.TestCase):
 
 
 class InstallerAssembly(unittest.TestCase):
+    def test_rendered_cluster_includes_all_runtime_helpers(self):
+        rendered = render(ENTRY, "0.1.0-beta.4", {"fixture.tar.gz": "0" * 64})
+        self.assertNotIn(b"@GOLDENHOOP_INSTALLER_", rendered)
+        with tempfile.TemporaryDirectory() as directory:
+            media = Path(directory)
+            for module in ("bootstrap", "cluster_bootstrap", "cluster_runtime", "cluster_storage"):
+                marker = "GOLDENHOOP_" + module.upper()
+                header = f"cat >\"$scratch/{module}.py\" <<'{marker}'\n".encode()
+                self.assertEqual(rendered.count(header), 1)
+                body, footer, _ = rendered.split(header, 1)[1].partition(f"\n{marker}\n".encode())
+                self.assertTrue(footer)
+                source = (REPO / f"packaging/installer/{module}.py").read_bytes().replace(b"\r\n", b"\n")
+                self.assertEqual(body, source.rstrip(b"\n"))
+                (media / f"{module}.py").write_bytes(body)
+            if sys.platform == "linux":
+                subprocess.run([sys.executable, "-IB", "cluster_bootstrap.py", "--help"],
+                               cwd=media, capture_output=True, check=True, timeout=20)
+
     def test_offline_guest_imports_from_declared_media(self):
         with tempfile.TemporaryDirectory() as directory:
             media = Path(directory)
@@ -917,7 +935,9 @@ class InstallerEntry(unittest.TestCase):
         menu = result.stdout.decode().split("高级部署\n", 1)[0]
         self.assertRegex(menu, r"(?m)^6\s+[^\n]*(?:Kubernetes|集群)")
         self.assertRegex(menu, r"(?m)^7\s+[^\n]*(?:单机|本机)[^\n]*(?:Kubernetes|集群)")
-        self.assertIn("0 到 12", menu)
+        self.assertIn("0 到 14", menu)
+        self.assertIn("13 安装实例配额", menu)
+        self.assertIn("14 灾备管理", menu)
         self.assertRegex(menu, r"(?m)^12\s+.*MCP.*模板.*联网")
         self.assertNotIn(b"@", self.entry.read_bytes().split(b"readonly version=", 1)[1].splitlines()[0])
 

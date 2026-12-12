@@ -86,6 +86,25 @@ try {
 }
 ```
 
+## 断线后继续观察命令
+
+每次提交前保存幂等键。命令结果不确定时，使用原参数和原键重试。Python 的
+`UncertainRequest.idempotency_key`、Rust 的 `Error::UncertainRequest(key)` 和
+TypeScript 的 `UncertainRequest.idempotencyKey` 都能取回原键。
+
+服务已受理命令后，保存执行 ID。连接中断时，SDK 会从最后确认的序号读取后续事件。
+如果仍然失败，用异常中的执行 ID 重新读取完整输出。等待超时仅结束本次等待。
+要停止远端命令，请调用 `cancel`，再确认终态和 `cleanup=complete`。
+
+| SDK | 恢复观察 | 等待超时 |
+| --- | --- | --- |
+| Python 同步或异步 | `client.observe(sandbox_id, execution_id, timeout=60)` | `WaitTimeout.identity` |
+| Rust | `client.observe(sandbox_id, execution_id, Duration::from_secs(60), 4 * 1024 * 1024).await` | `Error::Timeout(id)` |
+| TypeScript | `await client.observe(sandboxId, executionId, 60000)` | `WaitTimeout.identity` |
+
+新桌面的空闲休眠范围为 30 至 1080 秒。默认总时限 1200 秒，为启动和快照各留出 60 秒。
+查看器连接、前台任务和新的输入会重置空闲计时。查看[接口索引](api-reference.zh-CN.md)。
+
 ## 批量评测
 
 创建一个 `task.yaml`。每个模型、提示词和重复次数都会分配独立环境。
@@ -117,6 +136,15 @@ goldenhoop eval task.yaml --agent ./adapter --repeat 2 --output results
 goldenhoop capacity --context production --selector pool=agents
 ```
 
-需要 kubectl、节点读取权限及 Metrics API。默认按 1 CPU 和 1 GiB 估算空闲槽位，使用 `--cpu-millis` 和 `--memory-mib` 调整。确认节点范围后加 `--apply` 写入调度偏好标签，要求节点更新权限。采样命令每次执行一次。控制台只汇总两分钟内的默认规格样本，调度偏好保留至下一次更新。Kubernetes 继续检查资源请求、硬件条件、污点与封锁状态。维护节点使用原有的 cordon 操作。
+需要 kubectl、读取节点、跨命名空间列出 Pod 和读取 Metrics API 的权限。默认采样一次，按 1 CPU 和 1 GiB 估算空闲槽位，可用 `--cpu-millis` 和 `--memory-mib` 调整。逐项比较实测用量和 Pod 资源请求，按较大值扣减，计入初始化容器、常驻边车和 Pod 开销。封锁、未就绪、资源承压或带有禁止调度污点的节点计为零。
+
+确认节点范围后，具备节点修改权限的管理员可定期写入调度偏好。
+
+```bash
+goldenhoop capacity --context production --selector pool=agents --apply \
+  --watch-seconds 30 --reserve-cpu-millis 500 --reserve-memory-mib 512
+```
+
+以上命令每 30 秒刷新一次，每个节点预留 500 毫核和 512 MiB。刷新周期可选 15 至 90 秒。发布进程停止后，新建 Pod 和控制台会自动忽略超过两分钟的样本。已有 Pod 保留创建时的偏好。调度器继续执行原有的资源和放置约束，维护前仍应使用 cordon 封锁节点。
 
 创建预热池时可选择五分钟预测，取最近一分钟领取数与五分钟每分钟均值向上取整后的较大值，受池上限约束。运行概览从最多 512 个成功操作样本统计创建与快照恢复耗时。
