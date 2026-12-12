@@ -62,6 +62,15 @@ After interruption inspect the active receipt and volume mapping. Restoring an o
 
 ## Restart an existing installation
 
+For repeat installations, use `3 → 8 → 1` to save a versioned deployment
+plan with the local components, optional K3s instance and namespace. Import
+and confirm it with `3 → 8 → 2`. For unattended execution, review the file
+and run `sudo bash goldenhoop-install.sh --apply-plan /root/goldenhoop.json`.
+The file must be root-owned with mode 0600. Each target repeats the normal
+preflight and ownership checks. Existing clusters require a local context review.
+
+After hibernating your desktops, see [planned restart, handoff and S3 recovery](firecracker-installation.md#plan-a-dedicated-desktop-restart-or-handoff).
+
 In an installer with main-menu choice `8`, choose `8 → 4` to discover local Docker, Firecracker and K3s installation records and inspect the local K3s systemd state without changing them. A record or an active service does not prove health; remote clusters are outside this local check. The existing `3 → 4 → 4` path offers the same discovery.
 
 In a matching installer with plan management, `8 → 5` exports, checks or reapplies the existing Docker configuration. The plan contains only the version, runtime profile, Compose digest and workload image identity, never the token. Its parent directory must be root-owned with mode 0700 and the file root-owned with mode 0600. An imported plan must match the local receipt and actual Compose file; reapplication retains the local credentials and volumes. A plan is not a backup and cannot create a new installation or restore data.

@@ -7,6 +7,10 @@
 
 ## Getting started
 
+Open `/console/` on the API origin to connect with your installation token.
+The console includes files, terminal sessions, desktop workspaces and snapshots.
+For a prepared cluster, see the [Helm chart](helm.md).
+
 [Use the interactive installer](interactive-installation.md#start-installer) for a local host, an existing cluster, or both.
 
 Use either quickstart below to run a sandbox and verify its cleanup. If you have a service URL and API token, go straight to the SDK for your project.

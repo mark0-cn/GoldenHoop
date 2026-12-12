@@ -728,6 +728,25 @@ class InstallerAssembly(unittest.TestCase):
 
 
 class InstallerEntry(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux" and os.geteuid() == 0, "root-owned deployment plan")
+    def test_deployment_file_roundtrip_requires_the_same_version_and_fixed_fields(self):
+        with tempfile.TemporaryDirectory(dir="/var/lib") as private:
+            plan = Path(private) / "example.json"
+            def menu(keys):
+                return subprocess.run([BASH, self.entry], input="".join(f"{v}\n" for v in keys).encode(),
+                                      capture_output=True, timeout=10)
+            generated = menu([3, 8, 1, plan, 1, 1, "example", 0])
+            self.assertEqual(generated.returncode, 0, generated.stderr)
+            self.assertEqual(plan.stat().st_mode & 0o777, 0o600)
+            data = json.loads(plan.read_bytes())
+            self.assertEqual(data, {"format":1, "version":"0.1.0-beta.3", "local":"docker",
+                                    "cluster":"k3s", "namespace":"example"})
+            self.assertEqual(menu([3, 8, 2, plan, 0, 0]).returncode, 0)
+            for change in ({"version":"0.1.0-beta.2"}, {"local":"trusted"}, {"extra":"never evaluated"},
+                           {"namespace":"example\n1"}, {"namespace":"kube-system"}):
+                plan.write_text(json.dumps(data | change))
+                self.assertNotEqual(menu([3, 8, 2, plan, 0]).returncode, 0)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

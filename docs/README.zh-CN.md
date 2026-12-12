@@ -10,6 +10,8 @@
 
 ## 接入已有服务
 
+在浏览器中打开服务地址下的 `/console/`，例如 `http://127.0.0.1:18080/console/`。用实例令牌登录即可查看资源、创建沙箱、进入终端和管理文件。在桌面实例上使用 `http://127.0.0.1:17892/console/` 查找已休眠的工作区。[云电脑示例](examples.zh-CN.md#从云电脑继续任务)
+
 已有服务地址和 API 令牌，就不用在开发机上再装一套服务。[客户端指南](clients.zh-CN.md)从验证连接开始，给出 [Rust](clients.zh-CN.md#rust)、[Python](clients.zh-CN.md#python) 和 [CLI](clients.zh-CN.md#cli) 的接入步骤，也说明了命令提交后断线，怎样找回那次执行。
 
 ## 保留任务结果
