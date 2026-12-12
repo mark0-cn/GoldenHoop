@@ -1,6 +1,7 @@
 """Check the generated documentation as a GitHub project site, without HTTP access."""
 import argparse
 import hashlib
+import os
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
@@ -10,6 +11,9 @@ from urllib.parse import unquote, urljoin, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from sync_docs import SOURCES, source_blocks
+
+if "GOLDENHOOP_GUIDE_ROOT" in os.environ:
+    ROOT = Path(os.environ["GOLDENHOOP_GUIDE_ROOT"]).resolve()
 
 BASE = "https://preview.invalid/GoldenHoop/"
 
@@ -91,7 +95,8 @@ class Page(HTMLParser):
 
 
 def check(site):
-    pages = {p.relative_to(site).as_posix(): Page(p) for p in site.rglob("*.html")}
+    pages = {p.relative_to(site).as_posix(): Page(p) for p in site.rglob("*.html")
+             if "dev" != p.relative_to(site).parts[0]}
     expected_assets = {}
     for source, stem, suffix in (("site.css", "style", "css"), ("site.js", "site", "js")):
         data = (ROOT / "docs/site" / source).read_bytes().replace(b"\r\n", b"\n")
@@ -111,6 +116,10 @@ def check(site):
             if url.netloc != "preview.invalid":
                 continue
             path = unquote(url.path)
+            if site.name == "dev" and path in ("/index.html", "/zh/index.html"):
+                if not (site.parent / path.lstrip("/")).is_file():
+                    raise ValueError(f"{name}: missing release edition {href}")
+                continue
             if not path.startswith("/GoldenHoop/"):
                 raise ValueError(f"{name}: {href} escapes the project site")
             target = site / path.removeprefix("/GoldenHoop/")

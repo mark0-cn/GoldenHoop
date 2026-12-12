@@ -440,6 +440,19 @@ jobs:
             test "$(sha256sum "$file")" = "$before"
           done
 
+  publish_guides:
+    needs: publish
+    if: needs.publish.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Refresh the default documentation from the published tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/dispatches" -f event_type=release-pages
+
   cleanup:
     needs: [route, verify, publish]
     if: >-

@@ -2,7 +2,7 @@
 
 [简体中文](quickstart-rust.zh-CN.md) · [Documentation](README.md)
 
-Install the [Rust SDK from crates.io](https://crates.io/crates/goldenhoop-client/0.1.0-beta.1)
+Install the [Rust SDK from crates.io](https://crates.io/crates/goldenhoop-client/0.1.0-beta.3)
 and use it to write a file, run a command and verify cleanup. Use Rust 1.99 or newer.
 
 **Running locally?** [Start the local service](quickstart.md#start-local-service)
@@ -17,7 +17,7 @@ shared service, use an available profile and image approved by its operator.
 <a name="create-the-cargo-project"></a>
 
 Cargo downloads the client and its dependencies when you run the example.
-The manifest below pins the published beta for the native demo. For a newer service image, replace `=0.1.0-beta.1` with the exact client version in its release notes.
+The manifest below pins the published beta for the native demo. For a newer service image, replace `=0.1.0-beta.3` with the exact client version in its release notes.
 
 <!-- snippet:source rust-project -->
 ```bash
@@ -36,7 +36,7 @@ edition = "2024"
 rust-version = "1.99"
 
 [dependencies]
-goldenhoop-client = "=0.1.0-beta.1"
+goldenhoop-client = "=0.1.0-beta.3"
 tokio = { version = "1.54", features = ["macros", "rt"] }
 ```
 <!-- /snippet -->

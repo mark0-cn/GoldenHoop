@@ -38,12 +38,12 @@ The examples below run `/bin/echo ready` on `local-gvisor` with `debian:bookworm
 
 ## Rust
 
-For a service running `v0.1.0-beta.1`, install the [matching crate](https://crates.io/crates/goldenhoop-client/0.1.0-beta.1) with Rust 1.99 or newer. For another release, take its SDK version from the release notes.
+For a service running `v0.1.0-beta.3`, install the [matching crate](https://crates.io/crates/goldenhoop-client/0.1.0-beta.3) with Rust 1.99 or newer. For another release, take its SDK version from the release notes.
 
 ```bash
 cargo new --bin sandbox-probe
 cd sandbox-probe
-cargo add 'goldenhoop-client@=0.1.0-beta.1'
+cargo add 'goldenhoop-client@=0.1.0-beta.3'
 cargo add tokio@1.54 --features macros,rt
 ```
 
@@ -78,22 +78,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
 }
 ```
 
-You should see `ready`. The check happens **after** `lease.close().await` so that even a failed command goes through sandbox cleanup. Dropping a lease only schedules a best-effort termination if a Tokio runtime is still alive. The [Rust quickstart](quickstart-rust.md#create-and-use-a-sandbox) adds a file round trip; the [crate reference](https://docs.rs/goldenhoop-client/0.1.0-beta.1/goldenhoop_client/) lists the methods.
+You should see `ready`. The check happens **after** `lease.close().await` so that even a failed command goes through sandbox cleanup. Dropping a lease only schedules a best-effort termination if a Tokio runtime is still alive. The [Rust quickstart](quickstart-rust.md#create-and-use-a-sandbox) adds a file round trip; the [crate reference](https://docs.rs/goldenhoop-client/0.1.0-beta.3/goldenhoop_client/) lists the methods.
 
 ## Python
 
-Use Python 3.11 or newer. Install the [PyPI package](https://pypi.org/project/goldenhoop/0.1.0b1/) in a virtual environment. PyPI spells the server's `0.1.0-beta.1` release `0.1.0b1`.
+Use Python 3.11 or newer. Install the [PyPI package](https://pypi.org/project/goldenhoop/0.1.0b3/) in a virtual environment. PyPI spells the server's `0.1.0-beta.3` release `0.1.0b3`.
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install 'goldenhoop==0.1.0b1'
+.venv/bin/python -m pip install 'goldenhoop==0.1.0b3'
 ```
 
 On Windows PowerShell:
 
 ```powershell
 py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install 'goldenhoop==0.1.0b1'
+.\.venv\Scripts\python.exe -m pip install 'goldenhoop==0.1.0b3'
 ```
 
 Save this as `probe.py` and run `.venv/bin/python probe.py` (Windows: `.\.venv\Scripts\python.exe probe.py`) from the shell with the two connection variables set:

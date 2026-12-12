@@ -259,7 +259,7 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
     shutil.copyfile(incoming / "single-host-benchmark" / BENCHMARK, output / BENCHMARK)
     source_url = f"https://github.com/{repository}/blob/{revision}/docs"
     trailer = (f"\n\nSource: `{revision}`. [Release acceptance, attempt {attempt}]({stage_url}).\n\n"
-               f"[Runtime capabilities]({source_url}/runtime-capabilities.md) 路 "
+               f"[Runtime capabilities]({source_url}/runtime-capabilities.md) · "
                f"[Installation and upgrade]({source_url}/development/release.md).\n")
     if nvidia_raw is not None:
         write(output / NVIDIA_REPORT, nvidia_raw)

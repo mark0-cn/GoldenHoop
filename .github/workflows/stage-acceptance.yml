@@ -1,10 +1,10 @@
 name: Acceptance
 run-name: >-
-  ${{ github.event_name == 'schedule' && 'Weekly regression' || format('Acceptance: {0}', inputs.suite) }}
+  ${{ github.event_name == 'schedule' && 'Daily regression' || format('Acceptance: {0}', inputs.suite) }}
 on:
   schedule:
-    # Monday 02:19 in UTC+8, away from the busiest minute of the hour.
-    - cron: '19 18 * * 0'
+    # Daily at 02:19 UTC+8, away from the busiest minute of the hour.
+    - cron: '19 18 * * *'
   workflow_call:
     inputs:
       suite:
@@ -50,7 +50,7 @@ jobs:
         id: plan
         shell: bash
         env:
-          PROFILE: ${{ github.event_name == 'schedule' && 'weekly' || inputs.suite }}
+          PROFILE: ${{ github.event_name == 'schedule' && 'audit' || inputs.suite }}
           CASES: ${{ inputs.cases || '[]' }}
           SOFTWARE: ${{ inputs.software || 'all' }}
         run: python3 -B scripts/ci_plan.py matrix "$PROFILE" --cases "$CASES" --software "$SOFTWARE"
@@ -774,6 +774,9 @@ jobs:
           sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_SHA="$GITHUB_SHA" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
             /usr/bin/python3 -IB tests/installer_bootstrap_contract.py "$BOOTSTRAP_CASE" \
             "$GH_INSTALLER_INPUT" "$RUNNER_TEMP/installer-bootstrap.json"
+      - name: Report online installation failure
+        if: failure()
+        run: python3 -B scripts/ci_failure_summary.py "$RUNNER_TEMP/installer-bootstrap.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -909,6 +912,9 @@ jobs:
             ${{ runner.temp }}/offline-vm.console.txt
             ${{ runner.temp }}/offline-vm.guest.txt
           if-no-files-found: warn
+      - name: Report offline installation failure
+        if: failure()
+        run: python3 -B scripts/ci_failure_summary.py "$RUNNER_TEMP"/offline-vm*.json
       - name: Remove the temporary fixture inputs
         if: always() && env.GH_OFFLINE_INPUT != ''
         shell: bash

@@ -16,8 +16,8 @@ GoldenHoop 是用 Rust 编写的沙箱服务。Agent 可以通过 HTTP API、命
 | 你已经有 | 推荐方式 |
 | --- | --- |
 | Linux x86-64 主机或已有 Kubernetes 集群 | 在[交互安装向导](docs/interactive-installation.zh-CN.md#start-installer)中选择部署方式。 |
-| 服务地址、令牌和 Python 项目 | 在虚拟环境运行 `python -m pip install "goldenhoop==0.1.0b1"`（[PyPI](https://pypi.org/project/goldenhoop/0.1.0b1/)），然后运行 [Python 示例](docs/quickstart.zh-CN.md#2-安装-python-sdk)。 |
-| 服务地址、令牌和 Rust 项目 | 运行 `cargo add goldenhoop-client@=0.1.0-beta.1`（[crates.io](https://crates.io/crates/goldenhoop-client/0.1.0-beta.1)），完整依赖和示例见 [Cargo 快速开始](docs/quickstart-rust.zh-CN.md#创建-cargo-项目)。 |
+| 服务地址、令牌和 Python 项目 | 在虚拟环境运行 `python -m pip install "goldenhoop==0.1.0b3"`（[PyPI](https://pypi.org/project/goldenhoop/0.1.0b3/)），然后运行 [Python 示例](docs/quickstart.zh-CN.md#2-安装-python-sdk)。 |
+| 服务地址、令牌和 Rust 项目 | 运行 `cargo add goldenhoop-client@=0.1.0-beta.3`（[crates.io](https://crates.io/crates/goldenhoop-client/0.1.0-beta.3)），完整依赖和示例见 [Cargo 快速开始](docs/quickstart-rust.zh-CN.md#创建-cargo-项目)。 |
 
 ## 功能
 

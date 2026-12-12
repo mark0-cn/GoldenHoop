@@ -27,11 +27,11 @@ The instructions below use Bash, `gh` with `attestation verify`, `jq`, `curl`, G
 
 ## Download the released installation bundle
 
-Use the [Kubernetes archive from the release](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.1). The example pins `v0.1.0-beta.1`, a prerelease; if deploying another version, select its tag deliberately. In the shell below, `install` is a fresh directory. Verify the signed manifest before extracting and check that the binaries and schemas belong to its tested source commit.
+Use the [Kubernetes archive from the release](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.3). The example pins `v0.1.0-beta.3`, a prerelease; if deploying another version, select its tag deliberately. In the shell below, `install` is a fresh directory. Verify the signed manifest before extracting and check that the binaries and schemas belong to its tested source commit.
 
 ```bash
 set -euo pipefail
-tag=v0.1.0-beta.1
+tag=v0.1.0-beta.3
 repo=mark0-cn/GoldenHoop
 archive=goldenhoop-kubernetes-linux-amd64.tar.gz
 work=$(mktemp -d)
