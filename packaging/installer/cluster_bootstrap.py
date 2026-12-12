@@ -2,7 +2,9 @@
 
 import argparse
 import base64
+from datetime import datetime, timedelta, timezone
 import hashlib
+import hmac
 import importlib.util
 import io
 import ipaddress
@@ -20,12 +22,12 @@ import tarfile
 import tempfile
 import time
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bootstrap import (GVISOR_DIR, ROOT, Refused, atomic, digest_file, download, install_gvisor,
                        install_packages, lock, offline_apt, output, port_available, private_root, protected,
-                       require, run, tested_ubuntu, unit)
+                       require, run, tested_ubuntu, unit, verify_gvisor)
 import cluster_storage as storage
 
 
@@ -35,7 +37,11 @@ K3S_IMAGES_SHA256 = "c7b8304be598b57acfe2a992b84e0e51c683ce17f0a609d694405d20268
 K3S_DOWNLOAD = "https://github.com/k3s-io/k3s/releases/download/v1.36.7%2Bk3s1/"
 K3S_SOCKET = "/run/k3s/containerd/containerd.sock"
 K3S_UNIT = "goldenhoop-k3s.service"
+K3S_AGENT_UNIT = "goldenhoop-k3s-agent.service"
 K3S_HOME = ROOT / "k3s"
+K3S_AGENT_HOME = ROOT / "k3s-agent"
+SYSTEMD_UNIT_DIR = Path("/etc/systemd/system")
+CGROUP_ROOT = Path("/sys/fs/cgroup")
 POD_NETWORK = "10.42.0.0/16"
 SERVICE_NETWORK = "10.43.0.0/16"
 PID_LIMIT = 256
@@ -94,7 +100,7 @@ def systemd_start(name, command, *, after=(), path=None, delegate=False):
     order = "After=network-online.target " + " ".join(after)
     delegation = "Delegate=yes\nTasksMax=infinity\nLimitNOFILE=1048576\n" if delegate else ""
     # K3s' containerd needs traversable OCI roots; its host state stays under a private directory.
-    mask = "0022" if name == K3S_UNIT else "0077"
+    mask = "0022" if name in (K3S_UNIT, K3S_AGENT_UNIT) else "0077"
     body = ("[Unit]\nDescription=GoldenHoop " + name + "\nWants=network-online.target\n"
             + order + "\n" + dependencies + "\n[Service]\nType=exec\n"
             + "Environment=PATH=" + (str(path) + ":" if path else "") + clean + "\n"
@@ -252,6 +258,756 @@ def wait_for_k3s_node(kube, name, *, seconds=240):
         if (remaining := deadline - time.monotonic()) > 0:
             time.sleep(min(1, remaining))
     raise Refused("K3s 节点未在规定时间内注册并就绪，请检查 goldenhoop-k3s.service。")
+
+
+def managed_k3s_admin():
+    """Bind administrative operations to the locally owned, pinned K3s server."""
+    require(os.geteuid() == 0, "专用 K3s 管理需要 root。")
+    private_root(K3S_HOME)
+    protected(K3S_HOME / "owner.json")
+    k3s_preflight()
+    binary, config = K3S_HOME / "k3s", K3S_HOME / "admin.yaml"
+    protected(binary)
+    protected(config)
+    require(digest_file(binary) == K3S_SHA256, "专用 K3s 程序摘要不符。")
+    require(unit(K3S_UNIT)["ActiveState"] == "active", "专用 K3s 服务未运行。")
+    kube = Kube(K3S_HOME / "kubectl", config, "default")
+    return binary, config, kube, kube.identity()["cluster_uid"]
+
+
+def join_secret_records(kube, description):
+    # Only metadata fields reach stdout; bootstrap-token secret bytes do not.
+    rows = kube.cmd("get", "secrets", "-n", "kube-system", "--field-selector",
+                    "type=bootstrap.kubernetes.io/token", "-o",
+                    "custom-columns=NAME:.metadata.name,DESCRIPTION:.data.description,EXPIRATION:.data.expiration",
+                    "--no-headers")
+    result = []
+    for row in rows.splitlines():
+        parts = row.split()
+        require(len(parts) == 3 and re.fullmatch(r"bootstrap-token-[a-z0-9]{6}", parts[0]),
+                "无法安全读取加入凭据清单。")
+        if parts[1] == "<none>":
+            continue
+        try:
+            desc = base64.b64decode(parts[1], validate=True).decode("utf-8")
+        except (ValueError, UnicodeError):
+            raise Refused("无法安全读取加入凭据说明。") from None
+        if desc == description:
+            try:
+                expiry = base64.b64decode(parts[2], validate=True).decode("ascii")
+            except (ValueError, UnicodeError):
+                raise Refused("无法安全读取加入凭据到期时间。") from None
+            result.append((parts[0].removeprefix("bootstrap-token-"), expiry))
+    return result
+
+
+def revoke_join_token(binary, config, kube, description):
+    records = join_secret_records(kube, description)
+    for token_id, _expiry in records:
+        # K3s accepts an ID alone; never put the secret in argv.
+        run([str(binary), "token", "delete", "--kubeconfig", str(config), token_id], timeout=30)
+    require(not join_secret_records(kube, description), "未能确认加入凭据已撤销。")
+    return len(records)
+
+
+def join_token_directory():
+    directory = K3S_HOME / "join-tokens"
+    if not os.path.lexists(directory):
+        directory.mkdir(mode=0o700)
+    private_root(directory)
+    return directory
+
+
+def create_join_token():
+    with lock("cluster-bootstrap.lock"):
+        binary, config, kube, cluster_uid = managed_k3s_admin()
+        directory = join_token_directory()
+        request = uuid4().hex
+        description = "goldenhoop-join-" + request
+        journal = directory / (request + ".json")
+        token_file = directory / (request + ".token")
+        require(not os.path.lexists(journal) and not os.path.lexists(token_file), "加入记录已存在。")
+        data = {"format": 1, "cluster_uid": cluster_uid, "description": description, "status": "creating"}
+        record(journal, data)
+        try:
+            response = run([str(binary), "token", "create", "--ttl", "10m", "--description", description,
+                            "--kubeconfig", str(config)], timeout=30)
+            token = response.stdout.strip().decode("ascii")
+            match = re.fullmatch(r"K10[0-9a-f]{64}::([a-z0-9]{6})\.[a-z0-9]{16}", token)
+            require(match is not None, "K3s 返回了无效的安全格式凭据。")
+            records = join_secret_records(kube, description)
+            require(len(records) == 1 and records[0][0] == match[1], "无法确认凭据身份。")
+            expiry = datetime.fromisoformat(records[0][1].replace("Z", "+00:00"))
+            remaining = (expiry - datetime.now(timezone.utc)).total_seconds()
+            require(0 < remaining <= 660, "凭据到期时间不符合短时要求。")
+            fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as file:
+                file.write(token.encode("ascii") + b"\n")
+                file.flush()
+                os.fsync(file.fileno())
+            data.update(status="active", token_id=match[1], expires=records[0][1])
+            record(journal, data)
+            return journal, token_file, data
+        except BaseException:
+            # A timed-out create may have succeeded remotely; search by the
+            # unique pre-recorded description and revoke, never by guessing.
+            try:
+                removed = revoke_join_token(binary, config, kube, description)
+            except Exception:
+                data["status"] = "cleanup_uncertain"
+                record(journal, data)
+                raise Refused("凭据创建失败，无法确认撤销；保留记录并等待短时凭据过期。") from None
+            if not removed:
+                # A lost create reply or stale listing cannot prove absence.
+                data["status"] = "cleanup_uncertain"
+                record(journal, data)
+                raise Refused("凭据创建结果不确定；保留记录，稍后重查撤销或等待过期。") from None
+            if os.path.lexists(token_file):
+                token_file.unlink()
+            data["status"] = "revoked"
+            record(journal, data)
+            raise
+
+
+def finish_join_token(request):
+    require(re.fullmatch(r"[0-9a-f]{32}", request) is not None, "加入记录编号无效。")
+    with lock("cluster-bootstrap.lock"):
+        binary, config, kube, cluster_uid = managed_k3s_admin()
+        directory = join_token_directory()
+        journal, token_file = directory / (request + ".json"), directory / (request + ".token")
+        require(not journal.is_symlink(), "加入记录不能是符号链接。")
+        protected(journal)
+        data = read(journal)
+        require(data.get("format") == 1 and data.get("cluster_uid") == cluster_uid and
+                data.get("description") == "goldenhoop-join-" + request,
+                "加入记录与本机集群不匹配。")
+        removed = revoke_join_token(binary, config, kube, data["description"])
+        if data.get("status") != "revoked" and not removed:
+            raise Refused("创建结果仍可能延迟出现；保留记录并由管理员核查。")
+        for secret_file in (token_file, directory / (request + ".join.json"), directory / (request + ".management-key")):
+            if os.path.lexists(secret_file):
+                protected(secret_file)
+                require(secret_file.stat().st_mode & 0o777 == 0o600, "凭据文件权限不符合要求。")
+                secret_file.unlink()
+        data["status"] = "revoked"
+        record(journal, data)
+
+
+def bind_join_target(request, name, machine, address):
+    require(re.fullmatch(r"[0-9a-f]{32}", request) is not None, "加入记录编号无效。")
+    require(re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", name) is not None,
+            "节点名称无效。")
+    require(re.fullmatch(r"[0-9a-f]{32}", machine) is not None, "目标 machine-id 无效。")
+    target_ip = ipaddress.IPv4Address(address)
+    require(any(target_ip in ipaddress.IPv4Network(net) for net in
+                ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")), "目标节点需要私网 IPv4。")
+    with lock("cluster-bootstrap.lock"):
+        _binary, _config, kube, cluster_uid = managed_k3s_admin()
+        directory = join_token_directory()
+        journal, token_file = directory / (request + ".json"), directory / (request + ".token")
+        bundle = directory / (request + ".join.json")
+        key_file = directory / (request + ".management-key")
+        require(protected(journal).st_size <= 16384 and protected(token_file).st_size <= 256,
+                "加入记录或凭据文件过大。")
+        require(journal.stat().st_mode & 0o777 == token_file.stat().st_mode & 0o777 == 0o600,
+                "加入记录和凭据文件必须为 root:0600。")
+        data = read(journal)
+        require(data.get("format") == 1 and data.get("cluster_uid") == cluster_uid and
+                data.get("description") == "goldenhoop-join-" + request and data.get("status") == "active",
+                "加入记录不是本集群的有效凭据。")
+        require(datetime.fromisoformat(data["expires"].replace("Z", "+00:00")) > datetime.now(timezone.utc),
+                "加入凭据已过期。")
+        require(kube.get("node", name, optional=True) is None, "目标节点名已存在，不能接管。")
+        host = k3s_preflight()
+        require(address != host["address"] and name != host["node"], "目标不能是本机控制节点。")
+        require(machine != Path("/etc/machine-id").read_text().strip(), "目标 machine-id 与本机相同。")
+        token = token_file.read_text("ascii").strip()
+        match = re.fullmatch(r"K10[0-9a-f]{64}::([a-z0-9]{6})\.[a-z0-9]{16}", token)
+        require(match is not None and match[1] == data["token_id"], "本地凭据与记录不符。")
+        key = secrets.token_hex(32)
+        payload = {"format": 1, "release": K3S_RELEASE, "server": "https://" + host["address"] + ":6443",
+                   "cluster_uid": cluster_uid, "request": request, "node": name, "machine_id": machine,
+                   "node_ip": address, "expires": data["expires"], "token": token, "management_key": key}
+        key_created = bundle_created = False
+        try:
+            key_fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            key_created = True
+            with os.fdopen(key_fd, "wb") as file:
+                file.write(key.encode("ascii") + b"\n")
+                file.flush()
+                os.fsync(file.fileno())
+            fd = os.open(bundle, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            bundle_created = True
+            with os.fdopen(fd, "wb") as file:
+                file.write(serial(payload) + b"\n")
+                file.flush()
+                os.fsync(file.fileno())
+            data["target"] = {"node": name, "machine_id": machine, "node_ip": address}
+            record(journal, data)
+        except BaseException:
+            if bundle_created:
+                bundle.unlink(missing_ok=True)
+            if key_created:
+                key_file.unlink(missing_ok=True)
+            raise
+        return bundle
+
+
+def confirm_join_target(request):
+    require(re.fullmatch(r"[0-9a-f]{32}", request) is not None, "加入记录编号无效。")
+    with lock("cluster-bootstrap.lock"):
+        binary, config, kube, cluster_uid = managed_k3s_admin()
+        directory = join_token_directory()
+        journal = directory / (request + ".json")
+        protected(journal)
+        data = read(journal)
+        require(data.get("format") == 1 and data.get("cluster_uid") == cluster_uid and
+                data.get("description") == "goldenhoop-join-" + request and data.get("status") == "active",
+                "加入记录与本集群不匹配。")
+        target = data["target"]
+        node = kube.get("node", target["node"])
+        meta, status = node["metadata"], node["status"]
+        labels = meta.get("labels", {})
+        require(meta.get("name") == target["node"] and not meta.get("deletionTimestamp") and
+                not any(k in labels for k in ("node-role.kubernetes.io/control-plane", "node-role.kubernetes.io/master")) and
+                labels.get("kubernetes.io/os") == "linux" and labels.get("kubernetes.io/arch") == "amd64" and
+                status.get("nodeInfo", {}).get("machineID") == target["machine_id"] and
+                any(a.get("type") == "InternalIP" and a.get("address") == target["node_ip"]
+                    for a in status.get("addresses", [])) and
+                any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions", [])),
+                "目标节点身份、私网地址或 Ready 状态不符。")
+        uid = str(UUID(meta["uid"]))
+        hostname = labels.get("kubernetes.io/hostname", "")
+        require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", hostname) is not None,
+                "目标节点缺少有效 hostname 标签。")
+        peers = kube.get("nodes", "-l", "kubernetes.io/hostname=" + hostname)["items"]
+        require(len(peers) == 1 and peers[0]["metadata"]["uid"] == uid, "目标节点 hostname 不唯一。")
+        records = join_secret_records(kube, data["description"])
+        require(len(records) == 1 and records[0][0] == data["token_id"], "无法确认待撤销的凭据身份。")
+        # Persist the observed UID before revocation. A crash after deletion is
+        # an explicit incomplete state, never an inferred successful join.
+        data.update(status="finalizing", node_uid=uid)
+        record(journal, data)
+        require(revoke_join_token(binary, config, kube, data["description"]) == 1, "未确认凭据撤销。")
+        for path in (directory / (request + ".token"), directory / (request + ".join.json")):
+            if os.path.lexists(path):
+                info = protected(path)
+                require(info.st_mode & 0o777 == 0o600, "本地凭据文件权限无效。")
+                path.unlink()
+        data.update(status="joined", node_uid=uid)
+        record(journal, data)
+        return uid
+
+
+def list_join_token_records():
+    with lock("cluster-bootstrap.lock"):
+        _binary, _config, _kube, cluster_uid = managed_k3s_admin()
+        directory = join_token_directory()
+        result = []
+        for journal in sorted(directory.glob("*.json")):
+            if journal.name.endswith((".join.json", ".retire.json")):
+                continue
+            request = journal.stem
+            require(re.fullmatch(r"[0-9a-f]{32}", request) is not None and not journal.is_symlink(),
+                    "发现无法识别的加入记录。")
+            info = protected(journal)
+            require(info.st_mode & 0o777 == 0o600 and info.st_size <= 16384, "加入记录权限或大小无效。")
+            data = read(journal)
+            require(data.get("format") == 1 and data.get("cluster_uid") == cluster_uid and
+                    data.get("description") == "goldenhoop-join-" + request and
+                    data.get("status") in ("creating", "active", "finalizing", "cleanup_uncertain", "revoked", "joined", "retired"),
+                    "加入记录与本机集群不匹配。")
+            result.append((request, data["status"]))
+        return result
+
+
+def managed_agent(kube, cluster_uid, request):
+    require(re.fullmatch(r"[0-9a-f]{32}", request) is not None, "加入记录编号无效。")
+    journal = join_token_directory() / (request + ".json")
+    info = protected(journal)
+    require(info.st_mode & 0o777 == 0o600 and info.st_size <= 16384, "节点记录权限或大小无效。")
+    data = read(journal)
+    require(data.get("format") == 1 and data.get("cluster_uid") == cluster_uid and
+            data.get("description") == "goldenhoop-join-" + request and data.get("status") == "joined",
+            "仅能管理本集群已确认加入的 agent。")
+    target, uid = data["target"], data["node_uid"]
+    require(str(UUID(uid)) == uid and re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?",
+                                                    target["node"]) is not None, "节点记录身份无效。")
+    node = kube.get("node", target["node"])
+    meta, status = node["metadata"], node["status"]
+    labels = meta.get("labels", {})
+    require(meta.get("name") == target["node"] and meta.get("uid") == uid and not meta.get("deletionTimestamp") and
+            not any(key in labels for key in ("node-role.kubernetes.io/control-plane", "node-role.kubernetes.io/master")) and
+            target["node"] != k3s_preflight()["node"] and
+            labels.get("kubernetes.io/os") == "linux" and labels.get("kubernetes.io/arch") == "amd64" and
+            status.get("nodeInfo", {}).get("machineID") == target["machine_id"] and
+            any(x.get("type") == "InternalIP" and x.get("address") == target["node_ip"]
+                for x in status.get("addresses", [])), "目标节点 UID、身份或控制面角色不符。")
+    return journal, data, node
+
+
+def patch_node_scheduling(kube, node, unschedulable, request):
+    meta = node["metadata"]
+    version = meta.get("resourceVersion")
+    require(isinstance(version, str) and version, "无法读取节点版本。")
+    annotation = "goldenhoop.io/maintenance-id"
+    annotations = meta.get("annotations") or {}
+    patch = [{"op": "test", "path": "/metadata/uid", "value": meta["uid"]},
+             {"op": "test", "path": "/metadata/resourceVersion", "value": version}]
+    if unschedulable:
+        require(annotation not in annotations, "节点已有维护标记，不能接管。")
+        if not meta.get("annotations"):
+            patch.append({"op": "add", "path": "/metadata/annotations", "value": {annotation: request}})
+        else:
+            patch.append({"op": "add", "path": "/metadata/annotations/goldenhoop.io~1maintenance-id", "value": request})
+    else:
+        require(annotations.get(annotation) == request, "节点维护标记不属于本记录。")
+        patch.extend([{"op": "test", "path": "/metadata/annotations/goldenhoop.io~1maintenance-id", "value": request},
+                      {"op": "remove", "path": "/metadata/annotations/goldenhoop.io~1maintenance-id"}])
+    patch.append({"op": "add", "path": "/spec/unschedulable", "value": unschedulable})
+    kube.cmd("patch", "node", meta["name"], "--type=json", "-p", serial(patch).decode())
+
+
+def cordon_managed_agent(request):
+    with lock("cluster-bootstrap.lock"):
+        _binary, _config, kube, cluster_uid = managed_k3s_admin()
+        journal, data, node = managed_agent(kube, cluster_uid, request)
+        require(not node.get("spec", {}).get("unschedulable", False) and
+                data.get("maintenance", {}).get("state") in (None, "resumed"),
+                "节点已被封锁或维护状态不明确，不能接管。")
+        data["maintenance"] = {"state": "cordoning"}
+        record(journal, data)
+        patch_node_scheduling(kube, node, True, request)
+        _journal, _data, observed = managed_agent(kube, cluster_uid, request)
+        require(observed.get("spec", {}).get("unschedulable") is True and
+                observed["metadata"].get("annotations", {}).get("goldenhoop.io/maintenance-id") == request,
+                "未确认节点封锁调度及维护归属。")
+        data["maintenance"] = {"state": "cordoned"}
+        record(journal, data)
+
+
+def drainable_pods(kube, node_name):
+    items = kube.get("pods", "--all-namespaces", "--field-selector", "spec.nodeName=" + node_name)["items"]
+    result = []
+    for pod in items:
+        meta, spec = pod["metadata"], pod["spec"]
+        require(spec.get("nodeName") == node_name, "Pod 的实际节点与查询不符。")
+        owners = [owner for owner in meta.get("ownerReferences", []) if owner.get("controller") is True]
+        if meta.get("annotations", {}).get("kubernetes.io/config.mirror") or any(
+                owner.get("kind") == "DaemonSet" for owner in owners):
+            continue
+        require(len(owners) == 1 and owners[0].get("kind") in
+                ("ReplicaSet", "StatefulSet", "ReplicationController", "Job"), "发现未受支持的独立 Pod；不自动驱逐。")
+        require(all(set(volume) <= {"name", "secret", "configMap", "projected", "downwardAPI", "persistentVolumeClaim"}
+                    for volume in spec.get("volumes", [])), "发现可能包含节点本地数据的卷；不自动驱逐。")
+        name, namespace, uid = meta["name"], meta["namespace"], meta["uid"]
+        require(re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", name) is not None and
+                re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", namespace) is not None and
+                str(UUID(uid)) == uid, "Pod 身份无效。")
+        result.append((namespace, name, uid, bool(meta.get("deletionTimestamp"))))
+    return result
+
+
+def drain_managed_agent(request, *, seconds=180):
+    with lock("cluster-bootstrap.lock"):
+        _binary, _config, kube, cluster_uid = managed_k3s_admin()
+        journal, data, node = managed_agent(kube, cluster_uid, request)
+        require(data.get("maintenance", {}).get("state") in ("cordoned", "drain_incomplete") and
+                node.get("spec", {}).get("unschedulable") is True and
+                node["metadata"].get("annotations", {}).get("goldenhoop.io/maintenance-id") == request,
+                "须先由本向导封锁节点调度。")
+        name = node["metadata"]["name"]
+        pods = drainable_pods(kube, name)  # Validate every candidate before the first eviction.
+        data["maintenance"] = {"state": "draining"}
+        record(journal, data)
+        try:
+            deadline = time.monotonic() + seconds
+            sent = set()
+            while pods:
+                require(time.monotonic() < deadline, "排空超时；节点保持封锁。")
+                for namespace, pod_name, uid, deleting in pods:
+                    if deleting or uid in sent:
+                        continue
+                    require(time.monotonic() < deadline, "排空超时；节点保持封锁。")
+                    _journal, _data, current = managed_agent(kube, cluster_uid, request)
+                    require(current.get("spec", {}).get("unschedulable") is True and
+                            current["metadata"].get("annotations", {}).get("goldenhoop.io/maintenance-id") == request,
+                            "节点封锁或维护归属已变化。")
+                    eviction = {"apiVersion": "policy/v1", "kind": "Eviction",
+                                "metadata": {"name": pod_name, "namespace": namespace},
+                                "deleteOptions": {"preconditions": {"uid": uid}}}
+                    kube.cmd("create", "--raw", f"/api/v1/namespaces/{namespace}/pods/{pod_name}/eviction",
+                             "-f", "-", data=serial(eviction))
+                    sent.add(uid)
+                time.sleep(min(2, max(0, deadline - time.monotonic())))
+                pods = drainable_pods(kube, name)
+            _journal, _data, node = managed_agent(kube, cluster_uid, request)
+            require(node.get("spec", {}).get("unschedulable") is True and
+                    node["metadata"].get("annotations", {}).get("goldenhoop.io/maintenance-id") == request,
+                    "节点封锁或维护归属已变化。")
+            data["maintenance"] = {"state": "drained"}
+            record(journal, data)
+        except BaseException:
+            data["maintenance"] = {"state": "drain_incomplete"}
+            record(journal, data)
+            raise
+
+
+def resume_managed_agent(request):
+    with lock("cluster-bootstrap.lock"):
+        _binary, _config, kube, cluster_uid = managed_k3s_admin()
+        journal, data, node = managed_agent(kube, cluster_uid, request)
+        require(data.get("maintenance", {}).get("state") in ("cordoned", "drained", "drain_incomplete") and
+                node.get("spec", {}).get("unschedulable") is True and
+                node["metadata"].get("annotations", {}).get("goldenhoop.io/maintenance-id") == request,
+                "节点不是本向导已确认封锁的状态。")
+        pods = kube.get("pods", "--all-namespaces", "--field-selector",
+                        "spec.nodeName=" + node["metadata"]["name"])["items"]
+        require(all(pod.get("spec", {}).get("nodeName") == node["metadata"]["name"] and
+                    not pod.get("metadata", {}).get("deletionTimestamp") for pod in pods),
+                "节点 Pod 状态不明或仍有 Pod 正在终止；不能恢复调度。")
+        data["maintenance"] = {"state": "resuming"}
+        record(journal, data)
+        patch_node_scheduling(kube, node, False, request)
+        _journal, _data, observed = managed_agent(kube, cluster_uid, request)
+        require(not observed.get("spec", {}).get("unschedulable", False) and
+                "goldenhoop.io/maintenance-id" not in observed["metadata"].get("annotations", {}),
+                "未确认节点恢复调度。")
+        data["maintenance"] = {"state": "resumed"}
+        record(journal, data)
+
+
+def management_key(path):
+    info = protected(path)
+    require(info.st_mode & 0o777 == 0o600 and info.st_size <= 128, "节点管理密钥权限无效。")
+    value = path.read_text("ascii").strip()
+    require(re.fullmatch(r"[0-9a-f]{64}", value) is not None, "节点管理密钥格式无效。")
+    return bytes.fromhex(value)
+
+
+def signed_management(value, key):
+    return hmac.new(key, serial(value), hashlib.sha256).hexdigest()
+
+
+def private_transfer_file(path):
+    path = Path(path)
+    require(path.is_absolute() and path.parent.resolve() == path.parent and not path.is_symlink(),
+            "交换文件须为无符号链接的绝对路径。")
+    for parent in path.parents:
+        protected(parent, directory=True)
+    private_root(path.parent)
+    return path
+
+
+def retirement_challenge(request):
+    with lock("cluster-bootstrap.lock"):
+        _binary, _config, kube, cluster_uid = managed_k3s_admin()
+        journal, data, node = managed_agent(kube, cluster_uid, request)
+        require(data.get("maintenance", {}).get("state") == "drained" and
+                node.get("spec", {}).get("unschedulable") is True and
+                node["metadata"].get("annotations", {}).get("goldenhoop.io/maintenance-id") == request,
+                "退役前须完成本向导的封锁和排空。")
+        pods = kube.get("pods", "--all-namespaces", "--field-selector",
+                        "spec.nodeName=" + node["metadata"]["name"])["items"]
+        require(not pods, "节点仍有 Pod（包括 DaemonSet 或静态 Pod）；不能退役。")
+        directory = join_token_directory()
+        key = management_key(directory / (request + ".management-key"))
+        value = {"format": 1, "request": request, "cluster_uid": cluster_uid, "node": data["target"]["node"],
+                 "node_uid": data["node_uid"], "machine_id": data["target"]["machine_id"],
+                 "node_ip": data["target"]["node_ip"], "nonce": secrets.token_hex(32),
+                 "expires": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()}
+        challenge = {**value, "mac": signed_management(value, key)}
+        path = directory / (request + ".retire.json")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as file:
+                file.write(serial(challenge) + b"\n")
+                file.flush()
+                os.fsync(file.fileno())
+            data["maintenance"] = {"state": "retire_pending", "nonce": value["nonce"]}
+            record(journal, data)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+        return path
+
+
+def checked_retirement_challenge(raw, key):
+    require(isinstance(raw, dict) and set(raw) == {"format", "request", "cluster_uid", "node", "node_uid",
+                                                   "machine_id", "node_ip", "nonce", "expires", "mac"},
+            "退役请求格式无效。")
+    value = {k: v for k, v in raw.items() if k != "mac"}
+    require(raw["format"] == 1 and re.fullmatch(r"[0-9a-f]{32}", raw["request"]) is not None and
+            re.fullmatch(r"[0-9a-f]{64}", raw["nonce"]) is not None and
+            re.fullmatch(r"[0-9a-f]{64}", raw["mac"]) is not None and
+            hmac.compare_digest(raw["mac"], signed_management(value, key)) and
+            datetime.fromisoformat(raw["expires"]) > datetime.now(timezone.utc), "退役请求认证失败或已过期。")
+    return value
+
+
+def agent_cri_empty(binary):
+    env = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+           "K3S_DATA_DIR": str(K3S_AGENT_HOME / "data")}
+    base = [str(binary), "crictl", "--runtime-endpoint", "unix://" + K3S_SOCKET,
+            "--image-endpoint", "unix://" + K3S_SOCKET]
+    pods = json.loads(output([*base, "pods", "-o", "json"], env=env, timeout=15))
+    containers = json.loads(output([*base, "ps", "-a", "-o", "json"], env=env, timeout=15))
+    return pods.get("items") == [] and containers.get("containers") == []
+
+
+def agent_service_details(*, retirement_fence=False):
+    text = output(["systemctl", "show", K3S_AGENT_UNIT, "-p", "LoadState", "-p", "ActiveState",
+                   "-p", "MainPID", "-p", "FragmentPath", "-p", "DropInPaths", "-p", "ControlGroup"])
+    details = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    require({"LoadState", "ActiveState", "MainPID", "FragmentPath", "DropInPaths", "ControlGroup"} <= details.keys(),
+            "无法完整读取 agent 服务状态。")
+    expected_dropin = (str(SYSTEMD_UNIT_DIR / (K3S_AGENT_UNIT + ".d") / "90-goldenhoop-retired.conf")
+                       if retirement_fence else "")
+    require(details["LoadState"] == "loaded" and
+            details["FragmentPath"] == str(SYSTEMD_UNIT_DIR / K3S_AGENT_UNIT) and
+            details["DropInPaths"] == expected_dropin,
+            "agent 服务不是原专用单元或包含覆盖配置。")
+    return details
+
+
+def agent_service_stopped(details, old_pid, old_group):
+    require(details["ActiveState"] == "inactive" and details["MainPID"] == "0" and
+            not os.path.lexists(f"/proc/{old_pid}") and not os.path.lexists(K3S_SOCKET),
+            "未确认 agent 进程和 CRI 已停止。")
+    require(old_group == "/system.slice/" + K3S_AGENT_UNIT,
+            "原 agent cgroup 身份无效。")
+    group = CGROUP_ROOT / old_group.lstrip("/")
+    if group.exists():
+        require(group.is_dir() and group.resolve() == group and (group / "cgroup.procs").is_file() and
+                all(not p.read_text().strip() for p in group.rglob("cgroup.procs")),
+                "原 agent cgroup 仍有进程。")
+
+
+def install_agent_retirement_fence(challenge_digest):
+    directory = SYSTEMD_UNIT_DIR / (K3S_AGENT_UNIT + ".d")
+    if not os.path.lexists(directory):
+        directory.mkdir(mode=0o755)
+    protected(directory, directory=True)
+    require({entry.name for entry in directory.iterdir()} <= {"90-goldenhoop-retired.conf"},
+            "agent 服务有其他覆盖文件；不接管。")
+    fence = K3S_AGENT_HOME / "retired.fence"
+    keep(fence, (challenge_digest + "\n").encode("ascii"))
+    keep(directory / "90-goldenhoop-retired.conf",
+         ("[Unit]\nConditionPathExists=!" + str(fence) + "\n").encode(), 0o644)
+    run(["systemctl", "daemon-reload"])
+    agent_service_details(retirement_fence=True)
+
+
+def retire_local_agent(challenge_path, output_path):
+    require(os.geteuid() == 0, "本机 agent 退役需要 root。")
+    require(os.path.lexists(K3S_AGENT_HOME), "未发现专用 agent 安装记录。")
+    with lock("cluster-bootstrap.lock"):
+        private_root(K3S_AGENT_HOME)
+        owner_path, ready_path = K3S_AGENT_HOME / "owner.json", K3S_AGENT_HOME / "agent-ready.json"
+        protected(owner_path)
+        protected(ready_path)
+        owner, ready = read(owner_path), read(ready_path)
+        key = management_key(K3S_AGENT_HOME / "management-key")
+        challenge_path = private_transfer_file(challenge_path)
+        info = protected(challenge_path)
+        require(info.st_mode & 0o777 == 0o600 and info.st_size <= 16384, "退役请求文件权限无效。")
+        challenge = checked_retirement_challenge(read(challenge_path), key)
+        require(all(challenge[k] == owner[k] for k in ("request", "cluster_uid", "node", "machine_id", "node_ip")) and
+                Path("/etc/machine-id").read_text().strip() == owner["machine_id"], "退役请求不属于本机 agent。")
+        output_path = private_transfer_file(output_path)
+        require(not os.path.lexists(output_path), "退役回执输出已存在。")
+        require(agent_unit_fingerprint() == ready["unit_sha256"], "agent 服务文件已变化。")
+        binary = K3S_AGENT_HOME / "k3s"
+        protected(binary)
+        require(digest_file(binary) == K3S_SHA256, "agent 程序摘要不符。")
+        checkpoint = K3S_AGENT_HOME / "retire-checkpoint.json"
+        challenge_digest = hashlib.sha256(serial(challenge)).hexdigest()
+        fence = K3S_AGENT_HOME / "retired.fence"
+        has_fence = os.path.lexists(fence)
+        if has_fence:
+            keep(fence, (challenge_digest + "\n").encode("ascii"))
+        state = agent_service_details(retirement_fence=has_fence)
+        if state["ActiveState"] == "active":
+            pid = int(state["MainPID"])
+            require(pid > 0 and Path(f"/proc/{pid}/exe").samefile(binary), "运行中的 agent 身份不符。")
+            require(agent_cri_empty(binary), "CRI 仍有沙箱或容器；不能停止 agent。")
+            checkpoint_data = {"challenge_sha256": challenge_digest, "pid": pid, "group": state["ControlGroup"]}
+            keep(checkpoint, serial(checkpoint_data) + b"\n")
+            install_agent_retirement_fence(challenge_digest)
+            run(["systemctl", "stop", K3S_AGENT_UNIT], timeout=100)
+        else:
+            require(has_fence, "缺少已生效的持久退役栅栏。")
+            protected(checkpoint)
+            checkpoint_data = read(checkpoint)
+            require(checkpoint_data.get("challenge_sha256") == challenge_digest, "缺少对应的停机前检查记录。")
+        run(["systemctl", "disable", K3S_AGENT_UNIT], timeout=60)
+        enabled = run(["systemctl", "is-enabled", K3S_AGENT_UNIT], check=False, timeout=15)
+        require(enabled is not None and enabled.returncode != 0 and enabled.stdout.decode().strip() == "disabled",
+                "未确认 agent 已禁用自动启动。")
+        agent_service_stopped(agent_service_details(retirement_fence=True), checkpoint_data["pid"], checkpoint_data["group"])
+        result = {"format": 1, "challenge": challenge, "state": "stopped"}
+        receipt = {**result, "mac": signed_management(result, key)}
+        fd = os.open(output_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as file:
+            file.write(serial(receipt) + b"\n")
+            file.flush()
+            os.fsync(file.fileno())
+
+
+def retire_confirm(request, receipt_path):
+    with lock("cluster-bootstrap.lock"):
+        _binary, _config, kube, cluster_uid = managed_k3s_admin()
+        journal, data, node = managed_agent(kube, cluster_uid, request)
+        require(data.get("maintenance", {}).get("state") == "retire_pending" and
+                node.get("spec", {}).get("unschedulable") is True and
+                node["metadata"].get("annotations", {}).get("goldenhoop.io/maintenance-id") == request,
+                "节点退役计划或封锁状态不符。")
+        directory = join_token_directory()
+        key = management_key(directory / (request + ".management-key"))
+        original = directory / (request + ".retire.json")
+        protected(original)
+        original_challenge = checked_retirement_challenge(read(original), key)
+        receipt_path = private_transfer_file(receipt_path)
+        info = protected(receipt_path)
+        require(info.st_mode & 0o777 == 0o600 and info.st_size <= 32768, "退役回执权限或大小无效。")
+        receipt = read(receipt_path)
+        require(set(receipt) == {"format", "challenge", "state", "mac"} and receipt["format"] == 1 and
+                receipt["state"] == "stopped" and isinstance(receipt["mac"], str), "退役回执格式无效。")
+        payload = {key_name: value for key_name, value in receipt.items() if key_name != "mac"}
+        require(hmac.compare_digest(receipt["mac"], signed_management(payload, key)) and
+                receipt["challenge"] == original_challenge and original_challenge["request"] == request and
+                original_challenge["node_uid"] == data["node_uid"] and
+                original_challenge["nonce"] == data["maintenance"]["nonce"], "退役回执身份或认证不符。")
+        pods = kube.get("pods", "--all-namespaces", "--field-selector", "spec.nodeName=" + data["target"]["node"])["items"]
+        require(not pods, "节点仍有 Pod；不删除节点。")
+        data["maintenance"] = {"state": "retiring", "nonce": original_challenge["nonce"]}
+        record(journal, data)
+        options = {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": data["node_uid"]}}
+        kube.cmd("delete", "--raw", "/api/v1/nodes/" + data["target"]["node"], "-f", "-", data=serial(options))
+        def original_absent():
+            current = kube.get("node", data["target"]["node"], optional=True)
+            if current is None:
+                return True
+            require(current.get("metadata", {}).get("uid") == data["node_uid"], "节点名称已被其他 UID 占用。")
+            return False
+        wait(original_absent, 60, "未确认原节点删除；保留退役中记录。")
+        data.update(status="retired", maintenance={"state": "retired"})
+        record(journal, data)
+
+
+def agent_host_preflight():
+    require(os.geteuid() == 0 and os.uname().sysname == "Linux" and os.uname().machine == "x86_64",
+            "加入需要 root 和 Linux x86-64。")
+    require(Path("/proc/1/comm").read_text().strip() == "systemd" and Path("/run/systemd/system").is_dir(),
+            "加入需要运行中的 systemd。")
+    require(not os.path.lexists(K3S_HOME) and not os.path.lexists(K3S_AGENT_HOME) and
+            unit(K3S_AGENT_UNIT)["LoadState"] == "not-found", "发现已有专用 K3s 安装或 agent 服务。")
+    host = k3s_preflight()
+    route, *_ = json.loads(output(["ip", "-j", "route", "get", "192.0.2.1"]))
+    interface = route.get("dev", "")
+    require(route.get("prefsrc") == host["address"] and
+            re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", interface), "无法确认目标私网接口。")
+    host["interface"] = interface
+    verify_gvisor(GVISOR_DIR)
+    return host
+
+
+def agent_cri_ready(binary):
+    reply = run([str(binary), "crictl", "--runtime-endpoint", "unix://" + K3S_SOCKET,
+                 "--image-endpoint", "unix://" + K3S_SOCKET, "info"], check=False, timeout=5,
+                env={"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                     "K3S_DATA_DIR": str(K3S_AGENT_HOME / "data")})
+    if reply is None or reply.returncode:
+        return False
+    try:
+        info = json.loads(reply.stdout)
+        return (info["config"]["containerd"]["runtimes"]["runsc-loopback"]["runtimeType"] ==
+                "io.containerd.runsc.v1")
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+def agent_unit_fingerprint():
+    path = SYSTEMD_UNIT_DIR / K3S_AGENT_UNIT
+    info = protected(path)
+    require(info.st_mode & 0o777 == 0o644, "专用 agent 服务文件权限不符。")
+    return digest_file(path)
+
+
+def join_k3s_agent(bundle_path, binary_path, images_path):
+    # Refuse foreign Kubernetes hosts before creating even our lock file.
+    agent_host_preflight()
+    with lock("cluster-bootstrap.lock"):
+        host = agent_host_preflight()
+        bundle_path, binary_path, images_path = map(Path, (bundle_path, binary_path, images_path))
+        for path in (bundle_path, binary_path, images_path):
+            require(path.is_absolute() and not path.is_symlink(), "加入文件和资产须为绝对路径上的普通文件。")
+            protected(path)
+        require(bundle_path.parent.resolve() == bundle_path.parent, "加入文件目录不能包含符号链接或别名。")
+        for parent in bundle_path.parents:
+            protected(parent, directory=True)
+        private_root(bundle_path.parent)
+        require(bundle_path.stat().st_mode & 0o777 == 0o600 and bundle_path.stat().st_size <= 16384,
+                "加入文件须为 root:0600 且不超过 16 KiB。")
+        bundle = read(bundle_path)
+        require(set(bundle) == {"format", "release", "server", "cluster_uid", "request", "node", "machine_id",
+                                "node_ip", "expires", "token", "management_key"} and bundle["format"] == 1 and
+                bundle["release"] == K3S_RELEASE, "加入文件格式或 K3s 版本不符。")
+        require(re.fullmatch(r"[0-9a-f]{32}", bundle["request"]) is not None and
+                re.fullmatch(r"[0-9a-f]{32}", bundle["machine_id"]) is not None and
+                re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", bundle["node"]) is not None and
+                str(UUID(bundle["cluster_uid"])) == bundle["cluster_uid"] and
+                re.fullmatch(r"[0-9a-f]{64}", bundle["management_key"]) is not None and
+                re.fullmatch(r"K10[0-9a-f]{64}::[a-z0-9]{6}\.[a-z0-9]{16}", bundle["token"]) is not None,
+                "加入文件身份或安全凭据无效。")
+        server = urlsplit(bundle["server"])
+        require(server.scheme == "https" and server.port == 6443 and not
+                (server.username or server.password or server.path or server.query or server.fragment), "K3s 服务器地址无效。")
+        server_ip = ipaddress.IPv4Address(server.hostname)
+        networks = [ipaddress.IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+        require(any(server_ip in net for net in networks) and bundle["node_ip"] == host["address"] and
+                bundle["node"] == host["node"] and bundle["node_ip"] != str(server_ip) and
+                bundle["machine_id"] == Path("/etc/machine-id").read_text().strip(), "目标主机身份或私网地址不符。")
+        require(datetime.fromisoformat(bundle["expires"].replace("Z", "+00:00")) > datetime.now(timezone.utc),
+                "加入凭据已过期。")
+        require(digest_file(binary_path) == K3S_SHA256 and digest_file(images_path) == K3S_IMAGES_SHA256,
+                "K3s 二进制或离线镜像摘要不符。")
+        identity = {key: bundle[key] for key in ("format", "release", "server", "cluster_uid", "request",
+                                                  "node", "machine_id", "node_ip")}
+        owned_directory(K3S_AGENT_HOME, identity)
+        data = K3S_AGENT_HOME / "data"
+        conf, images = data / "agent/etc/containerd", data / "agent/images"
+        for path in (conf, images):
+            path.mkdir(parents=True, exist_ok=True)
+            require(path.resolve() == path, "agent 数据目录包含符号链接。")
+        binary, archive = K3S_AGENT_HOME / "k3s", images / "k3s-airgap-images-amd64.tar.zst"
+        for source, target, digest, mode in ((binary_path, binary, K3S_SHA256, 0o700),
+                                             (images_path, archive, K3S_IMAGES_SHA256, 0o600)):
+            with source.open("rb") as src, target.open("xb") as dst:
+                shutil.copyfileobj(src, dst, 1024 * 1024)
+            target.chmod(mode)
+            require(digest_file(target) == digest, "暂存的 K3s 资产摘要不符。")
+        token_file = K3S_AGENT_HOME / "bootstrap-token"
+        keep(token_file, (bundle["token"] + "\n").encode())
+        keep(K3S_AGENT_HOME / "management-key", (bundle["management_key"] + "\n").encode())
+        runsc = K3S_AGENT_HOME / "runsc.toml"
+        keep(runsc, b'[runsc_config]\n  network = "none"\n  gvisor-marker-file = "true"\n')
+        plugin = '[plugins."io.containerd.cri.v1.runtime".containerd.runtimes.runsc-loopback'
+        template = ('{{ template "base" . }}\n' + plugin + ']\n  runtime_type = "io.containerd.runsc.v1"\n'
+                    + plugin + '.options]\n  TypeUrl = "io.containerd.runsc.v1.options"\n'
+                    + f'  ConfigPath = "{runsc}"\n')
+        keep(conf / "config-v3.toml.tmpl", template.encode())
+        config = K3S_AGENT_HOME / "config.json"
+        keep(config, serial({"server": bundle["server"], "token-file": str(token_file), "data-dir": str(data),
+                             "node-name": bundle["node"], "node-ip": bundle["node_ip"],
+                             "flannel-iface": host["interface"],
+                             "kubelet-arg": [f"pod-max-pids={PID_LIMIT}"]}) + b"\n")
+        require(datetime.fromisoformat(bundle["expires"].replace("Z", "+00:00")) > datetime.now(timezone.utc),
+                "暂存完成后凭据已过期；未启动 agent。")
+        systemd_start(K3S_AGENT_UNIT, [binary, "agent", "--data-dir", data, "--config", config],
+                      path=GVISOR_DIR, delegate=True)
+        wait(lambda: agent_cri_ready(binary), 180, "agent 的 CRI 尚未确认 runsc-loopback；请检查服务状态。")
+        keep(K3S_AGENT_HOME / "agent-ready.json", serial({"unit_sha256": agent_unit_fingerprint()}) + b"\n")
 
 
 def bootstrap_k3s(spec, dependencies=None):
@@ -903,6 +1659,66 @@ def apply_plan(args, plan):
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--agent-retire-local":
+        retire_local_agent(sys.argv[2], sys.argv[3])
+        print("已确认本机 agent 停止并写入私有回执；原数据目录保留。")
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--agent-retire-prepare":
+        path = retirement_challenge(sys.argv[2])
+        print(f"退役请求已写入 root 私有文件：{path}；请通过受保护的渠道交给目标机。")
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == "--agent-retire-confirm":
+        retire_confirm(sys.argv[2], sys.argv[3])
+        print("已按记录中的 UID 确认删除节点对象；目标机的数据目录保留。")
+        return
+    if len(sys.argv) == 5 and sys.argv[1] == "--join-k3s-agent":
+        join_k3s_agent(*sys.argv[2:])
+        print("agent 已启动且本机 CRI 报告 runsc-loopback；请返回控制节点核对 Ready、UID 并撤销凭据。")
+        return
+    if sys.argv[1:] == ["--join-token-create"]:
+        journal, token_file, data = create_join_token()
+        print(f"短时 agent 凭据已写入 root 私有文件：{token_file}")
+        print(f"记录编号 {journal.stem}，token ID {data['token_id']}，到期 {data['expires']}。")
+        print("到期或撤销前凭据可重复使用；请安全传送，完成后立即撤销。")
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--join-token-revoke":
+        finish_join_token(sys.argv[2])
+        print("已确认撤销凭据并清除本机凭据文件。")
+        return
+    if sys.argv[1:] == ["--join-token-records"]:
+        for request, status in list_join_token_records():
+            print(f"记录编号 {request} 状态 {status}")
+        return
+    if len(sys.argv) == 6 and sys.argv[1] == "--join-target-bind":
+        bundle = bind_join_target(*sys.argv[2:])
+        print(f"已生成 root 私有加入文件：{bundle}；请通过受保护的离线渠道传送。")
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--join-target-confirm":
+        uid = confirm_join_target(sys.argv[2])
+        print(f"已确认节点 Ready 并撤销凭据，节点 UID：{uid}。")
+        return
+    if len(sys.argv) == 3 and sys.argv[1] in ("--agent-cordon", "--agent-drain", "--agent-resume"):
+        action = {"--agent-cordon": cordon_managed_agent, "--agent-drain": drain_managed_agent,
+                  "--agent-resume": resume_managed_agent}[sys.argv[1]]
+        action(sys.argv[2])
+        print("节点维护操作已确认；排空不会驱逐 DaemonSet 或镜像 Pod。")
+        return
+    if sys.argv[1:] == ["--list-managed-k3s-nodes"]:
+        _binary, _config, kube, cluster_uid = managed_k3s_admin()
+        nodes = kube.get("nodes")["items"]
+        print(f"集群 UID：{cluster_uid}；节点列表只读，不授予排空或删除权限。")
+        for node in nodes:
+            meta = node["metadata"]
+            name, uid = meta["name"], meta["uid"]
+            require(re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", name) is not None and
+                    str(UUID(uid)) == uid, "节点身份无效。")
+            labels = meta.get("labels", {})
+            control = any(key in labels for key in ("node-role.kubernetes.io/control-plane",
+                                                     "node-role.kubernetes.io/master"))
+            ready = any(item.get("type") == "Ready" and item.get("status") == "True"
+                        for item in node.get("status", {}).get("conditions", []))
+            print(f"{name} UID={uid} Ready={ready} control_plane={control}")
+        return
     if sys.argv[1:] in (["--check-k3s"], ["--check-k3s", "--offline"]):
         require(Path("/proc/1/comm").read_text().strip() == "systemd" and Path("/run/systemd/system").is_dir(),
                 "新建 K3s 需要运行中的 systemd。")

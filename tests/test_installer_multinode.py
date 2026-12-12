@@ -133,6 +133,8 @@ class MultiNodeChecks(unittest.TestCase):
             "join": {**offline, "role": "peer", "stage": "agent_started"},
             "contract": {**base, "stage": "complete", "scope": "guest", "fixture_teardown": "awaiting_owner_receipt",
                          "cluster_uid": cluster, "nodes": nodes, "peer_before": marker, "peer_after": marker,
+                         "agent_join": {"node_uid": peer, "token_id": "abc123", "token_revoked": True,
+                                        "restart": {"before_pid": 12, "after_pid": 34}},
                          "trial_retired": {"removed_uids": dict(workload=uid(), storage=uid(), runtime=uid())},
                          "wrong_target": {"node": nodes["peer"]["name"], "reason": "not-the-local-node",
                                           "before_confirmation": True, "installation_surface_unchanged": True},

@@ -12,10 +12,14 @@ state and NoCloud seed per guest. The owner starts both QEMU processes in a new
 network namespace containing only a bridge and its taps. K3s `host-gw`
 requires this shared [private layer-2 network](https://docs.k3s.io/networking/basic-network-options).
 There is no uplink to the runner's network. The target uses menu `4 → 6 → 1`
-and the peer uses the same package's K3s binary and air-gap images. The
-one-run [agent bootstrap token](https://docs.k3s.io/cli/token#bootstrap)
-travels over SSH with separately pinned guest host keys; it is absent from
-the boot media, reports and host command arguments.
+and the peer uses menu `9` with the same package's K3s binary, air-gap images
+and runsc. A short-lived [agent bootstrap token](https://docs.k3s.io/cli/token#bootstrap)
+and bound join file travel over SSH with separately pinned guest host keys;
+the secret is absent from boot media, reports, service arguments and logs.
+The controller checks the peer's machine identity, address, Ready state and
+Node UID, then revokes the token. The test restarts the agent after revocation
+and requires the same Node UID to become Ready again. The token can be reused
+until revocation or expiration; the test does not claim strict single use.
 
 After both nodes are Ready the guest helper creates a one-container Pod on
 the peer using a local image from the pinned K3s pack. It keeps a fresh 32-byte
