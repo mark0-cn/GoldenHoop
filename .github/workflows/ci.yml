@@ -117,10 +117,7 @@ jobs:
           package-manager-cache: false
       - name: Compile and test the TypeScript SDK
         if: steps.scope.outputs.typescript == 'true'
-        working-directory: sdk/typescript
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm test
+        run: python3 -B scripts/check.py typescript
       - name: Check test routing and SDK examples before starting the runtime matrix
         if: steps.scope.outputs.checks_required == 'true'
         run: |

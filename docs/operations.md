@@ -64,6 +64,8 @@ Verify checks the manifest, inventory, object namespace, configured directory ro
 
 Restore requires a new absolute destination. Review its `payload/directories` and `payload/objects` against the original mounts and `goldenhoop/<installation_id>/` prefix. Rebuild in isolation with `payload/metadata.sqlite` or load `metadata.dump` and `journal.dump` into clean databases using `pg_restore --exit-on-error --single-transaction` for each. Reapply ownership, access controls and storage bindings. Fence the old installation before restarting a single writer. Check the original UUID, reconcile unsettled IDs, read a retained witness and run a create/execute/delete cycle before opening traffic.
 
+For local artifact storage, map `directories.artifacts` to the root containing `goldenhoop/<installation_id>/`. Creation compares every available artifact with the digest committed in the database, including when no witnesses are configured. A missing or damaged original blocks publication of the backup.
+
 ## Schedule the latest backup drill
 
 On the recovery host install the verified client at `/usr/local/bin/goldenhoop` and prepare the same plan. Run from the source tree. The timer runs Sundays at 03:00 local time and catches up missed runs. Monitor the service exit status and backup age separately. A drill uses an existing backup and needs space for another copy.

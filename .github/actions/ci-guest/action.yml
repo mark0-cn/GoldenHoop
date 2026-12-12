@@ -72,9 +72,9 @@ runs:
         esac
         sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py \
           --shared-upstream "$CI_GUEST_DIR/upstream" \
-          --public-contract "--$CASE-contract" --images-binary "$PWD/target/release/goldenhoop-images" \
-          --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" \
-          --control "$PWD/target/release/goldenhoopd" --cli "$PWD/target/release/goldenhoop" \
+          --public-contract "--$CASE-contract" --images-binary "$CI_GUEST_DIR/goldenhoop-images" \
+          --source-commit "$GITHUB_SHA" --binary "$CI_GUEST_DIR/goldenhoop-firecracker" \
+          --control "$CI_GUEST_DIR/goldenhoopd" --cli "$CI_GUEST_DIR/goldenhoop" \
           --image "$CI_GUEST_IMAGE" --owner "$CI_GUEST_OWNER" --builder-image "$CI_INSPECTOR_IMAGE" \
           --builder-owner "$CI_GUEST_OWNER" --output "$PWD/evidence/firecracker-$CASE.json"
     - name: Collect owned inspection fixtures

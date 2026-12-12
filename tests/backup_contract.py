@@ -33,8 +33,11 @@ def main():
                 out.write(f"[{name}]\nhost=127.0.0.1\nport={urlsplit(db.url).port}\n"
                           f"user=gh_control\ndbname=gh_control\npassword={db.password}\n")
             if name == "metadata":
+                metadata_db = db
                 db.query(f"""
                   CREATE SCHEMA goldenhoop_control;
+                  CREATE TABLE goldenhoop_control.meta (key text, value text);
+                  CREATE TABLE goldenhoop_control.artifacts (id text, state text, payload text);
                   CREATE TABLE goldenhoop_control.metadata (installation_id uuid, schema_version int, singleton bool);
                   INSERT INTO goldenhoop_control.metadata VALUES ('{instance}',5,true);
                   CREATE TABLE goldenhoop_control.operations (id text, state text);
@@ -56,6 +59,14 @@ def main():
         digest = hashlib.sha256(marker).hexdigest()
         object_id = str(uuid4())
         key = f"goldenhoop/{instance}/{object_id}"
+        namespace = {"kind": "s3", "endpoint": storage.endpoint.rstrip("/"),
+                     "bucket": storage.bucket, "region": "us-east-1"}
+        binding = hashlib.sha256(json.dumps(namespace, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        metadata_db.query(f"""
+            INSERT INTO goldenhoop_control.meta VALUES ('artifact_backend','{binding}');
+            INSERT INTO goldenhoop_control.artifacts VALUES
+                ('{object_id}', 'available', json_build_object('sha256','{digest}')::text);
+        """)
         storage.admin("PUT", key, data=marker)
         storage.admin("PUT", f"goldenhoop/{uuid4()}/foreign", data=b"other installation")
         roles = {}
@@ -85,9 +96,17 @@ def main():
             return json.loads(result.stdout)
 
         cli("create", refuse=True)
+        original = plan.read_bytes()
+        without_witness = json.loads(original)
+        del without_witness["witnesses"]
+        plan.write_text(json.dumps(without_witness), encoding="utf-8")
+        storage.admin("PUT", key, data=b"corrupt original")
+        cli("create", "--quiesced", refuse=True)
+        assert cli("list") == []
+        storage.admin("PUT", key, data=marker)
+        plan.write_bytes(original)
         saved = cli("create", "--quiesced")["id"]
         assert cli("list")[0]["id"] == saved and cli("verify", saved)["verified"]
-        original = plan.read_bytes()
         wrong = json.loads(original)
         wrong["s3"]["bucket"] += "-another"
         plan.write_text(json.dumps(wrong), encoding="utf-8")

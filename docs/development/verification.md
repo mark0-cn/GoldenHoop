@@ -63,7 +63,9 @@ independent VMs. The final release report is generated after all eight succeed.
 It binds each receipt to its exact execution and checks the workload and cleanup.
 The cluster case also installs the packaged Helm chart and exercises failover.
 TypeScript-only pull requests run the package build and tests in the scope job.
-The scheduled and release software jobs also exercise the Node package.
+Scheduled and release jobs use the same `python -B scripts/check.py typescript`
+entry point as the local `all` check. It installs locked dependencies in a
+temporary project to preserve the working copy.
 
 Maven, shared binaries and Firecracker guest jobs download fixtures by the
 artifact ID from their producer in the same workflow run. A retry can reuse

@@ -115,7 +115,7 @@ runs:
       shell: bash
     - name: Require default-runsc conversion and actual jailed execution of that disk
       if: ${{ inputs.variant == 'image-prepared-guest' }}
-      run: sudo -n "$pythonLocation/bin/python3" -B tests/image_prepared_guest_contract.py --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker"
+      run: sudo -n "$pythonLocation/bin/python3" -B tests/image_prepared_guest_contract.py --source-commit "$GITHUB_SHA" --binary "$CI_GUEST_DIR/goldenhoop-firecracker"
         --image "$GH_HOST_IMAGE" --image-owner "$GH_IMAGE_OWNER" --builder-image "$GH_BUILDER_IMAGE" --builder-owner "$GH_IMAGE_OWNER" --source-base-image
         "$GH_SOURCE_BASE" --source-base-owner "$GH_IMAGE_OWNER" --remove-image --output "$PWD/evidence/image-prepared-guest.json"
       shell: bash
@@ -186,7 +186,7 @@ runs:
     - name: Require actual rootfs freeze, independent disk, source thaw and runsc inspection
       if: ${{ inputs.variant == 'firecracker-rootfs-barrier' }}
       run: sudo -n "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --shared-upstream "$CI_GUEST_DIR/upstream" --driver-contract --rootfs-barrier-contract --source-commit
-        "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --image "$M4_IMAGE" --owner "$M4_OWNER" --builder-image "$M4_INSPECTOR"
+        "$GITHUB_SHA" --binary "$CI_GUEST_DIR/goldenhoop-firecracker" --image "$M4_IMAGE" --owner "$M4_OWNER" --builder-image "$M4_INSPECTOR"
         --builder-owner "$M4_OWNER" --output "$PWD/evidence/firecracker-rootfs-barrier.json"
       shell: bash
     - name: Collect the exact owned images and confirm absence
@@ -211,19 +211,19 @@ runs:
     - name: Require two actual fresh KVM rootfs boots, original references and physical collection
       if: ${{ inputs.variant == 'firecracker-rootfs-coldboot' }}
       run: sudo -n "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --shared-upstream "$CI_GUEST_DIR/upstream" --driver-contract --rootfs-producer-contract --rootfs-inspector-parent-contract
-        --rootfs-coldboot-contract --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --image "$M4_IMAGE" --owner
+        --rootfs-coldboot-contract --source-commit "$GITHUB_SHA" --binary "$CI_GUEST_DIR/goldenhoop-firecracker" --image "$M4_IMAGE" --owner
         "$M4_OWNER" --builder-image "$M4_INSPECTOR" --builder-owner "$M4_OWNER" --output "$PWD/evidence/firecracker-rootfs-coldboot.json"
       shell: bash
     - name: Require actual Rust capture, producer SIGKILL recovery and isolated disk validation
       if: ${{ inputs.variant == 'firecracker-rootfs-producer' }}
       run: sudo -n "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --shared-upstream "$CI_GUEST_DIR/upstream" --driver-contract --rootfs-producer-contract --source-commit
-        "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --image "$M4_IMAGE" --owner "$M4_OWNER" --builder-image "$M4_INSPECTOR"
+        "$GITHUB_SHA" --binary "$CI_GUEST_DIR/goldenhoop-firecracker" --image "$M4_IMAGE" --owner "$M4_OWNER" --builder-image "$M4_INSPECTOR"
         --builder-owner "$M4_OWNER" --output "$PWD/evidence/firecracker-rootfs-producer.json"
       shell: bash
     - name: Require actual Rust inspector parent, original producer SIGKILL and physical collection
       if: ${{ inputs.variant == 'firecracker-rootfs-inspector-parent' }}
       run: sudo -n "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --shared-upstream "$CI_GUEST_DIR/upstream" --driver-contract --rootfs-producer-contract --rootfs-inspector-parent-contract
-        --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --image "$M4_IMAGE" --owner "$M4_OWNER" --builder-image
+        --source-commit "$GITHUB_SHA" --binary "$CI_GUEST_DIR/goldenhoop-firecracker" --image "$M4_IMAGE" --owner "$M4_OWNER" --builder-image
         "$M4_INSPECTOR" --builder-owner "$M4_OWNER" --output "$PWD/evidence/firecracker-rootfs-inspector-parent.json"
       shell: bash
     - name: Collect the exact owned images and confirm absence

@@ -78,6 +78,41 @@ class RoutingTest(unittest.TestCase):
             self.assertEqual(cases[f"network-{driver}"]["params"]["section"], "policy")
             self.assertEqual(cases[f"network-packets-{driver}"]["params"]["section"], "packets")
 
+    @unittest.skipUnless(sys.platform == "linux", "guest assets use the Linux runner shell")
+    def test_verified_binaries_survive_a_cargo_target_cleanup(self):
+        # Simulate the cache-miss cleanup performed between guest installation
+        # and the isolated cgroup test build. Only the Docker load is stubbed.
+        script = r"""
+set -euo pipefail
+export RUNNER_TEMP="$PWD" CI_GUEST_OWNER=123-1 CI_GUEST_IMAGE=guest CI_INSPECTOR_IMAGE=inspector
+export CI_GUEST_DIR="$PWD/gh-ci-guest.12345678" GITHUB_SHA=fixture
+mkdir "$CI_GUEST_DIR"
+programs=(goldenhoop goldenhoopd goldenhoop-firecracker goldenhoop-images)
+(
+  cd "$CI_GUEST_DIR"
+  printf 'fixture\n' > SOURCE_REVISION
+  printf '123-1\n' > BUILD_OWNER
+  for binary in "${programs[@]}"; do printf '#!/bin/sh\nexit 0\n' > "$binary"; done
+  sha256sum SOURCE_REVISION BUILD_OWNER "${programs[@]}" > SHA256SUMS
+)
+docker() {
+  case "$2" in
+    load) cat >/dev/null ;;
+    inspect)
+      if [[ $5 == guest ]]; then echo '123-1 m4-guest'; else echo '123-1 m4-image-builder-fixture'; fi ;;
+    *) exit 2 ;;
+  esac
+}
+zstd() { printf 'fixture'; }
+export -f docker zstd
+bash "$1" install
+if [[ -d target ]]; then mv target cold-target; fi
+for binary in "${programs[@]}"; do "$CI_GUEST_DIR/$binary"; done
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run(["bash", "-c", script, "test", ROOT / "scripts/ci_guest_assets.sh"],
+                           cwd=directory, check=True, timeout=15)
+
     def test_scheduler_ignores_failed_samples_and_handles_queue_time(self):
         from ci_timing import observations, estimates
         run = {"id": 10, "created_at": "2026-01-01T01:00:00Z", "updated_at": "2026-01-01T01:02:00Z"}

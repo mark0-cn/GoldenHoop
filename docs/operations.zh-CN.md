@@ -64,6 +64,8 @@ goldenhoop backup restore "$id" --config "$plan" --destination "/srv/restore-$id
 
 恢复目标必须是新的绝对路径。将其中的 `payload/directories` 和 `payload/objects` 分别映射回原卷和 `goldenhoop/<installation_id>/` 前缀。在隔离环境使用 `payload/metadata.sqlite`，或用 `pg_restore --exit-on-error --single-transaction` 分别将 `metadata.dump` 和 `journal.dump` 导入空数据库。恢复属主、访问控制和存储绑定。隔离旧实例后只启用一个写入方，核对原 UUID、未完成操作和保留数据，实际创建、执行、删除一个沙箱后再开放流量。
 
+使用本地产物存储时，把 `directories.artifacts` 指向包含 `goldenhoop/<installation_id>/` 的根目录。即使没有配置标记文件，创建时也会按数据库中已提交的摘要核对每一份可用产物。源文件缺失或损坏会阻止生成备份。
+
 ## 每周演练最新备份
 
 在演练主机把已校验的 CLI 放到 `/usr/local/bin/goldenhoop`，准备好上述配置。在源码根目录执行以下命令。定时器按本地时间每周日 03:00 运行，错过时会补跑。单独监控服务退出码与最新备份的时间。演练读取已有备份，需预留一份完整副本的空间。

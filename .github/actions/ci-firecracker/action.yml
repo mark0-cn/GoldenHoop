@@ -78,8 +78,8 @@ runs:
     - name: Require independent task cancellation and original live guest recovery
       if: ${{ inputs.variant == 'firecracker-agent-tasks' }}
       run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --shared-upstream "$CI_GUEST_DIR/upstream" --public-contract
-        --agent-task-contract --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --control "$PWD/target/release/goldenhoopd"
-        --cli "$PWD/target/release/goldenhoop" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-agent-tasks.json"
+        --agent-task-contract --source-commit "$GITHUB_SHA" --binary "$CI_GUEST_DIR/goldenhoop-firecracker" --control "$CI_GUEST_DIR/goldenhoopd"
+        --cli "$CI_GUEST_DIR/goldenhoop" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-agent-tasks.json"
       shell: bash
     - name: Collect exact owned guest image and confirm absence
       if: ${{ inputs.variant == 'firecracker-agent-tasks' && (always()) }}
@@ -120,8 +120,8 @@ runs:
     - name: Require actual public memory capture restore and retained execution recovery
       if: ${{ inputs.variant == 'firecracker-memory-public' }}
       run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --shared-upstream "$CI_GUEST_DIR/upstream" --public-contract
-        --memory-public-contract --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --control "$PWD/target/release/goldenhoopd"
-        --cli "$PWD/target/release/goldenhoop" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-memory-public.json"
+        --memory-public-contract --source-commit "$GITHUB_SHA" --binary "$CI_GUEST_DIR/goldenhoop-firecracker" --control "$CI_GUEST_DIR/goldenhoopd"
+        --cli "$CI_GUEST_DIR/goldenhoop" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-memory-public.json"
       shell: bash
     - name: Prepare the loopback browser and Rust SDK for the desktop case
       if: ${{ inputs.variant == 'firecracker-desktop' }}
@@ -239,7 +239,7 @@ runs:
       run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --shared-upstream "$CI_GUEST_DIR/upstream" --continuation-contract
         --managed-checkpoint-contract --checkpoint-contract --guest-authority-contract --guest-barrier-contract --driver-contract --public-contract
         --manager-recovery-contract --metadata-recovery-contract --cgroup-test-manifest "$PWD/$M4_CGROUP_BUILD" --root-recovery-contract --source-commit
-        "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --control "$PWD/target/release/goldenhoopd" --cli "$PWD/target/release/goldenhoop"
+        "$GITHUB_SHA" --binary "$CI_GUEST_DIR/goldenhoop-firecracker" --control "$CI_GUEST_DIR/goldenhoopd" --cli "$CI_GUEST_DIR/goldenhoop"
         --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-continuation.json"
       shell: bash
     - name: Collect the exact owned test image and positively observe absence
@@ -272,12 +272,12 @@ runs:
     - name: Require actual targeted manager restoration and owned crash recovery
       if: ${{ inputs.variant == 'firecracker-managed-restore' }}
       run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --shared-upstream "$CI_GUEST_DIR/upstream" --managed-restore-contract
-        --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-managed-restore.json"
+        --source-commit "$GITHUB_SHA" --binary "$CI_GUEST_DIR/goldenhoop-firecracker" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-managed-restore.json"
       shell: bash
     - name: Require actual unacknowledged launch cut and original native collector proof
       if: ${{ inputs.variant == 'firecracker-restore-cut' }}
       run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --shared-upstream "$CI_GUEST_DIR/upstream" --managed-restore-cut-contract
-        --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-restore-cut.json"
+        --source-commit "$GITHUB_SHA" --binary "$CI_GUEST_DIR/goldenhoop-firecracker" --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-restore-cut.json"
       shell: bash
     - name: Collect the exact owned test image and positively observe absence
       if: ${{ contains(fromJSON('["firecracker-managed-restore","firecracker-restore-cut"]'), inputs.variant) && (always()) }}
@@ -311,9 +311,9 @@ runs:
     - name: Require actual two-image public placement and recovery plus retained root47
       if: ${{ inputs.variant == 'firecracker-image-placement' }}
       run: sudo -n env PYTHONPATH="$PWD/sdk/python/src" "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --shared-upstream "$CI_GUEST_DIR/upstream" --prepared-image-placement
-        --images-binary "$PWD/target/release/goldenhoop-images" --builder-image "$M4_BUILDER" --builder-owner "$M4_OWNER" --driver-contract --public-contract
+        --images-binary "$CI_GUEST_DIR/goldenhoop-images" --builder-image "$M4_BUILDER" --builder-owner "$M4_OWNER" --driver-contract --public-contract
         --manager-recovery-contract --metadata-recovery-contract --cgroup-test-manifest "$PWD/$M4_CGROUP_BUILD" --root-recovery-contract --source-commit
-        "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --control "$PWD/target/release/goldenhoopd" --cli "$PWD/target/release/goldenhoop"
+        "$GITHUB_SHA" --binary "$CI_GUEST_DIR/goldenhoop-firecracker" --control "$CI_GUEST_DIR/goldenhoopd" --cli "$CI_GUEST_DIR/goldenhoop"
         --image "$M4_IMAGE" --owner "$M4_OWNER" --output "$PWD/evidence/firecracker-image-placement.json"
       shell: bash
     - name: Collect the exact owned test image and positively observe absence

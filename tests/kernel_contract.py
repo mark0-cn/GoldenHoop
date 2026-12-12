@@ -60,10 +60,18 @@ def run(args):
                 pass
         if exit_code != 0 or len(records) != 1:
             evidence["logs"] = (logs.stdout + logs.stderr)[-65536:]
-            raise AssertionError(f"kernel experiment failed: exit={exit_code}, records={len(records)}")
+            reason = next((marker for marker in (
+                "original kernel process did not exit after its shutdown reply",
+                "kernel did not exit successfully after shutdown",
+                "authenticated shutdown reply",
+                "complete kernel experiment timed out",
+            ) if marker in logs.stderr), "see kernel receipt")
+            raise AssertionError(f"kernel experiment failed: exit={exit_code}, records={len(records)}, {reason}")
         result = records[0]
         assert result["transport"] == "goldenhoop_bounded_zmtp30"
         assert result["result"] == "passed" and result["kernel_exit_code"] == 0 and result["private_files_removed"] is True
+        assert result["shutdown_acknowledged"] is True
+        assert type(result["shutdown_elapsed_ms"]) is int and result["shutdown_elapsed_ms"] >= 0
         assert [run["reply"]["status"] for run in result["runs"]] == ["ok", "ok", "error"]
         assert result["runs"][1]["stream"] == "42\n" and result["runs"][2]["exception"] == "ValueError"
         evidence["interoperability"] = result

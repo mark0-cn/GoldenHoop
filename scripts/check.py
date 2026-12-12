@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from urllib.parse import unquote, urlsplit
 
@@ -171,7 +172,21 @@ def verify_test_registry(root=ROOT):
                                f"Missing: {sorted(registered - actual)}")
 
 
+def typescript():
+    npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+    need(npm, "Install Node.js 22 or newer with npm to check the TypeScript client.")
+    # npm ci replaces node_modules. Preserve the developer's installed dependencies.
+    with tempfile.TemporaryDirectory(prefix="goldenhoop-node-") as work:
+        sdk = Path(work) / "sdk"
+        shutil.copytree(ROOT / "sdk/typescript", sdk,
+                        ignore=shutil.ignore_patterns("node_modules", "dist", "*.tgz", ".npmrc"))
+        subprocess.run([npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=sdk, check=True)
+        subprocess.run([npm, "test"], cwd=sdk, check=True)
+
+
 def software(kind):
+    if kind in {"all", "typescript"}:
+        typescript()
     if kind in {"all", "rust"}:
         run("cargo", "fmt", "--all", "--check")
         run("cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings")
@@ -315,7 +330,8 @@ def scope(base, head):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("check", nargs="?", default="all",
-                        choices=["docs", "rust", "python", "sdk", "all", "scope", "source-quickstart", "published-quickstart"])
+                        choices=["docs", "rust", "python", "sdk", "typescript", "all", "scope",
+                                 "source-quickstart", "published-quickstart"])
     parser.add_argument("revisions", nargs="*")
     args = parser.parse_args()
     if args.check == "scope":

@@ -19,6 +19,8 @@ pub(super) struct Observation {
     schema_version: String,
     unfinished_operations: Vec<String>,
     uncollected_sandboxes: Vec<String>,
+    pub(super) artifact_backend: Option<String>,
+    pub(super) available_artifacts: BTreeMap<Uuid, String>,
     journal: Option<String>,
 }
 
@@ -55,6 +57,15 @@ async fn sqlite(path: &Path) -> CliResult<Observation> {
     let id: String = sqlx::query_scalar("SELECT value FROM meta WHERE key='installation_id'")
         .fetch_one(&mut db)
         .await?;
+    let retained: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, json_extract(payload,'$.sha256') FROM artifacts WHERE state='available'",
+    )
+    .fetch_all(&mut db)
+    .await?;
+    let mut available_artifacts = BTreeMap::new();
+    for (id, digest) in retained {
+        available_artifacts.insert(Uuid::parse_str(&id)?, digest);
+    }
     let observation = Observation {
         installation_id: Uuid::parse_str(&id)?,
         schema_version: sqlx::query_scalar("SELECT value FROM meta WHERE key='schema_version'")
@@ -70,14 +81,21 @@ async fn sqlite(path: &Path) -> CliResult<Observation> {
         )
         .fetch_all(&mut db)
         .await?,
+        artifact_backend: sqlx::query_scalar("SELECT value FROM meta WHERE key='artifact_backend'")
+            .fetch_optional(&mut db)
+            .await?,
+        available_artifacts,
         journal: None,
     };
     db.close().await?;
     Ok(observation)
 }
 
-const META_QUERY:&str="SELECT json_build_object(
+const META_QUERY: &str = "SELECT json_build_object(
     'installation_id',installation_id,'schema_version',schema_version::text,
+    'artifact_backend',(SELECT value FROM goldenhoop_control.meta WHERE key='artifact_backend'),
+    'available_artifacts',coalesce((SELECT json_object_agg(id,payload::json->>'sha256')
+        FROM goldenhoop_control.artifacts WHERE state='available'),'{}'::json),
     'unfinished_operations',ARRAY(SELECT id FROM goldenhoop_control.operations WHERE state IN ('pending','running') ORDER BY id),
     'uncollected_sandboxes',ARRAY(SELECT id FROM goldenhoop_control.sandboxes WHERE cleanup<>'complete' ORDER BY id))
     FROM goldenhoop_control.metadata WHERE singleton";

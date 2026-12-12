@@ -184,6 +184,17 @@ impl Config {
         if manifest.object_binding != binding {
             return Err("backup object namespace differs from the recovery plan".into());
         }
+        if let Some(expected) = &manifest.database.artifact_backend {
+            match &binding {
+                Some(actual) if actual != expected => {
+                    return Err("object namespace differs from the installation database".into());
+                }
+                None if !self.directories.contains_key("artifacts") => {
+                    return Err("include the bound artifact store in the recovery plan".into());
+                }
+                _ => {}
+            }
+        }
         let roles = manifest
             .entries
             .keys()
@@ -194,6 +205,26 @@ impl Config {
         }
         if files::inventory(root)? != manifest.entries {
             return Err("missing, changed or unexpected backed-up data".into());
+        }
+        // Reconcile committed objects with the source database. A valid listing
+        // and a fresh manifest alone cannot reveal an already missing object.
+        for (id, digest) in &manifest.database.available_artifacts {
+            let name = if binding.is_some() {
+                format!("objects/{id}")
+            } else {
+                format!(
+                    "directories/artifacts/goldenhoop/{}/{id}",
+                    self.installation_id
+                )
+            };
+            if manifest
+                .entries
+                .get(&name)
+                .and_then(|entry| entry.sha256.as_ref())
+                != Some(digest)
+            {
+                return Err(format!("missing or corrupt committed artifact: {id}").into());
+            }
         }
         for (name, hash) in &self.witnesses {
             if !files::valid_id(hash)

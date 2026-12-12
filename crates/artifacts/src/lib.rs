@@ -120,7 +120,6 @@ impl BlobStore {
         )
     }
 
-    /// S3-compatible path-style endpoint with conditional writes; never falls back locally.
     /// Match a recovery plan to the original object namespace without credentials or I/O.
     pub fn s3_binding(endpoint: &str, bucket: &str, region: &str) -> Result<String, ApiError> {
         let endpoint =
@@ -156,6 +155,7 @@ impl BlobStore {
         Ok(format!("{:x}", Sha256::digest(data)))
     }
 
+    /// S3-compatible path-style endpoint with conditional writes.
     pub fn s3(config: S3Config, installation: Uuid) -> Result<Self, ApiError> {
         use object_store::aws::{AmazonS3Builder, S3ConditionalPut};
         if installation.is_nil() {
