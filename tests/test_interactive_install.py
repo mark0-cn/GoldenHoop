@@ -100,7 +100,7 @@ class K3sJoinTokens(unittest.TestCase):
         self.admin = (self.root / "k3s", self.root / "admin.yaml", object(), "cluster-uid")
         self.patches = [patch.object(self.boot, "K3S_HOME", self.root),
                         patch.object(self.boot, "private_root", lambda _path: None),
-                        patch.object(self.boot, "protected", lambda path: path.lstat()),
+                        patch.object(self.boot, "protected", lambda path, **_kwargs: path.lstat()),
                         patch.object(self.boot, "lock", lambda _name: nullcontext()),
                         patch.object(self.boot, "uuid4", return_value=self.request),
                         patch.object(self.boot, "managed_k3s_admin", return_value=self.admin)]
@@ -184,6 +184,159 @@ class K3sJoinTokens(unittest.TestCase):
         kube.cmd = lambda *_args: "bootstrap-token-abcdef broken"
         with self.assertRaises(self.boot.Refused):
             self.boot.join_secret_records(kube, self.description)
+
+    def test_target_binding_and_ready_confirmation_keep_token_private(self):
+        reply = subprocess.CompletedProcess([], 0, (self.token + "\n").encode(), b"")
+        target = {"metadata": {"name": "worker-1", "uid": "22222222-2222-4222-8222-222222222222",
+                               "labels": {"kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64",
+                                          "kubernetes.io/hostname": "worker-1"}},
+                  "status": {"nodeInfo": {"machineID": "b" * 32},
+                             "addresses": [{"type": "InternalIP", "address": "10.8.0.3"}],
+                             "conditions": [{"type": "Ready", "status": "True"}]}}
+        kube = SimpleNamespace(get=lambda *_args, **_kwargs: None)
+        admin = (*self.admin[:2], kube, self.admin[3])
+        with patch.object(self.boot, "managed_k3s_admin", return_value=admin), \
+             patch.object(self.boot, "run", return_value=reply) as command, \
+             patch.object(self.boot, "join_secret_records", side_effect=[[("abcdef", self.expiry)],
+                                                                           [("abcdef", self.expiry)],
+                                                                           [("abcdef", self.expiry)], []]), \
+             patch.object(self.boot, "k3s_preflight", return_value={"address": "10.8.0.2", "node": "server"}):
+            journal, token_file, _data = self.boot.create_join_token()
+            bundle = self.boot.bind_join_target(self.request.hex, "worker-1", "b" * 32, "10.8.0.3")
+            self.assertEqual(bundle.stat().st_mode & 0o777, 0o600)
+            content = json.loads(bundle.read_text())
+            self.assertEqual((content["server"], content["cluster_uid"], content["token"]),
+                             ("https://10.8.0.2:6443", "cluster-uid", self.token))
+            self.assertNotIn(self.secret, journal.read_text())
+            self.assertEqual(self.boot.list_join_token_records(), [(self.request.hex, "active")])
+            kube.get = lambda kind, *_args, **_kwargs: {"items": [target]} if kind == "nodes" else target
+            uid = self.boot.confirm_join_target(self.request.hex)
+            self.assertEqual(uid, target["metadata"]["uid"])
+            self.assertFalse(token_file.exists())
+            self.assertFalse(bundle.exists())
+            self.assertEqual(json.loads(journal.read_text())["node_uid"], uid)
+            self.assertNotIn(self.secret, repr(command.call_args_list))
+
+    def test_confirmation_rejects_wrong_identity_before_revocation(self):
+        reply = subprocess.CompletedProcess([], 0, (self.token + "\n").encode(), b"")
+        kube = SimpleNamespace(get=lambda *_args, **_kwargs: None)
+        admin = (*self.admin[:2], kube, self.admin[3])
+        with patch.object(self.boot, "managed_k3s_admin", return_value=admin), \
+             patch.object(self.boot, "run", return_value=reply) as command, \
+             patch.object(self.boot, "join_secret_records", return_value=[("abcdef", self.expiry)]), \
+             patch.object(self.boot, "k3s_preflight", return_value={"address": "10.8.0.2", "node": "server"}):
+            journal, _token_file, _data = self.boot.create_join_token()
+            self.boot.bind_join_target(self.request.hex, "worker-1", "b" * 32, "10.8.0.3")
+            kube.get = lambda *_args, **_kwargs: {
+                "metadata": {"name": "worker-1", "uid": "22222222-2222-4222-8222-222222222222"},
+                "status": {"nodeInfo": {"machineID": "c" * 32}, "addresses": [], "conditions": []}}
+            with self.assertRaises(self.boot.Refused):
+                self.boot.confirm_join_target(self.request.hex)
+            self.assertEqual(command.call_count, 1)
+            self.assertEqual(json.loads(journal.read_text())["status"], "active")
+
+    def test_agent_stages_checked_assets_and_keeps_token_out_of_arguments(self):
+        machine = Path("/etc/machine-id").read_text().strip()
+        source, images, bundle = self.root / "source-k3s", self.root / "images", self.root / "join.json"
+        source.write_bytes(b"test-k3s-binary")
+        images.write_bytes(b"test-k3s-images")
+        bundle.write_text(json.dumps({"format": 1, "release": self.boot.K3S_RELEASE,
+                                     "server": "https://10.8.0.2:6443",
+                                     "cluster_uid": "33333333-3333-4333-8333-333333333333",
+                                     "request": self.request.hex, "node": "worker-1", "machine_id": machine,
+                                     "node_ip": "10.8.0.3", "expires": self.expiry, "token": self.token}))
+        bundle.chmod(0o600)
+        home = self.root / "agent"
+        with patch.object(self.boot, "K3S_AGENT_HOME", home), \
+             patch.object(self.boot, "K3S_SHA256", hashlib.sha256(source.read_bytes()).hexdigest()), \
+             patch.object(self.boot, "K3S_IMAGES_SHA256", hashlib.sha256(images.read_bytes()).hexdigest()), \
+             patch.object(self.boot, "agent_host_preflight", return_value={"node": "worker-1", "address": "10.8.0.3", "interface": "ghnet0"}), \
+             patch.object(self.boot, "systemd_start") as start, \
+             patch.object(self.boot, "agent_cri_ready", return_value=True), \
+             patch.object(self.boot, "wait", side_effect=lambda predicate, *_args: predicate()):
+            self.boot.join_k3s_agent(bundle, source, images)
+        self.assertEqual((home / "bootstrap-token").read_text().strip(), self.token)
+        self.assertEqual((home / "bootstrap-token").stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(self.secret, (home / "config.json").read_text())
+        self.assertEqual(json.loads((home / "config.json").read_text())["flannel-iface"], "ghnet0")
+        self.assertNotIn(self.secret, (home / "owner.json").read_text())
+        self.assertNotIn(self.secret, repr(start.call_args_list))
+        self.assertEqual((home / "k3s").read_bytes(), source.read_bytes())
+        self.assertEqual((home / "data/agent/images/k3s-airgap-images-amd64.tar.zst").read_bytes(), images.read_bytes())
+
+    def test_agent_refuses_wrong_host_before_creating_state(self):
+        machine = Path("/etc/machine-id").read_text().strip()
+        source, images, bundle = self.root / "source-k3s", self.root / "images", self.root / "join.json"
+        source.write_bytes(b"binary")
+        images.write_bytes(b"images")
+        bundle.write_text(json.dumps({"format": 1, "release": self.boot.K3S_RELEASE,
+                                     "server": "https://10.8.0.2:6443",
+                                     "cluster_uid": "33333333-3333-4333-8333-333333333333",
+                                     "request": self.request.hex, "node": "wrong-node", "machine_id": machine,
+                                     "node_ip": "10.8.0.3", "expires": self.expiry, "token": self.token}))
+        bundle.chmod(0o600)
+        home = self.root / "agent"
+        with patch.object(self.boot, "K3S_AGENT_HOME", home), \
+             patch.object(self.boot, "agent_host_preflight", return_value={"node": "worker-1", "address": "10.8.0.3"}), \
+             patch.object(self.boot, "systemd_start") as start:
+            with self.assertRaises(self.boot.Refused):
+                self.boot.join_k3s_agent(bundle, source, images)
+        self.assertFalse(home.exists())
+        start.assert_not_called()
+
+    def test_agent_refuses_unverified_binary_before_creating_state(self):
+        machine = Path("/etc/machine-id").read_text().strip()
+        source, images, bundle = self.root / "source-k3s", self.root / "images", self.root / "join.json"
+        source.write_bytes(b"wrong-binary")
+        images.write_bytes(b"images")
+        bundle.write_text(json.dumps({"format": 1, "release": self.boot.K3S_RELEASE,
+                                     "server": "https://10.8.0.2:6443",
+                                     "cluster_uid": "33333333-3333-4333-8333-333333333333",
+                                     "request": self.request.hex, "node": "worker-1", "machine_id": machine,
+                                     "node_ip": "10.8.0.3", "expires": self.expiry, "token": self.token}))
+        bundle.chmod(0o600)
+        home = self.root / "agent"
+        with patch.object(self.boot, "K3S_AGENT_HOME", home), \
+             patch.object(self.boot, "agent_host_preflight", return_value={"node": "worker-1", "address": "10.8.0.3", "interface": "ghnet0"}), \
+             patch.object(self.boot, "systemd_start") as start:
+            with self.assertRaisesRegex(self.boot.Refused, "摘要不符"):
+                self.boot.join_k3s_agent(bundle, source, images)
+        self.assertFalse(home.exists())
+        start.assert_not_called()
+
+    def test_agent_cri_check_uses_only_private_data_directory_and_no_token(self):
+        payload = {"config": {"containerd": {"runtimes": {"runsc-loopback": {
+            "runtimeType": "io.containerd.runsc.v1"}}}}}
+        reply = subprocess.CompletedProcess([], 0, json.dumps(payload).encode(), b"")
+        with patch.object(self.boot, "K3S_AGENT_HOME", self.root / "agent"), \
+             patch.object(self.boot, "run", return_value=reply) as command:
+            self.assertTrue(self.boot.agent_cri_ready(self.root / "k3s"))
+        self.assertEqual(command.call_args.kwargs["env"]["K3S_DATA_DIR"], str(self.root / "agent/data"))
+        self.assertNotIn(self.secret, repr(command.call_args))
+
+    def test_failed_revocation_keeps_observed_uid_as_incomplete(self):
+        reply = subprocess.CompletedProcess([], 0, (self.token + "\n").encode(), b"")
+        target = {"metadata": {"name": "worker-1", "uid": "22222222-2222-4222-8222-222222222222",
+                               "labels": {"kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64",
+                                          "kubernetes.io/hostname": "worker-1"}},
+                  "status": {"nodeInfo": {"machineID": "b" * 32},
+                             "addresses": [{"type": "InternalIP", "address": "10.8.0.3"}],
+                             "conditions": [{"type": "Ready", "status": "True"}]}}
+        kube = SimpleNamespace(get=lambda *_args, **_kwargs: None)
+        admin = (*self.admin[:2], kube, self.admin[3])
+        with patch.object(self.boot, "managed_k3s_admin", return_value=admin), \
+             patch.object(self.boot, "run", return_value=reply), \
+             patch.object(self.boot, "join_secret_records", return_value=[("abcdef", self.expiry)]), \
+             patch.object(self.boot, "revoke_join_token", side_effect=self.boot.Refused("failed")), \
+             patch.object(self.boot, "k3s_preflight", return_value={"address": "10.8.0.2", "node": "server"}):
+            journal, token_file, _data = self.boot.create_join_token()
+            bundle = self.boot.bind_join_target(self.request.hex, "worker-1", "b" * 32, "10.8.0.3")
+            kube.get = lambda kind, *_args, **_kwargs: {"items": [target]} if kind == "nodes" else target
+            with self.assertRaises(self.boot.Refused):
+                self.boot.confirm_join_target(self.request.hex)
+            data = json.loads(journal.read_text())
+            self.assertEqual((data["status"], data["node_uid"]), ("finalizing", target["metadata"]["uid"]))
+            self.assertTrue(token_file.exists() and bundle.exists())
 
 
 class InstallerAssembly(unittest.TestCase):
@@ -293,7 +446,7 @@ class InstallerEntry(unittest.TestCase):
         menu = result.stdout.decode().split("高级部署\n", 1)[0]
         self.assertRegex(menu, r"(?m)^6\s+[^\n]*(?:Kubernetes|集群)")
         self.assertRegex(menu, r"(?m)^7\s+[^\n]*(?:单机|本机)[^\n]*(?:Kubernetes|集群)")
-        self.assertIn("0 到 8", menu)
+        self.assertIn("0 到 9", menu)
         self.assertNotIn(b"@", self.entry.read_bytes().split(b"readonly version=", 1)[1].splitlines()[0])
 
     @unittest.skipUnless(BASH, "requires Bash")
@@ -409,7 +562,10 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
         for keys, expected in [([8, 7, 1, 0], "--list-managed-k3s-nodes"),
                                ([8, 7, 2, 1, 0], "--join-token-create"),
                                ([8, 7, 3, "1" * 32, 1, 0], "--join-token-revoke " + "1" * 32),
-                               ([8, 7, 4, 0], "--join-token-records")]:
+                               ([8, 7, 4, 0], "--join-token-records"),
+                               ([8, 7, 5, "1" * 32, "worker-1", "b" * 32, "10.8.0.3", 1, 0],
+                                "--join-target-bind " + "1" * 32 + " worker-1 " + "b" * 32 + " 10.8.0.3"),
+                               ([8, 7, 6, "1" * 32, 1, 0], "--join-target-confirm " + "1" * 32)]:
             run = self.routed(keys)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertIn("K3S-MANAGE:" + expected, run.stdout)
@@ -417,6 +573,17 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
             run = self.routed(keys)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertNotIn("K3S-MANAGE:", run.stdout)
+
+    @unittest.skipUnless(BASH, "requires Bash")
+    def test_agent_join_menu_requires_confirmation(self):
+        keys = [9, "/private/join.json", "/private/k3s", "/private/images.tar.zst"]
+        cancelled = self.routed([*keys, 0, 0])
+        self.assertEqual(cancelled.returncode, 0, cancelled.stderr)
+        self.assertNotIn("K3S-MANAGE:", cancelled.stdout)
+        accepted = self.routed([*keys, 1, 0])
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertIn("K3S-MANAGE:--join-k3s-agent /private/join.json /private/k3s /private/images.tar.zst",
+                      accepted.stdout)
 
     @unittest.skipUnless(sys.platform == "linux" and BASH, "Linux offline SQLite menu")
     def test_offline_sqlite_menu_cancels_or_invokes_the_chosen_binary(self):

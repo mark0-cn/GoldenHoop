@@ -3,6 +3,7 @@
 import argparse
 from functools import partial
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -32,8 +33,9 @@ DISTRIBUTION = "GOLDENHOOP-DISTRIBUTION.json"
 
 
 def copy_k3s(archive, destination):
-    # Only these two roles from the verified dependency pack reach the agent.
-    members = {"k3s": destination / "k3s", IMAGES: destination / "data/agent/images" / IMAGES}
+    # Only the pinned inputs from the verified dependency pack reach the agent.
+    members = {"k3s": destination / "k3s", IMAGES: destination / "data/agent/images" / IMAGES,
+               "gvisor.tar.bz2": destination / "gvisor.tar.bz2"}
     with tarfile.open(archive, "r|gz") as tar:
         for item in tar:
             if item.name in members:
@@ -41,7 +43,7 @@ def copy_k3s(archive, destination):
                 path = members.pop(item.name)
                 with tar.extractfile(item) as source, path.open("xb") as target:
                     shutil.copyfileobj(source, target, length=1024**2)
-            elif item.name in ("k3s", IMAGES):
+            elif item.name in ("k3s", IMAGES, "gvisor.tar.bz2"):
                 raise AssertionError("duplicate K3s file in dependency archive")
     assert not members, "dependency archive did not contain both K3s inputs"
     (destination / "k3s").chmod(0o700)
@@ -91,18 +93,40 @@ def seed(release, report):
 
 
 def join(pack, report):
-    token = sys.stdin.buffer.read(512).strip()
-    assert re.fullmatch(rb"K10[a-f0-9]{64}::[a-z0-9]{6}\.[a-z0-9]{16}", token), "invalid scoped bootstrap token"
+    bundle = sys.stdin.buffer.read(16385)
+    assert 0 < len(bundle) <= 16384, "invalid private join file size"
     report["stage"] = "join_peer"
     (PEER_STATE / "data/agent/images").mkdir(parents=True)
     copy_k3s(pack, PEER_STATE)
-    token_file = PEER_STATE / "join-token"
-    with token_file.open("xb") as file:
-        file.write(token + b"\n")
-    run("systemd-run", "--quiet", "--unit=gh-multinode-peer", "--property=Type=exec", "--property=Delegate=yes",
-        "--property=UMask=0022", PEER_STATE / "k3s", "agent", "--data-dir", PEER_STATE / "data",
-        "--server", f"https://{NODES['target'][1]}:6443", "--token-file", token_file, "--node-name", NODES["peer"][0],
-        "--node-ip", NODES["peer"][1], "--flannel-iface", "ghnet0", timeout=25)
+    join_file = PEER_STATE / "join.json"
+    with join_file.open("xb") as file:
+        file.write(bundle)
+    # Prepare runsc using the same embedded installer helper and verified pack.
+    entry = (MEDIA / "goldenhoop-install.sh").read_bytes()
+    helper = entry.split(b"<<'GOLDENHOOP_BOOTSTRAP'\n", 1)[1].split(b"\nGOLDENHOOP_BOOTSTRAP\n", 1)[0]
+    helper_path = PEER_STATE / "bootstrap.py"
+    helper_path.write_bytes(helper)
+    spec = importlib.util.spec_from_file_location("multinode_bootstrap", helper_path)
+    bootstrap = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bootstrap)
+    bootstrap.ROOT.mkdir(mode=0o700)
+    bootstrap.install_gvisor(PEER_STATE)
+    result = launch_wizard(MEDIA, [9, join_file, PEER_STATE / "k3s",
+                                  PEER_STATE / "data/agent/images" / IMAGES, 1, 0], archive=MEDIA / "release.tar.gz")
+    secret = json.loads(bundle)["token"].encode()
+    assert secret not in result.stdout + result.stderr, "join secret leaked"
+    if result.returncode:
+        logs = run("journalctl", "-u", "goldenhoop-k3s-agent.service", "--no-pager", "-o", "cat",
+                   timeout=30, check=False)
+        assert logs is None or secret not in logs.stdout + logs.stderr, "join secret leaked on failure"
+        raise AssertionError("agent installer failed")
+    journal = run("journalctl", "-u", "goldenhoop-k3s-agent.service", "--no-pager", "-o", "cat", timeout=30).stdout
+    service = run("systemctl", "cat", "goldenhoop-k3s-agent.service", timeout=30).stdout
+    pid = int(output("systemctl", "show", "goldenhoop-k3s-agent.service", "-p", "MainPID", "--value"))
+    assert pid > 0
+    argv = Path(f"/proc/{pid}/cmdline").read_bytes()
+    environment = Path(f"/proc/{pid}/environ").read_bytes()
+    assert secret not in result.stdout + result.stderr + journal + service + argv + environment, "join secret leaked"
     report["stage"] = "agent_started"
 
 
@@ -168,15 +192,34 @@ def record(stage, verify):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("step", choices=("seed", "token", "join", "contract"))
+    parser.add_argument("step", choices=("seed", "identity", "token", "join", "confirm", "restart", "contract"))
     step = parser.parse_args().step
     assert __debug__ and os.geteuid() == 0
     assert output("systemd-detect-virt", "--vm") in ("kvm", "qemu")
     os.umask(0o077)
-    if step == "token":
+    if step == "identity":
+        assert output("hostname") == NODES["peer"][0]
+        machine = Path("/etc/machine-id").read_text().strip()
+        assert re.fullmatch(r"[0-9a-f]{32}", machine)
+        print(machine)
+    elif step == "token":
         assert output("hostname") == NODES["target"][0]
-        print(output(K3S / "k3s", "token", "create", "--data-dir", K3S / "data", "--kubeconfig",
-                     K3S / "installation-kubeconfig.json", "--ttl", "1h"))
+        machine = sys.stdin.buffer.read(64).decode("ascii").strip()
+        assert re.fullmatch(r"[0-9a-f]{32}", machine), "invalid target machine identity"
+        release = MEDIA / "release.tar.gz"
+        created = launch_wizard(MEDIA, [8, 7, 2, 1, 0], archive=release)
+        assert created.returncode == 0, "token creation failed"
+        directory = K3S / "join-tokens"
+        journal, = directory.glob("*.json")
+        request = journal.stem
+        token = (directory / (request + ".token")).read_bytes().strip()
+        assert token and token not in created.stdout + created.stderr, "token creation leaked secret"
+        bound = launch_wizard(MEDIA, [8, 7, 5, request, NODES["peer"][0], machine, NODES["peer"][1], 1, 0],
+                              archive=release)
+        assert bound.returncode == 0 and token not in bound.stdout + bound.stderr, "target binding failed or leaked"
+        bundle = directory / (request + ".join.json")
+        assert bundle.stat().st_mode & 0o777 == 0o600
+        sys.stdout.buffer.write(bundle.read_bytes())
     elif step == "seed":
         def seed_step(report):
             _, release = read_inputs("target", report)
@@ -187,8 +230,42 @@ def main():
             pack, _ = read_inputs("peer", report)
             join(pack, report)
         record(step, join_step)
+    elif step == "confirm":
+        assert output("hostname") == NODES["target"][0]
+        request = sys.stdin.buffer.read(64).decode("ascii").strip()
+        assert re.fullmatch(r"[0-9a-f]{32}", request), "invalid join request"
+        nodes = wait_nodes()
+        result = launch_wizard(MEDIA, [8, 7, 6, request, 1, 0], archive=MEDIA / "release.tar.gz")
+        assert result.returncode == 0, "join confirmation or token revocation failed"
+        directory = K3S / "join-tokens"
+        data = json.loads((directory / (request + ".json")).read_bytes())
+        assert data["status"] == "joined" and data["node_uid"] == nodes["peer"]["uid"]
+        assert not (directory / (request + ".token")).exists() and not (directory / (request + ".join.json")).exists()
+        assert not k("get", "secret", "bootstrap-token-" + data["token_id"], "-n", "kube-system",
+                     "--ignore-not-found", "-o", "name"), "bootstrap token remains"
+        print(json.dumps({"request": request, "node_uid": data["node_uid"], "token_id": data["token_id"]}))
+    elif step == "restart":
+        assert output("hostname") == NODES["peer"][0]
+        service = "goldenhoop-k3s-agent.service"
+        before = int(output("systemctl", "show", service, "-p", "MainPID", "--value"))
+        run("systemctl", "restart", service, timeout=120)
+        after = int(output("systemctl", "show", service, "-p", "MainPID", "--value"))
+        assert before > 0 and after > 0 and before != after
+        secret = json.loads((PEER_STATE / "join.json").read_bytes())["token"].encode()
+        journal = run("journalctl", "-u", service, "--no-pager", "-o", "cat", timeout=30).stdout
+        assert secret not in journal, "join secret leaked after restart"
+        print(json.dumps({"before_pid": before, "after_pid": after}))
     else:
         def execute(report):
+            join = json.loads(sys.stdin.buffer.read(4096))
+            assert re.fullmatch(r"[0-9a-f]{32}", join["request"])
+            assert join["restart"]["before_pid"] > 0 and join["restart"]["after_pid"] > 0
+            assert join["restart"]["before_pid"] != join["restart"]["after_pid"]
+            journal = json.loads((K3S / "join-tokens" / (join["request"] + ".json")).read_bytes())
+            assert journal["status"] == "joined" and journal["node_uid"] == join["node_uid"]
+            assert journal["token_id"] == join["token_id"] and re.fullmatch(r"[a-z0-9]{6}", join["token_id"])
+            assert not k("get", "secret", "bootstrap-token-" + join["token_id"], "-n", "kube-system",
+                         "--ignore-not-found", "-o", "name"), "bootstrap token reappeared"
             # The seed was run with the verified read-only ISO attached to this guest.
             previous = json.loads(Path(RECEIPT.format("seed")).read_bytes())
             assert previous["stage"] == "seed_ready" and previous["result"] == "passed"
@@ -196,6 +273,9 @@ def main():
                           fixture_teardown="awaiting_owner_receipt", stage="wait_for_peer")
             fixture = create_witness(wait_nodes())
             assert fixture["cluster_uid"] == previous["cluster_uid"]
+            assert fixture["peer"]["uid"] == join["node_uid"]
+            report["agent_join"] = {"node_uid": join["node_uid"], "token_id": join["token_id"], "token_revoked": True,
+                                    "restart": join["restart"]}
             contract(MEDIA, fixture, report, launch=partial(launch_wizard, archive=MEDIA / "release.tar.gz"))
         record(step, execute)
 

@@ -612,7 +612,7 @@ manage() {
          bash "$scratch/$launcher" manage "$docker_home" "$version" "$mode" "$plan_path";;
       6) prepare_host_sqlite_upgrade;;
       7) linux_host; need python3 '专用 K3s 管理需要 Python 3。'; cluster_bootstrap_helpers
-         ask '专用 K3s：1 只读列出节点  2 创建短时 agent 凭据  3 撤销凭据  4 查看凭据记录  0 返回：'
+         ask '专用 K3s：1 只读列出节点  2 创建短时 agent 凭据  3 撤销凭据  4 查看凭据记录  5 绑定目标并生成加入文件  6 确认 Ready 并撤销凭据  0 返回：'
          case $REPLY in
            1) python3 -IB "$scratch/cluster_bootstrap.py" --list-managed-k3s-nodes;;
            2) say '凭据 10 分钟到期，撤销前可重复使用；只在 root 私有文件中保存。'
@@ -623,6 +623,17 @@ manage() {
               confirm || return 0
               python3 -IB "$scratch/cluster_bootstrap.py" --join-token-revoke "$join_request";;
            4) python3 -IB "$scratch/cluster_bootstrap.py" --join-token-records;;
+           5) ask '加入记录编号：'; local join_request=$REPLY
+              [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
+              ask '目标节点名称：'; local join_node=$REPLY
+              ask '目标节点 /etc/machine-id（32 位小写十六进制）：'; local join_machine=$REPLY
+              ask '目标节点私网 IPv4：'; local join_address=$REPLY
+              confirm || return 0
+              python3 -IB "$scratch/cluster_bootstrap.py" --join-target-bind "$join_request" "$join_node" "$join_machine" "$join_address";;
+           6) ask '加入记录编号：'; local join_request=$REPLY
+              [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
+              confirm || return 0
+              python3 -IB "$scratch/cluster_bootstrap.py" --join-target-confirm "$join_request";;
            0) return;; *) fail '未知专用 K3s 操作';;
          esac;;
       0) return;; *) fail '未知实例类别';;
@@ -665,6 +676,7 @@ while :; do
     say '6  Kubernetes 集群：新建单节点 K3s，或接入已有集群'
     say '7  单机 + Kubernetes 集群：本机和集群各运行一个独立实例'
     say '8  管理已有安装：发现、状态、诊断与升级指南'
+    say '9  将本机作为 agent 加入专用 K3s'
     say '0  退出'
     ask '请输入编号：'
     case $REPLY in
@@ -673,6 +685,14 @@ while :; do
          [[ -f $REPLY && -r $REPLY ]] || fail '离线包不存在或不可读。'
          offline=$(realpath -e -- "$REPLY"); say '已切换为离线模式；请选择要部署的服务。';;
       5) environment;; 6) cluster_deployment;; 7) combined;; 8) manage;;
-      0) exit;; *) say '请输入 0 到 8 之间的编号。';;
+      9) linux_host; need python3 '加入需要 Python 3。'; cluster_bootstrap_helpers
+         say '需要已准备的 runsc、同版固定 K3s 二进制和离线镜像；host-gw 节点须在可直通的私网二层。'
+         ask '控制节点生成的 root 私有加入文件绝对路径：'; join_file=$REPLY
+         ask '固定版本 K3s 二进制绝对路径：'; join_binary=$REPLY
+         ask '固定版本 K3s 离线镜像归档绝对路径：'; join_images=$REPLY
+         [[ $join_file == /* && $join_binary == /* && $join_images == /* ]] || fail '需要三个绝对路径。'
+         confirm || continue
+         python3 -IB "$scratch/cluster_bootstrap.py" --join-k3s-agent "$join_file" "$join_binary" "$join_images";;
+      0) exit;; *) say '请输入 0 到 9 之间的编号。';;
     esac
 done

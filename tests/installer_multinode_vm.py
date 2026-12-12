@@ -224,6 +224,11 @@ def verify_receipts(identity, receipts):
     assert all((guest["nodes"][role]["name"], guest["nodes"][role]["address"]) == spec[:2] for role, spec in NODES.items())
     target, peer = [guest["nodes"][role] for role in ("target", "peer")]
     assert UUID(target["node_uid"]) != UUID(peer["node_uid"])
+    joined = guest["agent_join"]
+    assert joined["node_uid"] == peer["node_uid"] and joined["token_revoked"] is True
+    assert re.fullmatch(r"[a-z0-9]{6}", joined["token_id"])
+    assert joined["restart"]["before_pid"] > 0 and joined["restart"]["after_pid"] > 0
+    assert joined["restart"]["before_pid"] != joined["restart"]["after_pid"]
     work, refusal, prior = (guest[k] for k in ("workload", "wrong_target", "peer_before"))
     placement = work["placement"]
     assert work["workload"] == "passed" and work["cleanup"] == "complete" and work["cri_states"][-1] == "absent"
@@ -260,11 +265,19 @@ def owner_run(args, identity, report):
                     report["stage"] = "seed_target"
                     guests["target"].step("seed", timeout=1380)
                     report["stage"] = "join_peer"
-                    token = guests["target"].step("token", timeout=25).stdout
-                    guests["peer"].step("join", data=token, timeout=180)
-                    del token
+                    machine = guests["peer"].step("identity", timeout=25).stdout.strip()
+                    assert re.fullmatch(rb"[0-9a-f]{32}", machine)
+                    bundle = guests["target"].step("token", data=machine, timeout=90).stdout
+                    request = json.loads(bundle)["request"]
+                    assert re.fullmatch(r"[0-9a-f]{32}", request)
+                    guests["peer"].step("join", data=bundle, timeout=600)
+                    del bundle
+                    confirmation = json.loads(guests["target"].step("confirm", data=request.encode(), timeout=360).stdout)
+                    assert confirmation["request"] == request
+                    restart = json.loads(guests["peer"].step("restart", timeout=150).stdout)
+                    confirmation["restart"] = restart
                     report["stage"] = "run_multinode_contract"
-                    guests["target"].step("contract", timeout=3550)
+                    guests["target"].step("contract", data=json.dumps(confirmation).encode(), timeout=3550)
                 finally:
                     for role, guest in reversed(guests.items()):
                         try:
