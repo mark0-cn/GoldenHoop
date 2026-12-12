@@ -1,10 +1,44 @@
-# 实例配额与灾难恢复
+# 管理已安装的 GoldenHoop
 
-[English](operations.md)
+<a name="实例配额与灾难恢复"></a>
+
+[English](operations.md) · [常见问题](troubleshooting.zh-CN.md) · [安装其他组件](interactive-installation.zh-CN.md)
+
+<a name="manage"></a>
+
+## 打开管理中心
+
+在安装服务的 Linux 服务器上重新运行原版本的向导。用脚本安装时，在保存脚本的目录里执行 `sudo bash goldenhoop-install.sh`。向导发现已有安装后，会显示管理中心。也可以从 **自定义安装 → 管理已有安装** 进入。
+
+| 你要做什么？ | 在管理中心选 |
+| --- | --- |
+| 找回控制台地址、令牌文件位置和 Windows 连接命令 | **查看连接**。只有工作节点时，请去控制节点查看。 |
+| 查服务是否正常、找出哪里出错 | **服务状态与日志**。看到 API 运行中后，再[实际执行一次命令](getting-started.zh-CN.md#first-sandbox)。 |
+| 启动、停止、重启或修复本机服务 | **启停与重启**。先停止接收任务，等现有任务结束。桌面先[准备重启](#desktop-maintenance)。 |
+| 修改[资源配额](#quota)或[管理工作节点](#nodes) | **资源配额** 或 **集群节点管理** |
+| [保存数据](#backup)、换版本或[回退](#upgrade) | **备份与恢复** 或 **升级版本** |
+| 给 AI 助手添加工具、准备镜像或给桌面联网 | **配置 Agent 工具**，见[接入说明](agent-workspaces.zh-CN.md)。 |
+| 安装其他组件、[移除本机服务](#remove) | **添加或移除组件** |
+
+管理中心根据本机安装记录显示服务。外部集群请用对应的 kubeconfig 核对。修复单机 Docker 服务时会沿用原凭据和数据卷。只想查看状态时，选 **服务状态与日志**。
+
+<a name="tokens"></a>
+
+## 给同事或应用发放密钥
+
+管理员用安装时生成的令牌[打开控制台](getting-started.zh-CN.md#console)，在左侧点 **API 密钥**。
+
+1. 按实际需要选择「只读」「读取和执行」或「读写和执行」。只操作一个现有沙箱就填入它的 ID。应用要自己创建和删除沙箱时，需要对整个实例有相应权限。
+2. 设置有效时间，点 **签发密钥**。令牌只显示一次，通过安全渠道交给使用者。另存密钥 ID，方便以后查找。
+3. 换密钥时，先让应用用新令牌执行一次获准的操作。然后在「查询与撤销」填旧密钥 ID，点 **检查密钥**，核对范围后点 **撤销密钥**。
+
+<a name="quota"></a>
 
 ## 在线调整配额
 
-在支持这项功能的安装向导中选 **13**，或进入控制台概览点击 **调整配额**。使用 CLI 时先安全设置 `GOLDENHOOP_ENDPOINT` 和 `GOLDENHOOP_API_TOKEN`。全局只读凭据可以查询，修改需要管理员引导令牌。把下面的示例保存为 `quota.yaml`，从查询结果取出实例 ID 和修订号，分别设置 `INSTALLATION_ID` 和 `REVISION`。
+在管理中心选 **资源配额**，或打开控制台的 **运行概览 → 调整配额**。新实例默认最多 16 个沙箱，总共可用 16 核 CPU、32 GiB 内存和 4096 个进程。整个实例的只读密钥可以查询。修改时使用安装时生成的管理员令牌。
+
+用命令行修改时，先[连接服务](clients.zh-CN.md)，执行 `goldenhoop quota get`。记下实例 ID 和修订号，分别设置为 `INSTALLATION_ID` 和 `REVISION`。按需要修改下面的示例，保存为 `quota.yaml`。
 
 ```yaml
 quota:
@@ -15,15 +49,53 @@ quota:
 ```
 
 ```bash
-goldenhoop quota get
 goldenhoop quota set quota.yaml --installation "$INSTALLATION_ID" --revision "$REVISION"
+goldenhoop quota get
 ```
 
-初始上限为 16 个沙箱、16 核、32 GiB 内存、4096 个进程。变更存入实例数据库。申请时在同一事务中检查配额和预留量，回收未确认的沙箱仍占用配额。任何一项低于已预留量，或其他管理员已提交不同修改，整次更新都会被拒绝。重新查询并核对后再改。`used` 和 `available` 的 CPU 单位为毫核，内存单位为字节。实际可调度数量还受节点和运行时限制。
+最后一次查询应显示新上限。系统确认资源已释放后，可用名额才会恢复。如果新上限低于已占用的资源，或另一位管理员先保存了修改，本次更新会被拒绝。重新查询，核对后再提交。`used` 和 `available` 中的 CPU 以毫核表示，内存以字节表示。集群实际能运行多少任务还要看节点容量。
 
-## 创建一致的恢复集
+<a name="nodes"></a>
 
-在可信的 Linux 备份主机上选向导 **14** 或使用 CLI。执行 `install -d -m 0700 /srv/recovery` 创建私有仓库，使用独立于生产数据的受保护存储，并与所有源目录分开。从认证后的 `/healthz` 获取真实实例 UUID，按实际路径修改示例，保存到 `/etc/goldenhoop/recovery.yaml`，权限设为 0600。
+## 添加、维护和移除工作节点
+
+添加机器请看[把新节点加入专用 K3s](interactive-installation.zh-CN.md#join-node)。下面的步骤只适用于由向导加入并确认过的工作节点。
+
+- **临时维护**。在控制节点选 **集群节点管理 → 在控制节点管理工作节点和加入文件**。先封锁调度，再排空已有任务，维护完成后恢复调度。排空遵守 Kubernetes 的 Pod 中断预算。独立 Pod、临时本地卷或不支持的卷可能会阻止排空。DaemonSet 和镜像 Pod 需要单独处理。
+- **永久移除**。管理员确认该工作节点上的 Pod 已全部移走后，在控制节点生成移除请求，通过安全渠道传到目标机。在目标机选择 **集群节点管理 → 从集群移除这台工作节点**，按提示填写请求文件的位置。向导核对服务身份，确认容器运行时中没有沙箱和容器后，禁用自动启动、停止节点服务，并生成一个证明服务已停止的文件。
+- **确认移除**。把这个确认文件安全传回控制节点，选择确认移除。向导按原 Node UID 删除节点对象，目标机上的数据目录会保留。若记录不匹配或操作中断，先保持节点暂停调度，核对两端记录。
+
+<a name="monitoring"></a>
+
+## 查看服务状态和容量
+
+日常先看控制台 **运行概览** 和 **集群与节点**。想知道还能接多少任务，可以[按节点采集用量、设置预留资源](agent-workspaces.zh-CN.md#集群容量)。
+
+| 接口 | 如何判断 |
+| --- | --- |
+| `/livez` | 返回 `204` 表示 API 进程能响应。 |
+| `/readyz` | 用只读密钥查询。`204` 表示数据库和 worker 就绪，`503` 时先查[日志](troubleshooting.zh-CN.md#logs)。 |
+| `/metrics` | 给 Prometheus 配置专用的实例只读密钥，每套服务采集一个正在工作的入口。 |
+
+需要告警时，加载[Prometheus 规则](../packaging/monitoring/alerts.yaml)，再把[监控面板](../packaging/monitoring/grafana.json)导入 Grafana。采集配置、指标含义和 OpenTelemetry 跟踪见[监控指南](diagnostics.zh-CN.md#monitor-operations)。
+
+<a name="backup"></a>
+
+## 先选要备份的内容
+
+| 场景 | 在「备份与恢复」里选 |
+| --- | --- |
+| 向导安装的 Docker，准备恢复或升级 | [受管 Docker 数据卷、备份与回滚](#upgrade) |
+| 服务配置、数据库、文件、快照、数据卷或对象存储 | [整体备份、恢复到新目录或隔离演练](#full-backup) |
+| 独立桌面主机重启、移交或从存储取回快照 | [独立桌面的快照、归档与移交](#desktop-maintenance) |
+
+<a name="full-backup"></a>
+
+<a name="创建一致的恢复集"></a>
+
+## 同时备份配置、数据库和文件
+
+在可信的 Linux 备份主机上使用 **整体备份** 或命令行。执行 `install -d -m 0700 /srv/recovery` 创建私有仓库，使用独立于生产数据的受保护存储，并与所有源目录分开。从认证后的 `/healthz` 获取真实实例 UUID，按实际路径修改示例，保存到 `/etc/goldenhoop/recovery.yaml`，权限设为 0600。
 
 ```yaml
 installation_id: 11111111-1111-4111-8111-111111111111
@@ -49,7 +121,9 @@ s3:
   bucket: sandbox-artifacts
 ```
 
-先排空流量，停止两端控制服务、worker、虚机、存储作业和其他写入方，保持数据库服务和对象存储可读。SQLite 要先完成检查点并正常关闭，残留 WAL、SHM 或回滚日志会阻止备份。`--quiesced` 表示管理员已完成停写，直到创建成功才能恢复写入。逐条执行，每步成功后再继续。
+### 暂停写入，创建并检查备份
+
+先暂停新任务，等已有任务结束。停止所有可能写数据的 API、worker、虚拟机和存储作业，保留数据库和对象存储的读取能力。SQLite 应完成检查点并正常关闭。如果还留有 WAL、SHM 或回滚日志，请用原版本恢复后正常关闭数据库。`--quiesced` 表示你已经完成停写。等备份创建成功后再恢复写入。下面的命令需要 `jq`，每步成功后再继续。
 
 ```bash
 plan=/etc/goldenhoop/recovery.yaml
@@ -57,14 +131,21 @@ id=$(goldenhoop backup create --config "$plan" --quiesced | jq -er .id) || exit 
 goldenhoop backup list --config "$plan"
 goldenhoop backup verify "$id" --config "$plan"
 goldenhoop backup drill "$id" --config "$plan"
+```
+
+`verify` 会检查文件、对象路径、标记文件和数据库是否可读。`drill` 会在临时副本中检查 SQLite 完整性，或在断网的临时 Docker 容器中恢复两套 PostgreSQL 数据库。核对实例 ID、未完成的操作、仍占资源的沙箱和分配记录后，演练会清理临时副本。保留 JSON 结果和 `elapsed_ms`，便于估算恢复时间。
+
+如果任务结果保存在本机，请把 `directories.artifacts` 指向包含 `goldenhoop/<installation_id>/` 的根目录。备份时会根据数据库里保存的校验值逐一检查结果文件。文件缺失或损坏时，备份会停止。
+
+### 恢复到新目录
+
+确认 `id` 指向正确的备份，选择一个尚不存在的绝对路径。以下命令把文件放入新目录，线上服务仍使用原来的数据。
+
+```bash
 goldenhoop backup restore "$id" --config "$plan" --destination "/srv/restore-$id"
 ```
 
-校验会核对清单、文件、对象命名空间、目录角色、标记文件和数据库可读性。演练会创建临时副本，检查 SQLite 完整性，或在断网的临时 Docker 容器中实际还原两套 PostgreSQL 数据库。核对实例身份、未完成操作、待回收沙箱和分配日志后，清理演练副本。保留 JSON 结果和 `elapsed_ms` 作为恢复耗时记录。
-
-恢复目标必须是新的绝对路径。将其中的 `payload/directories` 和 `payload/objects` 分别映射回原卷和 `goldenhoop/<installation_id>/` 前缀。在隔离环境使用 `payload/metadata.sqlite`，或用 `pg_restore --exit-on-error --single-transaction` 分别将 `metadata.dump` 和 `journal.dump` 导入空数据库。恢复属主、访问控制和存储绑定。隔离旧实例后只启用一个写入方，核对原 UUID、未完成操作和保留数据，实际创建、执行、删除一个沙箱后再开放流量。
-
-使用本地产物存储时，把 `directories.artifacts` 指向包含 `goldenhoop/<installation_id>/` 的根目录。即使没有配置标记文件，创建时也会按数据库中已提交的摘要核对每一份可用产物。源文件缺失或损坏会阻止生成备份。
+将其中的 `payload/directories` 和 `payload/objects` 分别映射回原卷和 `goldenhoop/<installation_id>/` 前缀。在隔离环境使用 `payload/metadata.sqlite`，或用 `pg_restore --exit-on-error --single-transaction` 分别将 `metadata.dump` 和 `journal.dump` 导入空数据库。恢复属主、访问控制和存储绑定。隔离旧实例后只启用一个写入方，核对原 UUID、未完成操作和保留数据，实际创建、执行、删除一个沙箱后再开放流量。
 
 ## 每周演练最新备份
 
@@ -77,3 +158,29 @@ sudo systemctl start goldenhoop-backup-drill.service
 sudo journalctl -u goldenhoop-backup-drill.service -n 20
 sudo systemctl enable --now goldenhoop-backup-drill.timer
 ```
+
+<a name="upgrade"></a>
+
+## 升级和回退
+
+**原生 systemd 服务**使用[单机 SQLite 离线升级步骤](single-host-upgrade.zh-CN.md)。**集群**先按[集群恢复指南](kubernetes-installation.zh-CN.md#recovery)备份。下面的流程适用于向导安装、使用本机 Docker 数据卷的服务。
+
+1. 暂停提交，等待现有沙箱和预热池释放。选 **备份与恢复 → 受管 Docker 数据卷、备份与回滚 → 备份**。向导会停止服务，备份配置、凭据、SQLite 和结果文件。记下备份编号，选 **校验备份**。备份目录 `/var/lib/goldenhoop-installer/docker-backups` 含有凭据，限管理员读取。
+2. 使用**目标版本**向导，选 **升级版本 → 受管 Docker 备份与升级**。选 **备份并准备升级**，或从已有备份 **恢复到新卷**。向导在断网环境用新版本试着迁移数据库副本。记下新副本的编号，菜单里称为「候选编号」。
+3. 确认升级时选 **启用候选并启动**。核对安装 ID 和保存的文件，再运行一次新任务并检查资源释放。原配置和卷会保留。若还没有启用新副本，可以放弃它，使用原版本向导修复并启动原服务。
+
+**演练回退**时选 **仅切换到候选，继续停写**。检查卷映射和安装记录，用同一编号选 **回滚尚未启动的切换**，然后用原版本向导修复并启动。两套卷都要处于未挂载状态，数据摘要要与切换前一致。启动服务就可能产生新的写入，这时直接换回旧数据会丢失之后的修改。
+
+<a name="desktop-maintenance"></a>
+
+## 重启或移交桌面服务器
+
+先[休眠桌面](desktop.zh-CN.md#resume)，等其他任务释放。选 **启停与重启 → 可休眠桌面 → 准备重启**。等结果显示 `drained` 后，再重启服务器。回来后选 **启动或修复**，再从控制台恢复工作区。
+
+移交独立桌面时，选 **备份与恢复 → 独立桌面的快照、归档与移交**。目标机需要兼容，原存储必须独占移交，保留设备、文件身份和路径。可以将快照归档到兼容 S3 的存储，也可以用保留的本地清单取回缺失的对象。详见[移交要求](firecracker-installation.zh-CN.md#plan-a-dedicated-desktop-restart-or-handoff)。
+
+<a name="remove"></a>
+
+## 卸载服务，保留数据
+
+先停止提交任务，确认沙箱都已释放并完成备份。在管理中心选 **添加或移除组件 → 移除本机服务，保留数据**。核对目标是 Docker 还是 Firecracker 后确认。Docker 会保留卷和凭据。Firecracker 会移除启动工具，保留数据。回到 **服务状态与日志** 核对服务已停止。要移除集群中的安装，按[集群卸载步骤](kubernetes-installation.zh-CN.md#remove)核对资源归属。

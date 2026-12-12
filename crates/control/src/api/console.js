@@ -138,7 +138,7 @@ async function complete(message) {
 
 function createSandbox(defaults) {
   const enabled = profiles.filter(p => p.availability === "available");
-  check(enabled.length, "没有可用的运行时，请检查 worker 和运行时配置。");
+  check(enabled.length, "暂时无法创建沙箱。请在运行概览中查看运行环境，并确认执行服务已启动。");
   check(!defaults || enabled.some(p => p.id === defaults.profile), "该镜像原先使用的运行时当前不可用。");
   const runtime = select("运行时", enabled.map(p => [p.id, p.id]));
   const image = field("镜像名称或已核验的 SHA-256", defaults?.image || "");
@@ -179,7 +179,7 @@ async function changeBox(box, action) {
   await operation(op);
   const current = await request(path);
   if (action === "terminate") {
-    check(current.state === "terminated" && current.cleanup === "complete", "回收尚未确认 · " + box.id);
+    check(current.state === "terminated" && current.cleanup === "complete", "还无法确认资源是否已释放，请稍后刷新。沙箱 ID " + box.id);
   }
   await complete(labels[current.state] + " · " + box.id);
 }
@@ -274,7 +274,7 @@ async function overview() {
   return [group("cards",card("运行中沙箱",live.filter(b => b.state === "running").length),
     card("逻辑 CPU",resources.logical_cpus ?? "—"),card("可用内存",bytes(resources.available_memory_bytes)),
     card("根分区可用空间",bytes(resources.available_disk_bytes))),
-    group("row",element("h2","当前沙箱"),element("small","资源数据来自 API 进程可见的系统")),
+    group("row",element("h2","当前沙箱"),element("small","上方显示的是运行 API 服务的主机或容器的资源。")),
     sandboxTable(live.slice(0,8)),
     ...quotaPanel(quota, {button,form,openPanel,request,complete}),
     element("h2","运行时"), runtimeTable(),
@@ -405,7 +405,7 @@ async function terminal(box) {
       const receipt = await post(endpoint,{sequence, action});
       const settled = await until(async () => {
         const result = receipt.state === "pending" ? await request(endpoint + "/" + sequence) : receipt;
-        check(result.execution_id === sid && result.sequence === sequence, "命令回执不匹配。");
+        check(result.execution_id === sid && result.sequence === sequence, "返回结果与本次命令不符，请在执行日志中核对命令状态。");
         return result.state === "pending" ? null : result;
       });
       check(settled.state === "applied", "命令送达状态为 " + settled.state + "。请检查会话。");
@@ -569,7 +569,7 @@ async function templates() {
     }));
     if (t.state === "active") buttons.append(button("发布版本", async () => {
       const roots = (await collection("v1/snapshots")).filter(s => s.kind === "rootfs" && s.state === "ready");
-      check(roots.length, "请先创建就绪的根文件系统快照。");
+      check(roots.length, "请先在“快照”中创建根文件系统快照，等状态变为“就绪”后再发布。");
       const source = select("根文件系统快照",roots.map(s => [s.id,s.id]));
       const replay = key();
       openPanel("发布模板版本", form([source],"发布",async () => {
@@ -581,10 +581,10 @@ async function templates() {
         await operation(release.operation);
         await complete("模板版本已发布 · " + release.version.id);
       }));
-    }),button("退役",async () => {
-      if (!confirm("退役模板 " + t.name + "？")) return;
+    }),button("停用模板",async () => {
+      if (!confirm("停用模板 " + t.name + "？停用后将无法用它创建新沙箱。")) return;
       await operation(await remove(path));
-      await complete("模板已退役");
+      await complete("模板已停用");
     },"danger"));
     return [t.name,t.current_version ? identifier(t.current_version) : "—",badge(t.state),buttons];
   });
@@ -607,7 +607,7 @@ async function templates() {
   const prepared = catalog.map(([name,description]) => [name,description,
     element("code","goldenhoop catalog build "+name),button("使用模板",() =>
       createSandbox({profile:"local-gvisor", image:"goldenhoop-env/"+name+":1"}))]);
-  prepared.push(["desktop","XFCE · Chromium · Firefox","安装向导 1",button("创建云电脑",newDesktop)]);
+  prepared.push(["desktop","XFCE · Chromium · Firefox","在安装向导中选择“可休眠桌面”",button("创建云电脑",newDesktop)]);
   return [element("h2","官方环境模板"),element("small","请先在执行主机准备对应镜像。Docker 模板使用本机 gVisor，桌面使用本机 Firecracker。"),
     table(["模板","环境","主机准备方式","操作"],prepared),
     group("row",element("h2","模板目录"),start),table(["模板","当前版本","状态","操作"],rows),
@@ -655,10 +655,10 @@ async function cluster() {
         const claim = await post(path + "/claims");
         await complete("已领取 · " + claim.allocation.sandbox.id);
       }));
-      actions.append(button("退役",async () => {
+      actions.append(button("停用预热池",async () => {
         if (confirm("停止补充该池并回收空闲实例？")) {
           await remove(path);
-          await complete("已提交退役请求，请检查回收计数。");
+          await complete("已停止补充沙箱。请刷新查看空闲沙箱的清理进度。");
         }
       },"danger"));
     }
@@ -814,7 +814,7 @@ async function refresh() {
       }
     }
     byId("version").textContent = "v" + identity.version;
-    byId("identity").textContent = location.host + "  /  " + (health.worker_ready ? "Worker 已就绪" : "Worker 未就绪");
+    byId("identity").textContent = location.host + "  /  " + (health.worker_ready ? "执行服务已连接" : "等待执行服务连接");
     const nodes = await views[name]();
     if (view === activeView) content.replaceChildren(...nodes);
   } catch (error) {

@@ -4,7 +4,6 @@
 import argparse
 import hashlib
 import os
-import posixpath
 import re
 from html import escape, unescape
 from pathlib import Path
@@ -16,7 +15,11 @@ from markdown.treeprocessors import Treeprocessor
 from pygments.lexers.python import PythonLexer
 from pygments.lexers.rust import RustLexer
 from pygments.token import Comment, Keyword, Name, Number, String
+from pygments.lexers.javascript import TypeScriptLexer
+from pygments.lexers.shell import BashLexer
 from sync_docs import source_blocks
+from pages_navigation import chapters, localized_doc, nav_link, navigation, relative
+from pages_search import index_guides
 
 
 ROOT = Path(os.environ.get("GOLDENHOOP_GUIDE_ROOT", Path(__file__).resolve().parents[1])).resolve()
@@ -24,13 +27,16 @@ EDITION = os.environ.get("GOLDENHOOP_GUIDE_EDITION", "main")
 if not re.fullmatch(r"main|v[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+)?", EDITION):
     raise ValueError("invalid documentation edition")
 DOCS = ROOT / "docs"
-TEMPLATES = DOCS / "site"
+# Current site chrome surrounds the Markdown and screenshots from the selected tag.
+TEMPLATES = Path(__file__).resolve().parents[1] / "docs/site"
 REPOSITORY = "https://github.com/mark0-cn/GoldenHoop"
 OPENAPI = ROOT / "spec/domain.openapi.json"
 ASSETS = {
     TEMPLATES / "site.css": Path("assets/style.css"),
     TEMPLATES / "site.js": Path("assets/site.js"),
-    **{svg: Path("assets") / svg.name for svg in sorted(TEMPLATES.glob("*.svg"))},
+    TEMPLATES / "icon.svg": Path("assets/icon.svg"),
+    **{asset: Path("assets") / asset.name for asset in sorted((DOCS / "site").glob("*"))
+       if asset.suffix in {".svg", ".png"} and asset.name != "icon.svg"},
     OPENAPI: OPENAPI.relative_to(ROOT),
 }
 QUICKSTARTS = {"quickstart.md", "quickstart.zh-CN.md", "quickstart-rust.md", "quickstart-rust.zh-CN.md"}
@@ -38,6 +44,7 @@ SHARED_ANCHORS = {"start-local-service", "finish-local-demo"}
 SHARED_CHAPTER = re.compile(r"^<!-- pages:shared (start|finish) -->\n(.*?)^<!-- /pages:shared -->$", re.M | re.S)
 CODE = re.compile(r'<pre><code(?: class="language-([\w.+-]+)")?>(.*?)</code></pre>', re.S)
 CODE_LANGUAGES = {"bash": "Bash", "sh": "Shell", "json": "JSON", "rust": "Rust", "python": "Python",
+                  "typescript": "TypeScript", "powershell": "PowerShell", "text": "Output",
                   "toml": "TOML", "yaml": "YAML", "sql": "SQL", "mermaid": "Mermaid"}
 
 
@@ -48,8 +55,6 @@ def doc_path(source):
     return path.with_suffix(".html")
 
 
-def relative(page, target):
-    return posixpath.relpath(target.as_posix(), page.parent.as_posix())
 
 
 def read_assets():
@@ -122,62 +127,6 @@ def github_slugs():
     return slugify
 
 
-def localized_doc(stem, chinese):
-    return Path(f"docs/{stem}{'.zh-CN' if chinese else ''}.html")
-
-
-def nav_link(page, target, label, fragment=""):
-    current = ' aria-current="page"' if page == target and not fragment else ""
-    href = relative(page, target) + ("#" + quote(fragment) if fragment else "")
-    return f'<a href="{href}"{current}>{escape(label)}</a>'
-
-
-def doc_navigation(page, chinese):
-    index = localized_doc("index", chinese)
-    if chinese:
-        entries = [
-            (index, "文档首页", ""),
-            (localized_doc("quickstart-rust", True), "快速开始", ""),
-            (localized_doc("clients", True), "接入已有服务", ""),
-            (localized_doc("choose-runtime", True), "运行时与部署", ""),
-            (localized_doc("examples", True), "场景示例", ""),
-            (Path("docs/control.html"), "API 参考（英文）", "rest-surface"),
-            (localized_doc("design", True), "系统架构", ""),
-            (localized_doc("performance", True), "性能基准", ""),
-            (Path("docs/development/index.html"), "开发与维护（英文）", ""),
-        ]
-    else:
-        entries = [
-            (index, "Documentation", ""),
-            (localized_doc("quickstart-rust", False), "Quick start", ""),
-            (Path("docs/clients.html"), "Connect to a service", ""),
-            (localized_doc("choose-runtime", False), "Runtimes and deployment", ""),
-            (localized_doc("examples", False), "Examples", ""),
-            (Path("docs/control.html"), "API reference", "rest-surface"),
-            (localized_doc("design", False), "Architecture", ""),
-            (localized_doc("performance", False), "Performance", ""),
-            (Path("docs/development/index.html"), "Development", ""),
-        ]
-    title = "文档导航" if chinese else "Documentation navigation"
-    arch = localized_doc("design", chinese)
-    chapters = [
-        (localized_doc("development/" + stem, chinese), zh if chinese else en)
-        for stem, en, zh in (
-            ("control-flow", "Requests and recovery", "请求与恢复"),
-            ("runtime-internals", "Runtime drivers", "运行时驱动"),
-            ("storage", "Storage and ownership", "存储与归属"),
-            ("network", "Egress and credentials", "网络与凭据"),
-        )
-    ]
-    chapter_links = ""
-    if page == arch or any(page == target for target, _ in chapters):
-        chapter_links = '<ul class="arch-chapters">' + "".join(
-            f"<li>{nav_link(page, target, label)}</li>" for target, label in chapters
-        ) + "</ul>"
-    links = "".join(f"<li>{nav_link(page, *entry)}{chapter_links if entry[0] == arch else ''}</li>"
-                    for entry in entries)
-    return (f'<aside class="doc-sidebar"><details class="doc-menu" open><summary>{title}</summary>'
-            f'<nav aria-label="{title}"><ul>{links}</ul></nav></details></aside>')
 
 
 def ui_icon(name):
@@ -211,44 +160,57 @@ def code_block(code_html, language, chinese, label=None, guide_link=""):
 
 
 def layout(page, title, body, chinese, alternate, routes, home=False):
-    root = relative(page, Path(".")) + "/"
-    docs_label, examples_label = ("文档", "示例") if chinese else ("Docs", "Examples")
-    home_page = "zh/index.html" if chinese else "index.html"
-    alt_lang, alt_label = ("en", "English") if chinese else ("zh-CN", "中文")
-    if alternate:
-        alt = f'<a href="{relative(page, alternate)}" hreflang="{alt_lang}" lang="{alt_lang}">{alt_label}</a>'
-    else:
-        alt = f'<a href="{root}docs/index.zh-CN.html" hreflang="zh-CN" lang="zh-CN">中文文档</a>'
-    edition = ("当前文档版本 " if chinese else "Documentation for ") + EDITION
-    switch = ""
+    prefix = relative(page, Path(".")) + "/"
+    home_page = Path("zh/index.html" if chinese else "index.html")
+    alt = alternate or localized_doc("index", not chinese)
+    language = "English" if chinese else "简体中文"
+    if not alternate:
+        language += " · 目录"
+    lang = "zh" if chinese else "en"
+    search = "搜索手册或报错信息" if chinese else "Search guides and errors"
+    edition = (("开发版" if chinese else "Development") + " · main") if EDITION == "main" else EDITION
+    edition_button = f'<span class="site-edition">{edition}</span>'
     if os.environ.get("GOLDENHOOP_GUIDE_EDITION"):
-        target = ("../" if EDITION == "main" else "dev/") + home_page
-        label = (("发行版" if chinese else "Release") if EDITION == "main" else
-                 ("开发版" if chinese else "Development"))
-        switch = f'<a href="{root}{target}">{label}</a>'
+        edition_button = (f'<details class="versions"><summary class="site-edition">{edition}</summary>'
+                          '<div class="edition-links"><!-- guide-editions --></div></details>')
+    links = [(localized_doc("index", chinese), "手册" if chinese else "Guides"),
+             (localized_doc("examples", chinese), "示例" if chinese else "Examples")]
+    if DOCS.joinpath("api-reference.md").is_file():
+        links.append((localized_doc("api-reference", chinese), "API"))
+    top = "".join(nav_link(page, path, label) for path, label in links)
+    notice = ""
+    if EDITION == "main":
+        notice = ("开发版手册。部分功能尚未发布。安装时请核对向导版本。" if chinese else
+                  "Development guides. Some features are unreleased. Check your installer version.")
     return f"""<!doctype html>
 <html lang="{'zh-CN' if chinese else 'en'}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)} · GoldenHoop</title>
-<link rel="icon" href="{relative(page, routes[TEMPLATES / "icon.svg"])}" type="image/svg+xml">
-<link rel="stylesheet" href="{relative(page, routes[TEMPLATES / "site.css"])}">
-<script src="{relative(page, routes[TEMPLATES / "site.js"])}" defer></script>
+<link rel="icon" href="{relative(page, routes[TEMPLATES / 'icon.svg'])}" type="image/svg+xml">
+<link rel="stylesheet" href="{relative(page, routes[TEMPLATES / 'site.css'])}">
+<script src="{relative(page, routes[TEMPLATES / 'site.js'])}" defer></script>
 </head>
-<body>
+<body data-root="{prefix}" data-search="{prefix}__GUIDE_SEARCH_{lang}__">
 <a class="skip-link" href="#main">{'跳至正文' if chinese else 'Skip to content'}</a>
 <header class="site-header"><div class="site-bar">
-<div class="site-identity">
-<a class="brand" href="{root}{home_page}"><span class="brand-mark" aria-hidden="true">G</span><span class="brand-name">GoldenHoop</span></a>
-<a class="site-edition" href="{REPOSITORY}/tree/{EDITION}" aria-label="{edition}" title="{edition}">{ui_icon("branch")}{EDITION}</a>{switch}</div>
+<div class="site-identity"><a class="brand" href="{relative(page, home_page)}"><span class="brand-mark" aria-hidden="true">G</span>GoldenHoop</a>
+{edition_button}</div>
+<button class="search-open" hidden aria-haspopup="dialog">{escape(search)}<kbd>Ctrl K</kbd></button>
 <nav class="site-nav" aria-label="{'主导航' if chinese else 'Main navigation'}">
-{nav_link(page, localized_doc("index", chinese), docs_label)}{nav_link(page, localized_doc("examples", chinese), examples_label)}
-{nav_link(page, localized_doc("design", chinese), "系统架构" if chinese else "Architecture")}
-<a href="{REPOSITORY}/releases">{'发布版本' if chinese else 'Releases'}</a>
-<a href="{REPOSITORY}">GitHub</a>{alt}</nav></div></header>
+{top}<a href="{REPOSITORY}">GitHub</a><a class="locale" href="{relative(page, alt)}" hreflang="{'en' if chinese else 'zh-CN'}">{language}</a></nav>
+</div></header>
+{f'<div class="edition-note">{notice}</div>' if notice else ''}
+<div class="edition-note" id="missing-topic" hidden>{'这个版本没有对应的页面。请在下方目录选择相关主题。' if chinese else 'This topic is unavailable in this version. Choose a related guide below.'}</div>
+<dialog id="find-guide" aria-label="{search}">
+<div class="find-bar"><input id="query" autofocus type="search" aria-label="{search}" placeholder="{search}" autocomplete="off">
+<button type="button" class="find-close">{'关闭' if chinese else 'Close'}</button></div>
+<div role="status" id="find-status"></div><div id="matches"></div></dialog>
 <main id="main" class="{'home' if home else 'doc-shell'}">{body}</main>
-<footer class="site-footer"><span>GoldenHoop</span> · <a href="{REPOSITORY}/blob/main/LICENSE">Apache-2.0</a></footer>
+<footer class="site-footer"><a href="{REPOSITORY}/tree/{EDITION}">GoldenHoop · {EDITION}</a>
+<a href="{REPOSITORY}/releases">{'发布记录' if chinese else 'Releases'}</a>
+<a href="{REPOSITORY}/blob/{EDITION}/LICENSE">Apache-2.0</a></footer>
 </body>
 </html>
 """
@@ -269,10 +231,14 @@ def quickstart_content(source, content):
 
 
 def quickstart_navigation(page, chinese):
-    title = "选择 SDK 语言" if chinese else "Choose an SDK language"
-    rust_link = nav_link(page, localized_doc("quickstart-rust", chinese), "Rust")
-    python_link = nav_link(page, localized_doc("quickstart", chinese), "Python")
-    return f'<nav class="sdk-choice" aria-label="{title}"><span>{title}</span>{rust_link}{python_link}</nav>'
+    title = "选择使用方式" if chinese else "Choose a client"
+    choices = [(localized_doc("quickstart", chinese), "Python", ""),
+               (localized_doc("quickstart-rust", chinese), "Rust", "")]
+    if (DOCS / "agent-workspaces.md").is_file():
+        choices.append((localized_doc("agent-workspaces", chinese), "TypeScript", "typescript"))
+    choices.append((localized_doc("quickstart", chinese), "CLI", "cli-example"))
+    links = "".join(nav_link(page, *choice) for choice in choices)
+    return f'<nav class="sdk-choice" aria-label="{title}"><span>{title}</span>{links}</nav>'
 
 
 def outline(nodes):
@@ -286,7 +252,7 @@ def outline(nodes):
     return f"<ul>{links}</ul>"
 
 
-def document(source, page, routes, history=(), graphs=None):
+def document(source, page, routes, contents, history=(), graphs=None):
     chinese = source.name.endswith(".zh-CN.md")
     sibling = source.with_name(source.name.replace(".zh-CN.md", ".md") if chinese else source.stem + ".zh-CN.md")
     md = Markdown(
@@ -294,7 +260,13 @@ def document(source, page, routes, history=(), graphs=None):
         extension_configs={"toc": {"slugify": github_slugs()}},
     )
     md.treeprocessors.register(DocumentLinks(source, page, routes), "site_links", 1)
-    article = md.convert(quickstart_content(source, source.read_text(encoding="utf-8")))
+    text = quickstart_content(source, source.read_text(encoding="utf-8"))
+    if source.name in QUICKSTARTS and "-rust" not in source.name:
+        marker = f"<!-- snippet:{'include' if chinese else 'source'} cli-run -->"
+        text = text.replace(marker, '<a name="cli-example"></a>\n\n' + marker)
+    # Language selection lives in the header, including for old Markdown editions.
+    text = re.sub(r"^\[(?:简体中文|English|中文)\]\([^)]+\)(?: *· *)?", "", text, count=1, flags=re.M)
+    article = md.convert(text)
     if not md.toc_tokens or md.toc_tokens[0]["level"] != 1:
         raise ValueError(f"{source}: document needs an H1 title")
     heading = md.toc_tokens[0]
@@ -303,10 +275,8 @@ def document(source, page, routes, history=(), graphs=None):
     sections = [node for node in heading["children"] if node["level"] == 2]
     if len(sections) >= 2:
         toc_label = "本页目录" if chinese else "On this page"
-        under_title += (
-            f'<nav class="on-this-page" aria-label="{toc_label}">'
-            f'<p class="toc-title">{toc_label}</p>{outline(sections)}</nav>'
-        )
+        under_title += (f'<nav class="on-this-page" aria-label="{toc_label}">'
+                        f'<details><summary>{toc_label}</summary>{outline(sections)}</details></nav>')
     if under_title:
         article = article.replace("</h1>", f"</h1>\n{under_title}", 1)
     diagram = '<pre><code class="language-mermaid">'
@@ -325,16 +295,19 @@ def document(source, page, routes, history=(), graphs=None):
     index = localized_doc("index", chinese)
     if page != index:
         crumbs += " / " + nav_link(page, index, "文档" if chinese else "Docs")
+    sidebar, pager = navigation(page, chinese, contents)
+    edit = f'{REPOSITORY}/blob/{EDITION}/{quote(source.relative_to(ROOT).as_posix())}'
+    context = f'<a class="source-link" href="{edit}">{"在 GitHub 上查看" if chinese else "View source"}</a>'
     body = (
-        doc_navigation(page, chinese)
-        + f'<div class="doc-content"><nav class="breadcrumbs" aria-label="{"面包屑" if chinese else "Breadcrumb"}">{crumbs}</nav>'
-        + f'\n<article class="prose">{article}</article></div>'
+        sidebar
+        + f'<div class="doc-content"><nav class="breadcrumbs" aria-label="{"面包屑" if chinese else "Breadcrumb"}">{crumbs}{context}</nav>'
+        + f'\n<article class="prose">{article}</article>{pager}</div>'
     )
     return layout(page, title, body, chinese, routes.get(sibling), routes)
 
 
 def highlight_example(source, language):
-    lexer = {"python": PythonLexer, "rust": RustLexer}[language]()
+    lexer = {"python": PythonLexer, "rust": RustLexer, "typescript": TypeScriptLexer, "bash": BashLexer}[language]()
     styles = (
         (Keyword, "keyword"), (String, "string"), (Number, "number"), (Comment, "comment"),
         (Name.Function, "name"), (Name.Class, "name"), (Name.Builtin, "name"), (Name.Exception, "name"),
@@ -348,43 +321,112 @@ def highlight_example(source, language):
     return "".join(parts)
 
 
+def tabs(label, choices):
+    links, panels = [], []
+    for name, identifier, content in choices:
+        links.append(f'<a href="#{identifier}" id="{identifier}-tab" data-sdk-tab>{name}</a>')
+        panels.append(f'<section id="{identifier}" class="sdk-panel" data-sdk-panel>{content}</section>')
+    return (f'<div class="sdk-examples" data-sdk-tabs><div class="sdk-tab-list" aria-label="{label}">'
+            + " ".join(links) + "</div>" + "".join(panels) + "</div>")
+
+
 def home_examples(page, chinese, blocks):
-    label = "选择示例语言" if chinese else "Choose an example language"
-    tabs, panels = [], []
-    for language, filename, guide in (
-        ("rust", "src/main.rs", "quickstart-rust"), ("python", "quickstart.py", "quickstart"),
-    ):
-        name = CODE_LANGUAGES[language]
-        panel = f"example-{language}"
-        tabs.append(f'<a href="#{panel}" id="{panel}-tab" data-sdk-tab>{name}</a>')
-        guide_label = f"{name} 快速开始" if chinese else f"{name} quickstart"
-        guide_link = nav_link(page, localized_doc(guide, chinese), guide_label)
-        code = code_block(highlight_example(blocks[f"{language}-example"], language), language, chinese,
-                          filename, f'<span class="sdk-guide">{guide_link}</span>')
-        panels.append(
-            f'<section class="sdk-panel" id="{panel}" data-sdk-panel>'
-            f'{code}</section>'
-        )
-    return (
-        f'<div class="sdk-examples" data-sdk-tabs><div class="sdk-tab-list" aria-label="{label}">'
-        + " ".join(tabs) + "</div>" + "".join(panels) + "</div>"
-    )
+    clients = [
+        ("Python", "python", "quickstart.py", "quickstart", "", blocks["python-example"]),
+        ("Rust", "rust", "src/main.rs", "quickstart-rust", "", blocks["rust-example"]),
+    ]
+    if (DOCS / "agent-workspaces.md").is_file():
+        examples = []
+        for suffix in ("", ".zh-CN"):
+            text = (DOCS / f"agent-workspaces{suffix}.md").read_text(encoding="utf-8")
+            examples.append(re.search(r"^```typescript\n(.*?)^```", text, re.M | re.S)[1])
+        if examples[0] != examples[1]:
+            raise ValueError("TypeScript examples differ between guides")
+        clients.append(("TypeScript", "typescript", "hello.mjs", "agent-workspaces", "typescript", examples[0]))
+    clients.append(("CLI", "bash", "Bash", "quickstart", "cli-example", blocks["cli-run"]))
+    choices = []
+    for name, language, filename, guide, anchor, example in clients:
+        link = nav_link(page, localized_doc(guide, chinese), "完整步骤" if chinese else "Full guide", anchor)
+        code = code_block(highlight_example(example, language), language, chinese,
+                          filename, f'<span class="sdk-guide">{link}</span>')
+        choices.append((name, "example-" + language, code))
+    return tabs("选择示例语言" if chinese else "Choose a client", choices)
+
+
+def desktop_access(chinese, page, target):
+    title = "在自己的电脑上打开远程桌面" if chinese else "Open the desktop from your computer"
+    help_text = ("服务器已安装可休眠桌面并允许 SSH 登录时，在电脑上运行下面的命令。"
+                 "把 user 和 linux-host 换成你的登录用户名和服务器地址。" if chinese else
+                 "If your server has the desktop installed and accepts SSH, replace user and linux-host "
+                 "with your SSH username and server address. Run this command on your computer.")
+    finish = ("保持窗口打开，在浏览器访问" if chinese else "Leave the window open and visit")
+    platforms = []
+    for system, language, app in (("Windows", "powershell", "PowerShell"), ("macOS", "bash", "Terminal"),
+                                  ("Linux", "bash", "终端" if chinese else "Terminal")):
+        shell = "ssh -N -L 127.0.0.1:17892:127.0.0.1:17892 user@linux-host\n"
+        platforms.append((system, "os-" + system.lower(), code_block(shell, language, chinese, app)))
+    guide = nav_link(page, target, "如何登录和恢复桌面" if chinese else "Sign in and resume", "windows")
+    return (f'<section class="gh-section" id="remote-desktop"><h2>{title}</h2><p>{help_text}</p>'
+            + tabs("你的电脑" if chinese else "Your computer", platforms)
+            + f'<p>{finish} <code>http://127.0.0.1:17892/desktop/</code> · {guide}</p></section>')
 
 
 def homepage(chinese, page, blocks, routes):
-    lang = "zh" if chinese else "en"
-    body = (TEMPLATES / f"home.{lang}.html").read_text(encoding="utf-8")
-    output = escape(blocks["expected-output"], quote=False).splitlines(keepends=True)
-    if output:
-        output[-1] = f"<strong>{output[-1]}</strong>"
-    values = {
-        "root": relative(page, Path(".")) + "/",
-        "sdk_examples": home_examples(page, chinese, blocks),
-        "expected_output": "".join(output),
-    }
-    body = re.sub(r"{{(\w+)}}", lambda match: values[match[1]], body)
-    title = "智能体代码沙箱" if chinese else "Code sandboxes for agents"
-    return layout(page, title, body, chinese, Path("index.html" if chinese else "zh/index.html"), routes, home=True)
+    language = "zh" if chinese else "en"
+    template = (TEMPLATES / f"home.{language}.html").read_text(encoding="utf-8")
+    available = set(routes.values())
+
+    def url(*choices):
+        for stem in choices:
+            if localized_doc(stem, chinese) in available:
+                return relative(page, localized_doc(stem, chinese))
+        raise ValueError(f"missing guide for {choices}")
+
+    wizard = localized_doc("interactive-installation", chinese) in available
+    latest = localized_doc("download", chinese) in available
+    download = url("download") if latest else f"{REPOSITORY}/releases/tag/{EDITION}"
+    start = url("getting-started", "quickstart")
+    connect = url("clients", "index")
+    install = url("interactive-installation", "choose-runtime")
+    manage = url("operations") if latest else (install + ("#重启已有实例" if chinese else "#restart-an-existing-installation")
+                                                if wizard else url("index"))
+    output = escape(blocks["expected-output"], quote=False)
+    if latest:
+        picture = relative(page, routes[DOCS / "site/console-overview.png"])
+        alt = "控制台里有一个正在运行的沙箱" if chinese else "One running sandbox in the GoldenHoop console"
+        preview = f'<a class="home-screen" href="{start}#console"><img src="{picture}" width="1360" height="890" alt="{alt}"></a>'
+        intro = ("先设置服务地址、令牌、运行环境和镜像。示例会在沙箱里运行命令，然后删除沙箱。" if chinese else
+                 "Set the URL, token, runtime profile and image first. Each example runs a command and deletes the sandbox.")
+    else:
+        caption = "运行示例后，你会看到" if chinese else "Expected SDK output"
+        preview = (f'<figure class="gh-console"><figcaption>{caption}</figcaption>'
+                   f'<pre><span>$ python quickstart.py</span>\n{output}</pre></figure>')
+        intro = ("以下示例使用只适合运行可信代码的本机演示环境。先按完整步骤启动服务。" if chinese else
+                 "These examples use the local demo for trusted code. Start the service using the full guide first.")
+    popular = ""
+    if wizard:
+        cluster = ("没有 Kubernetes，能直接安装吗？" if chinese else "Can I install without Kubernetes?")
+        answer = (("可以。选择单机沙箱或桌面就够了。需要集群时，向导也能安装 K3s。" if latest else
+                   "一台服务器就能运行普通沙箱或桌面。这个版本的选项 6 需要已有的 Kubernetes 集群。")
+                  if chinese else ("One server is enough. The wizard can also install K3s for you." if latest else
+                                   "One host can run sandboxes or a desktop. Option 6 requires an existing Kubernetes cluster."))
+        faq = f'<details><summary>{cluster}</summary><p>{answer}</p></details>'
+        if latest:
+            for zh, en, guide in (
+                ("无法连接服务器，先检查什么？", "Why can’t I connect?", "troubleshooting"),
+                ("怎样调整沙箱数量上限？", "How do I change the sandbox limit?", "operations"),
+            ):
+                faq += f'<a href="{url(guide)}#{"quota" if guide == "operations" else "connection"}">{zh if chinese else en}</a>'
+        label = "常见问题" if chinese else "Common questions"
+        target = localized_doc("desktop" if latest else "interactive-installation", chinese)
+        popular = (f'<section class="gh-section questions"><h2>{label}</h2>{faq}</section>'
+                   + desktop_access(chinese, page, target))
+    values = dict(start=start, download=download, install=install, connect=connect, manage=manage,
+                  popular=popular, preview=preview, example_intro=intro,
+                  sdk_examples=home_examples(page, chinese, blocks), expected_output=output)
+    body = re.sub(r"{{(\w+)}}", lambda match: values[match[1]], template)
+    return layout(page, "使用手册" if chinese else "User guide", body, chinese,
+                  Path("index.html" if chinese else "zh/index.html"), routes, home=True)
 
 
 def build(output, benchmark_history=None):
@@ -401,11 +443,26 @@ def build(output, benchmark_history=None):
     })
     history = read_history(benchmark_history)
     graphs = verified_graphs(*history[0]) if history else {}
-    files = {routes[source]: document(source, routes[source], routes, history, graphs) for source in sources}
+    anchors = {routes[source]: set(re.findall(r'<a name="([^"]+)"', source.read_text(encoding="utf-8")))
+               for source in sources}
+    # Markdown headings for the SDK have identical slugs in both translations.
+    for source in sources:
+        if source.name.split(".")[0] in {"clients", "agent-workspaces"}:
+            text = source.read_text(encoding="utf-8")
+            anchors[routes[source]].update(word.lower() for word in re.findall(r"^## (CLI|TypeScript)$", text, re.M))
+    sections = {lang: list(chapters(anchors, lang)) for lang in (True, False)}
+    files = {routes[source]: document(source, routes[source], routes, sections[source.name.endswith(".zh-CN.md")],
+                                      history, graphs) for source in sources}
     blocks = source_blocks(ROOT)
     for chinese in (False, True):
         page = Path("zh/index.html" if chinese else "index.html")
         files[page] = homepage(chinese, page, blocks, routes)
+    for chinese, language in ((True, "zh"), (False, "en")):
+        search_path, data = index_guides(files, chinese)
+        (output / search_path).parent.mkdir(parents=True, exist_ok=True)
+        (output / search_path).write_text(data, encoding="utf-8", newline="\n")
+        for path, content in files.items():
+            files[path] = content.replace(f"__GUIDE_SEARCH_{language}__", search_path.as_posix())
     files[Path(".nojekyll")] = ""
     for path, content in files.items():
         dest = output / path

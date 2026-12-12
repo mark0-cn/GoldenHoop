@@ -2,11 +2,15 @@
 
 [简体中文](agent-workspaces.zh-CN.md)
 
-Use matching builds of the API, agent, CLI and SDK that include these features. Set `GOLDENHOOP_ENDPOINT` and `GOLDENHOOP_API_TOKEN` as described in [Connect a client](clients.md). Local Docker refers to the Linux execution host. Your client can run on Windows.
+[Set the service URL and token](clients.md) on the machine running your app. [Connect an MCP client](#connect-an-mcp-client) to let an assistant use the sandbox, or [try the TypeScript example](#typescript) in your own program. To add software to an image, [build a template](#prepare-templates) on the Linux Docker host.
+
+Choose the CLI and SDK for your server version. The client can run on Windows. Build images and adjust desktop network access on the server.
 
 ## Connect an MCP client
 
-Menu 12 uses the statically linked `bin/goldenhoop` in the Kubernetes archive. Use that CLI on Ubuntu 22.04 as well. The native host service bundle requires glibc 2.38 or newer.
+In the installer, open **管理中心 → 配置 Agent 工具** (manage → configure agent tools). You can generate a configuration, check the connection, issue a 24-hour key for one sandbox or list local clients. On a fresh host, open **自定义安装 → Agent 工具** (custom installation → agent tools).
+
+The installer uses the static `bin/goldenhoop` executable from the Kubernetes archive. This CLI also runs on Ubuntu 22.04. The native service package requires glibc 2.38 or later.
 
 Install the matching CLI on the client machine. Pass the API token in the MCP process environment. Generate the client configuration, check the service and inspect registered processes with the following commands.
 
@@ -16,13 +20,13 @@ goldenhoop mcp --check
 goldenhoop mcp --clients
 ```
 
-Each client launches one `goldenhoop mcp` stdio process. The registry covers the current user on this machine. Installer **12 → 1 through 4** also offers configuration, a connection check, a 24-hour key for an existing sandbox and the local process list. Under sudo this lists root's clients. Creating a new sandbox requires the corresponding installation-wide authority.
+Import the first command's output into your assistant. The second should list the available tools. Each client launches one `goldenhoop mcp` process over standard input and output. The third command lists clients registered to the current user on this computer. Under sudo this is root. A key scoped to an existing sandbox permits operations on that sandbox. Creating a sandbox requires the corresponding installation-wide permissions.
 
 Call `profiles`, then use `sandbox_create`, `sandbox_exec`, `file_write`, `file_read` and `sandbox_destroy`. Use a distinct key per new operation. Replay the original request and key after an ambiguous response. Desktop tools take the stable workspace ID.
 
 ## Prepare templates
 
-On the Linux Docker host choose **12 → 5**, or run the commands below. Each recipe checks its tools during the build.
+On the Linux Docker host choose the build option under **配置 Agent 工具**, or run the commands below. Each recipe checks its tools during the build.
 
 ```bash
 goldenhoop catalog list
@@ -30,27 +34,31 @@ goldenhoop catalog build python
 goldenhoop catalog export python python.tar
 ```
 
-The local gVisor catalog includes `python`, `nodejs`, `rust`, `browser`, `office`, `ai-coding`, `data-analysis` and `vscode`. The Playwright image uses the system Chromium at `/usr/bin/chromium`. Install the native Firecracker `desktop` with option **1**.
+The local gVisor catalog includes `python`, `nodejs`, `rust`, `browser`, `office`, `ai-coding`, `data-analysis` and `vscode`. The Playwright image uses the system Chromium at `/usr/bin/chromium`. Install the native Firecracker `desktop` with **可休眠桌面** (resumable desktop).
 
-Transfer the export's SHA-256 and image ID through a trusted channel. On the destination choose **12 → 6** or run `goldenhoop catalog import python python.tar "$ARCHIVE_SHA256" "$IMAGE_ID"`. To replace the local tag using your own Dockerfile, run `goldenhoop catalog build python --context ./custom`. Request the printed image ID to pin the exact content.
+Transfer the export's SHA-256 and image ID through a trusted channel. On the destination choose the offline image import option under **配置 Agent 工具** or run `goldenhoop catalog import python python.tar "$ARCHIVE_SHA256" "$IMAGE_ID"`. To replace the local tag using your own Dockerfile, run `goldenhoop catalog build python --context ./custom`. Request the printed image ID to pin the exact content.
 
 Select an environment in the console, or build the request with Python `CreateSandbox.from_template("python")`, Rust `goldenhoop_client::environment("python")?` or TypeScript `environment("python")`.
 
 ## Network and browser control
 
-Desktops start offline. On the host choose **12 → 7**, enter an active workspace ID and select offline, exact public destinations, private services or an upstream proxy. Bind each exact name to a fixed IPv4 address and port. Private mode accepts RFC 1918 addresses. HTTP proxies must support CONNECT. Set the certificate name for HTTPS proxies. Each update replaces that workspace's grant. Authorize the new generation after a restore.
+Desktops start offline. On the host choose **配置 Agent 工具 → 调整桌面联网授权** (desktop network access), enter an active workspace ID and select offline, exact public destinations, private services or an upstream proxy. Bind each exact name to a fixed IPv4 address and port. Private mode accepts RFC 1918 addresses. HTTP proxies must support CONNECT. Set the certificate name for HTTPS proxies. Each update replaces that workspace's grant. Authorize the new generation after a restore.
+
+Start or resume the desktop first. On the server, set `WORKSPACE` to its workspace ID. Substitute the authorized service name, address and port below.
 
 ```bash
 sudo goldenhoop-desktop network "$WORKSPACE" --allow "reports.internal=10.20.0.5:443" --private
-sudo goldenhoop-desktop network "$WORKSPACE" --offline
 ```
 
-The second command revokes access. The worker refreshes grants every second and logs the target and connection outcome as `desktop_egress`. Chromium and Firefox use the guest SOCKS5 proxy. Configure other applications with `socks5h://127.0.0.1:1080`. Access is granted at the TCP endpoint level. Apply site or URL restrictions at the upstream proxy when services share an address.
+The worker refreshes grants every second and logs the target and connection outcome as `desktop_egress`. Chromium and Firefox use the guest SOCKS5 proxy. Configure other applications with `socks5h://127.0.0.1:1080`. Access is granted at the TCP endpoint level. Apply site or URL restrictions at the upstream proxy when services share an address.
+
+On the client set `GOLDENHOOP_ENDPOINT`, `GOLDENHOOP_API_TOKEN` and `WORKSPACE`, using the same workspace ID. Replace the example URL and selectors with the page you just authorized.
 
 ```python
+import os
 from goldenhoop import Desktop
 
-with Desktop.connect(workspace_id, auto_resume=True) as desktop:
+with Desktop.connect(os.environ["WORKSPACE"]) as desktop:
     browser = desktop.browser()
     browser.goto("https://reports.internal/")
     browser.fill("#query", "sales")
@@ -59,32 +67,66 @@ with Desktop.connect(workspace_id, auto_resume=True) as desktop:
     browser.screenshot("report.png")
 ```
 
-The example assumes an authorized page with matching elements. Rust and TypeScript expose the same operations asynchronously through `desktop.browser()`. Each CSS selector must match one element. Use `snapshot()` to inspect text and controls. CDP stays inside the guest.
+Once the query result and `report.png` are saved, revoke desktop access on the server.
 
-## Preview, replay and fork
+```bash
+sudo goldenhoop-desktop network "$WORKSPACE" --offline
+```
 
-- For a local Docker sandbox, use the console or `goldenhoop preview "$SANDBOX"` to find ports owned by the workload user. Run `goldenhoop preview "$SANDBOX" --port 5173 --seconds 600` and open the temporary localhost URL in Edge or Chrome on the same client. It supports HTTP and WebSocket. Ctrl+C revokes the link. Expiration, sandbox termination and lost permissions close the channel.
-- Start recording in the desktop viewer. Enable privacy mode to record black frames. Stop to seek by input event, download WebM and JSON, or delete the replay. Recording stops after about ten minutes or 128 MiB. The page keeps the replay for 15 minutes or until closed. Manage downloaded files separately. The sandbox timeline uses the audit API and requires audit access.
-- Run `goldenhoop fork "$SNAPSHOT" --count 3 --key experiment-17` on a ready rootfs snapshot. Each independent branch lives for 600 seconds. Reuse the original key after interruption. Check each outcome and run `goldenhoop delete ID` for branches you have finished with. Each SDK's `client.fork(snapshot, target, key)` returns one running branch. Memory continuation keeps its single-target guarantee.
+Rust and TypeScript expose the same operations asynchronously through `desktop.browser()`. Each CSS selector must match one element. Use `snapshot()` to inspect text and controls. CDP stays inside the guest.
+
+<a name="preview-replay-and-fork"></a>
+<a name="preview"></a>
+
+## Preview a website running inside a sandbox
+
+Start the web app in a local Docker sandbox. In the console, select **服务预览** (service preview). Alternatively, set `SANDBOX` on your computer to its sandbox ID and run `goldenhoop preview "$SANDBOX"`. The command lists ports owned by the workload user.
+
+If the app listens on port 5173, run `goldenhoop preview "$SANDBOX" --port 5173 --seconds 600`. Open the temporary local address in Edge or Chrome on the same computer. Preview supports HTTP and WebSocket. Press Ctrl+C to revoke access. Expiration, sandbox termination or loss of permission also closes the connection.
+
+See [record and replay](desktop.md#replay) to save a desktop video. The console task timeline displays audit records and requires audit access.
+
+<a name="fork"></a>
+
+## Run independent experiments from a snapshot
+
+Set `SNAPSHOT` to the ID of a [ready root disk snapshot](public-snapshot-api.md) and run `goldenhoop fork "$SNAPSHOT" --count 3 --key experiment-17`. This starts three independent sandboxes with a 600-second lifetime each. Use a new key for each experiment and reuse the original key after an interruption.
+
+Check each sandbox ID and error. Run `goldenhoop delete ID` for each sandbox when finished. Python, Rust and TypeScript support `client.fork(snapshot, target, key)` to start one copy at a time. To continue a running process, use a [single-use memory snapshot](public-snapshot-restoration.md).
 
 ## TypeScript
 
-In `sdk/typescript` on Node.js 22 or newer, run `npm ci`, `npm test` and `npm pack`. Install the resulting archive in your application using `npm install`.
+Use Node.js 22 or later on the client. Get the [SDK archive for your release](download.md#assets). From a source checkout, run `npm ci`, `npm test` and `npm pack` in `sdk/typescript` to produce the archive. In your application directory, run `npm install /path/to/client.tgz` with the actual path.
 
-```ts
-import { Client, environment } from "@goldenhoop/client";
+[Set the four client variables](clients.md) `GOLDENHOOP_ENDPOINT`, `GOLDENHOOP_API_TOKEN`, `GOLDENHOOP_PROFILE` and `GOLDENHOOP_IMAGE`. Choose an image with `/bin/cat`. Save this as `hello.mjs`. The TypeScript example uses standard JavaScript syntax so you can run it directly with `node hello.mjs`.
+
+```typescript
+import { strict as assert } from "node:assert";
 import { randomUUID } from "node:crypto";
+import { Client } from "@goldenhoop/client";
 
-const client = new Client(process.env.GOLDENHOOP_ENDPOINT!, process.env.GOLDENHOOP_API_TOKEN!);
-const box = await client.create(environment("python"), randomUUID());
+const { GOLDENHOOP_ENDPOINT: endpoint, GOLDENHOOP_API_TOKEN: token,
+  GOLDENHOOP_PROFILE: profile, GOLDENHOOP_IMAGE: image } = process.env;
+assert.ok(endpoint && token && profile && image, "Check the four GoldenHoop variables");
+const client = new Client(endpoint, token);
+const box = await client.create({ profile, image, ttl_seconds: 300 }, randomUUID());
 try {
-  const result = await client.run(box.id, {argv:["python3","--version"]});
-  if (result.execution.state !== "succeeded") throw Error("Python failed");
-  console.log(result.stdout.toString());
+  const message = Buffer.from("Hello from GoldenHoop\n");
+  await client.writeFile(box.id, "hello.txt", message);
+  const result = await client.run(box.id, { argv: ["/bin/cat", "/workspace/hello.txt"] });
+  assert.equal(result.execution.state, "succeeded");
+  assert.deepEqual(result.stdout, message);
+  assert.deepEqual(await client.readFile(box.id, "hello.txt"), message);
+  process.stdout.write(result.stdout);
 } finally {
-  await client.terminate(box.id, randomUUID());
+  const final = await client.terminate(box.id, randomUUID());
+  assert.equal(final.state, "terminated");
+  assert.equal(final.cleanup, "complete");
+  console.log("Sandbox cleanup: complete");
 }
 ```
+
+Look for `Hello from GoldenHoop` followed by `Sandbox cleanup: complete`. If you lose the connection, use the saved identifiers to look up the request.
 
 ## Resume command observation
 
@@ -102,9 +144,7 @@ then verify the terminal state and `cleanup=complete`.
 | Rust | `client.observe(sandbox_id, execution_id, Duration::from_secs(60), 4 * 1024 * 1024).await` | `Error::Timeout(id)` |
 | TypeScript | `await client.observe(sandboxId, executionId, 60000)` | `WaitTimeout.identity` |
 
-New desktops accept an idle interval of 30–1080 seconds. The 1200-second lifetime
-reserves 60 seconds each for startup and snapshot admission. Viewer connections,
-foreground work and new input interrupt the idle interval. See the [API index](api-reference.md).
+See [Hibernate and resume](desktop.md#resume) for idle settings and the [API index](api-reference.md) for more requests.
 
 ## Evaluate agents
 

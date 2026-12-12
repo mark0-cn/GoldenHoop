@@ -7,7 +7,7 @@ const labels = {
   unavailable:"不可用", unknown:"未确认", failed:"失败", complete:"已回收", cancelled:"已取消",
   paused:"已暂停", pausing:"暂停中", active:"可用", hibernated:"已休眠", hibernating:"休眠中",
   resuming:"恢复中", discarding:"回收中", discarded:"已回收", succeeded:"成功", ready:"就绪",
-  available:"可用", collected:"已回收", retired:"已退役", rejected:"已拒绝", applied:"已送达"
+  available:"可用", collected:"已回收", retired:"已停用", rejected:"已拒绝", applied:"已送达"
 };
 
 function element(tag, text, className) {

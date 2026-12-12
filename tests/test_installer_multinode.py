@@ -207,7 +207,7 @@ class MultiNodeChecks(unittest.TestCase):
 
     def test_wrong_node_is_not_a_generic_failure_or_an_approved_install(self):
         refusal = contract.NODE_REFUSAL.encode()
-        route = [6, 2, "/fixture/kubeconfig", "default", "peer", "runsc-ready", contract.NODE_SOCKET,
+        route = [3, 3, "/fixture/kubeconfig", "default", "peer", "runsc-ready", contract.NODE_SOCKET,
                  1, "local-path", "gh-wrong", 1, 0]
         base = {"namespaces": [("peer", str(uuid4()))]}
         for reason, status, stderr, existing, pod_count in (
@@ -219,6 +219,7 @@ class MultiNodeChecks(unittest.TestCase):
             ("admitted a sandbox", 1, refusal, base, 1),
         ):
             with self.subTest(reason=reason, status=status), \
+                 patch.object(contract, "install_keys", side_effect=lambda keys: [9, 1, *keys]), \
                  patch.object(contract, "installation_surface", side_effect=[base, existing]), \
                  patch.object(contract, "run", return_value=subprocess.CompletedProcess([], status, b"", stderr)) as launch, \
                  patch.object(contract, "local_cri", return_value={"items": [None] * pod_count}):
@@ -228,7 +229,8 @@ class MultiNodeChecks(unittest.TestCase):
                 else:
                     self.assertTrue(contract.assert_wrong_node_refused(
                         Path("/fixture"), route, "gh-wrong")["before_confirmation"])
-                    self.assertEqual(launch.call_args.kwargs["data"].decode().splitlines(), list(map(str, route)))
+                    self.assertIn("--menu-v4", launch.call_args.args)
+                    self.assertEqual(launch.call_args.kwargs["data"].decode().splitlines(), ["9", "1", *map(str, route)])
 
     def test_native_placement_uses_the_running_pod_not_a_stale_cri_record(self):
         uid, native = str(uuid4()), "a" * 64

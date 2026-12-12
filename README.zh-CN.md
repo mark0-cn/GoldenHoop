@@ -1,183 +1,64 @@
 # GoldenHoop
 
-[English](README.md) · [中文文档目录](docs/README.zh-CN.md)
+[English](README.md) · [中文手册](https://mark0-cn.github.io/GoldenHoop/zh/) · [下载](docs/download.zh-CN.md)
 
-**在自己的基础设施上，为 AI Agent 提供独立的 Linux 工作环境。**
+**在自己的服务器上，给每个 AI Agent 一个独立的 Linux 工作区。** 短任务可以在沙箱中执行命令、读写文件，完成后回收环境。需要跨天继续的任务，可以用浏览器打开桌面，休眠后再恢复原来的程序。
 
-GoldenHoop 是用 Rust 编写的沙箱服务。MCP、浏览器、预览和评测见 [Agent 工作区](docs/agent-workspaces.zh-CN.md)。Agent 可以通过 HTTP API、命令行或 Python、Rust、TypeScript SDK
-执行命令和读写文件。
-
-[中文文档站](https://mark0-cn.github.io/GoldenHoop/zh/) · [快速开始](docs/quickstart.zh-CN.md) · [接入已有服务](docs/clients.zh-CN.md) · [示例](docs/examples.zh-CN.md) · [Kubernetes 安装](docs/kubernetes-installation.zh-CN.md) · [发布版本](https://github.com/mark0-cn/GoldenHoop/releases)
-
-## 安装 GoldenHoop
-
-服务镜像面向 Linux x86-64。Windows、macOS、Linux ARM64 可以用 Python 或 Rust SDK 连接，只需服务地址和令牌，客户端不必安装 Docker。下表的 SDK 版本对应已发布的 Beta；接入更新版时使用该版发布说明里的版本号。
-
-| 你已经有 | 推荐方式 |
+| 你想做什么 | 从这里开始 |
 | --- | --- |
-| Linux x86-64 主机或已有 Kubernetes 集群 | 在[交互安装向导](docs/interactive-installation.zh-CN.md#start-installer)中选择部署方式。 |
-| 服务地址、令牌和 Python 项目 | 在虚拟环境运行 `python -m pip install "goldenhoop==0.1.0b3"`（[PyPI](https://pypi.org/project/goldenhoop/0.1.0b3/)），然后运行 [Python 示例](docs/quickstart.zh-CN.md#2-安装-python-sdk)。 |
-| 服务地址、令牌和 Rust 项目 | 运行 `cargo add goldenhoop-client@=0.1.0-beta.3`（[crates.io](https://crates.io/crates/goldenhoop-client/0.1.0-beta.3)），完整依赖和示例见 [Cargo 快速开始](docs/quickstart-rust.zh-CN.md#创建-cargo-项目)。 |
+| 部署服务 | [在 Linux 上首次安装](docs/getting-started.zh-CN.md)，或[部署可休眠桌面和集群](docs/interactive-installation.zh-CN.md#start-installer)。 |
+| 接入已有服务 | 拿到 API 地址和令牌后，在 Windows、macOS 或 Linux 上[配置客户端](docs/clients.zh-CN.md)。 |
+| 管理已有实例 | [检查服务、管理容量和恢复数据](docs/operations.zh-CN.md)。 |
 
-## 功能
+![GoldenHoop 开发版控制台中的沙箱活动和资源使用情况](docs/site/console-overview.png)
 
-| 功能 | 能做什么 |
-| --- | --- |
-| [命令和文件](docs/quickstart.zh-CN.md#3-创建并使用沙箱) | 给 Agent 分配工作目录，设置资源上限和有效期。 |
-| [网络控制（英文）](docs/network-policy.md) | 默认关闭网络；在支持的 profile 上按需配置访问。 |
-| [运行时选型](docs/choose-runtime.zh-CN.md) | 在单机或 Kubernetes 上部署，按主机条件选择隔离运行时。 |
-| [保留执行结果](docs/artifacts.zh-CN.md) | 把任务写出的文件保存为产物，删掉沙箱后仍可下载。 |
+截图展示开发版控制台。v0.1.0-beta.3 向导可安装普通沙箱、可休眠桌面，或部署到已有集群。要试用控制台或新建 K3s，请查看[开发版安装方式](docs/download.zh-CN.md#development)。 <!-- historical-release -->
+
+## 在 Linux x86-64 上安装
+
+进入空目录，把整段命令粘贴到 Bash。脚本通过同版校验后会打开向导。
+
+<!-- snippet:include install-release -->
+```bash
+release_tag=v0.1.0-beta.3
+(
+  set -o pipefail
+  base="https://github.com/mark0-cn/GoldenHoop/releases/download/$release_tag"
+  curl -fsSL --retry 3 --proto '=https' "$base/goldenhoop-install.sh" -o goldenhoop-install.sh &&
+  curl -fsSL --retry 3 --proto '=https' "$base/SHA256SUMS" |
+    awk '$2 == "goldenhoop-install.sh" {print; n++} END {exit n != 1}' |
+    sha256sum --strict -c - &&
+  sudo bash goldenhoop-install.sh
+)
+```
+<!-- /snippet -->
+
+要运行下方示例，先[准备 Docker、Compose 和 gVisor](docs/download.zh-CN.md#installer)，在向导里选择**普通沙箱**。装好后[读取连接信息](docs/quickstart.zh-CN.md#managed-service)。[离线安装](docs/download.zh-CN.md#offline) · [控制台入门](docs/getting-started.zh-CN.md#first-sandbox)
 
 <a name="跑第一条命令"></a>
-
-## 快速开始
-
-本机试用时，先[启动服务](docs/quickstart.zh-CN.md#start-local-service)，再在同一个 Bash 终端运行以下任一示例。
-示例使用的 `local-runc-dev` 仅用于可信任务。已有服务地址和令牌可以直接[接入服务](docs/clients.zh-CN.md)。
-
-### Python
-
-先[安装 Python SDK](docs/quickstart.zh-CN.md#2-安装-python-sdk)。将下方代码保存为
-`$demo/quickstart.py`：
-
-<!-- snippet:include python-example -->
-```python
-import os
-
-from goldenhoop import Client, Command, CreateSandbox
-
-with Client(
-    os.environ["GOLDENHOOP_ENDPOINT"],
-    os.environ["GOLDENHOOP_API_TOKEN"],
-) as client:
-    spec = CreateSandbox("local-runc-dev", "debian:bookworm-slim", ttl_seconds=300)
-    with client.lease(spec) as sandbox:
-        sandbox_id = sandbox.id
-        message = b"Hello from GoldenHoop\n"
-        client.write_file(sandbox_id, "hello.txt", message)
-
-        result = client.run(sandbox_id, Command(["/bin/cat", "/workspace/hello.txt"]))
-        if result.execution["state"] != "succeeded" or result.stdout != message:
-            raise RuntimeError("The sandbox command did not return the expected output")
-        if client.read_file(sandbox_id, "hello.txt") != message:
-            raise RuntimeError("The sandbox file did not match")
-        print(result.stdout.decode(), end="")
-
-    record = client.sandbox(sandbox_id)
-    if record["state"] != "terminated" or record["cleanup"] != "complete":
-        raise RuntimeError(f"Cleanup has not completed for sandbox {sandbox_id}")
-    print("Sandbox cleanup: complete")
-```
-<!-- /snippet -->
-
-运行 Python 示例：
-
-<!-- snippet:include python-run -->
-```bash
-"$demo/venv/bin/python" "$demo/quickstart.py"
-```
-<!-- /snippet -->
-
-### Rust
-
-按[指南创建 Cargo 项目](docs/quickstart-rust.zh-CN.md#创建-cargo-项目)，使用 crates.io 上的 Rust SDK。
-将下方代码保存为 `$demo/rust-quickstart/src/main.rs`：
-
-<!-- snippet:include rust-example -->
-```rust
-use std::{env, error::Error};
-
-use goldenhoop_client::{
-    CleanupState, Client, CommandSpec, CreateSandbox, ExecutionState, SandboxState,
-};
-
-const MESSAGE: &[u8] = b"Hello from GoldenHoop\n";
-
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Box<dyn Error>> {
-    let endpoint = env::var("GOLDENHOOP_ENDPOINT")?;
-    let token = env::var("GOLDENHOOP_API_TOKEN")?;
-    let client = Client::new(&endpoint, &token)?;
-
-    let mut request = CreateSandbox::new("local-runc-dev", "debian:bookworm-slim");
-    request.ttl_seconds = 300;
-    let mut lease = client.lease(&request).await?;
-    let sandbox_id = lease.id();
-
-    let work: Result<(), Box<dyn Error>> = async {
-        client.write_file(sandbox_id, "hello.txt", MESSAGE).await?;
-        let command = CommandSpec::new(["/bin/cat", "/workspace/hello.txt"]);
-        let output = client.run(sandbox_id, &command).await?;
-        if output.execution.state != ExecutionState::Succeeded || output.stdout != MESSAGE {
-            return Err("The sandbox command did not return the expected output".into());
-        }
-        if client.read_file(sandbox_id, "hello.txt", 1024).await? != MESSAGE {
-            return Err("The sandbox file did not match".into());
-        }
-        print!("{}", std::str::from_utf8(&output.stdout)?);
-        Ok(())
-    }
-    .await;
-
-    if let Err(error) = lease.close().await {
-        return Err(format!("Cleanup was not confirmed for sandbox {sandbox_id}: {error}").into());
-    }
-    work?;
-
-    let record = client.sandbox(sandbox_id).await?;
-    if record.state != SandboxState::Terminated || record.cleanup != CleanupState::Complete {
-        return Err(format!(
-            "Sandbox {sandbox_id}: expected terminated/complete, got {:?}/{:?}",
-            record.state, record.cleanup
-        )
-        .into());
-    }
-    println!("Sandbox cleanup: complete");
-    Ok(())
-}
-```
-<!-- /snippet -->
-
-运行 Rust 示例：
-
-<!-- snippet:include rust-run -->
-```bash
-cargo run --quiet --manifest-path "$demo/rust-quickstart/Cargo.toml"
-```
-<!-- /snippet -->
-
-两个示例的预期输出相同：
-
-<!-- snippet:include expected-output -->
-```text
-Hello from GoldenHoop
-Sandbox cleanup: complete
-```
-<!-- /snippet -->
-
-完成后按[结束演示](docs/quickstart.zh-CN.md#结束演示)关闭本机服务并清理演示文件。
-
-## 示例
-
-[查看场景示例](docs/examples.zh-CN.md)，了解如何运行一次任务、在删除沙箱后保留输出，或使用能保留状态的 Python 上下文。
-
 <a name="接入已有服务"></a>
 
-## SDK 和命令行
+## 运行第一条命令
 
-按[接入步骤](docs/clients.zh-CN.md)配置服务地址和 API 令牌。
-按你使用的接口阅读：[Python SDK](docs/clients.zh-CN.md#python)、[Rust SDK](docs/clients.zh-CN.md#rust)、
-[命令行](docs/clients.zh-CN.md#cli)和 [HTTP API（英文）](docs/control.md#rest-surface)。
+先[配置连接并安装 Python SDK](docs/clients.zh-CN.md#python)。下面的示例会创建一个沙箱，执行命令并回收沙箱，成功后打印 `ready`。
 
-## 部署 GoldenHoop
+<!-- snippet:include python-probe -->
+```python
+import os
+from goldenhoop import Client, Command, CreateSandbox
 
-[按环境和隔离需求选择运行时](docs/choose-runtime.zh-CN.md)。选型页会带你前往对应的安装指南：
-单机 Docker 配合 gVisor、KVM 主机上的 Firecracker，或 Kubernetes 集群。
+with Client(os.environ["GOLDENHOOP_ENDPOINT"], os.environ["GOLDENHOOP_API_TOKEN"]) as client:
+    spec = CreateSandbox(os.environ["GOLDENHOOP_PROFILE"], os.environ["GOLDENHOOP_IMAGE"], ttl_seconds=300)
+    with client.lease(spec) as sandbox:
+        result = client.run(sandbox.id, Command(["/bin/echo", "ready"]))
+        if result.execution["state"] != "succeeded" or result.stdout != b"ready\n":
+            raise RuntimeError(f"command failed in {sandbox.id}: {result.execution}")
+    print(result.stdout.decode("ascii"), end="")
+```
+<!-- /snippet -->
 
-Release 提供可直接安装的 Linux x86-64 主机包。`main` 上的 NVIDIA 接入尚未通过实机验收。
+[Rust 示例](docs/quickstart-rust.zh-CN.md) · [命令行](docs/clients.zh-CN.md#cli) · [Agent 工作区](docs/agent-workspaces.zh-CN.md) · [HTTP API](docs/api-reference.zh-CN.md)
 
 ## 参与贡献
 
-可以先读[系统架构](docs/design.zh-CN.md)，了解一次沙箱请求会经过哪些组件，以及对应的 Rust 源码在哪里。
-开发验证见[贡献指南（英文）](CONTRIBUTING.md)，漏洞请按[安全政策（英文）](SECURITY.md)私下报告。
-GoldenHoop 使用 Rust 开发，以 [Apache-2.0](LICENSE) 协议开源，提供独立的 API 和 SDK。
+[系统架构](docs/design.zh-CN.md) · [开发验证](CONTRIBUTING.md) · [报告安全问题](SECURITY.md) · [Apache-2.0 许可证](LICENSE)

@@ -3,14 +3,12 @@
 //! Both entry points use identical prompts, hash pins, checks and rollback.
 use std::{
     env,
-    ffi::OsString,
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
     os::{
-        fd::{AsFd, AsRawFd, FromRawFd},
+        fd::{AsRawFd, FromRawFd},
         unix::process::CommandExt,
     },
-    path::PathBuf,
     process::Command,
 };
 
@@ -64,96 +62,9 @@ fn shell(file: &File) -> Command {
     cmd
 }
 
-fn prompt(input: &mut File, label: &str) -> io::Result<String> {
-    eprint!("{label} ");
-    io::stderr().flush()?;
-    // Reading ahead would steal piped answers from the selected backend.
-    let mut data = Vec::new();
-    let mut byte = [0];
-    while input.read(&mut byte)? == 1 {
-        if byte[0] == b'\n' {
-            break;
-        }
-        if byte[0] == 0 || data.len() >= 4096 {
-            return Err(io::Error::other("invalid answer"));
-        }
-        data.push(byte[0]);
-    }
-    Ok(String::from_utf8(data)
-        .map_err(io::Error::other)?
-        .trim()
-        .to_owned())
-}
-
 fn main() -> io::Result<()> {
-    let script = backend()?;
-    let file = script_fd(&script)?;
-    let args = env::args_os().skip(1).collect::<Vec<OsString>>();
-    if !args.is_empty()
-        && !matches!(
-            args[0].to_str(),
-            Some("--cached-release" | "--offline-deps")
-        )
-    {
-        return Err(shell(&file).args(args).exec());
-    }
-    let version = script
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("readonly version='")
-                .and_then(|v| v.strip_suffix('\''))
-        })
-        .ok_or_else(|| io::Error::other("missing version"))?;
-    let menu = script
-        .split_once("cat <<'GOLDENHOOP_MENU'\n")
-        .and_then(|(_, s)| s.split_once("\nGOLDENHOOP_MENU\n"))
-        .map(|(menu, _)| menu)
-        .ok_or_else(|| io::Error::other("missing installer menu"))?;
-    if menu.lines().count() != 15
-        || !menu.lines().enumerate().all(|(i, line)| {
-            line.split_whitespace()
-                .next()
-                .and_then(|s| s.parse::<usize>().ok())
-                == Some((i + 1) % 15)
-        })
-    {
-        return Err(io::Error::other("incomplete menu"));
-    }
-    let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
-    let mut offline = PathBuf::new();
-    loop {
-        println!(
-            "\nGoldenHoop {version} · {}\n{menu}",
-            if offline.as_os_str().is_empty() {
-                "在线安装"
-            } else {
-                "离线安装"
-            }
-        );
-        let answer = prompt(&mut input, "请输入编号：")?;
-        if answer == "0" || answer.is_empty() {
-            return Ok(());
-        }
-        let Ok(choice @ 1..=14) = answer.parse::<u8>() else {
-            eprintln!("请输入 0 到 14 之间的编号。");
-            continue;
-        };
-        if choice == 4 {
-            let path = PathBuf::from(prompt(&mut input, "同版本离线包路径：")?).canonicalize()?;
-            if !path.is_file() {
-                return Err(io::Error::other("请选择普通文件。"));
-            }
-            offline = path;
-            continue;
-        }
-        let status = shell(&file)
-            .arg("--wizard-choice")
-            .arg(choice.to_string())
-            .arg(&offline)
-            .args(&args)
-            .status()?;
-        if !status.success() {
-            std::process::exit(status.code().unwrap_or(1));
-        }
-    }
+    // The two artifacts deliberately share discovery, navigation, safety
+    // prompts and input consumption, including the legacy pipe protocol.
+    let file = script_fd(&backend()?)?;
+    Err(shell(&file).args(env::args_os().skip(1)).exec())
 }

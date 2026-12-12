@@ -10,4 +10,4 @@ repos:
         language: python
         entry: python -B scripts/sync_docs.py --write
         pass_filenames: false
-        files: ^(README(\.zh-CN)?\.md|docs/quickstart(-rust)?(\.zh-CN)?\.md|scripts/sync_docs\.py|\.pre-commit-config\.yaml)$
+        files: ^(README(\.zh-CN)?\.md|docs/(quickstart(-rust)?|download|clients)(\.zh-CN)?\.md|scripts/sync_docs\.py|\.pre-commit-config\.yaml)$

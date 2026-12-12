@@ -79,7 +79,8 @@ GOLDENHOOP_DEPLOYMENT
 }
 deployment_menu() {
     local action
-    ask '部署计划：1 生成可复用配置  2 按配置安装  0 返回：'
+    choose '部署计划' '1 生成可复用配置' '2 按配置安装' '3 导出或核对受管 Docker 的现有配置' '0 返回'
+    if [[ $REPLY == 3 ]]; then manage 5; return 0; fi
     case $REPLY in 1) action=save;; 2) action=review;; 0) return;; *) fail '未知计划操作。';; esac
     ask '部署计划绝对路径（例如 /root/goldenhoop.json）：'
     deployment_file "$action" "$REPLY"

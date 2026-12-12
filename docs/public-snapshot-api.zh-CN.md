@@ -1,16 +1,20 @@
 # 给沙箱拍快照
 
-[English](public-snapshot-api.md)
+[English](public-snapshot-api.md) · [使用桌面时直接休眠](desktop.zh-CN.md#resume) · [只保存一个文件](artifacts.zh-CN.md)
 
-要让两组测试从同一个已经准备好的工作区开始，用 `rootfs` 快照。每组测试各自启动一个沙箱，读到相同的初始文件，之后的改写互不影响。磁盘里存不下正在运行的进程；如果要让命令从停下来的地方继续，选[内存与磁盘快照](public-snapshot-restoration.zh-CN.md)。这两种方式对原沙箱的影响不同。
+如果你已经准备好了一套环境，希望两组测试从相同的文件开始，选 `rootfs`。每组测试都有自己的沙箱，互相改不到对方的文件。如果程序跑到一半要换个沙箱接着跑，请选[内存与磁盘快照](public-snapshot-restoration.zh-CN.md)。
+
+下面的示例需要一台支持快照的 Firecracker 服务器。先[检查它能保存什么](#check-the-source)，再[创建一份副本](#clients-and-cli)。
 
 | 想保留什么 | `kind` | 恢复后得到什么 |
 | --- | --- | --- |
 | 根磁盘里的文件 | `rootfs` | 新启动的沙箱，有一份独立可写的根磁盘。容量允许时，同一快照可启动多个沙箱。 |
-| 已挂载托管卷里的数据 | `volumes` | 新沙箱和新的卷 ID。挂载名、容量、只读设置沿用原卷。请求里不要指定 `target.volumes`，卷由服务创建。见[托管卷（英文）](managed-volumes.md)。 |
+| 已挂载托管卷里的数据 | `volumes` | 新沙箱和新的卷 ID。挂载名、容量、只读设置沿用原卷。请求里不要指定 `target.volumes`，卷由服务创建。见[持久数据卷](managed-volumes.zh-CN.md)。 |
 | 内存、磁盘和运行中的命令 | `memory_and_disk` | 在一个新沙箱里接着运行，只能接续一次。快照会占住原沙箱，必须先回收原沙箱才能恢复。 |
 
 如果只是想在沙箱删除后下载一份结果，用[产物](artifacts.zh-CN.md)保存文件即可，取回时不用再启动沙箱。
+
+<a name="check-the-source"></a>
 
 ## 确认当前服务能拍哪种快照
 
@@ -18,9 +22,11 @@
 
 源沙箱必须正在运行，创建时设置的能力范围也要允许拍快照。如果还有活动会话、代码上下文或隔离子沙箱，服务会拒绝拍摄，不会略过它们生成一份看似完整的快照。命令还在派发或取消时，等操作结束再试。
 
+<a name="clients-and-cli"></a>
+
 ## 复制工作区，再从副本读回文件
 
-准备一个可删除、没有挂载卷的 Firecracker 沙箱。把它的 ID 放进 `SOURCE`，把**当初创建沙箱的请求 JSON 文件的路径**放进 `SPEC`；`goldenhoop get` 返回的是状态记录，不能拿来当创建参数。镜像值和主机要求见 [Firecracker 安装指南（英文）](firecracker-installation.md)。以下命令在同一个 shell 中运行，需要已配置好的 CLI、`jq` 和可以读写所有资源的令牌。最后会删除源沙箱和本次恢复的沙箱。
+准备一个可删除、没有挂载卷的 Firecracker 沙箱。把它的 ID 放进 `SOURCE`，把**当初创建沙箱的请求 JSON 文件的路径**放进 `SPEC`；`goldenhoop get` 返回的是状态记录，不能拿来当创建参数。镜像值和主机要求见 [Firecracker 安装指南](firecracker-installation.zh-CN.md)。以下命令在同一个 shell 中运行，需要已配置好的 CLI、`jq` 和可以读写所有资源的令牌。最后会删除源沙箱和本次恢复的沙箱。
 
 先写一个本次运行特有的标记，再拍快照。这样从新沙箱读到标记时，才知道拿到的不是镜像里原有的文件。
 
@@ -53,6 +59,8 @@ cmp "$demo/marker" "$demo/from-target"
 
 需要第二份独立副本时，在快照仍为 `ready` 时用**新的**幂等键再恢复一次。只是查询第一次是否成功，就沿用原键；服务会返回第一次分配的沙箱。
 
+<a name="source-safe-deletion"></a>
+
 ## 删除快照，副本还能读吗？
 
 根磁盘复制完成后，删除快照不会删除新沙箱的磁盘，也不会终止原沙箱。下面先删快照，再从副本里读一次标记，最后分别回收两个沙箱：
@@ -69,7 +77,9 @@ rm -- "$demo/marker" "$demo/snapshot.json" "$demo/restore.json" \
 rmdir -- "$demo"
 ```
 
-卷快照恢复出的卷也独立存在：先回收目标沙箱释放挂载，再按需删除新卷。内存接续不同，目标运行时还需要快照里的数据，要[先回收目标沙箱](public-snapshot-restoration.zh-CN.md#release-the-target-and-its-backing)。快照如果仍被磁盘复制操作或[模板版本（英文）](template-management.md)引用，也不能直接删；换个幂等键没有用。
+卷快照恢复出的卷也独立存在：先回收目标沙箱释放挂载，再按需删除新卷。内存接续不同，目标运行时还需要快照里的数据，要[先回收目标沙箱](public-snapshot-restoration.zh-CN.md#release-the-target-and-its-backing)。快照如果仍被磁盘复制操作或[模板版本](template-management.zh-CN.md)引用，也不能直接删；换个幂等键没有用。
+
+<a name="verification-boundary"></a>
 
 ## 请求断了，从哪一步接上？
 

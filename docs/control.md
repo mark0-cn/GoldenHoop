@@ -1,5 +1,7 @@
 # API and worker
 
+[简体中文](control.zh-CN.md) · [HTTP API index](api-reference.md)
+
 `goldenhoopd api` and `goldenhoopd worker` are separate processes sharing a private metadata database. The API authenticates requests and commits intent. The worker accesses the runtime. It performs actual runtime probes, reconciliation, event collection and expiration independently of API availability. In the default SQLite configuration, an OS file lock prevents two workers from owning the same database.
 
 [![Clients reach the authenticated API. The API commits intent to the metadata database and sends private requests to the worker. The worker manages artifacts and runs sandboxes through the runtime and trusted agent.](site/api-worker.svg)](site/api-worker.svg)
@@ -63,7 +65,7 @@ the wire contract with the published v0.1.0-beta.3 baseline. To check a differen
 release, pass `--baseline path/to/domain.openapi.json`. The Rust integration test
 also compares the exporter with the checked-in file and probes each HTTP method.
 
-All requests require `Authorization: Bearer <token>`. JSON DTO schemas are in spec/domain.openapi.json. Mutating lifecycle and command creation requests require `Idempotency-Key`, scoped to that resource/action. Replaying the same key returns the existing resource; different content returns Conflict. File replacement uses ordinary PUT semantics.
+Authenticated requests require `Authorization: Bearer <token>`. The liveness probe `/livez` is public. JSON DTO schemas are in spec/domain.openapi.json. Mutating lifecycle and command creation requests require `Idempotency-Key`, scoped to that resource/action. Replaying the same key returns the existing resource; different content returns Conflict. File replacement uses ordinary PUT semantics.
 
 [Sandbox batches](sandbox-batches.md) submit and stop multiple sandbox
 intents in one control transaction and expose each member's operations.

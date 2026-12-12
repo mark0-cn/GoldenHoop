@@ -1,15 +1,11 @@
 agent_tools() {
     local choice name archive digest image endpoint workspace proxy tls rule index
     local -a options=() names=(python nodejs rust browser office ai-coding data-analysis vscode)
-    say '1  生成 MCP 客户端配置，凭据通过客户端环境变量提供'
-    say '2  测试 MCP 工具与 API 连接'
-    say '3  为指定沙箱签发 24 小时读写和执行密钥'
-    say '4  查看当前系统用户的本机 MCP 客户端'
-    say '5  在线构建官方环境模板'
-    say '6  导入离线模板归档'
-    say '7  调整桌面联网授权，恢复后需要重新授权'
-    say '0  返回'
-    ask '请选择操作：'; choice=$REPLY
+    choose 'Agent 工具' '1 生成 MCP 客户端配置，凭据通过客户端环境变量提供' \
+        '2 测试 MCP 工具与 API 连接' '3 为指定沙箱签发 24 小时读写和执行密钥' \
+        '4 查看当前系统用户的本机 MCP 客户端' '5 在线构建官方环境模板' \
+        '6 导入离线模板归档' '7 调整桌面联网授权，恢复后需要重新授权' '0 返回'
+    choice=$REPLY
     case $choice in
       0) return;;
       1|2|3) ask '实例 API 地址（本机桌面回车使用 http://127.0.0.1:17892）：'
@@ -18,7 +14,7 @@ agent_tools() {
       5|6)
          need docker '请在执行主机上准备 Docker。'
          say '1 Python  2 Node.js  3 Rust  4 Chromium + Playwright  5 办公工具'
-         say '6 AI 编程  7 Jupyter 数据分析  8 VS Code  0 返回。可休眠桌面由主菜单 1 安装。'
+         say '6 AI 编程  7 Jupyter 数据分析  8 VS Code  0 返回。可休眠桌面请从安装首页选择。'
          ask '请选择模板：'; index=$REPLY
          [[ $index =~ ^[1-8]$ ]] || return 0
          name=${names[index-1]}

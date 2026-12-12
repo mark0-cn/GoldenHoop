@@ -406,7 +406,9 @@ class ReleasePromotion(unittest.TestCase):
             snapshot(source / installer.PROOF, proof)
             with self.assertRaisesRegex(ValueError, "not observed together"):
                 installer.verify(*args)
-        for marker in (b"# installer-menu-contract: 4", b"# installer-menu-contract: 2\n# installer-menu-contract: 2"):
+        self.assertEqual(installer.combined_menu_path(b"# installer-menu-contract: 4"), [5,3,2,1,1,1])
+        self.assertEqual(installer.combined_menu_path(b"# installer-menu-contract: 3"), [7,1,3,1,1])
+        for marker in (b"# installer-menu-contract: 5", b"# installer-menu-contract: 2\n# installer-menu-contract: 2"):
             with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "unknown or ambiguous"):
                 installer.combined_menu_path(marker)
 

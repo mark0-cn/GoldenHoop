@@ -16,7 +16,7 @@ from threading import Barrier
 import time
 from uuid import UUID, uuid4
 
-from installer_bootstrap_contract import (K3S, NODE_SOCKET, ROOT, cluster_workload, compose, docker_cli, k, output,
+from installer_bootstrap_contract import (K3S, NODE_SOCKET, ROOT, cluster_workload, compose, docker_cli, install_keys, k, output,
                                           run, selected_state, stop_cluster, verify_cni, wait_for_cri_collection, workload)
 
 
@@ -37,10 +37,10 @@ def offline_host():
 
 
 def install(args, route):
-    keys = [4, args.release, *route]
+    keys = ["S", args.release, *install_keys(route)]
     assert all("\n" not in str(key) for key in keys)
     assert args.dependencies.is_file() and args.release.parent == args.dependencies.parent
-    result = subprocess.run(["bash", args.assets / "goldenhoop-install.sh"],
+    result = subprocess.run(["bash", args.assets / "goldenhoop-install.sh", "--menu-v4"],
                             input="".join(f"{key}\n" for key in keys), text=True, timeout=1500)
     assert result.returncode == 0, "offline installation did not finish"
 
@@ -64,13 +64,13 @@ def docker_image():
 def prove_docker(args):
     # Invoke the exact release CLI on both supported Ubuntu versions before
     # Docker exists. The menu must work without an ambient token or a network.
-    probe = subprocess.run(["bash", args.assets / "goldenhoop-install.sh"],
-                           input=f"4\n{args.release}\n12\n1\n\n0\n", text=True,
+    probe = subprocess.run(["bash", args.assets / "goldenhoop-install.sh", "--menu-v4"],
+                           input=f"S\n{args.release}\n5\n6\n1\n\n0\n", text=True,
                            capture_output=True, timeout=180, check=True)
     config, = [json.loads(line) for line in probe.stdout.splitlines() if line.startswith('{"mcpServers"')]
     assert config["mcpServers"]["goldenhoop"] == {
         "command":"goldenhoop","args":["--endpoint","http://127.0.0.1:17892","mcp"]}
-    route = [2, 1, 0]
+    route = [1, 1, 0]
     install(args, route)
     instance = json.loads(docker_cli("doctor", "--limit", "1"))["health"]["installation_id"]
     env = hashlib.sha256((ROOT / "docker/.env").read_bytes()).digest()
@@ -85,14 +85,14 @@ def prove_docker(args):
 
 
 def prove_kube(args, first, second):
-    new = [6, 1, first, 1, 0]
+    new = [3, 1, first, 1, 0]
     install(args, new)
     invoke = lambda _assets, route: install(args, route)
     managed = cluster_workload(args.assets, first, new, invoke_menu=invoke)
     _, receipt = selected_state(first)
     cni = verify_cni(receipt["cluster"]["cluster_uid"], receipt["agent"])
     config = K3S / "installation-kubeconfig.json"
-    existing = [6, 2, config, "default", receipt["node"], receipt["runtime_class"], NODE_SOCKET, 1, "local-path", second, 1, 0]
+    existing = [3, 3, config, "default", receipt["node"], receipt["runtime_class"], NODE_SOCKET, 1, "local-path", second, 1, 0]
     install(args, existing)
     joined = cluster_workload(args.assets, second, existing, invoke_menu=invoke)
     assert managed["installation"] != joined["installation"]
@@ -124,7 +124,7 @@ def cluster_session(namespace):
 
 
 def simultaneous(args, namespace):
-    install(args, [7, 1, 1, namespace, 1, 0])
+    install(args, [4, 1, 1, namespace, 1, 0])
     cluster_cli, cluster_live, cluster, pid_limit = cluster_session(namespace)
     local = json.loads(docker_cli("doctor", "--limit", "1"))["health"]["installation_id"]
     assert local != cluster["installation_id"]

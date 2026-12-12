@@ -1,0 +1,31 @@
+# Run your first sandbox on one server
+
+[简体中文](getting-started.zh-CN.md)
+
+Use Bash on a Linux x86-64 server with administrator access. Already have a service URL and a token? [Connect your client](clients.md).
+
+## 1. Install a standard sandbox
+
+1. Prepare Docker Engine, Compose v2, jq and gVisor. Run `docker info` and look for `runsc` in Runtimes.
+2. [Start the v0.1.0-beta.3 wizard](interactive-installation.md#start-installer) and choose **2**. A single server is enough.
+3. Approve the plan and wait for the service URL. Enter `0` to exit.
+
+For a graphical desktop, choose **1** instead and [connect from your browser](interactive-installation.md#windows).
+
+## 2. Run a command
+
+The example uses the CLI and image you just installed. It prints the sandbox ID for troubleshooting, runs a command in the sandbox, then deletes it.
+
+```bash
+{{task}}
+```
+
+Look for `ready` followed by `complete`. These lines confirm the command ran successfully and the sandbox released its resources.
+
+## 3. If something went wrong
+
+- Missing `runsc` in Docker. [Configure gVisor](single-host-installation.md#prerequisites) and reopen the wizard.
+- Cannot connect. Reopen the wizard and choose **3 → 4** to check Docker service status.
+- You have an ID but no `complete` result. Keep the ID and [check cleanup from the CLI](clients.md#cli).
+
+Next, [connect Python or Rust](clients.md) to the same service.

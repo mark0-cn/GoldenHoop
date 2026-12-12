@@ -1,143 +1,149 @@
 # 用安装向导配置 GoldenHoop
 
-[English](interactive-installation.md)
-
-提供独立 Rust 向导的版本也可以下载 `goldenhoop-install-linux-amd64`。核对同版 `SHA256SUMS` 后，执行 `chmod +x goldenhoop-install-linux-amd64` 和 `sudo ./goldenhoop-install-linux-amd64`。它内嵌同版安装脚本，和 Shell 入口共用菜单及主机依赖。选 **13** 调整实例配额，选 **14** [管理备份与恢复演练](operations.zh-CN.md)。
-
-主菜单包含 **12 · Agent 工具** 时，可以从这里生成 MCP 配置、准备模板、导入离线镜像或为桌面授权联网。操作步骤见 [Agent 工作区指南](agent-workspaces.zh-CN.md)。
-
-安装向导在 Linux x86-64 主机上运行。已有服务地址和令牌时，可从 Windows 或其他客户端直接接入。[客户端接入指南](clients.zh-CN.md)
+[English](interactive-installation.md) · [第一次使用](getting-started.zh-CN.md) · [管理已装好的服务](operations.zh-CN.md)
 
 <a name="start-installer"></a>
 
 ## 在线启动安装向导
 
-在联网的安装主机上进入一个空目录，把下面整段粘贴到 Bash 运行。命令会从 GitHub 发布订阅获取最新版本（含预发布版），下载脚本，核对同版 `SHA256SUMS`，然后打开安装向导。
+在准备运行沙箱的 **Linux 服务器** 上，按[下载页](download.zh-CN.md#installer)启动向导。先核对窗口顶部的版本。本文介绍新版向导。若看不到「单机沙箱」或「新建 K3s」，请看[发行版的安装说明](download.zh-CN.md#installer)，或[获取包含这些功能的开发版](download.zh-CN.md#development)。
 
-```bash
-releases=https://github.com/mark0-cn/GoldenHoop/releases
-tag=$(curl -fsSL --retry 3 --proto '=https' "$releases.atom" |
-  sed -nE 's@.*href="https://github\.com/mark0-cn/GoldenHoop/releases/tag/(v[0-9][a-z0-9.-]*)".*@\1@p' |
-  sed -n '1p') &&
-test -n "$tag" &&
-curl -fsSL --retry 3 --proto '=https' "$releases/download/$tag/goldenhoop-install.sh" -o goldenhoop-install.sh &&
-curl -fsSL --retry 3 --proto '=https' "$releases/download/$tag/SHA256SUMS" |
-  awk '$2 == "goldenhoop-install.sh"' | sha256sum -c - &&
-sudo bash goldenhoop-install.sh
-```
+第一次安装时，用方向键选一项后按回车，也可以输入编号。按 **D** 查看环境检查详情，**S** 切换在线或离线安装，**0** 返回或退出。填写内容时，输入 `:back` 可以回到首页。已安装过的机器会先显示[管理中心](operations.zh-CN.md#manage)。
 
-用已下载的脚本执行 `bash goldenhoop-install.sh --check` 可以单独查看主机环境。安装时，选好部署方式后核对目标、端口和写入位置，再输入 `1` 确认。
-
-## 指定版本和离线安装
-
-从 [GitHub Releases](https://github.com/mark0-cn/GoldenHoop/releases) 下载指定版本的 `goldenhoop-install.sh` 和 `SHA256SUMS`。断网部署还需要同版的 `goldenhoop-offline-linux-amd64-<版本>.tar.gz`。用 `SHA256SUMS` 校验下载的制品，再在目标主机执行 `sudo bash goldenhoop-install.sh`。离线安装先选 `4` 并输入离线包路径，回到主菜单后再选部署方式。系统、运行时、集群和数据库按所选部署方式提前准备。
-
-尚未提供向导的旧版本可使用 [Docker Compose 或原生主机包](quickstart.zh-CN.md#docker-compose)。
-
-如果发布附件里提供了 Ubuntu amd64 系统依赖包，把对应的依赖包和 GoldenHoop 离线发行包放在同一目录。先选 `4`，再选部署方式。向导按 Ubuntu 版本和模式找包，并用同版向导携带的摘要核验。菜单 `2` 用 Docker 包，菜单 `6` 用 K3s 包，菜单 `7` 搭配本机 Docker 时用组合包。K3s 仍需要隔离网络中的私网 IP 和默认路由。
-
-自行制包时，在联网的 Ubuntu 准备机上用同版源码运行 `sudo python3 scripts/prepare_installer_offline.py --help`。传入目标镜像的 dpkg 状态和[官方签名的 Ubuntu 软件源快照](https://snapshot.ubuntu.com/)。单独核对打包命令输出的 SHA-256，再通过 `--offline-deps "$dependencies" "$sha256"` 指定自制包。K3s 包还包含固定版本的二进制、系统镜像及 PostgreSQL/S3 镜像。目标机只在该次安装中使用私有本地软件源。
+<a name="requirements"></a>
 
 ## 选择部署方式
 
-需要给多台同类机器安装时，从 `3 → 8 → 1` 选择本机组件和可选的独立 K3s 集群，生成同版部署计划。计划仅包含版本、组件选择和命名空间。在另一台机器上用 `3 → 8 → 2` 导入并确认，或运行 `sudo bash goldenhoop-install.sh --apply-plan /root/goldenhoop.json`。自动执行前请核对文件内容，要求文件归 root 所有、权限为 0600。每台机器会重新检查依赖、端口和现有安装。已有集群需要在目标节点使用 `6 → 2` 核对集群身份。
+服务端需要 Linux x86-64 和管理员权限。已经拿到服务地址和令牌的人可以在自己的电脑上[直接连接](getting-started.zh-CN.md#console)。
 
-| 我想做什么 | 在向导中选择 | 可用前提与边界 |
+| 你想做什么？ | 选哪一项？ | 开始前先确认 |
 | --- | --- | --- |
-| 关闭虚拟机，下次继续原来的桌面和命令 | `1` 可休眠桌面 | KVM、systemd 254+ 和 cgroup v2。原生 Firecracker，API 在 127.0.0.1:17892。 |
-| 在一台 Docker 主机上隔离执行命令 | `2` 普通沙箱 | Ubuntu 22.04 和 24.04 联网时可按计划补齐 Docker Engine、Compose v2、runsc。API 在 127.0.0.1:18080。 |
-| [新建或接入 Kubernetes 集群](#已有集群要准备什么) | `6` | 可选择单节点 K3s、多节点 K3s 控制节点、已有节点完整安装 gVisor、单角色或管理专用节点。 |
-| [在本机和集群各运行一套服务](#同时安装本机和集群服务) | `7` | 先选本机服务，再选集群部署方式。两套实例的地址、凭据和存储各自独立。 |
-| 本机同时用 gVisor 和 Firecracker | `3 → 2` | 一套 API/worker 和 SQLite，按 profile 选运行时。仅本机 Firecracker 桌面支持休眠。 |
-| 本机只要原生 Firecracker 命令，不开放桌面 | `3 → 6` | 仍需 KVM；服务与桌面安装占用相同端口，二选一。 |
-| 只在自己的机器执行可信开发代码 | `3 → 7` | 为可信代码显式启用 local-runc-dev。 |
+| 运行命令、处理文件 | [单机沙箱](#single-host) | 预留端口 18080。普通沙箱使用 Docker 和 gVisor，无需 KVM。 |
+| 在浏览器里使用桌面，下次接着工作 | [可休眠桌面](#desktop) | 需要 KVM、cgroup v2 和 systemd 254 以上。预留端口 17892，并为 `/opt` 和 `/var/lib` 分别留出 3 GiB 和 12 GiB。 |
+| 新建集群或接入已有集群 | [Kubernetes 集群](#cluster) | 新建时准备空闲服务器和私网。已有集群要准备管理员配置和执行节点。 |
+| 本机和集群分别运行任务 | [单机和集群同时安装](#both) | 两套独立服务，分别保存数据和令牌。 |
+| 在同一个服务中使用两种运行时，或只装某个组件 | [自定义安装](#custom) | 根据所选组件检查 KVM、Docker 或集群权限。 |
 
-如果你下载的向导主菜单只列到 `5`，从「高级部署」进入：`3 → 3` 用于已有集群，`3 → 5` 用于本机和集群组合。显示主菜单 `6`、`7` 的新版向导也保留了这两个旧入口。
+确认计划前，核对服务器、端口、数据目录和准备安装的软件。装到集群还要检查集群名称、节点、命名空间和存储。看到意外的目标时，选 **0** 返回。只想检查环境也可以运行 `bash goldenhoop-install.sh --check`。
 
-已经装好 Docker 的主机沿用原服务。若需要注册 runsc，先查看计划里列出的配置改动，确认后向导 reload Docker，再用一个真实沙箱验证。systemd 249 的主机可选 Docker/gVisor 跑命令；本机原生 Firecracker 需要 systemd 254 或以上。
+<a name="single-host"></a>
 
-## 受管 Docker 备份和升级
+### 单机沙箱
 
-在支持数据管理的向导中选 `8 → 8`。先暂停外部任务提交，排空沙箱和预热池，并保持维护窗口。此流程用于本机 Docker Engine 管理的命名卷，需要 root 能直接访问其本地数据目录。
+选 **单机沙箱**。在联网的 Ubuntu 22.04 或 24.04 上，向导可以补装 Docker Engine、Compose v2 和 gVisor 的 `runsc`。已经装过 Docker 时，向导会沿用它。若需注册 `runsc`，先查看计划列出的改动，确认后向导会重新加载 Docker 配置。
 
-1. 选择 `1` 停止受管服务并备份配置、凭据、SQLite 和产物。记下备份编号，使用 `2` 核对内容。备份目录 `/var/lib/goldenhoop-installer/docker-backups` 包含秘密，只交给管理员。
-2. 用目标版本的向导选择 `3` 从指定备份恢复到新卷，或选 `4` 备份当前实例并准备升级。向导使用同版服务镜像在隔离环境内验证数据库迁移，输出候选编号。
-3. 放行新写入前可选择 `6` 删除未启用的候选，用原版向导 `8 → 1 → 2` 启动原服务。确认切换时选 `5`，核对候选和原数据后原子交换配置并启动。原卷和原配置会保留。切换后请核实安装 ID、历史产物、运行时和一次新任务的回收状态。
+等到沙箱写文件、执行命令、读回文件和释放资源都通过。接着[打开控制台并运行第一条命令](getting-started.zh-CN.md#console)。如果需要让 systemd 直接管理 API 和后台任务进程，参见[手动安装单机服务](single-host-installation.zh-CN.md)。
 
-如需演练回滚，选择 `7` 仅切换配置并保持停写，核对当前收据和卷映射。用同一个候选编号选择 `8` 可以原子切回原配置，再用原版向导 `8 → 1 → 2` 启动。向导会核对两组卷的挂载状态和数据摘要，检测到写入或卷仍被占用时会拒绝回滚。服务启动后即可能产生新写入。
-
-## 重启已有实例
-
-支持主菜单 `8` 的向导可先选择 `8 → 4`，只读发现本机 Docker、Firecracker 和 K3s 安装记录，并查看本机 K3s systemd 状态。发现记录或服务 active 不等于实例健康；外部集群不在本机发现范围。旧入口 `3 → 4 → 4` 保留相同的发现功能。
-
-支持计划管理的同版向导可选择 `8 → 5`，导出、核对或重新应用现有 Docker 配置。计划只包含版本、运行时模式、Compose 摘要和工作负载镜像身份，不包含令牌；计划目录须为 root:0700，文件为 root:0600。导入时必须与本机现有收据及实际 Compose 文件一致，重新应用沿用本机原凭据和卷。这不是备份，也不能用来创建新实例或恢复数据。
-
-支持 SQLite 离线准备的向导可选择 `8 → 6`。先按[离线升级指南](single-host-upgrade.md)排空并停止所有写入者，独立验证候选 `goldenhoopd` 的来源和 SHA-256，再提供原安装 ID、schema、数据库路径和新的私有输出目录。向导调用候选程序生成备份和迁移副本；它不会停止或启动服务、切换版本或恢复数据，也不备份制品和卷。接纳新写入后不能直接覆盖回滚。
-
-支持专用 K3s 管理的向导可选 `8 → 7`：只读列出节点并创建 10 分钟到期的 agent bootstrap 凭据。凭据在过期或撤销前可重复使用。创建后选 `5`，绑定尚不存在的目标节点名、目标 `/etc/machine-id` 和私网 IPv4，生成 root:0600 私有加入文件；通过受保护的离线渠道传送，不要公开文件内容。两节点的私网须支持 host-gw 二层直通。
-
-目标机选 `11` 可自动准备依赖：离线时先选 `4` 并准备同版 K3s 依赖包，联网时下载并校验固定摘要；也可用 `9` 手动提供已准备的 runsc、K3s 二进制和离线镜像。加入文件的父目录须为 root:0700，路径不能经符号链接且祖先目录不能由其他用户写入。向导核对主机身份、资产及空闲的本机环境，启动专用 agent 并检查本机 CRI。返回控制节点选 `6 → 5 → 6`（或 `8 → 7 → 6`），向导核对节点名称、machine-id、私网地址和 Ready，记录 Node UID 后撤销凭据。加入文件含长期管理密钥，必须按 root 私有秘密保护；中断或撤销未确认时保留记录并由管理员核查。节点列表本身不证明管理归属。辅助 agent 加入 K3s 不代表它已接入 GoldenHoop 沙箱路由；该路由须另按目标节点验收。此流程仍需在目标部署环境完成真实双节点验收。
-
-对本向导已确认加入的非控制面 agent，控制节点 `8 → 7 → 7/8/9` 分别封锁调度、排空和恢复调度。排空使用 Kubernetes Eviction 并遵守 PDB；独立 Pod、临时本地卷及不支持的卷会阻止驱逐，DaemonSet 和镜像 Pod 不会被自动驱逐。退役前还须由管理员安全处理全部剩余 Pod。控制节点 `8 → 7 → 10` 生成短时认证请求，通过受保护渠道交给目标机；目标机选 `10`，仅在 CRI 无沙箱及容器、服务身份匹配时阻止后续自动启动并停止 agent，生成私有回执。将回执交回控制节点，通过 `8 → 7 → 11` 核验后按记录的 Node UID 删除节点对象。目标机数据目录不会删除；中断、记录不符或确认失败时，保留维护状态并由管理员核查。
-
-使用**原版本**的向导，选择 `3 → 4` 管理已有实例。由向导安装的 Docker 服务，选 Docker，再选「诊断并重新启动」；Compose 会沿用原凭据和命名卷。已经安装、尚未退役的 Firecracker 桌面，先运行 `sudo /usr/local/bin/goldenhoop-desktop doctor`；如果只是服务停了，可运行 `sudo /usr/local/bin/goldenhoop-desktop repair`。这些操作用于恢复服务，不会回滚数据库，也不会自动唤醒休眠的工作区。
-
-要换版本，先保留原实例，按[单机 SQLite 离线升级指南（英文）](single-host-upgrade.md)停止写入，在元数据库的副本上验证迁移。另行保存原凭据、产物文件和数据卷。该指南不负责切换 Compose 版本或恢复桌面磁盘。
+<a name="desktop"></a>
 
 ## 进入本机桌面
 
-用 `/console/` 的「云电脑」列表查找和恢复已登记的工作区。需要计划重启时，先休眠桌面、回收其他任务，再选 `8 → 2 → 5`，等待出现 `drained` 回执。`8 → 2 → 6` 绑定兼容的移交目标，要求独占转移原始安装的存储，保留设备、文件身份和路径。`8 → 2 → 7` 将检查点归档到兼容 S3 的存储，`8 → 2 → 8` 可用保留的本地清单找回缺失的对象。随后使用修复操作启动服务。[安装与移交条件](firecracker-installation.md#plan-a-dedicated-desktop-restart-or-handoff)
+选 **可休眠桌面**。向导会检查 `/dev/kvm` 的读写权限，准备 Firecracker、桌面镜像和浏览器查看器。systemd 249 的主机可以运行普通沙箱，桌面则需要升级系统或换一台符合条件的主机。
 
-在安装机上打开 `http://127.0.0.1:17892/desktop/`。如果浏览器在 Windows，可以转发这个回环端口：
+安装完成后，在服务器上打开 [桌面页](http://127.0.0.1:17892/desktop/)。浏览器在另一台电脑上时，请按[从 Windows 连接、休眠和恢复](desktop.zh-CN.md#windows)操作。
 
-```bash
-ssh -N -L 127.0.0.1:17892:127.0.0.1:17892 user@linux-host
-```
+<a name="cluster"></a>
 
-保持 SSH 连接，在 Windows 的 Edge 打开同一地址。令牌放在安装机的 `/etc/goldenhoop-desktop/token`，只交给获授权的人，在桌面页的令牌栏输入；不要放进 URL、截图或沙箱命令。创建后保存页面显示的**工作区 ID**。休眠要等到状态变成 `hibernated`；下次填同一个 ID，恢复至 `active` 再重新连接。恢复后的沙箱 ID 和代数会变。复制旧的观看链接不会重新连上桌面。
+## 新建 Kubernetes 集群
 
-相同版本的 Python SDK 提供 `client.create_workspace_desktop(key)`，Rust 提供 `client.create_workspace_desktop(key).await`。为每个新工作区生成并保存一个唯一的请求键；创建时断线，重试用原键。用返回的 `workspace_id` 查看状态，再带当前 `generation` 调用 `hibernate_workspace` 或 `resume_workspace`。HTTP 接受操作后还要轮询状态。超时不会自动销毁工作区。
+**没有 Kubernetes 也能安装。** 选 **Kubernetes 集群**，再按机器数量选择。向导会安装 K3s，它是适合单台或多台服务器的 Kubernetes 发行版。
 
-## 同时安装本机和集群服务
+- **只有一台服务器**，选 **在这台服务器上安装 K3s 和 GoldenHoop**。准备能运行 systemd 的干净主机，确保有私网 IPv4 和默认路由。核对 Pod 网段、服务网段、端口和专用命名空间。向导配置独立的 containerd 和 gVisor，为 PostgreSQL 和 S3 兼容存储准备持久卷。
+- **有多台服务器**，在控制节点选 **用多台服务器新建 K3s**。先完成控制节点安装，再按[添加工作节点](#join-node)逐台加入。节点之间要能在同一二层私网上直接通信，供 `host-gw` 转发流量。
 
-在主菜单选 `7` 会安装两个独立实例：一个在当前 Linux 主机，另一个在 Kubernetes 集群。接下来的编号**只选择本机服务**：
+完整安装会实际创建一个 gVisor 沙箱，验证命令、文件读写及资源释放。完成后保存 API 地址和令牌文件路径。安装中断时，用原版本向导重新选择同一集群、命名空间、节点和存储。向导会先核对之前的安装记录，再继续使用原来的数据和令牌。
 
-| 本机选项 | 本机提供什么 | 需要准备什么 |
-| --- | --- | --- |
-| `1` Docker/gVisor | 命令沙箱，API 为 `127.0.0.1:18080` | Docker Engine、Compose v2、已注册的 `runsc` |
-| `2` Firecracker 桌面 | 命令沙箱和可休眠桌面，共用 `127.0.0.1:17892` | 可读写的 `/dev/kvm`、systemd 254+、cgroup v2 |
-| `3` 两种运行时 | Docker/gVisor 和原生 Firecracker 共用本机 API `127.0.0.1:17892` | 同时满足前两行的要求 |
-| `4` Firecracker 命令 | 原生 API 为 `127.0.0.1:17892`，不提供桌面查看器 | 与选项 2 相同的 KVM 主机；这个本机服务不需要 Docker |
-
-例如，本机只跑 Firecracker 命令、集群装 Kata 角色，带 K3s 子菜单的向导选 `7 → 4 → 3 → 2`。v0.1.0-beta.3 直接进入后端选择，省去中间的 `3`。如果只要本机命令服务，直接选 `3 → 6`。
-
-<a name="已有集群要准备什么"></a>
+<a name="existing-cluster"></a>
 
 ## 已有集群要准备什么
 
-如果主菜单 `6` 下有 K3s 子菜单，选 `1` 新建 K3s 单节点 gVisor 集群，选 `2` 在已有集群完整部署 gVisor，选 `3` 单独安装集群角色。支持多节点的向导另提供 `4` 创建专用控制节点并引导生成首个 agent 加入文件，以及 `5` 管理已登记的专用节点。完整部署需要 systemd 主机和可访问的私有集群或存储。断网时完整部署还需匹配的系统依赖包；集群已准备好时也可用单角色路径。v0.1.0-beta.3 的 `6` 会直接进入单角色安装。
+在负责运行沙箱的 **Linux x86-64 节点** 上选 **Kubernetes 集群 → 部署到已有 Kubernetes 集群**。这条路径会在选定集群上完整部署 GoldenHoop 和 gVisor 服务。
 
-新建 K3s 时，确认安装计划中的私网地址、端口，以及 Pod 和服务网段。向导会启动专用 K3s、设置自己的 containerd 和 runsc，准备有持久卷的 PostgreSQL、S3，并把 GoldenHoop API 绑定到本机回环地址。
+1. 准备 `kubectl` 和可信的 kubeconfig。完整安装要求静态凭据并校验服务器证书。选对 context，它决定本次要修改哪个集群。
+2. 核对本机在集群里的节点名、使用 `runsc-loopback` 的 RuntimeClass 和 containerd 的 CRI 套接字。节点要预先设置 kubelet 的 Pod 进程数上限。集群网络插件必须执行入站和出站 NetworkPolicy。
+3. 选择存储。新建 PostgreSQL 和 S3 服务时，选能提供持久卷的 StorageClass。接入外部存储时，提供仅 root 可读的 JSON 文件绝对路径，填写 `metadataUrlFile`、`journalUrlFile`、`s3Endpoint`、`s3Bucket`、`s3Region`、`s3AccessKeyFile` 和 `s3SecretKeyFile`。远程连接要验证 TLS 证书。
+4. 输入这套服务独占的新命名空间。确认前再核对一次集群和节点。安装用管理员权限，长期运行的节点服务、Operator、worker 和存储端口转发各用单独授权的凭据。
 
-接入已有集群时，在目标 Linux amd64 节点运行向导。先准备生效的 `runsc-loopback` handler、RuntimeClass、固定的 kubelet Pod PID 上限和执行 NetworkPolicy 的 CNI。选择 kubeconfig、context 和本次独占的新命名空间。存储可以用指定 StorageClass 安装专用 PostgreSQL/S3，也可以提供 root 私有 JSON，填写 `metadataUrlFile`、`journalUrlFile`、`s3Endpoint`、`s3Bucket`、`s3Region`、`s3AccessKeyFile` 和 `s3SecretKeyFile` 以接入已有的专用存储。远程连接使用校验证书的 TLS。管理员 kubeconfig 用于安装，节点服务、Operator、worker 和存储端口转发分别用限定权限的凭据。
+需要 Kata、Firecracker 或分开安装不同角色时，走[单个集群组件](#roles)。更详细的前置条件和验证命令见[Kubernetes 管理员指南](kubernetes-installation.zh-CN.md)。
 
-完整安装会创建真实 gVisor 沙箱，验证文件读写、执行和回收，再打印 API 地址和令牌文件路径。安装中断后，用同版向导选择相同集群、命名空间、节点和存储继续，安装 ID、令牌和数据沿用上一次。
+<a name="join-node"></a>
+
+## 给专用 K3s 添加工作节点
+
+1. **控制节点**完成安装后，选择生成加入文件。也可稍后从 **管理中心 → 集群节点管理 → 在控制节点管理工作节点和加入文件** 中，先选 **创建加入凭据**，再选 **绑定目标工作节点**。填写新节点名、目标机 `/etc/machine-id` 中的 32 位小写十六进制值，以及私网 IPv4。
+2. **把文件安全传到新节点**。加入凭据有效期 10 分钟，在到期或撤销前可以重复使用。文件还含长期管理密钥，应由 root 保管，目录权限 `0700`、文件权限 `0600`。路径中避免符号链接，所有上级目录都只能由可信管理员写入。
+3. **新节点**打开相同版本的向导，选 **Kubernetes 集群 → 将当前服务器加入已有的专用 K3s**。可以让向导准备依赖，也可手动提供 `runsc`、K3s 程序和离线镜像。断网时先[指定离线包](#offline)。
+4. **回到控制节点**，从 **集群节点管理** 选择 **确认加入并撤销凭据**。向导核对节点名、机器 ID、私网地址和 `Ready` 状态，记录 Kubernetes 分配的节点 UID 并撤销加入凭据。中断时保留加入记录，先检查凭据是否已撤销。
+
+`Ready` 只说明节点已加入 K3s。要让 GoldenHoop 在这台机器上执行任务，还需为它[配置节点服务和连接](kubernetes-installation.zh-CN.md#installer-service-role)，在目标节点上[运行一次验证任务](kubernetes-installation.zh-CN.md#verify-the-installation)。
+
+<a name="both"></a>
+
+## 同时安装本机和集群服务
+
+选 **单机和集群同时安装**。先选本机服务，再选新建单节点 K3s、新建多节点 K3s 或已有集群。两边各有自己的 API、令牌和存储。只想用一个地址提交两种任务时，选下面的 **双运行时**。
+
+| 本机服务 | 默认本机地址 | 需要准备 |
+| --- | --- | --- |
+| 单机沙箱 | `127.0.0.1:18080` | Docker、Compose、gVisor |
+| 可休眠桌面 | `127.0.0.1:17892` | 符合[桌面要求](#desktop)的 KVM 主机 |
+| 双运行时 | `127.0.0.1:17892` | 同时满足前两行 |
+| Firecracker 命令模式 | `127.0.0.1:17892` | 与桌面相同的 KVM 主机，可省去 Docker |
+
+核对两边的计划后确认。向导先安装本机，再检查并安装集群。集群步骤失败时，本机服务可能已在运行。先查看管理中心和 `/var/lib/goldenhoop-installer/cluster-plans/` 中的记录。安装完成后，分别用两套地址、令牌和运行时做一次创建、读写、执行和删除测试。
+
+<a name="custom"></a>
+
+## 自定义安装
+
+| 选项 | 适合的情况 |
+| --- | --- |
+| 双运行时 | 一套本地 API 和 SQLite 数据库，同时提供 `local-gvisor` 和 `local-firecracker`。创建沙箱时选其中之一。 |
+| Firecracker 命令模式 | 需要虚拟机隔离，只执行命令。和桌面使用同一端口，两者选一个。 |
+| 只安装指定的集群组件 | [分开安装集群组件](#roles)，也可同时安装本机服务。 |
+| 可信开发模式 | 只运行自己信任的代码时，明确启用 `local-runc-dev`。 |
+| 导入或导出部署计划 | [在多台同类机器上重复安装](#batch)。 |
+| Agent 工具 | [配置 MCP、准备环境模板、允许桌面联网](agent-workspaces.zh-CN.md)。 |
+| 管理已有安装 | [查看状态、重启、备份、升级或移除](operations.zh-CN.md#manage)。 |
+
+<a name="roles"></a>
 
 ## 选择集群后端和角色
 
-在单角色路径里，后端编号为 **1 gVisor、2 Kata、3 Firecracker**，每个集群实例选一种。gVisor 和 Kata 要预先配置执行节点及对应的 RuntimeClass。Firecracker 使用注册过的 KVM 节点池，提供命令沙箱。可休眠桌面使用本机原生 Firecracker。
+在 **自定义安装 → 只安装指定的集群组件** 中，选 **只安装集群组件** 或 **同时安装本机服务**，然后选择 **gVisor**、**Kata** 或 **Firecracker**。每套集群服务选一种。gVisor 和 Kata 需要对应的 RuntimeClass。Firecracker 在登记过的 KVM 节点池运行命令沙箱。要用可休眠桌面，请选择本机桌面安装。
 
-接着选**本次要安装的角色**。各后端沿用相同编号；Firecracker 没有角色 2。
-
-| 角色 | 什么时候选 | 选完实际得到什么 |
+| 要装的组件 | 开始前准备什么 | 这一步完成后 |
 | --- | --- | --- |
-| `1` 管理范围 | 最先做。准备受信任的 kubeconfig、准确的 context、独占命名空间和能执行 NetworkPolicy 的 CNI | 应用并读回本次的权限和策略，不启动 API 或节点服务。 |
-| `2` Pod Operator | 仅 gVisor 或 Kata。先准备 PodAllocation CRD、专用 Operator 身份和私有节点路由 | 将程序及其权限准备好。还需提供私有配置，由进程管理器启动。 |
-| `3` 单个 Node | 指定已准备好的 Linux amd64 节点。gVisor/Kata 需要运行时和节点路由；Firecracker 需要 KVM、固定的 guest 磁盘和节点分配日志库 | 准备所选后端的节点程序及只读身份。须在该节点上提供私有 mTLS 配置并启动。 |
-| `4` API 和 worker | 完整管理范围和节点服务已就绪；gVisor/Kata 还需运行 Operator。服务主机须运行 systemd，能访问已配置的 PostgreSQL 和 S3，并备有受限的 worker 凭据和 root 所有、权限为 `0600` 的服务配置文件 | 启动两项服务，核对 API 身份、worker 心跳和所选 profile。向导不会代用户执行任务。 |
+| 管理范围 | 管理员 kubeconfig、准确的 context、专用命名空间和支持 NetworkPolicy 的网络插件 | 应用并核对授权和网络策略。下一步准备运行服务的组件。 |
+| Pod Operator | gVisor 或 Kata 所需的 PodAllocation CRD、专用身份和私有节点连接 | 程序和权限已就位。提供私有配置，再由服务管理器启动。 |
+| 单个节点 | gVisor 或 Kata 运行环境，或 Firecracker 所需的 KVM、已校验的虚拟机磁盘和分配记录数据库 | 在所选节点上配置双向 TLS，启动节点服务。 |
+| API 和 worker | 前面所需的服务已启动，另有 systemd、PostgreSQL、S3、受限的 worker 凭据及 root 持有的 `0600` 配置文件 | 向导启动两项服务并核对身份、心跳和运行时。接着[实际跑一次任务](kubernetes-installation.zh-CN.md#verify-the-installation)。 |
 
-Firecracker 节点程序是 `goldenhoop-kube-firecracker-node`。**每个允许调度本实例虚拟机的节点**都要运行它。worker 通过私有 mTLS 路由访问登记的节点，由节点服务启动和回收虚拟机。详见[配置 Firecracker 节点池](kubernetes-installation.zh-CN.md#firecracker-kvm-node-pool)和[配置集群 API 与 worker](kubernetes-installation.zh-CN.md#installer-service-role)。
+Firecracker 直接使用节点服务。每台允许接收虚拟机的节点都需要运行 `goldenhoop-kube-firecracker-node`，由 worker 通过双向 TLS 连接。详见[配置节点池](kubernetes-installation.zh-CN.md#firecracker-kvm-node-pool)和[服务配置](kubernetes-installation.zh-CN.md#installer-service-role)。
 
-向导先预览集群计划；核对两端目标后，输入 `1` 一次确认，或输入 `0` 在安装任一端前取消。它会先启动本机服务，再重新核对并应用集群计划。若后一步失败，已运行的本机服务会保留。重试前先看 `/var/lib/goldenhoop-installer/cluster-plans/` 中的计划和回执。
+<a name="offline"></a>
 
-验证时分别用**各自的地址、令牌和 profile** 连接两端，按[验证安装](kubernetes-installation.zh-CN.md#verify-the-installation)各做一次：写入文件，在沙箱里执行命令读回，删除该沙箱，并确认同一个 ID 的 `cleanup: complete`。一端 worker 就绪不能证明另一端可用。
+## 指定版本和离线安装
+
+在能联网的机器上按[离线下载清单](download.zh-CN.md#offline)准备同一版本的向导和 `goldenhoop-offline-linux-amd64-<版本>.tar.gz`。把匹配目标 Ubuntu 版本的系统依赖包放在同一目录。单机沙箱用 Docker 依赖包，完整集群安装用 K3s 包。两边一起装且本机需要 Docker 时，选组合包。
+
+在目标服务器启动向导，按 **S**，输入离线安装包的绝对路径。看到版本和清单匹配后，回到菜单选择要安装的服务。向导按需校验各文件，再使用本地软件源。离线 K3s 仍需私网地址和默认路由。切换回在线下载时，再按 **S**。
+
+需要自行准备依赖包的管理员，可在联网的 Ubuntu 机器上用相同版本的源码运行 `sudo python3 scripts/prepare_installer_offline.py --help`。使用目标机的 dpkg 状态和[有官方签名的 Ubuntu 软件源快照](https://snapshot.ubuntu.com/)。核对制作时输出的 SHA-256 后，在启动向导时传入 `--offline-deps "$dependencies" "$sha256"`。K3s 依赖包还包括指定版本的程序、系统镜像和 PostgreSQL、S3 镜像。
+
+<a name="batch"></a>
+
+## 在多台机器上重复安装
+
+选 **自定义安装 → 导入或导出部署计划 → 生成可复用配置**。选择本机组件，以及是否另外新建独立的 K3s 集群。计划只保存版本、组件和命名空间。把计划复制到另一台服务器，由 root 持有，权限设为 `0600`，上级目录也由 root 控制。
+
+在目标机选 **按配置安装**，核对后确认。自动化部署时，先审核文件，再执行 `sudo bash goldenhoop-install.sh --apply-plan /root/goldenhoop.json`。每台机器都会重新检查端口、依赖和已有安装。接入已有集群时，请在目标节点上单独核对集群身份。
+
+已有单机 Docker 服务时，还可以在 **导入或导出部署计划** 里选择 **导出或核对受管 Docker 的现有配置**。从管理中心先选 **添加或移除组件 → 添加安装 → 自定义安装** 进入。配置只记录版本、运行时、Compose 文件和镜像的校验信息。配置目录和文件由 root 持有，权限分别为 `0700` 和 `0600`。重新应用前，向导会核对本机安装记录和 Compose 文件，并沿用本机凭据与数据卷。要恢复数据，请使用[备份](operations.zh-CN.md#backup)。
+
+<a name="受管-docker-备份和升级"></a>
+<a name="重启已有实例"></a>
+
+## 已安装的服务
+
+从[管理中心](operations.zh-CN.md#manage)查看连接、检查日志并重启服务。升级前请先读[备份和恢复](operations.zh-CN.md#backup)和[升级与回退](operations.zh-CN.md#upgrade)。

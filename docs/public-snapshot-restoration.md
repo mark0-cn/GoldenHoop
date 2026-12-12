@@ -2,9 +2,11 @@
 
 <a name="public-memory-continuation"></a>
 
-[简体中文](public-snapshot-restoration.zh-CN.md)
+[简体中文](public-snapshot-restoration.zh-CN.md) · [Hibernate a desktop](desktop.md#resume) · [Copy a disk](public-snapshot-api.md)
 
 A command has already written part of its output. Starting it again would repeat that work. A `memory_and_disk` snapshot can move the running command to a new Firecracker sandbox with its memory and disk intact. The source stops accepting normal work after capture; there is never a point where you can run both copies. If you want two independent workspaces, use [rootfs snapshots](public-snapshot-api.md) instead.
+
+**A memory snapshot can resume once.** Prepare the restore configuration before deleting the source sandbox. Once restored, use the new execution ID to read further output.
 
 The [public KVM test](../tests/firecracker_memory_public_contract.py) shows what “continue” means: a process generates a random value in RAM, appends `once` to a file, prints the value and waits. After restoration it prints `resumed:` with the **same** value. The file still contains just `once`. A fresh boot or rerun could not give both results.
 
