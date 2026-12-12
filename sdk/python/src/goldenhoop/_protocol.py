@@ -115,6 +115,13 @@ class CleanupError(Error):
 
 @dataclass(frozen=True)
 class CreateSandbox:
+    @classmethod
+    def from_template(cls, name: str, **options) -> "CreateSandbox":
+        """Use a version-one catalog image prepared on the execution host."""
+        if name not in {"python", "nodejs", "rust", "browser", "office", "ai-coding", "data-analysis", "vscode"}:
+            raise ProtocolError("unknown Docker catalog template")
+        return cls("local-gvisor", f"goldenhoop-env/{name}:1", **options)
+
     profile: str
     image: str
     ttl_seconds: int = 1800
@@ -221,6 +228,14 @@ def body(value: CreateSandbox | CreateIsolatedSession | Command | CreateArtifact
             if result.get(name) is None:
                 result.pop(name, None)
     return result
+
+
+def preview_ports(value: Json) -> list[int]:
+    ports = value.get("ports") if isinstance(value, dict) else None
+    if (not isinstance(ports, list) or value.get("kind") != "ports"
+            or any(type(p) is not int or not 1024 <= p <= 65535 for p in ports)):
+        raise ProtocolError("invalid port inventory")
+    return ports
 
 
 def check_session(value: Any, execution_id: str | None = None, sandbox_id: str | None = None, request: Json | None = None) -> Json:

@@ -917,7 +917,8 @@ class InstallerEntry(unittest.TestCase):
         menu = result.stdout.decode().split("高级部署\n", 1)[0]
         self.assertRegex(menu, r"(?m)^6\s+[^\n]*(?:Kubernetes|集群)")
         self.assertRegex(menu, r"(?m)^7\s+[^\n]*(?:单机|本机)[^\n]*(?:Kubernetes|集群)")
-        self.assertIn("0 到 11", menu)
+        self.assertIn("0 到 12", menu)
+        self.assertRegex(menu, r"(?m)^12\s+.*MCP.*模板.*联网")
         self.assertNotIn(b"@", self.entry.read_bytes().split(b"readonly version=", 1)[1].splitlines()[0])
 
     @unittest.skipUnless(BASH, "requires Bash")

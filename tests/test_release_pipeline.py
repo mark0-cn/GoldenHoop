@@ -59,6 +59,10 @@ class ReleaseCandidate(unittest.TestCase):
             write("Cargo.lock", 'version = 4\n\n[[package]]\nname = "example"\nversion = "0.1.0-alpha.2"\n')
             write("crates/example/Cargo.toml", '[package]\nname = "example"\nversion.workspace = true\n')
             write("sdk/python/pyproject.toml", '[project]\nname = "example"\nversion = "0.1.0a2"\n')
+            write("sdk/typescript/package.json", '{"version": "0.1.0-alpha.2"}\n')
+            write("sdk/typescript/package-lock.json",
+                  '{"version": "0.1.0-alpha.2", "packages": {"": {"version": "0.1.0-alpha.2"}, '
+                  '"node_modules/example": {"version": "0.1.0-alpha.2"}}}\n')
             write("spec/domain.openapi.json", '{"info": {"version": "0.1.0-alpha.2"}}\n')
             write("packaging/releases.json", json.dumps({"published": [], "retired": [
                 {"version": "0.1.0-alpha.2", "source_commit": retired}]}, indent=2) + "\n")
@@ -69,6 +73,9 @@ class ReleaseCandidate(unittest.TestCase):
             version = "0.1.0-alpha.3"
             release.prepare(version)
             self.assertIn('version = "0.1.0a3"', release.read("sdk/python/pyproject.toml"))
+            lock = json.loads(release.read("sdk/typescript/package-lock.json"))
+            self.assertEqual((lock["version"], lock["packages"][""]["version"]), (version,version))
+            self.assertEqual(lock["packages"]["node_modules/example"]["version"], "0.1.0-alpha.2")
             notes = Path(f"docs/releases/{version}.md")
             self.assertIn(f"# GoldenHoop {version}\n", release.read(notes))
             candidate = commit("Update the version")

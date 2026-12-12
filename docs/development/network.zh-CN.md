@@ -6,6 +6,11 @@
 
 ## 跟随一次带凭据的请求
 
+本机桌面采用独立的可选授权。Worker 读取 `GOLDENHOOP_DESKTOP_NETWORK` 指定的管理员配置，
+通过 vsock 打开绑定到当前代次的 GHP1 通道。虚机仅在通道存在时提供本机 SOCKS 监听。
+Worker 校验目标名称、端口和固定 IP，持续复核所有权。撤销授权会断开连接，
+快照屏障会在冻结前关闭通道。配置方法见 [Agent 工作区](../agent-workspaces.zh-CN.md)。
+
 [![工作负载发出不含上游密钥的请求。可信网络组件判定目的地是否可达，凭据代理核对连接身份和绑定后才转发到上游。](../site/egress-boundary.svg#zh)](../site/egress-boundary.svg#zh)
 
 [查看原尺寸网络边界图](../site/egress-boundary.svg#zh)

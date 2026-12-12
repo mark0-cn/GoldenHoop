@@ -226,6 +226,22 @@ def exercise(args, fixture, events, *, with_worker):
                     break
                 time.sleep(.05)
             assert pixel == [27, 149, 215, 255], pixel
+            page.locator("#record").click(timeout=5000)
+            page.locator("#privacy").click()
+            expect(page.locator("#recordStatus")).to_contain_text("遮挡")
+            page.locator("#privacy").click()
+            expect(page.locator("#recordStatus")).to_contain_text("录制中")
+            expect(page.locator("#recordStatus")).to_contain_text(re.compile(r"[1-9]\d* 秒"))
+            page.locator("#record").click()
+            page.locator("#replay").click(timeout=5000)
+            deadline = time.monotonic() + 5
+            while not page.locator("video").evaluate("v => v.readyState >= 1"):
+                assert time.monotonic() < deadline, "recorded WebM metadata did not load"
+                time.sleep(.1)
+            assert page.locator("#timeline button").count() >= 4
+            page.locator("#erase").click()
+            assert page.locator("#replay").is_hidden()
+            assert not page.locator("#saveMovie").get_attribute("href")
             # Edge accepts Secure on loopback and the real handshake above proves delivery.
             # Playwright's URL-side filter removes Secure cookies for every http URL.
             cookies = [c for c in ctx.cookies() if c['name'] == 'goldenhoop_desktop']

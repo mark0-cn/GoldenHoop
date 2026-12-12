@@ -144,6 +144,31 @@ pub(super) fn pending_sandbox(
 }
 
 impl Store {
+    /// Return bounded successful operation timings for the global console.
+    /// Exclude internal readiness probes. Durations end at the committed result.
+    pub async fn startup_samples(&self) -> Result<Vec<(String, String, u64)>, ApiError> {
+        let rows: Vec<(String,String,String)> = sqlx::query_as(
+            "SELECT b.payload,o.kind,o.payload FROM sandboxes b
+             JOIN operations o ON o.id=b.create_operation
+             JOIN sandbox_scopes s ON s.sandbox_id=b.id
+             WHERE o.state='succeeded' AND o.kind IN ('create','snapshot_restore')
+             AND NOT EXISTS (SELECT 1 FROM operations p WHERE p.resource_id=s.root_id AND p.kind='network_profile_probe')
+             ORDER BY b.id LIMIT 512"
+        ).fetch_all(&self.pool).await.map_err(db)?;
+        let mut samples = Vec::with_capacity(rows.len());
+        for (record, kind, payload) in rows {
+            let sandbox: Sandbox = decode(&record)?;
+            let operation: Operation = decode(&payload)?;
+            if let Some(end) = operation.finished_at
+                && operation.resource_id == sandbox.id
+                && let Ok(ms) = (end - operation.created_at).num_milliseconds().try_into()
+            {
+                samples.push((sandbox.profile, kind, ms));
+            }
+        }
+        Ok(samples)
+    }
+
     pub async fn sandbox(&self, id: Uuid) -> Result<StoredSandbox, ApiError> {
         let row = sqlx::query("SELECT * FROM sandboxes WHERE id=$1")
             .bind(id.to_string())

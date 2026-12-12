@@ -127,8 +127,10 @@ APPLICATIONS = {
     "mousepad": ("/usr/bin/mousepad", "--disable-server"),
     "xterm": ("/usr/bin/xterm",),
     "chromium": ("/usr/bin/chromium", "--no-first-run", "--disable-background-networking",
+                 "--remote-debugging-port=0", "--user-data-dir=" + str(SESSION / "chromium"),
+                 "--proxy-server=socks5://127.0.0.1:1080",
                  "--disable-dev-shm-usage", "--disable-gpu", "about:blank"),
-    "firefox": ("/usr/bin/firefox-esr", "--no-remote", "about:blank"),
+    "firefox": ("/usr/bin/firefox-esr", "--no-remote", "-profile", str(SESSION / "firefox"), "about:blank"),
 }
 SCREENS = ("1024x768", "1280x720", "1600x900")
 KEY = re.compile(r"[a-zA-Z0-9]|F(?:[1-9]|1[0-2])|Return|Escape|Tab|BackSpace|Delete|Insert|Home|End|Left|Right|Up|Down|Page_Up|Page_Down|space")
@@ -232,6 +234,16 @@ def service_application(listener, apps, log):
                 return
             child = apps.get(name)
             if child is None or child.poll() is not None:
+                if name == "firefox":
+                    profile = SESSION / "firefox"
+                    profile.mkdir(mode=0o700, exist_ok=True)
+                    (profile / "user.js").write_text(
+                        'user_pref("network.proxy.type", 1);\n'
+                        'user_pref("network.proxy.socks", "127.0.0.1");\n'
+                        'user_pref("network.proxy.socks_port", 1080);\n'
+                        'user_pref("network.proxy.socks_version", 5);\n'
+                        'user_pref("network.proxy.socks_remote_dns", true);\n'
+                    )
                 child = apps[name] = subprocess.Popen(APPLICATIONS[name], stdout=log, stderr=log)
             until = time.monotonic() + 4
             while time.monotonic() < until and child.poll() is None:
@@ -321,6 +333,100 @@ def wm_ready():
         raise RuntimeError("Xfce window manager has not claimed the display")
 
 
+def browser_action(request):
+    """Attach only to Chromium's local page. No CDP socket leaves the VM."""
+    import base64
+    import http.client
+    from urllib.parse import urlsplit
+    import websocket
+
+    action = request["action"]
+    if action not in {"goto", "text", "click", "fill", "snapshot", "screenshot"}:
+        raise ValueError("unsupported browser action")
+    request_application("chromium")
+    deadline = time.monotonic() + 9
+    while True:
+        try:
+            port = int((SESSION / "chromium/DevToolsActivePort").read_text().splitlines()[0])
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            try:
+                conn.request("GET", "/json/list")
+                pages = json.loads(conn.getresponse().read(1024 * 1024))
+            finally:
+                conn.close()
+            target = next(page["id"] for page in pages if page["type"] == "page")
+            if not re.fullmatch("[a-zA-Z0-9_-]{1,128}", target):
+                raise ValueError("invalid Chromium page identity")
+            break
+        except (OSError, StopIteration, IndexError, http.client.HTTPException):
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(.1)
+
+    ws = websocket.create_connection(f"ws://127.0.0.1:{port}/devtools/page/{target}",
+                                     timeout=4, suppress_origin=True)
+    sequence = 0
+
+    def call(method, **params):
+        nonlocal sequence
+        sequence += 1
+        ws.send(json.dumps({"id": sequence, "method": method, "params": params}))
+        while time.monotonic() <= deadline:
+            reply = json.loads(ws.recv())
+            if reply.get("id") == sequence:
+                if "error" in reply or "exceptionDetails" in reply.get("result", {}):
+                    raise RuntimeError("Chromium rejected the browser operation")
+                return reply["result"]
+        raise TimeoutError("Chromium did not reply")
+
+    def evaluate(expression):
+        return call("Runtime.evaluate", expression=expression, returnByValue=True,
+                    userGesture=True)["result"].get("value")
+
+    try:
+        if action == "goto":
+            url = request["url"]
+            parsed = urlsplit(url)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None:
+                raise ValueError("expected an HTTP(S) URL without credentials")
+            call("Page.enable")
+            page = call("Page.navigate", url=url)
+            if page.get("errorText"):
+                raise RuntimeError("navigation failed")
+            if "loaderId" in page:
+                while True:
+                    frame = call("Page.getFrameTree")["frameTree"]["frame"]
+                    if frame.get("loaderId") == page["loaderId"] and evaluate("document.readyState") != "loading":
+                        break
+                    time.sleep(.1)
+            value = evaluate("location.href")
+        elif action == "screenshot":
+            sys.stdout.buffer.write(base64.b64decode(call("Page.captureScreenshot", format="png")["data"], validate=True))
+            return
+        elif action == "snapshot":
+            value = evaluate("""({url:location.href,title:document.title,
+              text:document.body.innerText.slice(0,32768),
+              controls:[...document.querySelectorAll('a,button,input,select,textarea,[role=button]')]
+                .slice(0,200).map(e=>({tag:e.tagName,id:e.id.slice(0,100),
+                  name:(e.getAttribute('aria-label')||e.innerText||e.placeholder||'').slice(0,160)}))})""")
+        else:
+            selector = json.dumps(request["selector"])
+            # Resolve a unique element in the page, passing user strings as JSON literals.
+            operation = {
+                "click": "e.click(); return true",
+                "text": "return e.innerText.slice(0,65536)",
+                "fill": """if (!['INPUT','TEXTAREA'].includes(e.tagName) || e.disabled || e.readOnly)
+                            throw Error(); e.focus(); e.value = """ + json.dumps(request.get("value", "")) + """;
+                            e.dispatchEvent(new Event('input',{bubbles:true}));
+                            e.dispatchEvent(new Event('change',{bubbles:true})); return true""",
+            }[action]
+            value = evaluate(f"""(()=>{{const list=document.querySelectorAll({selector});
+              if(list.length!==1) throw Error(); const e=list[0]; {operation} }})()""")
+        print(json.dumps({"result": value}))
+    finally:
+        ws.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="action", required=True)
@@ -331,6 +437,7 @@ def main():
         modes.add_parser(name).add_argument("text")
     modes.add_parser("screenshot").add_argument("--region", nargs=4, type=int)
     modes.add_parser("launch").add_argument("app", choices=sorted(APPLICATIONS))
+    modes.add_parser("browser").add_argument("request", type=json.loads)
     modes.add_parser("key").add_argument("chord")
     for name in ("type", "write"):
         modes.add_parser(name).add_argument("text")
@@ -357,6 +464,8 @@ def main():
         take_screenshot(args.region)
     elif args.action == "launch":
         request_application(args.app)
+    elif args.action == "browser":
+        browser_action(args.request)
     elif args.action in {"key", "type", "write", "click", "double", "move", "drag", "scroll"}:
         send_input(args)
     elif args.action == "stop":

@@ -254,6 +254,10 @@ function sandboxActions(box) {
   actions.append(button("执行日志", () => executionLog(box)));
   if (box.state === "running") {
     actions.append(button("终端", () => terminal(box)), button("文件", () => files(box)));
+    if (["local-gvisor","local-runc-dev"].includes(box.profile) && capable(box,"commands")) {
+      actions.append(button("服务预览", () => previewServices(box)));
+    }
+    actions.append(button("任务时间轴", () => timeline(box.id)));
     if (capable(box, "rootfs_snapshot")) actions.append(button("拍快照", () => capture(box)));
     if (capable(box, "pause")) actions.append(button("暂停", () => changeBox(box, "pause")));
   }
@@ -261,6 +265,48 @@ function sandboxActions(box) {
   if (box.cleanup !== "complete" && box.state !== "stopping")
     actions.append(button("终止", () => changeBox(box, "terminate"), "danger"));
   return actions;
+}
+
+async function previewServices(box) {
+  const response = await post(boxPath(box.id)+"/preview",{action:"ports"});
+  check(response.kind === "ports" && Array.isArray(response.ports),"当前 Agent 未提供服务预览。");
+  const names = {3000:"Web",5173:"Vite",8000:"HTTP",8080:"HTTP",8888:"Jupyter"};
+  const rows = response.ports.map(port => {
+    check(Number.isInteger(port) && port >= 1024 && port <= 65535, "端口无效。");
+    const command = "goldenhoop preview "+uuid(box.id)+" --port "+port+" --seconds 600";
+    return [names[port] || "TCP",String(port),element("code",command),
+      button("复制命令",async () => {await navigator.clipboard.writeText(command);notice("已复制");})];
+  });
+  openPanel("工作区服务",element("small","在连接该实例的客户端运行命令，打开返回的本机地址。链接有效期 10 分钟，按 Ctrl+C 撤销。"),
+    table(["常用服务","监听端口","预览命令","操作"],rows,"未发现工作负载用户的监听端口。"));
+}
+
+async function timeline(sandbox) {
+  const items = [];
+  let after = 0, through;
+  do {
+    const params = new URLSearchParams({after,limit:500});
+    if (through != null) params.set("through",through);
+    const page = await request("v1/audit?"+params);
+    through ??= page.through_sequence;
+    check(through === page.through_sequence && (page.next_after == null || page.next_after > after),
+      "审计游标无效。");
+    for (const e of page.items) {
+      if (e.sandbox_id === sandbox || e.target_id === sandbox) items.push(e);
+    }
+    after = page.next_after;
+  } while (after != null);
+  const log = element("div");
+  const exportTrace = button("保存时间轴",() => {
+    const link = element("a");
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(items,null,2)],{type:"application/json"}));
+    link.download = "events-"+sandbox+".json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href),30000);
+  });
+  log.append(table(["时间","操作","阶段","HTTP","详情"],items.map(e =>
+    [date(e.timestamp),e.action,e.phase,String(e.http_status ?? "—"),element("code",e.target_id || "—")])));
+  openPanel("任务时间轴 · "+short(sandbox),exportTrace,log);
 }
 
 function executionLog(box) {
@@ -293,7 +339,11 @@ async function overview() {
     card("根分区可用空间",bytes(resources.available_disk_bytes))),
     group("row",element("h2","当前沙箱"),element("small","资源数据来自 API 进程可见的系统")),
     sandboxTable(live.slice(0,8)),
-    element("h2","运行时"), runtimeTable()];
+    element("h2","运行时"), runtimeTable(),
+    element("h2","启动与恢复耗时"),
+    table(["运行时","操作","成功样本","P50","P95"], (resources.startup_samples || []).map(s =>
+      [s.profile,s.operation === "create" ? "创建" : "快照恢复",String(s.count),s.p50_ms+" ms",s.p95_ms+" ms"]),
+      "尚无已完成的启动样本。")];
 }
 
 function runtimeTable() {
@@ -516,7 +566,8 @@ async function desktops() {
   return [table(["工作区","沙箱","代次","状态","操作"],items.map(d => [
     identifier(d.workspace_id),identifier(d.sandbox_id),String(d.generation),badge(d.phase),
     group("actions",...(controls[d.phase] || []).map(([name,action]) =>
-      button(name,() => desktopAction(d,action),action === "discard" ? "danger" : "")),detail("详情",d))
+      button(name,() => desktopAction(d,action),action === "discard" ? "danger" : "")),
+      button("任务时间轴",() => timeline(d.sandbox_id)),detail("详情",d))
   ]),"暂无已登记的桌面。桌面需要启用 Firecracker 和已验证的桌面镜像。")];
 }
 
@@ -528,19 +579,37 @@ async function capture(box) {
   await complete("根文件系统快照已就绪 · " + snapshot.id);
 }
 
-async function clone(snapshot) {
+async function clone(snapshot, count=1, replay=key()) {
   const original = await request(boxPath(snapshot.source_sandbox_id));
   const target = {profile:original.profile, image:original.image, resources:original.resources, ttl_seconds:600};
-  const result = await post("v1/snapshots/" + uuid(snapshot.id) + "/restore",{target});
-  await operation(result.operation);
-  await complete("独立根磁盘沙箱已启动 · " + result.sandbox.id);
+  const jobs = await Promise.allSettled(Array.from({length:count}, async (_,i) => {
+    const result = await post("v1/snapshots/" + uuid(snapshot.id) + "/restore",{target},replay+"-"+i);
+    await operation(result.operation);
+    const box = await request(boxPath(result.sandbox.id));
+    check(box.id !== original.id && box.state === "running", "分支尚未就绪 · "+box.id);
+    return box.id;
+  }));
+  const ids = jobs.filter(j => j.status === "fulfilled").map(j => j.value);
+  const failures = jobs.filter(j => j.status === "rejected").map(j => j.reason.message);
+  check(!failures.length,"已就绪 "+ids.join(", ")+" · "+failures.join(" · ")+"。保留原参数重试。");
+  await complete("独立根磁盘沙箱已启动 · " + ids.join(", "));
+}
+
+function branches(snapshot) {
+  const count = field("独立分支数","2","number",{min:1,max:16});
+  const replay = key();
+  openPanel("并行分叉",form([count,element("small","每个分支从同一磁盘独立启动，有效期 10 分钟。")],"创建分支",async () => {
+    count.input.readOnly = true;
+    await clone(snapshot, count.input.valueAsNumber, replay);
+  }));
 }
 
 async function snapshots() {
   const items = await collection("v1/snapshots");
   return [table(["快照","源沙箱","类型","状态","操作"],items.map(s => {
     const actions = group("actions",detail("详情",s));
-    if (s.state === "ready" && s.kind === "rootfs") actions.append(button("克隆沙箱",() => clone(s)));
+    if (s.state === "ready" && s.kind === "rootfs") actions.append(button("克隆沙箱",() => clone(s)),
+      button("并行分叉",() => branches(s)));
     if (s.state === "ready") actions.append(button("删除",async () => {
       if (!confirm("删除快照 " + s.id + "？")) return;
       await operation(await remove("v1/snapshots/" + uuid(s.id)));
@@ -594,7 +663,16 @@ async function templates() {
   for (const box of await collection("v1/sandboxes")) {
     if (box.image) images.set(box.profile + ":" + box.image,box);
   }
-  return [group("row",element("h2","模板目录"),start),table(["模板","当前版本","状态","操作"],rows),
+  const catalog = [["python","Python · pip · uv"],["nodejs","Node.js · npm · pnpm"],["rust","Rust · Cargo"],
+    ["browser","Chromium · Playwright"],["office","LibreOffice · PDF"],["ai-coding","Git · Node.js · Python · 编译工具"],
+    ["data-analysis","Jupyter · Pandas · NumPy"],["vscode","code-server"]];
+  const prepared = catalog.map(([name,description]) => [name,description,
+    element("code","goldenhoop catalog build "+name),button("使用模板",() =>
+      createSandbox({profile:"local-gvisor", image:"goldenhoop-env/"+name+":1"}))]);
+  prepared.push(["desktop","XFCE · Chromium · Firefox","安装向导 1",button("创建云电脑",newDesktop)]);
+  return [element("h2","官方环境模板"),element("small","请先在执行主机准备对应镜像。Docker 模板使用本机 gVisor，桌面使用本机 Firecracker。"),
+    table(["模板","环境","主机准备方式","操作"],prepared),
+    group("row",element("h2","模板目录"),start),table(["模板","当前版本","状态","操作"],rows),
     element("h2","使用过的镜像"),table(["运行时","镜像","操作"],[...images.values()].map(box =>
       [box.profile,element("code",box.image),button("再次使用",() => createSandbox(box))]))];
 }
@@ -604,11 +682,13 @@ function newPool() {
   const idle = field("最大预热实例数", "2", "number",{min:1,max:8});
   const minimum = field("最低预热实例数", "1", "number",{min:1,max:8});
   const replay = key();
-  openPanel("创建预热池",form([image,minimum,idle,element("small","每分钟内领取一个沙箱，目标预热数增加一个，最多达到上限。")],"创建",async () => {
+  const forecast = select("需求预测",[["1m","最近一分钟领取数"],["5m","近一分钟和五分钟均值取较大值"]]);
+  openPanel("创建预热池",form([image,minimum,idle,forecast],"创建",async () => {
     check(+minimum.input.value <= +idle.input.value, "最低预热数不能超过上限。");
     const template = {profile:"kubernetes-gvisor",image:image.input.value.trim(),ttl_seconds:900,
       metadata:{"goldenhoop.pool.min_idle": minimum.input.value},
       resources:{cpu_millis:250,memory_bytes:402653184,pids:256},required_capabilities:["commands","files"]};
+    if (forecast.input.value === "5m") template.metadata["goldenhoop.pool.forecast"] = "5m";
     const pool = await post("v1/sandbox-pools",{template,idle_replicas:idle.input.valueAsNumber,
       min_remaining_seconds:120},replay);
     await complete("已提交预热池 · " + pool.id);
@@ -625,7 +705,7 @@ function nodeMemory(value) {
 }
 
 async function cluster() {
-  const [pools, nodes] = await Promise.all([collection("v1/sandbox-pools"), request("v1/nodes")]);
+  const [pools, nodes, boxes] = await Promise.all([collection("v1/sandbox-pools"), request("v1/nodes"),collection("v1/sandboxes")]);
   const enabled = profile("kubernetes-gvisor")?.capabilities.includes("warm_pool");
   const rows = pools.map(pool => {
     const path = "v1/sandbox-pools/" + uuid(pool.id);
@@ -645,13 +725,50 @@ async function cluster() {
     return [identifier(pool.id),String(pool.spec.idle_replicas),String(pool.ready),String(pool.starting),
       String(pool.collecting),String(pool.claimed),actions];
   });
-  const inventory = nodes.enabled ? table(["节点","状态","可调度 CPU","内存","GPU","KVM 设备","运行时处理器"],
+  const inventory = nodes.enabled ? table(["节点","状态","可调度 CPU","内存","GPU","KVM 设备","运行时处理器","空闲等级","资源压力"],
     nodes.items.map(n => [n.name,badge(n.ready ? (n.cordoned ? "已封锁" : "ready") : "unavailable"),
-      n.cpu,nodeMemory(n.memory),n.gpus,n.kvm,n.handlers.join(", ") || "未上报"])) :
+      n.cpu,nodeMemory(n.memory),n.gpus,n.kvm,n.handlers.join(", ") || "未上报",n.capacity_tier || "未测量",
+      n.pressure?.join(", ") || "—"])) :
     group("box empty","当前实例未配置节点观察凭据。");
-  return [element("h2","节点可分配资源"),inventory,element("h2","运行时与调度位置"),runtimeTable(),
+  const samples = nodes.items.filter(n => n.ready && !n.cordoned && !n.pressure?.length &&
+    n.estimate?.cpu_millis === 1000 && n.estimate.memory_mib === 1024 && n.capacity_tier !== "unknown");
+  const slots = samples.reduce((total,n) => total+n.estimate.slots,0);
+  const active = boxes.filter(b => b.profile.startsWith("kubernetes-") && b.cleanup !== "complete");
+  const card = (title,value) => group("card",element("small",title),element("strong",value));
+  return [group("cards",card("运行中",active.filter(b => b.state==="running").length),
+    card("等待与启动",active.filter(b => ["pending","starting"].includes(b.state)).length),
+    card("预热就绪",pools.reduce((total,p) => total+p.ready,0)),
+    card("预计余量 · 1 CPU / 1 GiB",samples.length ? slots : "—")),
+    element("small","余量按两分钟内的资源样本估算，覆盖 "+samples.length+" 个可调度节点。"),
+    element("h2","节点可分配资源"),inventory,element("h2","运行时与调度位置"),runtimeTable(),
     group("row",element("h2","预热池"),enabled ? button("新建预热池",newPool) : null),
     table(["资源池","上限","就绪","启动","回收","累计领取","操作"],rows)];
+}
+
+function evaluation() {
+  const upload = field("打开评测目录中的 report.json","","file",{accept:".json,application/json"});
+  const view = group("");
+  const load = form([upload],"查看结果",async () => {
+    const file = upload.input.files[0];
+    check(file && file.size <= 32*1024*1024,"请选择 32 MiB 以内的报告。");
+    const report = JSON.parse(await file.text());
+    check(Array.isArray(report.trials) && report.trials.length > 0 && report.trials.length <= 256 &&
+      report.total === report.trials.length && report.trials.every(t => typeof t.success === "boolean" &&
+        (t.steps == null || Array.isArray(t.steps) && t.steps.length <= 512)), "评测报告格式无效。");
+    const passed = report.trials.filter(t => t.success && t.cleanup_complete).length;
+    view.replaceChildren(element("h2",report.task+" · "+passed+"/"+report.total+" 通过"),
+      table(["Agent","模型","提示词版本","结果","耗时","操作数","回收","轨迹"],report.trials.map(t => [
+        t.agent,t.model || "—",String(t.variant+1),badge(t.success && t.cleanup_complete ? "succeeded":"failed"),
+        t.elapsed_ms == null ? "—" : t.elapsed_ms+" ms",String(t.operations ?? "—"),
+        badge(t.cleanup_complete ? "complete":"unknown"),button("查看",() =>
+          openPanel(t.directory,element("p",t.error || t.setup_error || t.cleanup_error || t.sha256 || ""),
+            table(["步骤","工具","相对时间","结果"],(t.steps || []).map(s => [
+              String(s.step),s.tool,s.elapsed_ms+" ms",badge(s.ok ? "succeeded":"failed")]))))
+      ])));
+  });
+  return [group("box",element("h2","运行评测"),
+    element("code","goldenhoop eval task.yaml --agent ./adapter --repeat 3 --output results"),
+    element("small","报告仅在当前浏览器中读取。"),load),view];
 }
 
 function keys() {
@@ -711,7 +828,11 @@ function settings() {
   return [group("box",element("h2","当前连接"),
     ...[["API",root.href],["安装 ID",health.installation_id],["服务版本",health.version],
       ["Worker",health.worker_ready ? "就绪" : "等待注册"]].map(([label,value]) => group("row",label,element("code",value)))),
-    group("box",element("h2","本次会话"),seconds.label)];
+    group("box",element("h2","本次会话"),seconds.label),
+    group("box",element("h2","MCP 客户端"),
+      element("small","在客户端设置 GOLDENHOOP_API_TOKEN。可在 API 密钥中限定权限和有效期。"),
+      element("pre",JSON.stringify({mcpServers:{goldenhoop:{command:"goldenhoop",args:["--endpoint",root.href,"mcp"]}}},null,2)),
+      element("code","goldenhoop mcp --check  ·  goldenhoop mcp --clients"))];
 }
 
 const views = {
@@ -727,7 +848,7 @@ const views = {
     draw();
     return [search.label,area];
   },
-  workspaces:desktops, snapshots, templates, cluster, keys, audit, settings
+  workspaces:desktops, snapshots, templates, cluster, evaluation, keys, audit, settings
 };
 let intervalSeconds = 0;
 let timer;

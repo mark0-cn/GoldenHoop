@@ -1202,6 +1202,7 @@ impl Intent {
             },
             spec: Some(PodSpec {
                 runtime_class_name: Some(spec.runtime_class.clone()),
+                affinity: Some(crate::scheduling::pod_affinity()),
                 node_selector: self.nvidia_pool.then(|| {
                     BTreeMap::from([(NVIDIA_POOL_LABEL.into(), NVIDIA_POOL_VALUE.into())])
                 }),

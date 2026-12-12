@@ -167,6 +167,7 @@ fn permission(pattern: &str, method: &Method) -> Option<KeyPermission> {
         return Some(KeyPermission::Network);
     }
     if pattern.contains("/commands")
+        || pattern.ends_with("/preview")
         || pattern.contains("/executions/")
         || pattern.contains("/sessions")
         || pattern.contains("/code-contexts")

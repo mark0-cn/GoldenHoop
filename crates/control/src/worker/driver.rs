@@ -36,6 +36,16 @@ pub struct RuntimeSetup {
 
 #[async_trait]
 pub(super) trait DesktopBackend: Send + Sync {
+    async fn connect_proxy(
+        &self,
+        _handle: &RuntimeHandle,
+    ) -> Result<Box<dyn crate::desktop_relay::DesktopIo>, ApiError> {
+        Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "desktop proxy unavailable",
+        ))
+    }
+
     async fn connect_desktop(
         &self,
         handle: &RuntimeHandle,
@@ -45,6 +55,13 @@ pub(super) trait DesktopBackend: Send + Sync {
 #[cfg(target_os = "linux")]
 #[async_trait]
 impl DesktopBackend for goldenhoop_firecracker::lifecycle::FirecrackerDriver {
+    async fn connect_proxy(
+        &self,
+        handle: &RuntimeHandle,
+    ) -> Result<Box<dyn crate::desktop_relay::DesktopIo>, ApiError> {
+        Ok(Box::new(self.open_desktop_proxy(handle).await?))
+    }
+
     async fn connect_desktop(
         &self,
         handle: &RuntimeHandle,

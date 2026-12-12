@@ -18,6 +18,15 @@ pub(super) fn routes() -> Router {
             get(|| async { asset("application/javascript; charset=utf-8", JS) }),
         )
         .route(
+            "/v1/workspaces/{id}/desktop/{generation}/recorder.js",
+            get(|| async {
+                asset(
+                    "application/javascript; charset=utf-8",
+                    include_str!("recorder.js"),
+                )
+            }),
+        )
+        .route(
             "/v1/workspaces/{id}/desktop/{generation}/viewer.css",
             get(|| async { asset("text/css; charset=utf-8", CSS) }),
         )
@@ -161,7 +170,7 @@ pub(super) fn asset(media_type: &'static str, body: &'static str) -> Response {
         HeaderValue::from_static("nosniff"),
     );
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"));
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"));
     response
 }
 
@@ -169,11 +178,17 @@ const HTML: &str = r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Desktop · GoldenHoop</title><link rel="stylesheet" href="viewer.css">
 <script type="module" src="viewer.js"></script></head><body>
-<header><strong>GoldenHoop Desktop</strong><span role="status" id="status">Connecting…</span></header>
+<header><strong>GoldenHoop Desktop</strong><span role="status" id="status">Connecting…</span>
+<button id="record" disabled>开始录像</button><button id="privacy" hidden>遮挡画面</button>
+<button id="replay" hidden>回放</button><small id="recordStatus"></small></header>
+<dialog id="movie"><video controls playsinline></video><div id="timeline"></div>
+<a id="saveMovie">保存录像</a> · <a id="saveEvents">保存时间轴</a>
+<button id="erase">删除</button><button id="closeMovie">关闭</button></dialog>
 <main id="screen" aria-label="Remote desktop"></main>
 <noscript>Enable JavaScript to connect to the desktop.</noscript></body></html>"#;
 
 const CSS: &str = r#"*{box-sizing:border-box}body{margin:0;height:100dvh;display:flex;flex-direction:column;background:#172a25;color:#f5f4ed;font:16px system-ui,sans-serif}
+button{border:0;border-radius:6px;padding:.45rem .8rem;cursor:pointer}button:disabled{cursor:default}dialog{width:min(95vw,1100px);border:0;border-radius:10px}video{display:block;width:100%;max-height:65vh;background:#111}#timeline{max-height:12vh;overflow:auto;margin-block:.7rem}dialog button{margin:.2rem}dialog::backdrop{background:#0009}
 header{padding:.65rem 1rem;display:flex;flex-wrap:wrap;align-items:center;gap:1rem;background:#203830}#status{font-size:.875rem}#screen{flex:1;min-height:0;overflow:hidden}"#;
 
 const JS: &str = r#"const status = document.getElementById('status');
@@ -193,7 +208,11 @@ async function attach() {
     socket.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const rfb = new RFB(document.getElementById('screen'), socket.href);
     rfb.scaleViewport = true;
-    rfb.addEventListener('connect', () => { status.textContent = 'Connected'; });
+    rfb.addEventListener('connect', async () => {
+        status.textContent = 'Connected';
+        try { (await import('./recorder.js')).setup(rfb); }
+        catch { document.getElementById('recordStatus').textContent = '录像功能不可用'; }
+    });
     rfb.addEventListener('disconnect', () => { status.textContent = 'Disconnected. Open a new desktop link to reconnect.'; });
     rfb.addEventListener('securityfailure', () => { status.textContent = 'The desktop rejected the connection.'; });
     window.addEventListener('pagehide', () => rfb.disconnect(), {once:true});

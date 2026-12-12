@@ -7,6 +7,8 @@
 
 ## Getting started
 
+The [Agent workspaces guide](agent-workspaces.md) covers MCP, TypeScript, desktop networking, previews, evaluation and capacity planning.
+
 Open `/console/` on the API origin to connect with your installation token.
 The console includes files, terminal sessions, desktop workspaces and snapshots.
 For a prepared cluster, see the [Helm chart](helm.md).

@@ -2,6 +2,8 @@
 
 [简体中文](interactive-installation.zh-CN.md)
 
+If your installer offers **12 · Agent tools**, open it for MCP setup, image builds, offline import and desktop network grants. See [Agent workspaces](agent-workspaces.md).
+
 Run the installer on a Linux x86-64 host. If you already have a service URL and token, you can connect from Windows or another client. See the [client guide](clients.md).
 
 <a name="start-installer"></a>

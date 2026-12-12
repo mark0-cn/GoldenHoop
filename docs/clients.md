@@ -2,6 +2,8 @@
 
 [简体中文](clients.zh-CN.md)
 
+For the Node.js client, MCP integration, browser control, service previews and snapshot branches, see [Agent workspaces](agent-workspaces.md).
+
 To run a command from your application, you need the **API URL**, a **bearer token** allowed to create sandboxes and execute commands, and a **profile and workload image** your operator supports. Docker and the Linux x86-64 server run on the execution host. Your Rust or Python client can run on Windows, macOS or Linux, including ARM64, without Docker or a copy of the GoldenHoop repository. If you need to start the service yourself, use the [local quickstart](quickstart.md#start-local-service).
 
 ## Check the connection and choose a profile

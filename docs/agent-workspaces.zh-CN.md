@@ -1,0 +1,120 @@
+# Agent 工作区
+
+[English](agent-workspaces.md)
+
+以下入口要求服务、CLI、Agent 和 SDK 都来自包含这些功能的同一版本。先按[接入指南](clients.zh-CN.md)配置 `GOLDENHOOP_ENDPOINT` 和 `GOLDENHOOP_API_TOKEN`。本机 Docker 指执行主机，Windows 可以作为客户端。
+
+## 接入 MCP
+
+在客户端安装同版 `goldenhoop`，让 MCP 客户端进程继承令牌。运行以下命令，第一条输出可导入的配置，第二条访问当前 API 并列出工具。
+
+```bash
+goldenhoop mcp --config
+goldenhoop mcp --check
+goldenhoop mcp --clients
+```
+
+`goldenhoop mcp` 使用标准输入输出。每个客户端启动一个进程。客户端列表只显示当前操作系统用户在本机登记的连接。安装向导 **12 → 1 至 4** 也提供这些入口和限时密钥。通过 sudo 运行时，列表属于 root。限定到已有沙箱的密钥适合文件与执行工具。创建新沙箱需要覆盖整个实例的相应权限。
+
+先调用 `profiles`，再按需调用 `sandbox_create`、`sandbox_exec`、`file_write`、`file_read` 和 `sandbox_destroy`。每次新操作分配独立的 `key`，请求结果不明时用相同参数和原键重试。桌面工具使用固定的 `workspace_id`。
+
+## 准备环境模板
+
+在 Linux Docker 执行主机运行向导 **12 → 5**，或执行以下命令。模板使用 `local-gvisor`，镜像必须已在目标 Docker 引擎中。构建会运行模板自检。
+
+```bash
+goldenhoop catalog list
+goldenhoop catalog build python
+goldenhoop catalog export python python.tar
+```
+
+可选模板有 `python`、`nodejs`、`rust`、`browser`、`office`、`ai-coding`、`data-analysis` 和 `vscode`。浏览器模板可在 Playwright 启动参数中指定 `executable_path="/usr/bin/chromium"`。可休眠的 `desktop` 由安装向导 **1** 单独部署。
+
+在离线主机选择 **12 → 6**，用可信渠道取得导出时打印的归档 SHA-256 和完整镜像 ID。也可以运行 `goldenhoop catalog import python python.tar "$ARCHIVE_SHA256" "$IMAGE_ID"`。使用 `goldenhoop catalog build python --context ./custom` 从自有 Dockerfile 构建，会更新本机同名标签。需要固定内容时用构建输出的镜像 ID。
+
+在控制台“镜像与模板”选择环境，或在应用中用 Python 的 `CreateSandbox.from_template("python")`、Rust 的 `goldenhoop_client::environment("python")?`、TypeScript 的 `environment("python")` 创建请求。
+
+## 桌面联网和浏览器
+
+桌面默认离线。在本机向导 **12 → 7** 输入活动工作区 ID，选择完全离线、指定域名、指定内网服务或代理。每个目标填写一个精确的 `域名=IPv4:端口`，私网模式只接受 RFC 1918 地址。代理使用 CONNECT，HTTPS 代理还需要证书域名。授权会替换该工作区原有目标，恢复桌面后需要重新授权。
+
+```bash
+sudo goldenhoop-desktop network "$WORKSPACE" --allow "reports.internal=10.20.0.5:443" --private
+sudo goldenhoop-desktop network "$WORKSPACE" --offline
+```
+
+上面第二条撤销授权。Worker 每秒重新读取授权文件，日志中的 `desktop_egress` 记录目标和连接结果。Chromium、Firefox 使用虚机内的 SOCKS5 代理，其他应用需显式配置 `socks5h://127.0.0.1:1080`。宿主机按名称匹配后连接固定 IP 和端口。该授权允许 TCP 字节流，同 IP 的站点和 URL 路径需要由上游代理进一步约束。
+
+```python
+from goldenhoop import Desktop
+
+with Desktop.connect(workspace_id, auto_resume=True) as desktop:
+    browser = desktop.browser()
+    browser.goto("https://reports.internal/")
+    browser.fill("#query", "sales")
+    browser.click("#search")
+    print(browser.text("#result"))
+    browser.screenshot("report.png")
+```
+
+例子假设目标已为当前代次授权且网页具有对应元素。Rust 的 `desktop.browser()` 和 TypeScript 的 `desktop.browser()` 提供相同的异步操作。选择器必须唯一。通过 `snapshot()` 获取页面摘要。CDP 只在虚机内通信。
+
+## 预览、回放和分叉
+
+- 在本机 Docker 沙箱内启动一个服务。控制台选择“服务预览”，或运行 `goldenhoop preview "$SANDBOX"` 查看工作负载用户监听的端口。执行 `goldenhoop preview "$SANDBOX" --port 5173 --seconds 600` 后，在同一台客户端的 Edge 或 Chrome 打开输出的随机 localhost 地址。支持 HTTP 和 WebSocket。按 Ctrl+C 撤销。沙箱终止、权限失效或链接过期会关闭通道。
+- 连接桌面后点击“开始录像”。点击“遮挡画面”可暂时录制黑屏。停止后可在时间轴上跳转、保存 WebM 和事件 JSON 或删除。每段上限约 10 分钟或 128 MiB。回放保留在当前页面 15 分钟，关闭页面即清除。下载的文件由用户管理。“任务时间轴”读取实例审计记录，需要审计权限。
+- 对已就绪的根文件系统快照执行 `goldenhoop fork "$SNAPSHOT" --count 3 --key experiment-17`。每个分支独立启动，有效期 600 秒。中断后保留原键重试，逐个检查分支 ID 和失败信息。用 `goldenhoop delete ID` 回收无需保留的分支。三个 SDK 的 `client.fork(snapshot, target, key)` 每次返回一个运行中的分支。内存快照仍只允许一次接续。
+
+## TypeScript
+
+在源码的 `sdk/typescript` 目录用 Node.js 22 或更高版本运行 `npm ci`、`npm test`、`npm pack`。在应用目录用 `npm install` 安装生成的 tgz。
+
+```ts
+import { Client, environment } from "@goldenhoop/client";
+import { randomUUID } from "node:crypto";
+
+const client = new Client(process.env.GOLDENHOOP_ENDPOINT!, process.env.GOLDENHOOP_API_TOKEN!);
+const box = await client.create(environment("python"), randomUUID());
+try {
+  const result = await client.run(box.id, {argv:["python3","--version"]});
+  if (result.execution.state !== "succeeded") throw Error("Python failed");
+  console.log(result.stdout.toString());
+} finally {
+  await client.terminate(box.id, randomUUID());
+}
+```
+
+## 批量评测
+
+创建一个 `task.yaml`。每个模型、提示词和重复次数都会分配独立环境。
+
+```yaml
+name: total
+task: 计算 6 × 7 并把纯数字写入 total.txt
+template: python
+timeout: 120
+variants:
+  - {model: baseline, prompt: 请检查结果}
+  - {model: candidate, prompt: 直接计算}
+verify:
+  file_exists: total.txt
+  expected_total: 42
+```
+
+```bash
+goldenhoop eval task.yaml --agent ./adapter --repeat 2 --output results
+```
+
+`--agent` 可以重复指定，指向可信的客户端可执行文件。它从标准输入读取首行 JSON，包含任务、模型、提示词、ID 和工具清单。每次写一行工具请求并刷新，读取一行回复。例子中的参考解可发送 `{"name":"file_write","arguments":{"path":"total.txt","text":"42"}}`，收到成功回复后发送 `{"done":true}` 并以 0 退出。适配器自行连接模型。每次最多 512 次调用。
+
+最终校验支持 `text_equals`、`sha256` 和 `expected_total`。对于 XLSX，验证首张表的缓存数值，可用 `cell: B12` 指定单元格，默认读取最后一个数值单元格。每次运行保存结果文件、轨迹与回收状态。用控制台“Agent 评测”打开 `results/report.json`，核对通过率、耗时、工具调用数和失败原因。
+
+## 集群容量
+
+```bash
+goldenhoop capacity --context production --selector pool=agents
+```
+
+需要 kubectl、节点读取权限及 Metrics API。默认按 1 CPU 和 1 GiB 估算空闲槽位，使用 `--cpu-millis` 和 `--memory-mib` 调整。确认节点范围后加 `--apply` 写入调度偏好标签，要求节点更新权限。采样命令每次执行一次。控制台只汇总两分钟内的默认规格样本，调度偏好保留至下一次更新。Kubernetes 继续检查资源请求、硬件条件、污点与封锁状态。维护节点使用原有的 cordon 操作。
+
+创建预热池时可选择五分钟预测，取最近一分钟领取数与五分钟每分钟均值向上取整后的较大值，受池上限约束。运行概览从最多 512 个成功操作样本统计创建与快照恢复耗时。

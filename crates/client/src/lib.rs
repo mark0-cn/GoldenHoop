@@ -76,7 +76,7 @@ mod isolated;
 mod pools;
 mod security;
 pub use credentials::CredentialCa;
-pub use desktop::{Desktop, DesktopOptions, DesktopSize, DesktopViewerLink};
+pub use desktop::{Browser, Desktop, DesktopOptions, DesktopSize, DesktopViewerLink};
 pub use goldenhoop_credentials::{
     BindingSpec, CredentialBinding, CredentialState, Injection, Scheme, Secret, SecretSource,
     SubstituteAt, Substitution, WriteCredential,
@@ -104,6 +104,28 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Build a local gVisor request for an operator-prepared catalog image.
+/// Use Desktop::create for the installation's native desktop template.
+pub fn environment(name: &str) -> Result<CreateSandbox> {
+    if !matches!(
+        name,
+        "python"
+            | "nodejs"
+            | "rust"
+            | "browser"
+            | "office"
+            | "ai-coding"
+            | "data-analysis"
+            | "vscode"
+    ) {
+        return Err(Error::Protocol("unknown Docker catalog template"));
+    }
+    Ok(CreateSandbox::new(
+        "local-gvisor",
+        format!("goldenhoop-env/{name}:1"),
+    ))
+}
 /// Failures reported by the service or while sending, validating, or observing a request.
 #[derive(Debug)]
 pub enum Error {
@@ -331,6 +353,27 @@ impl Client {
     /// Use the selected profile's name in [`CreateSandbox`].
     pub async fn profiles(&self) -> Result<Vec<RuntimeProfile>> {
         self.get("v1/profiles").await
+    }
+
+    /// Exchange one authorized frame with a sandbox-local service. Do not
+    /// replay an ambiguous write. Close the connection and reconnect instead.
+    pub async fn preview(
+        &self,
+        sandbox: Uuid,
+        request: &PreviewRequest,
+    ) -> Result<PreviewResponse> {
+        let body = serde_json::to_value(request)
+            .map_err(|_| Error::Protocol("invalid preview request"))?;
+        Self::json(
+            self.send(
+                Method::POST,
+                &format!("v1/sandboxes/{sandbox}/preview"),
+                Some(body),
+                None,
+            )
+            .await?,
+        )
+        .await
     }
 
     /// Read the sandbox and generation currently bound to a workspace desktop.

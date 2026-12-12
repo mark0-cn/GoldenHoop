@@ -110,11 +110,22 @@ jobs:
       - name: Test deployment gate decisions
         if: github.event_name == 'pull_request' && steps.scope.outputs.pages == 'true'
         run: python3 -B tests/test_pages_gate.py
+      - name: Compile and test the TypeScript SDK
+        if: steps.scope.outputs.typescript == 'true'
+        working-directory: sdk/typescript
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
       - name: Check test routing and SDK examples before starting the runtime matrix
         if: steps.scope.outputs.checks_required == 'true'
         run: |
           python3 -B tests/test_ci_plan.py
           python3 -B scripts/sync_docs.py --check
+      - name: Preflight the upgrade projection before scheduling VM jobs
+        if: steps.scope.outputs.profile == 'audit'
+        run: |
+          python3 -B tests/installer_upgrade_inputs.py project "$GITHUB_SHA" "$RUNNER_TEMP/upgrade-projection"
+          python3 -B tests/test_release_pipeline.py
       - name: Build and check the proposed site
         if: steps.scope.outputs.pages == 'true'
         run: bash scripts/build_checked_pages.sh
@@ -133,7 +144,7 @@ jobs:
           chmod +x "$lint"
           "$lint" -shellcheck= -pyflakes=
       - name: Review changed dependencies
-        if: github.event_name == 'pull_request' && steps.scope.outputs.suite != 'docs'
+        if: github.event_name == 'pull_request' && (steps.scope.outputs.suite != 'docs' || steps.scope.outputs.typescript == 'true')
         uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4
         with:
           fail-on-severity: high

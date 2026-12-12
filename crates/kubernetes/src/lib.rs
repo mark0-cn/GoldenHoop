@@ -25,6 +25,7 @@ mod node_vm;
 mod operator;
 mod rbac;
 mod reservation;
+mod scheduling;
 mod supervisor;
 mod volume;
 
