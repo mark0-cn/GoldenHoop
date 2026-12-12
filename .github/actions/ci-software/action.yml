@@ -38,6 +38,13 @@ runs:
       if: ${{ inputs.variant == 'ci-python' }}
       run: python -m pip install ./sdk/python
       shell: bash
+    - name: Verify the TypeScript package in scheduled and release acceptance
+      if: inputs.variant == 'ci-python' && github.event_name != 'pull_request'
+      shell: bash
+      working-directory: sdk/typescript
+      run: |
+        npm ci --ignore-scripts --no-audit --no-fund
+        npm test
     - name: Test the Python SDK and, for shared changes, the stage verifiers
       if: ${{ inputs.variant == 'ci-python' }}
       env:

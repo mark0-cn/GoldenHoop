@@ -5,7 +5,7 @@ inputs:
     description: build or restore
     required: true
   family:
-    description: network or gvisor
+    description: network, languages or gvisor
     required: true
   source-tools:
     description: Include the gVisor tools needed by source-based tests
@@ -38,7 +38,7 @@ runs:
       run: |
         set -euo pipefail
         [[ "$GITHUB_SHA" == "$(git rev-parse HEAD)" ]]
-        case "$FAMILY:$SOURCE_TOOLS" in network:false|gvisor:true|gvisor:false) ;; *) exit 2 ;; esac
+        case "$FAMILY:$SOURCE_TOOLS" in network:false|languages:false|gvisor:true|gvisor:false) ;; *) exit 2 ;; esac
         case "$MODE" in
           build) ;;
           restore) [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$SHA256" =~ ^[a-f0-9]{64}$ ]] ;;
@@ -51,7 +51,7 @@ runs:
         fi
         printf 'path=%s\n' "$(mktemp -d "$RUNNER_TEMP/gh-ci-binaries.XXXXXXXX")" >> "$GITHUB_OUTPUT"
     - uses: ./.github/actions/setup-rust
-      if: inputs.mode == 'build'
+      if: inputs.mode == 'build' && inputs.family != 'languages'
       with:
         targets: ${{ inputs.source-tools == 'true' && 'x86_64-unknown-linux-musl' || '' }}
         cache-profile: ${{ inputs.family == 'network' && 'debug' || 'release' }}
@@ -89,7 +89,7 @@ runs:
         test -x "$binary"
         install -m 0755 "$binary" "$harness"
     - name: Build shared fixture images
-      if: inputs.mode == 'build' && (inputs.family == 'network' || inputs.source-tools == 'true')
+      if: inputs.mode == 'build' && (inputs.family != 'gvisor' || inputs.source-tools == 'true')
       id: images
       shell: bash
       env:
@@ -151,6 +151,7 @@ runs:
         if [[ "$BUILT_IMAGES" == success ]]; then
           case "$FAMILY" in
             network) rm -- target/ci-fixtures/network-images.tar ;;
+            languages) rm -- target/ci-fixtures/languages-agent.tar ;;
             gvisor) rm -- target/ci-fixtures/gvisor-agent.tar ;;
           esac
         fi

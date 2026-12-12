@@ -12,6 +12,23 @@ impl FirecrackerDriver {
         &self,
         handle: &RuntimeHandle,
     ) -> std::result::Result<UnixStream, ApiError> {
+        self.desktop_channel(handle, b"GHD1").await
+    }
+
+    /// Open a generation-fenced reverse channel to the fixed guest proxy.
+    /// The worker must authorize the destination before opening an external socket.
+    pub async fn open_desktop_proxy(
+        &self,
+        handle: &RuntimeHandle,
+    ) -> std::result::Result<UnixStream, ApiError> {
+        self.desktop_channel(handle, b"GHP1").await
+    }
+
+    async fn desktop_channel(
+        &self,
+        handle: &RuntimeHandle,
+        protocol: &[u8; 4],
+    ) -> std::result::Result<UnixStream, ApiError> {
         let cfg = &self.cfg;
         let unsupported = || {
             ApiError::new(
@@ -84,7 +101,7 @@ impl FirecrackerDriver {
             let stream = authenticated_socket(&jail.join("vsock.sock"), api.peer_identity())
                 .await
                 .map_err(|e| e.error)?;
-            let stream = desktop_handshake(stream, instance)
+            let stream = desktop_handshake(stream, instance, protocol)
                 .await
                 .map_err(|_| unavailable())?;
             load().map_err(|_| unavailable())?;
@@ -101,6 +118,7 @@ impl FirecrackerDriver {
 async fn desktop_handshake<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     stream: S,
     generation: Uuid,
+    protocol: &[u8; 4],
 ) -> io::Result<S> {
     let mut stream = BufReader::with_capacity(1, stream);
     stream
@@ -109,11 +127,11 @@ async fn desktop_handshake<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unp
         .await?;
     parse_connect_ack(&read_frame(&mut stream, 32).await?)?;
     let mut stream = stream.into_inner();
-    stream.write_all(b"GHD1").await?;
+    stream.write_all(protocol).await?;
     stream.write_all(generation.as_bytes()).await?;
     let mut ack = [0; DESKTOP_READY.len()];
     stream.read_exact(&mut ack).await?;
-    if ack != DESKTOP_READY {
+    if &ack[..4] != protocol || ack[4..] != DESKTOP_READY[4..] {
         return Err(invalid("desktop guest did not accept the generation"));
     }
     Ok(stream)
@@ -137,7 +155,7 @@ mod tests {
             assert_eq!(&hello[4..], id.as_bytes());
             guest.write_all(b"GHD1 OK\nRFB 003.008\n").await.unwrap();
         });
-        let mut stream = desktop_handshake(host, id).await.unwrap();
+        let mut stream = desktop_handshake(host, id, b"GHD1").await.unwrap();
         let mut banner = [0; 12];
         stream.read_exact(&mut banner).await.unwrap();
         assert_eq!(&banner, b"RFB 003.008\n");

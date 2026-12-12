@@ -32,7 +32,7 @@ class SharedBinaries(unittest.TestCase):
         return scope, bundles.pack(source, self.bundle, scope, 2)
 
     def test_consumer_only_retry_uses_original_build(self):
-        for family, tools in (("network", "false"), ("gvisor", "true"), ("gvisor", "false")):
+        for family, tools in (("network", "false"), ("languages", "false"), ("gvisor", "true"), ("gvisor", "false")):
             with self.subTest(family=family, tools=tools):
                 scope, sha = self.build(family, tools)
                 checkout = self.consumer / (family + tools)
@@ -40,6 +40,8 @@ class SharedBinaries(unittest.TestCase):
                 paths = {p.relative_to(checkout).as_posix(): p for p in checkout.rglob("*") if p.is_file()}
                 if family == "gvisor" and tools == "false":
                     self.assertEqual(set(paths), {bundles.HARNESS})
+                elif family == "languages":
+                    self.assertEqual(set(paths), {"target/ci-fixtures/languages-agent.tar"})
                 else:
                     self.assertEqual(len(paths), 7)
                     self.assertTrue(any(p.endswith(".tar") for p in paths))

@@ -29,7 +29,8 @@ AGENT_FILES = {
 AGENT_IMAGE_ID = "sha256:c9947153eab48dceddf9fc7db17bfc82fe577ab55915e2a834e7c99c4a8e224f"
 SIGNER = f"{SLUG}/.github/workflows/release-linux.yml"
 PROJECTION = "0.1.0-beta.4"
-VERSION_PATHS = {"Cargo.toml", "Cargo.lock", "sdk/python/pyproject.toml", "spec/domain.openapi.json"}
+VERSION_PATHS = {"Cargo.toml", "Cargo.lock", "sdk/python/pyproject.toml", "spec/domain.openapi.json",
+                 "sdk/typescript/package.json", "sdk/typescript/package-lock.json"}
 SHA = re.compile(r"[0-9a-f]{40}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 

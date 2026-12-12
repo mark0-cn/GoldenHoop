@@ -346,7 +346,7 @@ fn minimum_idle(spec: &CreateSandboxPool) -> Result<u32, ApiError> {
     }
 }
 
-/// One extra standby per claim in the last minute, up to the approved ceiling.
+/// Use the larger of the last minute and the optional five-minute average.
 /// Scale down only unclaimed slots. Pending cleanup continues to occupy quota.
 async fn target_inventory(
     tx: &mut Tx<'_>,
@@ -367,7 +367,25 @@ async fn target_inventory(
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
-    let target = ceiling.min(minimum + claims);
+    let recent = if spec
+        .template
+        .metadata
+        .get("goldenhoop.pool.forecast")
+        .is_some_and(|s| s == "5m")
+    {
+        let history: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sandbox_pool_slots WHERE pool_id=$1 AND claimed_at >= $2",
+        )
+        .bind(id.to_string())
+        .bind(encode(&(now - chrono::Duration::minutes(5)))?)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+        claims.max((history + 4) / 5)
+    } else {
+        claims
+    };
+    let target = ceiling.min(minimum + recent);
     let live: Vec<String> = sqlx::query_scalar(
         "SELECT p.sandbox_id FROM sandbox_pool_slots p JOIN sandboxes s ON s.id=p.sandbox_id
          WHERE p.pool_id=$1 AND p.claimed_at IS NULL AND s.desired='running'
@@ -391,6 +409,17 @@ async fn target_inventory(
 }
 
 fn validate_pool(profile: &RuntimeProfile, spec: &CreateSandboxPool) -> Result<(), ApiError> {
+    if spec
+        .template
+        .metadata
+        .get("goldenhoop.pool.forecast")
+        .is_some_and(|v| v != "5m")
+    {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "unsupported pool forecast window",
+        ));
+    }
     minimum_idle(spec)?;
     require_capability(profile, Capability::WarmPool)?;
     if spec.template.gpu_count.is_some() {

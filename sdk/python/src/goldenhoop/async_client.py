@@ -25,6 +25,7 @@ from ._network import policy_state, policy_request, policy_change
 from . import _credentials, _desktop, _snapshots
 from . import _desktop_actions as _actions
 from ._protocol import CreateSnapshot, RestoreSnapshot
+from ._protocol import preview_ports as _protocol_ports
 from . import _batches, _pools
 from ._batches import CreateSandboxBatch
 from ._pools import CreateSandboxPool
@@ -223,6 +224,19 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
     async def create_snapshot(self, sandbox_id: str, request: CreateSnapshot | Json, key: str) -> Json:
         sid, request = identity(sandbox_id), _snapshots.request(request)
         return _snapshots.created(await self._request("POST", f"v1/sandboxes/{sid}/snapshots", request, key=key), sid, request["kind"])
+
+    async def fork(self, snapshot_id: str, target: CreateSandbox, key: str, *, timeout: float = 180) -> Json:
+        """Boot an independent branch. Reuse its key to recover an interrupted wait."""
+        source = await self.snapshot(snapshot_id)
+        if (source["kind"], source["state"]) != ("rootfs", "ready"):
+            raise ProtocolError("fork requires a ready rootfs snapshot")
+        result = await self.restore_snapshot(snapshot_id, RestoreSnapshot(target), key)
+        operation = await self.wait_operation(result["operation"]["id"], timeout)
+        branch = await self.sandbox(result["sandbox"]["id"])
+        if (operation["resource_id"] != branch["id"] or branch["id"] == source["source_sandbox_id"]
+                or (branch["state"], branch["desired_state"]) != ("running", "running")):
+            raise ProtocolError("fork did not produce an independent running sandbox")
+        return branch
 
     async def restore_snapshot(self, snapshot_id: str, request: RestoreSnapshot | Json, key: str) -> Json:
         sid, request = identity(snapshot_id), _snapshots.restore_request(request)
@@ -467,6 +481,11 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
             raise WaitTimeout(eid) from None
         except Error as error:
             raise ObservationError(eid, error) from error
+
+    async def preview_ports(self, sandbox_id: str) -> list[int]:
+        """Discover listening workload ports on a local container."""
+        value = await self._request("POST", f"v1/sandboxes/{identity(sandbox_id)}/preview", {"action":"ports"})
+        return _protocol_ports(value)
 
     async def write_file(self, sandbox_id: str, path: str, data: bytes):
         if len(data) > MAX_FILE:

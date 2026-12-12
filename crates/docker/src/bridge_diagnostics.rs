@@ -41,6 +41,7 @@ impl BridgeDiagnostics {
             AgentRequest::ReadFile { .. } => "read_file",
             AgentRequest::ListFiles { .. } => "list_files",
             AgentRequest::RemoveFile { .. } => "remove_file",
+            AgentRequest::Preview { .. } => "preview",
         };
         Self {
             phase: "create_exec",

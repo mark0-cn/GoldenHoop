@@ -281,6 +281,27 @@ class Contract(ContextCases, IsolatedCases):
         assert sum(value["kind"] == "completed" for _, value in events) == 1
         self.completed = command["id"]
 
+    def preview_running_service(self):
+        # No second command slot is available while the server is listening.
+        service = self.execute(["python3", "-u", "-c",
+            "import socket; s=socket.socket(); s.bind(('127.0.0.1', 7111)); s.listen(); "
+            "print('listening'); c,_=s.accept(); assert c.recv(32)==b'preview'; c.sendall(b'OK'); c.close()"],
+            timeout=30)
+        self.events(service["id"], first_output=True)
+        url = f"/v1/sandboxes/{self.primary}/preview"
+        assert 7111 in self.request("POST", url, {"action":"ports"})["ports"]
+        stream = self.request("POST", url, {"action":"open","port":7111})["stream"]
+        received = b""
+        for seq in range(1, 12):
+            packet = self.request("POST", url, {"action":"exchange","stream":stream,"sequence":seq,
+                "data_base64":base64.b64encode(b"preview" if seq==1 else b"").decode()})
+            assert packet["sequence"] == seq
+            received += base64.b64decode(packet["data_base64"], validate=True)
+            if packet["eof"]:
+                break
+        assert received == b"OK" and packet["eof"]
+        assert self.wait_execution(service["id"])["exit_code"] == 0
+
     def observer_disconnect_and_resume(self):
         command = self.execute(["python3", "-c", "import time; print('first',flush=True); time.sleep(1); print('last',flush=True)"])
         first = self.events(command["id"], first_output=True)
@@ -941,6 +962,7 @@ assert not alive,alive
             self.launch("api")
             self.launch("worker")
             cases = ("authentication_and_profile_refusal", "lifecycle_commands_files_and_events",
+                         "preview_running_service",
                          "observer_disconnect_and_resume", "command_failure_timeout_cancel_and_idempotency",
                          "worker_restart_retains_runtime_and_executes_once",
                          "api_restart_keeps_results_and_private_worker_route_is_restricted",

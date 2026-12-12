@@ -229,6 +229,7 @@ pub(crate) struct Machine {
     pub(crate) process: Option<ProcessObservation>,
     console: Option<ConsoleTask>,
     persistent: Option<(PathBuf, VmJournal)>,
+    browser_sandbox: bool,
     resources: goldenhoop_protocol::ResourceLimits,
     recovered: bool,
     rootfs_input: Option<File>,
@@ -266,6 +267,7 @@ impl Machine {
             process: None,
             console: None,
             persistent: None,
+            browser_sandbox: false,
             resources: goldenhoop_protocol::ResourceLimits {
                 cpu_millis: 1000,
                 memory_bytes: 256 * MIB,
@@ -287,6 +289,13 @@ impl Machine {
         machine.jail = paths.jail;
         machine.cgroup = paths.vm_cgroup;
         machine.resources = journal.resources.clone();
+        // Only a direct boot of the operator-pinned desktop may provision
+        // Chromium's namespace sandbox. A copied or prepared disk cannot opt in.
+        machine.browser_sandbox = cfg.desktop_rootfs_sha256.as_ref()
+            == Some(&journal.artifacts.rootfs.sha256)
+            && journal.selected_image.is_none()
+            && journal.rootfs_boot.is_none()
+            && journal.volume_boot.is_none();
         machine.volume_store = cfg
             .native_volumes
             .clone()
@@ -1157,6 +1166,10 @@ impl Machine {
             "{BOOT_ARGS} goldenhoop.pids={} goldenhoop.generation={}",
             self.resources.pids, self.generation
         );
+        if self.browser_sandbox && self.volume_mounts.is_none() {
+            args.push(' ');
+            args.push_str(crate::control::DESKTOP_BROWSER_ARG);
+        }
         if let Some(mounted) = &self.volume_mounts {
             let target = self
                 .root_handle

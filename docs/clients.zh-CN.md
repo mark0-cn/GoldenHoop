@@ -2,6 +2,8 @@
 
 [English](clients.md)
 
+Node.js 客户端、MCP 配置、浏览器操作、服务预览和快照分叉见 [Agent 工作区指南](agent-workspaces.zh-CN.md)。
+
 请向服务管理员要三样东西：**API 地址**、**允许创建沙箱和执行命令的令牌**，以及**可以使用的 profile 名和工作负载镜像**。Docker 和 Linux x86-64 服务端都在执行任务的主机上；写客户端的电脑不必安装 Docker，也不必克隆 GoldenHoop。Windows、macOS 和 Linux（包括 ARM64）都可以通过 Rust 或 Python SDK 接入。如果还没有服务，先看[本地快速开始](quickstart.zh-CN.md#start-local-service)。
 
 ## 先查这个服务能用什么运行时

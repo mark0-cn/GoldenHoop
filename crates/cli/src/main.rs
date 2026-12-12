@@ -10,7 +10,12 @@ use futures_util::StreamExt;
 use goldenhoop_client::*;
 use uuid::Uuid;
 
+mod capacity;
+mod catalog;
 mod doctor;
+mod evaluate;
+mod mcp;
+mod preview;
 
 #[derive(Parser)]
 #[command(name = "goldenhoop", version, about = "GoldenHoop sandbox client")]
@@ -82,6 +87,40 @@ impl ScopeArgs {
 #[derive(Subcommand)]
 enum Command {
     Profiles,
+    /// Estimate spare slots from Kubernetes metrics. Only --apply updates scheduling preferences.
+    Capacity(capacity::Options),
+    /// Run isolated agent trials from a JSON/YAML task and save a report.
+    Eval(evaluate::Options),
+    /// Prepare versioned Docker workload images on the execution host.
+    Catalog {
+        #[command(subcommand)]
+        command: catalog::Action,
+    },
+    /// Discover HTTP ports, or preview one on a temporary isolated localhost origin.
+    Preview {
+        sandbox: Uuid,
+        #[arg(long, value_parser=clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
+        #[arg(long,default_value_t=600,value_parser=clap::value_parser!(u64).range(1..=3600))]
+        seconds: u64,
+    },
+    /// Run a stdio MCP server, or print connection settings and run a live API check.
+    Mcp {
+        #[arg(long, conflicts_with_all=["check","clients"])]
+        config: bool,
+        #[arg(long, conflicts_with = "clients")]
+        check: bool,
+        #[arg(long)]
+        clients: bool,
+    },
+    /// Start independent rootfs branches. Reuse the key after an interrupted run.
+    Fork {
+        snapshot: Uuid,
+        #[arg(long, default_value_t=2, value_parser=clap::value_parser!(u8).range(1..=16))]
+        count: u8,
+        #[arg(long)]
+        key: String,
+    },
     /// Read installation health and sandbox observations without changing state.
     Doctor {
         #[arg(long, conflicts_with = "after")]
@@ -716,11 +755,71 @@ async fn session_events(client: &Client, id: Uuid, mut cursor: u64) -> CliResult
 }
 
 async fn run(args: Args) -> CliResult<u8> {
+    if let Command::Capacity(options) = args.command {
+        return capacity::run(options);
+    }
+    if let Command::Catalog { command } = args.command {
+        return catalog::run(command);
+    }
+    if let Command::Mcp { config: true, .. } = &args.command {
+        print_json(&serde_json::json!({"mcpServers":{"goldenhoop":{
+            "command":"goldenhoop","args":["--endpoint",args.endpoint,"mcp"]}}}))?;
+        return Ok(0);
+    }
+    if let Command::Mcp { clients: true, .. } = &args.command {
+        print_json(&mcp::clients()?)?;
+        return Ok(0);
+    }
     let token = std::env::var("GOLDENHOOP_API_TOKEN")
         .map_err(|_| "set GOLDENHOOP_API_TOKEN in the environment")?;
     let client = Client::new(&args.endpoint, &token)?;
     match args.command {
+        Command::Catalog { .. } | Command::Capacity(_) => unreachable!(),
         Command::Profiles => print_json(&client.profiles().await?)?,
+        Command::Eval(options) => return evaluate::run(&client, options).await,
+        Command::Preview {
+            sandbox,
+            port,
+            seconds,
+        } => preview::start(client, sandbox, port, seconds).await?,
+        Command::Mcp { check: true, .. } => {
+            let profiles = client.profiles().await?;
+            print_json(&serde_json::json!({"profiles":profiles,"tools":mcp::tools()}))?;
+        }
+        Command::Mcp { .. } => mcp::serve(&client).await?,
+        Command::Fork {
+            snapshot,
+            count,
+            key,
+        } => {
+            let record = client.snapshot(snapshot).await?;
+            let source = client.sandbox(record.source_sandbox_id).await?;
+            let mut target = CreateSandbox::new(source.profile, source.image);
+            target.resources = source.resources;
+            target.ttl_seconds = 600;
+            let jobs = (0..count).map(|i| {
+                let client = client.clone();
+                let spec = target.clone();
+                let branch = format!("{key}-{i}");
+                async move { client.fork(snapshot, spec, &branch).await }
+            });
+            let results = futures_util::future::join_all(jobs).await;
+            let mut failed = false;
+            for (index, result) in results.into_iter().enumerate() {
+                match result {
+                    Ok(sandbox) => {
+                        print_json(&serde_json::json!({"index":index,"sandbox":sandbox}))?
+                    }
+                    Err(e) => {
+                        failed = true;
+                        print_json(&serde_json::json!({"index":index,"error":e.to_string()}))?;
+                    }
+                }
+            }
+            if failed {
+                return Ok(1);
+            }
+        }
         Command::Doctor {
             sandbox,
             operation,

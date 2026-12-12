@@ -4,7 +4,7 @@
 
 **在自己的基础设施上，为 AI Agent 提供独立的 Linux 工作环境。**
 
-GoldenHoop 是用 Rust 编写的沙箱服务。Agent 可以通过 HTTP API、命令行或 Python、Rust SDK
+GoldenHoop 是用 Rust 编写的沙箱服务。MCP、浏览器、预览和评测见 [Agent 工作区](docs/agent-workspaces.zh-CN.md)。Agent 可以通过 HTTP API、命令行或 Python、Rust、TypeScript SDK
 执行命令和读写文件。
 
 [中文文档站](https://mark0-cn.github.io/GoldenHoop/zh/) · [快速开始](docs/quickstart.zh-CN.md) · [接入已有服务](docs/clients.zh-CN.md) · [示例](docs/examples.zh-CN.md) · [Kubernetes 安装](docs/kubernetes-installation.zh-CN.md) · [发布版本](https://github.com/mark0-cn/GoldenHoop/releases)

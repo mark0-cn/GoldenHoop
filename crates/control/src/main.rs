@@ -403,6 +403,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let heartbeat = tokio::spawn(worker.clone().heartbeat(receive.clone()));
             let sweep = tokio::spawn(worker.clone().sweep_artifacts(receive.clone()));
             let desktops = tokio::spawn(worker.clone().sweep_desktops(receive.clone()));
+            let desktop_network =
+                tokio::spawn(worker.clone().serve_desktop_network(receive.clone()));
             let expire = tokio::spawn(worker.expire(receive));
             println!(
                 "{}",
@@ -434,7 +436,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(dir) = &local_owner {
                 let _ = std::fs::remove_file(dir.join("active-worker"));
             }
-            let _ = tokio::join!(reconcile, heartbeat, expire, sweep, desktops);
+            let _ = tokio::join!(
+                reconcile,
+                heartbeat,
+                expire,
+                sweep,
+                desktops,
+                desktop_network
+            );
             store.close().await;
             result?;
             drop(lock);

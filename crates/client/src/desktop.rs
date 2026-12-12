@@ -2,7 +2,7 @@ use super::*;
 mod actions;
 mod create;
 mod handle;
-pub use handle::Desktop;
+pub use handle::{Browser, Desktop};
 
 /// Optional automatic policies for a new workspace. Retention permanently
 /// removes a hibernated checkpoint after the requested time. Both default off.

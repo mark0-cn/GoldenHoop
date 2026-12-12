@@ -3,6 +3,7 @@ mod contexts;
 mod credential_probe;
 mod credentials;
 mod desktop;
+mod desktop_network;
 mod desktop_policy;
 mod driver;
 mod executions;
@@ -370,6 +371,7 @@ impl Worker {
                 post(desktop::enroll).layer(DefaultBodyLimit::max(16)),
             )
             .route("/internal/files", post(files))
+            .route("/internal/preview", post(preview))
             .route(
                 "/internal/snapshots",
                 post(snapshots::create).layer(DefaultBodyLimit::max(8192)),
@@ -695,6 +697,16 @@ async fn diagnostics(
     }))
 }
 
+async fn preview(
+    State(worker): State<Arc<Worker>>,
+    ApiJson(call): ApiJson<InternalFileCall>,
+) -> Result<Json<AgentResponse>, HttpError> {
+    if !matches!(call.request, AgentRequest::Preview { .. }) {
+        return Err(ApiError::new(ErrorCode::Forbidden, "invalid preview operation").into());
+    }
+    workload_io(worker, call, Capability::Commands).await
+}
+
 async fn files(
     State(worker): State<Arc<Worker>>,
     ApiJson(call): ApiJson<InternalFileCall>,
@@ -712,12 +724,32 @@ async fn files(
         )
         .into());
     }
+    workload_io(worker, call, Capability::Files).await
+}
+
+async fn workload_io(
+    worker: Arc<Worker>,
+    call: InternalFileCall,
+    capability: Capability,
+) -> Result<Json<AgentResponse>, HttpError> {
     let _guard = worker.lock(call.sandbox_id).await.lock_owned().await;
     let stored = worker.store.sandbox(call.sandbox_id).await?;
     worker
         .store
-        .authorize_work(call.sandbox_id, Capability::Files)
+        .authorize_work(call.sandbox_id, capability)
         .await?;
+    if capability == Capability::Commands
+        && !matches!(
+            stored.sandbox.profile.as_str(),
+            "local-runc-dev" | "local-gvisor"
+        )
+    {
+        return Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "preview requires a local container profile",
+        )
+        .into());
+    }
     let profile = worker
         .registration
         .profiles
@@ -729,7 +761,7 @@ async fn files(
                 "sandbox profile is unavailable",
             )
         })?;
-    require_capability(profile, Capability::Files)?;
+    require_capability(profile, capability)?;
     let driver = worker
         .drivers
         .get(&stored.sandbox.profile)

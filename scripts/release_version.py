@@ -72,6 +72,11 @@ def check(eligible=False):
             "Python and workspace versions differ")
     require(json.loads(read("spec/domain.openapi.json"))["info"]["version"] == version,
             "OpenAPI and workspace versions differ")
+    if (ROOT / "sdk/typescript/package.json").is_file():
+        node_lock = json.loads(read("sdk/typescript/package-lock.json"))
+        require(json.loads(read("sdk/typescript/package.json"))["version"] == version
+                and node_lock["version"] == version and node_lock["packages"][""]["version"] == version,
+                "TypeScript and workspace versions differ")
     require(all(dep["version"] == "=" + version for dep in workspace["dependencies"].values()
                 if isinstance(dep, dict) and "path" in dep and "version" in dep),
             "an internal dependency does not pin the workspace version")
@@ -221,7 +226,7 @@ def version_edits(current, version, names):
             lock[index] = replace_once(section, f'\nversion = "{current}"\n', f'\nversion = "{version}"\n')
     python = read("sdk/python/pyproject.toml")
     spec = read("spec/domain.openapi.json")
-    return {
+    updates = {
         Path("Cargo.toml"): new_rust,
         Path("Cargo.lock"): "\n[[package]]\n".join(lock),
         Path("sdk/python/pyproject.toml"): replace_once(
@@ -229,6 +234,21 @@ def version_edits(current, version, names):
         ),
         Path("spec/domain.openapi.json"): replace_once(spec, f'"version": "{current}"', f'"version": "{version}"'),
     }
+    # Historical source trees predate the Node package. When present, its
+    # manifest and both root lock entries must advance together.
+    if (ROOT / "sdk/typescript/package.json").is_file():
+        for filename in ("package.json", "package-lock.json"):
+            path = Path("sdk/typescript") / filename
+            original = read(path)
+            updated = original.replace(f'"version": "{current}"', f'"version": "{version}"',
+                                       2 if filename == "package-lock.json" else 1)
+            expected = json.loads(original)
+            expected["version"] = version
+            if filename == "package-lock.json":
+                expected["packages"][""]["version"] = version
+            require(json.loads(updated) == expected, "unexpected TypeScript version edit")
+            updates[path] = updated
+    return updates
 
 
 def edits(current, version, names, catalog):

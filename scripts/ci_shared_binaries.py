@@ -15,6 +15,8 @@ IDENTITY = "build.json"
 
 
 def files(family, source_tools):
+    if family == "languages" and source_tools == "false":
+        return {"target/ci-fixtures/languages-agent.tar": 0o644}
     if family == "network" and source_tools == "false":
         paths = ["target/debug/" + name for name in (
             "goldenhoopd", "goldenhoop", "examples/network_allocation", "examples/network_policy",
@@ -91,7 +93,7 @@ def restore(root, bundle, scope, current_attempt, sha256):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("pack", "restore"))
-    parser.add_argument("family", choices=("network", "gvisor"))
+    parser.add_argument("family", choices=("network", "gvisor", "languages"))
     parser.add_argument("source_tools", choices=("true", "false"))
     parser.add_argument("bundle", type=Path)
     parser.add_argument("sha256", nargs="?")

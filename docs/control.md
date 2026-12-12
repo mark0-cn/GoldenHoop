@@ -119,6 +119,9 @@ Code-context event IDs use `context-UUID:sequence`. A run's `events_after` is it
 
 ### Desktop workspace bindings
 
+Use the [Agent workspaces guide](agent-workspaces.md) for the operator-controlled
+desktop network, guest Chromium and client preview workflow.
+
 Open `/console/` on the same installation to inspect resources, start sandboxes,
 work with files and shells, manage desktop generations, and inspect audit events.
 Use `GET /v1/workspaces?limit=30` to page through enrolled workspaces (including
@@ -131,7 +134,7 @@ a runtime is available. See the [Helm deployment guide](helm.md).
 Create with `Desktop.create(key=key, size="1280x720", idle_seconds=300)`
 in Python, or pass `DesktopOptions` to `Desktop::create_with_options` in Rust.
 The guest accepts 1024×768 (default), 1280×720 and 1600×900. Browser launchers
-open a local blank page, with the same network isolation as the rest of the VM.
+open a local blank page. The worker enforces any explicit proxy grant for the active generation.
 
 An idle policy requires `desktop.policy=v1` and `desktop.idle_seconds` in the
 creation metadata. The SDK accepts 30–1199 seconds. A viewer, a foreground

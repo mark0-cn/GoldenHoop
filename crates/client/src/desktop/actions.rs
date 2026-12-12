@@ -159,8 +159,13 @@ impl Client {
         if self.workspace_desktop(desktop.workspace_id).await? != *desktop {
             return Err(Error::Protocol("desktop binding is no longer current"));
         }
+        let seconds = if matches!(args, ["browser", ..]) {
+            30
+        } else {
+            15
+        };
         checked_output(
-            self.run_with_key(desktop.sandbox_id, &command(args, 15, max), key)
+            self.run_with_key(desktop.sandbox_id, &command(args, seconds, max), key)
                 .await?,
         )
     }

@@ -7,7 +7,9 @@ SCREENS = ("1024x768", "1280x720", "1600x900")
 _KEYS = frozenset("Return Escape Tab BackSpace Delete Insert Home End Left Right Up Down Page_Up Page_Down space".split()) | {f"F{i}" for i in range(1, 13)}
 
 
-def command(args: list[str], seconds: int = 15, limit: int = 4096) -> Command:
+def command(args: list[str], seconds: int | None = None, limit: int = 4096) -> Command:
+    if seconds is None:
+        seconds = 30 if args and args[0] == "browser" else 15
     return Command([HELPER, *args], timeout_seconds=seconds, max_output_bytes=limit)
 
 

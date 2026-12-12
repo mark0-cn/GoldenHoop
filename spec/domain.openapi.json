@@ -748,6 +748,57 @@
         }
       }
     },
+    "/v1/sandboxes/{id}/preview": {
+      "post": {
+        "tags": [],
+        "summary": "Discover and access a sandbox-local TCP service with execution authority",
+        "operationId": "previewService",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Sandbox ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Loopback service response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Rejected or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/workspaces": {
       "get": {
         "tags": [
@@ -1475,6 +1526,31 @@
           "template_startup",
           "warm_pool"
         ]
+      },
+      "CapacityEstimate": {
+        "type": "object",
+        "required": [
+          "cpu_millis",
+          "memory_mib",
+          "slots"
+        ],
+        "properties": {
+          "cpu_millis": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "memory_mib": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "slots": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
       },
       "CleanupState": {
         "type": "string",
@@ -2408,6 +2484,9 @@
       },
       "HostResources": {
         "type": "object",
+        "required": [
+          "startup_samples"
+        ],
         "properties": {
           "available_disk_bytes": {
             "type": [
@@ -2447,6 +2526,12 @@
             ],
             "format": "int64",
             "minimum": 0
+          },
+          "startup_samples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RuntimeTiming"
+            }
           }
         }
       },
@@ -2579,11 +2664,18 @@
         "type": "object",
         "required": [
           "name",
+          "pressure",
           "ready",
           "cordoned",
           "handlers"
         ],
         "properties": {
+          "capacity_tier": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "cordoned": {
             "type": "boolean"
           },
@@ -2591,6 +2683,16 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "estimate": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CapacityEstimate"
+              }
             ]
           },
           "gpus": {
@@ -2619,6 +2721,12 @@
           },
           "name": {
             "type": "string"
+          },
+          "pressure": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "ready": {
             "type": "boolean"
@@ -2702,6 +2810,181 @@
         "enum": [
           "local",
           "kubernetes"
+        ]
+      },
+      "PreviewRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "ports"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "port",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "open"
+                ]
+              },
+              "port": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "stream",
+              "sequence",
+              "data_base64",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "exchange"
+                ]
+              },
+              "data_base64": {
+                "type": "string"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "stream": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "stream",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "close"
+                ]
+              },
+              "stream": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          }
+        ],
+        "description": "A private loopback connection, never a host or user-provided IP address.\nExchange frames are ordered, at most once and limited to 64 KiB each."
+      },
+      "PreviewResponse": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "ports",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "ports"
+                ]
+              },
+              "ports": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "stream",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "opened"
+                ]
+              },
+              "stream": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "sequence",
+              "data_base64",
+              "eof",
+              "kind"
+            ],
+            "properties": {
+              "data_base64": {
+                "type": "string"
+              },
+              "eof": {
+                "type": "boolean"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "data"
+                ]
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "closed"
+                ]
+              }
+            }
+          }
         ]
       },
       "PublishTemplateVersion": {
@@ -2950,6 +3233,38 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "RuntimeTiming": {
+        "type": "object",
+        "required": [
+          "profile",
+          "operation",
+          "count",
+          "p50_ms",
+          "p95_ms"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "operation": {
+            "type": "string"
+          },
+          "p50_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "p95_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "profile": {
+            "type": "string"
           }
         }
       },

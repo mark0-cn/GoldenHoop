@@ -16,6 +16,12 @@ inputs:
   maven-seed-sha256:
     description: SHA-256 of the Maven repository archive
     default: ''
+  agent-id:
+    description: Shared language workload image artifact ID
+    default: ''
+  agent-sha256:
+    description: Expected digest of the shared agent bundle
+    default: ''
 runs:
   using: composite
   steps:
@@ -39,8 +45,20 @@ runs:
       if: ${{ contains(fromJSON('["agent-contract","network-contract-routed-ipv4"]'), inputs.variant) && (fromJSON(inputs.options).runtime ==
         'runsc') }}
       uses: ./.github/actions/setup-runsc
-    - name: Build the agent for the runtime contract
-      if: ${{ inputs.variant == 'agent-contract' }}
+    - uses: ./.github/actions/ci-shared-binaries
+      if: inputs.variant == 'storage-contract-api-s3' || (inputs.variant == 'agent-contract' && !fromJSON(inputs.params).kernel_only)
+      with:
+        mode: restore
+        family: languages
+        artifact-id: ${{ inputs.agent-id }}
+        sha256: ${{ inputs.agent-sha256 }}
+    - name: Load the verified language agent
+      id: language-agent
+      if: inputs.variant == 'storage-contract-api-s3' || (inputs.variant == 'agent-contract' && !fromJSON(inputs.params).kernel_only)
+      shell: bash
+      run: bash scripts/ci_fixture_images.sh load languages
+    - name: Build the agent for the standalone kernel contract
+      if: inputs.variant == 'agent-contract' && fromJSON(inputs.params).kernel_only
       run: docker build --build-arg VALIDATE_WORKSPACE=0 --label dev.goldenhoop.build=ci-agent -f images/agent/Dockerfile -t goldenhoop-agent:test
         .
       shell: bash
@@ -150,10 +168,9 @@ runs:
       run: python -B tests/kernel_contract.py --runtime ${{ fromJSON(inputs.options).runtime }} --remove-image --output evidence/kernel-${{ fromJSON(inputs.options).runtime
         }}.json
       shell: bash
-    - name: Build the actual agent, API and clients
+    - name: Build the API and clients
       if: ${{ inputs.variant == 'storage-contract-api-s3' }}
       run: |
-        docker build --build-arg VALIDATE_WORKSPACE -f images/agent/Dockerfile -t goldenhoop-agent:test .
         cargo build --locked -p goldenhoop-control -p goldenhoop-cli
         cargo build --locked -p goldenhoop-client --example sdk_contract
       shell: bash
@@ -261,6 +278,10 @@ runs:
       with:
         name: agent-${{ fromJSON(inputs.options).runtime }}
         path: evidence/
+    - name: Remove the test-owned shared agent
+      if: always() && steps.language-agent.outcome == 'success' && inputs.variant == 'agent-contract'
+      shell: bash
+      run: bash scripts/ci_fixture_images.sh clean languages
     - name: Build the trusted base and disposable network fixture
       if: ${{ inputs.variant == 'network-contract-host-netfilter' }}
       run: |
@@ -550,6 +571,10 @@ runs:
       with:
         name: api-s3
         path: evidence/
+    - name: Remove the S3 test agent
+      if: always() && steps.language-agent.outcome == 'success' && inputs.variant == 'storage-contract-api-s3'
+      shell: bash
+      run: bash scripts/ci_fixture_images.sh clean languages
     - name: Build the worker and agent from this checkout and pull the fixtures
       if: ${{ inputs.variant == 'storage-contract-postgres-s3-recovery' }}
       shell: bash

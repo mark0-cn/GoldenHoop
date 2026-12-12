@@ -15,7 +15,7 @@ import time
 import uuid
 
 import httpx
-from goldenhoop import Client, Command
+from goldenhoop import Client, Command, Desktop
 from firecracker_desktop_clients import browser, rust, screenshot
 
 
@@ -553,6 +553,38 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
     observed['resident_after_restore'] = resident_identity(resumed)
     assert client.read_file(target, 'command-starts') == b'started\n'
     report['cases'].append('restored_command_retains_original_PID_RAM_nonce_and_one_disk_start_marker')
+    # Run the real guest helper in the restored generation. Serve the page
+    # inside this VM so the default offline path needs no internet grant.
+    client.write_file(target, 'browser-test.html',
+                      b'<input id="q"><button onclick="document.title=document.querySelector(\'input\').value">Save</button>')
+    server = client.start(target, Command(['python3', '-u', '-c', """
+import http.server, json
+from pathlib import Path
+server = http.server.HTTPServer(('127.0.0.1', 0), http.server.SimpleHTTPRequestHandler)
+print(json.dumps({
+    'port': server.server_port,
+    'user_namespaces': int(Path('/proc/sys/user/max_user_namespaces').read_text()),
+    'overcommit': int(Path('/proc/sys/vm/overcommit_memory').read_text()),
+    'no_new_privs': 'NoNewPrivs: 1' in ' '.join(Path('/proc/self/status').read_text().split()),
+}))
+server.serve_forever()
+"""], timeout_seconds=120), str(uuid.uuid4()))['id']
+    try:
+        settings = stdout_json(client, server, live=True)
+        port = settings.pop('port')
+        observed['browser_guest'] = settings
+        assert settings == {'user_namespaces': 32, 'overcommit': 1, 'no_new_privs': True}, settings
+        page = Desktop.connect(source, client=client).browser()
+        url = f'http://127.0.0.1:{port}/browser-test.html'
+        assert page.goto(url) == url
+        assert page.fill('#q', 'restored') and page.click('button')
+        assert page.text('button') == 'Save'
+        assert page.snapshot()['title'] == 'restored'
+        observed['browser_png_bytes'] = len(page.screenshot())
+        assert observed['browser_png_bytes'] > 100
+    finally:
+        client.cancel(server)
+        assert client.wait_execution(server)['cleanup'] == 'complete'
     desktop(target, 'stop')
     stopped = observed['desktop_stopped'] = stdout_json(client, bindings[gui], live=False)
     assert stopped == {'stopped': True}, stopped
