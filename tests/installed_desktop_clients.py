@@ -12,6 +12,7 @@ import uuid
 from goldenhoop import Client
 from firecracker_desktop_contract import exercise, failure_cleanup
 from firecracker_manager_fixture import Manager
+from installer_desktop_evidence import browser_diagnostic
 
 
 ETC = Path('/etc/goldenhoop-desktop')
@@ -120,6 +121,10 @@ def run(out):
     except Exception as err:
         # Exception repr and test trace locals may contain a ticket or private token.
         proof['error_type'] = type(err).__name__
+        if isinstance(err, AssertionError) and err.args and isinstance(err.args[0], dict):
+            diagnostic = browser_diagnostic(err.args[0].get("diagnostic"))
+            if diagnostic:
+                proof["browser_failure"] = diagnostic
         proof['error_location'] = [f'{Path(t.filename).name}:{t.lineno}' for t in traceback.extract_tb(err.__traceback__)]
     with out.open('x', encoding='utf-8') as f:
         json.dump(proof, f, indent=2)

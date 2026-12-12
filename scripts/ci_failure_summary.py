@@ -26,7 +26,14 @@ def receipt_summary(path):
     if not isinstance(public, dict):
         public = {}
     site = public.get("failure_site")
-    stage = label(data.get("stage"))
+    stage = label(data.get("stage", data.get("failed_step")))
+    if stage == "clients":
+        receipt = data.get("installations", {}).get("desktop", {}).get("clients", {}).get("receipt", {})
+        browser = receipt.get("browser_failure", {})
+        if browser:
+            return (f"| `{label(path.name)}` | clients / {label(browser.get('stage'))} | "
+                    f"{label(browser.get('reason'))} | public {label(receipt.get('public_cleanup'))}, "
+                    f"native {label(receipt.get('native_cleanup'))} |")
     if isinstance(site, list) and site and isinstance(site[-1], dict):
         location = site[-1]
         stage = f"{label(location.get('file'))} / {label(location.get('function'))}"
