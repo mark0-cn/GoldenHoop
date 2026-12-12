@@ -540,7 +540,7 @@ discover_local() {
     say '本次检查未读取凭据，也未修改服务或数据。'
 }
 manage() {
-    ask '管理已有实例：1 Docker/gVisor  2 Firecracker 桌面  3 查看跨版本升级和备份指南  4 发现本机安装和状态  0 返回：'
+    ask '管理已有实例：1 Docker/gVisor  2 Firecracker 桌面  3 查看跨版本升级和备份指南  4 发现本机安装和状态  5 导出或核对 Docker 配置计划  0 返回：'
     local mode=$REPLY tool=/usr/local/bin/goldenhoop-desktop
     case $mode in
       1) linux_host
@@ -560,6 +560,18 @@ manage() {
          say 'SQLite 升级指南验证的是停服后的数据库副本；Compose 数据卷、制品和凭据需要分别保留。'
          say 'https://mark0-cn.github.io/GoldenHoop/docs/single-host-upgrade.html';;
       4) discover_local;;
+      5) linux_host
+         ask 'Docker 配置计划：1 导出  2 导入并核对  3 核对并重新应用本机现有配置  0 返回：'
+         case $REPLY in 1) mode=export-plan;; 2) mode=check-plan;; 3) mode=reapply-plan;; 0) return;; *) fail '未知计划操作';; esac
+         ask '计划文件绝对路径（父目录 root:0700，文件 root:0600）：'
+         local plan_path=$REPLY
+         [[ $plan_path == /* ]] || fail '需要计划文件的绝对路径。'
+         if [[ $mode == reapply-plan ]]; then
+             say '仅在计划与当前同版 Docker 配置一致时重新启动现有 Compose 服务；不会导入凭据或替换卷。'
+             confirm || return 0
+         fi
+         fetch_assets "$launcher"
+         bash "$scratch/$launcher" manage "$docker_home" "$version" "$mode" "$plan_path";;
       0) return;; *) fail '未知实例类别';;
     esac
 }

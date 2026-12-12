@@ -224,6 +224,7 @@ managed_smoke() (
   sandbox=''
 )
 managed_action() (
+  umask 077
   managed_env
   [[ $1 == /var/lib/goldenhoop-installer/docker ]] || die '未知安装目录'
   private_dir /var/lib/goldenhoop-installer
@@ -233,6 +234,34 @@ managed_action() (
     status) compose_managed ps && compose_managed exec -T api goldenhoop doctor --limit 1;;
     repair) compose_managed up --pull never -d && managed_ready;;
     uninstall) compose_managed down && printf '已卸载服务；命名卷、凭据和安装收据保留在原处。\n';;
+    export-plan|check-plan|reapply-plan)
+      local path=${4:-} parent expected actual
+      [[ $path == /* && $path != */ && $path != *$'\n'* ]] || die '需要计划文件的绝对路径。'
+      parent=${path%/*}; [[ -n $parent ]] || parent=/
+      private_dir "$parent"
+      # Only a fixed allowlist of public configuration leaves the installation.
+      expected=$(jq -ecS '
+        select(.kind == "goldenhoop-managed-docker" and
+          (.version | type == "string") and
+          (.profile == "local-gvisor" or .profile == "local-runc-dev") and
+          (.compose_sha256 | type == "string" and test("^[0-9a-f]{64}$")) and
+          (.workload_image | type == "string" and test("^sha256:[0-9a-f]{64}$"))) |
+        {format: 1, kind: "goldenhoop-docker-management-plan", version, profile, compose_sha256, workload_image}
+      ' receipt) || die '安装收据不符合计划格式。'
+      if [[ $3 == export-plan ]]; then
+        (set -C; printf '%s\n' "$expected" > "$path") || die '计划文件已存在或无法创建。'
+        printf '已导出无凭据的 Docker 配置计划。\n'
+      else
+        [[ -f $path && ! -L $path && $(stat -c %u:%a -- "$path") == 0:600 ]] || die '计划文件必须为 root 所有的普通文件（0600）。'
+        [[ $(stat -c %s -- "$path") -le 16384 ]] || die '计划文件过大。'
+        actual=$(jq -ecS 'select(type == "object" and
+          (keys == ["compose_sha256", "format", "kind", "profile", "version", "workload_image"]) and
+          .format == 1 and .kind == "goldenhoop-docker-management-plan")' "$path") || die '计划格式无效。'
+        [[ $actual == "$expected" ]] || die '计划与本机已验证配置不一致；未修改服务。'
+        if [[ $3 == reapply-plan ]]; then
+          compose_managed up --pull never -d && managed_ready
+        else printf '计划与本机配置一致；未修改服务。\n'; fi
+      fi;;
     *) die '未知维护操作';;
   esac
 )
@@ -240,7 +269,7 @@ case ${1:-} in
   load-accepted-agent) [[ $# == 3 ]] || die 'expected directory and version'; managed_env; accepted_image "$2" "$3" agent;;
   install-accepted) [[ $# == 3 || $# == 4 ]] || die 'expected directory, version and optional mode'; managed_install "${@:2}";;
   smoke-accepted) [[ $# == 3 ]] || die 'expected directory and version'; managed_smoke "${@:2}";;
-  manage) [[ $# == 4 ]] || die 'expected directory, version and action'; managed_action "$2" "$3" "$4";;
+  manage) [[ $# == 4 || $# == 5 ]] || die 'expected directory, version, action and optional plan'; managed_action "$2" "$3" "$4" "${5:-}";;
   up) [[ $# == 2 || $# == 3 ]] || die "Usage: $0 up vX.Y.Z [--trusted-local]"
       install_server "${@:2}";;
   resolve-agent) [[ $# == 3 ]] || die "Usage: $0 resolve-agent IMAGE EXPECTED_CONFIG_ID"

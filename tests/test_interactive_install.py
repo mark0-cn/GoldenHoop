@@ -225,7 +225,8 @@ bash() {
       "$scratch/desktop/goldenhoop-desktop/install.sh") shift; echo "INSTALL:desktop $*";;
       "$scratch/goldenhoop-docker.sh") shift
         case $1 in load-accepted-agent) printf 'sha256:%064d\n' 1;;
-          install-accepted) echo "INSTALL:docker ${!#}";; *) exit 81;; esac;;
+          install-accepted) echo "INSTALL:docker ${!#}";;
+          manage) echo "MANAGE:${*:2}";; *) exit 81;; esac;;
       *) exit 82;;
     esac
 }
@@ -274,6 +275,21 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
             outputs.append(output.split("本机安装记录（只读", 1)[1].split("本次检查未读取凭据", 1)[0])
         self.assertEqual(*outputs)
         self.assertEqual(before, {p: p.read_bytes() for p in before})
+
+    @unittest.skipUnless(BASH, "requires Bash")
+    def test_docker_plan_menu_requires_confirmation_before_reapply(self):
+        for choice, action in [(1, "export-plan"), (2, "check-plan"), (3, "reapply-plan")]:
+            with self.subTest(choice=choice):
+                keys = [8, 5, choice, "/private/plans/plan.json"]
+                if choice == 3:
+                    cancelled = self.routed([*keys, 0, 0])
+                    self.assertEqual(cancelled.returncode, 0, cancelled.stderr)
+                    self.assertNotIn("MANAGE:", cancelled.stdout)
+                    keys.append(1)
+                run = self.routed([*keys, 0])
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn("MANAGE:/var/lib/goldenhoop-installer/docker 0.1.0-beta.3 "
+                              + action + " /private/plans/plan.json", run.stdout)
 
     @unittest.skipUnless(BASH, "requires Bash")
     def test_k3s_and_existing_use_the_same_deployer_with_or_without_local_service(self):
