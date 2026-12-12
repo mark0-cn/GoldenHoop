@@ -91,6 +91,10 @@ def fixture_units(bundle):
 
 
 class VersionUpgrade(Install):
+    baseline_schema = 29
+    candidate_schema = 33
+    legacy_startup = True
+
     def directory_layout(self):
         self.bundle_root = self.stage_package()
         self.legacy_units = fixture_units(self.bundle_root)
@@ -110,7 +114,8 @@ class VersionUpgrade(Install):
             assert path.read_bytes()==contents
 
     def begin(self, *, legacy):
-        if legacy:
+        old_startup = legacy and self.legacy_startup
+        if old_startup:
             text('systemctl','daemon-reload')
             self.started = True
             text('systemctl','start',API,timeout=55)
@@ -121,9 +126,10 @@ class VersionUpgrade(Install):
         else:
             self.start_package()
             api = self.ready(API,'api')
-        worker = self.ready(WORKER,'worker',legacy=legacy)
+        worker = self.ready(WORKER,'worker',legacy=old_startup)
         actual = on_disk_metadata()
-        assert actual==dict(installation_id=self.installation,schema_version='29' if legacy else '33')
+        schema = self.baseline_schema if legacy else self.candidate_schema
+        assert actual==dict(installation_id=self.installation,schema_version=str(schema))
         assert self.request('GET','/v1/profiles',status=401,auth=False)['code']=='unauthorized'
         self.poll('/v1/profiles',lambda value:any(p['id']=='local-gvisor' and p['availability']=='available' for p in value),
                   'gVisor did not become available')
@@ -168,13 +174,14 @@ class VersionUpgrade(Install):
         assert process_start(runtime['pid'])!=runtime['start_ticks']
 
     def preflight(self, output):
-        assert on_disk_metadata(offline=True)==dict(installation_id=self.installation,schema_version='29')
+        assert on_disk_metadata(offline=True)==dict(installation_id=self.installation,schema_version=str(self.baseline_schema))
         binary = self.bundle_root/'bin/goldenhoopd'
         original = digest(DATABASE)
         result = json.loads(text(binary,'--database',DATABASE,'prepare-sqlite-upgrade','--installation',self.installation,
-                                 '--from-schema',29,'--output',output,timeout=75))
+                                 '--from-schema',self.baseline_schema,'--output',output,timeout=75))
         assert result==json.loads((output/'upgrade.json').read_bytes())
-        assert result['installation']==self.installation and result['from_schema']==29 and result['to_schema']==33
+        assert result['installation']==self.installation
+        assert (result['from_schema'],result['to_schema'])==(self.baseline_schema,self.candidate_schema)
         assert result['source_sha256']==result['backup_sha256']==original==digest(DATABASE)==digest(output/'backup.sqlite3')
         assert result['migrated_sha256']==digest(output/'migrated.sqlite3')
         assert min(result['retained_rows'][k] for k in ('sandboxes','operations','executions','idempotency_keys','artifacts'))>0
@@ -188,6 +195,26 @@ class VersionUpgrade(Install):
         after = DATABASE.stat()
         assert after.st_ino==inode and after.st_ino!=before.st_ino and after.st_uid==before.st_uid and after.st_gid==before.st_gid
         assert stat.S_IMODE(after.st_mode)==0o600 and digest(DATABASE)==expected_sha
+
+    def check_schema_compatibility(self, output, scratch):
+        older_probe = scratch/'rollback-refusal.sqlite3'
+        shutil.copyfile(output/'migrated.sqlite3',older_probe)
+        older_probe.chmod(0o600)
+        previous = subprocess.run([str(self.args.baseline_binary),'--database',str(older_probe),'api','--bind','127.0.0.1:0'],
+                                  env={**os.environ,'GOLDENHOOP_API_TOKEN':self.token},capture_output=True,text=True,timeout=15)
+        assert previous.returncode and 'database schema version is unsupported' in previous.stderr and 'api_started' not in previous.stdout
+        self.report['old_binary_refused_candidate_database_copy']=True
+
+    def backup_artifact(self, blob, scratch):
+        return blob.stat()
+
+    def restore_artifact(self, blob, original, scratch):
+        return original
+
+    def remove_baseline_helper(self):
+        assert LEGACY_BOOTSTRAP.lstat().st_ino==self.owned[LEGACY_BOOTSTRAP]
+        LEGACY_BOOTSTRAP.unlink()
+        del self.owned[LEGACY_BOOTSTRAP]
 
     def exercise_upgrade(self, scratch):
         self.report['phase'] = 'old_installation'
@@ -208,10 +235,10 @@ class VersionUpgrade(Install):
         assert self.request('GET',artifact+'/content',raw=True)==payload
         [blob] = [p for p in (ARTIFACTS/'artifacts').rglob('*') if p.is_file() and not p.is_symlink()
                   and p.stat().st_size==len(payload) and digest(p)==expected_payload]
-        original_blob = blob.stat()
         self.collect(source)
         assert not self.docker_ids()
         self.stop(original_services)
+        original_blob = self.backup_artifact(blob, scratch)
         self.report.update(original_runtime=source['container'],original_sandbox=source['id'],original_execution=source['execution'],
                            original_artifact=artifact_id,original_artifact_sha256=expected_payload,original_sandbox_collected=True)
         self.report['phase']='prepare_candidate_and_prove_rollback'
@@ -219,25 +246,21 @@ class VersionUpgrade(Install):
         first = self.preflight(output)
         self.report['before_rollback_preflight']=first
 
-        older_probe = scratch/'rollback-refusal.sqlite3'
-        shutil.copyfile(output/'migrated.sqlite3',older_probe)
-        older_probe.chmod(0o600)
-        previous = subprocess.run([str(self.args.baseline_binary),'--database',str(older_probe),'api','--bind','127.0.0.1:0'],
-                                  env={**os.environ,'GOLDENHOOP_API_TOKEN':self.token},capture_output=True,text=True,timeout=15)
-        assert previous.returncode and 'database schema version is unsupported' in previous.stderr and 'api_started' not in previous.stdout
+        self.check_schema_compatibility(output, scratch)
 
         self.set_database(output/'migrated.sqlite3',first['migrated_sha256'])
         self.set_services(legacy=False)
-        assert on_disk_metadata(offline=True)==dict(installation_id=self.installation,schema_version='33')
+        assert on_disk_metadata(offline=True)==dict(installation_id=self.installation,schema_version=str(self.candidate_schema))
         # The candidate hasn't served any requests. Restore the exact original
         # backup and service binary before allowing the old instance to start.
         self.set_database(output/'backup.sqlite3',first['backup_sha256'])
+        original_blob = self.restore_artifact(blob, original_blob, scratch)
         self.set_services(legacy=True)
         restored = self.begin(legacy=True)
         assert self.request('GET',artifact+'/content',raw=True)==payload
         assert self.request('GET',source['path'])['cleanup']=='complete' and not self.docker_ids()
         self.stop(restored)
-        self.report.update(old_binary_refused_candidate_database_copy=True,pre_admission_rollback_services=restored,
+        self.report.update(pre_admission_rollback_services=restored,
                            pre_admission_rollback_restored_original_artifact=True)
 
         self.report['phase']='candidate_installation'
@@ -245,9 +268,7 @@ class VersionUpgrade(Install):
         second = self.preflight(output)
         self.set_database(output/'migrated.sqlite3',second['migrated_sha256'])
         self.set_services(legacy=False)
-        assert LEGACY_BOOTSTRAP.lstat().st_ino==self.owned[LEGACY_BOOTSTRAP]
-        LEGACY_BOOTSTRAP.unlink()
-        del self.owned[LEGACY_BOOTSTRAP]
+        self.remove_baseline_helper()
         current = self.begin(legacy=False)
         self.report['candidate_docker_socket_boundary']=self.api_docker_socket_boundary(current['api'])
         assert {path.name:(path.stat().st_ino,digest(path)) for path in CFG.iterdir()}==config_before

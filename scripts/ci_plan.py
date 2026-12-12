@@ -15,7 +15,7 @@ BATCHES = ("checks", "languages", "network", "gvisor", "guest", "package", "inst
 PHASES = {
     "weekly": {"runtime", "cluster", "weekly"},
     "release": {"runtime", "cluster", "release"},
-    "audit": {"runtime", "cluster", "release", "weekly"},
+    "audit": {"runtime", "cluster", "release", "weekly", "installer-upgrade"},
 }
 # This group is fed by the same uploaded Kubernetes package build.
 PACKAGED_CLUSTER = {

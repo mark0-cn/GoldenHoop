@@ -175,7 +175,8 @@ def release_notes(version, since):
             + ("\n## Changes\n\n" + "\n".join(changes) + "\n" if changes else ""))
 
 
-def edits(current, version, names, catalog):
+def version_edits(current, version, names):
+    """Render version metadata independently of release records and notes."""
     rust = read("Cargo.toml")
     new_rust = replace_once(rust, f'\nversion = "{current}"\n', f'\nversion = "{version}"\n')
     new_rust = new_rust.replace(f'version = "={current}", path = "crates/', f'version = "={version}", path = "crates/')
@@ -186,15 +187,18 @@ def edits(current, version, names, catalog):
             lock[index] = replace_once(section, f'\nversion = "{current}"\n', f'\nversion = "{version}"\n')
     python = read("sdk/python/pyproject.toml")
     spec = read("spec/domain.openapi.json")
-    updates = {
+    return {
         Path("Cargo.toml"): new_rust,
         Path("Cargo.lock"): "\n[[package]]\n".join(lock),
         Path("sdk/python/pyproject.toml"): replace_once(
             python, f'\nversion = "{parse(current)[1]}"\n', f'\nversion = "{parse(version)[1]}"\n'
         ),
         Path("spec/domain.openapi.json"): replace_once(spec, f'"version": "{current}"', f'"version": "{version}"'),
-        CATALOG: json.dumps(catalog, indent=2) + "\n",
     }
+
+
+def edits(current, version, names, catalog):
+    updates = version_edits(current, version, names) | {CATALOG: json.dumps(catalog, indent=2) + "\n"}
     notes = Path("docs/releases") / f"{version}.md"
     if not (ROOT / notes).exists():
         prior = max(catalog["published"] + catalog["retired"], key=lambda row: parse(row["version"])[0])

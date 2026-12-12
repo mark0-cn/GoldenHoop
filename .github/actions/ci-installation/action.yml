@@ -46,6 +46,62 @@ runs:
       with:
         targets: x86_64-unknown-linux-musl
         cache-profile: release
+    - uses: ./.github/actions/setup-rust
+      if: inputs.variant == 'published-kubernetes-upgrade'
+      with:
+        cache-profile: release
+    - name: Prepare the public Kubernetes bundle and build the newer tested roles
+      if: inputs.variant == 'published-kubernetes-upgrade'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CARGO_BUILD_JOBS: '2'
+      run: |
+        set -euo pipefail
+        scratch=$(mktemp -d "$RUNNER_TEMP/gh-kube-upgrade.XXXXXXXX")
+        printf 'GH_KUBE_UPGRADE=%s\n' "$scratch" >> "$GITHUB_ENV"
+        python3 -B tests/installer_upgrade_inputs.py project "$GITHUB_SHA" "$scratch/projection"
+        python3 -B tests/installer_upgrade_inputs.py fetch kubernetes "$scratch/published"
+        CARGO_TARGET_DIR="$PWD/target" cargo build --locked --release \
+          --manifest-path "$scratch/projection/source/Cargo.toml" \
+          -p goldenhoop-control -p goldenhoop-kubernetes -p goldenhoop-cli \
+          --features goldenhoop-control/kubernetes,goldenhoop-kubernetes/node-firecracker \
+          --bin goldenhoopd --bin goldenhoop --bin goldenhoop-kube-operator --bin goldenhoop-kube-node-route
+        mkdir "$scratch/candidate"
+        install -m 0755 target/release/{goldenhoopd,goldenhoop,goldenhoop-kube-{operator,node-route}} "$scratch/candidate/"
+        install -m 0755 "$scratch/projection/source/packaging/installer/cluster.py" \
+          "$scratch/candidate/goldenhoop-cluster.py"
+        install -m 0755 "$scratch/projection/source/packaging/installer/cluster_service.py" \
+          "$scratch/candidate/goldenhoop-cluster-service.py"
+    - name: Upgrade the installed public Kubernetes roles and verify recovered data and workloads
+      if: inputs.variant == 'published-kubernetes-upgrade'
+      id: public-kube-upgrade
+      shell: bash
+      env:
+        GH_TEST_RUNNER: ${{ runner.environment }}
+      run: |
+        set -euo pipefail
+        mkdir -p evidence
+        sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
+          GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" python3 -B \
+          tests/installer_public_kube_upgrade.py --source-commit "$GITHUB_SHA" --scratch "$GH_KUBE_UPGRADE" \
+          --published "$GH_KUBE_UPGRADE/published" --projection "$GH_KUBE_UPGRADE/projection" \
+          --candidate "$GH_KUBE_UPGRADE/candidate" --output "$PWD/evidence/public-kube-upgrade.json"
+    - name: Remove the owned Kubernetes upgrade inputs and staged binaries
+      if: always() && inputs.variant == 'published-kubernetes-upgrade' && env.GH_KUBE_UPGRADE != ''
+      shell: bash
+      run: |
+        set -euo pipefail
+        scratch=$(realpath -- "$GH_KUBE_UPGRADE")
+        [[ "$scratch" == "$(realpath -- "$RUNNER_TEMP")"/gh-kube-upgrade.???????? && ! -L "$GH_KUBE_UPGRADE" ]]
+        sudo -n rm -rf -- "$scratch"
+        test ! -e "$scratch"
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: always() && steps.public-kube-upgrade.outcome != 'skipped' && steps.public-kube-upgrade.outcome != ''
+      with:
+        name: public-kube-upgrade-${{ github.run_attempt }}
+        path: evidence/public-kube-upgrade.json
+        if-no-files-found: error
     - name: Allocate an owned installation directory
       if: ${{ inputs.variant == 'kubernetes-installation' }}
       id: kubernetes-installation-directory
@@ -244,16 +300,24 @@ runs:
       shell: bash
       env:
         MANUAL_MODE: ${{ inputs.manual-mode }}
+        PUBLISHED_UPGRADE: ${{ fromJSON(inputs.params).published_upgrade || false }}
       run: |
         set -euo pipefail
         umask 022
-        if [[ -z "$MANUAL_MODE" ]]; then
-          cargo clippy --locked -p goldenhoop-control --all-targets -- -D warnings
-        fi
-        cargo build --locked --release -p goldenhoop-control --bin goldenhoopd -p goldenhoop-cli --bin goldenhoop
         test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
         scratch=$(mktemp -d "$RUNNER_TEMP/gh-m6-host.XXXXXXXX")
         echo "GH_HOST_SCRATCH=$scratch" >> "$GITHUB_ENV"
+        if [[ "$PUBLISHED_UPGRADE" == true ]]; then
+          python3 -B tests/installer_upgrade_inputs.py project "$GITHUB_SHA" "$scratch/projection"
+          CARGO_TARGET_DIR="$PWD/target" cargo build --locked --release \
+            --manifest-path "$scratch/projection/source/Cargo.toml" \
+            -p goldenhoop-control --bin goldenhoopd -p goldenhoop-cli --bin goldenhoop
+        else
+          if [[ -z "$MANUAL_MODE" ]]; then
+            cargo clippy --locked -p goldenhoop-control --all-targets -- -D warnings
+          fi
+          cargo build --locked --release -p goldenhoop-control --bin goldenhoopd -p goldenhoop-cli --bin goldenhoop
+        fi
         install -d "$scratch/pack/bin" "$scratch/pack/systemd" "$scratch/pack/sysusers.d" "$scratch/verified" evidence
         install -m 0755 target/release/goldenhoopd target/release/goldenhoop "$scratch/pack/bin/"
         install -m 0644 packaging/systemd/goldenhoop-{api,worker}.service "$scratch/pack/systemd/"
@@ -268,6 +332,12 @@ runs:
         (cd evidence; sha256sum goldenhoop-host-linux-amd64.tar.gz > goldenhoop-host-linux-amd64.tar.gz.sha256)
         (cd evidence; sha256sum --check goldenhoop-host-linux-amd64.tar.gz.sha256)
         tar -xzf "$archive" -C "$scratch/verified" --no-same-owner
+    - name: Fetch the pinned public host release before configuring gVisor
+      if: inputs.variant == 'single-host-install-installed' && fromJSON(inputs.params).published_upgrade
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 -B tests/installer_upgrade_inputs.py fetch host "$GH_HOST_SCRATCH/published"
     - name: Build the exact accepted M4 binary before touching the runner configuration
       if: ${{ inputs.variant == 'single-host-install-installed' && (fromJSON(inputs.params).installed_upgrade || fromJSON(inputs.params).release_acceptance)
         }}
@@ -363,7 +433,7 @@ runs:
           --manual-output "$PWD/evidence/manual-benchmark" --output "$PWD/evidence/single-host-install.json" \
           --runner-image "${ImageOS:-}" --runner-image-version "${ImageVersion:-}"
     - name: Require actual installation, authentication, recovery and collection
-      if: ${{ inputs.variant == 'single-host-install-installed' && inputs.manual-mode == '' && (!fromJSON(inputs.params).installed_upgrade || fromJSON(inputs.params).release_acceptance)
+      if: ${{ inputs.variant == 'single-host-install-installed' && inputs.manual-mode == '' && !fromJSON(inputs.params).published_upgrade && (!fromJSON(inputs.params).installed_upgrade || fromJSON(inputs.params).release_acceptance)
         }}
       id: single-host-install-installed-exercise
       shell: bash
@@ -390,6 +460,20 @@ runs:
           --scratch "$GH_HOST_SCRATCH" --baseline-binary "$GH_HOST_SCRATCH/baseline-goldenhoopd" \
           --baseline-source "$GH_HOST_BASELINE" --baseline-sha256 "$GH_HOST_BASELINE_SHA256" \
           --output "$PWD/evidence/single-host-version-upgrade.json"
+    - name: Upgrade from the public beta.3 host installation and recover its original records
+      if: inputs.variant == 'single-host-install-installed' && fromJSON(inputs.params).published_upgrade
+      id: public-host-upgrade
+      shell: bash
+      env:
+        GH_TEST_RUNNER: ${{ runner.environment }}
+      run: |
+        set -euo pipefail
+        sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
+          GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+          python3 -B tests/installer_public_host_upgrade.py --source-commit "$GITHUB_SHA" \
+          --image "$GH_HOST_IMAGE" --owner "$GH_HOST_OWNER" --scratch "$GH_HOST_SCRATCH" \
+          --bundle "$GH_HOST_SCRATCH/verified" --published "$GH_HOST_SCRATCH/published" \
+          --projection "$GH_HOST_SCRATCH/projection" --output "$PWD/evidence/public-host-upgrade.json"
     - name: Install Syft to inventory both accepted images
       if: ${{ inputs.variant == 'single-host-install-installed' && (fromJSON(inputs.params).release_acceptance || fromJSON(inputs.params).release_distribution)
         }}
@@ -489,7 +573,13 @@ runs:
         path: evidence/single-host-version-upgrade.json
         if-no-files-found: error
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-      if: ${{ inputs.variant == 'single-host-install-installed' && inputs.manual-mode == '' && success() }}
+      if: ${{ always() && steps.public-host-upgrade.outcome != 'skipped' && steps.public-host-upgrade.outcome != '' }}
+      with:
+        name: public-host-upgrade-${{ github.run_attempt }}
+        path: evidence/public-host-upgrade.json
+        if-no-files-found: error
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: ${{ inputs.variant == 'single-host-install-installed' && inputs.manual-mode == '' && !fromJSON(inputs.params).published_upgrade && success() }}
       with:
         name: goldenhoop-host-linux-amd64-candidate
         path: evidence/goldenhoop-host-linux-amd64.tar.gz*

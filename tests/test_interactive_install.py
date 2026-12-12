@@ -74,6 +74,50 @@ class K3sReadiness(unittest.TestCase):
         self.assertEqual(self.probe.call_count, 1)
 
 
+@unittest.skipUnless(sys.platform == "linux", "Linux dependency provisioning")
+class PackageProvisioning(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location(
+            "installer_apt_check", REPO / "packaging/installer/bootstrap.py")
+        cls.bootstrap = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.bootstrap)
+
+    def test_apt_exit_100_identifies_the_stage_without_printing_private_apt_output(self):
+        boot = self.bootstrap
+        success = subprocess.CompletedProcess([], 0, b"", b"")
+        secret = b"https://account:example-credential@apt.example.internal"
+        cases = (
+            (0, b"Failed to fetch " + secret + b" 503  Service Unavailable",
+             "更新软件源索引失败（100）：软件源限流或返回服务错误"),
+            (1, b"E: Unable to correct problems, you have held broken packages.",
+             "模拟依赖安装失败（100）：软件包依赖冲突"),
+            (2, b"E: Sub-process /usr/bin/dpkg returned an error code (1)\n" + secret,
+             "安装依赖失败（100）：dpkg 执行失败"),
+        )
+        for i, stderr, message in cases:
+            failure = subprocess.CompletedProcess([], 100, b"", stderr)
+            with (self.subTest(i=i), patch.object(boot, "tested_ubuntu", return_value=True),
+                  patch.object(boot.shutil, "which", return_value="/usr/bin/apt-get"),
+                  patch.object(boot, "run", side_effect=[success] * i + [failure]) as apt):
+                with self.assertRaisesRegex(boot.Refused, re.escape(message)) as error:
+                    boot.install_packages(["docker.io", "docker-compose-v2"])
+                self.assertNotIn("example-credential", str(error.exception))
+                self.assertNotIn("apt.example.internal", str(error.exception))
+                self.assertEqual(apt.call_count, i + 1, "do not continue provisioning after an APT failure")
+
+    def test_apt_simulation_still_refuses_package_removal(self):
+        boot = self.bootstrap
+        responses = [subprocess.CompletedProcess([], 0, b"", b""),
+                     subprocess.CompletedProcess([], 0, b"Remv some-existing-package [1.0]\n", b"")]
+        with (patch.object(boot, "tested_ubuntu", return_value=True),
+              patch.object(boot.shutil, "which", return_value="/usr/bin/apt-get"),
+              patch.object(boot, "run", side_effect=responses) as apt):
+            with self.assertRaisesRegex(boot.Refused, "会替换已安装"):
+                boot.install_packages(["docker.io"])
+            self.assertEqual(apt.call_count, 2, "never execute a rejected APT plan")
+
+
 class InstallerAssembly(unittest.TestCase):
     def test_offline_guest_imports_from_declared_media(self):
         with tempfile.TemporaryDirectory() as directory:
