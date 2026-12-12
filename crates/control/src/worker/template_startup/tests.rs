@@ -374,6 +374,7 @@ fn worker(
         context_closures: Mutex::new(HashMap::new()),
         artifacts,
         artifact_concurrency: Arc::new(Semaphore::new(2)),
+        metrics: Default::default(),
         snapshot_concurrency: Arc::new(Semaphore::new(1)),
         template_concurrency: Arc::new(Semaphore::new(2)),
         network_controller_image: None,

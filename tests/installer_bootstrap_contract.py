@@ -545,11 +545,14 @@ def cluster_contract(assets):
             menu(assets, reattach)
             existing = cluster_workload(assets, second, reattach)
             external = external_storage_contract(assets, select, third, stores)
+            from helm_failover import exercise
+            helm = exercise(assets, first)
             placements = (managed, existing, external)
             assert len({item["installation"] for item in placements}) == len(placements)
             assert len({item["namespace_uid"] for item in placements}) == len(placements)
             assert k("get", "node", node, "-o", "jsonpath={.status.nodeInfo.kubeletVersion}") == "v1.36.7+k3s1"
-            return {"k3s": managed, "existing": existing, "external": external, "cni": cni, "k3s_version": "v1.36.7+k3s1",
+            return {"k3s": managed, "existing": existing, "external": external, "cni": cni, "helm": helm,
+                    "k3s_version": "v1.36.7+k3s1",
                     "same_live_cluster_independent_installations": True}
         finally:
             stop_cluster((first, second, third))
@@ -567,11 +570,16 @@ def main():
     receipt = json.loads((args.assets / "GOLDENHOOP-DISTRIBUTION.json").read_bytes())
     assert receipt["source_commit"] == os.environ["GITHUB_SHA"]
     report = {"case": args.case, "source_commit": receipt["source_commit"], "result": "failed",
+              "run_id": os.environ["GITHUB_RUN_ID"], "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "distribution_sha256": packet(args.assets, ["GOLDENHOOP-DISTRIBUTION.json"]),
               "entry_sha256": packet(args.assets, ["goldenhoop-install.sh"])}
     try:
         if args.case == "docker":
             report.update(docker_contract(args.assets))
         else:
+            chart = f"goldenhoop-{receipt['version']}.tgz"
+            report["chart_sha256"] = packet(args.assets, [chart])
+            assert report["chart_sha256"] == receipt["files"][chart]
             report.update(cluster_contract(args.assets))
         report["result"] = "passed"
     finally:

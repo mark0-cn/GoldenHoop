@@ -31,10 +31,14 @@ async function provision(request, { keyName, remember, progress, size = "1024x76
   // A lost create response must not allocate a second VM on the next click.
   const key = sessionStorage.getItem(keyName) || crypto.randomUUID();
   sessionStorage.setItem(keyName, key);
-  const {image} = await request("desktop/defaults.json");
+  const {image, ttl_seconds = 1200, service_seconds = 1140, max_idle_seconds = 1080} = await request("desktop/defaults.json");
+  if (metadata["desktop.idle_seconds"] !== undefined) {
+    const idle = Number(metadata["desktop.idle_seconds"]);
+    check(Number.isInteger(idle) && idle >= 30 && idle <= max_idle_seconds, "空闲时间需要为桌面启动和快照保留时间。");
+  }
   check(/^sha256:[0-9a-f]{64}$/.test(image), "实例没有配置已验证的桌面镜像。");
   const created = await request("v1/sandboxes", {method:"POST",key,body:{profile:"local-firecracker",image,
-    ttl_seconds:1200,metadata,resources:{cpu_millis:1000,memory_bytes:536870912,pids:256},
+    ttl_seconds,metadata,resources:{cpu_millis:1000,memory_bytes:536870912,pids:256},
     required_capabilities:["commands","files","memory_snapshot","network_isolation"]}});
   const id = uuid(created.sandbox.id), op = uuid(created.operation.id);
   check(created.operation.resource_id === id && created.sandbox.profile === "local-firecracker" && created.sandbox.image === image,
@@ -54,7 +58,7 @@ async function provision(request, { keyName, remember, progress, size = "1024x76
     return s;
   } catch (error) { if (error.status !== 404 || error.code !== "not_found") throw error; }
   const execution = await request("v1/sandboxes/" + id + "/commands", {method:"POST", key:"desktop-start-" + id,
-    body:{argv:args,timeout_seconds:1140,max_output_bytes:16384}});
+    body:{argv:args,timeout_seconds:service_seconds,max_output_bytes:16384}});
   const eid = uuid(execution.id); check(execution.sandbox_id === id,"桌面服务与沙箱不匹配。");
   await until(async () => {
     const e = await request("v1/executions/" + eid);

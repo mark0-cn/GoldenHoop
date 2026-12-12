@@ -1,5 +1,12 @@
 use super::*;
 
+#[utoipa::path(
+    post, path = "/v1/sandboxes/{id}/code-contexts", operation_id = "contextsCreate", tag = "optional",
+    request_body = CodeContextSpec,
+    params(("id" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = CodeContext),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn create(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -27,6 +34,12 @@ pub(super) async fn create(
     ))
 }
 
+#[utoipa::path(
+    get, path = "/v1/code-contexts/{id}", operation_id = "contextsInspect", tag = "optional",
+    params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Current result", body = CodeContext),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn inspect(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -41,6 +54,12 @@ pub(super) struct ContextQuery {
     after: Option<Uuid>,
     limit: Option<u32>,
 }
+#[utoipa::path(
+    get, path = "/v1/code-contexts", operation_id = "contextsList", tag = "optional",
+    params(("sandbox_id" = Option<Uuid>, Query), ("after" = Option<Uuid>, Query), ("limit" = Option<u32>, Query)),
+    responses((status = 200, description = "Current result", body = CodeContextPage),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn list(
     State(app): State<AppState>,
     ApiQuery(query): ApiQuery<ContextQuery>,
@@ -52,6 +71,12 @@ pub(super) async fn list(
     ))
 }
 
+#[utoipa::path(
+    delete, path = "/v1/code-contexts/{id}", operation_id = "contextsClose", tag = "optional",
+    params(("id" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = CodeContext),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn close(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -68,6 +93,13 @@ pub(super) async fn close(
     ))
 }
 
+#[utoipa::path(
+    post, path = "/v1/code-contexts/{id}/runs", operation_id = "contextsStart", tag = "optional",
+    request_body = CodeRunSpec,
+    params(("id" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = CodeRun),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn start(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -95,6 +127,12 @@ pub(super) async fn start(
         Json(app.store.create_code_run(id, &spec, key).await?),
     ))
 }
+#[utoipa::path(
+    get, path = "/v1/code-contexts/{id}/runs", operation_id = "contextsRuns", tag = "optional",
+    params(("id" = Uuid, Path), ("after" = Option<Uuid>, Query), ("limit" = Option<u32>, Query)),
+    responses((status = 200, description = "Current result", body = CodeRunPage),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn runs(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -106,12 +144,24 @@ pub(super) async fn runs(
             .await?,
     ))
 }
+#[utoipa::path(
+    get, path = "/v1/code-runs/{id}", operation_id = "contextsRun", tag = "optional",
+    params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Current result", body = CodeRun),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn run(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> Result<Json<CodeRun>, HttpError> {
     Ok(Json(app.store.code_run(id).await?.run))
 }
+#[utoipa::path(
+    post, path = "/v1/code-runs/{id}/cancel", operation_id = "contextsCancel", tag = "optional",
+    params(("id" = Uuid, Path)),
+    responses((status = 202, description = "Accepted for processing", body = CodeRun),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn cancel(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -122,6 +172,12 @@ pub(super) async fn cancel(
     ))
 }
 
+#[utoipa::path(
+    get, path = "/v1/code-contexts/{id}/events", operation_id = "contextsEvents", tag = "optional",
+    params(("id" = Uuid, Path), ("after" = Option<u64>, Query)),
+    responses((status = 200, description = "Current result", body = String, content_type = "text/event-stream"),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn events(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,

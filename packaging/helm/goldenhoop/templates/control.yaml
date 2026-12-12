@@ -5,12 +5,25 @@
 {{- if not (regexMatch "^[A-Za-z0-9_.:/-]+@sha256:[0-9a-f]{64}$" $ref) }}{{ fail "Control and proxy images must use sha256 digests" }}{{ end -}}
 {{- end -}}
 {{- if not (regexMatch "^[1-8]$" (toString .Values.replicas)) }}{{ fail "replicas must be 1 to 8" }}{{ end }}
+{{- if and .Values.disruptionBudget (gt (int .Values.replicas) 1) }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $name }}
+---
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ $name }}
 spec:
   replicas: {{ .Values.replicas }}
+  minReadySeconds: 10
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -78,10 +91,17 @@ spec:
         - name: api
           image: {{ $image | quote }}
           args: ["--postgres-url-file", "/private/metadata-url", "api", "--disable-desktop", "--bind", "127.0.0.1:8080", "--token-file", "/private/api-token"]
+          readinessProbe:
+            httpGet: {scheme: HTTPS, path: /livez, port: 9443}
+            periodSeconds: 5
+            timeoutSeconds: 3
           securityContext: *restricted
           resources: {{ toYaml .Values.resources | nindent 12 }}
           env:
             - {name: GOLDENHOOP_POD_READY_DIR, value: /run/ownership}
+            {{- if .Values.traceEndpoint }}
+            - {name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, value: {{ .Values.traceEndpoint | quote }}}
+            {{- end }}
             {{- if .Values.observeNodes }}
             - {name: GOLDENHOOP_NODE_OBSERVER_DIR, value: /observer}
             {{- end }}
@@ -94,10 +114,23 @@ spec:
         - name: worker
           image: {{ $image | quote }}
           args: ["--postgres-url-file", "/private/metadata-url", "worker", "--runtime", "kubernetes", "--kubernetes-config", "/private/worker.json", "--standby", "--artifact-backend", "s3"]
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  test -s /run/ownership/active-worker ||
+                    test -n "$(find /run/ownership -name standby-verified -type f -mmin -1 -print -quit)"
+            periodSeconds: 5
+            timeoutSeconds: 3
           securityContext: *restricted
           resources: {{ toYaml .Values.resources | nindent 12 }}
           env:
             - {name: GOLDENHOOP_POD_READY_DIR, value: /run/ownership}
+            {{- if .Values.traceEndpoint }}
+            - {name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, value: {{ .Values.traceEndpoint | quote }}}
+            {{- end }}
             {{- range $key := list "ENDPOINT" "BUCKET" "REGION" "ACCESS_KEY" "SECRET_KEY" }}
             - name: GOLDENHOOP_ARTIFACT_{{ $key }}
               valueFrom:

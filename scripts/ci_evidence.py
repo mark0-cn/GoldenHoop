@@ -43,6 +43,7 @@ def verdict_name(attempt, case):
 def report_names(profile):
     names = {receipt.artifact for items in runtime.REPORTS.values() for receipt in items}
     names.update(artifact for artifact, _, _ in cluster.RECEIPTS.values())
+    names.update({"network-packets-runc", "network-packets-runsc"})
     if profile in {"audit", "release"}:
         generated = {"runtime-acceptance-report", "cluster-acceptance-report"}
         names.update({artifact for artifact, _, _ in release.REPORTS.values()} - generated)
@@ -62,6 +63,7 @@ def report_owners(profile, rows):
         "agent-runc": "agent-runc", "agent-runsc": "agent-runsc",
         "network-host": "network-prerequisites", "network-runc": "network-ipv4-runc",
         "network-runsc": "network-ipv4-runsc", "artifacts-s3": "artifact-s3", "artifacts-api": "api-s3",
+        "network-packets-runc": "network-packets-runc", "network-packets-runsc": "network-packets-runsc",
     }
     split_release = {
         "installed-foundation": "foundation", "installed-kata": "kata",
@@ -161,9 +163,12 @@ def retry_artifacts(profile, rows, ident, scratch):
     starts = {a["run_attempt"]: datetime.fromisoformat(a["run_started_at"]) for a in attempts}
     if not runtime.GIT_SHA.fullmatch(head) or any(starts[n] <= starts[n - 1] for n in range(2, attempt + 1)):
         raise ValueError("workflow head or attempt start times are invalid")
-    prefix = "Affected checks / " if profile == "audit" else ""
-    names = {prefix + row["id"]: row["id"] for row in rows}
-    actual = {case: {} for case in names.values()}
+    # Scheduled audits use bare IDs. Reusable PR workflows prefix each case
+    # with the caller's job title. Reject duplicates across either spelling.
+    names = {row["id"]: row["id"] for row in rows}
+    if profile == "audit":
+        names.update({"Affected checks / " + row["id"]: row["id"] for row in rows})
+    actual = {row["id"]: {} for row in rows}
     mirrors = []
     for job in read_pages(scratch / "jobs.json", "jobs"):
         if job["name"] not in names:
@@ -262,6 +267,23 @@ def required_batches(rows, needs):
             if needs.get(batch, {}).get("result") != (status := "success" if batch in expected else "skipped")}
 
 
+def assemble_network(receipts):
+    """Keep the historical runtime report schema while checking both independent producers."""
+    packets = {"network-ipv4", "egress", "ethernet", "ipv6", "source", "destination"}
+    for driver in ("runc", "runsc"):
+        source = receipts / f"network-packets-{driver}"
+        dest = receipts / f"network-ipv4-{driver}"
+        expected = {f"{case}-{driver}.json" for case in packets}
+        if driver == "runc":
+            expected.add("egress-embedded-runc.json")
+        if not source.is_dir() or {p.name for p in source.iterdir()} != expected:
+            raise ValueError(f"{driver}: incomplete network packet receipt set")
+        for name in expected:
+            if (dest / name).exists() or not (source / name).is_file() or (source / name).is_symlink():
+                raise ValueError(f"unexpected or duplicate packet evidence: {name}")
+            (source / name).rename(dest / name)
+
+
 def verify(profile, rows, receipts, reports, download, needs, case_attempts=None):
     errors = required_batches(rows, needs)
     for batch, error in errors.items():
@@ -289,9 +311,16 @@ def verify(profile, rows, receipts, reports, download, needs, case_attempts=None
             print(f"{name}: {failure}")
         return report["result"] == "passed"
 
-    passed_runtime = stage("runtime", lambda: {
-        **runtime.verify(repo, revision, PurePosixPath(repo.as_posix()), receipts,
-                         report_jobs(rows, cases, "runtime"), download), **ident})
+    def verify_runtime():
+        assemble_network(receipts)
+        verified = runtime.verify(repo, revision, PurePosixPath(repo.as_posix()), receipts,
+                                  report_jobs(rows, cases, "runtime"), download)
+        return {**verified, **ident}
+
+    if os.getenv("GITHUB_STEP_SUMMARY"):
+        from ci_timing import cache_summary
+        cache_summary(receipts)
+    passed_runtime = stage("runtime", verify_runtime)
     cluster_jobs = {"m4_evidence": {"result": "success" if passed_runtime else "failure"},
                     **report_jobs(rows, cases, "cluster")}
     passed_cluster = stage("cluster", lambda: cluster.verify(repo, revision, receipts, cluster_jobs,

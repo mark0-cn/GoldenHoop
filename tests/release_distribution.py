@@ -86,13 +86,32 @@ def wheel(version):
 
 def distribution_format(workspace):
     value = workspace.get("metadata", {}).get("goldenhoop", {}).get("distribution", 1)
-    require(type(value) is int and value in (1, 2, 3, 4, 5), "unsupported release distribution format")
+    require(type(value) is int and value in (1, 2, 3, 4, 5, 6), "unsupported release distribution format")
     return value
 
 
+def node_package(version):
+    return f"goldenhoop-client-{version}.tgz"
+
+
+def chart_package(version):
+    return f"goldenhoop-{version}.tgz"
+
+
+def client_matrix(version, schema):
+    clients = ["python_previous", "python_candidate", "rust_previous", "rust_candidate"]
+    if schema >= 6:
+        if compatibility_baseline(version).get("typescript"):
+            clients.append("typescript_previous")
+        clients.append("typescript_candidate")
+    return clients
+
+
 def files(version, schema):
-    require(schema in (2, 3, 4, 5), "unsupported distribution asset set")
+    require(schema in (2, 3, 4, 5, 6), "unsupported distribution asset set")
     sdk_and_agent = {IMAGE, IMAGE_SBOM, BUILD_SBOM, wheel(version), *(f"{p}-{version}.crate" for p in SDK_CRATES)}
+    if schema >= 6:
+        sdk_and_agent.update({node_package(version), chart_package(version)})
     return sdk_and_agent | ({SERVER_IMAGE, SERVER_SBOM, *DEPLOY_FILES} if schema >= 3 else set())
 
 
@@ -136,7 +155,7 @@ def read_receipt(path, version, revision, run_id, attempt, host_sha, schema, rep
                 "run_attempt": str(attempt), "host_archive_sha256": host_sha,
                 "previous_sdk_source": compatibility_baseline(version)["source_commit"],
                 "profile": "local-runc-dev", "cleanup": "complete",
-                "clients": ["python_previous", "python_candidate", "rust_previous", "rust_candidate"]}
+                "clients": client_matrix(version, schema)}
     require(all(data.get(k) == value for k, value in expected.items())
             and CONTENT_ID.fullmatch(data.get("image_id", "")), "distribution identity or cleanup differs")
     assets = files(version, schema)
@@ -146,6 +165,8 @@ def read_receipt(path, version, revision, run_id, attempt, host_sha, schema, rep
         asset = path / name
         require(asset.is_file() and not asset.is_symlink() and 0 < asset.stat().st_size <= 512 * 1024**2
                 and data["files"][name] == disk_sha(asset), f"distribution file changed: {name}")
+    if schema >= 6:
+        verify_packages(path, version)
     if schema >= 3:
         server = data["server"]
         require(server["smoke"] == "passed" and server["cleanup"] == "complete"
@@ -192,11 +213,62 @@ def download_previous(baseline, destination):
         return file
 
     release = json.loads(download("GOLDENHOOP-RELEASE.json", baseline["manifest_sha256"], 64 * 1024).read_bytes())
-    require(release["format"] in (2, 3, 4, 5) and release["version"] == version
+    require(release["format"] in (2, 3, 4, 5, 6) and release["version"] == version
             and release["source_commit"] == baseline["source_commit"]
             and release["repository"] == "mark0-cn/GoldenHoop", "previous release identity differs")
     for name in (wheel(version), *(f"{package}-{version}.crate" for package in SDK_CRATES)):
         download(name, release["files"][name]["sha256"], 8 * 1024**2)
+    require(bool(baseline.get("typescript")) == (release["format"] >= 6), "previous Node SDK coverage differs")
+    if baseline.get("typescript"):
+        name = node_package(version)
+        download(name, release["files"][name]["sha256"], 8 * 1024**2)
+
+
+def verify_packages(root, version):
+    """Check identity and usable entry points without executing downloaded package code."""
+    for name, prefix in ((node_package(version), "package/"), (chart_package(version), "goldenhoop/")):
+        with tarfile.open(root / name, "r:gz") as bundle:
+            members = {}
+            for item in bundle:
+                require(item.isfile() and item.name.startswith(prefix) and ".." not in Path(item.name).parts
+                        and item.name not in members and len(members) < 1024 and 0 <= item.size <= 8 * 1024**2,
+                        f"invalid {name} member")
+                members[item.name] = item
+            if prefix == "package/":
+                data = json.load(bundle.extractfile(members["package/package.json"]))
+                require(data["name"] == "@goldenhoop/client" and data["version"] == version and
+                        all(members[f"package/dist/index.{ext}"].size > 0 for ext in ("js", "d.ts")),
+                        "Node package identity or entry points differ")
+            else:
+                meta = bundle.extractfile(members["goldenhoop/Chart.yaml"]).read().decode().splitlines()
+                require("name: goldenhoop" in meta and f"version: {version}" in meta and
+                        f"appVersion: {version}" in meta and "goldenhoop/values.yaml" in members,
+                        "chart metadata differs from the release")
+
+
+def prepare_node_and_chart(repo, stage, out, version, baseline):
+    """Package once and execute the same bytes from a clean consumer directory."""
+    source = repo / "sdk/typescript"
+    npm_flags = ("--ignore-scripts", "--no-audit", "--no-fund")
+    run("npm", "ci", *npm_flags, cwd=source, timeout=180)
+    run("npm", "pack", "--pack-destination", out, cwd=source, timeout=120)
+    run("helm", "package", repo / "packaging/helm/goldenhoop", "--version", version,
+        "--app-version", version, "--destination", out, timeout=60)
+    verify_packages(out, version)
+    tasks = []
+    packages = [(version, out)]
+    if baseline.get("typescript"):
+        packages.insert(0, (baseline["version"], stage / "previous"))
+    for ver, directory in packages:
+        consumer = stage / f"node-{ver}"
+        consumer.mkdir()
+        (consumer / "package.json").write_text('{"private":true}', encoding="utf-8")
+        run("npm", "install", "--offline", *npm_flags, directory / node_package(ver), cwd=consumer, timeout=90)
+        installed = json.loads((consumer / "node_modules/@goldenhoop/client/package.json").read_bytes())
+        require(installed["version"] == ver, "installed the wrong Node SDK")
+        shutil.copyfile(source / "test/live.mjs", consumer / "live.mjs")
+        tasks.append(["node", consumer / "live.mjs"])
+    return tasks
 
 
 def prepare_sdks(repo, stage, out, version, revision):
@@ -275,7 +347,10 @@ def prepare_sdks(repo, stage, out, version, revision):
         shutil.copyfile(target / "debug" / binary.name, binary)
         binary.chmod(0o755)
         rust.append([binary])
-    return python + rust
+    clients = python + rust
+    if distribution_format(tomllib.loads((repo / "Cargo.toml").read_text())["workspace"]) >= 6:
+        clients.extend(prepare_node_and_chart(repo, stage, out, version, baseline))
+    return clients
 
 
 def reimport_image(archive_path, tag, owner):
@@ -385,14 +460,15 @@ def smoke(stage, bundle, image, clients):
                              for p in api("profiles")))
         try:
             for command in clients:
-                run(*command, cwd=stage, env=client_env, timeout=180)
+                run(*command, cwd=stage, env={**client_env, "GOLDENHOOP_TEST_PROFILE": "local-runc-dev",
+                                              "GOLDENHOOP_TEST_IMAGE": "debian:bookworm-slim"}, timeout=180)
             sandbox_page = api("list")
             items = sandbox_page["items"]
-            require(not sandbox_page["next_cursor"] and len(items) == 4
+            require(not sandbox_page["next_cursor"] and len(items) == len(clients)
                     and all(row["state"] == "terminated" and row["cleanup"] == "complete"
                             for row in items), "SDK lifecycle or cleanup differs")
             doctor = api("doctor")
-            require(doctor["health"]["worker_ready"] and not doctor["sandboxes"] and doctor["scanned"] == 4,
+            require(doctor["health"]["worker_ready"] and not doctor["sandboxes"] and doctor["scanned"] == len(clients),
                     "packaged doctor did not observe the collected sandboxes")
         finally:
             # This fresh control database only contains sandboxes from this fixture.
@@ -414,7 +490,7 @@ def main():
     workspace = tomllib.loads((repo / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
     version = workspace["package"]["version"]
     schema = distribution_format(workspace)
-    require(schema in (3, 4, 5), "the container build requires the server distribution format")
+    require(schema in (3, 4, 5, 6), "the container build requires the server distribution format")
     out = args.output.resolve()
     host_sha = disk_sha(args.host_archive)
     with tempfile.TemporaryDirectory(prefix="distribution-", dir=args.scratch) as work:
@@ -443,7 +519,7 @@ def main():
                 "profile": "local-runc-dev", "image_id": config,
                 "server": {"image_id": server_config, "smoke": "passed", "cleanup": "complete"},
                 "cleanup": "complete",
-                "clients": ["python_previous", "python_candidate", "rust_previous", "rust_candidate"],
+                "clients": client_matrix(version, schema),
                 "files": {name: disk_sha(payload / name) for name in sorted(files(version, schema))}}
         (payload / RECEIPT).write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         read_receipt(payload, version, args.revision, args.run_id, args.run_attempt, host_sha, schema, repo)

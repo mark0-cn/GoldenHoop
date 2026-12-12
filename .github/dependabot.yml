@@ -17,6 +17,10 @@ updates:
     directory: /sdk/python
     patterns: ["*"]
     multi-ecosystem-group: weekly-dependencies
+  - package-ecosystem: npm
+    directory: /sdk/typescript
+    patterns: ["*"]
+    multi-ecosystem-group: weekly-dependencies
   - package-ecosystem: github-actions
     directory: /
     patterns: ["*"]

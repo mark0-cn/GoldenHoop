@@ -120,7 +120,7 @@ def record_latest_release(catalog, target):
         run("gh", "release", "download", tag, "--repo", REPO, "--pattern", manifest.name, "--output", str(manifest))
         raw = manifest.read_bytes()
         identity = json.loads(raw)
-        require(identity["format"] in (2, 3, 4, 5)
+        require(identity["format"] in (2, 3, 4, 5, 6)
                 and (identity["repository"], identity["version"], identity["tag"], identity["source_commit"])
                 == (REPO, version, tag, revision), "SDK baseline identity differs")
         base = identity.get("base_commit", revision)
@@ -135,6 +135,9 @@ def record_latest_release(catalog, target):
             run("git", "merge-base", "--is-ancestor", base, approval)
         run("git", "merge-base", "--is-ancestor", base, "HEAD")
         record = {"version": version, "source_commit": revision, "manifest_sha256": hashlib.sha256(raw).hexdigest()}
+        if identity["format"] >= 6:
+            require(f"goldenhoop-client-{version}.tgz" in identity["files"], "missing prior Node package")
+            record["typescript"] = True
     existing = [row for row in catalog["published"] if row["version"] == version]
     require(not existing or existing == [record], "published SDK baseline changed")
     if not existing:
@@ -149,7 +152,7 @@ def replace_once(content, before, after):
 
 def release_notes(version, since):
     # First-parent history has one entry per merge and excludes the feature branch's commits.
-    history = capture("git", "log", "--first-parent", "-n", "25", "-z",
+    history = capture("git", "log", "--first-parent", "-z",
                       "--format=%P%n%s%n%b", f"{since}..HEAD")
     changes = []
     for record in history.split("\0"):
@@ -163,6 +166,11 @@ def release_notes(version, since):
             subject = title if title.endswith(reference) else f"{title} {reference}"
         changes.append("- " + subject.replace("<", "&lt;").replace(">", "&gt;"))
     docs = f"https://github.com/{REPO}/blob/v{version}/docs"
+    download = f"https://github.com/{REPO}/releases/download/v{version}"
+    comparison = f"https://github.com/{REPO}/compare/{since}...v{version}"
+    # Bound the rendered notes without silently truncating the history.
+    if sum(len(line.encode("utf-8")) + 1 for line in changes) > 55_000:
+        changes = changes[:25] + [f"- [Full change log]({comparison})"]
     return (f"# GoldenHoop {version}\n\n"
             f"[Quickstart]({docs}/quickstart.md) · [Tested configurations]({docs}/runtime-capabilities.md)\n"
             f"\n## Install on Linux x86-64\n\n"
@@ -184,7 +192,10 @@ def release_notes(version, since):
             f"[Compose file](https://github.com/{REPO}/releases/download/v{version}/goldenhoop-compose.yaml). "
             f"The service image tag is `server-v{version}`; `v{version}` is the sandbox agent.\n\n"
             f"Already have a service? Install its SDK with `python -m pip install goldenhoop=={parse(version)[1]}` "
-            f"or `cargo add goldenhoop-client@={version}`.\n"
+            f"or `cargo add goldenhoop-client@={version}`.\n\n"
+            f"[TypeScript SDK]({download}/goldenhoop-client-{version}.tgz) · "
+            f"[Helm chart]({download}/goldenhoop-{version}.tgz) · "
+            f"[Compare all merged changes]({comparison})\n"
             + ("\n## Changes\n\n" + "\n".join(changes) + "\n" if changes else ""))
 
 

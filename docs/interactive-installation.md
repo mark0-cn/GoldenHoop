@@ -2,6 +2,8 @@
 
 [简体中文](interactive-installation.zh-CN.md)
 
+Releases with the single-file Rust wizard also accept `sudo ./goldenhoop-install-linux-amd64` after verifying its entry in the same release's `SHA256SUMS` and running `chmod +x goldenhoop-install-linux-amd64`. It embeds the matching installer and uses the same host tools and menu as the shell entry. Choose **13** for installation quotas or **14** for [backup and recovery](operations.md).
+
 If your installer offers **12 · Agent tools**, open it for MCP setup, image builds, offline import and desktop network grants. See [Agent workspaces](agent-workspaces.md).
 
 Run the installer on a Linux x86-64 host. If you already have a service URL and token, you can connect from Windows or another client. See the [client guide](clients.md).

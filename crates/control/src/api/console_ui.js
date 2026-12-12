@@ -1,0 +1,69 @@
+const date = value => value ? new Date(value).toLocaleString("zh-CN", {hour12: false}) : "—";
+const bytes = size => size == null ? "—" : size >= 1024 ** 3
+  ? (size / 1024 ** 3).toFixed(1) + " GiB" : (size / 1024 ** 2).toFixed(1) + " MiB";
+const short = id => String(id).slice(0, 8);
+const labels = {
+  running:"运行中", pending:"等待中", starting:"启动中", stopping:"停止中", terminated:"已终止",
+  unavailable:"不可用", unknown:"未确认", failed:"失败", complete:"已回收", cancelled:"已取消",
+  paused:"已暂停", pausing:"暂停中", active:"可用", hibernated:"已休眠", hibernating:"休眠中",
+  resuming:"恢复中", discarding:"回收中", discarded:"已回收", succeeded:"成功", ready:"就绪",
+  available:"可用", collected:"已回收", retired:"已退役", rejected:"已拒绝", applied:"已送达"
+};
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function group(className, ...children) {
+  const node = element("div", null, className);
+  node.append(...children.filter(child => child != null));
+  return node;
+}
+
+function badge(value) {
+  const tone = ["unknown","unavailable","failed","rejected"].includes(value) ? "bad"
+    : ["running","available","active","complete","ready","succeeded"].includes(value) ? "good"
+    : ["pending","hibernating","resuming","stopping","starting"].includes(value) ? "waiting" : "";
+  return element("span", labels[value] || value || "—", "badge " + tone);
+}
+
+function field(text, value = "", type = "text", attrs = {}) {
+  const label = element("label", text);
+  const input = element("input");
+  Object.assign(input, { type, value, required:true, autocomplete:"off" }, attrs);
+  label.append(input);
+  return { label, input };
+}
+
+function select(text, options) {
+  const label = element("label", text);
+  const input = element("select");
+  for (const [value, title] of options) input.add(new Option(title, value));
+  input.required = true;
+  label.append(input);
+  return { label, input };
+}
+
+function table(headers, rows, empty = "暂无记录") {
+  if (!rows.length) return group("box empty", empty);
+  const table = element("table");
+  const header = table.createTHead().insertRow();
+  for (const title of headers) header.append(element("th", title));
+  const tbody = table.createTBody();
+  for (const cells of rows) {
+    const row = tbody.insertRow();
+    for (const value of cells) row.insertCell().append(value ?? "—");
+  }
+  return group("box table", table);
+}
+
+function identifier(id) {
+  const node = element("code", short(id));
+  node.title = id;
+  return node;
+}
+
+export { badge, bytes, date, element, field, group, identifier, select, short, table };

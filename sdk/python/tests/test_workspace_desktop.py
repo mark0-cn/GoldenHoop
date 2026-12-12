@@ -30,6 +30,11 @@ class WorkspaceDesktopTests(unittest.IsolatedAsyncioTestCase):
         from goldenhoop import _desktop, _desktop_actions
         defaults = {"image": "sha256:" + "a" * 64}
         self.assertEqual(_desktop.sandbox_request(defaults).metadata, {})
+        for idle in (30, 1080):
+            self.assertEqual(_desktop.sandbox_request(defaults, idle_seconds=idle).metadata["desktop.idle_seconds"], str(idle))
+        for idle in (29, 1081, 1199):
+            with self.assertRaises(ProtocolError):
+                _desktop.sandbox_request(defaults, idle_seconds=idle)
         changed = _desktop.sandbox_request(defaults, "1280x720", 300, 86400)
         self.assertEqual(changed.metadata, {"desktop.size": "1280x720", "desktop.policy": "v1",
                                            "desktop.idle_seconds": "300", "desktop.retention_seconds": "86400"})

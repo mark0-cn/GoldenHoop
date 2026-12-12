@@ -54,6 +54,51 @@ class RoutingTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIn("host-release", {row["id"] for row in self.plan(path)})
 
+    def test_deployed_paths_and_mixed_pr_requirements(self):
+        for path in ("crates/guest-init/src/linux.rs", "crates/firecracker/src/machine.rs",
+                     "crates/firecracker/src/control.rs", "crates/firecracker/src/machine/bootstrap.rs"):
+            selected = {row["id"] for row in self.plan(path)}
+            self.assertLessEqual({"kvm-core", "desktop-continuation"}, selected)
+        self.assertIn("rootfs-coldboot", {r["id"] for r in self.plan("crates/guest-init/src/main.rs")})
+        for path in ("tests/backup_contract.py", "crates/cli/src/backup.rs", "crates/cli/src/backup/database.rs"):
+            self.assertIn("storage-recovery", {r["id"] for r in self.plan(path)})
+        for path in ("tests/api_contract.py", "crates/cli/src/preview.rs", "crates/agent/src/service/preview.rs"):
+            self.assertLessEqual({"agent-runc", "agent-runsc"}, {r["id"] for r in self.plan(path)})
+        for change in ("packaging/installer/goldenhoop-install.sh", "scripts/ci_plan.py", ".github/actions/ci-guest/action.yml"):
+            paths = ("crates/cli/src/main.rs", change)
+            for ordered in (paths, reversed(paths)):
+                self.assertIn("host-quickstart", {r["id"] for r in self.plan(*ordered)})
+
+    def test_all_shared_guests_use_one_build_and_packet_checks_are_independent(self):
+        cases = {r["id"]: r for r in select("audit")}
+        for case in ("kvm-core", "kvm-agent", "memory-restore", "memory-cut", "image-placement",
+                     "image-prepare", "image-boot", "rootfs-inspection", "rootfs-barrier", "rootfs-coldboot"):
+            self.assertEqual(cases[case]["batch"], "guest")
+        for driver in ("runc", "runsc"):
+            self.assertEqual(cases[f"network-{driver}"]["params"]["section"], "policy")
+            self.assertEqual(cases[f"network-packets-{driver}"]["params"]["section"], "packets")
+
+    def test_scheduler_ignores_failed_samples_and_handles_queue_time(self):
+        from ci_timing import observations, estimates
+        run = {"id": 10, "created_at": "2026-01-01T01:00:00Z", "updated_at": "2026-01-01T01:02:00Z"}
+        job = {"name": "tests / kvm-core", "created_at": run["created_at"], "started_at": "2026-01-01T01:00:45Z",
+               "completed_at": run["updated_at"], "conclusion": "success"}
+        sample = observations(run, [job, {**job, "conclusion": "failure"}, {**job, "conclusion": "skipped"}])
+        self.assertEqual((sample["runner"], sample["wall"], sample["max_wait"], sample["failures"]), (150, 120, 45, 1))
+        self.assertEqual(estimates([sample]), {"kvm-core": 75})
+
+    def test_undispatched_new_test_is_rejected(self):
+        from check import ISOLATED_TESTS, PYTHON_TESTS, verify_test_registry
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "tests").mkdir()
+            for name in (*PYTHON_TESTS, *ISOLATED_TESTS):
+                (root / "tests" / f"{name}.py").touch()
+            verify_test_registry(root)
+            (root / "tests/test_forgotten.py").touch()
+            with self.assertRaisesRegex(ValueError, "test_forgotten"):
+                verify_test_registry(root)
+
     def test_desktop_requires_its_own_guest_only_on_affected_paths(self):
         for path in ("tests/firecracker_desktop_contract.py", "images/microvm/desktop/desktop.py",
                      "crates/control/src/worker/desktop.rs", "tests/firecracker_desktop_clients.py",
@@ -124,7 +169,8 @@ class RoutingTest(unittest.TestCase):
         rows = self.plan("crates/credentials/src/lib.rs", "crates/egress/src/lib.rs",
                          "tests/public_network_create_contract.py")
         routes = {row["id"] for row in rows if row["action"] == "runtime"}
-        self.assertEqual(routes, {"network-host", "network-runsc", "network-runc"})
+        self.assertEqual(routes, {"network-host", "network-runsc", "network-runc",
+                                  "network-packets-runc", "network-packets-runsc"})
 
     def test_agent_task_fixture_runs_its_own_kvm_case(self):
         rows = self.plan("tests/firecracker_agent_task_contract.py")
@@ -320,6 +366,10 @@ class EvidenceTest(unittest.TestCase):
         self.assertIn(verdict_name(1, "agent-runsc"), ids)
         self.assertNotIn(verdict_name(1, "agent-runc"), ids)
         self.assertEqual(ids["agent-runc"], latest_report["id"])
+        # The same audit runs directly on the schedule, without a reusable-workflow prefix.
+        for job in jobs:
+            job["name"] = job["name"].removeprefix("Affected checks / ")
+        self.assertEqual(index(), (source, ids))
         # Even a successful earlier execution with complete uploads cannot rescue a failed rerun.
         original = next(j for j in jobs if j["name"] == rerun["name"] and j["run_attempt"] == 1)
         original["conclusion"], rerun["conclusion"] = "success", "failure"

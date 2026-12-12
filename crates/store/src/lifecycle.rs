@@ -22,45 +22,8 @@ pub(super) async fn check_quota_many(
     extra: &ResourceLimits,
     replicas: u32,
 ) -> Result<(), ApiError> {
-    let used = sqlx::query_as(
-        "SELECT COUNT(*),CAST(COALESCE(SUM(cpu_millis),0) AS BIGINT),
-         CAST(COALESCE(SUM(memory_bytes),0) AS BIGINT),CAST(COALESCE(SUM(pids),0) AS BIGINT)
-         FROM sandboxes WHERE cleanup<>'complete'",
-    )
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
-    enforce_quota(used, extra, replicas)
+    super::quota::admit(tx, extra, replicas).await
 }
-
-pub(super) fn enforce_quota(
-    (live, cpu, memory, pids): (i64, i64, i64, i64),
-    extra: &ResourceLimits,
-    replicas: u32,
-) -> Result<(), ApiError> {
-    if !(1..=MAX_SANDBOX_BATCH_REPLICAS).contains(&replicas) {
-        return Err(internal());
-    }
-    let n = i64::from(replicas);
-    let within = |used: i64, extra: i64, max: i64| {
-        used >= 0 && used.checked_add(extra).is_some_and(|sum| sum <= max)
-    };
-    if !within(live, n, 16)
-        || !within(cpu, i64::from(extra.cpu_millis) * n, 16000)
-        || !i64::try_from(extra.memory_bytes)
-            .ok()
-            .and_then(|bytes| bytes.checked_mul(n))
-            .is_some_and(|bytes| within(memory, bytes, 32 * 1024 * 1024 * 1024))
-        || !within(pids, i64::from(extra.pids) * n, 4096)
-    {
-        return Err(ApiError::new(
-            ErrorCode::QuotaExceeded,
-            "installation resource or live-sandbox quota exceeded",
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn root_envelope(
     profile: &RuntimeProfile,
     request: &CreateSandbox,
@@ -153,7 +116,7 @@ impl Store {
              JOIN sandbox_scopes s ON s.sandbox_id=b.id
              WHERE o.state='succeeded' AND o.kind IN ('create','snapshot_restore')
              AND NOT EXISTS (SELECT 1 FROM operations p WHERE p.resource_id=s.root_id AND p.kind='network_profile_probe')
-             ORDER BY b.id LIMIT 512"
+             ORDER BY json_extract(o.payload,'$.finished_at') DESC,b.id LIMIT 512"
         ).fetch_all(&self.pool).await.map_err(db)?;
         let mut samples = Vec::with_capacity(rows.len());
         for (record, kind, payload) in rows {

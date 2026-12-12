@@ -1,3 +1,6 @@
+import { badge, bytes, date, element, field, group, identifier, select, short, table } from "./ui.js";
+import { evaluation } from "./evaluation.js";
+import { quotaPanel, reservable } from "./quota.js";
 import { check, provision, state, until as poll, uuid } from "./provision.js";
 
 const byId = id => document.getElementById(id);
@@ -7,44 +10,12 @@ const content = byId("content");
 const body = byId("dialogBody");
 const links = [...document.querySelectorAll("nav a")];
 const key = () => crypto.randomUUID();
-const date = value => value ? new Date(value).toLocaleString("zh-CN", {hour12: false}) : "—";
-const bytes = size => size == null ? "—" : size >= 1024 ** 3
-  ? (size / 1024 ** 3).toFixed(1) + " GiB" : (size / 1024 ** 2).toFixed(1) + " MiB";
-const short = id => String(id).slice(0, 8);
 let token = "";
 let health;
 let profiles = [];
 let activeView = 0;
 let lifetime = new AbortController();
 let closePanel;
-const labels = {
-  running:"运行中", pending:"等待中", starting:"启动中", stopping:"停止中", terminated:"已终止",
-  unavailable:"不可用", unknown:"未确认", failed:"失败", complete:"已回收", cancelled:"已取消",
-  paused:"已暂停", pausing:"暂停中", active:"可用", hibernated:"已休眠", hibernating:"休眠中",
-  resuming:"恢复中", discarding:"回收中", discarded:"已回收", succeeded:"成功", ready:"就绪",
-  available:"可用", collected:"已回收", retired:"已退役", rejected:"已拒绝", applied:"已送达"
-};
-
-function element(tag, text, className) {
-  const node = document.createElement(tag);
-  if (text != null) node.textContent = text;
-  if (className) node.className = className;
-  return node;
-}
-
-function group(className, ...children) {
-  const node = element("div", null, className);
-  node.append(...children.filter(child => child != null));
-  return node;
-}
-
-function badge(value) {
-  const tone = ["unknown","unavailable","failed","rejected"].includes(value) ? "bad"
-    : ["running","available","active","complete","ready","succeeded"].includes(value) ? "good"
-    : ["pending","hibernating","resuming","stopping","starting"].includes(value) ? "waiting" : "";
-  return element("span", labels[value] || value || "—", "badge " + tone);
-}
-
 function notice(message, error = false) {
   const target = dialog.open ? byId("dialogError") : byId("notice");
   target.classList.toggle("error", error);
@@ -87,23 +58,6 @@ function openPanel(title, ...nodes) {
   if (!dialog.open) dialog.showModal();
 }
 
-function field(text, value = "", type = "text", attrs = {}) {
-  const label = element("label", text);
-  const input = element("input");
-  Object.assign(input, { type, value, required:true, autocomplete:"off" }, attrs);
-  label.append(input);
-  return { label, input };
-}
-
-function select(text, options) {
-  const label = element("label", text);
-  const input = element("select");
-  for (const [value, title] of options) input.add(new Option(title, value));
-  input.required = true;
-  label.append(input);
-  return { label, input };
-}
-
 function form(fields, title, callback) {
   const form = element("form");
   const submit = element("button", title, "primary");
@@ -113,25 +67,6 @@ function form(fields, title, callback) {
     perform(submit, callback);
   };
   return form;
-}
-
-function table(headers, rows, empty = "暂无记录") {
-  if (!rows.length) return group("box empty", empty);
-  const table = element("table");
-  const header = table.createTHead().insertRow();
-  for (const title of headers) header.append(element("th", title));
-  const tbody = table.createTBody();
-  for (const cells of rows) {
-    const row = tbody.insertRow();
-    for (const value of cells) row.insertCell().append(value ?? "—");
-  }
-  return group("box table", table);
-}
-
-function identifier(id) {
-  const node = element("code", short(id));
-  node.title = id;
-  return node;
 }
 
 function detail(title, value) {
@@ -331,7 +266,9 @@ function sandboxTable(boxes) {
 }
 
 async function overview() {
-  const [boxes, resources] = await Promise.all([collection("v1/sandboxes"), request("v1/host-resources")]);
+  const [boxes, resources, quota] = await Promise.all([
+    collection("v1/sandboxes"), request("v1/host-resources"), request("v1/quota")
+  ]);
   const card = (title, value) => group("card",element("small",title),element("strong",value));
   const live = boxes.filter(b => b.cleanup !== "complete");
   return [group("cards",card("运行中沙箱",live.filter(b => b.state === "running").length),
@@ -339,6 +276,7 @@ async function overview() {
     card("根分区可用空间",bytes(resources.available_disk_bytes))),
     group("row",element("h2","当前沙箱"),element("small","资源数据来自 API 进程可见的系统")),
     sandboxTable(live.slice(0,8)),
+    ...quotaPanel(quota, {button,form,openPanel,request,complete}),
     element("h2","运行时"), runtimeTable(),
     element("h2","启动与恢复耗时"),
     table(["运行时","操作","成功样本","P50","P95"], (resources.startup_samples || []).map(s =>
@@ -705,7 +643,9 @@ function nodeMemory(value) {
 }
 
 async function cluster() {
-  const [pools, nodes, boxes] = await Promise.all([collection("v1/sandbox-pools"), request("v1/nodes"),collection("v1/sandboxes")]);
+  const [pools, nodes, boxes, quota] = await Promise.all([
+    collection("v1/sandbox-pools"), request("v1/nodes"), collection("v1/sandboxes"), request("v1/quota")
+  ]);
   const enabled = profile("kubernetes-gvisor")?.capabilities.includes("warm_pool");
   const rows = pools.map(pool => {
     const path = "v1/sandbox-pools/" + uuid(pool.id);
@@ -738,37 +678,13 @@ async function cluster() {
   return [group("cards",card("运行中",active.filter(b => b.state==="running").length),
     card("等待与启动",active.filter(b => ["pending","starting"].includes(b.state)).length),
     card("预热就绪",pools.reduce((total,p) => total+p.ready,0)),
-    card("预计余量 · 1 CPU / 1 GiB",samples.length ? slots : "—")),
-    element("small","余量按两分钟内的资源样本估算，覆盖 "+samples.length+" 个可调度节点。"),
+    card("节点预计余量",samples.length ? slots : "—"),
+    card("平台剩余配额",reservable(quota)),
+    card("预计可申请",samples.length ? Math.min(slots,reservable(quota)) : "—")),
+    element("small","按 1 核、1 GiB、256 个进程估算。两分钟内的样本覆盖 "+samples.length+" 个可调度节点。"),
     element("h2","节点可分配资源"),inventory,element("h2","运行时与调度位置"),runtimeTable(),
     group("row",element("h2","预热池"),enabled ? button("新建预热池",newPool) : null),
     table(["资源池","上限","就绪","启动","回收","累计领取","操作"],rows)];
-}
-
-function evaluation() {
-  const upload = field("打开评测目录中的 report.json","","file",{accept:".json,application/json"});
-  const view = group("");
-  const load = form([upload],"查看结果",async () => {
-    const file = upload.input.files[0];
-    check(file && file.size <= 32*1024*1024,"请选择 32 MiB 以内的报告。");
-    const report = JSON.parse(await file.text());
-    check(Array.isArray(report.trials) && report.trials.length > 0 && report.trials.length <= 256 &&
-      report.total === report.trials.length && report.trials.every(t => typeof t.success === "boolean" &&
-        (t.steps == null || Array.isArray(t.steps) && t.steps.length <= 512)), "评测报告格式无效。");
-    const passed = report.trials.filter(t => t.success && t.cleanup_complete).length;
-    view.replaceChildren(element("h2",report.task+" · "+passed+"/"+report.total+" 通过"),
-      table(["Agent","模型","提示词版本","结果","耗时","操作数","回收","轨迹"],report.trials.map(t => [
-        t.agent,t.model || "—",String(t.variant+1),badge(t.success && t.cleanup_complete ? "succeeded":"failed"),
-        t.elapsed_ms == null ? "—" : t.elapsed_ms+" ms",String(t.operations ?? "—"),
-        badge(t.cleanup_complete ? "complete":"unknown"),button("查看",() =>
-          openPanel(t.directory,element("p",t.error || t.setup_error || t.cleanup_error || t.sha256 || ""),
-            table(["步骤","工具","相对时间","结果"],(t.steps || []).map(s => [
-              String(s.step),s.tool,s.elapsed_ms+" ms",badge(s.ok ? "succeeded":"failed")]))))
-      ])));
-  });
-  return [group("box",element("h2","运行评测"),
-    element("code","goldenhoop eval task.yaml --agent ./adapter --repeat 3 --output results"),
-    element("small","报告仅在当前浏览器中读取。"),load),view];
 }
 
 function keys() {
@@ -848,7 +764,7 @@ const views = {
     draw();
     return [search.label,area];
   },
-  workspaces:desktops, snapshots, templates, cluster, evaluation, keys, audit, settings
+  workspaces:desktops, snapshots, templates, cluster, evaluation: () => evaluation({button,form,openPanel}), keys, audit, settings
 };
 let intervalSeconds = 0;
 let timer;

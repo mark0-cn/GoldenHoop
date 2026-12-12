@@ -34,6 +34,73 @@ fn request() -> CreateSandbox {
     )
     .unwrap()
 }
+
+#[tokio::test]
+async fn installation_quota_serializes_admission_and_edits_across_connections() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("quota.db");
+    let a = Store::open(&file).await.unwrap();
+    let b = Store::open(&file).await.unwrap();
+    let original = a.installation_quota().await.unwrap();
+    assert_eq!(original.limits, InstallationQuota::default());
+    let mut change = UpdateInstallationQuota {
+        installation_id: original.installation_id,
+        expected_revision: 0,
+        limits: InstallationQuota {
+            max_sandboxes: 1,
+            ..original.limits
+        },
+    };
+    let saved = a.update_installation_quota(&change).await.unwrap();
+    assert_eq!(saved, b.update_installation_quota(&change).await.unwrap());
+    let p = profile();
+    let r = request();
+    let (left, right) = tokio::join!(
+        a.create_sandbox(&p, &r, "left"),
+        b.create_sandbox(&p, &r, "right")
+    );
+    let (created, refused) = match (left, right) {
+        (Ok(created), Err(err)) | (Err(err), Ok(created)) => (created, err),
+        _ => panic!("the single remaining slot must have exactly one owner"),
+    };
+    assert_eq!(refused.code, ErrorCode::QuotaExceeded);
+    assert!(refused.message.contains("sandboxes"));
+    let mut pending = a.sandbox(created.sandbox.id).await.unwrap();
+    pending.sandbox.cleanup = CleanupState::Unknown;
+    a.observe(pending).await.unwrap();
+    assert_eq!(b.installation_quota().await.unwrap().available.sandboxes, 0);
+    change.limits.max_sandboxes = 50;
+    assert_eq!(
+        a.update_installation_quota(&change).await.unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    change.expected_revision = saved.revision;
+    let mut concurrent = change.clone();
+    concurrent.limits.max_sandboxes = 60;
+    let (one, two) = tokio::join!(
+        a.update_installation_quota(&change),
+        b.update_installation_quota(&concurrent)
+    );
+    assert_ne!(one.is_ok(), two.is_ok());
+    let active = one.or(two).unwrap();
+    assert_eq!(active.revision, 2);
+    assert_eq!(active.used.sandboxes, 1);
+    b.create_sandbox(&p, &r, "next").await.unwrap();
+    change.expected_revision = active.revision;
+    change.limits.max_sandboxes = 1;
+    assert_eq!(
+        a.update_installation_quota(&change).await.unwrap_err().code,
+        ErrorCode::QuotaExceeded
+    );
+    a.close().await;
+    b.close().await;
+    let reopened = Store::open(&file).await.unwrap();
+    let now = reopened.installation_quota().await.unwrap();
+    assert_eq!(now.limits, active.limits);
+    assert_eq!(now.used.sandboxes, 2);
+    assert_eq!(now.revision, 2);
+    reopened.close().await;
+}
 fn spec() -> CommandSpec {
     serde_json::from_value(serde_json::json!({"argv":["printf","hello"]})).unwrap()
 }

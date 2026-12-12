@@ -46,16 +46,22 @@ See [implementation progress](progress.md) for the verified scope.
 
 ## REST surface
 
-The [OpenAPI contract](../spec/domain.openapi.json) describes the core
-requests, responses and authentication for profiles, sandbox lifecycle,
-commands, event streams, workspace files and service probes. The table
-below also covers the optional features. After editing a core handler,
-regenerate the contract from the repository root. The Rust checks reject
-drift between the checked-in file and the generated contract.
+The [HTTP API index](api-reference.md) lists stable and optional operations.
+The [OpenAPI contract](../spec/domain.openapi.json) describes their fields,
+authentication and replay headers. Rust clients use the protocol crate directly.
+Regenerate the contract, Python TypedDicts, TypeScript wire models and both API
+indexes from the repository root after editing a handler or public model.
 
 ```sh
 cargo run --locked -p goldenhoop-control --example export_api > spec/domain.openapi.json
+python -B scripts/api_contract.py --write
+python -B scripts/api_contract.py --check
 ```
+
+The check matches registered paths and methods in both directions and compares
+the wire contract with the published v0.1.0-beta.3 baseline. To check a different
+release, pass `--baseline path/to/domain.openapi.json`. The Rust integration test
+also compares the exporter with the checked-in file and probes each HTTP method.
 
 All requests require `Authorization: Bearer <token>`. JSON DTO schemas are in spec/domain.openapi.json. Mutating lifecycle and command creation requests require `Idempotency-Key`, scoped to that resource/action. Replaying the same key returns the existing resource; different content returns Conflict. File replacement uses ordinary PUT semantics.
 
@@ -67,6 +73,8 @@ of them into an ordinary public sandbox at most once.
 | Method | Path | Result |
 | --- | --- | --- |
 | GET | /healthz | Version, installation UUID and worker readiness |
+| GET | /v1/quota | Installation-wide read of limits, reservations, available resources and revision |
+| PUT | /v1/quota | Replace limits with the bootstrap token, installation ID and expected revision. See [quotas and recovery](operations.md). |
 | GET | /livez | API process liveness (public, bodyless; on `main`) |
 | GET | /readyz | Metadata access and worker registration (authenticated; on `main`) |
 | GET | /metrics | Aggregate metrics (installation-wide read; on `main`) |
@@ -137,7 +145,11 @@ The guest accepts 1024×768 (default), 1280×720 and 1600×900. Browser launcher
 open a local blank page. The worker enforces any explicit proxy grant for the active generation.
 
 An idle policy requires `desktop.policy=v1` and `desktop.idle_seconds` in the
-creation metadata. The SDK accepts 30–1199 seconds. A viewer, a foreground
+creation metadata. New desktops accept 30–1080 seconds. The default 1200-second
+lifetime budgets 60 seconds for startup and a 1140-second display process, with
+the final 60 seconds reserved for snapshot admission. The worker discovers
+eligible displays every ten seconds and wakes earlier for pending deadlines.
+It processes only due retained checkpoints. A viewer, a foreground
 execution or a new input command interrupts the quiet interval. A worker
 restart begins a new interval. The original sandbox TTL still applies.
 Set `desktop.retention_seconds` explicitly (minimum 3600) to permanently

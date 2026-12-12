@@ -2,126 +2,111 @@
 //! The ordinary snapshot admission path still owns fencing, replay and cleanup.
 
 use super::*;
+use goldenhoop_store::DesktopPolicy;
 
-#[derive(Default)]
 struct Observation {
-    last_input: Option<Uuid>,
-    quiet_since: Option<Instant>,
+    last_input: Uuid,
+    due: Instant,
 }
 
 impl Observation {
-    fn quiet_for(&mut self, input: Uuid, now: Instant, window: Duration) -> bool {
-        if self.last_input != Some(input) {
-            self.last_input = Some(input);
-            self.quiet_since = Some(now);
+    fn observe(&mut self, input: Uuid, now: Instant, window: Duration) -> Instant {
+        if self.last_input != input {
+            self.last_input = input;
+            self.due = now + window;
         }
-        self.quiet_since
-            .is_some_and(|start| now.duration_since(start) >= window)
+        self.due
     }
 }
 
 impl Worker {
-    /// Reconcile enrolled workspaces that explicitly opted into an idle or
-    /// retention policy. A connected viewer or a running foreground task keeps
-    /// the workspace awake. Collection uses the original generation and nonce.
+    /// Discover active policies without paging through historical workspaces.
+    /// Wait for the earliest deadline or refresh the live set after ten seconds.
     pub async fn sweep_desktops(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
         if !self.drivers.contains_key("local-firecracker") {
             return;
         }
-        let mut activity = HashMap::new();
-        let mut seen = std::collections::HashSet::new();
-        let mut after = None;
-        let mut ticks = tokio::time::interval(Duration::from_secs(10));
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut activity = HashMap::<Uuid, Observation>::new();
+        let mut delay = Duration::ZERO;
         while !*shutdown.borrow() {
             tokio::select! {
                 _ = shutdown.changed() => break,
-                _ = ticks.tick() => {}
+                _ = tokio::time::sleep(delay) => {}
             }
+            delay = Duration::from_secs(10);
             if self.store.check_worker_ownership().await.is_err() {
                 return;
             }
-            let page = match self.store.desktop_page(after, 50).await {
-                Ok(page) => page,
+            let policies = match self.store.desktop_policy_candidates().await {
+                Ok(policies) => policies,
                 Err(error) => {
+                    activity.clear();
                     report("workspace_policy_scan_failed", &error);
                     continue;
                 }
             };
-            for state in page.items {
-                if *shutdown.borrow() {
+            let now = Instant::now();
+            let mut next = now + delay;
+            let mut observed = HashMap::new();
+            let mut due = Vec::new();
+            for policy in policies {
+                match policy {
+                    DesktopPolicy::Expire { .. } => due.push((now, policy)),
+                    DesktopPolicy::Idle {
+                        desktop,
+                        last_input,
+                        seconds,
+                    } => {
+                        let id = desktop.sandbox_id;
+                        let window = Duration::from_secs(seconds.into());
+                        let mut entry = activity.remove(&id).unwrap_or(Observation {
+                            last_input,
+                            due: now + window,
+                        });
+                        let deadline = entry.observe(last_input, now, window);
+                        observed.insert(id, entry);
+                        if deadline > now {
+                            next = next.min(deadline);
+                        } else if self.desktop_streams.idle(id, window) {
+                            due.push((deadline, policy));
+                        }
+                    }
+                }
+            }
+            // Foreground work, a missing display, or a generation change restarts idle tracking.
+            activity = observed;
+            due.sort_by_key(|(deadline, _)| *deadline);
+            for (_, policy) in due {
+                if *shutdown.borrow() || self.store.check_worker_ownership().await.is_err() {
                     return;
                 }
-                if !matches!(state.phase, DesktopPhase::Active | DesktopPhase::Hibernated) {
-                    continue;
-                }
-                seen.insert(state.sandbox_id);
-                if let Err(error) = self.apply_desktop_policy(state, &mut activity).await {
-                    activity.remove(&state.sandbox_id);
+                if let Err(error) = self.apply_desktop_policy(policy).await {
                     report("workspace_policy_failed", &error);
                 }
             }
-            after = page.next_cursor;
-            if after.is_none() {
-                activity.retain(|id, _| seen.contains(id));
-                seen.clear();
-            }
+            delay = next.saturating_duration_since(Instant::now());
         }
     }
 
-    async fn apply_desktop_policy(
-        &self,
-        state: DesktopLifecycleState,
-        activity: &mut HashMap<Uuid, Observation>,
-    ) -> Result<(), ApiError> {
-        let id = state.sandbox_id;
-        let policy = self.store.sandbox(id).await?.request.metadata;
-        if policy.get("desktop.policy").map(String::as_str) != Some("v1") {
-            return Ok(());
-        }
-        let seconds = |name: &str| policy.get(name).and_then(|v| v.parse::<u32>().ok());
-        if state.phase == DesktopPhase::Hibernated {
-            if let Some(keep) = seconds("desktop.retention_seconds").filter(|v| *v >= 3600) {
-                self.store.check_worker_ownership().await?;
-                self.store.expire_desktop_checkpoint(state, keep).await?;
+    async fn apply_desktop_policy(&self, policy: DesktopPolicy) -> Result<(), ApiError> {
+        let (state, last, window) = match policy {
+            DesktopPolicy::Expire { desktop, seconds } => {
+                return self.store.expire_desktop_checkpoint(desktop, seconds).await;
             }
-            return Ok(());
-        }
-        let Some(idle) = seconds("desktop.idle_seconds").filter(|v| (30..=86400).contains(v))
-        else {
-            return Ok(());
+            DesktopPolicy::Idle {
+                desktop,
+                last_input,
+                seconds,
+            } => (desktop, last_input, Duration::from_secs(seconds.into())),
         };
-        let window = Duration::from_secs(idle.into());
-        let Some(last) = self.store.desktop_activity(id).await? else {
-            return Ok(());
-        };
-        let active = self.store.execution_work(id).await?;
-        let display_only = active.len() == 1
-            && active[0].execution.state == ExecutionState::Running
-            && active[0]
-                .spec
-                .argv
-                .first()
-                .is_some_and(|s| s == "/usr/local/bin/goldenhoop-desktop")
-            && active[0].spec.argv.get(1).is_some_and(|s| s == "serve");
-        if !display_only {
-            activity.remove(&id);
-            return Ok(());
-        }
-        if !activity
-            .entry(id)
-            .or_default()
-            .quiet_for(last, Instant::now(), window)
-            || !self.desktop_streams.idle(id, window)
-        {
-            return Ok(());
-        }
-        self.store.check_worker_ownership().await?;
         if let Some(plan) = self
             .store
             .desktop_hibernate_plan(state.workspace_id, state.generation, &KeyResources::All)
             .await?
         {
+            if plan.source_id != state.sandbox_id {
+                return Ok(());
+            }
             self.admit_snapshot_after_activity(
                 plan.source_id,
                 &CreateSnapshot {
@@ -132,24 +117,28 @@ impl Worker {
             )
             .await?;
         }
-        activity.remove(&id);
         Ok(())
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_completed_input_resets_the_observed_idle_interval() {
-        let mut seen = Observation::default();
         let now = Instant::now();
         let idle = Duration::from_secs(60);
         let first = Uuid::new_v4();
         let second = Uuid::new_v4();
-        assert!(!seen.quiet_for(first, now, idle));
-        assert!(!seen.quiet_for(second, now + idle, idle));
-        assert!(seen.quiet_for(second, now + idle + idle, idle));
+        let mut seen = Observation {
+            last_input: first,
+            due: now + idle,
+        };
+        assert_eq!(seen.observe(first, now, idle), now + idle);
+        assert_eq!(seen.observe(second, now + idle, idle), now + idle + idle);
+        assert_eq!(
+            seen.observe(second, now + idle + idle, idle),
+            now + idle + idle
+        );
     }
 }

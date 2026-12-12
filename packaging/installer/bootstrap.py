@@ -35,6 +35,11 @@ class Refused(RuntimeError):
     pass
 
 
+def serial(obj):
+    """Canonical JSON bytes used by cluster receipts and OCI content digests."""
+    return json.dumps(obj, separators=(",", ":"), sort_keys=True).encode()
+
+
 def require(condition, message):
     if not condition:
         raise Refused(message)

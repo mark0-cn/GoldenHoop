@@ -107,22 +107,39 @@ impl Client {
         command: &CommandSpec,
         key: &str,
     ) -> Result<RunOutput> {
-        let execution = match self.start(sandbox, command, key).await {
-            Ok(execution) => execution,
-            Err(Error::Transport) => return Err(Error::UncertainRequest(key.into())),
-            Err(Error::Api(error)) if error.code == ErrorCode::BackendUnavailable => {
-                return Err(Error::UncertainRequest(key.into()));
-            }
-            Err(error) => return Err(error),
-        };
-        let deadline = Duration::from_secs(command.timeout_seconds.saturating_add(60));
-        let output = tokio::time::timeout(
-            deadline,
-            self.collect(sandbox, execution.id, command.max_output_bytes),
+        let execution = self.start(sandbox, command, key).await?;
+        self.observe(
+            sandbox,
+            execution.id,
+            Duration::from_secs(command.timeout_seconds.saturating_add(60)),
+            command.max_output_bytes,
         )
         .await
-        .map_err(|_| Error::Timeout(execution.id))?;
-        output.map_err(|error| Error::Observation(execution.id, Box::new(error)))
+    }
+
+    /// Replay the output of an accepted command, even after restarting the client.
+    /// Reconnects use the last verified sequence. No command is submitted or cancelled.
+    /// On timeout retain `execution` to observe again or explicitly call [`Self::cancel`].
+    pub async fn observe(
+        &self,
+        sandbox: Uuid,
+        execution: Uuid,
+        timeout: Duration,
+        max_output_bytes: u64,
+    ) -> Result<RunOutput> {
+        if execution.is_nil()
+            || sandbox.is_nil()
+            || !(1..=64 * 1024 * 1024).contains(&max_output_bytes)
+        {
+            return Err(Error::Protocol("invalid execution observation parameters"));
+        }
+        if timeout.is_zero() {
+            return Err(Error::Timeout(execution));
+        }
+        tokio::time::timeout(timeout, self.collect(sandbox, execution, max_output_bytes))
+            .await
+            .map_err(|_| Error::Timeout(execution))?
+            .map_err(|error| Error::Observation(execution, Box::new(error)))
     }
 
     async fn collect(&self, sandbox: Uuid, id: Uuid, limit: u64) -> Result<RunOutput> {

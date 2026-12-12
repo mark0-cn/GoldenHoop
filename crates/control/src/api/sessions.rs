@@ -7,6 +7,13 @@ use axum::{
 };
 use std::collections::BTreeSet;
 
+#[utoipa::path(
+    post, path = "/v1/sandboxes/{id}/sessions", operation_id = "sessionsCreate", tag = "optional",
+    request_body = SessionSpec,
+    params(("id" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = Session),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn create(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -36,6 +43,12 @@ pub(super) async fn create(
     ))
 }
 
+#[utoipa::path(
+    get, path = "/v1/sessions/{id}", operation_id = "sessionsGetSession", tag = "optional",
+    params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Current result", body = Session),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn get_session(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -49,6 +62,12 @@ pub(super) struct SessionQuery {
     after: Option<Uuid>,
     limit: Option<u32>,
 }
+#[utoipa::path(
+    get, path = "/v1/sessions", operation_id = "sessionsList", tag = "optional",
+    params(("sandbox_id" = Option<Uuid>, Query), ("after" = Option<Uuid>, Query), ("limit" = Option<u32>, Query)),
+    responses((status = 200, description = "Current result", body = SessionPage),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn list(
     State(app): State<AppState>,
     ApiQuery(query): ApiQuery<SessionQuery>,
@@ -59,6 +78,12 @@ pub(super) async fn list(
             .await?,
     ))
 }
+#[utoipa::path(
+    post, path = "/v1/sessions/{id}/cancel", operation_id = "sessionsCancelSession", tag = "optional",
+    params(("id" = Uuid, Path)),
+    responses((status = 202, description = "Accepted for processing", body = Execution),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn cancel_session(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -66,6 +91,12 @@ pub(super) async fn cancel_session(
     app.store.session(id).await?;
     super::cancel(State(app), ApiPath(id)).await
 }
+#[utoipa::path(
+    get, path = "/v1/sessions/{id}/events", operation_id = "sessionsSessionEvents", tag = "optional",
+    params(("id" = Uuid, Path), ("after" = Option<u64>, Query)),
+    responses((status = 200, description = "Current result", body = String, content_type = "text/event-stream"),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn session_events(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -95,6 +126,13 @@ async fn enqueue(
     }
     app.store.enqueue_session_control(id, control).await
 }
+#[utoipa::path(
+    post, path = "/v1/sessions/{id}/controls", operation_id = "sessionsControl", tag = "optional",
+    request_body = SessionControl,
+    params(("id" = Uuid, Path)),
+    responses((status = 202, description = "Accepted for processing", body = SessionControlReceipt),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn control(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -105,6 +143,12 @@ pub(super) async fn control(
         Json(enqueue(&app, id, &control).await?),
     ))
 }
+#[utoipa::path(
+    get, path = "/v1/sessions/{id}/controls/{sequence}", operation_id = "sessionsControlStatus", tag = "optional",
+    params(("id" = Uuid, Path), ("sequence" = u64, Path)),
+    responses((status = 200, description = "Current result", body = SessionControlReceipt),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn control_status(
     State(app): State<AppState>,
     ApiPath((id, sequence)): ApiPath<(Uuid, u64)>,
@@ -112,6 +156,12 @@ pub(super) async fn control_status(
     Ok(Json(app.store.session_control(id, sequence).await?.receipt))
 }
 
+#[utoipa::path(
+    get, path = "/v1/sessions/{id}/socket", operation_id = "sessionsSocket", tag = "optional",
+    params(("id" = Uuid, Path), ("after" = Option<u64>, Query)),
+    responses((status = 101, description = "WebSocket upgrade"),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn socket(
     State(app): State<AppState>,
     Extension(principal): Extension<Principal>,

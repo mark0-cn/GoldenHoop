@@ -31,9 +31,14 @@ COLD = "desktop-cold-install.json"
 CLIENTS = "desktop-installed-clients.json"
 TEMPLATE = "packaging/installer/goldenhoop-install.sh"
 BOOTSTRAP_SOURCES = {
+    b"@GOLDENHOOP_INSTALLER_AGENT_TOOLS@": "packaging/installer/agent_tools.sh",
+    b"@GOLDENHOOP_INSTALLER_CLUSTER_MENU@": "packaging/installer/cluster_menu.sh",
+    b"@GOLDENHOOP_INSTALLER_DEPLOYMENT_PLAN@": "packaging/installer/deployment_plan.sh",
+    b"@GOLDENHOOP_INSTALLER_OPERATIONS@": "packaging/installer/operations.sh",
     b"@GOLDENHOOP_INSTALLER_MANAGED_DATA@": "packaging/installer/managed_data.py",
     b"@GOLDENHOOP_INSTALLER_BOOTSTRAP@": "packaging/installer/bootstrap.py",
     b"@GOLDENHOOP_INSTALLER_CLUSTER_BOOTSTRAP@": "packaging/installer/cluster_bootstrap.py",
+    b"@GOLDENHOOP_INSTALLER_CLUSTER_RUNTIME@": "packaging/installer/cluster_runtime.py",
     b"@GOLDENHOOP_INSTALLER_CLUSTER_STORAGE@": "packaging/installer/cluster_storage.py",
     b"@GOLDENHOOP_INSTALLER_OFFLINE_DEPS@": "packaging/installer/offline_deps.py",
 }
@@ -41,6 +46,30 @@ OVERLAP_SOURCES = {"tests/installer_combined_menu.py", "tests/cluster_installer_
                    "crates/kubernetes/src/reservation/tests/node_route/exit.rs"}
 MAX = 2**31 - 1  # Strictly below GitHub's 2 GiB limit for a single release asset.
 VERSION = re.compile(r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}(?:-(?:alpha|beta|rc)\.[1-9]\d*)?", re.ASCII)
+
+
+NATIVE_ENTRY = "goldenhoop-install-linux-amd64"
+
+
+def native_entry(root, build=False):
+    """Bind the offline-capable executable to the exact rendered shell entry point."""
+    path = root / NATIVE_ENTRY
+    script = (root / INSTALL).read_bytes()
+    footer = script + len(script).to_bytes(8, "little") + b"GHWIZ001"
+    if build:
+        subprocess.run(["rustc", "--edition=2024", "--target", "x86_64-unknown-linux-musl", "-D", "warnings",
+                        "-C", "linker=rust-lld", "-C", "linker-flavor=ld.lld", "-C", "link-self-contained=yes",
+                        "-C", "opt-level=s", "-C", "panic=abort", "-C", "strip=symbols",
+                        "packaging/installer/main.rs", "-o", path], check=True, timeout=120)
+        with path.open("ab") as stream:
+            stream.write(footer)
+        path.chmod(0o755)
+        subprocess.run([path, "--check"], check=True, timeout=60)
+        subprocess.run([path], input=b"0\n", check=True, timeout=60)
+    data = regular(path, 16 * 1024**2).read_bytes()
+    require(data.startswith(b"\x7fELF\x02\x01") and data[18:20] == b"\x3e\x00" and data.endswith(footer),
+            "native launcher does not contain the accepted installer")
+    return disk_sha(path)
 
 
 def names(version):
@@ -70,7 +99,8 @@ def render(template, version, digests, bootstrap=None):
             body = (bootstrap[marker] if bootstrap is not None else
                     (Path(__file__).resolve().parents[1] / path).read_bytes().replace(b"\r\n", b"\n"))
             require(template.count(marker) == 1 and not any(
-                line in (b"GOLDENHOOP_BOOTSTRAP", b"GOLDENHOOP_CLUSTER_BOOTSTRAP", b"GOLDENHOOP_CLUSTER_STORAGE",
+                line in (b"GOLDENHOOP_BOOTSTRAP", b"GOLDENHOOP_CLUSTER_BOOTSTRAP", b"GOLDENHOOP_CLUSTER_RUNTIME",
+                         b"GOLDENHOOP_CLUSTER_STORAGE",
                          b"GOLDENHOOP_OFFLINE_DEPS", b"GOLDENHOOP_MANAGED_DATA")
                 for line in body.splitlines()), "invalid embedded installer dependency helper")
             template = template.replace(marker, body.rstrip(b"\n"))
@@ -144,7 +174,12 @@ def verify(root, output, version, revision, run_id, attempt, repo, expected=None
     current = identity(revision, run_id, attempt, version)
     require(all(proof.get(k) == v for k, v in current.items()) and proof["dependencies"] == bound,
             "installer evidence differs from this release")
-    require({p.name for p in output.iterdir()} == {INSTALL, desktop, offline, PROOF, CLUSTER}, "unexpected installer artifact")
+    metadata = subprocess.check_output(["git", "show", f"{revision}:Cargo.toml"], cwd=repo, timeout=30)
+    native = distribution_format(tomllib.loads(metadata.decode())["workspace"]) >= 6
+    files = {INSTALL, desktop, offline, PROOF, CLUSTER}
+    if native:
+        files.add(NATIVE_ENTRY)
+    require({p.name for p in output.iterdir()} == files, "unexpected installer artifact")
     template = subprocess.check_output(["git", "show", f"{revision}:{TEMPLATE}"], cwd=repo, timeout=30)
     dep_pins = {}
     if offline_deps.active(repo, revision):
@@ -154,6 +189,8 @@ def verify(root, output, version, revision, run_id, attempt, repo, expected=None
     require(regular(output / INSTALL, 1024**2).read_bytes() == render_revision(repo, revision, version, {**bound, **dep_pins}),
             "rendered installer differs from its source and inputs")
     public = {name: disk_sha(regular(output / name)) for name in (INSTALL, desktop, offline)}
+    if native:
+        public[NATIVE_ENTRY] = native_entry(output)
     require(proof["assets"] == public and (expected is None or proof == expected), "installer acceptance changed")
     want = {**identity(revision, run_id, desktop_attempt or attempt, version), "archive_sha256": bound[desktop],
             "result": "passed", "kernel": "kvm", "install": True, "doctor": True, "smoke": True, "uninstall": True}
@@ -289,6 +326,8 @@ def build(root, output, version, revision, run_id, attempt, repo, scratch):
              "installed_clients": {**{k: clients[k] for k in keys}, "sha256": disk_sha(record)},
              "desktop_cold_install": cold_install,
              "offline_cold_install": cold, "combined": combined}
+    if schema >= 6:
+        proof["assets"][NATIVE_ENTRY] = native_entry(output, build=True)
     if offline_packages:
         proof["offline_dependency_packs"] = offline_packages
     (scratch / "installer-build.json").write_text(json.dumps(proof), encoding="utf-8")

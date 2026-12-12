@@ -430,6 +430,8 @@ class SseDecoder:
 
 class Collector:
     def __init__(self, sandbox_id: str, execution_id: str, limit: int):
+        if type(limit) is not int or not 1 <= limit <= 64 * 1024 * 1024:
+            raise ProtocolError("invalid execution output limit")
         self.sandbox_id, self.execution_id, self.limit = sandbox_id, execution_id, limit
         self.cursor = 0
         self.stdout, self.stderr = bytearray(), bytearray()

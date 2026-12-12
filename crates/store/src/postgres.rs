@@ -17,7 +17,7 @@ use super::{
     ApiError, CreateSandbox, DateTime, Duration, ErrorCode, RuntimeProfile, SandboxCreated, Utc,
     Uuid, db, decode, encode, internal, not_found,
 };
-use crate::lifecycle::{enforce_quota, pending_sandbox, root_envelope};
+use crate::lifecycle::{pending_sandbox, root_envelope};
 
 const SCHEMA: &str = include_str!("postgres/schema.sql");
 const SCHEMA_LIFECYCLE: &str = include_str!("postgres/schema-v2.sql");
@@ -113,6 +113,13 @@ impl PostgresControl {
                 .await
                 .map_err(db)?;
         }
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS desktop_policy_running ON goldenhoop_control.sandboxes(id)
+                     WHERE state='running' AND desired='running' AND cleanup='pending'",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         let shared_id: String = sqlx::query_scalar(
             "SELECT value FROM goldenhoop_control.meta WHERE key='installation_id'",
         )
@@ -172,7 +179,13 @@ impl PostgresControl {
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-        enforce_quota(used, &envelope, 1)?;
+        let policy: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM goldenhoop_control.meta WHERE key='installation_quota_v1'",
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        crate::quota::admit_postgres(policy.as_deref(), used, &envelope)?;
         let now = database_time(&mut tx).await?;
         let created = pending_sandbox(
             id,

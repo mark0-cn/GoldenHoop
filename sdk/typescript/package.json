@@ -3,6 +3,11 @@
   "version": "0.1.0-alpha.2",
   "description": "Typed Node.js client for GoldenHoop workspaces",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mark0-cn/GoldenHoop.git",
+    "directory": "sdk/typescript"
+  },
   "type": "module",
   "engines": { "node": ">=22" },
   "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },

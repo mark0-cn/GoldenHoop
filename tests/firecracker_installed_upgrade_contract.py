@@ -265,8 +265,11 @@ def main():
     paths = (UNIT, "Cargo.lock", "crates/firecracker/src/main.rs", "crates/firecracker/src/lifecycle/manager.rs",
              "crates/firecracker/src/lifecycle/installation.rs", "crates/firecracker/src/lifecycle/installation/upgrade.rs",
              "crates/firecracker/src/lifecycle/installation/history.rs", "crates/firecracker/src/lifecycle/driver.rs",
-             "crates/firecracker/src/lifecycle/driver/drain.rs", "crates/firecracker/src/lifecycle.rs",
+             "crates/firecracker/src/lifecycle.rs",
              "crates/firecracker/src/lifecycle/installation/retirement.rs", "tests/firecracker_installed_upgrade_contract.py")
+    for component in ("driver", "manager"):
+        directory = ROOT / "crates/firecracker/src/lifecycle" / component
+        paths += tuple(path.relative_to(ROOT).as_posix() for path in sorted(directory.rglob("*.rs")))
     report = {"result": "failed", "scope": "real systemd and two manager binaries; no KVM guest",
               "baseline_source": BASELINE, "checkout_base_commit": call(["git", "rev-parse", "HEAD"]),
               "source_files_sha256": {name: digest_file(ROOT / name) for name in paths}}

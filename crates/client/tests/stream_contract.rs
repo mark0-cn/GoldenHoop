@@ -88,6 +88,29 @@ async fn reconnect_uses_last_confirmed_cursor_and_never_duplicates_output() {
 }
 
 #[tokio::test]
+async fn accepted_command_can_be_observed_after_timeout_without_resubmitting() {
+    use std::time::Duration;
+    let sandbox = Uuid::new_v4();
+    let id = Uuid::new_v4();
+    let complete = frame(id, 1, "completed", execution(sandbox, id, true));
+    let router = Router::new().route(
+        &format!("/v1/executions/{id}/events"),
+        get(move || async move { ([("content-type", "text/event-stream")], complete) }),
+    );
+    let (client, _server) = server(router).await;
+    assert!(
+        matches!(client.observe(sandbox, id, Duration::ZERO, 1024).await,
+        Err(Error::Timeout(actual)) if actual == id)
+    );
+    let output = client
+        .observe(sandbox, id, Duration::from_secs(5), 1024)
+        .await
+        .unwrap();
+    assert_eq!(output.execution.id, id);
+    assert_eq!(output.execution.state, ExecutionState::Succeeded);
+}
+
+#[tokio::test]
 async fn clean_eof_without_completion_is_an_observation_failure() {
     let sandbox = Uuid::new_v4();
     let id = Uuid::new_v4();

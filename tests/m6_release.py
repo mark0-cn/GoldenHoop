@@ -162,6 +162,8 @@ def required_assets(version, schema=1):
         content |= {installer.INSTALL, *installer.names(version)}
     if schema >= 5:
         content |= offline_deps.pack_assets(version)
+    if schema >= 6:
+        content.add(installer.NATIVE_ENTRY)
     return content, content | {MANIFEST, SUMS}
 
 
@@ -187,6 +189,10 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
                                 index["artifacts"][STAGE_ARTIFACT]["sha256"])
     report = json.loads(report_raw)
     verify_stage_report(report, revision, run_id, attempt, version)
+    if schema >= 6:
+        from ci_installer_report import verify_summary
+        verify_summary(report["installer_cases"], attempt)
+        require(report["installer_cases"] == index["installer_cases"], "installer proof changed during promotion")
 
     specs = package_specs(schema)
     source = git_hashes(repo, revision, {member for files, _ in specs.values() for member in files.values()})
@@ -205,7 +211,14 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
             "benchmark differs from the tested host archive or acceptance report")
     verify_host("host-benchmark", bench, archives[HOST])
     if distro:
-        read_distribution(incoming / DISTRIBUTION, version, revision, run_id, attempt, archives[HOST].sha256, schema, repo)
+        distribution = read_distribution(incoming / DISTRIBUTION, version, revision, run_id, attempt,
+                                         archives[HOST].sha256, schema, repo)
+        if schema >= 6:
+            from release_distribution import chart_package
+            require(report["chart_sha256"] == distribution["files"][chart_package(version)] and
+                    report["sdk_compatibility"] == {"clients": distribution["clients"],
+                                                   "baseline": distribution["previous_sdk_source"]},
+                    "chart or SDK compatibility differs from the accepted distribution")
         require(disk_sha(incoming / DISTRIBUTION / DISTRIBUTION_RECEIPT) == report.get("distribution_sha256"),
                 "distribution differs from the combined stage report")
     if schema >= 4:
@@ -248,9 +261,14 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
                 "release copy differs from the accepted distribution receipt")
     write(output / STAGE_REPORT, report_raw)
     if schema >= 4:
-        for name in (installer.INSTALL, *installer.names(version)):
+        entries = [installer.INSTALL, *installer.names(version)]
+        if schema >= 6:
+            entries.append(installer.NATIVE_ENTRY)
+        for name in entries:
             shutil.copyfile(incoming / installer.ARTIFACT / name, output / name)
             require(disk_sha(output / name) == report["installer"]["assets"][name], "installer changed during promotion")
+            if name == installer.NATIVE_ENTRY:
+                (output / name).chmod(0o755)
     if schema >= 5:
         for item in packs.values():
             artifact = offline_deps.pack_artifact(item["ubuntu"], item["mode"])
@@ -287,7 +305,7 @@ def load_payload(root, revision, repository, manifest_sha):
             and disk_sha(file) == manifest_sha, "release manifest changed after verification")
     data = json.loads(file.read_bytes())
     version = data["version"]
-    require(type(data["format"]) is int and data["format"] in (1, 2, 3, 4, 5)
+    require(type(data["format"]) is int and data["format"] in (1, 2, 3, 4, 5, 6)
             and data["source_commit"] == revision and data["repository"] == repository
             and VERSION.fullmatch(version) and data["tag"] == "v" + version, "release identity mismatch")
     pool = data.get("nvidia_pool")
@@ -311,6 +329,11 @@ def load_payload(root, revision, repository, manifest_sha):
                     all(type(accepted.get(k)) is int and accepted[k] > 0 for k in ("job_id", "artifact_id", "attempt"))
                     and accepted["pack_sha256"] == assets[name]["sha256"],
                     "release dependency bytes do not match the offline acceptance summary")
+    if data["format"] >= 6:
+        from ci_installer_report import verify_summary
+        verify_summary(data["installer_cases"], data["stage_run_attempt"])
+        require(json.loads((root / STAGE_REPORT).read_bytes())["installer_cases"] == data["installer_cases"],
+                "manifest omits the final installer evidence")
     return data, assets
 
 
@@ -374,6 +397,21 @@ def inspect(api, revision, run_id, incoming, index_path, distribution=False, bas
         index["approval_commit"] = approval
     if offline_acceptance is not None:
         index["offline_acceptance"] = offline_acceptance
+    if "installer_cases" in accepted_report:
+        from ci_installer_report import verify_summary
+        summary = accepted_report["installer_cases"]
+        verify_summary(summary, attempt)
+        by_id = {item["id"]: item for item in available}
+        for key, row in summary.items():
+            item = by_id[row["artifact_id"]]
+            require(not item["expired"] and item["digest"] == "sha256:" + row["artifact_sha256"]
+                    and item["workflow_run"]["id"] == run["id"] and item["workflow_run"]["head_sha"] == revision,
+                    f"{key}: installer receipt identity differs")
+        for key, row in offline_acceptance.items():
+            require(all(summary["offline-" + key][field] == row[field]
+                        for field in ("report_sha256", "artifact_id", "job_id", "attempt")),
+                    "the offline dependency proof differs from the final installer report")
+        index["installer_cases"] = summary
     write_json(index_path, index)
     downloads = DOWNLOADED | ({DISTRIBUTION} if distribution else set()) | ({installer.ARTIFACT} if installers else set()) | set(extra)
     return ",".join(str(bindings[name]["id"]) for name in sorted(downloads))

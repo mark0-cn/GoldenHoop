@@ -86,6 +86,26 @@ try {
 }
 ```
 
+## Resume command observation
+
+Persist the key before submitting work. If admission is uncertain, repeat the
+same command and key. Recover the key from Python `UncertainRequest.idempotency_key`,
+Rust `Error::UncertainRequest(key)` or TypeScript `UncertainRequest.idempotencyKey`.
+After acceptance, retain the execution ID. Reconnects continue after the last
+verified sequence. If observation fails, use the execution ID to replay the
+complete output. Timeout stops the local wait. To stop remote work call `cancel`,
+then verify the terminal state and `cleanup=complete`.
+
+| SDK | Resume observation | Wait timeout |
+| --- | --- | --- |
+| Python sync or async | `client.observe(sandbox_id, execution_id, timeout=60)` | `WaitTimeout.identity` |
+| Rust | `client.observe(sandbox_id, execution_id, Duration::from_secs(60), 4 * 1024 * 1024).await` | `Error::Timeout(id)` |
+| TypeScript | `await client.observe(sandboxId, executionId, 60000)` | `WaitTimeout.identity` |
+
+New desktops accept an idle interval of 30–1080 seconds. The 1200-second lifetime
+reserves 60 seconds each for startup and snapshot admission. Viewer connections,
+foreground work and new input interrupt the idle interval. See the [API index](api-reference.md).
+
 ## Evaluate agents
 
 Create a task file named `task.yaml`. Each adapter, variant and repetition gets an independent environment.
@@ -117,6 +137,15 @@ The verifier supports `text_equals`, `sha256` and `expected_total`. For an XLSX 
 goldenhoop capacity --context production --selector pool=agents
 ```
 
-Use kubectl with permission to read nodes and the Metrics API. Set `--cpu-millis` and `--memory-mib` to override the default 1 CPU and 1 GiB. Add `--apply` to update scheduling preference labels on the selected pool, which requires node update permissions. Each invocation samples once. The console aggregates default-size samples up to two minutes old. Preferences persist until updated. Kubernetes enforces requests, placement constraints, taints and cordons. Cordon nodes before maintenance.
+Use kubectl with permission to list nodes, Pods across namespaces and the Metrics API. The default command estimates 1 CPU and 1 GiB slots once. Change the slot size with `--cpu-millis` and `--memory-mib`. For each resource the estimate charges the larger of observed usage and Pod requests, including init containers, sidecars and overhead. Cordoned, unhealthy, pressured or hard-tainted nodes contribute no slots.
+
+After reviewing the pool, a trusted administrator can continuously update its scheduling labels with node patch permission.
+
+```bash
+goldenhoop capacity --context production --selector pool=agents --apply \
+  --watch-seconds 30 --reserve-cpu-millis 500 --reserve-memory-mib 512
+```
+
+The reserves above apply to every node. Use a refresh interval of 15–90 seconds. New Pods and the console ignore preferences older than two minutes, even if the publisher stops. Kubernetes evaluates CPU and memory preferences alongside the original placement requirements. Cordon nodes for maintenance. Existing Pods retain the preferences they received at admission.
 
 Select five-minute prediction when creating a warm pool to use the larger of the last minute's claim count and the rounded-up per-minute average over five minutes, capped at the configured ceiling. The overview shows creation and snapshot restoration times based on up to 512 successful operation samples.

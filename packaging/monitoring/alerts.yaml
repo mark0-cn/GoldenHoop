@@ -1,0 +1,60 @@
+groups:
+  - name: goldenhoop
+    rules:
+      - alert: GoldenHoopControlUnavailable
+        expr: up{job="goldenhoop"} == 0 or goldenhoop_worker_ready == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: GoldenHoop API or worker unavailable
+          description: Check scrape credentials, database access and the current worker heartbeat before retrying operations.
+      - alert: GoldenHoopCreationFailures
+        expr: |
+          sum by (job, instance) (rate(goldenhoop_lifecycle_seconds_count{operation="create",outcome="failed"}[10m]))
+            / sum by (job, instance) (rate(goldenhoop_lifecycle_seconds_count{operation="create"}[10m])) > 0.05
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: More than 5 percent of admitted creations failed
+      - alert: GoldenHoopRestoreFailures
+        expr: increase(goldenhoop_lifecycle_seconds_count{operation=~"snapshot_capture|snapshot_restore",outcome="failed"}[15m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: A snapshot or restore operation failed
+      - alert: GoldenHoopCollectionDelayed
+        expr: goldenhoop_oldest_cleanup_seconds > 300 or goldenhoop_cleanup_unknown > 0 or goldenhoop_artifacts_cleanup_unconfirmed > 0 or goldenhoop_snapshots_cleanup_unconfirmed > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: Resource collection needs inspection
+          description: Run goldenhoop doctor and verify runtime absence before releasing reservations.
+      - alert: GoldenHoopWorkerBacklog
+        expr: goldenhoop_operations_pending > 20 or goldenhoop_executions_pending > 50
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: The worker backlog has persisted for ten minutes
+      - alert: GoldenHoopStoragePressure
+        expr: goldenhoop_checkpoint_disk_available_bytes / goldenhoop_checkpoint_disk_bytes < 0.1 or predict_linear(goldenhoop_disk_available_bytes[2h], 86400) < 0
+        for: 15m
+        labels: {severity: critical}
+        annotations:
+          summary: Checkpoint storage is low or the root filesystem may fill within a day
+      - alert: GoldenHoopPlacementFailures
+        expr: rate(goldenhoop_worker_action_failures_total{action="placement"}[10m]) / on(job, instance, action) rate(goldenhoop_worker_action_seconds_count{action="placement"}[10m]) > 0.1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: More than 10 percent of Kubernetes placement attempts failed
+      - alert: GoldenHoopQuotaExhausted
+        expr: goldenhoop_quota_sandboxes_available == 0 or goldenhoop_quota_cpu_millis_available == 0 or goldenhoop_quota_memory_bytes_available == 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: An installation quota has no remaining capacity
+      - alert: GoldenHoopS3Slow
+        expr: histogram_quantile(0.95, sum by(job,instance,le,action) (rate(goldenhoop_worker_action_seconds_bucket{action=~"s3_.*"}[10m]))) > 5
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: S3 p95 exceeds five seconds

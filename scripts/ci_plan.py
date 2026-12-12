@@ -37,7 +37,7 @@ def catalog():
         "languages": {"runtime"},
         "network": {"runtime"},
         "gvisor": {"cluster"},
-        "guest": {"guest"},
+        "guest": {"guest", "firecracker", "images"},
         "package": {"installation"},
         "installed": {"cluster", "installation", "volumes"},
         "installed_gvisor": {"cluster"},
@@ -90,13 +90,28 @@ def pull_request(paths, base=None, head=None, *, repo=ROOT):
             p.startswith(("crates/", "sdk/python/", "tests/", "images/microvm/"))
             and "desktop" in p) for p in paths):
         chosen.add("desktop-continuation")
-    if not ROUTING_INPUTS.isdisjoint(paths):
-        return software, lint, "audit", chosen
-    if any(p.startswith(("packaging/installer/", "packaging/desktop/", "tests/installer_", "tests/release_installer",
+    # Accumulate path-specific requirements even for full audits. A broader
+    # change must never suppress a PR-only test like the source quickstart.
+    audit = not ROUTING_INPUTS.isdisjoint(paths)
+    if any(p.startswith(("packaging/installer/", "packaging/desktop/", "packaging/helm/", "tests/helm_",
+                         "tests/installer_", "tests/release_installer", "scripts/release_",
+                         "tests/m6_release.py", "tests/m6_stage_report.py", ".github/workflows/release-linux.yml",
                          "tests/test_release_installer", "scripts/build_desktop_bundle")) for p in paths):
-        return software, lint, "audit", chosen
+        audit = True
 
     for path in paths:
+        if path in {"crates/guest-init/src/linux.rs", "crates/firecracker/src/control.rs",
+                    "crates/firecracker/src/machine.rs", "images/microvm/upstream.json"} or path.startswith(
+                        "crates/firecracker/src/machine/"):
+            chosen.add("desktop-continuation")
+        if path in {"tests/api_contract.py", "crates/agent/src/service/preview.rs", "crates/cli/src/preview.rs"}:
+            chosen.add("agent")
+        if path.startswith("crates/cli/src/backup") or path == "tests/backup_contract.py":
+            chosen.add("storage-recovery")
+        if path.startswith("tests/release_sdk_smoke."):
+            chosen.add("host-release")
+        if path.startswith(("scripts/ci_", "tests/installer_ci_parent", "tests/test_installer_ci_parent")):
+            audit = True
         fixture = path.removeprefix("tests/")
         specific = {
             "firecracker_agent_task_contract.py": "kvm-agent",
@@ -118,7 +133,6 @@ def pull_request(paths, base=None, head=None, *, repo=ROOT):
             "firecracker_native_volume_contract.py": "volume-kvm",
             "firecracker_install_mount_namespace.py": "namespace",
             "firecracker_installed_upgrade_contract.py": "native-upgrade",
-            "sqlite_upgrade_preflight.py": "sqlite-upgrade",
             "single_host_install_contract.py": "host-install",
             "single_host_version_upgrade_contract.py": "host-upgrade",
             "release_distribution.py": "host-release",
@@ -147,7 +161,7 @@ def pull_request(paths, base=None, head=None, *, repo=ROOT):
             chosen.add("network-credentials")
         elif path.startswith(("crates/egress/", "crates/policy/", "tests/network_", "tests/fixtures/network.")):
             chosen.add("network")
-        elif path.startswith(("crates/agent/", "images/kernel/", "tests/kernel_")):
+        elif path.startswith(("crates/agent/", "crates/jupyter/", "images/kernel/", "tests/kernel_")):
             chosen.add("agent-kernel")
         elif path.startswith(("crates/docker/", "images/languages/", "tests/agent_", "tests/language_")):
             chosen.add("agent")
@@ -155,8 +169,12 @@ def pull_request(paths, base=None, head=None, *, repo=ROOT):
             chosen.update({"image-prepare", "rootfs-inspection"})
         elif path.startswith("images/agent/"):
             chosen.update({"agent-kernel", "network-creation", "image-boot"})
-        elif path.startswith(("images/microvm/", "crates/init/")):
+        elif path.startswith(("images/microvm/", "crates/guest-init/")):
             chosen.update({"kvm-core", "rootfs-coldboot"})
+            if "/barrier" in path:
+                chosen.add("rootfs-barrier")
+            if "volume" in path:
+                chosen.add("volume-kvm")
         elif path.startswith(("crates/kubernetes/", "images/kubernetes-guard/", "tests/kubernetes_")):
             if "kata" in path:
                 chosen.add("kubernetes-kata-public")
@@ -190,11 +208,14 @@ def pull_request(paths, base=None, head=None, *, repo=ROOT):
         elif path.startswith(".github/actions/ci-"):
             # A recipe change is validated against every case it can affect, including
             # the release variants. No publishing jobs are available to PRs.
-            return software, lint, "audit", chosen
+            audit = True
         elif path == ".github/actions/setup-rust/action.yml" or path == "rust-toolchain.toml":
             chosen.update({"host-quickstart", "kvm-prerequisites"})
 
-    return software, lint, "pr", squash_overlap(chosen)
+    if audit:
+        # The full suite also subsumes narrow PR-only aliases of these tests.
+        chosen.update({"agent", "network", "host-release", "rootfs-coldboot", "volume-kvm"})
+    return software, lint, "audit" if audit else "pr", squash_overlap(chosen)
 
 
 def squash_overlap(chosen):
@@ -249,6 +270,18 @@ def select(profile, requested=(), software="all"):
     return selected
 
 
+def plan_changes(base, head):
+    """Shared entry point for the local scope command and the PR gate."""
+    paths = changed_paths(base, head)
+    software, lint, profile, cases = pull_request(paths, base, head)
+    typescript = any(p.startswith(("sdk/typescript/", "crates/protocol/", "crates/control/src/api/"))
+                     or p in {"crates/control/src/api.rs", "crates/control/src/http.rs", "spec/domain.openapi.json"}
+                     for p in paths)
+    return {"suite": software, "typescript": str(typescript).lower(), "pages": str(pages_changed(paths)).lower(),
+            "workflows": str(lint).lower(), "profile": profile, "cases": compact(sorted(cases)),
+            "checks_required": str(software not in {"docs", "typescript"} or bool(cases)).lower()}
+
+
 def output(name, value):
     entry = f"{name}={value}\n"
     if os.environ.get("GITHUB_OUTPUT"):
@@ -274,24 +307,21 @@ def main():
     matrix.add_argument("--software", default="all", choices=["all", "rust", "python", "docs"])
     args = parser.parse_args()
     if args.cmd == "pr":
-        paths = changed_paths(args.base, args.head)
-        software, lint, profile, cases = pull_request(paths, args.base, args.head)
-        output("suite", software)
-        output("typescript", str(any(p.startswith(("sdk/typescript/", "crates/protocol/", "crates/control/src/api/"))
-                                     or p in {"crates/control/src/api.rs", "spec/domain.openapi.json"} for p in paths)).lower())
-        output("pages", str(pages_changed(paths)).lower())
-        output("workflows", str(lint).lower())
-        output("profile", profile)
-        output("cases", compact(sorted(cases)))
-        output("checks_required", str(software not in {"docs", "typescript"} or bool(cases)).lower())
+        for key, value in plan_changes(args.base, args.head).items():
+            output(key, value)
         return
     rows = select(args.profile, json.loads(args.cases), args.software)
     if not rows:
         raise SystemExit("CI plan selected no tests")
+    timings = {}
+    if path := os.getenv("CI_TIMINGS"):
+        if Path(path).is_file():
+            timings = json.loads(Path(path).read_text(encoding="utf-8"))
     for batch in BATCHES:
-        # Start long installations and backend tests before the short cases
-        # take all slots in the matrix. This does not change the selected set.
-        jobs = sorted((r for r in rows if r["batch"] == batch), key=lambda r: -r["timeout"])
+        # New cases use a fraction of the configured timeout as an initial
+        # estimate. History only affects order, never membership or timeout.
+        jobs = sorted((r for r in rows if r["batch"] == batch),
+                      key=lambda r: -timings.get(r["id"], 20 * r["timeout"]))
         output(batch, compact(jobs))
     output("profile", args.profile)
     print("Selected tests:", ", ".join(row["id"] for row in rows))

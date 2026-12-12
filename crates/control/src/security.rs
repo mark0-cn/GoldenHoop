@@ -246,6 +246,12 @@ async fn authorize(
     uri: &axum::http::Uri,
 ) -> Result<(Option<Uuid>, Option<Uuid>), ApiError> {
     let required = permission(pattern, method).ok_or_else(denied)?;
+    // Only the bootstrap principal may change the installation ceiling.
+    if pattern == "/v1/quota"
+        && (required != KeyPermission::Read || key.resources != KeyResources::All)
+    {
+        return Err(denied());
+    }
     if !key.permissions.contains(&required) {
         return Err(denied());
     }

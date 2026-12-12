@@ -2,6 +2,9 @@
 image: ""
 proxyImage: ""
 replicas: 2
+disruptionBudget: true
+# OTLP/HTTP trace collector. Empty disables exports.
+traceEndpoint: ""
 clusterDomain: cluster.local
 apiSecret: goldenhoop-api
 workerSecret: goldenhoop-worker

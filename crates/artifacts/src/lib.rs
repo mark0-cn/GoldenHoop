@@ -1,4 +1,5 @@
 //! Private installation-owned blobs. Public artifact metadata belongs to control state.
+mod backup;
 mod stream;
 pub use stream::{LARGE_CHUNK_BYTES, LargeBlobRef, MAX_LARGE_BLOB_BYTES};
 
@@ -120,13 +121,10 @@ impl BlobStore {
     }
 
     /// S3-compatible path-style endpoint with conditional writes; never falls back locally.
-    pub fn s3(config: S3Config, installation: Uuid) -> Result<Self, ApiError> {
-        if installation.is_nil() {
-            return Err(invalid("installation UUID must not be nil"));
-        }
-        use object_store::aws::{AmazonS3Builder, S3ConditionalPut};
-        let endpoint = reqwest::Url::parse(&config.endpoint)
-            .map_err(|_| invalid("invalid artifact endpoint"))?;
+    /// Match a recovery plan to the original object namespace without credentials or I/O.
+    pub fn s3_binding(endpoint: &str, bucket: &str, region: &str) -> Result<String, ApiError> {
+        let endpoint =
+            reqwest::Url::parse(endpoint).map_err(|_| invalid("invalid artifact endpoint"))?;
         let loopback = endpoint.host_str().is_some_and(|host| {
             host == "localhost"
                 || host
@@ -144,16 +142,31 @@ impl BlobStore {
                 "artifact endpoint requires HTTPS, or HTTP on loopback, without embedded credentials/query",
             ));
         }
-        if config.access_key_id.is_empty()
-            || config.secret_access_key.is_empty()
-            || config.region.is_empty()
-            || config.bucket.is_empty()
-        {
-            return Err(invalid(
-                "explicit artifact bucket, region and credentials are required",
-            ));
+        if bucket.is_empty() || region.is_empty() {
+            return Err(invalid("explicit artifact bucket and region are required"));
         }
-        let binding=format!("{:x}",Sha256::digest(serde_json::to_vec(&serde_json::json!({"kind":"s3","endpoint":endpoint.as_str().trim_end_matches('/'),"bucket":config.bucket,"region":config.region})).map_err(|_|invalid("invalid artifact namespace"))?));
+        let namespace = serde_json::json!({
+            "kind": "s3",
+            "endpoint": endpoint.as_str().trim_end_matches('/'),
+            "bucket": bucket,
+            "region": region,
+        });
+        let data =
+            serde_json::to_vec(&namespace).map_err(|_| invalid("invalid artifact namespace"))?;
+        Ok(format!("{:x}", Sha256::digest(data)))
+    }
+
+    pub fn s3(config: S3Config, installation: Uuid) -> Result<Self, ApiError> {
+        use object_store::aws::{AmazonS3Builder, S3ConditionalPut};
+        if installation.is_nil() {
+            return Err(invalid("installation UUID must not be nil"));
+        }
+        let binding = Self::s3_binding(&config.endpoint, &config.bucket, &config.region)?;
+        if config.access_key_id.is_empty() || config.secret_access_key.is_empty() {
+            return Err(invalid("explicit artifact credentials are required"));
+        }
+        let endpoint = reqwest::Url::parse(&config.endpoint)
+            .map_err(|_| invalid("invalid artifact endpoint"))?;
         let options = object_store::ClientOptions::new()
             .with_timeout(Duration::from_secs(20))
             .with_connect_timeout(Duration::from_secs(5));

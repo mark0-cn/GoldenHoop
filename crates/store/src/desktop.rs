@@ -4,6 +4,7 @@ use super::*;
 use std::num::NonZeroU64;
 
 pub(super) mod lifecycle;
+pub(super) mod policy;
 
 fn unavailable() -> ApiError {
     ApiError::new(

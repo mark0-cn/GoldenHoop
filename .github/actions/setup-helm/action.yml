@@ -1,0 +1,19 @@
+name: Install the pinned Helm binary
+description: Verify the Linux archive and make Helm available to the installer fixtures.
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/ci-tool-archive
+      id: helm
+      with:
+        tool: helm
+    - shell: bash
+      env:
+        ARCHIVE: ${{ steps.helm.outputs.path }}
+      run: |
+        set -euo pipefail
+        folder=$(mktemp -d "$RUNNER_TEMP/helm.XXXXXXXX")
+        trap 'rm -f "$folder/helm"; rmdir "$folder"' EXIT
+        tar -xzOf "$ARCHIVE" linux-amd64/helm > "$folder/helm"
+        sudo -n install -m 0755 "$folder/helm" /usr/local/bin/helm
+        helm version --short
