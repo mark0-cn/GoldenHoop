@@ -237,8 +237,7 @@ def docker_contract(assets):
 
         sandbox, ident = workload(docker_cli, live, restart, "local-gvisor", image, pids=128)
         assert not output("docker", "ps", "-aq", "--filter", f"label=dev.goldenhoop.sandbox={sandbox}")
-        # Exercise the shipped menu in a freshly owned installation. Discard
-        # only an unactivated, verified copy and reopen the original volumes.
+        # Rehearse the configuration exchange without admitting a new writer.
         menu(assets, [8, 8, 1, 1, 0])
         backup, = (ROOT / "docker-backups").iterdir()
         assert json.loads((backup / "manifest.json").read_bytes())["installation"] == health["installation_id"]
@@ -249,6 +248,10 @@ def docker_contract(assets):
         proof = json.loads((candidate / "upgrade.json").read_bytes())
         assert proof["installation"] == health["installation_id"]
         assert proof["backup_sha256"] == proof["source_sha256"]
+        menu(assets, [8, 8, 7, candidate.name, 1, 0])
+        assert json.loads((ROOT / "docker/receipt").read_bytes())["volume_set"] == candidate.name
+        menu(assets, [8, 8, 8, candidate.name, 1, 0])
+        assert "volume_set" not in json.loads((ROOT / "docker/receipt").read_bytes())
         menu(assets, [8, 8, 6, candidate.name, 1, 0])
         assert not candidate.exists()
         restart()

@@ -383,7 +383,7 @@ def prepare_volumes(group, folder, assets, version, manifest, previous, env):
                                     "artifacts":inventory(volume("artifacts",group))})
 
 
-def activate(group, version):
+def activate(group, version, *, rollback=False):
     require(re.fullmatch("[0-9a-f]{32}", group), "候选编号无效。")
     stage = STAGED / group
     private(stage)
@@ -391,11 +391,12 @@ def activate(group, version):
         private(stage / name, False)
     intent = json.loads((stage / "intent.json").read_bytes())
     proof = json.loads((stage / "prepared.json").read_bytes())
-    candidate = stage / "instance"
-    current, _ = config(ACTIVE)
+    retained = stage / "instance"
+    original, candidate = (retained, ACTIVE) if rollback else (ACTIVE, retained)
+    current, _ = config(original)
     new, _ = config(candidate)
     require(intent["group"] == group == new.get("volume_set") and new["version"] == version
-            and inventory(ACTIVE) == intent["current_config"]
+            and current.get("volume_set") != group and inventory(original) == intent["current_config"]
             and proof["files"] == inventory(candidate), "候选已切换或实例记录不匹配。")
     for role in ROLES:
         require(inventory(volume(role,group)) == proof[role], "候选卷已变化。")
@@ -405,7 +406,7 @@ def activate(group, version):
             "准备后原实例制品发生变化。")
     # Atomic directory exchange prevents a torn .env / receipt / compose update.
     libc = ctypes.CDLL(None, use_errno=True)
-    if libc.renameat2(-100, os.fsencode(ACTIVE), -100, os.fsencode(candidate), 2):
+    if libc.renameat2(-100, os.fsencode(ACTIVE), -100, os.fsencode(retained), 2):
         raise OSError(ctypes.get_errno(), "无法原子切换实例目录")
     for directory in (ROOT,stage):
         fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
@@ -413,7 +414,10 @@ def activate(group, version):
             os.fsync(fd)
         finally:
             os.close(fd)
-    print(f"已切换至 {version}。原配置在 {candidate}，原卷保留。")
+    if rollback:
+        print(f"已回滚至 {current['version']}，请用原版向导启动服务。候选 {group} 仍处于停写状态。")
+    else:
+        print(f"已切换至 {version}。原配置在 {retained}，原卷保留。")
 
 
 def main(action, identifier, assets, version):
@@ -443,8 +447,8 @@ def main(action, identifier, assets, version):
                 identifier = archive()
             if action != "backup":
                 stage_restore(identifier,Path(assets),version)
-        elif action == "activate":
-            activate(identifier,version)
+        elif action in ("activate", "switch", "rollback"):
+            activate(identifier, version, rollback=action == "rollback")
         elif action == "discard":
             discard(identifier)
             print("已移除未启用的候选卷。原配置和数据卷已保留。")

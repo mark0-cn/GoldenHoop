@@ -197,6 +197,10 @@ async fn desktop_opt_in_permissions_and_socket_without_gateway() {
     let path = format!("/v1/workspaces/{workspace}/desktop");
     let socket = original.socket_path();
     let reader = scoped(&store, &[workspace], KeyPermission::Read).await;
+    for inventory in ["/v1/nodes", "/v1/host-resources", "/v1/workspaces"] {
+        get(&app, Some(&reader), inventory, StatusCode::FORBIDDEN).await;
+        get(&app, Some(ADMIN), inventory, StatusCode::OK).await;
+    }
     let operator = scoped(&store, &[workspace], KeyPermission::Execute).await;
     let other = source_with_profile(&store, "ordinary-vm", &desktop_profile()).await;
     let other_path = format!("/v1/workspaces/{other}/desktop");

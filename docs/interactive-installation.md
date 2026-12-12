@@ -58,7 +58,7 @@ Choose `8 → 8` on the Linux Docker host. Suspend submissions, drain sandboxes 
 2. In the target release's wizard, choose `3` to restore a backup into new volumes, or `4` to back up the current instance and stage an upgrade. The verified server image prepares a database copy without network access.
 3. Before admitting writes, choose `6` to discard an unused candidate and restart the original installation with its own wizard via `8 → 1 → 2`. Choose `5` to verify the stored identities, atomically exchange the configurations and start the selected candidate. Verify the original installation ID, retained artifact, new workload and cleanup. The previous volumes and configuration remain available.
 
-After interruption inspect the active receipt and volume mapping. Restoring an older backup after accepting writes loses the newer writes.
+To rehearse rollback, choose `7` to switch configurations while both installations remain offline. Inspect the active receipt and volume mapping. Choose `8` with the same candidate ID to switch back atomically, then use the original wizard's `8 → 1 → 2` to restart. Rollback requires both volume sets to be unmounted and their data to match the recorded digests. Starting a service can already introduce writes.
 
 ## Restart an existing installation
 

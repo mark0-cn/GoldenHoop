@@ -627,18 +627,22 @@ managed_data() {
     need python3 '需要 Python 3.10+。'
     need jq '请安装 jq。'
     say '受管 Docker 维护。开始前请排空任务并保持停写；备份保存在 /var/lib/goldenhoop-installer/docker-backups。'
-    ask '1 备份  2 校验备份  3 恢复到新卷  4 备份并准备升级  5 启用候选并启动  6 放弃未启用的候选  0 返回：'
+    say '1 备份  2 校验备份  3 恢复到新卷  4 备份并准备升级  5 启用候选并启动  6 放弃未启用的候选'
+    ask '7 仅切换到候选，继续停写  8 回滚尚未启动的切换  0 返回：'
     case $REPLY in
       1) action=backup;; 2) action=verify;; 3) action=restore;; 4) action=upgrade;;
-      5) action=activate;; 6) action=discard;; 0) return;; *) fail '未知数据操作';;
+      5) action=activate;; 6) action=discard;; 7) action=switch;; 8) action=rollback;;
+      0) return;; *) fail '未知数据操作';;
     esac
     case $action in
       verify|restore) ask '备份编号：'; ident=$REPLY;;
-      activate|discard) ask '候选编号：'; ident=$REPLY;;
+      activate|discard|switch|rollback) ask '候选编号：'; ident=$REPLY;;
     esac
     if [[ $action != verify ]]; then
         case $action in
           activate) say '将原子切换并启动候选。新写入开始后，恢复旧备份会丢失后续写入。';;
+          switch) say '只切换配置，服务保持停止。核对卷映射后，可用本版向导 8 → 1 → 2 启动，或选 8 → 8 → 8 回滚。';;
+          rollback) say '将恢复原配置和卷映射，保留候选。两组卷必须均未挂载，且数据与切换前一致。';;
           discard) say '将删除未启用的候选副本。';;
           *) say '将停止本机受管服务并保留原卷。完成后可选择启用候选，或用原版向导修复并启动原服务。';;
         esac

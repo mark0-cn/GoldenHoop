@@ -1,4 +1,4 @@
-import { check, provision, state, until, uuid } from "./provision.js";
+import { check, provision, state, until as poll, uuid } from "./provision.js";
 
 const byId = id => document.getElementById(id);
 const root = new URL("../", location.href);
@@ -49,6 +49,15 @@ function notice(message, error = false) {
   const target = dialog.open ? byId("dialogError") : byId("notice");
   target.classList.toggle("error", error);
   target.textContent = message;
+}
+
+// Pending polls must never resume with the next operator's credentials.
+function until(observe) {
+  const session = lifetime.signal;
+  return poll(() => {
+    session.throwIfAborted();
+    return observe();
+  });
 }
 
 async function perform(button, callback) {
@@ -195,6 +204,7 @@ async function complete(message) {
 function createSandbox(defaults) {
   const enabled = profiles.filter(p => p.availability === "available");
   check(enabled.length, "没有可用的运行时，请检查 worker 和运行时配置。");
+  check(!defaults || enabled.some(p => p.id === defaults.profile), "该镜像原先使用的运行时当前不可用。");
   const runtime = select("运行时", enabled.map(p => [p.id, p.id]));
   const image = field("镜像名称或已核验的 SHA-256", defaults?.image || "");
   const ttl = field("有效期（秒）", "600", "number", {min:1});
@@ -442,6 +452,11 @@ async function terminal(box) {
 }
 
 function newDesktop() {
+  const session = lifetime.signal;
+  const send = (path, options) => {
+    session.throwIfAborted();
+    return request(path, options);
+  };
   const size = select("屏幕分辨率", ["1024x768","1280x720","1600x900"].map(s => [s,s]));
   const idle = select("空闲后休眠", [["0","关闭"],["120","2 分钟"],["300","5 分钟"],["600","10 分钟"]]);
   const retention = select("自动删除休眠快照", [["0","关闭"],["86400","休眠满 1 天"],["604800","休眠满 7 天"]]);
@@ -452,7 +467,7 @@ function newDesktop() {
     if (+idle.input.value || +retention.input.value) metadata["desktop.policy"] = "v1";
     if (+idle.input.value) metadata["desktop.idle_seconds"] = idle.input.value;
     if (+retention.input.value) metadata["desktop.retention_seconds"] = retention.input.value;
-    const result = await provision(request, {keyName:pending, size:size.input.value, metadata,
+    const result = await provision(send, {keyName:pending, size:size.input.value, metadata,
       remember: id => { info.textContent = "工作区 " + id; }, progress: message => { info.textContent = message; }});
     await complete("工作区已创建 · " + result.workspace_id);
   }));
@@ -489,7 +504,13 @@ async function desktopAction(before, action) {
 }
 
 async function desktops() {
-  const items = await collection("v1/workspaces");
+  let items;
+  try {
+    items = await collection("v1/workspaces");
+  } catch (error) {
+    if (error.status !== 404) throw error;
+    return [group("box empty","当前服务未启用桌面接口。请连接安装了可休眠桌面的实例。")];
+  }
   const controls = {active:[["连接","connect"],["休眠","hibernate"]],
     hibernated:[["恢复","resume"],["删除快照","discard"]]};
   return [table(["工作区","沙箱","代次","状态","操作"],items.map(d => [
@@ -594,6 +615,15 @@ function newPool() {
   }));
 }
 
+function nodeMemory(value) {
+  const match = /^(\d+)(Ki|Mi|Gi)$/.exec(value);
+  if (!match) return value;
+  const units = { Ki:1024, Mi:1024 ** 2, Gi:1024 ** 3 };
+  const text = element("span",bytes(Number(match[1]) * units[match[2]]));
+  text.title = value;
+  return text;
+}
+
 async function cluster() {
   const [pools, nodes] = await Promise.all([collection("v1/sandbox-pools"), request("v1/nodes")]);
   const enabled = profile("kubernetes-gvisor")?.capabilities.includes("warm_pool");
@@ -617,7 +647,7 @@ async function cluster() {
   });
   const inventory = nodes.enabled ? table(["节点","状态","可调度 CPU","内存","GPU","KVM 设备","运行时处理器"],
     nodes.items.map(n => [n.name,badge(n.ready ? (n.cordoned ? "已封锁" : "ready") : "unavailable"),
-      n.cpu,n.memory,n.gpus,n.kvm,n.handlers.join(", ") || "未上报"])) :
+      n.cpu,nodeMemory(n.memory),n.gpus,n.kvm,n.handlers.join(", ") || "未上报"])) :
     group("box empty","当前实例未配置节点观察凭据。");
   return [element("h2","节点可分配资源"),inventory,element("h2","运行时与调度位置"),runtimeTable(),
     group("row",element("h2","预热池"),enabled ? button("新建预热池",newPool) : null),
@@ -723,7 +753,7 @@ async function refresh() {
   const create = byId("create");
   create.textContent = name === "workspaces" ? "＋ 创建云电脑" : "＋ 创建沙箱";
   create.onclick = () => perform(create,() => name === "workspaces" ? newDesktop() : createSandbox());
-  create.hidden = !["overview","sandboxes","workspaces"].includes(name);
+  create.hidden = !["overview","sandboxes"].includes(name);
   content.setAttribute("aria-busy","true");
   notice("");
   try {
@@ -735,6 +765,17 @@ async function refresh() {
     check(identity.installation_id === health.installation_id, "实例身份已变化，请重新连接。");
     health = identity;
     profiles = runtimes;
+    if (name === "workspaces") {
+      const vm = profile("local-firecracker");
+      if (vm?.availability === "available" && vm.capabilities.includes("memory_snapshot")) {
+        const defaults = await request("desktop/defaults.json").catch(error => {
+          if (error.status === 404) return null;
+          throw error;
+        });
+        if (view !== activeView) return;
+        create.hidden = !/^sha256:[0-9a-f]{64}$/.test(defaults?.image);
+      }
+    }
     byId("version").textContent = "v" + identity.version;
     byId("identity").textContent = location.host + "  /  " + (health.worker_ready ? "Worker 已就绪" : "Worker 未就绪");
     const nodes = await views[name]();

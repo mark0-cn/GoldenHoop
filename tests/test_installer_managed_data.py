@@ -113,6 +113,17 @@ class ManagedData(unittest.TestCase):
         self.assertNotIn("volume_set",data.config(candidate)[0])
         with self.assertRaises(ValueError):
             data.discard(group)
+        restored = self.volumes["artifacts", group] / "saved"
+        restored.write_bytes(b"post-cutover")
+        with self.assertRaises(ValueError):
+            data.activate(group, "0.1.0-beta.3", rollback=True)
+        self.assertEqual(data.config(data.ACTIVE)[0]["volume_set"], group)
+        restored.write_bytes(b"original")
+        data.activate(group, "0.1.0-beta.3", rollback=True)
+        self.assertNotIn("volume_set", data.config(data.ACTIVE)[0])
+        self.assertEqual(data.config(candidate)[0]["volume_set"], group)
+        with self.assertRaises(ValueError):
+            data.activate(group, "0.1.0-beta.3", rollback=True)
 
 
 if __name__ == "__main__":
