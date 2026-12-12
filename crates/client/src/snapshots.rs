@@ -54,6 +54,32 @@ fn record(
     Ok(())
 }
 impl Client {
+    /// Boot an independent branch from a ready rootfs snapshot. Use one stable
+    /// key per branch. A wait failure leaves the target recoverable by that key.
+    pub async fn fork(&self, snapshot: Uuid, target: CreateSandbox, key: &str) -> Result<Sandbox> {
+        let source = self.snapshot(snapshot).await?;
+        if source.kind != SnapshotKind::Rootfs || source.state != SnapshotState::Ready {
+            return Err(Error::Protocol("fork requires a ready rootfs snapshot"));
+        }
+        let job = self
+            .restore_snapshot(snapshot, &RestoreSnapshot { target }, key)
+            .await?;
+        let op = self
+            .wait_operation(job.operation.id, Duration::from_secs(180))
+            .await?;
+        let branch = self.sandbox(job.sandbox.id).await?;
+        if op.resource_id != branch.id
+            || branch.state != SandboxState::Running
+            || branch.desired_state != DesiredState::Running
+            || branch.id == source.source_sandbox_id
+        {
+            return Err(Error::Protocol(
+                "fork did not produce an independent running sandbox",
+            ));
+        }
+        Ok(branch)
+    }
+
     /// Request a new sandbox restored from `id` using the specified target configuration.
     /// Follow its operation for the restoration outcome.
     pub async fn restore_snapshot(

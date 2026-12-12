@@ -4,11 +4,21 @@ use super::{Router, desktop_viewer::asset, get};
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub(super) struct HostResources {
+    startup_samples: Vec<RuntimeTiming>,
     logical_cpus: Option<usize>,
     memory_bytes: Option<u64>,
     available_memory_bytes: Option<u64>,
     disk_bytes: Option<u64>,
     available_disk_bytes: Option<u64>,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+struct RuntimeTiming {
+    profile: String,
+    operation: String,
+    count: usize,
+    p50_ms: u64,
+    p95_ms: u64,
 }
 
 /// Aggregate resources visible to the API process. A container's view can
@@ -18,6 +28,7 @@ pub(super) struct HostResources {
     responses((status=200, description="Available system observations", body=HostResources),
               (status="default",description="Access denied", body=goldenhoop_protocol::ApiError)))]
 pub(super) async fn resources(
+    axum::extract::State(app): axum::extract::State<super::AppState>,
     axum::Extension(principal): axum::Extension<crate::security::Principal>,
 ) -> Result<axum::Json<HostResources>, super::HttpError> {
     use goldenhoop_protocol::{ApiError, ErrorCode, KeyResources};
@@ -44,7 +55,29 @@ pub(super) async fn resources(
         .await
         .ok()
         .flatten();
+    let mut groups = std::collections::BTreeMap::new();
+    for (profile, kind, ms) in app.store.startup_samples().await? {
+        groups
+            .entry((profile, kind))
+            .or_insert_with(Vec::new)
+            .push(ms);
+    }
+    let startup_samples = groups
+        .into_iter()
+        .map(|((profile, operation), mut samples)| {
+            samples.sort_unstable();
+            let count = samples.len();
+            RuntimeTiming {
+                profile,
+                operation,
+                count,
+                p50_ms: samples[(count - 1) / 2],
+                p95_ms: samples[(count * 95).div_ceil(100) - 1],
+            }
+        })
+        .collect();
     Ok(axum::Json(HostResources {
+        startup_samples,
         logical_cpus: std::thread::available_parallelism().ok().map(|n| n.get()),
         memory_bytes: memory("MemTotal:"),
         available_memory_bytes: memory("MemAvailable:"),

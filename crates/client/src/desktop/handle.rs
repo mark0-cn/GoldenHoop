@@ -51,6 +51,11 @@ impl Desktop {
         self.state.workspace_id
     }
 
+    /// Control the current Chromium tab inside this desktop's generation.
+    pub fn browser(&self) -> Browser<'_> {
+        Browser(self)
+    }
+
     async fn binding(&self) -> Result<WorkspaceDesktop> {
         let binding = self.client.workspace_desktop(self.workspace_id()).await?;
         if binding.generation != self.state.generation
@@ -212,5 +217,85 @@ impl Desktop {
         tokio::time::timeout(timeout, run)
             .await
             .map_err(|_| Error::Timeout(id))?
+    }
+}
+
+/// Guest-local CDP commands. A reconnect is required after a restore.
+pub struct Browser<'a>(&'a Desktop);
+
+impl Browser<'_> {
+    async fn invoke(&self, action: serde_json::Value) -> Result<Vec<u8>> {
+        let binding = self.0.binding().await?;
+        self.0
+            .client
+            .desktop_action(
+                &binding,
+                &["browser", &action.to_string()],
+                4 * 1024 * 1024,
+                &Uuid::new_v4().to_string(),
+            )
+            .await
+    }
+
+    async fn action(&self, request: serde_json::Value) -> Result<serde_json::Value> {
+        let bytes = self.invoke(request).await?;
+        let value: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|_| Error::Protocol("invalid Chromium response"))?;
+        value
+            .get("result")
+            .cloned()
+            .ok_or(Error::Protocol("missing Chromium result"))
+    }
+
+    /// Navigate to an HTTP(S) page and return its committed URL.
+    pub async fn goto(&self, url: &str) -> Result<String> {
+        let result = self
+            .action(serde_json::json!({"action":"goto","url":url}))
+            .await?;
+        result
+            .as_str()
+            .map(String::from)
+            .ok_or(Error::Protocol("navigation failed"))
+    }
+
+    /// Click a unique CSS match once. Do not replay an ambiguous response.
+    pub async fn click(&self, selector: &str) -> Result<()> {
+        self.action(serde_json::json!({"action":"click","selector":selector}))
+            .await
+            .map(drop)
+    }
+
+    /// Set a single editable field and emit input and change events.
+    pub async fn fill(&self, selector: &str, value: &str) -> Result<()> {
+        self.action(serde_json::json!({"action":"fill","selector":selector,"value":value}))
+            .await
+            .map(drop)
+    }
+
+    /// Read the visible text of a single CSS match.
+    pub async fn text(&self, selector: &str) -> Result<String> {
+        let result = self
+            .action(serde_json::json!({"action":"text","selector":selector}))
+            .await?;
+        result
+            .as_str()
+            .map(String::from)
+            .ok_or(Error::Protocol("missing page text"))
+    }
+
+    /// Return a bounded page summary with visible text and controls.
+    pub async fn snapshot(&self) -> Result<serde_json::Value> {
+        self.action(serde_json::json!({"action":"snapshot"})).await
+    }
+
+    /// Capture Chromium's viewport as a PNG.
+    pub async fn screenshot(&self) -> Result<Vec<u8>> {
+        let image = self
+            .invoke(serde_json::json!({"action":"screenshot"}))
+            .await?;
+        if !image.starts_with(b"\x89PNG\r\n\x1a\n") || !image.ends_with(b"IEND\xaeB\x60\x82") {
+            return Err(Error::Protocol("incomplete browser screenshot"));
+        }
+        Ok(image)
     }
 }

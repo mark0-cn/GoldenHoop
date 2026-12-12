@@ -182,6 +182,9 @@ impl NodeVmScope {
                 ])),
                 affinity: Some(Affinity {
                     node_affinity: Some(NodeAffinity {
+                        preferred_during_scheduling_ignored_during_execution: Some(
+                            crate::scheduling::preferences(),
+                        ),
                         required_during_scheduling_ignored_during_execution: Some(NodeSelector {
                             node_selector_terms: self
                                 .eligible_nodes
@@ -196,7 +199,6 @@ impl NodeVmScope {
                                 })
                                 .collect(),
                         }),
-                        ..Default::default()
                     }),
                     ..Default::default()
                 }),
@@ -368,7 +370,7 @@ fn reservation_uid(pod: &Pod, expected: &Pod) -> Result<Uuid, NodeVmPlacementErr
                 == Some(value)
         })
         && spec.node_selector == required.node_selector
-        && spec.affinity == required.affinity
+        && crate::scheduling::matches_reservation(&spec.affinity, &required.affinity)
         && spec.scheduler_name == required.scheduler_name
         && spec.security_context == required.security_context
         && spec.restart_policy == required.restart_policy

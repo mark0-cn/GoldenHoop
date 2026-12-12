@@ -14,6 +14,9 @@ pub(super) struct NodeList {
 #[derive(serde::Serialize, utoipa::ToSchema)]
 struct Node {
     name: String,
+    capacity_tier: Option<String>,
+    estimate: Option<CapacityEstimate>,
+    pressure: Vec<String>,
     ready: bool,
     cordoned: bool,
     cpu: Option<String>,
@@ -21,6 +24,30 @@ struct Node {
     gpus: Option<String>,
     kvm: Option<String>,
     handlers: Vec<String>,
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+struct CapacityEstimate {
+    cpu_millis: u32,
+    memory_mib: u32,
+    slots: u32,
+}
+
+fn estimate(entry: &Value) -> Option<CapacityEstimate> {
+    let raw = entry["metadata"]["labels"]["goldenhoop.dev.node-restriction.kubernetes.io/capacity-sample"].as_str()?;
+    let mut fields = raw.split('.');
+    let timestamp = fields.next()?.parse::<i64>().ok()?;
+    if !(-10..=120).contains(&chrono::Utc::now().timestamp().saturating_sub(timestamp)) {
+        return None;
+    }
+    let cpu_millis = fields.next()?.parse().ok()?;
+    let memory_mib = fields.next()?.parse().ok()?;
+    let slots = fields.next()?.parse().ok()?;
+    (fields.next().is_none() && cpu_millis > 0 && memory_mib > 0).then_some(CapacityEstimate {
+        cpu_millis,
+        memory_mib,
+        slots,
+    })
 }
 
 fn unavailable() -> ApiError {
@@ -46,6 +73,26 @@ fn observation(entry: &Value) -> Result<Node, ApiError> {
         .map(str::to_owned)
         .collect();
     Ok(Node {
+        estimate: estimate(entry),
+        capacity_tier:
+            entry["metadata"]["labels"]["goldenhoop.dev.node-restriction.kubernetes.io/capacity"]
+                .as_str()
+                .filter(|tier| {
+                    matches!(
+                        *tier,
+                        "high" | "medium" | "low" | "blocked" | "unknown" | "full"
+                    )
+                })
+                .map(str::to_owned),
+        pressure: status["conditions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["status"] == "True")
+            .filter_map(|c| c["type"].as_str())
+            .filter(|kind| matches!(*kind, "MemoryPressure" | "DiskPressure" | "PIDPressure"))
+            .map(str::to_owned)
+            .collect(),
         name: entry["metadata"]["name"]
             .as_str()
             .ok_or_else(unavailable)?

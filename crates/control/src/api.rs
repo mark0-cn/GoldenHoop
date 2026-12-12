@@ -245,6 +245,7 @@ pub fn router_with_desktop_mode(
             put(write_file).get(read_file).delete(remove_file),
         )
         .route("/v1/sandboxes/{id}/directories", get(list_files))
+        .route("/v1/sandboxes/{id}/preview", post(preview))
         .route("/v1/sandboxes/{id}/artifacts", post(create_artifact))
         .route("/v1/artifacts", get(list_artifacts))
         .route("/v1/artifacts/{id}", get(artifact).delete(delete_artifact))
@@ -358,6 +359,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         command,
         execution,
         events,
+        preview,
         write_file,
         read_file
     ))]
@@ -752,6 +754,31 @@ async fn events(
             .interval(Duration::from_secs(10))
             .text("heartbeat"),
     ))
+}
+
+#[utoipa::path(post, path="/v1/sandboxes/{id}/preview",operation_id="previewService",
+    summary="Discover and access a sandbox-local TCP service with execution authority",
+    params(("id"=Uuid,Path,description="Sandbox ID")),request_body=PreviewRequest,
+    responses((status=200,description="Loopback service response",body=PreviewResponse),
+        (status="default",description="Rejected or unavailable",body=ApiError)))]
+async fn preview(
+    State(app): State<AppState>,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiJson(request): ApiJson<PreviewRequest>,
+) -> Result<Json<PreviewResponse>, HttpError> {
+    let result: AgentResponse = worker_call(
+        &app,
+        "internal/preview",
+        &InternalFileCall {
+            sandbox_id: id,
+            request: AgentRequest::Preview { request },
+        },
+    )
+    .await?;
+    match result {
+        AgentResponse::Preview(value) => Ok(Json(value)),
+        _ => Err(ApiError::new(ErrorCode::Internal, "unexpected preview response").into()),
+    }
 }
 
 async fn file_call(

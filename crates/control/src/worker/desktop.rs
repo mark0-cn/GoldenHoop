@@ -98,7 +98,11 @@ async fn owned(worker: &Worker) -> bool {
             .await
             .is_ok_and(|w| w.id == worker.registration.id)
 }
-async fn current(worker: &Worker, original: WorkspaceDesktop, handle: &RuntimeHandle) -> bool {
+pub(super) async fn current(
+    worker: &Worker,
+    original: WorkspaceDesktop,
+    handle: &RuntimeHandle,
+) -> bool {
     owned(worker).await
         && worker
             .store

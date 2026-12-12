@@ -7,6 +7,7 @@ import ctypes
 import errno
 import hashlib
 import http.client as http_client
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -335,6 +336,7 @@ def units(dest, image, i=None, both=None, commands_only=False):
     runtime = "firecracker" if both is None else f"both --agent-image {both}"
     worker = (f"[Unit]\nDescription=GoldenHoop desktop worker\nAfter={API} {manager}\nRequires={API} {manager}\n"
               + "[Service]\n" + common + "User=root\nTimeoutStartSec=900s\nTimeoutStopSec=120s\n"
+              + ("" if commands_only else f"Environment=GOLDENHOOP_DESKTOP_NETWORK={ETC}/network.json\n")
               + f"ExecStart={daemon} --systemd-notify --database {DATABASE} worker --runtime {runtime} "
               + f"--firecracker-config {config} --artifact-root {STATE}/artifacts\n" + enabled)
     return {API:api, manager:service, WORKER:worker}
@@ -875,6 +877,62 @@ def transfer_checkpoints(args):
                 result="staged" if download else "verified_s3_copy", manifest_sha256=digest)
 
 
+def network_address(value, private=False):
+    host, _, port = value.rpartition(":")
+    ip = ipaddress.IPv4Address(host)
+    internal = any(ip in ipaddress.IPv4Network(block) for block in
+                   ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+    need(port.isdecimal() and 1 <= int(port) <= 65535 and
+         (internal if private else ip.is_global and not ip.is_multicast and host != "168.63.129.16"),
+         "expected a pinned IPv4:port in the selected network")
+    return f"{ip}:{int(port)}"
+
+
+def network_policy(args):
+    check_installed()
+    need(not marked()["commands_only"], "requires a desktop installation")
+    workspace = identity(args.workspace)
+    policy = ETC / "network.json"
+    trusted_parent(policy)
+    grants = []
+    if exists(policy):
+        need(stat.S_IMODE(safe_regular(policy).st_mode) == 0o600, "unsafe network policy permissions")
+        grants = json.loads(policy.read_bytes())
+    updated = [g for g in grants if g["workspace"] != workspace]
+    if args.offline:
+        need(not (args.allow or args.proxy or args.tls_name or args.private), "offline mode cannot include grants")
+    else:
+        binding = http(f"/v1/workspaces/{workspace}/desktop-state")
+        need(binding["workspace_id"] == workspace and binding["phase"] == "active", "desktop is not active")
+        need(args.allow and len(args.allow) <= 128, "specify --allow name=IPv4:port")
+        destinations = []
+        for rule in args.allow:
+            name, _, address = rule.partition("=")
+            need(len(name) <= 253 and all(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+                                         for label in name.split(".")), "expected an exact ASCII hostname")
+            destinations.append({"host":name.lower(), "address":network_address(address,args.private),
+                                 "private":args.private})
+        grant = {"workspace":workspace, "generation":binding["generation"], "destinations":destinations}
+        need(not args.tls_name or (args.proxy and re.fullmatch(r"[a-zA-Z0-9.-]{1,253}",args.tls_name)),
+             "a proxy address and certificate name are required for HTTPS")
+        if args.proxy:
+            proxy_ip = ipaddress.IPv4Address(args.proxy.rpartition(":")[0])
+            grant["proxy"] = {"address":network_address(args.proxy,proxy_ip.is_private), "tls_name":args.tls_name}
+        updated.append(grant)
+    data = document(updated)
+    need(len(updated) <= 64 and len(data) <= 65536, "policy exceeds the worker limit")
+    with tempfile.NamedTemporaryFile(dir=ETC,delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(tmp,policy)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return {"workspace":workspace, "policy_written":True, "offline":args.offline}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="action", required=True)
@@ -886,6 +944,13 @@ def main(argv=None):
     for name in ("doctor", "repair", "smoke", "uninstall"):
         subs.add_parser(name)
     subs.add_parser("prepare-restart")
+    net = subs.add_parser("network")
+    net.add_argument("workspace")
+    net.add_argument("--allow", action="append")
+    net.add_argument("--private", action="store_true")
+    net.add_argument("--offline", action="store_true")
+    net.add_argument("--proxy")
+    net.add_argument("--tls-name")
     subs.add_parser("prepare-handoff").add_argument("--target-machine-id", required=True)
     for name in ("archive-checkpoint", "fetch-checkpoint"):
         cloud = subs.add_parser(name)
@@ -904,6 +969,8 @@ def main(argv=None):
             result = ready()
         elif args.action == "repair":
             result = repair()
+        elif args.action == "network":
+            result = network_policy(args)
         elif args.action == "smoke":
             result = smoke()
         elif args.action in ("prepare-restart", "prepare-handoff"):

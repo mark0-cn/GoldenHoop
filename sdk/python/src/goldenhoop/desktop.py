@@ -1,5 +1,6 @@
 """Operate an enrolled workspace while keeping control of retries and generations."""
 
+import json
 import os
 from pathlib import Path
 import time
@@ -101,6 +102,10 @@ class Desktop:
         """Request a short-lived, single-use browser URL. Treat it as a secret."""
         return self.client.desktop_viewer_link(self._binding()).url
 
+    def browser(self) -> "Browser":
+        """Control Chromium in this workspace without publishing a debugging port."""
+        return Browser(self)
+
     def screenshot(self, path: str | Path | None = None, *, region=None, key=None) -> bytes:
         frame = self.client.desktop_screenshot(self._binding(), key or str(uuid4()), region=region)
         if path is not None:
@@ -140,3 +145,43 @@ class Desktop:
 
     def __exit__(self, *exc):
         self.close()
+
+
+class Browser:
+    """Guest CDP operations on the current Chromium tab."""
+
+    def __init__(self, desktop: Desktop):
+        self._desktop = desktop
+
+    def _call(self, action: str, **params):
+        cmd = ["browser", json.dumps({"action": action, **params}, ensure_ascii=False)]
+        data = self._desktop.client._desktop_action(self._desktop._binding(), cmd, str(uuid4()), 4194304)
+        if action == "screenshot":
+            if not data.startswith(b"\x89PNG\r\n\x1a\n") or not data.endswith(b"IEND\xaeB\x60\x82"):
+                raise ProtocolError("incomplete browser screenshot")
+            return data
+        try:
+            return json.loads(data)["result"]
+        except (ValueError, KeyError, TypeError) as error:
+            raise ProtocolError("invalid Chromium response") from error
+
+    def goto(self, url: str) -> str:
+        return self._call("goto", url=url)
+
+    def click(self, selector: str) -> bool:
+        return self._call("click", selector=selector)
+
+    def fill(self, selector: str, value: str) -> bool:
+        return self._call("fill", selector=selector, value=value)
+
+    def text(self, selector: str) -> str:
+        return self._call("text", selector=selector)
+
+    def snapshot(self) -> dict:
+        return self._call("snapshot")
+
+    def screenshot(self, path: str | Path | None = None) -> bytes:
+        data = self._call("screenshot")
+        if path is not None:
+            Path(path).write_bytes(data)
+        return data

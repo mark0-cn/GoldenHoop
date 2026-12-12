@@ -20,21 +20,46 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
          cargo fmt --all --check \
          && cargo clippy --locked --workspace --all-targets -- -D warnings \
          && cargo test --locked --workspace -- --test-threads=2; \
-       elif [ "$VALIDATE_WORKSPACE" != "0" ]; then exit 64; fi \
-    && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-agent \
-    && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-egress \
-    && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-init \
-    && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-image-builder \
-    && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-agent /goldenhoop-agent \
-    && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-egress /goldenhoop-egress \
-    && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-init /goldenhoop-init \
-    && cp /src/target/x86_64-unknown-linux-musl/release/goldenhoop-image-builder /goldenhoop-image-builder
+       elif [ "$VALIDATE_WORKSPACE" != "0" ]; then exit 64; fi
 
+# Each final image pulls in only its own executable stages. The common
+# validation stage remains a dependency of every source build.
+FROM build AS agent-binary
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,id=goldenhoop-rust-target,target=/src/target,sharing=locked \
+    find crates -type f -exec touch {} + \
+    && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-agent \
+    && cp target/x86_64-unknown-linux-musl/release/goldenhoop-agent /goldenhoop-agent
+
+FROM build AS egress-binary
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,id=goldenhoop-rust-target,target=/src/target,sharing=locked \
+    find crates -type f -exec touch {} + \
+    && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-egress \
+    && cp target/x86_64-unknown-linux-musl/release/goldenhoop-egress /goldenhoop-egress
+
+FROM build AS init-binary
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,id=goldenhoop-rust-target,target=/src/target,sharing=locked \
+    find crates -type f -exec touch {} + \
+    && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-init \
+    && cp target/x86_64-unknown-linux-musl/release/goldenhoop-init /goldenhoop-init
+
+FROM build AS image-builder-binary
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,id=goldenhoop-rust-target,target=/src/target,sharing=locked \
+    find crates -type f -exec touch {} + \
+    && cargo build --locked --release --target x86_64-unknown-linux-musl -p goldenhoop-image-builder \
+    && cp target/x86_64-unknown-linux-musl/release/goldenhoop-image-builder /goldenhoop-image-builder
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS host-egress
 LABEL dev.goldenhoop.egress="host-netfilter"
 RUN apt-get update && apt-get install -y --no-install-recommends nftables ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=build /goldenhoop-egress /usr/local/bin/goldenhoop-egress
+COPY --from=egress-binary /goldenhoop-egress /usr/local/bin/goldenhoop-egress
 ENTRYPOINT ["/usr/local/bin/goldenhoop-egress"]
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS agent-environment
@@ -49,7 +74,7 @@ WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/goldenhoop-agent", "serve"]
 
 FROM agent-environment AS agent-base
-COPY --from=build /goldenhoop-agent /usr/local/bin/goldenhoop-agent
+COPY --from=agent-binary /goldenhoop-agent /usr/local/bin/goldenhoop-agent
 
 # The opt-in probe uses the glibc CUDA driver supplied by the node's CDI setup.
 FROM build AS nvidia-probe-build
@@ -66,7 +91,7 @@ COPY --from=nvidia-probe-build --chmod=0555 /goldenhoop-nvidia-probe /usr/local/
 
 FROM agent-base AS microvm-rootfs
 LABEL dev.goldenhoop.microvm="rootfs"
-COPY --from=build /goldenhoop-init /sbin/goldenhoop-init
+COPY --from=init-binary /goldenhoop-init /sbin/goldenhoop-init
 COPY images/microvm/guest.json /etc/goldenhoop/guest.json
 ENTRYPOINT ["/sbin/goldenhoop-init"]
 
@@ -75,7 +100,7 @@ FROM microvm-rootfs AS microvm-desktop
 LABEL dev.goldenhoop.desktop="xfce"
 RUN apt-get update && apt-get install -y --no-install-recommends \
         at-spi2-core dbus-daemon fonts-dejavu-core gir1.2-atspi-2.0 mousepad python3-gi \
-        chromium chromium-sandbox firefox-esr fonts-wqy-zenhei \
+        chromium chromium-sandbox firefox-esr fonts-wqy-zenhei python3-websocket ca-certificates \
         gir1.2-gtk-3.0 x11-utils x11vnc xauth xdotool xfdesktop4 xfwm4 xterm xvfb \
     && rm -rf /var/lib/apt/lists/*
 COPY --chmod=0555 images/microvm/desktop/desktop.py /usr/local/bin/goldenhoop-desktop
@@ -96,9 +121,9 @@ LABEL dev.goldenhoop.image-builder="offline-ext4-v1"
 RUN apt-get update && apt-get install -y --no-install-recommends e2fsprogs \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /input /output /opt/goldenhoop
-COPY --from=build /goldenhoop-agent /opt/goldenhoop/agent
-COPY --from=build /goldenhoop-init /opt/goldenhoop/init
-COPY --from=build /goldenhoop-image-builder /usr/local/bin/goldenhoop-image-builder
+COPY --from=agent-binary /goldenhoop-agent /opt/goldenhoop/agent
+COPY --from=init-binary /goldenhoop-init /opt/goldenhoop/init
+COPY --from=image-builder-binary /goldenhoop-image-builder /usr/local/bin/goldenhoop-image-builder
 RUN chmod 0555 /opt/goldenhoop/agent /opt/goldenhoop/init /usr/local/bin/goldenhoop-image-builder \
     && /usr/local/bin/goldenhoop-image-builder inventory > /opt/goldenhoop/inventory.json \
     && /usr/local/bin/goldenhoop-image-builder rootfs-inventory > /opt/goldenhoop/rootfs-inventory.json \

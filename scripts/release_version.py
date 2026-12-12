@@ -221,7 +221,7 @@ def version_edits(current, version, names):
             lock[index] = replace_once(section, f'\nversion = "{current}"\n', f'\nversion = "{version}"\n')
     python = read("sdk/python/pyproject.toml")
     spec = read("spec/domain.openapi.json")
-    return {
+    updates = {
         Path("Cargo.toml"): new_rust,
         Path("Cargo.lock"): "\n[[package]]\n".join(lock),
         Path("sdk/python/pyproject.toml"): replace_once(
@@ -229,6 +229,20 @@ def version_edits(current, version, names):
         ),
         Path("spec/domain.openapi.json"): replace_once(spec, f'"version": "{current}"', f'"version": "{version}"'),
     }
+    # Historical source trees predate the Node package. When present, its
+    # manifest and both root lock entries must advance together.
+    if (ROOT / "sdk/typescript/package.json").is_file():
+        for filename in ("package.json", "package-lock.json"):
+            path = Path("sdk/typescript") / filename
+            manifest = json.loads(read(path))
+            roots = [manifest]
+            if filename == "package-lock.json":
+                roots.append(manifest["packages"][""])
+            for entry in roots:
+                require(entry["version"] == current, "Node package version mismatch")
+                entry["version"] = version
+            updates[path] = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+    return updates
 
 
 def edits(current, version, names, catalog):
