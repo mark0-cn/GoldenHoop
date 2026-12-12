@@ -51,12 +51,17 @@ is the first place to look:
 
 | Input | How it is reused |
 | --- | --- |
-| Maven dependencies for the six-language fixture | **Prepare shared Maven dependencies** runs only when needed. The runc, gVisor and S3 API cases verify the same archive and run Maven offline. Other checks start independently. |
+| Six-language dependencies and agent | **Prepare shared Maven dependencies and agent** builds the agent once per run. The runc, gVisor and S3 API cases verify the image archive and Maven seed by immutable ID and digest before running independently. |
 | Rust dependencies | Jobs restore compatible dependencies by platform, compiler, Cargo inputs, build profile and target. Successful builds on the default branch populate the shared caches; a miss on a PR is a normal cold build. |
 | Routed IPv4 network tests | The selected runc and runsc cases share one build of the six host binaries and three fixture images. Each case verifies the bundle digest, starts its own containers and runs its own assertions. |
 | Kubernetes gVisor tests | Lifecycle and volume tests share a compiled test harness. Source tests also share the server binaries, guard and agent image. Installation tests run the server, guard and agent from the verified candidate package. |
 | kind, gVisor and CNI tools | Each runner checks the downloaded or restored tool against the [pinned upstream digest](../../.github/actions/ci-tool-archive/pins.txt) before using it. |
 | Firecracker guest tests | The guest matrix shares the built guest images and the pinned VMM and kernel. Each case boots its own guest. |
+
+The online and offline installer matrices both start after evidence validation.
+Their jobs use independent VMs and both matrices contribute to the workflow result.
+TypeScript-only pull requests run the package build and tests in the scope job.
+The scheduled and release software jobs also exercise the Node package.
 
 Maven, shared binaries and Firecracker guest jobs download fixtures by the
 artifact ID from their producer in the same workflow run. A retry can reuse

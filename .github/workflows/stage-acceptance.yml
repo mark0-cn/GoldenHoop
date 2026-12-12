@@ -267,20 +267,27 @@ jobs:
     steps: *gvisor-steps
 
   maven_seed:
-    name: Prepare shared Maven dependencies
+    name: Prepare shared Maven dependencies and agent
     needs: plan
     if: needs.plan.outputs.languages != '[]'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     outputs:
       artifact-id: ${{ steps.seed.outputs.artifact-id }}
       sha256: ${{ steps.seed.outputs.sha256 }}
+      agent-id: ${{ steps.agent.outputs.artifact-id }}
+      agent-sha256: ${{ steps.agent.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-maven-seed
         id: seed
+      - uses: ./.github/actions/ci-shared-binaries
+        id: agent
+        with:
+          mode: build
+          family: languages
 
   languages:
     name: ${{ matrix.id }}
@@ -306,6 +313,8 @@ jobs:
           options: ${{ toJSON(matrix.options || fromJSON('{}')) }}
           maven-seed-id: ${{ needs.maven_seed.outputs.artifact-id }}
           maven-seed-sha256: ${{ needs.maven_seed.outputs.sha256 }}
+          agent-id: ${{ needs.maven_seed.outputs.agent-id }}
+          agent-sha256: ${{ needs.maven_seed.outputs.agent-sha256 }}
       - uses: ./.github/actions/ci-verdict
         if: ${{ !cancelled() && needs.plan.outputs.profile != 'pr' }}
         with:
@@ -800,7 +809,8 @@ jobs:
 
   installer_bootstrap_offline:
     name: Offline installer / ${{ matrix.mode }} / ${{ matrix.ubuntu }}
-    needs: [plan, evidence, installer_bootstrap]
+    # Both VM matrices consume evidence's immutable inputs independently.
+    needs: [plan, evidence]
     if: needs.plan.outputs.profile == 'audit' || needs.plan.outputs.profile == 'release'
     permissions:
       contents: read

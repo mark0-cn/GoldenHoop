@@ -2,10 +2,11 @@
 # Move the immutable images, never containers, volumes or cluster state.
 set -euo pipefail
 mode=${1:?build, load or clean}
-family=${2:?network or gvisor}
+family=${2:?network, languages or gvisor}
 [[ $GITHUB_RUN_ID =~ ^[0-9]+$ && $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]]
 base="goldenhoop-ci-gvisor-agent:$GITHUB_SHA"
 case "$family" in
+  languages) images=(goldenhoop-agent:test); archive=target/ci-fixtures/languages-agent.tar ;;
   network) images=(goldenhoop-network-fixture:test goldenhoop-egress:test goldenhoop-agent:test)
            archive=target/ci-fixtures/network-images.tar ;;
   gvisor)  images=("$base"); archive=target/ci-fixtures/gvisor-agent.tar ;;
@@ -49,7 +50,9 @@ if [[ $mode == build ]]; then
   mkdir -p "$(dirname "$archive")"
   trap 'rc=$?; clean || rc=1; if (( rc != 0 )); then rm -f -- "$archive"; fi; exit "$rc"' EXIT
   args=(--build-arg VALIDATE_WORKSPACE=0 --label "$label=$owner" -f images/agent/Dockerfile)
-  if [[ $family == network ]]; then
+  if [[ $family == languages ]]; then
+    docker build "${args[@]}" --label dev.goldenhoop.build=ci-agent --target agent -t goldenhoop-agent:test .
+  elif [[ $family == network ]]; then
     docker build "${args[@]}" --label dev.goldenhoop.build=network-prototype -t goldenhoop-agent:test .
     docker build "${args[@]}" --target host-egress -t goldenhoop-egress:test .
     docker build --label "$label=$owner" -f tests/fixtures/network.Dockerfile -t goldenhoop-network-fixture:test .

@@ -146,6 +146,11 @@ class RoutingTest(unittest.TestCase):
         for profile in ("release", "weekly"):
             self.assertFalse(cases & {row["id"] for row in select(profile)})
 
+    def test_typescript_changes_use_the_scope_job_and_keep_other_cases(self):
+        self.assertEqual(pull_request(["sdk/typescript/src/index.ts"]), ("typescript", False, "pr", set()))
+        self.assertEqual(pull_request(["sdk/typescript/package.json","sdk/python/pyproject.toml"])[3], {"python"})
+        self.assertIn("desktop-continuation", pull_request(["crates/control/src/api/recorder.js"])[3])
+
     def test_only_selected_binary_consumers_require_their_producer(self):
         for case, jobs in (
             ("network", {"network", "network_build", "checks"}),

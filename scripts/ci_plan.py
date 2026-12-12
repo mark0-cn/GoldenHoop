@@ -67,7 +67,11 @@ def quickstart_changed(base, head, repo):
 
 
 def pull_request(paths, base=None, head=None, *, repo=ROOT):
-    software, lint = check_scope(paths)
+    # The scope job checks TypeScript directly, including for mixed SDK changes.
+    other = [p for p in paths if not p.startswith("sdk/typescript/")]
+    if paths and not other:
+        return "typescript", False, "pr", set()
+    software, lint = check_scope(other)
     chosen = set()
     if not SOURCES.keys().isdisjoint(paths) and (
             not base or not head or quickstart_changed(base, head, repo)):
@@ -82,7 +86,7 @@ def pull_request(paths, base=None, head=None, *, repo=ROOT):
     desktop_shared = {"images/agent/Dockerfile", "tests/firecracker_guest_contract.py",
                       "tests/firecracker_public_contract.py", "scripts/install_desktop_viewer.py",
                       ".github/actions/ci-firecracker/action.yml"}
-    if any(p in desktop_shared or (
+    if any(p in desktop_shared or p == "crates/control/src/api/recorder.js" or (
             p.startswith(("crates/", "sdk/python/", "tests/", "images/microvm/"))
             and "desktop" in p) for p in paths):
         chosen.add("desktop-continuation")
@@ -273,11 +277,13 @@ def main():
         paths = changed_paths(args.base, args.head)
         software, lint, profile, cases = pull_request(paths, args.base, args.head)
         output("suite", software)
+        output("typescript", str(any(p.startswith(("sdk/typescript/", "crates/protocol/", "crates/control/src/api/"))
+                                     or p in {"crates/control/src/api.rs", "spec/domain.openapi.json"} for p in paths)).lower())
         output("pages", str(pages_changed(paths)).lower())
         output("workflows", str(lint).lower())
         output("profile", profile)
         output("cases", compact(sorted(cases)))
-        output("checks_required", str(software != "docs" or bool(cases)).lower())
+        output("checks_required", str(software not in {"docs", "typescript"} or bool(cases)).lower())
         return
     rows = select(args.profile, json.loads(args.cases), args.software)
     if not rows:
