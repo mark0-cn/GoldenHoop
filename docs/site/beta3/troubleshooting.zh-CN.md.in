@@ -1,0 +1,49 @@
+# 安装或使用时遇到问题
+
+[English](troubleshooting.md) · [查看安装步骤](interactive-installation.zh-CN.md) · [查看服务诊断](diagnostics.zh-CN.md)
+
+先核对安装向导顶部的版本。以下步骤适用于 `v0.1.0-beta.3`。如果菜单上的编号和名称不同，请在页顶切换到对应版本。
+
+## 安装中断或找不到选项
+
+| 你看到的情况 | 可以怎么做？ |
+| --- | --- |
+| 选了 6，又要求提供集群配置 | 本版选项 6 只将 GoldenHoop 装到已有集群。没有集群又想先试用，请返回并选 **2 普通沙箱**。 |
+| 检查结果中 `runsc` 显示「未在 PATH 中发现」 | 在服务器上运行 `docker info`，检查 Runtimes 是否包含 `runsc`。缺少时先[安装并注册 gVisor](single-host-installation.zh-CN.md#prerequisites)，再选 **5 只检查环境**。 |
+| 找不到 `kubectl` | 部署到集群时需要它和有权访问目标集群的配置。只用普通沙箱或可休眠桌面可以继续。 |
+| 检测到 systemd 249，KVM 可用 | 可休眠桌面要求 systemd 254 或更高版本。可在符合要求的服务器上装桌面，或在当前机器上用普通沙箱。 |
+| 离线包校验失败 | 核对向导和压缩包是否来自同一个发布页。重新下载校验失败的文件，再按[离线安装步骤](interactive-installation.zh-CN.md#offline)选择文件。 |
+
+<a name="connection"></a>
+
+## 无法连接服务器
+
+1. 在服务器上确认服务已启动。之前用向导安装的实例可从[已有实例管理](interactive-installation.zh-CN.md#重启已有实例)检查。
+2. 如果地址是 `127.0.0.1`，它指向正在操作的那台电脑。在远程电脑上请使用管理员给的可达地址，或者为桌面[建立 SSH 隧道](interactive-installation.zh-CN.md#windows)。
+3. 客户端填写 API 根地址，去掉末尾的 `/v1`。遇到 `401` 先核对令牌和目标服务，遇到 `403` 请管理员检查当前操作需要的权限。重新[列出可用环境](clients.zh-CN.md)确认连接。
+
+<a name="runtime"></a>
+
+## 沙箱创建失败
+
+运行 `goldenhoop profiles`。检查所选运行环境的 `availability` 和 `reason`。确认镜像在运行任务的服务器或集群节点上可用。请求了快照、网络或持久卷时，检查[所选环境能否提供这些功能](runtime-capabilities.zh-CN.md)。
+
+<a name="cleanup"></a>
+
+## 已删除沙箱，为什么仍占一个名额？
+
+删除后系统还要释放资源。记下原沙箱 ID，使用 `goldenhoop get ID` 查询，把 `ID` 换成实际值。看到 `state` 为 `terminated` 且 `cleanup` 为 `complete`，表示清理已经完成。长时间没有完成时，把 ID、时间和报错发给管理员。
+
+<a name="desktop"></a>
+
+## 桌面无法打开或恢复后连不上
+
+在服务器上执行 `sudo /usr/local/bin/goldenhoop-desktop doctor`。确认桌面服务可用后，在 Windows 上保持转发端口的 PowerShell 窗口打开。访问 [桌面入口](http://127.0.0.1:17892/desktop/)，用原工作区 ID 重新连接。恢复后需要重新获取观看链接。
+
+<a name="cluster"></a>
+
+## 集群节点无法运行任务
+
+先确认 `kubectl` 连接的是目标集群，节点状态为 `Ready`。使用 gVisor 或 Kata 时，核对执行节点上的 RuntimeClass 配置。使用 Firecracker 时，检查 KVM 和已登记的节点地址。按[集群验证步骤](kubernetes-installation.zh-CN.md#verify-the-installation)实际运行命令并检查文件读写。
+
+求助时请带上版本号、所选菜单、出错步骤、时间和错误原文。分享日志前请隐去令牌。

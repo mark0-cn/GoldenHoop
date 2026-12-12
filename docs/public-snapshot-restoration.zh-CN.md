@@ -13,7 +13,7 @@
 
 ## 先拍快照，再回收源沙箱
 
-准备一个可以删除、正在运行的 `local-firecracker` 沙箱，不能挂载托管数据卷：原生后端暂时不能把内存和额外的数据卷一起拍下来。在 `goldenhoop profiles` 的结果里确认状态是 `available`，能力里有 `memory_snapshot`。当前主机只有[实际恢复过进程并回收过测试资源](development/firecracker.md#memory-restoration-and-collection)，才会公布这项能力。可以使用主机配置中的镜像，也可以使用[符合条件的已制备镜像](../tests/firecracker_memory_prepared_contract.py)；目标需要与源相同的镜像及兼容的主机、来宾和 VMM 配置。
+准备一个可以删除、正在运行的 `local-firecracker` 沙箱，不能挂载托管数据卷：原生后端暂时不能把内存和额外的数据卷一起拍下来。在 `goldenhoop profiles` 的结果里确认状态是 `available`，能力里有 `memory_snapshot`。当前主机只有[实际恢复过进程并回收过测试资源](development/firecracker.zh-CN.md#memory-restoration-and-collection)，才会公布这项能力。可以使用主机配置中的镜像，也可以使用[符合条件的已制备镜像](../tests/firecracker_memory_prepared_contract.py)；目标需要与源相同的镜像及兼容的主机、来宾和 VMM 配置。
 
 把沙箱 ID 放进 `SOURCE`；把当初创建它的 `CreateSandbox` JSON 文件路径放进 `SPEC`。要跟踪某条命令，再把它的执行 ID 放进 `OLD_EXEC`。用 `goldenhoop execution "$OLD_EXEC"` 确认命令是 `running`，而且已有 `started_at`。命令还在派发或取消时，先等操作结束。下面用到已配置的 CLI、`jq` 和能读写所有资源的令牌，在同一 shell 里运行。
 
@@ -86,4 +86,4 @@ rmdir -- "$move_dir"
 
 中途断线时，保留目标 ID、快照 ID 和幂等键。恢复失败或删除调用超时都不能说明资源已经回收。查看原资源和操作；如果 `cleanup` 仍是 `pending` 或 `unknown`，就不能认定虚拟机和快照内容都已删除。快照内容回收后，仍可能查到这次快照的记录。
 
-[存储架构](development/storage.zh-CN.md)解释 worker 怎样判断还有谁在使用快照；[验证指南（英文）](development/verification.md#retained-acceptance-by-milestone)列出了这些路径对应的 KVM 验收。部署时仍以你要使用的那台主机实际公布的能力为准。
+[存储架构](development/storage.zh-CN.md)解释 worker 怎样判断还有谁在使用快照；[验证指南](development/verification.zh-CN.md#retained-acceptance-by-milestone)列出了这些路径对应的 KVM 验收。部署时仍以你要使用的那台主机实际公布的能力为准。

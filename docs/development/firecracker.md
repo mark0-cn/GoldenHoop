@@ -1,5 +1,7 @@
 # Firecracker lifecycle and recovery
 
+[简体中文](firecracker.zh-CN.md)
+
 Use the [single-host installation](../firecracker-installation.md) or
 [Kubernetes Firecracker guide](../kubernetes-firecracker.md) to deploy.
 The [native driver](../../crates/firecracker), [guest init](../../crates/guest-init)

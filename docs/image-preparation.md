@@ -1,5 +1,7 @@
 # Offline image preparation
 
+[简体中文](image-preparation.zh-CN.md)
+
 The Rust `goldenhoop-image-builder` component converts an untrusted, uncompressed
 OCI rootfs export into an offline ext4 disk. It overlays the administrator's
 pinned static agent/init assets and writes a versioned content manifest. This

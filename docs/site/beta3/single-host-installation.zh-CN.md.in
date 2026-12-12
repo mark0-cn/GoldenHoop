@@ -1,0 +1,130 @@
+# 在一台 Linux 服务器上准备 Docker 和 gVisor
+
+[English](single-host-installation.md) · [返回安装向导](interactive-installation.zh-CN.md#start-installer) · [运行第一个沙箱](getting-started.zh-CN.md)
+
+**使用 v0.1.0-beta.3 的「2 普通沙箱」时，完成下面的环境检查和 gVisor 配置，再回到向导即可。** 如果打算自己用 systemd 管理 API 和执行任务的后台服务（worker），请继续看[手动安装](#install-and-configure)。
+
+<a name="prerequisites"></a>
+
+## 1. 在准备安装的服务器上检查环境
+
+需要一台 Linux x86-64 服务器和管理员权限。以下命令在服务器的 Bash 终端执行。先确认系统、Docker、Compose 和运行环境。
+
+```bash
+uname -m
+sudo docker info --format '{{.OSType}} {{.Architecture}}'
+sudo docker compose version
+sudo docker info --format '{{json .Runtimes}}' | jq -e 'has("runsc")'
+```
+
+| 检查项 | 应该看到什么 | 不符合时怎么办 |
+| --- | --- | --- |
+| 处理器 | `x86_64` | 换用 Linux x86-64 服务器。Windows 可以用作客户端。 |
+| Docker Engine | `linux x86_64` 或对应的 amd64 架构 | 检查 `sudo systemctl status docker`。若还没装 Docker，请按[Ubuntu 安装说明](https://docs.docker.com/engine/install/ubuntu/)准备 Docker Engine 和 Compose 插件。 |
+| Compose | `docker compose version` 能正常显示版本 | 安装 Compose v2 插件，确认使用的是 `docker compose` 命令。 |
+| gVisor | 最后一行是 `true` | 若显示 `false`，按下一节把 `runsc` 注册到本机 Docker。 |
+
+向导还需要 Bash、Python 3、curl、jq、OpenSSL、flock、tar 和 sha256sum。在线安装时，服务器需要能下载 GitHub 发布包。选择普通沙箱请预留本机端口 `18080`。没有 KVM 也可以使用这个选项。
+
+<a name="gvisor"></a>
+
+## 2. Docker 中找不到 runsc 时怎样处理？
+
+`runsc` 是 gVisor 提供的容器运行程序。执行 `runsc --version` 能看到版本，只代表程序已安装。上面 `docker info` 的结果才说明 Docker 是否已注册它。
+
+**还没有安装 runsc**。下面以已安装 Docker 的 Ubuntu 服务器为例。命令会添加 gVisor 官方软件源、验证软件包签名并安装 `runsc`。若管理员已经配置过这个软件源，直接使用已有源安装即可。其他发行版参阅 [gVisor 安装说明](https://gvisor.dev/docs/user_guide/install/)。
+
+```bash
+(
+  set -euo pipefail
+  sudo apt-get update
+  sudo apt-get install -y ca-certificates curl gnupg jq
+  curl -fsSL https://gvisor.dev/archive.key |
+    sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+  printf 'deb [arch=%s signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main\n' \
+    "$(dpkg --print-architecture)" | sudo tee /etc/apt/sources.list.d/gvisor.list >/dev/null
+  sudo apt-get update
+  sudo apt-get install -y runsc
+)
+```
+
+安装包通常会为已有的 Docker 服务注册运行程序。先重复第 1 步的最后一条命令。如果仍显示 `false`，再继续下面的操作。
+
+**程序已安装，Docker 仍未列出 runsc**。先确认有权限修改本机 Docker 设置。在运行其他服务的机器上，请先让管理员检查现有的 `/etc/docker/daemon.json` 并保存副本。以下命令会添加运行程序并让 Docker 重新加载配置。[gVisor 的 Docker 配置说明](https://gvisor.dev/docs/user_guide/quick_start/docker/)
+
+```bash
+sudo runsc install
+sudo systemctl reload docker
+sudo docker info --format '{{json .Runtimes}}' | jq -e 'has("runsc")'
+```
+
+看到 `true` 后，回到 [v0.1.0-beta.3 安装向导](interactive-installation.zh-CN.md#start-installer)，选择 **2 普通沙箱**。安装完成后[运行一次测试](getting-started.zh-CN.md#2-运行一条命令)。若重新加载失败或仍未注册，查看 `sudo journalctl -u docker -n 80`，检查本机 Docker 服务是否使用了其他配置文件。需要重启 Docker 时，先安排维护时间，以免影响运行中的容器。
+
+<a name="install-and-configure"></a>
+
+## 手动安装由 systemd 管理的服务
+
+以下内容只用于在新服务器上直接安装 API 和 worker。此方式默认使用 `127.0.0.1:8080`。已经在向导中选了 **2 普通沙箱** 的用户，可跳到[向导安装后的验证步骤](getting-started.zh-CN.md#2-运行一条命令)。已有 systemd 服务要换版本，请先看[离线升级指南](single-host-upgrade.zh-CN.md)。
+
+### 下载并安装
+
+主机需要 systemd 和 glibc 2.38 或更新版本。项目在 Ubuntu 24.04 上验证过这套安装方式。运行 `ldd --version` 可以检查 glibc 版本。还需要能访问 GitHub Releases 和 Docker Hub，并且当前用户可以运行 Docker 命令。
+
+在服务器上执行[下载主机程序并校验镜像](quickstart.zh-CN.md#download-release)的那一段命令。确认 `release_tag` 为 `v0.1.0-beta.3`，完成后回到本页。在同一个 Bash 窗口继续，`bin_dir` 指向已校验的程序，`agent_image` 是已下载的镜像 ID。
+
+每段命令执行成功后再继续。下面会安装服务文件并生成初始管理员令牌。遇到已有配置文件时，先检查是否安装过这套服务。
+
+```sh
+service_dir=$(dirname "$bin_dir")
+sudo systemd-sysusers "$service_dir/sysusers.d/goldenhoop.conf"
+sudo install -d -o root -g root -m 0755 /usr/local/libexec/goldenhoop
+sudo install -d -o root -g root -m 0700 /etc/goldenhoop
+sudo install -m 0755 "$bin_dir/goldenhoopd" /usr/local/libexec/goldenhoop/goldenhoopd
+sudo install -m 0755 "$bin_dir/goldenhoop" /usr/local/bin/goldenhoop
+sudo install -m 0644 "$service_dir/systemd/goldenhoop-api.service" "$service_dir/systemd/goldenhoop-worker.service" /etc/systemd/system/
+openssl rand -hex 32 | sudo sh -ec 'set -C; umask 077; cat > /etc/goldenhoop/bootstrap-token'
+```
+
+让 worker 使用刚校验过的镜像。下面会创建只有 root 可读写的配置文件。
+
+```sh
+printf 'GOLDENHOOP_AGENT_IMAGE=%s\n' "${agent_image:?download and verify the agent first}" |
+  sudo sh -ec 'set -C; umask 077; cat > /etc/goldenhoop/worker.env'
+```
+
+### 启动 API 和 worker
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now goldenhoop-api.service goldenhoop-worker.service
+```
+
+API 以普通用户 `goldenhoop-api` 运行，worker 使用 root 权限访问 Docker。要调整本机端口，可以在由 root 持有的 `/etc/goldenhoop/api.env` 中设置 `GOLDENHOOP_LISTEN`。远程访问请使用 SSH 转发或 HTTPS 反向代理。
+
+<a name="verify-the-installation"></a>
+
+## 检查手动安装的服务
+
+在服务器终端运行下面的命令。它会通过管道把初始管理员令牌交给 curl。如果改过端口，记得修改两个地址。
+
+```sh
+sudo sh -ec 'printf "header = \"Authorization: Bearer %s\"\n" "$(cat /etc/goldenhoop/bootstrap-token)"' \
+  | curl --config - --fail --noproxy 127.0.0.1 --write-out '\n' \
+    http://127.0.0.1:8080/healthz http://127.0.0.1:8080/v1/profiles
+```
+
+1. 检查 `/healthz` 返回的 `worker_ready` 是不是 `true`。
+2. 在 `/v1/profiles` 中找到 `local-gvisor`，确认 `availability` 为 `available`。
+3. 参考[命令行示例](clients.zh-CN.md#cli)，使用本机已有的 `debian:bookworm-slim` 镜像创建沙箱。确认命令输出 `ready`。即使执行失败，也要删除这次创建的测试沙箱，再确认 `state: terminated` 和 `cleanup: complete`。
+
+升级前请备份 `/etc/goldenhoop` 中的配置和初始令牌、`/var/lib/goldenhoop-api/control.db` 数据库以及 `/var/lib/goldenhoop-worker/artifacts` 中的结果文件。验证完成以后，可以清理本次下载所用的临时目录 `$demo`。请保留 worker 使用的镜像。
+
+<a name="troubleshoot"></a>
+
+## 如果还是不能运行任务
+
+- **向导提示 Docker 不可用**。用 `sudo docker info` 检查服务器的本机服务，确认 `/var/run/docker.sock` 可访问。使用远程 Docker 的配置时，向导仍会检查本机。
+- **向导安装的普通沙箱连不上**。重新启动原版本向导，选 **3 高级部署 → 4 管理已有实例 → 1 Docker/gVisor**。先查看状态，必要时选「诊断并重新启动」。
+- **手动安装后返回 401**。核对地址和令牌。这个安装方式默认端口为 `8080`。查询健康状态和运行环境也需要令牌。
+- **运行环境不可用**。查看 `reason` 和 `sudo journalctl -u goldenhoop-worker -n 80`，确认 Docker 已注册 `runsc`，且能找到已配置的 Agent 镜像。
+- **创建或删除一直没有完成**。先确认镜像已在本机。保留原 worker 和数据库，用原沙箱 ID 查询进度。更多测试条件见[运行环境对照表](runtime-capabilities.zh-CN.md)。

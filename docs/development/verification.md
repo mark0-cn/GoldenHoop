@@ -1,5 +1,7 @@
 # Verify GoldenHoop
 
+[简体中文](verification.zh-CN.md)
+
 <a name="choose-a-ci-run"></a>
 
 ## How checks run

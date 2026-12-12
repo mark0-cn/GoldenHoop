@@ -1,5 +1,7 @@
 # Sandbox execution agent
 
+[简体中文](agent.zh-CN.md)
+
 The Rust agent runs as the sandbox supervisor. Its root-owned Unix socket is under /run/goldenhoop (0700 directory, 0600 socket). The worker uses a root Docker exec bridge to issue a bounded JSON request. No agent TCP port or host daemon socket is mounted in the workload.
 
 Normal commands use literal argv, a cleared environment with a small baseline, a workspace directory capability, UID/GID 1000, empty supplementary groups, and no-new-privileges from the runtime. Container commands and interactive sessions serialize within each sandbox, while distinct sandboxes run independently. This preserves ordinary file ownership and enables complete descendant collection by workload UID, including children that change process groups.

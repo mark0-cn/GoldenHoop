@@ -218,7 +218,11 @@ The service role checks the complete existing scope. Confirming stages the signe
 
 ### Connect the worker to the nodes
 
-Install the schema in the intended placement database as its administrator **before starting journal writers**. For gVisor/Kata use `sql/allocation-journal-v1.sql`; for Firecracker use `sql/node-vm-journal-v1.sql`. For managed volumes install both `sql/volume-journal-v1.sql` and `sql/volume-leases-v1.sql` in their configured databases. Grant the service roles the [journal permissions](kubernetes-reservation.md#postgresql-dispatch-journal) for their path. The worker's `journalUrlFile` is the placement connection; `metadata_url_file` still selects the public database used by the API.
+Stop journal writers before installing the schema. As the database administrator, run the packaged scripts in the placement database in this order.
+
+1. For gVisor or Kata, run `sql/allocation-journal-v1.sql`. For Firecracker, run `sql/node-vm-journal-v1.sql`.
+2. For gVisor with [managed volumes](kubernetes-managed-volumes.md), run `sql/volume-journal-v1.sql`, then `sql/volume-leases-v1.sql` in **the same placement database**. The lease triggers refer to both the allocation and volume tables.
+3. Grant the service roles the [journal permissions](kubernetes-reservation.md#postgresql-dispatch-journal) for their path. Before resuming writes, check that the worker's `journalUrlFile` selects the placement database and `metadata_url_file` selects the API database.
 
 For gVisor/Kata, start the operator with its scoped identity and the [node routing service](kubernetes-reservation.md#private-node-routing) on eligible nodes. For Firecracker, start the [registered node listener](kubernetes-firecracker.md). Give the worker separate writer and reader kubeconfigs for the same cluster, as specified by its profile. Issue short-lived TokenRequest credentials for the generated Kubernetes service accounts used outside the cluster, with the cluster CA and renewal before expiry. Do not put kubeconfigs, database credentials or node TLS keys in a workload.
 

@@ -1,0 +1,45 @@
+# GoldenHoop 用户手册
+
+[English](README.md) · [下载 v0.1.0-beta.3](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.3) · [常见问题](troubleshooting.zh-CN.md)
+
+你可以在自己的 Linux 服务器上为每个任务创建独立的工作环境。运行命令、读写文件用普通沙箱。需要图形界面时，可以在浏览器里使用可休眠桌面。
+
+## 快速开始
+
+| 你想做什么？ | 从哪里开始？ |
+| --- | --- |
+| 第一次试用 | [在一台服务器上安装普通沙箱并执行命令](getting-started.zh-CN.md) |
+| 用自己的电脑连接已有服务 | 向管理员索取地址、令牌、运行环境和镜像，再按[客户端指南](clients.zh-CN.md)操作。 |
+| 从 Windows 操作 Linux 桌面 | [检查服务器要求](interactive-installation.zh-CN.md#requirements)，选择 **1 可休眠桌面**，然后[从浏览器连接](interactive-installation.zh-CN.md#windows)。 |
+| 部署到 Kubernetes | 本版需要一个已有集群。先[准备集群](kubernetes-installation.zh-CN.md#prerequisites)，再按[选项 6 的步骤](interactive-installation.zh-CN.md#existing-cluster)安装。 |
+
+## 部署
+
+[我该选哪种安装方式？](choose-runtime.zh-CN.md) · [下载安装向导](interactive-installation.zh-CN.md#start-installer) · [离线安装](interactive-installation.zh-CN.md#offline) · [单机和集群同时安装](interactive-installation.zh-CN.md#both)
+
+需要手动配置服务时，请看[单机 gVisor](single-host-installation.zh-CN.md)、[Firecracker 虚拟机](firecracker-installation.zh-CN.md)或[集群安装](kubernetes-installation.zh-CN.md)。
+
+## 接入已有服务
+
+[Python](quickstart.zh-CN.md) · [Rust](quickstart-rust.zh-CN.md) · [命令行](clients.zh-CN.md#cli) · [HTTP 接口](control.zh-CN.md#rest-surface) · [示例](examples.zh-CN.md)
+
+## 使用沙箱
+
+- [打开交互式终端](sessions.zh-CN.md) · [设置网络访问](network-policy.zh-CN.md)
+- [创建环境模板](template-management.zh-CN.md) · [提前启动沙箱](sandbox-pools.zh-CN.md) · [批量运行任务](sandbox-batches.zh-CN.md)
+
+## 保留任务结果
+
+| 想保留什么？ | 怎样做？ |
+| --- | --- |
+| 一个输出文件 | 删除沙箱前[保存文件](artifacts.zh-CN.md)，以后还能下载。 |
+| 多次使用的数据 | 把文件写入[持久卷](managed-volumes.zh-CN.md)，下次挂载后继续使用。 |
+| 整个磁盘或程序运行状态 | [创建快照](public-snapshot-api.zh-CN.md)，或[从内存快照恢复](public-snapshot-restoration.zh-CN.md)。 |
+
+## 参考与维护
+
+[重新启动服务](interactive-installation.zh-CN.md#重启已有实例) · [排查问题](troubleshooting.zh-CN.md) · [查看诊断信息](diagnostics.zh-CN.md) · [单机升级](single-host-upgrade.zh-CN.md)
+
+## 系统架构
+
+[查看支持的功能](runtime-capabilities.zh-CN.md) · [系统设计](design.zh-CN.md) · [性能测试](performance.zh-CN.md) · [OpenAPI 文件](../spec/domain.openapi.json) · [参与开发（英文）](development/README.md)

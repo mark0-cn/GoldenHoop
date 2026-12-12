@@ -1,0 +1,94 @@
+# 删除沙箱后，怎样让下一个沙箱读到原文件？
+
+[English](managed-volumes.md) · [导出任务结果](artifacts.zh-CN.md) · [手册首页](README.zh-CN.md)
+
+为需要长期保存的文件单独申请一个持久卷。一个沙箱写完并退出后，另一个沙箱可以继续挂载同一个卷。删除沙箱会释放这次挂载，卷中的文件会保留到你明确删除卷为止。
+
+本例由管理员在可信的 Linux 管理机上操作，需 Bash、`curl`、`jq` 和 `goldenhoop`。先用安装管理员令牌[连接服务](clients.zh-CN.md)，运行 `goldenhoop profiles`。确认 `local-firecracker` 状态为 `available` 且支持 `managed_volumes`，再准备配套的 Firecracker 镜像标识。
+
+<a name="create"></a>
+
+## 申请 64 MiB 存储
+
+下面的函数从环境变量读取令牌。请在同一个终端执行各步，记下创建请求键和卷 ID。
+
+```bash
+api() {
+  printf 'Authorization: Bearer %s\n' "$GOLDENHOOP_API_TOKEN" |
+    curl --silent --show-error --fail-with-body --noproxy '*' -H @- \
+      -H 'Content-Type: application/json' "$@"
+}
+base="${GOLDENHOOP_ENDPOINT%/}/v1"
+key=$(cat /proc/sys/kernel/random/uuid)
+volume=$(api "$base/volumes" -H "Idempotency-Key: $key" \
+  -d '{"profile":"local-firecracker","capacity_bytes":67108864}' | jq -er '.id') &&
+  api "$base/volumes/$volume" | jq '{id, state, capacity_bytes}'
+```
+
+若卷还在准备中，重复查询 `api "$base/volumes/$volume"`，等 `state=ready`。容量支持 4 MiB 到 16 GiB，字节数须为 4096 的整数倍。断线重试时沿用原来的请求键和内容。
+
+<a name="mount"></a>
+
+## 在第一个沙箱里写文件
+
+在空目录中执行。下面用 `data` 作为挂载名，它对应沙箱内的 `/workspace/volumes/data`。请根据服务器允许的资源规格调整 CPU、内存和进程上限。
+
+```bash
+read -rp 'Firecracker image: ' image
+create_box() {
+  jq -n --arg image "$image" --arg id "$volume" --argjson ro "$1" '{
+    profile:"local-firecracker", image:$image, ttl_seconds:300,
+    resources:{cpu_millis:500, memory_bytes:268435456, pids:32},
+    required_capabilities:["commands","managed_volumes"],
+    volumes:[{volume_id:$id, mount_name:"data", read_only:$ro}]
+  }' > request.json &&
+    api "$base/sandboxes" -H "Idempotency-Key: $2" --data-binary @request.json
+}
+write_key=$(cat /proc/sys/kernel/random/uuid)
+create_box false "$write_key" > first.json &&
+  jq '{id:.sandbox.id, operation:.operation.id}' first.json
+```
+
+用 `goldenhoop operation` 加返回的操作 ID 查看进度，用 `goldenhoop get` 加沙箱 ID 查看状态。等操作为 `succeeded`、沙箱为 `running`，再写文件并释放第一个沙箱。
+
+```bash
+first=$(jq -er '.sandbox.id' first.json)
+goldenhoop exec "$first" -- /bin/sh -c 'echo saved > /workspace/volumes/data/check.txt' &&
+  goldenhoop delete "$first"
+goldenhoop get "$first" | jq '{state, cleanup}'
+```
+
+<a name="reuse"></a>
+
+## 在第二个沙箱里只读挂载
+
+等第一个沙箱 `cleanup=complete`。下面换一个创建沙箱的请求键，沿用原卷 ID。
+
+```bash
+read_key=$(cat /proc/sys/kernel/random/uuid)
+create_box true "$read_key" > second.json &&
+  jq '{id:.sandbox.id, operation:.operation.id}' second.json
+```
+
+同样确认操作成功、沙箱正在运行，再执行下面的命令。应读到 `saved`。
+
+```bash
+second=$(jq -er '.sandbox.id' second.json)
+goldenhoop exec "$second" -- /bin/cat /workspace/volumes/data/check.txt
+goldenhoop delete "$second"
+```
+
+如遇挂载冲突，先检查原沙箱是否已经释放。可写挂载需要独占卷。[Kubernetes CSI 模式（英文）](kubernetes-managed-volumes.md)即使只读也只允许一个沙箱挂载，且需使用集群的运行环境和镜像。卷快照另需 `volume_snapshot` 能力。
+
+<a name="cleanup"></a>
+
+## 确认可以删除时再释放存储
+
+还要保留数据时，到上一步即可。**删除卷会清除其中的数据**。先备份文件，并确认 `volume` 是本次测试卷的 ID。
+
+```bash
+api -X DELETE "$base/volumes/$volume"
+api "$base/volumes/$volume" | jq '{state, cleanup}'
+```
+
+若仍有沙箱在挂载，服务会等待挂载释放。重复最后一行，看到 `state=collected` 和 `cleanup=complete` 后才算释放完成。

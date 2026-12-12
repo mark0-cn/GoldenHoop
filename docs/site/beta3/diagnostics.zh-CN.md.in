@@ -1,0 +1,97 @@
+# 服务连不上，或沙箱一直没有释放，怎么查？
+
+[English](diagnostics.md) · [HTTP 操作参考](control.zh-CN.md#rest-surface) · [命令行用法](clients.zh-CN.md#cli)
+
+本页适用于 **v0.1.0-beta.3**。先用只读命令确认故障在哪一层。如果已经拿到沙箱 ID、操作 ID 或命令执行 ID，先记下来。重新提交创建请求可能会产生另一个沙箱。
+
+<a name="probe-the-service"></a>
+
+## 先确定 API、后台服务和运行环境是否可用
+
+在能访问 API 的电脑上打开 Bash，按[连接步骤](control.zh-CN.md#run-locally)设置 `GOLDENHOOP_ENDPOINT`、`GOLDENHOOP_API_TOKEN`。普通沙箱和桌面的地址、令牌可能不同。先核对安装 UUID，避免查到另一套服务。
+
+装有 GoldenHoop CLI 时，在同一终端执行以下命令。第一条需要能读取并列出沙箱的密钥。
+
+```bash
+goldenhoop doctor --limit 100
+goldenhoop profiles
+```
+
+| 看到什么 | 下一步 |
+| --- | --- |
+| 无法连接或请求超时 | 先在服务器本机检查 API 地址和端口。远程访问再检查 SSH 隧道或 HTTPS 代理是否仍连通 |
+| HTTP 401 或 403 | 401 时核对令牌和服务是否配对。403 时核对读取权限与允许访问的沙箱范围 |
+| `health.worker_ready` 为 `false` | 检查执行任务的后台服务（worker）是否运行、能否连接元数据库。worker 心跳超过 10 秒会被视为过期。此时仍可读历史记录并请求终止 |
+| worker 已就绪，目标运行环境仍不可用 | 在 `goldenhoop profiles` 中查看相应的 `id`、`availability` 和 `reason`。修复该环境缺失的运行时或镜像，再确认变为 `available` |
+| `sandboxes` 为空 | 默认只列出本页需要处理的记录。查看 `scanned` 和 `next_cursor`，还有后续页时继续查询 |
+
+把上一页的非空 `next_cursor` 填入下一条命令。这里的游标是沙箱 UUID，每页可查 1 至 1000 条。
+
+```bash
+read -rp 'Next cursor: ' cursor
+goldenhoop doctor --after "$cursor" --limit 100
+```
+
+### 没有 CLI 时，用 HTTP 检查
+
+先看 API 进程能否响应，再检查元数据库和 worker。以下命令只显示 HTTP 状态码。第一项无需凭据，第二项需要读取权限。
+
+```bash
+base=${GOLDENHOOP_ENDPOINT%/}
+curl --noproxy '*' -sS -o /dev/null -w 'livez  %{http_code}\n' "$base/livez"
+printf 'Authorization: Bearer %s\n' "$GOLDENHOOP_API_TOKEN" |
+  curl --noproxy '*' -sS --header @- -o /dev/null -w 'readyz %{http_code}\n' "$base/readyz"
+```
+
+- `GET /livez` 返回 **204**，说明 API 进程可以响应。此项不会访问数据库或 worker。
+- `GET /readyz` 返回 **204**，说明元数据可访问且 worker 注册仍有效。**503** 时先检查数据库连接和 worker 日志。
+- `GET /healthz` 返回版本、安装 UUID 和 worker 就绪状态。要确认某种运行环境可用，还要查 `GET /v1/profiles`。这两项均需认证。
+
+<a name="check-an-installation"></a>
+
+## 创建失败，怎样找到原请求？
+
+把创建时返回的两个 ID 分别填入下面的提示。只拿到沙箱 ID 时，省略 `--operation` 和它的值。密钥只授权了特定沙箱时，必须显式指定该沙箱。
+
+```bash
+read -rp 'Sandbox ID: ' sandbox_id
+read -rp 'Operation ID: ' operation_id
+goldenhoop doctor --sandbox "$sandbox_id" --operation "$operation_id"
+```
+
+先看 `operation.resource_id` 是否对应这个沙箱，再看 `operation.state` 和 `operation.error_code`。如果只是创建答复丢失，沿用原幂等键和完全相同的请求内容。若已拿到命令执行 ID，按[断线恢复步骤](control.zh-CN.md#execution-and-recovery)查询命令结果。
+
+## 删除后为什么还占用资源？
+
+查看 `doctor` 返回的 `desired_state`、`state`、`cleanup` 和 `cleanup_signal`。已请求终止时，后台可能仍在停止进程和释放资源。正常删除要等原沙箱进入 `terminated` 且 `cleanup` 为 `complete`。
+
+| `cleanup_signal` | 说明及处理方法 |
+| --- | --- |
+| `cleanup_pending` | 终止中的沙箱仍在等待回收。保留 worker 和数据库，稍后按原 ID 再查 |
+| `cleanup_unknown` | 当前无法证明原资源已释放。检查 worker 能否连接原运行时，再取得现场观察 |
+| `cleanup_observation_stale` | 最近一次观察距今已达到阈值。默认 300 秒，可用 `--stale-seconds` 调整。这段时间从上次观察起算，不能用作清理耗时 |
+| `cleanup_observation_missing` | 当前没有可用的观察时间。检查后台服务和运行时是否可达 |
+
+暂停不会延长到期时间。API 停机时 worker 仍可处理到期任务，但最终确认取决于服务器和运行时能否响应。保留原有数据库及资源记录，等待系统确认原实例已消失。直接在 Docker 中重启或替换受管容器可能破坏原实例的身份记录。
+
+## 怎样查看当前资源用量？
+
+在同一终端使用刚才的沙箱 ID。也可调用 `GET /v1/sandboxes/{id}/diagnostics`，或使用 Python、Rust SDK 的 `diagnostics(id)`。
+
+```bash
+goldenhoop diagnostics "$sandbox_id"
+```
+
+`sandbox` 是持久化记录，`runtime` 是 worker 对当前运行实例的观察。两者按原沙箱身份核对。API 通过私有认证通道请求观察结果，客户端无需访问 Docker 套接字。
+
+- **`runtime` 为 `null`。** worker 已核实该沙箱没有仍归它管理的运行实例。worker 不可达或心跳过期时则会返回后端不可用错误。
+- **`runtime.usage` 为 `null`。** 暂停或已停止的运行实例不采样。运行中采样失败时查看 `usage_error`。缺少计数器时相应字段也可能为空，不能按零计算。
+- **存在退出记录。** `runtime.exit_code` 是运行实例的退出码。单条命令的退出码要看对应的执行记录。结合 `oom_killed` 和沙箱的 `reason` 排查，单个标记无法确定全部原因。
+
+`runtime.observed_at` 记录状态观察时间，`usage.sampled_at` 记录用量采样时间。后者返回的 `cpu_time_ns` 是累计 CPU 时间，`memory_bytes` 是 cgroup 记账的内存字节数，`host_tasks` 是宿主机计入该工作负载的任务数。统计包含运行时和监督进程的开销。内存值没有扣除 Docker CLI 展示时可能减去的缓存。这里每次只取一个样本。
+
+## 需要持续监控时看什么？
+
+使用覆盖整套安装的专用只读密钥采集 `GET /metrics`，返回格式为 Prometheus 文本。重点关注 worker 是否就绪、心跳年龄，以及回收未知、终止待处理、观察过期和缺少观察的数量。worker 尚未注册时没有心跳年龄指标。同一个沙箱可能落入多个统计项，不能把这些数直接相加。
+
+`goldenhoop_create_request_duration_seconds` 统计服务端受理创建请求所用时间，计数会在 API 重启后重新开始。要测量从提交到沙箱可执行命令的时间，请另看[性能测试](performance.zh-CN.md)。

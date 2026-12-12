@@ -28,6 +28,7 @@ class Page(HTMLParser):
         self.stylesheets = []
         self.scripts = []
         self.nav_links = []
+        self.locale = None
         self.search = None
         self.editions = []
         self.language = None
@@ -50,6 +51,8 @@ class Page(HTMLParser):
         if tag == "a" and "data-edition" in attrs:
             self.editions.append(attrs["href"])
         classes = set(attrs.get("class", "").split())
+        if tag == "a" and "locale" in classes:
+            self.locale = attrs.get("href")
         if tag == "link" and "stylesheet" in attrs.get("rel", "").split():
             self.stylesheets.append(attrs["href"])
         if tag == "script" and "src" in attrs:
@@ -118,6 +121,12 @@ def check(site):
     links = 0
     indexes = {}
     for name, page in pages.items():
+        if name.startswith("docs/") and name.endswith(".zh-CN.html"):
+            paired = name.removesuffix(".zh-CN.html") + ".html"
+            if paired not in pages or urljoin(BASE + name, page.locale) != BASE + paired:
+                raise ValueError(f"{name}: language switch must open the same article in English")
+            if urljoin(BASE + paired, pages[paired].locale) != BASE + name:
+                raise ValueError(f"{paired}: language switch must open the same article in Chinese")
         if not page.search:
             raise ValueError(f"{name}: missing search index")
         index = (site / name).parent / page.search

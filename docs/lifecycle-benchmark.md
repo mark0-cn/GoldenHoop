@@ -1,5 +1,7 @@
 # Installed gVisor lifecycle benchmark
 
+[简体中文](lifecycle-benchmark.zh-CN.md)
+
 For manual load tests and historical results, see the [performance dashboard](performance.md).
 
 The single-host installation workflow builds and verifies the candidate

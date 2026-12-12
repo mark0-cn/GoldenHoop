@@ -1,0 +1,131 @@
+# 在 Linux 服务器上安装可休眠桌面或命令沙箱
+
+[English](firecracker-installation.md) · [启动 v0.1.0-beta.3 安装向导](interactive-installation.zh-CN.md#start-installer)
+
+如果想在 Windows 浏览器里打开 Linux 桌面，先在 **Linux 服务器** 上安装 Firecracker 桌面服务，再从 Windows 连接。想在独立的虚拟机里运行脚本，也可以只安装命令服务。
+
+<a name="prerequisites"></a>
+
+## 1. 确认服务器能运行虚拟机
+
+在服务器的 Bash 终端执行下面的命令。它们只检查环境。
+
+```bash
+uname -m
+systemctl --version | head -n 1
+python3 --version
+test -f /sys/fs/cgroup/cgroup.controllers && echo 'cgroup v2'
+sudo test -r /dev/kvm && sudo test -w /dev/kvm && echo 'KVM OK'
+```
+
+- 处理器架构应为 `x86_64`，systemd 至少为 254，Python 至少为 3.10。需要正在运行的 systemd，root 应能访问 `/proc/1/fd`。
+- 最后两项应分别显示 `cgroup v2` 和 `KVM OK`。即使看到了 KVM，systemd 版本也要符合要求。比如 systemd 249 可以考虑[普通沙箱](single-host-installation.zh-CN.md#prerequisites)，要用桌面则需要换用符合条件的系统。
+- 为虚拟机磁盘和内存快照预留空间。按安装包默认策略，一个申请 1 GiB 内存的虚拟机，连同虚拟机管理程序和管理进程，合计需要预留 2176 MiB。服务器上的 Linux 和控制服务还需要额外内存。
+
+<a name="desktop"></a>
+
+## 2. 在向导里选择安装内容
+
+先[下载并启动向导](interactive-installation.zh-CN.md#start-installer)。下表是 **v0.1.0-beta.3** 的菜单。桌面和命令模式都占用本机端口 `17892`，请选择需要的一种。
+
+| 目标 | 在向导中选择 | 额外条件 |
+| --- | --- | --- |
+| 在浏览器里操作桌面，休眠后继续工作 | **1 可休眠桌面** | 只需上面的虚拟化环境。 |
+| 只在虚拟机里运行命令和读写文件 | **3 高级部署 → 6 原生 Firecracker** | 使用 API 或 SDK，运行环境为 `local-firecracker`。 |
+| 同一个实例既能运行 Docker 沙箱，又能使用 Firecracker | **3 高级部署 → 2 Docker + Firecracker** | 需要另行准备 [Docker 和 gVisor](single-host-installation.zh-CN.md#prerequisites)。 |
+
+核对主机、端口和安装位置后确认。桌面安装包已经带有虚拟机内核、系统磁盘和浏览器查看器。如果安装中断，请用原版本、原模式重新运行。已经解压并校验过独立桌面安装包时，也可在包内的 `goldenhoop-desktop` 目录运行 `sudo ./install.sh --check` 检查环境。`sudo ./install.sh` 安装桌面，`sudo ./install.sh --commands-only` 安装纯命令服务。
+
+<a name="verify-the-installation"></a>
+
+## 3. 验证安装，打开桌面
+
+在服务器运行以下两条命令。第一条检查安装文件和服务，第二条会创建一个临时任务，执行后检查资源是否已释放。
+
+```bash
+sudo /usr/local/bin/goldenhoop-desktop doctor
+sudo /usr/local/bin/goldenhoop-desktop smoke
+```
+
+**安装了桌面**，请按[从 Windows 连接桌面](interactive-installation.zh-CN.md#windows)转发端口，打开 `http://127.0.0.1:17892/desktop/`。管理员可以在服务器的 `/etc/goldenhoop-desktop/token` 里找到登录令牌。创建桌面后保存工作区 ID。要休眠时，关闭显示桌面的查看器，让操作页完成休眠。再次使用时用原工作区 ID 恢复并申请新链接。
+
+**v0.1.0-beta.3 的休眠恢复要求使用原来的主机，并且 Linux 服务器还没有重启。** 计划重启或更换服务器时，请先把需要保留的文件另存到安全位置。
+
+**只安装了命令服务**，用 [CLI 或 SDK](clients.zh-CN.md#cli) 连接 `http://127.0.0.1:17892`。运行环境填 `local-firecracker`，镜像字段填服务器 `/etc/goldenhoop-desktop/firecracker.json` 中的 `image`。用镜像已有的命令做一次测试，核对输出和退出码。删除测试沙箱后确认 `state: terminated` 和 `cleanup: complete`。
+
+<a name="troubleshoot"></a>
+
+## 桌面打不开怎么办？
+
+| 现象 | 怎么处理 |
+| --- | --- |
+| 服务器没有 `/dev/kvm` | 先向管理员确认机器可用硬件虚拟化。服务器本身也是虚拟机时，上层还要提供嵌套虚拟化。 |
+| 服务停止 | 先用 `doctor` 检查。确认是原来的安装、只是服务停了，再执行 `sudo /usr/local/bin/goldenhoop-desktop repair`。桌面工作区还需要单独恢复。 |
+| 本机能连，Windows 不能连 | 确认 SSH 隧道仍打开，浏览器使用隧道对应的本地端口。 |
+| 命令服务可用，桌面页打不开 | 核对是否安装了命令模式。这个模式提供命令和文件接口，桌面选项需要在安装时单独选择。 |
+| `local-firecracker` 显示不可用 | 检查 `goldenhoop profiles` 的 `reason`、KVM 权限、安装 ID、虚拟机文件路径和校验值。 |
+
+<a name="install-and-configure"></a>
+
+## 管理员如何手动安装原生服务？
+
+这一节适用于自己配置管理进程的管理员。已经使用向导装好服务时，可以跳过。
+
+1. [下载并校验 Linux 安装包](kubernetes-installation.zh-CN.md#verify-the-release-bundle)。独立管理程序、虚拟机镜像工具、启动程序和 Agent 放在 Kubernetes 安装包中，单机也可以直接使用，不需要创建集群。
+2. 准备对应版本的 Firecracker、jailer、虚拟机内核和包含 GoldenHoop 启动程序与 Agent 的 ext4 根磁盘。[项目使用的版本](../images/microvm/upstream.json)
+3. 将 `bin/goldenhoop-firecracker` 安装到 `/usr/local/libexec/goldenhoop-firecracker`，把 `config/firecracker-instance.service` 安装到 `/etc/systemd/system/goldenhoop-firecracker@.service`。
+4. 用安装包里的 `bin/goldenhoopd` 配置本机 API 和私有 SQLite 数据库。带令牌访问 `GET /healthz`，记录 `installation_id`。将同一个 UUID 用作 systemd 实例名和配置中的 `installation_id`。
+5. 准备由 root 持有的 `/etc/goldenhoop/<uuid>/firecracker.json`。`data_root` 指向新的私有目录。`supervisor` 和 `artifacts` 内的 `firecracker`、`jailer`、`kernel`、`rootfs` 分别填写绝对路径、文件大小和 SHA-256。`image` 填 `sha256:` 加根磁盘摘要。根据服务器设置 `max_resources` 和 `max_ttl_seconds`。
+6. 执行 `sudo systemctl daemon-reload`。把 `<uuid>` 换为实际安装 ID，再执行 `sudo systemctl enable --now goldenhoop-firecracker@<uuid>.service`。让 worker 使用同一数据库，设置 `--runtime firecracker` 和 `--firecracker-config` 指向上面的文件。
+
+带令牌查询 `/healthz`，核对安装 ID 和 `worker_ready: true`。再检查 `goldenhoop profiles` 中的 `local-firecracker` 是否显示 `available`，并按[验证安装](#verify-the-installation)中的命令服务步骤跑一次任务。手动安装时使用你实际配置的地址、镜像和令牌。
+
+<a name="how-the-installed-supervisor-recovers"></a>
+
+## 服务中断后怎样恢复？
+
+首次启动时，管理进程会创建一个独立的挂载环境，把指向这个环境的文件描述符交给 systemd 保存。进程意外退出后，下一次启动需要取回原来的描述符、核对数据目录并确认当前仍是同一次开机。这样才能找到原虚拟机和挂载。
+
+计划停止时，管理进程逐项确认虚拟机、资源控制组、挂载和数据卷已释放，再写入 `drained`。若缺少这个状态或原来的文件描述符，请保留原目录、配置和 systemd 服务，先从日志查明哪个资源还在使用。
+
+<a name="upgrade-the-installed-supervisor"></a>
+
+## 手动安装后怎样只升级管理程序？
+
+在同一台主机、同一次开机期间操作。先停止接收新任务。新旧程序分别保管，均应由 root 持有并校验。保留原配置，复制一份新配置，只更改 `supervisor.path`、`supervisor.size` 和 `supervisor.sha256`。新程序要支持原来的 Agent 和虚拟机启动协议。
+
+将 `installation` 设为原安装 UUID，`candidate` 设为新程序的绝对路径，`old_config` 和 `candidate_config` 分别设为旧配置与新配置的绝对路径。停止原服务后保持它已启用，检查已完成排空并保留一个命名空间描述符。
+
+```sh
+unit="goldenhoop-firecracker@${installation}.service"
+sudo systemctl stop "$unit"
+sudo "$candidate" prepare-installed-upgrade --config "$old_config" --candidate-config "$candidate_config"
+sudo systemctl show "$unit" -p MainPID -p NFileDescriptorStore
+```
+
+在原来的 systemd 服务里通过覆盖配置更新 `ExecStart`，使用新程序路径、`manage-installed --installation` 和原 UUID、`--config` 和新配置路径。重新加载配置并启动服务。核对原数据目录、命名空间、`active` 状态、新的 `configuration_sha256` 和程序摘要，再启动 worker。
+
+如果升级还在 `drained` 阶段，记录里仍有 `supervisor_upgrade`，可先处理错误再用原来的新程序和配置重试。若决定放弃，先停服务，运行 `sudo "$candidate" cancel-installed-upgrade --config "$old_config"`，恢复原 `ExecStart` 并重新启动。新版本完成切换后，旧程序会拒绝启动。
+
+<a name="retire-an-installation"></a>
+
+## 永久移除服务
+
+如果用向导安装，请先结束任务并处理要保留的快照，再选 **3 高级部署 → 4 管理已有实例 → 2 Firecracker 桌面 → 3 卸载**。配置、版本文件、SQLite 和运行记录会保留。原数据目录不能作为全新安装重新使用。
+
+手动配置的管理服务要先停止接收新任务。保留已启用的原 systemd 服务。确认 `installation` 是正确的安装 UUID 后，执行下面的命令。
+
+```sh
+unit="goldenhoop-firecracker@${installation}.service"
+config="/etc/goldenhoop/${installation}/firecracker.json"
+sudo systemctl stop "$unit"
+sudo /usr/local/libexec/goldenhoop-firecracker request-retirement --config "$config"
+sudo systemctl start "$unit"
+sudo systemctl show "$unit" -p ActiveState -p MainPID -p NFileDescriptorStore -p Result
+```
+
+`request-retirement` 只登记请求。服务再次启动时会检查原来的资源，先写入 `release_pending`，等 systemd 释放原描述符后才写入 `retired`。核对 `installation-mount-namespace.json` 已显示 `retired`，服务已经停止且保存的描述符数量为零，再禁用服务。中途失败时请保留原描述符，检查日志后用同一请求重试。
+
+<a name="tested-configurations"></a>
+
+[测试配置和故障恢复记录（英文）](firecracker-installation.md#tested-configurations)

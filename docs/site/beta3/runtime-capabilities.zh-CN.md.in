@@ -1,0 +1,76 @@
+# v0.1.0-beta.3 支持哪些运行环境和功能？
+
+[English](runtime-capabilities.md) · [安装向导](interactive-installation.zh-CN.md#start-installer) · [接入已有服务](clients.zh-CN.md)
+
+服务器使用 Linux x86-64。Windows 和 macOS 可以运行客户端。如果只是要从 Windows 操作一台 Linux 桌面，请看[可休眠桌面](firecracker-installation.zh-CN.md#desktop)。
+
+<a name="profiles"></a>
+
+## 安装时怎么选？
+
+| 你要做什么？ | v0.1.0-beta.3 的选项 | 需要准备 |
+| --- | --- | --- |
+| 在一台服务器上运行命令和处理文件 | **2 普通沙箱**，运行环境 `local-gvisor` | [Docker Engine、Compose v2 和 runsc](single-host-installation.zh-CN.md#prerequisites) |
+| 关掉桌面虚拟机，下次从上次的窗口继续 | **1 可休眠桌面**，运行环境 `local-firecracker` | [KVM、cgroup v2、systemd 254 或更新版本](firecracker-installation.zh-CN.md#prerequisites)。恢复时需要同一台服务器，且服务器仍处于同一次开机期间。 |
+| 在本机同时使用容器和虚拟机 | **3 高级部署 → 2 Docker + Firecracker** | 同时满足前两行，共用一套服务。 |
+| 只在虚拟机里运行命令 | **3 高级部署 → 6 原生 Firecracker** | 需要和桌面一样的虚拟化条件，只提供命令和文件接口。 |
+| 在已有 Kubernetes 上执行任务 | **6 部署到已有 Kubernetes 集群** | 事先准备[集群、运行环境、数据库和权限](kubernetes-installation.zh-CN.md#prerequisites)。这个版本需要已有集群。 |
+| 分别运行本机服务和集群服务 | **7 单机 + Kubernetes 集群** | 各自准备资源，分别使用[两套服务](interactive-installation.zh-CN.md#both)的地址和令牌。 |
+| 只在开发机上运行可信代码 | **3 高级部署 → 7 Docker 可信开发模式** | 本机 Docker。明确选择 `local-runc-dev` 才会启用。 |
+
+<a name="capabilities"></a>
+
+## 查看这套服务实际能做什么
+
+在装有命令行工具的电脑上，先[设置地址和令牌](clients.zh-CN.md)，再运行下面的命令。使用 HTTP 时也可带令牌请求 `GET /v1/profiles`。
+
+```bash
+goldenhoop profiles
+```
+
+找到需要的 `id`。`availability` 显示 `available` 时，查看 `capabilities` 中是否包含你的任务需要的功能。要运行多段共享变量的代码，还要检查 `code_languages`。`max_resources` 和 `max_ttl_seconds` 分别给出资源上限和最长运行秒数。
+
+下表里的 **基础** 表示通过常规检查后提供，**可选** 表示需要另外配置或验证，**—** 表示本版未提供该组合。「本机 Docker」包含 `local-gvisor` 和 `local-runc-dev`。表格列出产品能支持的配置，当前服务器实际能用哪些仍以查询结果为准。
+
+| 任务和接口字段 | 本机 Docker | 本机 Firecracker | 集群 gVisor | 集群 Kata | 集群 Firecracker | 使用条件 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 执行命令 `commands` | 基础 | 基础 | 基础 | 基础 | 基础 | 检查输出和退出码，见[命令行示例](clients.zh-CN.md#cli)。 |
+| 读写文件 `files` | 基础 | 基础 | 基础 | 基础 | 基础 | 文件接口只处理当前工作区下的文件。 |
+| 终端会话 `shell_sessions` | 可选 | — | — | — | — | 支持在一个进程中连续输入命令。 |
+| 伪终端 `pty` | 可选 | — | — | — | — | 还要检查真实终端的输入和窗口大小调整。 |
+| 代码上下文 `code_contexts` | 可选 | — | — | — | — | 先配置内核镜像，再看[语言是否可用](clients.zh-CN.md#python-code-contexts)。 |
+| 子沙箱 `isolated_sessions` | 可选 | — | — | — | — | 创建父级时要[为子任务预留资源](clients.zh-CN.md#isolated-child-sandboxes)。 |
+| 暂停和继续 `pause` | 基础 | 基础 | — | — | — | 暂停期间有效期仍在倒计时。 |
+| 根磁盘快照 `rootfs_snapshot` | — | 可选 | — | — | — | 可从[一份快照](public-snapshot-api.zh-CN.md)创建独立磁盘。 |
+| 持久数据卷 `managed_volumes` | — | 可选 | 可选 | — | — | 本机使用 ext4 存储，集群需要获准并验证过的 CSI 存储。 |
+| 数据卷快照 `volume_snapshot` | — | 可选 | — | — | — | 需要独立快照存储，先核对原卷的使用状态。 |
+| 内存和磁盘快照 `memory_snapshot` | — | 可选 | — | — | — | 需要主机和内核兼容，确认能[恢复原有进程](public-snapshot-restoration.zh-CN.md)。 |
+| 网络隔离 `network_isolation` | 基础 | 基础 | 基础 | 基础 | 基础 | 本机和集群分别执行各自的隔离规则。 |
+| 设置出站规则 `network_policy` | 可选 | — | — | — | — | 需要服务器管理员提前配置网络控制器。 |
+| 代加外部凭据 `secret_injection` | 可选 | — | — | — | — | 需要配置私有密钥并通过 HTTP 和 HTTPS 检查。 |
+| GPU `gpu` | — | — | — | — | — | 本版没有通过实机验证的配置。 |
+| 保留结果文件 `artifacts` | 可选 | 可选 | 可选 | 可选 | 可选 | 需要[结果文件存储](artifacts.zh-CN.md)可用。 |
+| 沙箱资源诊断 `diagnostics` | 可选 | — | — | — | — | 报告服务器实际采集到的 CPU、内存和任务数。 |
+| 从模板启动 `template_startup` | — | 可选 | — | — | — | 使用已发布的模板版本，并验证相应启动方式。 |
+| 预热池 `warm_pool` | — | — | 基础 | — | — | 资源和调度条件允许时可以提前启动沙箱。 |
+
+## 项目测试使用了哪些配置？
+
+下面列出项目实际测试时用过的版本，便于复现问题时核对。各项服务运行在 Linux x86-64 上。Windows 和 macOS 可以作为客户端或开发机。
+
+| 运行环境名称 | 测试环境和安装条件 | 测试记录 |
+| --- | --- | --- |
+| `local-gvisor` | [本机 Docker](single-host-installation.zh-CN.md#prerequisites) 注册 `runsc`。已安装服务的测试使用 Ubuntu 24.04、Docker 28.0.4 和 runsc `release-20261123.2`。 | [运行验证](https://github.com/mark0-cn/GoldenHoop/blob/dd52799debc599c98d040f22080080a898cf4158/docs/evidence/m3-native-45839996451-archive.json) · [安装验证](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m6-installed-gvisor-46633913057.json) |
+| `local-runc-dev` | Docker Engine，明确启用开发模式。需要支持对应的进程隔离和资源控制。 | [运行验证](https://github.com/mark0-cn/GoldenHoop/blob/dd52799debc599c98d040f22080080a898cf4158/docs/evidence/m3-native-45839996451-archive.json) |
+| `local-firecracker` | [KVM、jailer、cgroup v2、systemd 254 或更新版本](firecracker-installation.zh-CN.md)。测试使用 Firecracker 1.18.0 和虚拟机内核 Linux 6.18.62。 | [运行验证](https://github.com/mark0-cn/GoldenHoop/blob/dd52799debc599c98d040f22080080a898cf4158/docs/evidence/m4-stage-46451195398-report.json) · [安装验证](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m6-kvm-upgrade-46670765393-verified.json) |
+| `kubernetes-gvisor` | [独立的工作负载命名空间](kubernetes-installation.zh-CN.md#prerequisites)、gVisor RuntimeClass、受信任的 Agent 和 Guard、可执行策略的网络插件及 PostgreSQL。测试包使用 runsc `release-20261123.2`。 | [运行验证](../tests/fixtures/milestone-receipts/m5-stage-46636319506-verified.json) · [安装验证](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m6-packaged-kube-46659753176-runtime-verified.json) |
+| `kubernetes-kata` | [Kata RuntimeClass](kubernetes-installation.zh-CN.md#runtimeclass-for-gvisor-and-kata)、PostgreSQL、Kata 4.4.0、KVM/QEMU、`kata-qemu-runtime-rs` 和隔离的网络插件。 | [运行验证](../tests/fixtures/milestone-receipts/m5-stage-46636319506-verified.json) · [安装验证](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m6-packaged-kube-46659753176-runtime-verified.json) |
+| `kubernetes-firecracker` | [登记的 KVM 节点池](kubernetes-installation.zh-CN.md#firecracker-kvm-node-pool)、受信任的节点身份、PostgreSQL 分配记录以及已校验的 Firecracker、jailer 和虚拟机镜像。 | [运行验证](../tests/fixtures/milestone-receipts/m5-stage-46636319506-verified.json) · [安装验证](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m6-packaged-kube-46659753176-runtime-verified.json) |
+
+
+## 查不到需要的功能时怎么办？
+
+1. 核对地址和令牌。有本机和集群两套服务时，先确认连到哪一套。
+2. 如果 `availability` 没有显示 `available`，先查看 `reason`。普通沙箱请核对 [Docker 的运行程序](single-host-installation.zh-CN.md#gvisor)，桌面请检查 [KVM 和 systemd](firecracker-installation.zh-CN.md#troubleshoot)。
+3. 对于可选功能，请管理员检查存储、镜像或运行程序是否已配置。某种语言通过了服务端检查，还需要用户镜像本身装有对应的解释器。
+4. 已有集群中能看到节点却无法运行任务时，请对照[集群检查和验证步骤](kubernetes-installation.zh-CN.md#verify-the-installation)核对所选节点、运行环境、权限和实际命令结果。

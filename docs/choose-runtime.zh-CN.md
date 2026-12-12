@@ -31,5 +31,5 @@ Kubernetes 部署需要独立的工作负载命名空间、能执行 NetworkPoli
 
 找到想用的名称，检查 `availability` 是否为 `available`。如果不可用，先看 `reason`，再按[运行时排查步骤](troubleshooting.zh-CN.md#runtime)检查后台服务。系统只会使用你指定的隔离方式。要拍快照、保留文件或调整网络，还要查看 `capabilities` 里的对应功能。
 
-已测试的 Linux x86-64 配置见[运行时能力矩阵（英文）](runtime-capabilities.md)。`main` 的 NVIDIA 路径尚未通过
+已测试的 Linux x86-64 配置见[运行时能力矩阵](runtime-capabilities.zh-CN.md)。`main` 的 NVIDIA 路径尚未通过
 实机验收；验证状态见 [Kubernetes GPU（英文）](kubernetes-gpu.md)。

@@ -1,5 +1,7 @@
 # Runtime capabilities and tested platforms
 
+[简体中文](runtime-capabilities.zh-CN.md)
+
 Start with [runtime selection](choose-runtime.md) if you need to decide
 what to install. This reference describes the tested Linux x86-64
 configurations. Check the actual [profile API](control.md#rest-surface)

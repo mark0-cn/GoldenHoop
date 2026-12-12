@@ -1,5 +1,7 @@
 # Project status
 
+[简体中文](progress.zh-CN.md)
+
 Use the [quickstart](quickstart.md) to build from source, or check the
 [runtime matrix](runtime-capabilities.md) before deploying on Linux x86-64.
 The old Alpha downloads have been withdrawn. Future releases start in

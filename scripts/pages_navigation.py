@@ -31,9 +31,12 @@ SECTIONS = (
     )),
     ("Work with sandboxes", "使用沙箱", (
         ("examples", "Run commands and use files", "执行命令和读写文件"),
+        ("code-languages", "Run code in different languages", "运行不同语言的代码"),
         ("artifacts", "Keep output files", "保存任务结果"),
         ("sessions", "Terminal sessions", "终端会话"),
+        ("isolated-sessions", "Isolated child sandboxes", "创建独立的子沙箱"),
         ("network-policy", "Network access", "设置网络访问"),
+        ("credentials", "Service credentials", "连接外部服务"),
         ("public-snapshot-api", "Create snapshots", "创建快照"),
         ("public-snapshot-restoration", "Restore snapshots", "恢复快照"),
         ("template-management", "Environment templates", "环境模板"),
@@ -69,6 +72,7 @@ SECTIONS = (
         ("operations#remove", "Uninstall", "卸载服务"),
         ("single-host-upgrade", "Upgrade one host", "单机升级"),
         ("diagnostics", "Runtime diagnostics", "服务诊断"),
+        ("runtime-capabilities", "Supported features", "查看支持的功能"),
     )),
     ("Troubleshooting", "常见问题", (
         ("troubleshooting", "Installation problems", "安装失败"),
@@ -86,6 +90,10 @@ SECTIONS = (
         ("performance", "Benchmarks", "性能测试"),
         ("development/index", "Contributing", "参与贡献"),
         ("development/writing", "Writing guides", "文档写作规范"),
+        ("development/verification", "Verify a change", "查看与运行测试"),
+        ("development/release", "Release a version", "发布版本"),
+        ("progress", "Project status", "开发进度"),
+        ("roadmap", "Roadmap", "开发计划"),
     )),
 )
 
@@ -105,6 +113,7 @@ def nav_link(page, target, label, fragment=""):
 
 
 def chapters(anchors, chinese):
+    untranslated = []
     for en, zh, items in SECTIONS:
         topics = []
         for ref, english, label in items:
@@ -112,11 +121,15 @@ def chapters(anchors, chinese):
             target = localized_doc(stem, chinese)
             if target not in anchors and chinese:
                 target = localized_doc(stem, False)
-                label += "（英文）"
+                if target in anchors and not fragment:
+                    untranslated.append((target, label, ""))
+                continue
             if target in anchors and (not fragment or fragment in anchors[target]):
                 topics.append((target, label if chinese else english, fragment))
         if topics:
             yield zh if chinese else en, topics
+    if untranslated:
+        yield "更多参考（英文）", untranslated
 
 
 def navigation(page, chinese, contents):
@@ -127,7 +140,8 @@ def navigation(page, chinese, contents):
         links = "".join(f"<li>{nav_link(page, *item)}</li>" for item in items)
         sections.append(f'<details class="topic"{" open" if opened else ""}>'
                         f'<summary>{name}</summary><ul>{links}</ul></details>')
-        order.extend((target, title) for target, title, fragment in items if not fragment)
+        order.extend((target, title) for target, title, fragment in items
+                     if not fragment and (not chinese or target.name.endswith(".zh-CN.html")))
     aside = (f'<aside class="doc-sidebar"><details class="doc-menu" open><summary>{label}</summary>'
              f'<nav aria-label="{label}">{"".join(sections)}</nav></details></aside>')
     locations = [target for target, _ in order]

@@ -1,5 +1,7 @@
 # Persistent control state
 
+[简体中文](store.zh-CN.md)
+
 The SQLite store uses SQLx, WAL journaling, full synchronization and immediate write transactions. A stable installation UUID is initialized atomically and retained across restarts. SQLite and PostgreSQL track separate schema revisions. Supported upgrades preserve installation identities and operations. The stores refuse unsupported versions.
 
 The API commits desired state and idempotent requests before the worker acts. Observations update actual state without overwriting a concurrent desired-state change or extending the original absolute deadline. A terminated state requires confirmed cleanup. Failed resources with unconfirmed cleanup remain charged to the installation quota.

@@ -1,0 +1,68 @@
+# 在同一个沙箱里分两次运行代码
+
+[English](code-languages.md) · [Python 客户端示例](clients.zh-CN.md#python-code-contexts) · [运行环境对照表](runtime-capabilities.zh-CN.md#capabilities)
+
+假设第一段代码读入了数据，下一段还要继续计算。可以打开一个「代码上下文」，让这两段代码使用同一个解释器。变量会一直保留到上下文关闭。不同上下文中的变量彼此独立，文件和资源额度仍归同一个沙箱。
+
+<a name="actual-capability-gate"></a>
+
+## 先看服务支持哪些语言
+
+在安装了 v0.1.0-beta.3 命令行工具和 `jq` 的电脑上，按[接入步骤](clients.zh-CN.md)设置服务地址和令牌。示例使用一个已有的测试沙箱，需要对它有 `read` 和 `execute` 权限。请管理员提供正在运行的沙箱 ID。
+
+```bash
+read -rp 'Sandbox ID: ' sandbox
+goldenhoop get "$sandbox" | jq '{state, profile, image}'
+goldenhoop profiles | jq '.[] | {id, availability, capabilities, code_languages}'
+```
+
+确认沙箱是 `running`，在第二条查询的结果里找到与 `profile` 同名的运行环境。要运行下面的示例，它应显示 `available`，`capabilities` 中有 `code_contexts`，`code_languages` 中有 `python`。沙箱使用的镜像还需要装有 IPyKernel。
+
+<a name="clients-and-acceptance"></a>
+
+## 定义一个变量，再用它算出 42
+
+在同一个 Bash 窗口里执行。打开上下文后记下 ID。
+
+```bash
+set -o pipefail
+context=$(goldenhoop context-create "$sandbox" --language python | jq -er '.id')
+goldenhoop context-get "$context"
+```
+
+等 `state` 显示 `ready` 后，依次发送两段代码。末尾的 `-` 表示从标准输入读取，也可以换成你电脑上的 UTF-8 源文件路径。
+
+```bash
+printf '%s\n' 'value = 40' | goldenhoop code-run "$context" -
+printf '%s\n' 'print(value + 2)' | goldenhoop code-run "$context" -
+```
+
+两次返回的 `run.state` 都应为 `kernel_succeeded`。第二次的 `stdout` 应包含 `42`，说明第一段定义的变量还能使用。用完后关闭刚才的上下文。
+
+```bash
+goldenhoop context-close "$context"
+```
+
+等 `cleanup` 显示 `complete`，这个解释器占用的资源就已释放。原沙箱仍在运行。如果测试沙箱也是你为本例单独创建的，用完后再按[命令行指南](clients.zh-CN.md#cli)删除它。
+
+<a name="image-contract"></a>
+
+## 需要其他语言时，镜像里要装什么？
+
+把 `--language python` 换成下表中对应的参数。服务和镜像都支持该语言时，后续提交和查询使用相同的命令。
+
+| 参数 | 镜像内需要的解释器 |
+| --- | --- |
+| `python` | Python 3 和 IPyKernel |
+| `java` | IJava、Java 17 和支持本地 IPC 的 JeroMQ |
+| `go` | Gophernotes 和兼容的 Go 工具链，动态导入还要 C 编译器 |
+| `typescript`、`javascript` | Node.js 和 TSLab，对应内核名分别是 `tslab`、`jslab` |
+| `bash` | bash_kernel |
+
+<a name="kernel-interoperability-details"></a>
+
+## 常见问题
+
+- **没有列出语言**。请管理员在 Linux 服务器上提前准备可信的内核镜像，给执行任务的后台服务（worker）设置 `--kernel-probe-image` 或 `GOLDENHOOP_KERNEL_PROBE_IMAGE`。服务会逐种语言试运行，只有验证成功的语言才会显示。[镜像目录和启动参数（英文）](code-languages.md#image-contract)
+- **重复执行时提示超出限制**。本版每个沙箱最多同时保留 4 个尚未释放的上下文，累计最多创建 16 个。每个上下文累计最多运行 64 次，最多 8 次排队。整个沙箱累计最多运行 128 次。
+- **读取结果时断线**。用 `goldenhoop code-list "$context"` 找运行 ID，再用 `goldenhoop code-get` 加这个 ID 查询。重发相同代码时沿用原来的 `--idempotency-key`。如果主动执行 `code-cancel` 取消正在运行的代码，整个上下文会关闭，排队中的任务也会取消。

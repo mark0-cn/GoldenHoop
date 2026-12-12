@@ -1,0 +1,132 @@
+# 用 HTTP API 操作沙箱
+
+[English](control.md) · [连接已有服务](clients.zh-CN.md) · [诊断服务](diagnostics.zh-CN.md)
+
+本文适用于 **v0.1.0-beta.3**。已有 API 地址和令牌时，在运行客户端的电脑上发请求即可。先向管理员确认允许使用的运行环境（profile）和镜像。只想运行第一条命令，可以直接使用[命令行示例](clients.zh-CN.md#cli)。
+
+<a name="run-locally"></a>
+
+## 怎样确认连的是正确实例？
+
+还没有服务时，在 Linux x86-64 服务器上按[安装向导](interactive-installation.zh-CN.md#start-installer)准备普通沙箱或桌面。API 和执行任务的后台服务（worker）是两个进程。API 负责认证和保存请求，worker 访问运行时，执行任务、收集事件和处理到期资源。
+
+API 监听服务器回环地址。普通沙箱向导默认使用 `http://127.0.0.1:18080`，桌面默认使用 `http://127.0.0.1:17892`。远程访问可通过管理员配置的 HTTPS 反向代理，或按[连接指南](clients.zh-CN.md)建立 SSH 隧道。填写服务根地址，末尾不用加 `/v1`。
+
+在客户端 Bash 里输入地址和令牌，先查询服务身份。
+
+```bash
+read -rp 'GoldenHoop API URL: ' GOLDENHOOP_ENDPOINT
+read -rsp 'API token: ' GOLDENHOOP_API_TOKEN
+printf '\n'
+export GOLDENHOOP_ENDPOINT GOLDENHOOP_API_TOKEN
+gh_get() {
+  printf 'Authorization: Bearer %s\n' "$GOLDENHOOP_API_TOKEN" |
+    curl --silent --show-error --fail-with-body --noproxy '*' --header @- \
+      "${GOLDENHOOP_ENDPOINT%/}$1"
+}
+gh_get /healthz
+gh_get /v1/profiles
+```
+
+核对 `version`、`installation_id` 和 `worker_ready`。在运行环境列表里找到要使用的 `id`，等它的 `availability` 为 `available`。如果显示不可用，先查看 `reason` 并按[服务诊断步骤](diagnostics.zh-CN.md#probe-the-service)检查后台服务。能读取列表的账号还需要相应的创建和执行权限。
+
+<a name="rest-surface"></a>
+
+## 怎样从创建请求走到成功回收？
+
+普通 API 请求使用 `Authorization: Bearer <token>`。发送 JSON 时设置 `Content-Type: application/json`。下表中花括号代表要换成实际值的位置。请求字段和响应结构可查[本版 OpenAPI 定义](https://github.com/mark0-cn/GoldenHoop/blob/453acd95dff5c2257cbfd331fc83cafc59e86f2a/spec/domain.openapi.json)。
+
+创建沙箱、暂停、恢复、删除和提交命令时，要发送 `Idempotency-Key`。每个新动作使用自己的键，第一次发送前保存键和请求内容。回复丢失时，向同一资源的同一操作重发原请求和原键。相同键配上不同内容会冲突。
+
+| 步骤 | 请求 | 如何判断结果 |
+| --- | --- | --- |
+| 1. 创建 | `POST /v1/sandboxes` | HTTP 202 表示已受理。分别保存 `sandbox.id` 和 `operation.id` |
+| 2. 等待启动 | `GET /v1/operations/{operation_id}`，再查 `GET /v1/sandboxes/{sandbox_id}` | 创建操作变为 `succeeded`，沙箱状态为 `running` |
+| 3. 执行命令 | `POST /v1/sandboxes/{sandbox_id}/commands` | 从返回的执行记录中取 `id`，作为这条命令的执行 ID |
+| 4. 读结果 | `GET /v1/executions/{execution_id}` 和 `GET /v1/executions/{execution_id}/events` | 核对终态、退出码、输出及同一次执行的完成事件 |
+| 5. 删除 | `DELETE /v1/sandboxes/{sandbox_id}` | 即使命令失败也要提交删除。保存返回的删除操作 ID，等操作完成后再查原沙箱。正常删除应看到 `state: terminated` 和 `cleanup: complete` |
+
+例如，管理员已配置 `local-gvisor` 并预载 `debian:bookworm-slim` 时，可以向创建接口发送以下 JSON。沙箱有效期为 300 秒。
+
+```json
+{
+  "profile": "local-gvisor",
+  "image": "debian:bookworm-slim",
+  "ttl_seconds": 300
+}
+```
+
+等到这台沙箱运行后，向命令接口发送以下 JSON。程序按参数数组原样启动，需要管道或重定向时要显式调用 shell。
+
+```json
+{
+  "argv": ["/bin/echo", "ready"],
+  "timeout_seconds": 30
+}
+```
+
+预期结果为 `state: succeeded`、`exit_code: 0`，解码后的标准输出是 `ready` 和一个换行符。需要完整结果时还要检查 `output_truncated` 为 `false`。
+
+### 其他常用操作
+
+下表的 `{id}` 按所在路径分别指沙箱、执行、会话或结果文件的 ID。
+
+| 需要做什么 | 方法与路径 |
+| --- | --- |
+| 分页列出沙箱 | `GET /v1/sandboxes?limit=100`，把返回的 `next_cursor` 用作下一页的 `after`。每页 1 至 1000 条，按 UUID 排序 |
+| 暂停或恢复 | `POST /v1/sandboxes/{id}/pause` 或 `POST /v1/sandboxes/{id}/resume`，按返回的操作 ID 查询进度 |
+| 诊断一个沙箱 | `GET /v1/sandboxes/{id}/diagnostics`，查看保存的记录和 worker 的现场观察 |
+| 取消命令 | `POST /v1/executions/{id}/cancel`，随后继续查询这条命令，等到终态 |
+| 读写或删除文件 | `PUT /v1/sandboxes/{id}/files` 使用 `path` 和 `data_base64` 替换内容。读取用 `GET` 并传 `path`、`max_bytes`，删除用 `DELETE` 并传 `path` |
+| 列目录 | `GET /v1/sandboxes/{id}/directories?path=...`，路径作为查询参数进行 URL 编码 |
+| 保留结果文件 | `POST /v1/sandboxes/{id}/artifacts`，等待捕获成功。之后用 `GET /v1/artifacts/{id}/content` 下载，经 `DELETE /v1/artifacts/{id}` 单独删除。创建和删除都需要幂等键 |
+
+要在沙箱到期后仍能下载文件，请在到期前确认捕获成功。存储凭据只保存在 worker 上。[结果文件说明](artifacts.zh-CN.md)
+
+<a name="execution-and-recovery"></a>
+
+## 读输出时断线，怎样继续？
+
+命令事件使用服务器发送事件（SSE）。事件 ID 的格式为 `执行 UUID:序号`。记录最后一条已处理事件的 ID，重新连接时发送 `Last-Event-ID`，或在事件地址加 `?after=序号`。服务会拒绝属于另一条命令或超出已保存范围的游标。
+
+沿用本页开头的 Bash 环境，输入原执行 ID 和最后处理的序号。从头读取时输入 `0`。
+
+```bash
+read -rp 'Execution ID: ' execution_id
+read -rp 'Last processed sequence: ' sequence
+gh_get "/v1/executions/$execution_id"
+gh_get "/v1/executions/$execution_id/events?after=$sequence"
+```
+
+`stdout` 和 `stderr` 事件的 `data.data` 是 Base64 编码的字节。先解码，再按应用需要解释为文本。连接关闭不会取消远端命令，读到流末尾也不能判断命令成功。执行或回收状态未知时，保留原 ID，按[运行时诊断](diagnostics.zh-CN.md#check-an-installation)核实。
+
+API 或 worker 重启后，资源 ID、目标状态、执行结果和事件游标仍可用。已确认运行过的沙箱若丢失，worker 会查询原实例，不能直接再创建一个来替代。暂停期间和 API 停机期间有效期仍然继续计算。worker 在线时，取消请求有 5 秒观察窗口。若无法送达、无法确认取消，或子进程清理无法确认，worker 可能终止整个沙箱。
+
+### 交互会话与代码上下文
+
+- **交互会话。** 用 `POST /v1/sandboxes/{id}/sessions` 创建，带上新的幂等键。通过 `POST /v1/sessions/{id}/controls` 顺序提交输入，查询 `GET /v1/sessions/{id}/controls/{sequence}` 确认送达。读取 `/events` 或连接 `/socket?after=序号` 会继续观察原会话。输入送达后仍需检查命令结果。[会话示例](clients.zh-CN.md#interactive-rust-sessions)
+- **代码上下文。** 运行环境通过实际内核探测后，才能用 `POST /v1/sandboxes/{id}/code-contexts` 创建。用 `POST /v1/code-contexts/{id}/runs` 提交代码，按运行 ID 查询 `GET /v1/code-runs/{id}`。创建上下文、提交代码和删除上下文都需要幂等键。用该次运行返回的 `events_after` 续读上下文事件。取消一次代码运行会关闭整个上下文并取消排队的代码。[共享变量示例](clients.zh-CN.md#python-code-contexts)
+
+<a name="desktop-workspace-bindings"></a>
+
+## 恢复桌面后，为什么旧链接打不开？
+
+工作区 ID 在休眠恢复前后保持不变。用 `GET /v1/workspaces/{id}/desktop-state` 查询进度，恢复到 `active` 后，再用 `GET /v1/workspaces/{id}/desktop` 读取当前的 `sandbox_id` 和 `generation`。第一代从 1 开始，恢复后代次会增加。普通沙箱没有桌面绑定，查询也不会自动建立绑定。
+
+读取桌面元数据需要 `read` 权限，连接操作桌面的套接字还需要 `execute`。限定资源的密钥要同时覆盖原沙箱和当前沙箱。用 SDK 的 `desktop_viewer_link` 生成新链接，在 60 秒内打开。链接只能兑换一次，恢复后需重新签发。命令和文件接口继续使用当前沙箱 ID。[桌面连接说明](interactive-installation.zh-CN.md#windows)
+
+<a name="isolated-child-sandboxes"></a>
+
+## 子任务可以单独使用一个工作区吗？
+
+支持 `IsolatedSessions` 的运行环境可以通过 `POST /v1/sandboxes/{parent}/isolated-sessions` 创建子沙箱。带上新的幂等键，确认父沙箱预留了子任务资源，并且所有上级沙箱都能接收工作。子沙箱沿用父级运行环境，使用单独的运行实例，到期时间不能晚于父级。用 `GET /v1/sandboxes/{id}/scope` 查层级和分配记录。父沙箱终止或到期会触发子孙实例回收，全部确认释放后父级清理才完成。[子沙箱示例](clients.zh-CN.md#isolated-child-sandboxes)
+
+<a name="postgresql-metadata"></a>
+
+## 管理员应怎样配置元数据？
+
+默认 SQLite 配置要求 API 和 worker 使用同一受保护的数据库路径。系统文件锁阻止多个 worker 同时接管。选择 PostgreSQL 时，两个进程都要使用 `--postgres-url-file` 或 `GOLDENHOOP_POSTGRES_URL_FILE`，并移除 SQLite 的 `--database` 或 `GOLDENHOOP_DATABASE` 设置。连接文件权限设为 `0600`，远程连接使用 `sslmode=verify-full`。使用直连或固定会话的连接池，并为 worker 配置 S3 结果存储。此版本的本机 Firecracker 镜像协调仍需 SQLite。
+
+<a name="actual-test"></a>
+
+开发者可以查阅[本版英文实现和实测步骤](control.md#actual-test)，了解 API 与 worker 重启、命令取消、存储中断和回收验证。

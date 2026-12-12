@@ -1,5 +1,7 @@
 # Allocation from immutable template versions
 
+[简体中文](template-allocations.zh-CN.md)
+
 [Actual public allocation is accepted at652a0de](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-template-allocation-native-acceptance.json).
 [KVM run46226607177](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-template-allocation-native-46226607177-archive.json)
 passes19 groups on491 Git-exact inputs, including all466 frozen software inputs.

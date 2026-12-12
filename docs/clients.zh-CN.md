@@ -297,7 +297,7 @@ with Client(os.environ["GOLDENHOOP_ENDPOINT"], os.environ["GOLDENHOOP_API_TOKEN"
             client.wait_code_context_closed(ctx)
 ```
 
-第二次提交打印 `42`，说明第一次定义的变量 `value` 仍在。Python 代码抛异常后解释器可能仍可继续用；显式取消一次**代码运行**则会关闭整个上下文，变量和队列中的任务也会丢失。如果只是读结果失败，手里已经有 run ID，就先查这次运行。[语言镜像说明（英文）](code-languages.md)介绍如何准备镜像，[上下文执行与恢复（英文）](development/workloads.md#stateful-code-contexts)说明 worker 如何处理运行中断。
+第二次提交打印 `42`，说明第一次定义的变量 `value` 仍在。Python 代码抛异常后解释器可能仍可继续用；显式取消一次**代码运行**则会关闭整个上下文，变量和队列中的任务也会丢失。如果只是读结果失败，手里已经有 run ID，就先查这次运行。[语言镜像说明](code-languages.zh-CN.md)介绍如何准备镜像，[上下文执行与恢复](development/workloads.zh-CN.md#stateful-code-contexts)说明 worker 如何处理运行中断。
 
 在终端用 `goldenhoop code-get <run-uuid>` 可以查到那一次运行。如果想继续读整个上下文的新输出，用 `goldenhoop context-events <context-uuid> --after <sequence>`。同一个流里可能有多次提交的输出，也可能有后台输出；要把一条结果归到某段代码，先核对 run ID。
 
@@ -324,4 +324,4 @@ with Client(os.environ["GOLDENHOOP_ENDPOINT"], os.environ["GOLDENHOOP_API_TOKEN"
 
 ## SDK 升级前能依赖哪些检查？
 
-发布前会使用上一个公开版本的 Rust 和 Python SDK 连接新服务，依次检查登录、创建沙箱、执行命令、读写文件和释放资源。可选功能要以目标服务的 `goldenhoop profiles` 结果为准。详细检查步骤见[验证指南（英文）](development/verification.md)。
+发布前会使用上一个公开版本的 Rust 和 Python SDK 连接新服务，依次检查登录、创建沙箱、执行命令、读写文件和释放资源。可选功能要以目标服务的 `goldenhoop profiles` 结果为准。详细检查步骤见[验证指南](development/verification.zh-CN.md)。

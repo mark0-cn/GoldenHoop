@@ -1,0 +1,25 @@
+# 我该选哪种安装方式？
+
+[English](choose-runtime.md) · [启动安装向导](interactive-installation.zh-CN.md#start-installer)
+
+只有一台 Linux 服务器，想让程序运行命令或处理文件，可以从 **2 普通沙箱** 开始。有管理员提供的服务地址和令牌时，直接[连接已有服务](clients.zh-CN.md)。
+
+| 想在哪里运行任务？ | 向导中选择 | 要准备什么？ |
+| --- | --- | --- |
+| 一台普通服务器 | **2 普通沙箱** | Docker、Compose v2 和[已注册的 gVisor](single-host-installation.zh-CN.md#prerequisites)。这项无须 KVM。 |
+| 可以休眠的 Linux 桌面 | **1 可休眠桌面** | Linux x86-64 服务器、KVM、cgroup v2 和 systemd 254 或更高版本。装好后可[从 Windows 打开桌面](interactive-installation.zh-CN.md#windows)。 |
+| 已有 Kubernetes 集群 | **6 部署到已有 Kubernetes 集群** | 准备好[集群、执行节点、网络和存储](kubernetes-installation.zh-CN.md#prerequisites)。这一步需要 Kubernetes 已经在运行。 |
+| 在本机和已有集群上分别提供服务 | **7 单机 + Kubernetes 集群** | 分别满足单机和集群的要求。两套服务使用各自的地址、令牌和数据。 |
+| 断网的服务器 | 先选 **4 离线包**，再选部署方式 | 准备[同一版本的向导和离线包](interactive-installation.zh-CN.md#offline)，提前装好对应依赖。 |
+
+<a name="确认当前服务可用的运行时"></a>
+
+## 怎样知道当前服务支持什么？
+
+在自己的电脑上[配置命令行工具](clients.zh-CN.md#cli)，运行 `goldenhoop profiles`。每行的 `id` 是一个运行环境名称，创建沙箱时将它传给 `--profile`。
+
+- 找到 `availability` 为 `available` 的环境。若要使用的环境不可用，先看 `reason`，然后按[排查步骤](troubleshooting.zh-CN.md#runtime)处理。
+- 普通单机沙箱通常用 `local-gvisor`。服务器上使用 Firecracker 时，查找 `local-firecracker`。`local-runc-dev` 只适合本机可信代码的临时演示。
+- 集群可按节点配置提供 `kubernetes-gvisor`、`kubernetes-kata` 或 `kubernetes-firecracker`。前两种要[配置 RuntimeClass](kubernetes-installation.zh-CN.md#runtimeclass-for-gvisor-and-kata)，后一种要[注册 KVM 节点](kubernetes-installation.zh-CN.md#firecracker-kvm-node-pool)。
+
+要上传文件、挂载持久卷或恢复快照，请再查看[各环境支持的功能](runtime-capabilities.zh-CN.md)。

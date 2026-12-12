@@ -52,4 +52,4 @@
 
 - [存储耐久性测试](../../crates/store/tests/durability.rs)覆盖并发幂等、旧观察不能覆盖删除意图，以及终态和完成事件原子提交。本地可运行 `cargo test -p goldenhoop-store --test durability`。
 - [恢复执行的测试](../../crates/control/src/worker/restorations/tests.rs)和[快照测试](../../crates/control/src/worker/snapshots/tests.rs)分别模拟 worker 重启、确认回复丢失，以及采集前排空待办。这些是受控故障用例，与真实后端验收分开。
-- [HTTP 运行时合同](../../tests/api_contract.py)和[解释器上下文合同](../../tests/api_context_contract.py)会在真实沙箱中核对 worker 重启后的命令副作用，以及事件提交失败后解释器状态是否保留。按[验证指南（英文）](verification.md)选择对应的运行时测试环境。
+- [HTTP 运行时合同](../../tests/api_contract.py)和[解释器上下文合同](../../tests/api_context_contract.py)会在真实沙箱中核对 worker 重启后的命令副作用，以及事件提交失败后解释器状态是否保留。按[验证指南](verification.zh-CN.md)选择对应的运行时测试环境。

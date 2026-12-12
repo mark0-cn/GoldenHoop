@@ -1,0 +1,57 @@
+# 允许沙箱访问一个指定的服务
+
+[English](network-policy.md) · [连接已有服务](clients.zh-CN.md) · [手册首页](README.zh-CN.md)
+
+沙箱默认禁止出站访问。以下示例在测试沙箱上只申请访问一个 IPv4 地址的 TCP 443 端口。请在装有 `goldenhoop` 主机程序和 `jq` 的 Bash 终端操作，令牌应有目标沙箱的 `read` 和 `network` 权限。
+
+<a name="earlier-readiness-diagnosis"></a>
+<a name="deployment"></a>
+
+## 先确认服务器能应用策略
+
+运行 `goldenhoop profiles`，确认沙箱所在的运行环境显示 `available`，并且 `capabilities` 包含 `network_policy`。如果缺少这项能力，管理员需要为 worker 设置 `--network-config` 和 `--egress-controller-image`，完成网络检查后再创建测试沙箱。[服务器配置说明（英文）](network-policy.md#deployment)
+
+管理员启用网络策略以前创建的无网络沙箱不能直接添加规则。先保存工作成果，再使用已经支持网络策略的运行环境新建沙箱。
+
+<a name="api-and-clients"></a>
+
+## 保存原规则，再提交新规则
+
+在空目录执行。`revision` 是当前规则版本，从 0 开始。
+
+```bash
+read -rp 'Sandbox ID: ' sandbox
+goldenhoop network-policy "$sandbox" > original.json &&
+  jq '{sandbox_id, revision, policy}' original.json
+```
+
+**本次提交会替换整份用户策略。** 确认可以替换，再输入管理员批准的目标 IP。新策略默认拒绝其余出站连接。
+
+```bash
+read -rp 'Approved IPv4 address: ' ip
+jq -n --arg ip "$ip" '{default_action:"deny",
+  rules:[{destination:$ip, ports:[443], action:"allow"}]}' > policy.json
+revision=$(jq -er '.revision' original.json) &&
+  goldenhoop network-policy-set "$sandbox" --policy policy.json --expected-revision "$revision"
+```
+
+等返回结果中的 `operation.state` 为 `succeeded`，再用沙箱里的应用连接目标服务。读取策略显示的是你提交的配置，实际访问还要符合管理员和上级沙箱的规则。修改父沙箱时，相关子沙箱也会重新应用策略。
+
+<a name="application-and-hierarchy"></a>
+
+## 检查失败或恢复原规则
+
+- **等待超时**。用 `goldenhoop operation` 加上终端打印的操作 ID 查进度。重试时保留原文件、原版本号，在原命令后加 `--idempotency-key` 和终端打印的请求键。
+- **版本冲突**。重新读取当前策略，检查其他人刚刚修改了什么，再决定保留哪些规则。
+- **`invalid_state`**。等沙箱网络初始化完成。若收到 `unsupported_capability`，请重新检查创建沙箱时所用的运行环境。
+
+测试结束后重新查看规则。确认当前版本仍是刚才提交的版本，再用下面的命令恢复。
+
+```bash
+goldenhoop network-policy "$sandbox"
+read -rp 'Reviewed current revision: ' current
+jq -e '.policy' original.json > restore.json &&
+  goldenhoop network-policy-set "$sandbox" --policy restore.json --expected-revision "$current"
+```
+
+同样检查更新操作是否成功。需要在新建时指定策略，可给 `create` 或 `isolated-create` 添加 `--network-policy policy.json`。

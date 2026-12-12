@@ -58,4 +58,4 @@ GoldenHoop 让程序在独立的 Linux 环境里运行。你可以在网页上�
 
 ## 开发者文档
 
-[系统架构](design.zh-CN.md) · [OpenAPI 文件](../spec/domain.openapi.json) · [性能基准](performance.zh-CN.md) · [运行时能力表（英文）](runtime-capabilities.md) · [开发和发布流程](development/README.zh-CN.md) · [GitHub Releases](https://github.com/mark0-cn/GoldenHoop/releases)
+[系统架构](design.zh-CN.md) · [OpenAPI 文件](../spec/domain.openapi.json) · [性能基准](performance.zh-CN.md) · [运行时能力表](runtime-capabilities.zh-CN.md) · [开发和发布流程](development/README.zh-CN.md) · [GitHub Releases](https://github.com/mark0-cn/GoldenHoop/releases)

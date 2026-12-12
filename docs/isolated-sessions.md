@@ -1,5 +1,7 @@
 # Isolated child sandboxes
 
+[简体中文](isolated-sessions.zh-CN.md)
+
 Protocol, schema-5 allocation, worker reconciliation, public routes, Rust/Python clients and CLI bindings implement the isolated-session contract. The worker composes IsolatedSessions only after the mandatory runtime probe and a separate actual two-sandbox isolation gate pass. The native driver does not advertise host hierarchy support. Python code contexts retain separate interpreter state inside one source sandbox; an isolated session uses a separate child sandbox and the existing sandbox command/file/context interfaces. Current validation results and remaining release gates are recorded in progress.md.
 
 ## Allocation and inheritance
@@ -8,7 +10,7 @@ A parent reserves an additional `child_budget` at creation. Its own `resources` 
 
 For example, a parent with 1 CPU/1 GiB/256 tasks and a child reservation of 1 CPU/1 GiB/256 tasks charges 2 CPU/2 GiB/512 tasks. The parent keeps its original workload limits. One child can consume the reservation, or several children can share it within those bounds. The global live-sandbox count also includes children. Child creation is subject to both the reservation and live-object quota.
 
-The sum of actual workload limits in a tree cannot exceed its root's charged envelope. No live parent cgroup resize is required. A child allocation is reusable only after its runtime and descendants are confirmed removed. Failed provisioning and crash recovery use the same collection gate. The bounded initial hierarchy is at most four edges deep, with at most 64 historical direct children per parent and the existing global limit of 16 live/uncollected sandbox records.
+The sum of actual workload limits in a tree cannot exceed its root's charged envelope. No live parent cgroup resize is required. A child allocation is reusable only after its runtime and descendants are confirmed removed. Failed provisioning and crash recovery use the same collection gate. A tree can be at most four edges deep. Each parent can have at most 64 direct children over its lifetime. The [installation quota](operations.md#quota) defaults to 16 sandboxes, including any still awaiting cleanup.
 
 Children inherit their parent's runtime profile and default image. Profile substitution is refused. Each child has a fresh workspace, temporary tree, PID/IPC/network namespaces and agent endpoint; the trusted agent bundle can remain a shared read-only installation artifact. Workspace content is transferred explicitly through the file/artifact interfaces. Each child uses its own runtime cgroup and receives no parent/host API credentials or management sockets.
 

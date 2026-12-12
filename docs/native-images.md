@@ -1,5 +1,7 @@
 # Prepared images on the native profile
 
+[简体中文](native-images.zh-CN.md)
+
 The private Ready-image resolver/materializer is accepted at `a4587f9`: the
 actual default-runsc pipeline passes ten groups with Complete collection and
 329 verified inputs. [Raw archive](https://github.com/mark0-cn/GoldenHoop/blob/413c1f4de2c6ef609c2ba2b92ae51f5535237594/docs/evidence/m4-image-prepare-45990105658-archive.json).

@@ -1,5 +1,7 @@
 # Kubernetes Pod reservation
 
+[简体中文](kubernetes-reservation.zh-CN.md)
+
 The internal `goldenhoop-kubernetes` crate implements one reconciliation
 of a namespaced `PodAllocation`. Install the CRD from `allocation_crd()`
 with its immutable intent and status subresource. The controller config
