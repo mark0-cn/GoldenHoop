@@ -126,11 +126,15 @@ def edit(action, text):
 APPLICATIONS = {
     "mousepad": ("/usr/bin/mousepad", "--disable-server"),
     "xterm": ("/usr/bin/xterm",),
+    "chromium": ("/usr/bin/chromium", "--no-first-run", "--disable-background-networking",
+                 "--disable-dev-shm-usage", "--disable-gpu", "about:blank"),
+    "firefox": ("/usr/bin/firefox-esr", "--no-remote", "about:blank"),
 }
+SCREENS = ("1024x768", "1280x720", "1600x900")
 KEY = re.compile(r"[a-zA-Z0-9]|F(?:[1-9]|1[0-2])|Return|Escape|Tab|BackSpace|Delete|Insert|Home|End|Left|Right|Up|Down|Page_Up|Page_Down|space")
 
 
-def take_screenshot():
+def take_screenshot(region):
     import gi
     gi.require_version("Gdk", "3.0")
     from gi.repository import Gdk
@@ -139,9 +143,12 @@ def take_screenshot():
     if root is None:
         raise RuntimeError("no X11 root window")
     width, height = root.get_width(), root.get_height()
-    if (width, height) != (1024, 768):
+    if f"{width}x{height}" not in SCREENS:
         raise RuntimeError("unexpected desktop geometry")
-    pixels = Gdk.pixbuf_get_from_window(root, 0, 0, width, height)
+    x, y, w, h = region or (0, 0, width, height)
+    if min(x, y) < 0 or min(w, h) < 1 or x + w > width or y + h > height:
+        raise ValueError("capture rectangle outside active display")
+    pixels = Gdk.pixbuf_get_from_window(root, x, y, w, h)
     if pixels is None:
         raise RuntimeError("cannot read X11 framebuffer")
     ok, png = pixels.save_to_bufferv("png", [], [])
@@ -159,16 +166,43 @@ def send_input(args):
                 or not KEY.fullmatch(keys[-1])):
             raise ValueError("invalid key combination")
         output("xdotool", "key", "--clearmodifiers", "+".join([*mods, keys[-1]]))
-    elif args.action == "type":
+    elif args.action in ("type", "write"):
+        controls = "\n\t" if args.action == "write" else ""
         if (not 0 < len(args.text.encode("utf-8")) <= 1024 or
-                any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in args.text)):
-            raise ValueError("expected a single line of up to 1024 UTF-8 bytes")
-        subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "1", "--", args.text],
-                       check=True, timeout=10)
+                any((ord(c) < 32 and c not in controls) or 127 <= ord(c) <= 159 for c in args.text)):
+            raise ValueError("invalid text or more than 1024 UTF-8 bytes")
+        # xdotool type silently drops line breaks on Xfce. Send those positions
+        # as key presses, keeping all literal text out of the shell.
+        end = time.monotonic() + 10
+        for chunk in re.findall(r"[^\n\t]+|[\n\t]+", args.text):
+            if chunk[0] in "\n\t":
+                keys = ["Return" if c == "\n" else "Tab" for c in chunk]
+                cmd = ["xdotool", "key", "--clearmodifiers", "--delay", "1", *keys]
+            else:
+                cmd = ["xdotool", "type", "--clearmodifiers", "--delay", "1", "--", chunk]
+            subprocess.run(cmd, check=True, timeout=max(.001, end - time.monotonic()))
+    elif args.action == "scroll":
+        if not 1 <= abs(args.steps) <= 100:
+            raise ValueError("expected 1 to 100 wheel steps")
+        output("xdotool", "click", "--repeat", str(abs(args.steps)), "--delay", "25",
+               "4" if args.steps > 0 else "5")
     else:
-        if not (0 <= args.x < 1024 and 0 <= args.y < 768):
-            raise ValueError("click lies outside the 1024 by 768 desktop")
-        output("xdotool", "mousemove", str(args.x), str(args.y), "click", str(args.button))
+        width, height = map(int, output("xdotool", "getdisplaygeometry").split())
+        points = [(args.x, args.y)]
+        if args.action == "drag":
+            points.append((args.end_x, args.end_y))
+        if any(not (0 <= x < width and 0 <= y < height) for x, y in points):
+            raise ValueError("pointer outside active display")
+        output("xdotool", "mousemove", str(args.x), str(args.y))
+        if args.action == "drag":
+            try:
+                output("xdotool", "mousedown", "1", "sleep", "0.1",
+                       "mousemove", str(args.end_x), str(args.end_y), "sleep", "0.1")
+            finally:
+                output("xdotool", "mouseup", "1")
+        elif args.action != "move":
+            output("xdotool", "click", "--repeat", "2" if args.action == "double" else "1",
+                   "--delay", "90", str(args.button))
 
 
 def request_application(name):
@@ -213,7 +247,7 @@ def service_application(listener, apps, log):
             return
 
 
-def serve():
+def serve(size):
     SESSION.mkdir(mode=0o700)
     processes = []
     apps = {}
@@ -243,7 +277,7 @@ def serve():
             output("xauth", "-f", str(auth), "add", DISPLAY, ".", secrets.token_hex(16))
             launch("dbus-daemon", "--session", "--nofork", "--nopidfile",
                    "--address=" + os.environ["DBUS_SESSION_BUS_ADDRESS"])
-            launch("Xvfb", DISPLAY, "-screen", "0", "1024x768x24", "-nolisten", "tcp",
+            launch("Xvfb", DISPLAY, "-screen", "0", size + "x24", "-nolisten", "tcp",
                    "-noreset", "-auth", str(auth), "-extension", "MIT-SHM")
             wait_for(lambda: output("xdpyinfo", "-display", DISPLAY))
             launch("xfwm4", "--compositor=off")
@@ -290,18 +324,26 @@ def wm_ready():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="action", required=True)
-    for name in ("serve", "observe", "stop"):
+    modes.add_parser("serve").add_argument("--size", choices=SCREENS, default=SCREENS[0])
+    for name in ("observe", "stop"):
         modes.add_parser(name)
     for name in ("seed", "append"):
         modes.add_parser(name).add_argument("text")
-    modes.add_parser("screenshot")
+    modes.add_parser("screenshot").add_argument("--region", nargs=4, type=int)
     modes.add_parser("launch").add_argument("app", choices=sorted(APPLICATIONS))
     modes.add_parser("key").add_argument("chord")
-    modes.add_parser("type").add_argument("text")
-    click = modes.add_parser("click")
-    click.add_argument("x", type=int)
-    click.add_argument("y", type=int)
-    click.add_argument("button", type=int, choices=(1, 2, 3))
+    for name in ("type", "write"):
+        modes.add_parser(name).add_argument("text")
+    modes.add_parser("scroll").add_argument("steps", type=int)
+    for name in ("click", "double", "move", "drag"):
+        pointer = modes.add_parser(name)
+        pointer.add_argument("x", type=int)
+        pointer.add_argument("y", type=int)
+        if name == "drag":
+            pointer.add_argument("end_x", type=int)
+            pointer.add_argument("end_y", type=int)
+        elif name != "move":
+            pointer.add_argument("button", type=int, choices=(1, 2, 3))
     args = parser.parse_args()
     if os.getuid() != 1000 or os.geteuid() != 1000:
         parser.error("run as the guest workload user (UID 1000)")
@@ -310,12 +352,12 @@ def main():
                       XAUTHORITY=str(SESSION / "Xauthority"), GSETTINGS_BACKEND="memory",
                       DBUS_SESSION_BUS_ADDRESS=f"unix:path={SESSION}/bus", LANG="C.UTF-8")
     if args.action == "serve":
-        serve()
+        serve(args.size)
     elif args.action == "screenshot":
-        take_screenshot()
+        take_screenshot(args.region)
     elif args.action == "launch":
         request_application(args.app)
-    elif args.action in {"key", "type", "click"}:
+    elif args.action in {"key", "type", "write", "click", "double", "move", "drag", "scroll"}:
         send_input(args)
     elif args.action == "stop":
         (SESSION / "stop").touch(exist_ok=False)

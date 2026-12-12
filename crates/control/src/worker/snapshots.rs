@@ -54,6 +54,17 @@ impl Worker {
         intent: &CreateSnapshot,
         key: &str,
     ) -> Result<SnapshotCreated, ApiError> {
+        self.admit_snapshot_after_activity(source, intent, key, None)
+            .await
+    }
+
+    pub(super) async fn admit_snapshot_after_activity(
+        &self,
+        source: Uuid,
+        intent: &CreateSnapshot,
+        key: &str,
+        idle: Option<(Uuid, Duration)>,
+    ) -> Result<SnapshotCreated, ApiError> {
         if let Some(previous) = self
             .store
             .prior_snapshot_request(source, intent, key)
@@ -62,6 +73,14 @@ impl Worker {
             return Ok(previous);
         }
         let _guard = self.lock(source).await.lock_owned().await;
+        if let Some((_, seconds)) = idle
+            && !self.desktop_streams.idle(source, seconds)
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "desktop has a recent viewer",
+            ));
+        }
         if let Some(previous) = self
             .store
             .prior_snapshot_request(source, intent, key)
@@ -130,7 +149,7 @@ impl Worker {
             SnapshotKind::Volumes => {}
         }
         self.store
-            .create_snapshot(profile, source, intent, key)
+            .create_snapshot_if_idle(profile, source, intent, key, idle.map(|(last, _)| last))
             .await
     }
 

@@ -1,24 +1,13 @@
+import { binding, check, provision, state, until, uuid } from "./provision.js";
 const byId = id => document.getElementById(id);
 const workspace = byId("workspace"), token = byId("token"), viewer = byId("viewer"), status = byId("status");
 const root = new URL("../", location.href);
-const idPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const keyName = "goldenhoop.desktop.pending-create";
 const workspaceName = "goldenhoop.desktop.workspace";
 const labels = {active:"可连接", hibernating:"正在休眠", hibernated:"已休眠", resuming:"正在恢复",
                 failed:"失败", unavailable:"暂不可用", discarding:"正在回收", discarded:"已回收"};
-const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-function check(ok, message) { if (!ok) throw new Error(message); }
-function uuid(v) {
-  check(typeof v === "string" && idPattern.test(v) && v !== "00000000-0000-0000-0000-000000000000", "工作区或操作 ID 无效。");
-  return v;
-}
 function forgetLink() { viewer.hidden = true; viewer.removeAttribute("href"); }
 function remember(id) { workspace.value = uuid(id); sessionStorage.setItem(workspaceName, id); }
-function binding(b, id) {
-  check(b?.workspace_id === id && uuid(b.sandbox_id) && Number.isSafeInteger(b.generation) && b.generation >= 1
-        && ((b.generation === 1) === (id === b.sandbox_id)), "服务返回的工作区身份不匹配。");
-  return b;
-}
 function session(secret) {
   check(/^[\x21-\x7e]+$/.test(secret), "请输入本实例的 API 令牌。");
   return async function request(path, {method="GET", body, key}={}) {
@@ -39,62 +28,13 @@ function session(secret) {
     return data;
   };
 }
-async function until(observe) {
-  const end = performance.now() + 120000;
-  do {
-    const result = await observe();
-    if (result) return result;
-    await delay(750);
-  } while (performance.now() < end);
-  throw new Error("等待超时。已提交的操作可能仍在执行，请用同一工作区 ID 查看状态。");
-}
-const statePath = id => "v1/workspaces/" + id + "/desktop-state";
-function state(request, id) { return request(statePath(id)).then(value => binding(value, id)); }
 function describe(s) { return "工作区 " + s.workspace_id + " · 第 " + s.generation + " 代 · " + (labels[s.phase] || "未知状态"); }
-async function create(request) {
-  // A lost create response must not allocate a second VM on the next click.
-  const key = sessionStorage.getItem(keyName) || crypto.randomUUID();
-  sessionStorage.setItem(keyName, key);
-  const {image} = await request("desktop/defaults.json");
-  check(/^sha256:[0-9a-f]{64}$/.test(image), "实例没有配置已验证的桌面镜像。");
-  const created = await request("v1/sandboxes", {method:"POST",key,body:{profile:"local-firecracker",image,
-    ttl_seconds:1200,resources:{cpu_millis:1000,memory_bytes:536870912,pids:256},
-    required_capabilities:["commands","files","memory_snapshot","network_isolation"]}});
-  const id = uuid(created.sandbox.id), op = uuid(created.operation.id);
-  check(created.operation.resource_id === id && created.sandbox.profile === "local-firecracker" && created.sandbox.image === image,
-        "新建沙箱的身份或镜像不匹配。"); remember(id);
-  status.textContent = "正在启动工作区 " + id;
-  await until(async () => {
-    const o = await request("v1/operations/" + op);
-    check(o.id === op && o.resource_id === id, "创建操作身份不匹配。");
-    if (o.state === "succeeded") return true;
-    check(["running","pending"].includes(o.state), "创建操作未成功；请保留工作区 ID 检查实例。");
-  });
-  // If enrollment succeeded just before the previous response was lost, use its
-  // current generation (including a hibernated one) without starting the guest again.
-  try {
-    const s = await state(request, id);
-    sessionStorage.removeItem(keyName);
-    return describe(s);
-  } catch (error) { if (error.status !== 404 || error.code !== "not_found") throw error; }
-  const execution = await request("v1/sandboxes/" + id + "/commands", {method:"POST", key:"desktop-start-" + id,
-    body:{argv:["/usr/local/bin/goldenhoop-desktop","serve"],timeout_seconds:1140,max_output_bytes:16384}});
-  const eid = uuid(execution.id); check(execution.sandbox_id === id,"桌面服务与沙箱不匹配。");
-  await until(async () => {
-    const e = await request("v1/executions/" + eid);
-    check(e.id === eid && e.sandbox_id === id, "桌面进程身份不匹配。");
-    check(["pending","running"].includes(e.state), "桌面服务已停止；请检查沙箱执行记录。");
-    if (e.state === "pending") return false;
-    try {
-      const b = binding(await request("v1/sandboxes/" + id + "/desktop", {method:"POST"}), id);
-      check(b.generation === 1 && b.transport === "novnc", "初次桌面绑定无效。"); return b;
-    } catch (error) { if (error.status !== 503 || error.code !== "backend_unavailable" || !error.retryable) throw error; }
-  });
-  sessionStorage.removeItem(keyName); return describe(await state(request,id));
-}
 async function perform(action) {
   const secret = token.value.trim(), request = session(secret);
-  if (action === "create") return create(request);
+  if (action === "create") {
+    const progress = text => { status.textContent = text; };
+    return describe(await provision(request, {keyName, remember, progress}));
+  }
   const id = uuid(workspace.value.trim()), before = await state(request,id); remember(id);
   if (action === "state") return describe(before);
   const path = "v1/workspaces/" + id + "/desktop/" + before.generation;

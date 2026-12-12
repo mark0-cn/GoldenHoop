@@ -35,6 +35,8 @@ def exercise(channel):
             self.wfile.write(body)
         def do_GET(self):
             f = self.path.removeprefix("/desktop/")
+            if self.path == "/desktop/provision.js":
+                return self.reply((assets / "desktop_provision.js").read_bytes(), mime="application/javascript")
             if self.path.startswith("/desktop/") and f in static:
                 ext, mime = static[f]
                 return self.reply((assets / ("desktop_portal." + ext)).read_bytes(), mime=mime)

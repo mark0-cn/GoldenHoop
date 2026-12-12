@@ -1,13 +1,47 @@
 import unittest
 from functools import partial
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import UUID, uuid4
 
 import httpx
-from goldenhoop import ApiError, AsyncClient, Client, ProtocolError, desktop_socket_path
+from goldenhoop import ApiError, AsyncClient, Client, Desktop, ProtocolError, desktop_socket_path
 
 
 class WorkspaceDesktopTests(unittest.IsolatedAsyncioTestCase):
+    def test_handle_wakes_once_and_refuses_input_after_a_second_restore(self):
+        client = Mock(spec=Client)
+        wid = str(uuid4())
+        asleep = dict(workspace_id=wid, sandbox_id=wid, generation=1, phase="hibernated")
+        active = dict(workspace_id=wid, sandbox_id=str(uuid4()), generation=2, phase="active")
+        client.workspace_desktop_state.side_effect = [asleep, asleep, active]
+        client.resume_workspace.return_value = asleep | {"phase": "resuming"}
+        client.workspace_desktop.return_value = active
+        with patch("goldenhoop.desktop.time.sleep"), Desktop.connect(wid, client=client, auto_resume=True) as desktop:
+            desktop.press("Enter", key="once")
+            client.desktop_key.assert_called_once_with(active, "Return", "once")
+            client.workspace_desktop.return_value = active | {"generation": 3, "sandbox_id": str(uuid4())}
+            with self.assertRaises(ProtocolError):
+                desktop.type("wrong target")
+        client.desktop_write.assert_not_called()
+        client.resume_workspace.assert_called_once_with(wid, 1)
+        client.close.assert_not_called()
+
+    def test_screen_and_auto_policy_are_part_of_creation_identity(self):
+        from goldenhoop import _desktop, _desktop_actions
+        defaults = {"image": "sha256:" + "a" * 64}
+        self.assertEqual(_desktop.sandbox_request(defaults).metadata, {})
+        changed = _desktop.sandbox_request(defaults, "1280x720", 300, 86400)
+        self.assertEqual(changed.metadata, {"desktop.size": "1280x720", "desktop.policy": "v1",
+                                           "desktop.idle_seconds": "300", "desktop.retention_seconds": "86400"})
+        self.assertEqual(_desktop_actions.frame_args((10, 20, 40, 50)),
+                         ["screenshot", "--region", "10", "20", "40", "50"])
+        with self.assertRaises(ProtocolError):
+            _desktop.sandbox_request(defaults, retention_seconds=1)
+        with self.assertRaises(ProtocolError):
+            _desktop_actions.pointer_args("drag", 19, 500, 1600, 3)
+        with self.assertRaises(ProtocolError):
+            _desktop_actions.display_args("0x0")
+
     async def test_create_recovers_hibernated_workspace_without_another_service(self):
         sid, op = str(uuid4()), str(uuid4())
         image = "sha256:" + "d" * 64
@@ -229,6 +263,10 @@ class WorkspaceDesktopTests(unittest.IsolatedAsyncioTestCase):
                     ("desktop_click", (1023, 767, 3), ["click", "1023", "767", "3"]),
                     ("desktop_key", ("ctrl+End",), ["key", "ctrl+End"]),
                     ("desktop_launch", ("xterm",), ["launch", "xterm"]),
+                    ("desktop_launch", ("chromium",), ["launch", "chromium"]),
+                    ("desktop_launch", ("firefox",), ["launch", "firefox"]),
+                    ("desktop_write", ("a\nb",), ["write", "--", "a\nb"]),
+                    ("desktop_scroll", (-3,), ["scroll", "-3"]),
                 ]:
                     await invoke(name, desktop, *args, "action-key")
                     target, cmd, key = c.run.call_args.args

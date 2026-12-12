@@ -234,6 +234,7 @@ impl Store {
             return Ok(());
         }
         stop_idle(&mut tx, id, Some(claim_deadline(now, &pool.spec))).await?;
+        let target = target_inventory(&mut tx, id, &pool.spec, now).await?;
         let live: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sandbox_pool_slots p JOIN sandboxes s ON s.id=p.sandbox_id
              WHERE p.pool_id=$1 AND p.claimed_at IS NULL AND s.cleanup<>'complete'",
@@ -243,7 +244,7 @@ impl Store {
         .await
         .map_err(db)?;
         let mut error = native_validation.err();
-        if error.is_none() && live < i64::from(pool.spec.idle_replicas) {
+        if error.is_none() && live < target {
             let request = &pool.spec.template;
             match check_quota(&mut tx, &request.resources).await {
                 Ok(()) => {
@@ -329,7 +330,68 @@ impl Store {
     }
 }
 
+fn minimum_idle(spec: &CreateSandboxPool) -> Result<u32, ApiError> {
+    match spec.template.metadata.get("goldenhoop.pool.min_idle") {
+        None => Ok(spec.idle_replicas),
+        Some(value) => value
+            .parse::<u32>()
+            .ok()
+            .filter(|v| (1..=spec.idle_replicas).contains(v))
+            .ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::InvalidRequest,
+                    "min_idle must be between 1 and idle_replicas",
+                )
+            }),
+    }
+}
+
+/// One extra standby per claim in the last minute, up to the approved ceiling.
+/// Scale down only unclaimed slots. Pending cleanup continues to occupy quota.
+async fn target_inventory(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    spec: &CreateSandboxPool,
+    now: DateTime<Utc>,
+) -> Result<i64, ApiError> {
+    let ceiling = i64::from(spec.idle_replicas);
+    let minimum = i64::from(minimum_idle(spec)?);
+    if minimum == ceiling {
+        return Ok(ceiling);
+    }
+    let claims: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sandbox_pool_slots WHERE pool_id=$1 AND claimed_at >= $2",
+    )
+    .bind(id.to_string())
+    .bind(encode(&(now - chrono::Duration::seconds(60)))?)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    let target = ceiling.min(minimum + claims);
+    let live: Vec<String> = sqlx::query_scalar(
+        "SELECT p.sandbox_id FROM sandbox_pool_slots p JOIN sandboxes s ON s.id=p.sandbox_id
+         WHERE p.pool_id=$1 AND p.claimed_at IS NULL AND s.desired='running'
+           AND s.cleanup='pending' ORDER BY p.expires_at_ms DESC, p.sandbox_id",
+    )
+    .bind(id.to_string())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    for sandbox in live.into_iter().skip(target as usize) {
+        Store::set_desired_tx(
+            tx,
+            uuid(&sandbox)?,
+            DesiredState::Terminated,
+            "warm-slot-retirement",
+            None,
+        )
+        .await?;
+    }
+    Ok(target)
+}
+
 fn validate_pool(profile: &RuntimeProfile, spec: &CreateSandboxPool) -> Result<(), ApiError> {
+    minimum_idle(spec)?;
     require_capability(profile, Capability::WarmPool)?;
     if spec.template.gpu_count.is_some() {
         return Err(ApiError::new(

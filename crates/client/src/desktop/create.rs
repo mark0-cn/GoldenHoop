@@ -11,6 +11,44 @@ impl Client {
     /// same key returns the current workspace without starting a second display.
     /// Timeouts leave the sandbox in place. Use its ID to inspect or stop it.
     pub async fn create_workspace_desktop(&self, key: &str) -> Result<DesktopLifecycleState> {
+        self.create_desktop_with_size(key, DesktopSize::default())
+            .await
+    }
+
+    /// Enroll a desktop with a fixed resolution. Keep the same key and size on retry.
+    pub async fn create_desktop_with_size(
+        &self,
+        key: &str,
+        size: DesktopSize,
+    ) -> Result<DesktopLifecycleState> {
+        self.create_desktop_with_options(
+            key,
+            DesktopOptions {
+                size,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    /// Set idle and checkpoint retention policies for this and subsequent generations.
+    pub async fn create_desktop_with_options(
+        &self,
+        key: &str,
+        options: DesktopOptions,
+    ) -> Result<DesktopLifecycleState> {
+        let DesktopOptions {
+            size,
+            idle_seconds,
+            retention_seconds,
+        } = options;
+        if idle_seconds.is_some_and(|v| !(30..1200).contains(&v))
+            || retention_seconds.is_some_and(|v| v < 3600)
+        {
+            return Err(Error::Protocol(
+                "invalid desktop idle or retention interval",
+            ));
+        }
         let Defaults { image } = self.get("desktop/defaults.json").await?;
         if !image.strip_prefix("sha256:").is_some_and(|s| {
             s.len() == 64
@@ -23,6 +61,19 @@ impl Client {
         }
         let mut spec = CreateSandbox::new("local-firecracker", image);
         spec.ttl_seconds = 1200;
+        if size != DesktopSize::default() {
+            spec.metadata
+                .insert("desktop.size".into(), size.arguments()[2].into());
+        }
+        for (name, value) in [
+            ("desktop.idle_seconds", idle_seconds),
+            ("desktop.retention_seconds", retention_seconds),
+        ] {
+            if let Some(seconds) = value {
+                spec.metadata.insert("desktop.policy".into(), "v1".into());
+                spec.metadata.insert(name.into(), seconds.to_string());
+            }
+        }
         spec.resources.memory_bytes = 512 * 1024 * 1024;
         spec.required_capabilities = [
             Capability::Commands,
@@ -47,7 +98,7 @@ impl Client {
             other => return other,
         }
         let service = self
-            .start_desktop_service(sid, 1140, &format!("desktop-start-{sid}"))
+            .start_sized_desktop_service(sid, 1140, &format!("desktop-start-{sid}"), size)
             .await?;
         let observe = async {
             loop {

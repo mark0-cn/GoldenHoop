@@ -217,6 +217,68 @@
         }
       }
     },
+    "/v1/host-resources": {
+      "get": {
+        "tags": [
+          "console"
+        ],
+        "summary": "Read capacity visible to the API process",
+        "operationId": "getHostResources",
+        "responses": {
+          "200": {
+            "description": "Available system observations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostResources"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/nodes": {
+      "get": {
+        "tags": [
+          "nodes"
+        ],
+        "summary": "Read reported node status and allocatable resources when configured",
+        "operationId": "listClusterNodes",
+        "responses": {
+          "200": {
+            "description": "Sanitized observations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Access denied or cluster unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/operations/{id}": {
       "get": {
         "tags": [],
@@ -675,6 +737,60 @@
           },
           "default": {
             "description": "Request rejected or a backend is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces": {
+      "get": {
+        "tags": [
+          "desktop_lifecycle"
+        ],
+        "summary": "List desktop workspaces, including hibernated generations",
+        "operationId": "listDesktopWorkspaces",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Previous page cursor",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1 to 100",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current desktop states",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesktopPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unavailable or denied",
             "content": {
               "application/json": {
                 "schema": {
@@ -2035,6 +2151,28 @@
           }
         }
       },
+      "DesktopPage": {
+        "type": "object",
+        "description": "Current workspace generations in ascending workspace ID order.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DesktopLifecycleState"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
       "DesktopPhase": {
         "type": "string",
         "enum": [
@@ -2268,6 +2406,50 @@
           }
         }
       },
+      "HostResources": {
+        "type": "object",
+        "properties": {
+          "available_disk_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "available_memory_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "disk_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "logical_cpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "memory_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "IsolatedSessionCreated": {
         "type": "object",
         "description": "Use `sandbox.id` with the regular sandbox APIs to operate on the child; `scope` records its\nparent and resource reservation.",
@@ -2392,6 +2574,74 @@
           }
         },
         "additionalProperties": false
+      },
+      "Node": {
+        "type": "object",
+        "required": [
+          "name",
+          "ready",
+          "cordoned",
+          "handlers"
+        ],
+        "properties": {
+          "cordoned": {
+            "type": "boolean"
+          },
+          "cpu": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gpus": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "handlers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "kvm": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "memory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "ready": {
+            "type": "boolean"
+          }
+        }
+      },
+      "NodeList": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "items"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Node"
+            }
+          }
+        }
       },
       "Operation": {
         "type": "object",

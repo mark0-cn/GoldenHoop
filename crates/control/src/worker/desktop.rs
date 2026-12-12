@@ -15,7 +15,10 @@ pub(super) const PATH: &str = "/internal/desktops/{workspace}/{generation}/{sand
 
 /// Per-worker rather than process-global: a worker cannot open or drain another owner's sessions.
 #[derive(Clone, Default)]
-pub(super) struct DesktopStreams(Arc<std::sync::Mutex<HashMap<Uuid, watch::Sender<bool>>>>);
+pub(super) struct DesktopStreams(
+    Arc<std::sync::Mutex<HashMap<Uuid, watch::Sender<bool>>>>,
+    Arc<std::sync::Mutex<HashMap<Uuid, Instant>>>,
+);
 
 struct Lease {
     active: DesktopStreams,
@@ -25,10 +28,25 @@ struct Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         let mut streams = self.active.0.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let mut closed = self.active.1.lock().unwrap_or_else(|e| e.into_inner());
+        closed.retain(|_, at| now.duration_since(*at) < Duration::from_secs(86400));
+        closed.insert(self.id, now);
         streams.remove(&self.id);
     }
 }
 impl DesktopStreams {
+    pub(super) fn idle(&self, id: Uuid, window: Duration) -> bool {
+        let active = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        !active.contains_key(&id)
+            && self
+                .1
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&id)
+                .is_none_or(|closed| closed.elapsed() >= window)
+    }
+
     fn reserve(&self, id: Uuid) -> Result<Lease, ApiError> {
         let mut active = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if active.contains_key(&id) {
@@ -265,6 +283,7 @@ mod tests {
         let streams = DesktopStreams::default();
         let id = Uuid::new_v4();
         let mut lease = streams.reserve(id).unwrap();
+        assert!(!streams.idle(id, Duration::ZERO));
         assert!(streams.reserve(id).is_err());
         let other = streams.clone();
         let drain = tokio::spawn(async move { other.drain(id).await });
@@ -272,6 +291,7 @@ mod tests {
         assert!(!drain.is_finished());
         drop(lease);
         drain.await.unwrap().unwrap();
+        assert!(!streams.idle(id, Duration::from_secs(30)));
         assert!(streams.reserve(id).is_ok());
     }
 }

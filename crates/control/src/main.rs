@@ -157,6 +157,9 @@ enum Role {
         systemd_credential: Option<String>,
     },
     Worker {
+        /// Wait for the current PostgreSQL worker to release its advisory lock.
+        #[arg(long)]
+        standby: bool,
         #[arg(long, value_enum, default_value = "docker")]
         runtime: RuntimeSelection,
         #[arg(long, env = "GOLDENHOOP_FIRECRACKER_CONFIG")]
@@ -267,6 +270,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(image) = desktop_image {
                 router = router.merge(api::desktop_portal_routes(&image)?);
             }
+            if let Some(dir) = std::env::var_os("GOLDENHOOP_POD_READY_DIR") {
+                if !metadata.is_postgres() {
+                    return Err("pod-local ownership requires PostgreSQL".into());
+                }
+                router = router.layer(axum::middleware::from_fn_with_state(
+                    (store.clone(), PathBuf::from(dir).join("active-worker")),
+                    metadata::require_local_worker,
+                ));
+            }
             drop(token);
             readiness.publish()?;
             println!(
@@ -282,6 +294,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             result?;
         }
         Role::Worker {
+            standby,
             runtime,
             firecracker_config,
             kubernetes_config,
@@ -311,7 +324,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if metadata.is_postgres() && native {
                 return Err("local Firecracker image coordination requires SQLite metadata".into());
             }
-            let (store, lock) = metadata.open_worker().await?;
+            let local_owner = std::env::var_os("GOLDENHOOP_POD_READY_DIR").map(PathBuf::from);
+            if (standby || local_owner.is_some())
+                && (kubernetes_config.is_none() || !metadata.is_postgres())
+            {
+                return Err("standby requires Kubernetes and PostgreSQL".into());
+            }
+            if let Some(dir) = &local_owner {
+                let path = dir.join("active-worker");
+                if let Err(error) = std::fs::remove_file(&path)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    return Err(error.into());
+                }
+            }
+            let (store, lock) = metadata.open_worker_when_available(standby).await?;
             let artifacts = (*artifacts).connect(&metadata, store.installation_id())?;
             let network_options = network_config
                 .map(
@@ -364,11 +391,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .await?;
             let router = worker.router()?;
+            if let Some(dir) = &local_owner {
+                store.check_worker_ownership().await?;
+                let temp = dir.join(format!("worker-{}", worker.registration_id()));
+                std::fs::write(&temp, worker.registration_id().to_string())?;
+                std::fs::rename(temp, dir.join("active-worker"))?;
+            }
             readiness.publish()?;
             let (shutdown, receive) = tokio::sync::watch::channel(false);
             let reconcile = tokio::spawn(worker.clone().run(receive.clone()));
             let heartbeat = tokio::spawn(worker.clone().heartbeat(receive.clone()));
             let sweep = tokio::spawn(worker.clone().sweep_artifacts(receive.clone()));
+            let desktops = tokio::spawn(worker.clone().sweep_desktops(receive.clone()));
             let expire = tokio::spawn(worker.expire(receive));
             println!(
                 "{}",
@@ -397,7 +431,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 serving.await
             };
             let _ = shutdown.send(true);
-            let _ = tokio::join!(reconcile, heartbeat, expire, sweep);
+            if let Some(dir) = &local_owner {
+                let _ = std::fs::remove_file(dir.join("active-worker"));
+            }
+            let _ = tokio::join!(reconcile, heartbeat, expire, sweep, desktops);
             store.close().await;
             result?;
             drop(lock);

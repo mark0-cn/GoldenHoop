@@ -3,6 +3,7 @@ mod contexts;
 mod credential_probe;
 mod credentials;
 mod desktop;
+mod desktop_policy;
 mod driver;
 mod executions;
 mod lifecycle;
@@ -352,6 +353,12 @@ impl Worker {
             owned.store.register_worker(&owned.registration).await?;
         }
         Ok(worker)
+    }
+
+    /// Identify this process incarnation to its co-located API. The worker token
+    /// and private endpoint must stay in the registration store.
+    pub fn registration_id(&self) -> Uuid {
+        self.registration.id
     }
 
     pub fn router(self: &Arc<Self>) -> Result<Router, ApiError> {

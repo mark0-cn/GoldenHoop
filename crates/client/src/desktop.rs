@@ -1,6 +1,36 @@
 use super::*;
 mod actions;
 mod create;
+mod handle;
+pub use handle::Desktop;
+
+/// Optional automatic policies for a new workspace. Retention permanently
+/// removes a hibernated checkpoint after the requested time. Both default off.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DesktopOptions {
+    pub size: DesktopSize,
+    pub idle_seconds: Option<u32>,
+    pub retention_seconds: Option<u32>,
+}
+
+/// Display size selected when starting the guest X server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DesktopSize {
+    #[default]
+    X1024x768,
+    X1280x720,
+    X1600x900,
+}
+
+impl DesktopSize {
+    fn arguments(self) -> &'static [&'static str] {
+        match self {
+            Self::X1024x768 => &["serve"],
+            Self::X1280x720 => &["serve", "--size", "1280x720"],
+            Self::X1600x900 => &["serve", "--size", "1600x900"],
+        }
+    }
+}
 
 /// A single-use browser link for this desktop generation. Pass it directly to
 /// your browser; the fragment contains a short-lived secret. Debug omits the URL.
@@ -19,6 +49,15 @@ impl std::fmt::Debug for DesktopViewerLink {
 }
 
 impl Client {
+    /// Page through enrolled desktop anchors. Requires installation-wide read access.
+    pub async fn desktops(&self, after: Option<Uuid>) -> Result<DesktopPage> {
+        let mut path = String::from("v1/workspaces");
+        if let Some(cursor) = after {
+            path.push_str(&format!("?after={cursor}"));
+        }
+        self.get(&path).await
+    }
+
     /// Verify that `desktop` is still current and request a fresh one-time link.
     /// Requires Read and Execute for the workspace and its active sandbox. The
     /// viewer URL is always built from this client's endpoint and path prefix.

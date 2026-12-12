@@ -34,6 +34,11 @@ before replacement. Check `allocation.sandbox.expires_at` in the claim
 response for the exact deadline. Standbys, including ones still being
 collected, count against installation quota.
 
+For demand-based sizing, set `template.metadata["goldenhoop.pool.min_idle"]`
+to a decimal string from 1 through `idle_replicas`. The worker adds one
+standby per claim in the preceding 60 seconds up to `idle_replicas` and
+retires the oldest excess unclaimed slots first. Omit the key for fixed sizing.
+
 Use the installation-wide Read or Write grant for these endpoints:
 
 | Method and path | Result |
