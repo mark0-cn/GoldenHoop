@@ -4,6 +4,13 @@
 
 ## Follow a credentialed request
 
+The native desktop has a separate opt-in path. The worker reads administrator grants from
+`GOLDENHOOP_DESKTOP_NETWORK` and opens generation-fenced GHP1 channels over vsock.
+The guest shares one loopback SOCKS listener while channels are attached. The worker
+matches the requested host and port against pinned endpoints and rechecks ownership.
+Removing a grant drops live channels. The snapshot barrier closes them before freeze.
+See [Agent workspaces](../agent-workspaces.md) for configuration.
+
 Consider a protected **Docker** sandbox allowed to call an HTTPS reports service. A network rule can make that service reachable. A credential binding can authorize adding a header to a particular request. These are separate decisions: adding a binding alone cannot grant connectivity. This path requires the installed profile to advertise the relevant capabilities; it is not the default network of every sandbox.
 
 [![The workload makes a request without the upstream secret. Trusted packet and DNS enforcement checks reachability; the broker verifies the request identity and binding before forwarding to the upstream.](../site/egress-boundary.svg)](../site/egress-boundary.svg)
