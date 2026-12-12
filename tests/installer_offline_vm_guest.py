@@ -62,6 +62,14 @@ def docker_image():
 
 
 def prove_docker(args):
+    # Invoke the exact release CLI on both supported Ubuntu versions before
+    # Docker exists. The menu must work without an ambient token or a network.
+    probe = subprocess.run(["bash", args.assets / "goldenhoop-install.sh"],
+                           input=f"4\n{args.release}\n12\n1\n\n0\n", text=True,
+                           capture_output=True, timeout=180, check=True)
+    config, = [json.loads(line) for line in probe.stdout.splitlines() if line.startswith('{"mcpServers"')]
+    assert config["mcpServers"]["goldenhoop"] == {
+        "command":"goldenhoop","args":["--endpoint","http://127.0.0.1:17892","mcp"]}
     route = [2, 1, 0]
     install(args, route)
     instance = json.loads(docker_cli("doctor", "--limit", "1"))["health"]["installation_id"]

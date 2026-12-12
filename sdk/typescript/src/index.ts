@@ -312,7 +312,8 @@ export class Desktop {
   async streamUrl() { await this.#verify(); return this.client.viewer(this.state); }
   async action(...args: string[]) {
     await this.#verify();
-    const output = await this.client.run(this.state.sandbox_id, {argv:[helper,...args],timeout_seconds:15});
+    const timeout = args[0] === "browser" ? 30 : 15;
+    const output = await this.client.run(this.state.sandbox_id, {argv:[helper,...args],timeout_seconds:timeout});
     check(output.execution.state === "succeeded" && !output.execution.output_truncated, "Desktop operation failed");
     return output.stdout;
   }

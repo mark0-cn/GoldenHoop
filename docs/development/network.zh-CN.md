@@ -11,6 +11,11 @@
 Worker 校验目标名称、端口和固定 IP，持续复核所有权。撤销授权会断开连接，
 快照屏障会在冻结前关闭通道。配置方法见 [Agent 工作区](../agent-workspaces.zh-CN.md)。
 
+直接启动管理员指定并校验过摘要的桌面镜像时，虚机内每个用户最多可创建 32 个用户命名空间，
+供 Chromium 沙箱使用。桌面虚机允许 V8 预留稀疏虚拟地址空间。Firecracker 与宿主 cgroup
+限制实际内存，默认桌面规格为 512 MiB。浏览器仍受虚机内的 PID 上限和 `no_new_privs` 约束。
+其他启动路径将用户命名空间上限设为零。
+
 [![工作负载发出不含上游密钥的请求。可信网络组件判定目的地是否可达，凭据代理核对连接身份和绑定后才转发到上游。](../site/egress-boundary.svg#zh)](../site/egress-boundary.svg#zh)
 
 [查看原尺寸网络边界图](../site/egress-boundary.svg#zh)

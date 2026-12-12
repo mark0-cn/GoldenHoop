@@ -127,6 +127,7 @@ APPLICATIONS = {
     "mousepad": ("/usr/bin/mousepad", "--disable-server"),
     "xterm": ("/usr/bin/xterm",),
     "chromium": ("/usr/bin/chromium", "--no-first-run", "--disable-background-networking",
+                 "--disable-extensions", "--disable-component-update", "--disable-sync",
                  "--remote-debugging-port=0", "--user-data-dir=" + str(SESSION / "chromium"),
                  "--proxy-server=socks5://127.0.0.1:1080",
                  "--disable-dev-shm-usage", "--disable-gpu", "about:blank"),
@@ -211,7 +212,7 @@ def request_application(name):
     # The long-lived service owns the application. The short SDK command may
     # exit (and have its own process group collected) without killing the app.
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-        conn.settimeout(8)
+        conn.settimeout(11 if name == "chromium" else 8)
         conn.connect(str(SESSION / "applications.sock"))
         conn.sendall(name.encode("ascii") + b"\n")
         conn.shutdown(socket.SHUT_WR)
@@ -245,7 +246,7 @@ def service_application(listener, apps, log):
                         'user_pref("network.proxy.socks_remote_dns", true);\n'
                     )
                 child = apps[name] = subprocess.Popen(APPLICATIONS[name], stdout=log, stderr=log)
-            until = time.monotonic() + 4
+            until = time.monotonic() + (8 if name == "chromium" else 4)
             while time.monotonic() < until and child.poll() is None:
                 match = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(child.pid)],
                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=1)
@@ -343,8 +344,10 @@ def browser_action(request):
     action = request["action"]
     if action not in {"goto", "text", "click", "fill", "snapshot", "screenshot"}:
         raise ValueError("unsupported browser action")
+    # Share the SDK command's budget between opening the first window,
+    # discovering the page and executing one operation. Never replay an action.
+    deadline = time.monotonic() + 25
     request_application("chromium")
-    deadline = time.monotonic() + 9
     while True:
         try:
             port = int((SESSION / "chromium/DevToolsActivePort").read_text().splitlines()[0])
@@ -364,7 +367,7 @@ def browser_action(request):
             time.sleep(.1)
 
     ws = websocket.create_connection(f"ws://127.0.0.1:{port}/devtools/page/{target}",
-                                     timeout=4, suppress_origin=True)
+                                     timeout=8, suppress_origin=True)
     sequence = 0
 
     def call(method, **params):
@@ -372,6 +375,7 @@ def browser_action(request):
         sequence += 1
         ws.send(json.dumps({"id": sequence, "method": method, "params": params}))
         while time.monotonic() <= deadline:
+            ws.settimeout(max(.01, deadline - time.monotonic()))
             reply = json.loads(ws.recv())
             if reply.get("id") == sequence:
                 if "error" in reply or "exceptionDetails" in reply.get("result", {}):

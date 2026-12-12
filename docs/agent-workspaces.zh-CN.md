@@ -6,6 +6,8 @@
 
 ## 接入 MCP
 
+安装向导第 12 项使用 Kubernetes 归档中静态链接的 `bin/goldenhoop`。在 Ubuntu 22.04 上单独安装 CLI 时也请取这个文件。单机原生服务包要求 glibc 2.38 及以上。
+
 在客户端安装同版 `goldenhoop`，让 MCP 客户端进程继承令牌。运行以下命令，第一条输出可导入的配置，第二条访问当前 API 并列出工具。
 
 ```bash

@@ -557,15 +557,28 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
     # inside this VM so the default offline path needs no internet grant.
     client.write_file(target, 'browser-test.html',
                       b'<input id="q"><button onclick="document.title=document.querySelector(\'input\').value">Save</button>')
-    server = client.start(target, Command(['python3', '-u', '-c',
-        "import http.server; server=http.server.HTTPServer(('127.0.0.1',0), http.server.SimpleHTTPRequestHandler); "
-        "print(server.server_port); server.serve_forever()"], timeout_seconds=120), str(uuid.uuid4()))['id']
+    server = client.start(target, Command(['python3', '-u', '-c', """
+import http.server, json
+from pathlib import Path
+server = http.server.HTTPServer(('127.0.0.1', 0), http.server.SimpleHTTPRequestHandler)
+print(json.dumps({
+    'port': server.server_port,
+    'user_namespaces': int(Path('/proc/sys/user/max_user_namespaces').read_text()),
+    'overcommit': int(Path('/proc/sys/vm/overcommit_memory').read_text()),
+    'no_new_privs': 'NoNewPrivs: 1' in ' '.join(Path('/proc/self/status').read_text().split()),
+}))
+server.serve_forever()
+"""], timeout_seconds=120), str(uuid.uuid4()))['id']
     try:
-        port = stdout_json(client, server, live=True)
+        settings = stdout_json(client, server, live=True)
+        port = settings.pop('port')
+        observed['browser_guest'] = settings
+        assert settings == {'user_namespaces': 32, 'overcommit': 1, 'no_new_privs': True}, settings
         page = Desktop.connect(source, client=client).browser()
         url = f'http://127.0.0.1:{port}/browser-test.html'
         assert page.goto(url) == url
         assert page.fill('#q', 'restored') and page.click('button')
+        assert page.text('button') == 'Save'
         assert page.snapshot()['title'] == 'restored'
         observed['browser_png_bytes'] = len(page.screenshot())
         assert observed['browser_png_bytes'] > 100

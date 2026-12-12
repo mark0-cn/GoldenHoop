@@ -6,6 +6,8 @@ Use matching builds of the API, agent, CLI and SDK that include these features. 
 
 ## Connect an MCP client
 
+Menu 12 uses the statically linked `bin/goldenhoop` in the Kubernetes archive. Use that CLI on Ubuntu 22.04 as well. The native host service bundle requires glibc 2.38 or newer.
+
 Install the matching CLI on the client machine. Pass the API token in the MCP process environment. Generate the client configuration, check the service and inspect registered processes with the following commands.
 
 ```bash

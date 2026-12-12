@@ -14,10 +14,10 @@ use uuid::Uuid;
 
 type ProxyListener = Arc<Mutex<std::sync::Weak<TcpListener>>>;
 
-pub(super) fn start_if_installed(barrier: Arc<Barrier>) -> io::Result<Option<JoinHandle<()>>> {
+pub(super) fn installed() -> io::Result<bool> {
     let marker = match std::fs::symlink_metadata("/usr/local/bin/goldenhoop-desktop") {
         Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     };
     if !marker.is_file()
@@ -26,6 +26,13 @@ pub(super) fn start_if_installed(barrier: Arc<Barrier>) -> io::Result<Option<Joi
         || marker.mode() & 0o111 == 0
     {
         return Err(invalid("untrusted desktop launcher"));
+    }
+    Ok(true)
+}
+
+pub(super) fn start_if_installed(barrier: Arc<Barrier>) -> io::Result<Option<JoinHandle<()>>> {
+    if !installed()? {
+        return Ok(None);
     }
     let listener = GuestControlListener::bind(DESKTOP_PORT)?;
     // A disconnected grant must drop its backlog before a later generation

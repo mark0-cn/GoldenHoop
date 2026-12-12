@@ -195,6 +195,10 @@ pub struct GuestBootIdentity {
     pub volumes: Option<volume_boot::GuestVolumeBoot>,
 }
 
+/// An optional kernel parameter for pinned desktop boots. Older guest
+/// parsers ignore this separate namespace and keep their original limits.
+pub const DESKTOP_BROWSER_ARG: &str = "ghdesktop.browser=1";
+
 impl GuestBootIdentity {
     pub fn from_cmdline(cmdline: &str, default_pids: u32) -> Result<Self, &'static str> {
         if cmdline.len() > 4096 {
