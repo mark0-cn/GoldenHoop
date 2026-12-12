@@ -1,9 +1,9 @@
 # The accepted host programs target glibc 2.38+. Keep the shipped programs
 # byte-for-byte; there is deliberately no Rust build in this image.
-FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS base
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS base
 # The minimal Ubuntu filesystem has no CA store. Rust's HTTP client needs
 # a trust store at initialization, even for the private loopback transport.
-FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS trust
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS trust
 FROM base AS unpack
 ARG HOST_ARCHIVE_SHA256
 COPY host.tar.gz /tmp/host.tar.gz
