@@ -3,12 +3,10 @@
 import argparse
 from functools import partial
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import sys
 import tarfile
 import time
@@ -26,27 +24,9 @@ NODES = {"target": ("gh-test-target", "192.168.62.10", "52:54:00:62:00:10"),
          "peer": ("gh-test-peer", "192.168.62.11", "52:54:00:62:00:11")}
 SEED = "gh-multinode-seed"
 PEER_STATE = Path("/var/lib/gh-multinode-peer")
-IMAGES = "k3s-airgap-images-amd64.tar.zst"
 WITNESS_IMAGE = "docker.io/rancher/mirrored-library-busybox:1.38.0"
 RECEIPT = "/var/log/goldenhoop-multinode-{}.json"
 DISTRIBUTION = "GOLDENHOOP-DISTRIBUTION.json"
-
-
-def copy_k3s(archive, destination):
-    # Only the pinned inputs from the verified dependency pack reach the agent.
-    members = {"k3s": destination / "k3s", IMAGES: destination / "data/agent/images" / IMAGES,
-               "gvisor.tar.bz2": destination / "gvisor.tar.bz2"}
-    with tarfile.open(archive, "r|gz") as tar:
-        for item in tar:
-            if item.name in members:
-                assert item.isfile() and 0 < item.size < 2**31
-                path = members.pop(item.name)
-                with tar.extractfile(item) as source, path.open("xb") as target:
-                    shutil.copyfileobj(source, target, length=1024**2)
-            elif item.name in ("k3s", IMAGES, "gvisor.tar.bz2"):
-                raise AssertionError("duplicate K3s file in dependency archive")
-    assert not members, "dependency archive did not contain both K3s inputs"
-    (destination / "k3s").chmod(0o700)
 
 
 def release_revision(release):
@@ -83,42 +63,37 @@ def read_inputs(role, report):
     return pack, release
 
 
-def seed(release, report):
-    report["stage"] = "seed_6_1"
-    result = launch_wizard(MEDIA, [6, 1, SEED, 1, 0], archive=release)
-    assert result.returncode == 0, f"6 -> 1 installer exited {result.returncode}"
+def seed(release, report, machine):
+    report["stage"] = "seed_6_4"
+    result = launch_wizard(MEDIA, [6, 4, SEED, 1, 1, NODES["peer"][0], machine, NODES["peer"][1], 1, 0],
+                           archive=release)
+    assert result.returncode == 0, f"6 -> 4 installer exited {result.returncode}"
     _, installed = selected_state(SEED)
     assert installed["node"] == NODES["target"][0] and installed["worker_ready"]
-    report.update(stage="seed_ready", cluster_uid=installed["cluster"]["cluster_uid"], seed_installation=installed["installation_id"])
+    directory = K3S / "join-tokens"
+    journal, = [path for path in directory.glob("*.json") if not path.name.endswith(".join.json")]
+    bundle = json.loads((directory / (journal.stem + ".join.json")).read_bytes())
+    assert all(bundle[field].encode() not in result.stdout + result.stderr for field in ("token", "management_key"))
+    report.update(stage="seed_ready", cluster_uid=installed["cluster"]["cluster_uid"],
+                  seed_installation=installed["installation_id"], join_request=journal.stem)
 
 
 def join(pack, report):
     bundle = sys.stdin.buffer.read(16385)
     assert 0 < len(bundle) <= 16384, "invalid private join file size"
     report["stage"] = "join_peer"
-    (PEER_STATE / "data/agent/images").mkdir(parents=True)
-    copy_k3s(pack, PEER_STATE)
+    assert pack.is_file() and pack.parent == MEDIA
+    PEER_STATE.mkdir(mode=0o700)
     join_file = PEER_STATE / "join.json"
     with join_file.open("xb") as file:
         file.write(bundle)
-    # Prepare runsc using the same embedded installer helper and verified pack.
-    entry = (MEDIA / "goldenhoop-install.sh").read_bytes()
-    helper = entry.split(b"<<'GOLDENHOOP_BOOTSTRAP'\n", 1)[1].split(b"\nGOLDENHOOP_BOOTSTRAP\n", 1)[0]
-    helper_path = PEER_STATE / "bootstrap.py"
-    helper_path.write_bytes(helper)
-    spec = importlib.util.spec_from_file_location("multinode_bootstrap", helper_path)
-    bootstrap = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(bootstrap)
-    bootstrap.ROOT.mkdir(mode=0o700)
-    bootstrap.install_gvisor(PEER_STATE)
-    result = launch_wizard(MEDIA, [9, join_file, PEER_STATE / "k3s",
-                                  PEER_STATE / "data/agent/images" / IMAGES, 1, 0], archive=MEDIA / "release.tar.gz")
-    secret = json.loads(bundle)["token"].encode()
-    assert secret not in result.stdout + result.stderr, "join secret leaked"
+    result = launch_wizard(MEDIA, [11, join_file, 1, 0], archive=MEDIA / "release.tar.gz")
+    secrets = [json.loads(bundle)[field].encode() for field in ("token", "management_key")]
+    assert all(secret not in result.stdout + result.stderr for secret in secrets), "join secret leaked"
     if result.returncode:
         logs = run("journalctl", "-u", "goldenhoop-k3s-agent.service", "--no-pager", "-o", "cat",
                    timeout=30, check=False)
-        assert logs is None or secret not in logs.stdout + logs.stderr, "join secret leaked on failure"
+        assert logs is None or all(secret not in logs.stdout + logs.stderr for secret in secrets), "join secret leaked on failure"
         raise AssertionError("agent installer failed")
     journal = run("journalctl", "-u", "goldenhoop-k3s-agent.service", "--no-pager", "-o", "cat", timeout=30).stdout
     service = run("systemctl", "cat", "goldenhoop-k3s-agent.service", timeout=30).stdout
@@ -126,7 +101,7 @@ def join(pack, report):
     assert pid > 0
     argv = Path(f"/proc/{pid}/cmdline").read_bytes()
     environment = Path(f"/proc/{pid}/environ").read_bytes()
-    assert secret not in result.stdout + result.stderr + journal + service + argv + environment, "join secret leaked"
+    assert all(secret not in result.stdout + result.stderr + journal + service + argv + environment for secret in secrets), "join secret leaked"
     report["stage"] = "agent_started"
 
 
@@ -172,6 +147,73 @@ def create_witness(nodes):
                      "pod_uid": probe["metadata"]["uid"], "marker_sha256": hashlib.sha256(nonce.encode()).hexdigest()}}
 
 
+def maintenance_probe(request):
+    """Exercise PDB-aware eviction on one fixture-owned Deployment."""
+    nodes = wait_nodes()
+    namespace = "gh-maintenance-" + uuid4().hex[:12]
+    kubectl = [K3S / "kubectl", "--kubeconfig", K3S / "installation-kubeconfig.json", "--context", "default"]
+    def create(value):
+        return json.loads(output(*kubectl, "create", "-f", "-", "-o", "json", data=json.dumps(value).encode()))
+    ns = create({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": namespace}})
+    uid = str(ns["metadata"]["uid"])
+    labels = {"app": "gh-maintenance"}
+    pod_spec = {"nodeSelector": {HOSTNAME: nodes["peer"]["name"]}, "automountServiceAccountToken": False,
+                "securityContext": {"runAsNonRoot": True, "runAsUser": 65532,
+                                    "seccompProfile": {"type": "RuntimeDefault"}},
+                "containers": [{"name": "probe", "image": WITNESS_IMAGE, "imagePullPolicy": "Never",
+                                "securityContext": {"allowPrivilegeEscalation": False,
+                                                    "capabilities": {"drop": ["ALL"]}},
+                                "command": ["/bin/sh", "-ec", "exec sleep 3600"]}]}
+    create({"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "probe", "namespace": namespace},
+            "spec": {"replicas": 1, "selector": {"matchLabels": labels},
+                     "template": {"metadata": {"labels": labels}, "spec": pod_spec}}})
+    create({"apiVersion": "policy/v1", "kind": "PodDisruptionBudget", "metadata": {"name": "probe", "namespace": namespace},
+            "spec": {"minAvailable": 1, "selector": {"matchLabels": labels}}})
+    k("rollout", "status", "deployment/probe", "-n", namespace, "--timeout=90s")
+    def budget(expected):
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            row = kube_json("get", "pdb", "probe", "-n", namespace)
+            status = row.get("status", {})
+            if status.get("observedGeneration") == row["metadata"]["generation"] and status.get("disruptionsAllowed") == expected:
+                return
+            time.sleep(2)
+        raise AssertionError("PDB did not reach the requested policy")
+    budget(0)
+    pods = kube_json("get", "pods", "-n", namespace, "-l", "app=gh-maintenance")["items"]
+    original, = pods
+    original_uid = original["metadata"]["uid"]
+    assert original["spec"]["nodeName"] == nodes["peer"]["name"]
+    release = MEDIA / "release.tar.gz"
+    cordon = launch_wizard(MEDIA, [6, 5, 7, request, 1, 0], archive=release)
+    assert cordon.returncode == 0, "managed node cordon failed"
+    refused = launch_wizard(MEDIA, [6, 5, 8, request, 1, 0], archive=release)
+    assert refused.returncode != 0, "PDB-protected eviction unexpectedly succeeded"
+    same = kube_json("get", "pod", original["metadata"]["name"], "-n", namespace)
+    assert same["metadata"]["uid"] == original_uid and not same["metadata"].get("deletionTimestamp")
+    journal = json.loads((K3S / "join-tokens" / (request + ".json")).read_bytes())
+    assert journal["maintenance"]["state"] == "drain_incomplete"
+    k("patch", "pdb", "probe", "-n", namespace, "--type=merge", "-p", '{"spec":{"minAvailable":0}}')
+    budget(1)
+    drained = launch_wizard(MEDIA, [6, 5, 8, request, 1, 0], archive=release)
+    assert drained.returncode == 0, "PDB-permitted drain failed"
+    resumed = launch_wizard(MEDIA, [6, 5, 9, request, 1, 0], archive=release)
+    assert resumed.returncode == 0, "managed node resume failed"
+    live = kube_json("get", "node", nodes["peer"]["name"])
+    assert live["metadata"]["uid"] == nodes["peer"]["uid"] and not live.get("spec", {}).get("unschedulable", False)
+    options = {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": uid}}
+    run(*kubectl, "delete", "--raw", "/api/v1/namespaces/" + namespace, "-f", "-", data=json.dumps(options).encode())
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        if not k("get", "namespace", namespace, "--ignore-not-found", "-o", "name"):
+            break
+        time.sleep(2)
+    else:
+        raise AssertionError("fixture maintenance namespace did not clean up")
+    return {"node_uid": nodes["peer"]["uid"], "pdb_refused": True, "original_pod_uid": original_uid,
+            "eviction_after_pdb_change": True, "scheduling_resumed": True, "namespace_uid": uid}
+
+
 def record(stage, verify):
     report = {"result": "failed", "stage": "verify_inputs"}
     try:
@@ -192,7 +234,8 @@ def record(stage, verify):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("step", choices=("seed", "identity", "token", "join", "confirm", "restart", "contract"))
+    parser.add_argument("step", choices=("seed", "identity", "token", "join", "confirm", "restart", "maintenance",
+                                         "contract", "retire-prepare", "retire-local", "retire-confirm"))
     step = parser.parse_args().step
     assert __debug__ and os.geteuid() == 0
     assert output("systemd-detect-virt", "--vm") in ("kvm", "qemu")
@@ -204,26 +247,17 @@ def main():
         print(machine)
     elif step == "token":
         assert output("hostname") == NODES["target"][0]
-        machine = sys.stdin.buffer.read(64).decode("ascii").strip()
-        assert re.fullmatch(r"[0-9a-f]{32}", machine), "invalid target machine identity"
-        release = MEDIA / "release.tar.gz"
-        created = launch_wizard(MEDIA, [8, 7, 2, 1, 0], archive=release)
-        assert created.returncode == 0, "token creation failed"
         directory = K3S / "join-tokens"
-        journal, = directory.glob("*.json")
-        request = journal.stem
-        token = (directory / (request + ".token")).read_bytes().strip()
-        assert token and token not in created.stdout + created.stderr, "token creation leaked secret"
-        bound = launch_wizard(MEDIA, [8, 7, 5, request, NODES["peer"][0], machine, NODES["peer"][1], 1, 0],
-                              archive=release)
-        assert bound.returncode == 0 and token not in bound.stdout + bound.stderr, "target binding failed or leaked"
-        bundle = directory / (request + ".join.json")
+        previous = json.loads(Path(RECEIPT.format("seed")).read_bytes())
+        bundle = directory / (previous["join_request"] + ".join.json")
         assert bundle.stat().st_mode & 0o777 == 0o600
         sys.stdout.buffer.write(bundle.read_bytes())
     elif step == "seed":
         def seed_step(report):
             _, release = read_inputs("target", report)
-            seed(release, report)
+            machine = sys.stdin.buffer.read(64).decode("ascii").strip()
+            assert re.fullmatch(r"[0-9a-f]{32}", machine), "invalid target machine identity"
+            seed(release, report, machine)
         record(step, seed_step)
     elif step == "join":
         def join_step(report):
@@ -251,16 +285,98 @@ def main():
         run("systemctl", "restart", service, timeout=120)
         after = int(output("systemctl", "show", service, "-p", "MainPID", "--value"))
         assert before > 0 and after > 0 and before != after
-        secret = json.loads((PEER_STATE / "join.json").read_bytes())["token"].encode()
+        bundle = json.loads((PEER_STATE / "join.json").read_bytes())
+        secrets = [bundle[field].encode() for field in ("token", "management_key")]
         journal = run("journalctl", "-u", service, "--no-pager", "-o", "cat", timeout=30).stdout
-        assert secret not in journal, "join secret leaked after restart"
+        assert all(secret not in journal for secret in secrets), "join secret leaked after restart"
         print(json.dumps({"before_pid": before, "after_pid": after}))
+    elif step == "maintenance":
+        assert output("hostname") == NODES["target"][0]
+        request = sys.stdin.buffer.read(64).decode("ascii").strip()
+        assert re.fullmatch(r"[0-9a-f]{32}", request)
+        print(json.dumps(maintenance_probe(request)))
+    elif step == "retire-prepare":
+        assert output("hostname") == NODES["target"][0]
+        request = sys.stdin.buffer.read(64).decode("ascii").strip()
+        assert re.fullmatch(r"[0-9a-f]{32}", request)
+        previous = json.loads(Path(RECEIPT.format("contract")).read_bytes())
+        assert previous["result"] == "passed" and previous["agent_join"]["request"] == request
+        fixture = previous["peer_fixture"]
+        namespace, uid = fixture["namespace"], fixture["namespace_uid"]
+        assert re.fullmatch(r"gh-peer-[0-9a-f]{12}", namespace)
+        assert namespace_uid(namespace) == uid
+        options = {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": uid}}
+        run(K3S / "kubectl", "--kubeconfig", K3S / "installation-kubeconfig.json", "--context", "default",
+            "delete", "--raw", "/api/v1/namespaces/" + namespace, "-f", "-", data=json.dumps(options).encode())
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            if not k("get", "namespace", namespace, "--ignore-not-found", "-o", "name"):
+                break
+            time.sleep(2)
+        else:
+            raise AssertionError("peer witness namespace did not clean up")
+        for action in (7, 8, 10):
+            result = launch_wizard(MEDIA, [6, 5, action, request, 1, 0], archive=MEDIA / "release.tar.gz")
+            assert result.returncode == 0, f"retirement preparation step {action} failed"
+        challenge = K3S / "join-tokens" / (request + ".retire.json")
+        assert challenge.stat().st_mode & 0o777 == 0o600
+        sys.stdout.buffer.write(challenge.read_bytes())
+    elif step == "retire-local":
+        assert output("hostname") == NODES["peer"][0]
+        challenge = sys.stdin.buffer.read(16385)
+        assert 0 < len(challenge) <= 16384
+        path, receipt = PEER_STATE / "retire-request.json", PEER_STATE / "retire-receipt.json"
+        with path.open("xb") as file:
+            file.write(challenge)
+        binary = Path("/var/lib/goldenhoop-installer/k3s-agent/k3s")
+        env = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+               "K3S_DATA_DIR": "/var/lib/goldenhoop-installer/k3s-agent/data"}
+        base = [binary, "crictl", "--runtime-endpoint", "unix:///run/k3s/containerd/containerd.sock",
+                "--image-endpoint", "unix:///run/k3s/containerd/containerd.sock"]
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            pods = json.loads(output(*base, "pods", "-o", "json", env=env, timeout=15))
+            containers = json.loads(output(*base, "ps", "-a", "-o", "json", env=env, timeout=15))
+            if pods.get("items") == [] and containers.get("containers") == []:
+                break
+            time.sleep(2)
+        else:
+            raise AssertionError("peer CRI retained sandboxes or containers")
+        result = launch_wizard(MEDIA, [10, path, receipt, 1, 0], archive=MEDIA / "release.tar.gz")
+        assert result.returncode == 0, "local agent retirement failed"
+        secrets = json.loads((PEER_STATE / "join.json").read_bytes())
+        assert all(secrets[field].encode() not in result.stdout + result.stderr for field in ("token", "management_key"))
+        assert receipt.stat().st_mode & 0o777 == 0o600
+        sys.stdout.buffer.write(receipt.read_bytes())
+    elif step == "retire-confirm":
+        assert output("hostname") == NODES["target"][0]
+        receipt = sys.stdin.buffer.read(32769)
+        assert 0 < len(receipt) <= 32768
+        parsed = json.loads(receipt)
+        request = parsed["challenge"]["request"]
+        assert re.fullmatch(r"[0-9a-f]{32}", request)
+        path = K3S / "join-tokens" / (request + ".receipt")
+        with path.open("xb") as file:
+            file.write(receipt)
+        result = launch_wizard(MEDIA, [6, 5, 11, request, path, 1, 0], archive=MEDIA / "release.tar.gz")
+        assert result.returncode == 0, "controller retirement confirmation failed"
+        journal = json.loads((K3S / "join-tokens" / (request + ".json")).read_bytes())
+        assert journal["status"] == "retired" and not k("get", "node", NODES["peer"][0], "--ignore-not-found", "-o", "name")
+        seed = json.loads(Path(RECEIPT.format("seed")).read_bytes())
+        _, installed = selected_state(SEED)
+        assert installed["installation_id"] == seed["seed_installation"] and installed["cluster"]["cluster_uid"] == seed["cluster_uid"]
+        controller = kube_json("get", "node", NODES["target"][0])
+        assert any(c.get("type") == "Ready" and c.get("status") == "True" for c in controller["status"]["conditions"])
+        print(json.dumps({"node_uid": journal["node_uid"], "node_absent": True, "agent_stopped": True,
+                          "control_node_ready": True, "seed_installation_preserved": True}))
     else:
         def execute(report):
             join = json.loads(sys.stdin.buffer.read(4096))
             assert re.fullmatch(r"[0-9a-f]{32}", join["request"])
             assert join["restart"]["before_pid"] > 0 and join["restart"]["after_pid"] > 0
             assert join["restart"]["before_pid"] != join["restart"]["after_pid"]
+            assert join["maintenance"]["node_uid"] == join["node_uid"] and join["maintenance"]["pdb_refused"]
+            assert join["maintenance"]["eviction_after_pdb_change"] and join["maintenance"]["scheduling_resumed"]
             journal = json.loads((K3S / "join-tokens" / (join["request"] + ".json")).read_bytes())
             assert journal["status"] == "joined" and journal["node_uid"] == join["node_uid"]
             assert journal["token_id"] == join["token_id"] and re.fullmatch(r"[a-z0-9]{6}", join["token_id"])
@@ -269,13 +385,17 @@ def main():
             # The seed was run with the verified read-only ISO attached to this guest.
             previous = json.loads(Path(RECEIPT.format("seed")).read_bytes())
             assert previous["stage"] == "seed_ready" and previous["result"] == "passed"
+            assert previous["join_request"] == join["request"]
             report.update(json.loads((MEDIA / "inputs.json").read_bytes()), scope="guest",
                           fixture_teardown="awaiting_owner_receipt", stage="wait_for_peer")
             fixture = create_witness(wait_nodes())
             assert fixture["cluster_uid"] == previous["cluster_uid"]
             assert fixture["peer"]["uid"] == join["node_uid"]
-            report["agent_join"] = {"node_uid": join["node_uid"], "token_id": join["token_id"], "token_revoked": True,
+            report["peer_fixture"] = {"namespace": fixture["peer"]["namespace"],
+                                      "namespace_uid": fixture["peer"]["namespace_uid"]}
+            report["agent_join"] = {"request": join["request"], "node_uid": join["node_uid"], "token_id": join["token_id"], "token_revoked": True,
                                     "restart": join["restart"]}
+            report["agent_maintenance"] = join["maintenance"]
             contract(MEDIA, fixture, report, launch=partial(launch_wizard, archive=MEDIA / "release.tar.gz"))
         record(step, execute)
 

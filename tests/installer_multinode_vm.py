@@ -226,9 +226,15 @@ def verify_receipts(identity, receipts):
     assert UUID(target["node_uid"]) != UUID(peer["node_uid"])
     joined = guest["agent_join"]
     assert joined["node_uid"] == peer["node_uid"] and joined["token_revoked"] is True
+    assert joined["request"] == raw["seed"]["join_request"] and re.fullmatch(r"[0-9a-f]{32}", joined["request"])
     assert re.fullmatch(r"[a-z0-9]{6}", joined["token_id"])
     assert joined["restart"]["before_pid"] > 0 and joined["restart"]["after_pid"] > 0
     assert joined["restart"]["before_pid"] != joined["restart"]["after_pid"]
+    maintenance = guest["agent_maintenance"]
+    assert maintenance["node_uid"] == peer["node_uid"] and maintenance["pdb_refused"] is True
+    assert maintenance["eviction_after_pdb_change"] is True and maintenance["scheduling_resumed"] is True
+    UUID(maintenance["original_pod_uid"])
+    UUID(maintenance["namespace_uid"])
     work, refusal, prior = (guest[k] for k in ("workload", "wrong_target", "peer_before"))
     placement = work["placement"]
     assert work["workload"] == "passed" and work["cleanup"] == "complete" and work["cri_states"][-1] == "absent"
@@ -263,11 +269,11 @@ def owner_run(args, identity, report):
                     for guest in guests.values():
                         guest.ready()
                     report["stage"] = "seed_target"
-                    guests["target"].step("seed", timeout=1380)
-                    report["stage"] = "join_peer"
                     machine = guests["peer"].step("identity", timeout=25).stdout.strip()
                     assert re.fullmatch(rb"[0-9a-f]{32}", machine)
-                    bundle = guests["target"].step("token", data=machine, timeout=90).stdout
+                    guests["target"].step("seed", data=machine, timeout=1380)
+                    report["stage"] = "join_peer"
+                    bundle = guests["target"].step("token", timeout=90).stdout
                     request = json.loads(bundle)["request"]
                     assert re.fullmatch(r"[0-9a-f]{32}", request)
                     guests["peer"].step("join", data=bundle, timeout=600)
@@ -276,8 +282,20 @@ def owner_run(args, identity, report):
                     assert confirmation["request"] == request
                     restart = json.loads(guests["peer"].step("restart", timeout=150).stdout)
                     confirmation["restart"] = restart
+                    confirmation["maintenance"] = json.loads(
+                        guests["target"].step("maintenance", data=request.encode(), timeout=900).stdout)
                     report["stage"] = "run_multinode_contract"
                     guests["target"].step("contract", data=json.dumps(confirmation).encode(), timeout=3550)
+                    report["stage"] = "retire_managed_peer"
+                    challenge = guests["target"].step("retire-prepare", data=request.encode(), timeout=480).stdout
+                    receipt = guests["peer"].step("retire-local", data=challenge, timeout=420).stdout
+                    del challenge
+                    retirement = json.loads(guests["target"].step("retire-confirm", data=receipt, timeout=180).stdout)
+                    del receipt
+                    assert retirement["node_uid"] == confirmation["node_uid"]
+                    assert all(retirement[key] is True for key in ("node_absent", "agent_stopped", "control_node_ready",
+                                                                   "seed_installation_preserved"))
+                    report["agent_retirement"] = retirement
                 finally:
                     for role, guest in reversed(guests.items()):
                         try:
@@ -345,6 +363,7 @@ def main():
         assert report["scratch_absent"] and report["network_resources_absent"] and report["runner_network_restored"]
         assert set(report["guests"]) == set(NODES) and all(
             row["reaped"] and row["clean_poweroff"] for row in report["guests"].values())
+        assert report["agent_retirement"]["node_absent"] and report["agent_retirement"]["agent_stopped"]
         report.update(result="passed", stage="complete")
     except AssertionError as failure:
         report["failure"] = str(failure)[:250]

@@ -465,6 +465,7 @@ select_cluster() {
     config=$snapshot
 }
 cluster_online() {
+    cluster_applied=no
     local mode=$1 local_mode=$2 config='' context='' node runtime_class cri_socket ns storage_class spec plan
     local -a args=()
     linux_host; need python3 '集群向导需要 Python 3.10+。'
@@ -522,14 +523,36 @@ cluster_online() {
       both) docker_apply; desktop_install yes approved;; commands) desktop_install commands approved;;
     esac
     python3 -IB "$scratch/cluster_bootstrap.py" "$mode" "${args[@]}" --apply --assets "$scratch" --bundle "$scratch/complete-kube"
+    cluster_applied=yes
+}
+cluster_multinode() {
+    local local_mode=${1:-none} join_node join_machine join_address
+    say '先创建或继续本机专用 K3s 控制节点及其 GoldenHoop/gVisor 安装。'
+    say '后续 agent 仅加入 K3s；要运行 GoldenHoop 沙箱，还需在目标节点单独完成已验证的运行时接入。'
+    say 'host-gw 要求节点之间的私网二层直通。'
+    cluster_online k3s "$local_mode"
+    [[ ${cluster_applied:-no} == yes ]] || return 0
+    ask '控制节点已安装。现在为一个 agent 生成短时加入文件？1 是  0 稍后：'
+    case $REPLY in
+      0) return 0;;
+      1) ask '目标节点名称：'; join_node=$REPLY
+         ask '目标节点 /etc/machine-id（32 位小写十六进制）：'; join_machine=$REPLY
+         ask '目标节点私网 IPv4：'; join_address=$REPLY
+         say '文件含短时凭据和长期管理密钥，必须通过受保护渠道传送。'
+         confirm || return 0
+         python3 -IB "$scratch/cluster_bootstrap.py" --join-token-create-bound "$join_node" "$join_machine" "$join_address";;
+      *) fail '未知操作';;
+    esac
 }
 cluster_deployment() {
     local local_mode=${1:-none}
-    ask 'Kubernetes：1 新建单节点 K3s + gVisor  2 接入已有集群并完整部署 gVisor  3 单角色高级安装  0 返回：'
+    ask 'Kubernetes：1 新建单节点 K3s + gVisor  2 接入已有集群并完整部署 gVisor  3 单角色高级安装  4 新建多节点 K3s  5 管理专用 K3s 节点  0 返回：'
     case $REPLY in
       1) cluster_online k3s "$local_mode";;
       2) cluster_online existing "$local_mode";;
       3) cluster_install "$local_mode";;
+      4) cluster_multinode "$local_mode";;
+      5) [[ $local_mode == none ]] || fail '组合安装请先完成两套实例；节点管理从主菜单 6 进入。'; manage_k3s;;
       0) return;;
       *) fail '未知集群部署方式';;
     esac
@@ -634,6 +657,55 @@ GOLDENHOOP_MANAGED_DATA
         bash "$scratch/$launcher" manage "$docker_home" "$version" repair
     fi
 }
+manage_k3s() {
+    linux_host; need python3 '专用 K3s 管理需要 Python 3。'; cluster_bootstrap_helpers
+    ask '专用 K3s：1 列出节点  2 创建凭据  3 撤销凭据  4 查看记录  5 绑定目标  6 确认加入  7 封锁调度  8 排空  9 恢复调度  10 生成退役请求  11 确认退役  0 返回：'
+    case $REPLY in
+      1) python3 -IB "$scratch/cluster_bootstrap.py" --list-managed-k3s-nodes;;
+      2) say '凭据 10 分钟到期，撤销前可重复使用；只在 root 私有文件中保存。'
+         confirm || return 0
+         python3 -IB "$scratch/cluster_bootstrap.py" --join-token-create;;
+      3) ask '加入记录编号：'; local join_request=$REPLY
+         [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
+         confirm || return 0
+         python3 -IB "$scratch/cluster_bootstrap.py" --join-token-revoke "$join_request";;
+      4) python3 -IB "$scratch/cluster_bootstrap.py" --join-token-records;;
+      5) ask '加入记录编号：'; local join_request=$REPLY
+         [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
+         ask '目标节点名称：'; local join_node=$REPLY
+         ask '目标节点 /etc/machine-id（32 位小写十六进制）：'; local join_machine=$REPLY
+         ask '目标节点私网 IPv4：'; local join_address=$REPLY
+         confirm || return 0
+         python3 -IB "$scratch/cluster_bootstrap.py" --join-target-bind "$join_request" "$join_node" "$join_machine" "$join_address";;
+      6) ask '加入记录编号：'; local join_request=$REPLY
+         [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
+         confirm || return 0
+         python3 -IB "$scratch/cluster_bootstrap.py" --join-target-confirm "$join_request";;
+      7|8|9) local node_operation=$REPLY
+         ask '已确认加入的记录编号：'; local join_request=$REPLY
+         [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
+         case $node_operation in
+           7) node_operation=--agent-cordon; say '只封锁本安装记录对应的非控制面 agent。';;
+           8) node_operation=--agent-drain; say '使用 Kubernetes Eviction 并遵守 PDB；本地临时卷和独立 Pod 会阻止排空。';;
+           9) node_operation=--agent-resume; say '只恢复由本向导标记封锁的节点。';;
+         esac
+         confirm || return 0
+         python3 -IB "$scratch/cluster_bootstrap.py" "$node_operation" "$join_request";;
+      10) ask '已排空节点的加入记录编号：'; local join_request=$REPLY
+          [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
+          say '将仅为本实例已确认、已排空且无任何 Pod 的 agent 生成退役请求。'
+          confirm || return 0
+          python3 -IB "$scratch/cluster_bootstrap.py" --agent-retire-prepare "$join_request";;
+      11) ask '加入记录编号：'; local join_request=$REPLY
+          [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
+          ask '目标机生成的 root 私有退役回执绝对路径：'; local retire_receipt=$REPLY
+          [[ $retire_receipt == /* ]] || fail '需要回执绝对路径。'
+          say '将校验目标 agent 停机回执，并以 Node UID 前置条件删除节点对象；不删除目标数据。'
+          confirm || return 0
+          python3 -IB "$scratch/cluster_bootstrap.py" --agent-retire-confirm "$join_request" "$retire_receipt";;
+      0) return;; *) fail '未知专用 K3s 操作';;
+    esac
+}
 manage() {
     ask '管理已有实例：1 Docker/gVisor  2 Firecracker 桌面  3 查看跨版本升级和备份指南  4 发现本机安装和状态  5 导出或核对 Docker 配置计划  6 主机 SQLite 离线备份与迁移检查  7 专用 K3s 节点和短时凭据  8 Docker 备份、还原和升级  0 返回：'
     local mode=$REPLY tool=/usr/local/bin/goldenhoop-desktop
@@ -676,53 +748,7 @@ manage() {
          bash "$scratch/$launcher" manage "$docker_home" "$version" "$mode" "$plan_path";;
       6) prepare_host_sqlite_upgrade;;
       8) managed_data;;
-      7) linux_host; need python3 '专用 K3s 管理需要 Python 3。'; cluster_bootstrap_helpers
-         ask '专用 K3s：1 列出节点  2 创建凭据  3 撤销凭据  4 查看记录  5 绑定目标  6 确认加入  7 封锁调度  8 排空  9 恢复调度  10 生成退役请求  11 确认退役  0 返回：'
-         case $REPLY in
-           1) python3 -IB "$scratch/cluster_bootstrap.py" --list-managed-k3s-nodes;;
-           2) say '凭据 10 分钟到期，撤销前可重复使用；只在 root 私有文件中保存。'
-              confirm || return 0
-              python3 -IB "$scratch/cluster_bootstrap.py" --join-token-create;;
-           3) ask '加入记录编号：'; local join_request=$REPLY
-              [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
-              confirm || return 0
-              python3 -IB "$scratch/cluster_bootstrap.py" --join-token-revoke "$join_request";;
-           4) python3 -IB "$scratch/cluster_bootstrap.py" --join-token-records;;
-           5) ask '加入记录编号：'; local join_request=$REPLY
-              [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
-              ask '目标节点名称：'; local join_node=$REPLY
-              ask '目标节点 /etc/machine-id（32 位小写十六进制）：'; local join_machine=$REPLY
-              ask '目标节点私网 IPv4：'; local join_address=$REPLY
-              confirm || return 0
-              python3 -IB "$scratch/cluster_bootstrap.py" --join-target-bind "$join_request" "$join_node" "$join_machine" "$join_address";;
-           6) ask '加入记录编号：'; local join_request=$REPLY
-              [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
-              confirm || return 0
-              python3 -IB "$scratch/cluster_bootstrap.py" --join-target-confirm "$join_request";;
-           7|8|9) local node_operation=$REPLY
-              ask '已确认加入的记录编号：'; local join_request=$REPLY
-              [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
-              case $node_operation in
-                7) node_operation=--agent-cordon; say '只封锁本安装记录对应的非控制面 agent。';;
-                8) node_operation=--agent-drain; say '使用 Kubernetes Eviction 并遵守 PDB；本地临时卷和独立 Pod 会阻止排空。';;
-                9) node_operation=--agent-resume; say '只恢复由本向导标记封锁的节点。';;
-              esac
-              confirm || return 0
-              python3 -IB "$scratch/cluster_bootstrap.py" "$node_operation" "$join_request";;
-           10) ask '已排空节点的加入记录编号：'; local join_request=$REPLY
-               [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
-               say '将仅为本实例已确认、已排空且无任何 Pod 的 agent 生成退役请求。'
-               confirm || return 0
-               python3 -IB "$scratch/cluster_bootstrap.py" --agent-retire-prepare "$join_request";;
-           11) ask '加入记录编号：'; local join_request=$REPLY
-               [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
-               ask '目标机生成的 root 私有退役回执绝对路径：'; local retire_receipt=$REPLY
-               [[ $retire_receipt == /* ]] || fail '需要回执绝对路径。'
-               say '将校验目标 agent 停机回执，并以 Node UID 前置条件删除节点对象；不删除目标数据。'
-               confirm || return 0
-               python3 -IB "$scratch/cluster_bootstrap.py" --agent-retire-confirm "$join_request" "$retire_receipt";;
-           0) return;; *) fail '未知专用 K3s 操作';;
-         esac;;
+      7) manage_k3s;;
       0) return;; *) fail '未知实例类别';;
     esac
 }
@@ -854,11 +880,12 @@ while :; do
     say '3  高级部署：双运行时、已有 Kubernetes 或管理现有安装'
     say '4  离线包：从同一 Release 的本机制品安装'
     say '5  只检查环境'
-    say '6  Kubernetes 集群：新建单节点 K3s，或接入已有集群'
+    say '6  Kubernetes 集群：单节点、多节点、已有集群和节点管理'
     say '7  单机 + Kubernetes 集群：本机和集群各运行一个独立实例'
     say '8  管理已有安装：状态、组件、备份恢复、版本升级和集群节点'
-    say '9  将本机作为 agent 加入专用 K3s'
+    say '9  手动指定资产，将本机作为 agent 加入专用 K3s'
     say '10 停止本机专用 K3s agent 并生成退役回执'
+    say '11 自动准备依赖并将本机作为 agent 加入专用 K3s'
     say '0  退出'
     ask '请输入编号：'
     case $REPLY in
@@ -882,6 +909,21 @@ while :; do
           say '仅在本机 CRI 没有沙箱和容器时停止已验证的专用 agent；保留原数据目录。'
           confirm || continue
           python3 -IB "$scratch/cluster_bootstrap.py" --agent-retire-local "$retire_request" "$retire_output";;
-      0) exit;; *) say '请输入 0 到 10 之间的编号。';;
+      11) linux_host; need python3 '加入需要 Python 3。'; cluster_bootstrap_helpers
+          ask '控制节点生成的 root 私有加入文件绝对路径：'; join_file=$REPLY
+          [[ $join_file == /* ]] || fail '需要加入文件的绝对路径。'
+          say '将使用同版离线 K3s 依赖包，或联网下载固定摘要的 K3s、镜像和 runsc。'
+          say 'host-gw 节点需要私网二层直通；加入 K3s 本身不会启用 GoldenHoop 节点路由。'
+          confirm || continue
+          if [[ -n $offline ]]; then
+              autoselect_offline_dependencies k3s
+              [[ -n $dependency_cache ]] || fail '请先准备并选择同版 K3s 离线系统依赖包。'
+              python3 -IB "$scratch/cluster_bootstrap.py" --join-k3s-agent-offline "$join_file" "$dependency_cache"
+          else
+              [[ -z $dependency_cache ]] || fail '自制离线依赖需要先选择同版离线发行包。'
+              need curl '联网准备需要 curl。'
+              python3 -IB "$scratch/cluster_bootstrap.py" --join-k3s-agent-online "$join_file"
+          fi;;
+      0) exit;; *) say '请输入 0 到 11 之间的编号。';;
     esac
 done

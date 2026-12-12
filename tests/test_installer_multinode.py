@@ -123,18 +123,23 @@ class MultiNodeChecks(unittest.TestCase):
         uid = lambda: str(uuid4())
         identity = {"fixture_id": uuid4().hex, "source_commit": "a" * 40, "run_id": "42", "run_attempt": 2}
         cluster, target, peer, pod = uid(), uid(), uid(), uid()
+        join_request = uuid4().hex
         marker = {"container_id": "containerd://peer", "marker_sha256": "c" * 64, "restart_count": 0}
         nodes = {role: {"name": spec[0], "address": spec[1], "node_uid": node_uid}
                  for (role, spec), node_uid in zip(owner.NODES.items(), (target, peer))}
         base = {**identity, "result": "passed"}
         offline = {**base, "cold_and_offline": True, "private_gateway": owner.GATEWAY}
         rows = {
-            "seed": {**offline, "role": "target", "stage": "seed_ready", "cluster_uid": cluster, "seed_installation": uid()},
+            "seed": {**offline, "role": "target", "stage": "seed_ready", "cluster_uid": cluster,
+                     "seed_installation": uid(), "join_request": join_request},
             "join": {**offline, "role": "peer", "stage": "agent_started"},
             "contract": {**base, "stage": "complete", "scope": "guest", "fixture_teardown": "awaiting_owner_receipt",
                          "cluster_uid": cluster, "nodes": nodes, "peer_before": marker, "peer_after": marker,
-                         "agent_join": {"node_uid": peer, "token_id": "abc123", "token_revoked": True,
+                         "agent_join": {"request": join_request, "node_uid": peer, "token_id": "abc123", "token_revoked": True,
                                         "restart": {"before_pid": 12, "after_pid": 34}},
+                         "agent_maintenance": {"node_uid": peer, "pdb_refused": True,
+                                               "original_pod_uid": uid(), "namespace_uid": uid(),
+                                               "eviction_after_pdb_change": True, "scheduling_resumed": True},
                          "trial_retired": {"removed_uids": dict(workload=uid(), storage=uid(), runtime=uid())},
                          "wrong_target": {"node": nodes["peer"]["name"], "reason": "not-the-local-node",
                                           "before_confirmation": True, "installation_surface_unchanged": True},
