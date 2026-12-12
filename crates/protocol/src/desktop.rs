@@ -28,6 +28,13 @@ pub struct DesktopLifecycleState {
     pub phase: DesktopPhase,
 }
 
+/// Current workspace generations in ascending workspace ID order.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DesktopPage {
+    pub items: Vec<DesktopLifecycleState>,
+    pub next_cursor: Option<Uuid>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DesktopPhase {

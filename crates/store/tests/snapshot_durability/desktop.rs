@@ -222,6 +222,13 @@ pub(super) async fn managed_capture(store: &Store) -> (Uuid, Uuid, RuntimeHandle
         .unwrap();
     let first = NonZeroU64::MIN;
     let scoped = KeyResources::Sandboxes([id].into());
+    let page = store.desktop_page(None, 100).await.unwrap();
+    assert!(
+        page.items
+            .iter()
+            .any(|s| s.workspace_id == id && s.phase == DesktopPhase::Active)
+    );
+    assert!(store.desktop_page(None, 0).await.is_err());
     assert_eq!(
         store.scoped_desktop_state(id, &scoped).await.unwrap().phase,
         DesktopPhase::Active

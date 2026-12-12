@@ -7,12 +7,24 @@ import httpx
 from ._protocol import CreateSandbox, ProtocolError, identity
 
 
-def sandbox_request(defaults: object) -> CreateSandbox:
+def sandbox_request(defaults: object, size: str = "1024x768", idle_seconds: int | None = None,
+                    retention_seconds: int | None = None) -> CreateSandbox:
     image = defaults.get("image") if isinstance(defaults, dict) else None
     if (not isinstance(image, str) or not image.startswith("sha256:")
             or len(image) != 71 or any(c not in "0123456789abcdef" for c in image[7:])):
         raise ProtocolError("installation has no verified desktop image")
-    return CreateSandbox("local-firecracker", image, ttl_seconds=1200,
+    metadata = {} if size == "1024x768" else {"desktop.size": size}
+    if idle_seconds is not None:
+        if type(idle_seconds) is not int or not 30 <= idle_seconds < 1200:
+            raise ProtocolError("idle interval must be between 30 and 1199 seconds")
+        metadata["desktop.idle_seconds"] = str(idle_seconds)
+    if retention_seconds is not None:
+        if type(retention_seconds) is not int or not 3600 <= retention_seconds < 2**32:
+            raise ProtocolError("retention interval must be at least one hour")
+        metadata["desktop.retention_seconds"] = str(retention_seconds)
+    if idle_seconds is not None or retention_seconds is not None:
+        metadata["desktop.policy"] = "v1"
+    return CreateSandbox("local-firecracker", image, ttl_seconds=1200, metadata=metadata,
                          resources={"cpu_millis": 1000, "memory_bytes": 536870912, "pids": 256},
                          required_capabilities=["commands", "files", "memory_snapshot", "network_isolation"])
 

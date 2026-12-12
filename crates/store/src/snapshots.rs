@@ -359,6 +359,20 @@ impl Store {
         request: &CreateSnapshot,
         key: &str,
     ) -> Result<SnapshotCreated, ApiError> {
+        self.create_snapshot_if_idle(profile, source, request, key, None)
+            .await
+    }
+
+    /// For automatic hibernation, bind the last observed execution to the
+    /// same write transaction that fences the source against new commands.
+    pub async fn create_snapshot_if_idle(
+        &self,
+        profile: &RuntimeProfile,
+        source: Uuid,
+        request: &CreateSnapshot,
+        key: &str,
+        last_action: Option<Uuid>,
+    ) -> Result<SnapshotCreated, ApiError> {
         let id = Uuid::new_v4();
         let mut tx = self.begin_write().await?;
         if let Some(existing) = reserve(
@@ -386,6 +400,20 @@ impl Store {
             ));
         }
         super::isolated::require_work(&mut tx, source, capability).await?;
+        if let Some(expected) = last_action {
+            let current: Option<String> =
+                sqlx::query_scalar(crate::desktop::lifecycle::LAST_ACTION)
+                    .bind(source.to_string())
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(db)?;
+            if current != Some(expected.to_string()) {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "desktop activity changed before capture",
+                ));
+            }
+        }
         let original = super::isolated::source(&mut tx, source).await?;
         if original.sandbox.profile != profile.id || !original.ever_running {
             return Err(ApiError::new(

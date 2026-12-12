@@ -87,13 +87,20 @@ class Client(CodeClientMixin, TemplateClientMixin):
     def profiles(self) -> list[Json]:
         return self._request("GET", "v1/profiles")
 
-    def create_workspace_desktop(self, key: str) -> _desktop.DesktopLifecycleState:
+    def desktops(self, after: str | None = None) -> Json:
+        """List workspace states for an installation-wide reader."""
+        return self._request("GET", "v1/workspaces", params={"after": identity(after)} if after else None)
+
+    def create_workspace_desktop(self, key: str, *, size: str = "1024x768",
+                                 idle_seconds: int | None = None, retention_seconds: int | None = None) -> _desktop.DesktopLifecycleState:
         """Create and enroll the installed desktop image. Retain key across retries.
 
         A timeout leaves the sandbox and any running helper intact. Retrying the
         same key returns the existing workspace, including after hibernation.
         """
-        request = _desktop.sandbox_request(self._request("GET", "desktop/defaults.json"))
+        _actions.display_args(size)
+        request = _desktop.sandbox_request(self._request("GET", "desktop/defaults.json"), size,
+                                           idle_seconds, retention_seconds)
         created = self.create(request, key)
         sid = _desktop.resource_id(created["sandbox"]["id"])
         op = self.wait_operation(created["operation"]["id"], timeout=90)
@@ -104,7 +111,7 @@ class Client(CodeClientMixin, TemplateClientMixin):
         except ApiError as exc:
             if exc.status != 404 or exc.code != "not_found":
                 raise
-        service = self.start_desktop_service(sid, 1140, "desktop-start-" + sid)
+        service = self.start_desktop_service(sid, 1140, "desktop-start-" + sid, size=size)
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
             proc = self.execution(service["id"])
@@ -149,11 +156,11 @@ class Client(CodeClientMixin, TemplateClientMixin):
         path = _desktop.lifecycle_path(wid, generation, "discard")
         return _desktop.discard_result(self._request("POST", path), wid, generation)
 
-    def start_desktop_service(self, sandbox_id: str, timeout_seconds: int, key: str) -> Json:
+    def start_desktop_service(self, sandbox_id: str, timeout_seconds: int, key: str, *, size: str = "1024x768") -> Json:
         """Start the guest desktop helper. Keep the key; admission alone does not mean ready."""
         sid = _desktop.resource_id(sandbox_id)
         sandbox = self.sandbox(sid)
-        return self.start(sid, _actions.service(sandbox, timeout_seconds), key)
+        return self.start(sid, _actions.service(sandbox, timeout_seconds, size), key)
 
     def enroll_workspace_desktop(self, sandbox_id: str) -> _desktop.WorkspaceDesktop:
         """Register the original workspace after the worker verifies its image and live display."""
@@ -170,9 +177,11 @@ class Client(CodeClientMixin, TemplateClientMixin):
         result = self.run(expected["sandbox_id"], _actions.command(args, limit=limit), key)
         return _actions.output(result)
 
-    def desktop_screenshot(self, desktop: _desktop.WorkspaceDesktop, key: str) -> bytes:
+    def desktop_screenshot(self, desktop: _desktop.WorkspaceDesktop, key: str, *,
+                                 region: tuple[int, int, int, int] | None = None) -> bytes:
         """Return a PNG of this desktop; the bytes are retained as command stdout."""
-        return _actions.png(self._desktop_action(desktop, ["screenshot"], key, _actions.FRAME_LIMIT))
+        frame = self._desktop_action(desktop, _actions.frame_args(region), key, _actions.FRAME_LIMIT)
+        return _actions.png(frame, region)
 
     def desktop_key(self, desktop: _desktop.WorkspaceDesktop, chord: str, key: str) -> None:
         """Press a key or chord, for example ctrl+End. Reuse key on retry."""
@@ -186,8 +195,21 @@ class Client(CodeClientMixin, TemplateClientMixin):
         """Click a pixel of the 1024×768 guest display with button 1, 2 or 3."""
         self._desktop_action(desktop, _actions.click_args(x, y, button), key)
 
+    def desktop_write(self, desktop: _desktop.WorkspaceDesktop, text: str, key: str) -> None:
+        """Type literal text including newlines and tabs into the focused window."""
+        self._desktop_action(desktop, _actions.type_args(text, multiline=True), key)
+
+    def desktop_scroll(self, desktop: _desktop.WorkspaceDesktop, steps: int, key: str) -> None:
+        """Scroll at the pointer. Positive steps scroll up."""
+        self._desktop_action(desktop, _actions.scroll_args(steps), key)
+
+    def desktop_pointer(self, desktop: _desktop.WorkspaceDesktop, action: str, x: int, y: int,
+                              *extra: int, key: str) -> None:
+        """Move, click or drag within the active guest display. Reuse key on retry."""
+        self._desktop_action(desktop, _actions.pointer_args(action, x, y, *extra), key)
+
     def desktop_launch(self, desktop: _desktop.WorkspaceDesktop, app: str, key: str) -> None:
-        """Launch mousepad or xterm inside this desktop."""
+        """Launch a bundled editor, terminal, Chromium or Firefox."""
         self._desktop_action(desktop, _actions.app_args(app), key)
 
     def desktop_viewer_link(self, desktop: _desktop.WorkspaceDesktop) -> _desktop.DesktopViewerLink:

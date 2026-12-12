@@ -24,6 +24,31 @@ fn scope(principal: &Principal) -> &KeyResources {
         .map_or(&KeyResources::All, |key| &key.resources)
 }
 
+#[utoipa::path(get, path="/v1/workspaces", operation_id="listDesktopWorkspaces",
+    summary="List desktop workspaces, including hibernated generations",
+    params(("after"=Option<Uuid>, Query, description="Previous page cursor"),
+           ("limit"=Option<u32>, Query, description="Page size, 1 to 100")),
+    responses((status=200, description="Current desktop states", body=DesktopPage),
+              (status="default", description="Unavailable or denied", body=ApiError)))]
+pub(super) async fn list(
+    State(app): State<AppState>,
+    Extension(p): Extension<Principal>,
+    ApiQuery(query): ApiQuery<PageQuery>,
+) -> Result<Json<DesktopPage>, HttpError> {
+    if !matches!(scope(&p), KeyResources::All) {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "listing workspaces requires global read access",
+        )
+        .into());
+    }
+    Ok(Json(
+        app.store
+            .desktop_page(query.after, query.limit.unwrap_or(30))
+            .await?,
+    ))
+}
+
 #[utoipa::path(get, path="/v1/workspaces/{id}/desktop-state", operation_id="getDesktopLifecycle",
     summary="Read a workspace across hibernation and restoration",
     params(("id"=Uuid, Path, description="Stable workspace ID")),

@@ -61,14 +61,24 @@ fn checked_output(reply: RunOutput) -> Result<Vec<u8>> {
     }
     Ok(reply.stdout)
 }
-fn checked_png(frame: Vec<u8>) -> Result<Vec<u8>> {
+fn checked_png(frame: Vec<u8>, region: Option<(u16, u16)>) -> Result<Vec<u8>> {
     if frame.len() < 45
         || frame.len() > FRAME_LIMIT as usize
         || !frame.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
-        || &frame[16..24] != b"\0\0\x04\0\0\0\x03\0"
         || !frame.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82")
     {
         return Err(Error::Protocol("desktop helper returned an incomplete PNG"));
+    }
+    let shape = (
+        u32::from_be_bytes(frame[16..20].try_into().unwrap()),
+        u32::from_be_bytes(frame[20..24].try_into().unwrap()),
+    );
+    let valid = match region {
+        Some((w, h)) => shape == (w.into(), h.into()),
+        None => matches!(shape, (1024, 768) | (1280, 720) | (1600, 900)),
+    };
+    if !valid {
+        return Err(Error::Protocol("unexpected desktop screenshot dimensions"));
     }
     Ok(frame)
 }
@@ -81,6 +91,17 @@ impl Client {
         sandbox: Uuid,
         timeout_seconds: u64,
         key: &str,
+    ) -> Result<Execution> {
+        self.start_sized_desktop_service(sandbox, timeout_seconds, key, DesktopSize::default())
+            .await
+    }
+
+    pub(super) async fn start_sized_desktop_service(
+        &self,
+        sandbox: Uuid,
+        timeout_seconds: u64,
+        key: &str,
+        size: DesktopSize,
     ) -> Result<Execution> {
         if sandbox.is_nil() || !(1..=86400).contains(&timeout_seconds) {
             return Err(Error::Protocol(
@@ -96,8 +117,12 @@ impl Client {
                 "desktop service requires a running local Firecracker sandbox",
             ));
         }
-        self.start(sandbox, &command(&["serve"], timeout_seconds, 16384), key)
-            .await
+        self.start(
+            sandbox,
+            &command(size.arguments(), timeout_seconds, 16384),
+            key,
+        )
+        .await
     }
     /// Ask the worker to verify the configured image and the live guest display,
     /// then register this original sandbox as generation one.
@@ -124,7 +149,7 @@ impl Client {
         Ok(desktop)
     }
 
-    async fn desktop_action(
+    pub(super) async fn desktop_action(
         &self,
         desktop: &WorkspaceDesktop,
         args: &[&str],
@@ -148,7 +173,68 @@ impl Client {
         checked_png(
             self.desktop_action(desktop, &["screenshot"], FRAME_LIMIT, key)
                 .await?,
+            None,
         )
+    }
+    /// Capture exactly the requested (left, top, width, height) area in guest pixels.
+    pub async fn desktop_region(
+        &self,
+        desktop: &WorkspaceDesktop,
+        rect: (u16, u16, u16, u16),
+        key: &str,
+    ) -> Result<Vec<u8>> {
+        let (x, y, w, h) = rect;
+        if w == 0 || h == 0 || x.saturating_add(w) > 1600 || y.saturating_add(h) > 900 {
+            return Err(Error::Protocol("invalid screenshot rectangle"));
+        }
+        let args = [
+            "screenshot",
+            "--region",
+            &x.to_string(),
+            &y.to_string(),
+            &w.to_string(),
+            &h.to_string(),
+        ];
+        checked_png(
+            self.desktop_action(desktop, &args, FRAME_LIMIT, key)
+                .await?,
+            Some((w, h)),
+        )
+    }
+
+    /// Type literal text, including newlines and tabs, as one idempotent action.
+    pub async fn desktop_write(
+        &self,
+        desktop: &WorkspaceDesktop,
+        text: &str,
+        key: &str,
+    ) -> Result<()> {
+        if text.is_empty()
+            || text.len() > 1024
+            || text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+        {
+            return Err(Error::Protocol("invalid desktop text"));
+        }
+        self.desktop_action(desktop, &["write", "--", text], 4096, key)
+            .await
+            .map(drop)
+    }
+
+    /// Scroll up for positive values and down for negative values.
+    pub async fn desktop_scroll(
+        &self,
+        desktop: &WorkspaceDesktop,
+        steps: i16,
+        key: &str,
+    ) -> Result<()> {
+        if !(1..=100).contains(&steps.unsigned_abs()) {
+            return Err(Error::Protocol("invalid wheel distance"));
+        }
+        self.desktop_action(desktop, &["scroll", &steps.to_string()], 4096, key)
+            .await
+            .map(drop)
     }
     /// Type one line into the focused guest window. Reuse the same key on retry.
     pub async fn desktop_type(
@@ -203,14 +289,14 @@ impl Client {
         .await
         .map(drop)
     }
-    /// Start an application supplied by the desktop guest: `mousepad` or `xterm`.
+    /// Activate the bundled editor, terminal, Chromium or Firefox in the guest.
     pub async fn desktop_launch(
         &self,
         desktop: &WorkspaceDesktop,
         app: &str,
         key: &str,
     ) -> Result<()> {
-        if !matches!(app, "mousepad" | "xterm") {
+        if !matches!(app, "mousepad" | "xterm" | "chromium" | "firefox") {
             return Err(Error::Protocol("unsupported desktop application"));
         }
         self.desktop_action(desktop, &["launch", app], 4096, key)

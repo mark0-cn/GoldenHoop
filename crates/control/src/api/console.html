@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>GoldenHoop · 控制台</title>
+  <link rel="stylesheet" href="app.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+<section id="login">
+  <form id="authenticate">
+    <div class="brand"><span class="mark"></span>GoldenHoop</div>
+    <h1>连接控制台</h1>
+    <code id="endpoint"></code>
+    <label>实例 API 令牌<input type="password" id="secret" autocomplete="off" spellcheck="false" required></label>
+    <button class="primary">连接实例</button>
+    <small>令牌只在当前页面的内存中使用。刷新后需要重新连接。</small>
+    <p id="loginError" role="alert"></p>
+  </form>
+</section>
+<div id="shell" hidden>
+  <aside>
+    <div class="brand"><span class="mark"></span>GoldenHoop</div>
+    <nav aria-label="主导航">
+      <a href="#overview">运行概览</a>
+      <a href="#sandboxes">沙箱</a>
+      <a href="#workspaces">云电脑</a>
+      <a href="#snapshots">快照</a>
+      <a href="#templates">镜像与模板</a>
+      <a href="#cluster">集群与节点</a>
+      <a href="#keys">API 密钥</a>
+      <a href="#audit">审计日志</a>
+      <a href="#settings">实例设置</a>
+    </nav>
+    <footer><code id="version"></code><button id="logout">断开连接</button></footer>
+  </aside>
+  <main>
+    <header><div><small id="identity"></small><h1 id="heading"></h1></div>
+      <div class="actions"><button id="refresh">刷新</button><button id="create" class="primary">＋ 创建沙箱</button></div>
+    </header>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <section id="content"></section>
+  </main>
+</div>
+<dialog id="panel" aria-labelledby="dialogTitle">
+  <header><h2 id="dialogTitle"></h2><button id="close" aria-label="关闭">×</button></header>
+  <div id="dialogBody"></div>
+  <p id="dialogError" role="alert"></p>
+</dialog>
+</body>
+</html>

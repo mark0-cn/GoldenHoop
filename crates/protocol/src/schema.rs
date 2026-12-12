@@ -10,6 +10,7 @@ use utoipa::OpenApi;
     DesktopTransport,
     DesktopTicket,
     DesktopLifecycleState,
+    DesktopPage,
     DesktopPhase,
     Placement,
     Isolation,

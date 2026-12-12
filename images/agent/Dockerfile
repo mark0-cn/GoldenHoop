@@ -75,6 +75,7 @@ FROM microvm-rootfs AS microvm-desktop
 LABEL dev.goldenhoop.desktop="xfce"
 RUN apt-get update && apt-get install -y --no-install-recommends \
         at-spi2-core dbus-daemon fonts-dejavu-core gir1.2-atspi-2.0 mousepad python3-gi \
+        chromium chromium-sandbox firefox-esr fonts-wqy-zenhei \
         gir1.2-gtk-3.0 x11-utils x11vnc xauth xdotool xfdesktop4 xfwm4 xterm xvfb \
     && rm -rf /var/lib/apt/lists/*
 COPY --chmod=0555 images/microvm/desktop/desktop.py /usr/local/bin/goldenhoop-desktop

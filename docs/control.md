@@ -119,6 +119,29 @@ Code-context event IDs use `context-UUID:sequence`. A run's `events_after` is it
 
 ### Desktop workspace bindings
 
+Open `/console/` on the same installation to inspect resources, start sandboxes,
+work with files and shells, manage desktop generations, and inspect audit events.
+Use `GET /v1/workspaces?limit=30` to page through enrolled workspaces (including
+sleeping desktops), `GET /v1/host-resources` for capacity visible to the API
+and `GET /v1/nodes` for the optional cluster observer. These collections require
+installation-wide read access. Missing counters are null. The observer returns
+only reported capacity and handlers. Use the effective profile to decide whether
+a runtime is available. See the [Helm deployment guide](helm.md).
+
+Create with `Desktop.create(key=key, size="1280x720", idle_seconds=300)`
+in Python, or pass `DesktopOptions` to `Desktop::create_with_options` in Rust.
+The guest accepts 1024×768 (default), 1280×720 and 1600×900. Browser launchers
+open a local blank page, with the same network isolation as the rest of the VM.
+
+An idle policy requires `desktop.policy=v1` and `desktop.idle_seconds` in the
+creation metadata. The SDK accepts 30–1199 seconds. A viewer, a foreground
+execution or a new input command interrupts the quiet interval. A worker
+restart begins a new interval. The original sandbox TTL still applies.
+Set `desktop.retention_seconds` explicitly (minimum 3600) to permanently
+collect the checkpoint after that many seconds of hibernation. Both policies
+default off. `Desktop.connect(id, auto_resume=True)` and Rust
+`Desktop::connect_or_resume` wait for the replacement before returning.
+
 A workspace ID stays the same when a Firecracker desktop moves to a restored
 sandbox. Read `GET /v1/workspaces/{id}/desktop` to find its current
 `sandbox_id` and `generation`. The first generation is 1. A restore advances
