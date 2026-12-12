@@ -22,6 +22,36 @@ import installer_multinode_vm_guest as guest
 
 
 class MultiNodeChecks(unittest.TestCase):
+    def test_step_reports_only_the_guest_source_location(self):
+        guest_file = guest.MEDIA / "installer_multinode_vm_guest.py"
+        failure = subprocess.CalledProcessError(
+            1, ["ssh"], stderr=f'  File "{guest_file}", line 260, in seed_step\nprivate test input'.encode())
+        with patch.object(owner.Guest, "ssh", side_effect=failure):
+            with self.assertRaisesRegex(AssertionError, r"^seed failed at installer_multinode_vm_guest.py:260 \(exit 1\)$"):
+                owner.Guest.step(object.__new__(owner.Guest), "seed", timeout=3)
+
+    def test_seed_entry_dispatches_to_the_control_node_installer(self):
+        machine = "c" * 32
+        release = Path("release.tar.gz")
+        stdin = SimpleNamespace(buffer=io.BytesIO(machine.encode()))
+        with tempfile.TemporaryDirectory() as temp:
+            receipt = str(Path(temp) / "{}.json")
+            with (
+                patch.object(sys, "argv", ["guest", "seed"]),
+                patch.object(sys, "stdin", stdin),
+                patch.object(guest.os, "geteuid", return_value=0, create=True),
+                patch.object(guest.os, "umask"),
+                patch.object(guest, "output", return_value="kvm"),
+                patch.object(guest, "RECEIPT", receipt),
+                patch.object(guest, "read_inputs", return_value=(Path("pack"), release)) as read,
+                patch.object(guest, "seed") as seed,
+            ):
+                guest.main()
+            report = json.loads(Path(receipt.format("seed")).read_bytes())
+            self.assertEqual(report["result"], "passed")
+            read.assert_called_once_with("target", report)
+            seed.assert_called_once_with(release, report, machine)
+
     def test_guest_imports_under_isolated_python_with_only_declared_files(self):
         with tempfile.TemporaryDirectory() as temp:
             media = Path(temp)
