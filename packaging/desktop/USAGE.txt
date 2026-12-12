@@ -38,4 +38,23 @@ will not be adopted. Uninstall removes its services and launcher after the
 supervisor relinquishes its systemd descriptors; it preserves configuration,
 versioned payloads, SQLite and native records. It does not delete retained
 workspaces or make them portable. A retired installation is not an empty host.
-The supported desktop checkpoint path restores on the same host and boot.
+For a planned restart of a dedicated desktop, hibernate all desktops and
+collect other sandboxes first. Run sudo goldenhoop-desktop prepare-restart
+and wait for the drained receipt before restarting the Linux host. The
+manager checks the original filesystem and collected journals, machine ID,
+kernel release, CPU fingerprint and runtime artifacts on the next boot.
+
+For a planned handoff, use prepare-handoff --target-machine-id ID with the
+destination's /etc/machine-id instead. Stop the source host and exclusively
+move the original installation storage, including configuration, metadata,
+guest files and all checkpoint ledgers, to the matching systemd unit at
+the same paths. Device and inode identities must survive the move. Only
+the designated machine may acquire the drained installation.
+
+While drained, use the administrator's AWS CLI credentials with
+archive-checkpoint --capture UUID --bucket BUCKET --endpoint HTTPS_URL
+to upload and read back the state, RAM and disk. The destination must
+support server-side AES256 encryption. Use fetch-checkpoint with the same
+arguments to stage validated bytes for a missing local object, then repair.
+Keep the local trusted manifest, journal and locks. They authorize recovery;
+an object store alone cannot grant a second continuation.

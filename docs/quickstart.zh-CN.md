@@ -1,6 +1,6 @@
 # 运行第一个沙箱
 
-从 [PyPI 安装 Python SDK](https://pypi.org/project/goldenhoop/0.1.0b1/)，
+从 [PyPI 安装 Python SDK](https://pypi.org/project/goldenhoop/0.1.0b3/)，
 用它创建沙箱、写入文件、执行命令并确认回收。你可以接入已有服务，也可以用
 Docker 和官方发布包在本机启动服务。
 
@@ -80,7 +80,7 @@ Bash、curl、jq、OpenSSL、tar 和 sha256sum，并确认当前用户能运行 
 
 ### 下载主机程序并拉取 Docker Agent 镜像
 
-使用 [v0.1.0-beta.1 发布版](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.1)。
+使用 [v0.1.0-beta.3 发布版](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.3)。
 Linux 发布包提供 API、Worker 和 CLI；[Docker Hub 镜像](https://hub.docker.com/r/hlmark0/goldenhoop)
 提供 Worker 放进沙箱的 Agent，单独拉取它不会启动 API 服务。
 以下命令会根据同一份发布清单校验主机包的 SHA-256 和 Docker 镜像 ID，全部成功后再继续。
@@ -88,7 +88,7 @@ Linux 发布包提供 API、Worker 和 CLI；[Docker Hub 镜像](https://hub.doc
 <!-- snippet:include service-load -->
 ```bash
 demo=$(mktemp -d /tmp/goldenhoop-demo.XXXXXXXX)
-release_tag=v0.1.0-beta.1
+release_tag=v0.1.0-beta.3
 release_url="https://github.com/mark0-cn/GoldenHoop/releases/download/$release_tag"
 archive=goldenhoop-host-linux-amd64.tar.gz
 receipt="$demo/GOLDENHOOP-DISTRIBUTION.json"
@@ -170,7 +170,7 @@ goldenhoop profiles | jq '.[] | {id, availability, reason}'
 <!-- snippet:include python-install -->
 ```bash
 python3 -m venv "$demo/venv" &&
-  "$demo/venv/bin/python" -m pip install 'goldenhoop==0.1.0b1'
+  "$demo/venv/bin/python" -m pip install 'goldenhoop==0.1.0b3'
 ```
 <!-- /snippet -->
 

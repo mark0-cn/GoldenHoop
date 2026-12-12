@@ -110,7 +110,9 @@ class RealPostgres(unittest.TestCase):
                     self.assertTrue(all(account_password not in arg for arg in argv))
                     selected=servers[int(env["PGPORT"])-5432]
                     pgvars=[v for k in env if k.startswith("PG") for v in ("-e",k)]
-                    return real_run(["docker","exec",*pgvars,selected,*argv],env={**env,"PGPORT":"5432"},**kwargs)
+                    # psql reads the statement from stdin. Without -i Docker
+                    # gives psql EOF, so a successful exit can hide an empty query.
+                    return real_run(["docker","exec","-i",*pgvars,selected,*argv],env={**env,"PGPORT":"5432"},**kwargs)
                 with patch.object(service.subprocess,"run",exec_in_private_server):
                     return real_sql(c,url,stmt)
             with patch.object(service,"sql",query):

@@ -1,6 +1,6 @@
 # Run your first sandbox
 
-Install the [Python SDK from PyPI](https://pypi.org/project/goldenhoop/0.1.0b1/)
+Install the [Python SDK from PyPI](https://pypi.org/project/goldenhoop/0.1.0b3/)
 to create a sandbox, write a file, run a command, and verify cleanup. You can
 connect to a running service or start the released service locally with Docker.
 
@@ -88,7 +88,7 @@ This demo enables Docker's `runc` for trusted tasks; see
 
 ### Download the host programs and pull the Docker agent
 
-Use the [v0.1.0-beta.1 release](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.1).
+Use the [v0.1.0-beta.3 release](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.3).
 The Linux archive contains the API, worker and CLI. The
 [Docker Hub image](https://hub.docker.com/r/hlmark0/goldenhoop) supplies the
 agent that the worker uses inside sandboxes; pulling it alone does not start
@@ -98,7 +98,7 @@ against the same release. Continue only after they succeed.
 <!-- snippet:source service-load -->
 ```bash
 demo=$(mktemp -d /tmp/goldenhoop-demo.XXXXXXXX)
-release_tag=v0.1.0-beta.1
+release_tag=v0.1.0-beta.3
 release_url="https://github.com/mark0-cn/GoldenHoop/releases/download/$release_tag"
 archive=goldenhoop-host-linux-amd64.tar.gz
 receipt="$demo/GOLDENHOOP-DISTRIBUTION.json"
@@ -183,7 +183,7 @@ Install into a virtual environment. The pin below matches the native beta demo; 
 <!-- snippet:source python-install -->
 ```bash
 python3 -m venv "$demo/venv" &&
-  "$demo/venv/bin/python" -m pip install 'goldenhoop==0.1.0b1'
+  "$demo/venv/bin/python" -m pip install 'goldenhoop==0.1.0b3'
 ```
 <!-- /snippet -->
 

@@ -93,13 +93,10 @@ impl Machine {
             )
             .into());
         }
-        if self.generation != intent.generation
-            || self.root != intent.destination.path()
-            || runtime(input)? != manifest.runtime
-        {
+        if self.generation != intent.generation || self.root != intent.destination.path() {
             return Err(invalid("restore loader differs from its original target/runtime").into());
         }
-        session.source_absent()?;
+        session.verify_runtime(runtime(input)?)?;
         self.resources = manifest.resources.clone();
         let files = session.files()?;
         let mut selected = input.clone();

@@ -1,10 +1,10 @@
 name: Acceptance
 run-name: >-
-  ${{ github.event_name == 'schedule' && 'Weekly regression' || format('Acceptance: {0}', inputs.suite) }}
+  ${{ github.event_name == 'schedule' && 'Daily regression' || format('Acceptance: {0}', inputs.suite) }}
 on:
   schedule:
-    # Monday 02:19 in UTC+8, away from the busiest minute of the hour.
-    - cron: '19 18 * * 0'
+    # Daily at 02:19 UTC+8, away from the busiest minute of the hour.
+    - cron: '19 18 * * *'
   workflow_call:
     inputs:
       suite:
@@ -50,7 +50,7 @@ jobs:
         id: plan
         shell: bash
         env:
-          PROFILE: ${{ github.event_name == 'schedule' && 'weekly' || inputs.suite }}
+          PROFILE: ${{ github.event_name == 'schedule' && 'audit' || inputs.suite }}
           CASES: ${{ inputs.cases || '[]' }}
           SOFTWARE: ${{ inputs.software || 'all' }}
         run: python3 -B scripts/ci_plan.py matrix "$PROFILE" --cases "$CASES" --software "$SOFTWARE"
@@ -62,7 +62,12 @@ jobs:
           python3 -IB packaging/installer/cluster_bootstrap.py --help >/dev/null
           python3 -IB tests/installer_bootstrap_contract.py --help >/dev/null
           python3 -IB tests/installer_multinode_vm.py --help >/dev/null
-          python3 -B tests/test_interactive_install.py K3sReadiness InstallerAssembly
+          python3 -B tests/installer_public_host_upgrade.py --help >/dev/null
+          python3 -B tests/installer_public_kube_upgrade.py --help >/dev/null
+          python3 -B tests/test_installer_public_kube_upgrade.py
+          python3 -B tests/test_interactive_install.py K3sReadiness InstallerAssembly PackageProvisioning
+          sudo -n /usr/bin/python3 -IB tests/test_installer_managed_data.py
+          sudo -n /usr/bin/python3 -EBs tests/test_interactive_install.py InstallerEntry.test_deployment_file_roundtrip_requires_the_same_version_and_fixed_fields
           python3 -B tests/test_installer_multinode.py
           archive=$(mktemp "$RUNNER_TEMP/ruff.XXXXXXXX")
           lint=$(mktemp "$RUNNER_TEMP/ruff-run.XXXXXXXX")
@@ -75,6 +80,7 @@ jobs:
           "$lint" check --isolated --no-cache --select F821,F823 packaging/installer \
             tests/installer_bootstrap_contract.py tests/release_installer.py tests/release_distribution.py \
             tests/installer_external_recovery_contract.py tests/installer_external_recovery_fixture.py \
+            tests/installer_upgrade_inputs.py tests/installer_public_host_upgrade.py tests/installer_public_kube_upgrade.py \
             tests/installer_multinode_contract.py tests/installer_multinode_vm.py tests/installer_multinode_vm_guest.py \
             tests/installer_dependency_release.py tests/m6_release.py tests/m6_stage_report.py \
             scripts/prepare_installer_offline.py scripts/ci_download_receipts.py
@@ -463,8 +469,7 @@ jobs:
           test -c /dev/kvm
           output=$(mktemp -d "$RUNNER_TEMP/gh-dependency-pack.XXXXXXXX")
           printf 'GH_DEPENDENCY_OUTPUT=%s\n' "$output" >> "$GITHUB_ENV"
-          sudo -n apt-get -qy -o Acquire::Retries=2 update
-          sudo -n apt-get -qy install --no-install-recommends ubuntu-keyring libguestfs-tools skopeo
+          bash scripts/ci_ubuntu_packages.sh ubuntu-keyring libguestfs-tools skopeo
           sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
             GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" RUNNER_TEMP="$RUNNER_TEMP" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
             bash tests/installer_offline_vm_ci.sh prepare "$TEST_UBUNTU" "$TEST_MODE" "$output"
@@ -774,6 +779,9 @@ jobs:
           sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_SHA="$GITHUB_SHA" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
             /usr/bin/python3 -IB tests/installer_bootstrap_contract.py "$BOOTSTRAP_CASE" \
             "$GH_INSTALLER_INPUT" "$RUNNER_TEMP/installer-bootstrap.json"
+      - name: Report online installation failure
+        if: failure()
+        run: python3 -B scripts/ci_failure_summary.py "$RUNNER_TEMP/installer-bootstrap.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -822,8 +830,7 @@ jobs:
         run: |
           set -euo pipefail
           test -c /dev/kvm
-          sudo -n apt-get -qy -o Acquire::Retries=2 update
-          sudo -n apt-get -qy install --no-install-recommends \
+          bash scripts/ci_ubuntu_packages.sh \
             ubuntu-keyring qemu-system-x86 qemu-utils ovmf cloud-image-utils genisoimage libguestfs-tools skopeo
       - name: Load the checked installer files by producer ID
         shell: bash
@@ -909,6 +916,9 @@ jobs:
             ${{ runner.temp }}/offline-vm.console.txt
             ${{ runner.temp }}/offline-vm.guest.txt
           if-no-files-found: warn
+      - name: Report offline installation failure
+        if: failure()
+        run: python3 -B scripts/ci_failure_summary.py "$RUNNER_TEMP"/offline-vm*.json
       - name: Remove the temporary fixture inputs
         if: always() && env.GH_OFFLINE_INPUT != ''
         shell: bash

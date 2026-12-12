@@ -133,6 +133,8 @@ class ReleaseCandidate(unittest.TestCase):
             self.assertIn(f"[Quickstart]({docs}/quickstart.md)", notes)
             self.assertIn(f"[Tested configurations]({docs}/runtime-capabilities.md)", notes)
             self.assertIn("export GOLDENHOOP_VERSION=v0.2.0", notes)
+            self.assertIn("sudo bash goldenhoop-install.sh", notes)
+            self.assertIn("interactive-installation.zh-CN.md", notes)
             self.assertIn("releases/download/v0.2.0/goldenhoop-compose.yaml", notes)
 
 

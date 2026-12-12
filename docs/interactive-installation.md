@@ -40,7 +40,7 @@ To prepare a custom pack, run `sudo python3 scripts/prepare_installer_offline.py
 | --- | --- | --- |
 | Hibernate a desktop and resume the same programs | `1` | Native Firecracker, KVM, systemd 254+ and cgroup v2. The API listens on 127.0.0.1:17892. |
 | Run isolated commands with Docker | `2` | On Ubuntu 22.04 and 24.04 the online installer can prepare Docker Engine, Compose v2 and runsc. Review the plan for your host. The API listens on 127.0.0.1:18080. |
-| [Set up Kubernetes or join an existing cluster](#connect-an-existing-cluster) | `6` | In the installer with a K3s submenu, choose a new single-node K3s cluster, a full gVisor installation on a prepared node, or a single role. |
+| [Set up Kubernetes or join an existing cluster](#connect-an-existing-cluster) | `6` | Choose single-node K3s, a multi-node control node, a full gVisor installation on a prepared cluster, a single role, or dedicated node management. |
 | [Run a local service alongside a cluster](#install-on-a-host-and-a-cluster) | `7` | Choose the local service, then the cluster deployment. Each installation has its own endpoint, credentials and storage. |
 | Use both runtimes on one host | `3 → 2` | One API, worker and SQLite database. Choose a profile per sandbox. Only the native Firecracker desktop can hibernate. |
 | Run native Firecracker commands without serving a desktop | `3 → 6` | Requires KVM and uses the desktop installation's port. Choose one of the two modes. |
@@ -50,7 +50,38 @@ If your release’s main menu ends at `5`, look under **Advanced** (`3`): choose
 
 On a prepared Docker host, the installer uses the existing Docker service. If it needs to register runsc on an existing systemd service, the plan lists the Docker configuration change. It reloads the daemon and verifies a sandbox using runsc. On hosts with systemd 249, choose Docker/gVisor for command sandboxes. Native Firecracker requires systemd 254 or later.
 
+## Back up or upgrade a managed Docker installation
+
+Choose `8 → 8` on the Linux Docker host. Suspend submissions, drain sandboxes and retire pools. Keep all writers stopped during maintenance. The wizard requires access to the dedicated local Docker volume mountpoints.
+
+1. Choose `1` to stop the managed services and save configuration, credentials, SQLite and artifacts. Keep the backup ID and protect `/var/lib/goldenhoop-installer/docker-backups` as a private credential directory. Use `2` to verify a backup.
+2. In the target release's wizard, choose `3` to restore a backup into new volumes, or `4` to back up the current instance and stage an upgrade. The verified server image prepares a database copy without network access.
+3. Before admitting writes, choose `6` to discard an unused candidate and restart the original installation with its own wizard via `8 → 1 → 2`. Choose `5` to verify the stored identities, atomically exchange the configurations and start the selected candidate. Verify the original installation ID, retained artifact, new workload and cleanup. The previous volumes and configuration remain available.
+
+To rehearse rollback, choose `7` to switch configurations while both installations remain offline. Inspect the active receipt and volume mapping. Choose `8` with the same candidate ID to switch back atomically, then use the original wizard's `8 → 1 → 2` to restart. Rollback requires both volume sets to be unmounted and their data to match the recorded digests. Starting a service can already introduce writes.
+
 ## Restart an existing installation
+
+For repeat installations, use `3 → 8 → 1` to save a versioned deployment
+plan with the local components, optional K3s instance and namespace. Import
+and confirm it with `3 → 8 → 2`. For unattended execution, review the file
+and run `sudo bash goldenhoop-install.sh --apply-plan /root/goldenhoop.json`.
+The file must be root-owned with mode 0600. Each target repeats the normal
+preflight and ownership checks. Existing clusters require a local context review.
+
+After hibernating your desktops, see [planned restart, handoff and S3 recovery](firecracker-installation.md#plan-a-dedicated-desktop-restart-or-handoff).
+
+In an installer with main-menu choice `8`, choose `8 → 4` to discover local Docker, Firecracker and K3s installation records and inspect the local K3s systemd state without changing them. A record or an active service does not prove health; remote clusters are outside this local check. The existing `3 → 4 → 4` path offers the same discovery.
+
+In a matching installer with plan management, `8 → 5` exports, checks or reapplies the existing Docker configuration. The plan contains only the version, runtime profile, Compose digest and workload image identity, never the token. Its parent directory must be root-owned with mode 0700 and the file root-owned with mode 0600. An imported plan must match the local receipt and actual Compose file; reapplication retains the local credentials and volumes. A plan is not a backup and cannot create a new installation or restore data.
+
+In an installer offering offline SQLite preparation, `8 → 6` invokes the candidate's offline preparer. First drain and stop every writer as described in the [offline upgrade guide](single-host-upgrade.md), independently verify the candidate `goldenhoopd` and its SHA-256, and supply the original installation ID, schema, database path and a new private output directory. This produces a backup and migrated copy; it does not stop or start services, switch versions, restore data, or back up artifacts and volumes. Do not overwrite the database from the backup after accepting new writes.
+
+In an installer with dedicated K3s management, `8 → 7` lists nodes read-only and creates an agent bootstrap credential that expires after 10 minutes. It can be reused until expiration or revocation. Choose `5` to bind a node name that is not already registered, the target's `/etc/machine-id` and private IPv4 address. Transfer the resulting root:0600 join file over a protected offline channel. The two nodes need direct private Layer 2 connectivity for host-gw.
+
+On the target, choose `11` to prepare dependencies automatically: select `4` and supply the matching K3s dependency pack offline, or let the installer download fixed-digest K3s, images and runsc online. Choice `9` remains available for manually prepared assets. Place the join file in a root:0700 directory whose path has no symlinks or ancestors writable by other users. The installer verifies host identity, asset digests and host preconditions, starts a dedicated agent and checks local CRI. On the control node choose `6 → 5 → 6` (or `8 → 7 → 6`) to verify node name, machine ID, private address and Ready, record the Node UID and revoke the credential. The join file includes a long-lived management key and must remain root-private. Retain interrupted or unconfirmed records for administrator investigation. Node listing alone does not establish management ownership. A K3s agent is not automatically enrolled as a GoldenHoop sandbox route; validate that separately on the target. Validate this flow on two actual nodes in the intended deployment environment.
+
+For a non-control-plane agent confirmed by this installer, control-node choices `8 → 7 → 7/8/9` cordon, drain and resume scheduling. Drain uses Kubernetes Eviction and respects PDBs; standalone Pods, temporary local volumes and unsupported volume types block eviction. DaemonSet and mirror Pods are not automatically evicted. Before retirement an administrator must safely remove all remaining Pods. Control-node choice `8 → 7 → 10` creates a short-lived authenticated request; transfer it securely to the target and choose `10` there. Only after local CRI has no sandboxes or containers and the service identity matches does the target fence automatic starts, stop the agent and write a private receipt. Transfer the receipt back and use `8 → 7 → 11` to validate it and delete the Node object with its recorded UID as a precondition. The target data directory is retained. Investigate interrupted, mismatched or unconfirmed states rather than assuming completion.
 
 Use the installer from the **same release** and choose `3 → 4`. For a managed Docker installation, choose Docker, then **diagnose and restart**: Compose starts the services using the existing credentials and named volumes. For an installed Firecracker desktop that has not been retired, run `sudo /usr/local/bin/goldenhoop-desktop doctor`; if its services have stopped, run `sudo /usr/local/bin/goldenhoop-desktop repair`. These steps restart services; they do not roll back a database or resume a hibernated workspace.
 
@@ -85,7 +116,7 @@ For example, with the K3s submenu, choose `7 → 4 → 3 → 2` for local Firecr
 
 ## Set up Kubernetes
 
-If menu `6` offers a K3s submenu, choose `1` to create a dedicated single-node K3s cluster with gVisor, `2` to install gVisor into an existing cluster, or `3` to install an individual role. The two full paths require a systemd host and reachability to their private cluster and storage. In an offline environment, supply the matching system dependency pack for the full paths. The individual role path can use a prepared offline cluster. In v0.1.0-beta.3, menu `6` opens the individual role path directly.
+If menu `6` offers a K3s submenu, choose `1` to create a dedicated single-node K3s cluster with gVisor, `2` to install gVisor into an existing cluster, or `3` to install an individual role. Installers with multi-node support also offer `4` to create a dedicated control node and prepare the first agent join file, and `5` to manage registered dedicated nodes. Full installation requires a systemd host and reachability to the private cluster and storage. In an offline environment, supply the matching system dependency pack. The individual role path can use a prepared offline cluster. In v0.1.0-beta.3, menu `6` opens the individual role path directly.
 
 For a new K3s host, free the private listener ports shown in the plan and check that the pod and service networks do not overlap the host's routes. The installer sets up a dedicated K3s service, a private containerd, PostgreSQL and S3 with persistent volumes, and a loopback GoldenHoop API. The plan lists the system package changes, paths, and ports before you approve it.
 

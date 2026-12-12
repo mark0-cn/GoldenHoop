@@ -22,6 +22,36 @@ import installer_multinode_vm_guest as guest
 
 
 class MultiNodeChecks(unittest.TestCase):
+    def test_step_reports_only_the_guest_source_location(self):
+        guest_file = guest.MEDIA / "installer_multinode_vm_guest.py"
+        failure = subprocess.CalledProcessError(
+            1, ["ssh"], stderr=f'  File "{guest_file}", line 260, in seed_step\nprivate test input'.encode())
+        with patch.object(owner.Guest, "ssh", side_effect=failure):
+            with self.assertRaisesRegex(AssertionError, r"^seed failed at installer_multinode_vm_guest.py:260 \(exit 1\)$"):
+                owner.Guest.step(object.__new__(owner.Guest), "seed", timeout=3)
+
+    def test_seed_entry_dispatches_to_the_control_node_installer(self):
+        machine = "c" * 32
+        release = Path("release.tar.gz")
+        stdin = SimpleNamespace(buffer=io.BytesIO(machine.encode()))
+        with tempfile.TemporaryDirectory() as temp:
+            receipt = str(Path(temp) / "{}.json")
+            with (
+                patch.object(sys, "argv", ["guest", "seed"]),
+                patch.object(sys, "stdin", stdin),
+                patch.object(guest.os, "geteuid", return_value=0, create=True),
+                patch.object(guest.os, "umask"),
+                patch.object(guest, "output", return_value="kvm"),
+                patch.object(guest, "RECEIPT", receipt),
+                patch.object(guest, "read_inputs", return_value=(Path("pack"), release)) as read,
+                patch.object(guest, "seed") as seed,
+            ):
+                guest.main()
+            report = json.loads(Path(receipt.format("seed")).read_bytes())
+            self.assertEqual(report["result"], "passed")
+            read.assert_called_once_with("target", report)
+            seed.assert_called_once_with(release, report, machine)
+
     def test_guest_imports_under_isolated_python_with_only_declared_files(self):
         with tempfile.TemporaryDirectory() as temp:
             media = Path(temp)
@@ -123,16 +153,23 @@ class MultiNodeChecks(unittest.TestCase):
         uid = lambda: str(uuid4())
         identity = {"fixture_id": uuid4().hex, "source_commit": "a" * 40, "run_id": "42", "run_attempt": 2}
         cluster, target, peer, pod = uid(), uid(), uid(), uid()
+        join_request = uuid4().hex
         marker = {"container_id": "containerd://peer", "marker_sha256": "c" * 64, "restart_count": 0}
         nodes = {role: {"name": spec[0], "address": spec[1], "node_uid": node_uid}
                  for (role, spec), node_uid in zip(owner.NODES.items(), (target, peer))}
         base = {**identity, "result": "passed"}
         offline = {**base, "cold_and_offline": True, "private_gateway": owner.GATEWAY}
         rows = {
-            "seed": {**offline, "role": "target", "stage": "seed_ready", "cluster_uid": cluster, "seed_installation": uid()},
+            "seed": {**offline, "role": "target", "stage": "seed_ready", "cluster_uid": cluster,
+                     "seed_installation": uid(), "join_request": join_request},
             "join": {**offline, "role": "peer", "stage": "agent_started"},
             "contract": {**base, "stage": "complete", "scope": "guest", "fixture_teardown": "awaiting_owner_receipt",
                          "cluster_uid": cluster, "nodes": nodes, "peer_before": marker, "peer_after": marker,
+                         "agent_join": {"request": join_request, "node_uid": peer, "token_id": "abc123", "token_revoked": True,
+                                        "restart": {"before_pid": 12, "after_pid": 34}},
+                         "agent_maintenance": {"node_uid": peer, "pdb_refused": True,
+                                               "original_pod_uid": uid(), "namespace_uid": uid(),
+                                               "eviction_after_pdb_change": True, "scheduling_resumed": True},
                          "trial_retired": {"removed_uids": dict(workload=uid(), storage=uid(), runtime=uid())},
                          "wrong_target": {"node": nodes["peer"]["name"], "reason": "not-the-local-node",
                                           "before_confirmation": True, "installation_surface_unchanged": True},

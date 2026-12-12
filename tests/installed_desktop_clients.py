@@ -12,6 +12,7 @@ import uuid
 from goldenhoop import Client
 from firecracker_desktop_contract import exercise, failure_cleanup
 from firecracker_manager_fixture import Manager
+from installer_desktop_evidence import browser_diagnostic
 
 
 ETC = Path('/etc/goldenhoop-desktop')
@@ -105,6 +106,7 @@ def run(out):
             d = report['observations']['desktop']
             entries = d['generations']
             assert d['completed_kvm_cycles'] == 2 and [t['binding']['generation'] for t in entries] == [1,2,3]
+            assert entries[0]['installed_service_rejoined'] is True
             assert {t['viewer_sdk'] for t in entries} == {'python','rust'}
             results = [{k:v[k] for k in ('pid','start_ticks','ram_nonce_sha256')}
                        for v in (d['resident_ready'], d['resident_after_restore'])]
@@ -112,7 +114,7 @@ def run(out):
             browser = {k:d['browser'][k] for k in ('channel','os','version')}
             assert browser['version'] and browser['channel'] in ('chrome','msedge','chromium')
             proof.update(result='passed', completed_kvm_cycles=2, browser_generations=len(entries), python_rust=True,
-                         same_process=True, resident=results[0], snapshot_ids=caps,
+                         same_process=True, installed_service_rejoined=True, resident=results[0], snapshot_ids=caps,
                          browser=browser, windows_edge_against_kvm=(browser['os'],browser['channel'])==('Windows','msedge'),
                          linux_chrome_against_kvm=(browser['os'],browser['channel'])==('Linux','chrome'),
                          frames=[{'generation':t['binding']['generation'],'before':t['before_input']['png_sha256'],
@@ -120,6 +122,10 @@ def run(out):
     except Exception as err:
         # Exception repr and test trace locals may contain a ticket or private token.
         proof['error_type'] = type(err).__name__
+        if isinstance(err, AssertionError) and err.args and isinstance(err.args[0], dict):
+            diagnostic = browser_diagnostic(err.args[0].get("diagnostic"))
+            if diagnostic:
+                proof["browser_failure"] = diagnostic
         proof['error_location'] = [f'{Path(t.filename).name}:{t.lineno}' for t in traceback.extract_tb(err.__traceback__)]
     with out.open('x', encoding='utf-8') as f:
         json.dump(proof, f, indent=2)

@@ -17,8 +17,8 @@ The service image targets Linux x86-64. On Windows, macOS or Linux ARM64, connec
 | What you have | Start here |
 | --- | --- |
 | A Linux x86-64 host or an existing Kubernetes cluster | Choose your deployment in the [interactive installer](docs/interactive-installation.md#start-installer). |
-| A service URL and token, and a Python project | In your virtual environment, run `python -m pip install "goldenhoop==0.1.0b1"` ([PyPI](https://pypi.org/project/goldenhoop/0.1.0b1/)). Follow the [Python example](docs/quickstart.md#2-install-the-python-sdk). |
-| A service URL and token, and a Rust project | Run `cargo add goldenhoop-client@=0.1.0-beta.1` ([crates.io](https://crates.io/crates/goldenhoop-client/0.1.0-beta.1)). See the [complete Cargo example](docs/quickstart-rust.md#create-the-cargo-project). |
+| A service URL and token, and a Python project | In your virtual environment, run `python -m pip install "goldenhoop==0.1.0b3"` ([PyPI](https://pypi.org/project/goldenhoop/0.1.0b3/)). Follow the [Python example](docs/quickstart.md#2-install-the-python-sdk). |
+| A service URL and token, and a Rust project | Run `cargo add goldenhoop-client@=0.1.0-beta.3` ([crates.io](https://crates.io/crates/goldenhoop-client/0.1.0-beta.3)). See the [complete Cargo example](docs/quickstart-rust.md#create-the-cargo-project). |
 
 ## Features
 

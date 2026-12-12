@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import tomllib
 
@@ -161,7 +160,16 @@ def release_notes(version, since):
     docs = f"https://github.com/{REPO}/blob/v{version}/docs"
     return (f"# GoldenHoop {version}\n\n"
             f"[Quickstart]({docs}/quickstart.md) · [Tested configurations]({docs}/runtime-capabilities.md)\n"
-            f"\n## Start with Docker\n\nOn a Linux x86-64 Docker host, "
+            f"\n## Install on Linux x86-64\n\n"
+            f"[Installation guide]({docs}/interactive-installation.md) · "
+            f"[中文安装手册]({docs}/interactive-installation.zh-CN.md) · "
+            f"[Files and checksums](https://github.com/{REPO}/releases/download/v{version}/SHA256SUMS)\n\n"
+            f"```bash\nrelease=https://github.com/{REPO}/releases/download/v{version}\n"
+            'curl -fsSL --retry 3 "$release/goldenhoop-install.sh" -o goldenhoop-install.sh &&\n'
+            'curl -fsSL --retry 3 "$release/SHA256SUMS" -o SHA256SUMS &&\n'
+            '  awk \'$2 == "goldenhoop-install.sh"\' SHA256SUMS | sha256sum --strict --check - &&\n'
+            "  sudo bash goldenhoop-install.sh\n```\n\n"
+            f"## Docker Compose\n\nOn a Linux x86-64 Docker host, "
             f"register gVisor (`runsc`) with Docker and run this in a new empty directory. "
             f"For the trusted local demo with plain Docker, append `--trusted-local` to the last command.\n\n"
             f"```bash\nexport GOLDENHOOP_VERSION=v{version}\n"
@@ -175,7 +183,34 @@ def release_notes(version, since):
             + ("\n## Changes\n\n" + "\n".join(changes) + "\n" if changes else ""))
 
 
-def edits(current, version, names, catalog):
+def guide_edits(version):
+    """Pin the user-facing examples in the release tree, including both translations."""
+    source = ROOT / "docs/quickstart-rust.md"
+    if not source.exists():
+        return {}
+    match = re.search(r'^goldenhoop-client = "=([^"]+)"$', read(source), re.MULTILINE)
+    require(match, "the Rust quickstart must pin a release")
+    previous = match[1]
+    old_python, new_python = parse(previous)[1], parse(version)[1]
+    updates = {}
+    for stem in ("README", "docs/quickstart", "docs/quickstart-rust", "docs/clients", "docs/kubernetes-installation"):
+        for language in ("", ".zh-CN"):
+            path = Path(f"{stem}{language}.md")
+            original = read(path)
+            require(previous in original or old_python in original, f"{path} uses a different SDK baseline")
+            # The first beta predates the server image, even when viewed from a newer guide.
+            historical = ("predates the server image", "尚未提供服务镜像")
+            updates[path] = "".join(
+                line if any(phrase in line for phrase in historical) else
+                re.sub(rf"(?<!\d)({re.escape(previous)}|{re.escape(old_python)})(?![0-9.]*\d)",
+                       lambda m: version if m[1] == previous else new_python, line)
+                for line in original.splitlines(keepends=True)
+            )
+    return updates
+
+
+def version_edits(current, version, names):
+    """Render version metadata independently of release records and notes."""
     rust = read("Cargo.toml")
     new_rust = replace_once(rust, f'\nversion = "{current}"\n', f'\nversion = "{version}"\n')
     new_rust = new_rust.replace(f'version = "={current}", path = "crates/', f'version = "={version}", path = "crates/')
@@ -186,15 +221,18 @@ def edits(current, version, names, catalog):
             lock[index] = replace_once(section, f'\nversion = "{current}"\n', f'\nversion = "{version}"\n')
     python = read("sdk/python/pyproject.toml")
     spec = read("spec/domain.openapi.json")
-    updates = {
+    return {
         Path("Cargo.toml"): new_rust,
         Path("Cargo.lock"): "\n[[package]]\n".join(lock),
         Path("sdk/python/pyproject.toml"): replace_once(
             python, f'\nversion = "{parse(current)[1]}"\n', f'\nversion = "{parse(version)[1]}"\n'
         ),
         Path("spec/domain.openapi.json"): replace_once(spec, f'"version": "{current}"', f'"version": "{version}"'),
-        CATALOG: json.dumps(catalog, indent=2) + "\n",
     }
+
+
+def edits(current, version, names, catalog):
+    updates = version_edits(current, version, names) | guide_edits(version) | {CATALOG: json.dumps(catalog, indent=2) + "\n"}
     notes = Path("docs/releases") / f"{version}.md"
     if not (ROOT / notes).exists():
         prior = max(catalog["published"] + catalog["retired"], key=lambda row: parse(row["version"])[0])

@@ -165,6 +165,79 @@ impl Store {
         })
     }
 
+    /// List enrolled anchors, including sleeping workspaces whose VM is gone.
+    /// Collection access requires installation-wide read permission at the API.
+    pub async fn desktop_page(
+        &self,
+        after: Option<Uuid>,
+        limit: u32,
+    ) -> Result<DesktopPage, ApiError> {
+        if !(1..=100).contains(&limit) {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                "workspace page limit must be 1..100",
+            ));
+        }
+        let anchors: Vec<String> = sqlx::query_scalar(
+            "SELECT workspace_id FROM desktop_workspace_generations
+             WHERE generation=1 AND workspace_id>$1 ORDER BY workspace_id LIMIT $2",
+        )
+        .bind(after.map(|id| id.to_string()).unwrap_or_default())
+        .bind(i64::from(limit) + 1)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        let mut items = Vec::with_capacity(anchors.len());
+        for anchor in anchors.iter().take(limit as usize) {
+            items.push(
+                self.scoped_desktop_state(uuid(anchor)?, &KeyResources::All)
+                    .await?,
+            );
+        }
+        let next_cursor = if anchors.len() > limit as usize {
+            items.last().map(|item| item.workspace_id)
+        } else {
+            None
+        };
+        Ok(DesktopPage { items, next_cursor })
+    }
+
+    /// Most recent command creation on this sandbox. Used to detect short SDK
+    /// actions that both started and finished between worker scans.
+    pub async fn desktop_activity(&self, sandbox: Uuid) -> Result<Option<Uuid>, ApiError> {
+        let last: Option<String> = sqlx::query_scalar(LAST_ACTION)
+            .bind(sandbox.to_string())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)?;
+        last.as_deref().map(uuid).transpose()
+    }
+
+    /// Expire only an opt-in checkpoint after its full retention period. Always
+    /// resolve under the current anchor and recheck generation during collection.
+    pub async fn expire_desktop_checkpoint(
+        &self,
+        desktop: DesktopLifecycleState,
+        seconds: u32,
+    ) -> Result<(), ApiError> {
+        let current = self
+            .desktop_current(desktop.workspace_id, &KeyResources::All)
+            .await?;
+        if current.state != desktop || desktop.phase != DesktopPhase::Hibernated || seconds == 0 {
+            return Err(stale());
+        }
+        let snapshot = self
+            .snapshot(current.snapshot.ok_or_else(internal)?)
+            .await?
+            .snapshot;
+        let since = snapshot.observed_at.ok_or_else(unavailable)?;
+        if Utc::now().signed_duration_since(since).num_seconds() >= i64::from(seconds) {
+            self.discard_desktop(desktop.workspace_id, desktop.generation, &KeyResources::All)
+                .await?;
+        }
+        Ok(())
+    }
+
     pub async fn scoped_desktop_state(
         &self,
         id: Uuid,
@@ -259,6 +332,9 @@ impl Store {
         self.scoped_desktop_state(id, scope).await
     }
 }
+
+pub(crate) const LAST_ACTION: &str = "SELECT id FROM executions WHERE sandbox_id=$1
+    ORDER BY json_extract(payload,'$.created_at') DESC, id DESC LIMIT 1";
 
 /// Called inside the original capture's admission transaction, after its rows
 /// are inserted. Invalid or stale private requests roll back the entire intent.

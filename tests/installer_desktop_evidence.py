@@ -72,8 +72,38 @@ def decode(raw):
         return {}
 
 
+def browser_diagnostic(stats):
+    """Keep fixed categories and bounded counts. Never copy a browser payload or URL."""
+    if not isinstance(stats, dict):
+        return {}
+    result = {}
+    for field, choices in (
+        ("stage", ("start", "navigate", "rfb_connect", "input", "framebuffer", "expected_disconnect")),
+        ("reason", ("unchanged_frame_deadline", "first_frame_deadline", "viewer_left_connected_state",
+                    "canvas_capture_timeout", "viewer_closed_during_capture")),
+    ):
+        if stats.get(field) in choices:
+            result[field] = stats[field]
+    for field in ("asset_modules", "binary_frames", "ws_closed", "ws_errors", "unchanged_captures"):
+        value = stats.get(field)
+        if type(value) is int and 0 <= value <= 10_000_000:
+            result[field] = value
+    for sample in ("last_sample", "display"):
+        frame = stats.get(sample)
+        if not isinstance(frame, dict):
+            continue
+        values = {field:frame[field] for field in ("displays","width","height","distinct_sampled_colors","close_code")
+                  if type(frame.get(field)) is int and 0 <= frame[field] <= 1_000_000}
+        if frame.get("viewer") in ("missing","connected","connecting","disconnected","rejected","unavailable"):
+            values["viewer"] = frame["viewer"]
+        result[sample] = values
+    return result
+
+
 def clients_receipt(data):
     proof = compact(data)
+    if observed := browser_diagnostic(data.get("browser_failure")):
+        proof["browser_failure"] = observed
     resident = data.get("resident")
     if isinstance(resident, dict) and all(type(resident.get(k)) is int and resident[k] > 0
                                           for k in ("pid","start_ticks")):

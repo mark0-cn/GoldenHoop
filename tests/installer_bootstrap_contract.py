@@ -162,6 +162,8 @@ def interrupt_docker_reload(assets):
         until = time.monotonic() + 800
         while not marker.is_file() and proc.poll() is None and time.monotonic() < until:
             time.sleep(.1)
+        if proc.poll() is not None:
+            raise AssertionError(f"installer exited with {proc.returncode} before Docker reload; see installer output")
         assert proc.poll() is None and marker.is_file(), "did not reach the interrupted reload"
         os.killpg(proc.pid, signal.SIGKILL)
         assert proc.wait(timeout=20) == -signal.SIGKILL
@@ -235,7 +237,27 @@ def docker_contract(assets):
 
         sandbox, ident = workload(docker_cli, live, restart, "local-gvisor", image, pids=128)
         assert not output("docker", "ps", "-aq", "--filter", f"label=dev.goldenhoop.sandbox={sandbox}")
+        # Rehearse the configuration exchange without admitting a new writer.
+        menu(assets, [8, 8, 1, 1, 0])
+        backup, = (ROOT / "docker-backups").iterdir()
+        assert json.loads((backup / "manifest.json").read_bytes())["installation"] == health["installation_id"]
+        menu(assets, [8, 8, 2, backup.name, 0])
+        menu(assets, [8, 8, 3, backup.name, 1, 0])
+        candidate, = (ROOT / "docker-candidates").iterdir()
+        assert (candidate / "prepared.json").is_file()
+        proof = json.loads((candidate / "upgrade.json").read_bytes())
+        assert proof["installation"] == health["installation_id"]
+        assert proof["backup_sha256"] == proof["source_sha256"]
+        menu(assets, [8, 8, 7, candidate.name, 1, 0])
+        assert json.loads((ROOT / "docker/receipt").read_bytes())["volume_set"] == candidate.name
+        menu(assets, [8, 8, 8, candidate.name, 1, 0])
+        assert "volume_set" not in json.loads((ROOT / "docker/receipt").read_bytes())
+        menu(assets, [8, 8, 6, candidate.name, 1, 0])
+        assert not candidate.exists()
+        restart()
+        assert json.loads(docker_cli("get", sandbox))["cleanup"] == "complete"
         return {"ubuntu": version, "systemd": before, "docker_initially_absent": True, "runtime": "runsc", "installation_preserved": True,
+                "verified_backup_and_prewrite_rollback": True,
                 "reload_interruption_recovered_with_same_pid": True,
                 "sandbox": sandbox, "container": ident, "workload": "passed", "cleanup": "complete"}
     finally:

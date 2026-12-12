@@ -1,8 +1,8 @@
 name: Checks and documentation
-run-name: ${{ github.event_name == 'workflow_dispatch' && format('Sandbox benchmark / {0} / {1}', inputs.mode, inputs.profile) || github.event_name == 'repository_dispatch' && 'Verify and deploy dependency update to Pages' || github.event.pull_request.title || github.event.head_commit.message }}
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Sandbox benchmark / {0} / {1}', inputs.mode, inputs.profile) || github.event_name == 'repository_dispatch' && 'Verify and deploy documentation' || github.event.pull_request.title || github.event.head_commit.message }}
 on:
   repository_dispatch:
-    types: [dependency-pages]
+    types: [dependency-pages, release-pages]
   workflow_dispatch:
     inputs:
       mode:
@@ -110,6 +110,11 @@ jobs:
       - name: Test deployment gate decisions
         if: github.event_name == 'pull_request' && steps.scope.outputs.pages == 'true'
         run: python3 -B tests/test_pages_gate.py
+      - name: Check test routing and SDK examples before starting the runtime matrix
+        if: steps.scope.outputs.checks_required == 'true'
+        run: |
+          python3 -B tests/test_ci_plan.py
+          python3 -B scripts/sync_docs.py --check
       - name: Build and check the proposed site
         if: steps.scope.outputs.pages == 'true'
         run: bash scripts/build_checked_pages.sh
@@ -157,6 +162,15 @@ jobs:
       pull-requests: read
       actions: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: github.event_name == 'pull_request' && (needs.docs.result != 'success' || needs.checks.result == 'failure')
+        with:
+          persist-credentials: false
+      - name: Identify failed jobs and steps in this attempt
+        if: github.event_name == 'pull_request' && (needs.docs.result != 'success' || needs.checks.result == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/ci_failure_summary.py --jobs
       - name: 'Require every applicable check for PR #${{ github.event.pull_request.number }}'
         if: github.event_name == 'pull_request'
         env:
@@ -195,6 +209,7 @@ jobs:
       contents: read
       actions: read
       pull-requests: read
+      attestations: read
       pages: write
       id-token: write
     environment:
@@ -219,8 +234,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B scripts/benchmark_history.py "$RUNNER_TEMP/benchmark-history"
-      - name: Build and check the site with benchmark history
-        run: bash scripts/build_checked_pages.sh --benchmark-history "$RUNNER_TEMP/benchmark-history"
+      - name: Build the verified public edition and the development guides
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/build_checked_pages.sh --published --benchmark-history "$RUNNER_TEMP/benchmark-history"
       - name: Upload the checked site
         id: upload_site
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

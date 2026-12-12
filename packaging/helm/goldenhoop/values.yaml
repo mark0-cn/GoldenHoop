@@ -1,0 +1,15 @@
+# Use an image built from the verified Kubernetes package, pinned by digest.
+image: ""
+proxyImage: ""
+replicas: 2
+clusterDomain: cluster.local
+apiSecret: goldenhoop-api
+workerSecret: goldenhoop-worker
+storageSecret: goldenhoop-s3
+tlsSecret: goldenhoop-gateway
+observeNodes: true
+imagePullSecrets: []
+resources:
+  requests:
+    cpu: 200m
+    memory: 256Mi

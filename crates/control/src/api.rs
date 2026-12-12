@@ -20,6 +20,7 @@ use crate::{InternalArtifactCall, InternalFileCall, InternalSandboxCall, http::*
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 mod batches;
+mod console;
 mod contexts;
 mod credentials;
 pub(crate) mod desktop;
@@ -29,6 +30,7 @@ mod desktop_viewer;
 pub use desktop_viewer::{desktop_asset_routes, desktop_portal_routes};
 mod isolated;
 mod network_policy;
+mod nodes;
 mod observability;
 mod pools;
 mod security;
@@ -122,6 +124,8 @@ pub fn router_with_desktop_mode(
         .route("/healthz", get(health))
         .route("/readyz", get(observability::ready))
         .route("/metrics", get(observability::metrics))
+        .route("/v1/host-resources", get(console::resources))
+        .route("/v1/nodes", get(nodes::list))
         .route("/v1/api-keys", post(security::issue))
         .route(
             "/v1/api-keys/{id}",
@@ -278,7 +282,8 @@ pub fn router_with_desktop_mode(
         ))
         // Process liveness must not depend on authorization, worker or store I/O.
         .route("/livez", get(observability::live))
-        .with_state(app);
+        .with_state(app)
+        .merge(console::routes());
     Ok(if viewer_enabled {
         routes.merge(desktop_viewer::routes())
     } else {
@@ -288,6 +293,7 @@ pub fn router_with_desktop_mode(
 
 fn private_desktop_routes() -> Router<AppState> {
     Router::new()
+        .route("/v1/workspaces", get(desktop_lifecycle::list))
         .route(desktop_lifecycle::STATE_PATH, get(desktop_lifecycle::state))
         .route(
             desktop_lifecycle::DISCARD_PATH,
@@ -330,8 +336,11 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         observability::live,
         observability::ready,
         observability::metrics,
+        console::resources,
+        nodes::list,
         health,
         profiles,
+        desktop_lifecycle::list,
         desktop_lifecycle::state,
         desktop_lifecycle::hibernate,
         desktop_lifecycle::resume,

@@ -13,6 +13,10 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Summarize failed runtime observations
+      if: always() && inputs.result == 'failure'
+      shell: bash
+      run: python -B scripts/ci_failure_summary.py evidence/*.json
     - name: Record the case outcome
       shell: bash
       env:

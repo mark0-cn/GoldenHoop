@@ -51,6 +51,11 @@ once, without `v`. Leave `stage_run` and `nvidia_evidence` empty and leave
    Stable versions from `1.0.0` onward also require the
    [signed NVIDIA hardware report](../kubernetes-gpu.md#signed-evidence-for-release).
 
+The published tag supplies the default English and Chinese documentation.
+The site verifies its release manifest, builds the tagged guides with their
+matching SDK versions, and offers the current main branch at `/GoldenHoop/dev/`.
+The release notes link to the installer, checksums and runtime matrix for that tag.
+
 ## Resume or rehearse without starting another Acceptance
 
 If Acceptance passed but publication did not start, open the candidate's

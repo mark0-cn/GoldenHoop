@@ -155,8 +155,7 @@ runs:
       if: ${{ contains(fromJSON('["firecracker-continuation","firecracker-image-placement"]'), inputs.variant) }}
       run: |
         if ! command -v strace; then
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends strace
+          bash scripts/ci_ubuntu_packages.sh strace
         fi
         strace --version
       shell: bash
@@ -216,8 +215,7 @@ runs:
       if: ${{ inputs.variant == 'firecracker-restore-cut' }}
       run: |
         if ! command -v strace; then
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends strace
+          bash scripts/ci_ubuntu_packages.sh strace
         fi
         strace --version
       shell: bash
@@ -309,6 +307,12 @@ runs:
             GH_DESKTOP_BROWSER_CHANNEL="$GH_DESKTOP_BROWSER_CHANNEL" GH_DESKTOP_RUST_DRIVER="$GH_DESKTOP_RUST_DRIVER" \
             GH_DESKTOP_BROWSER_UID="$(id -u)" PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" \
           bash tests/installer_desktop_cold.sh "$package" > "$diagnostics"
+    - name: Show the cold installation failure in the job summary
+      if: failure() && steps.desktop_cold.outcome == 'failure' && steps.desktop_cold.outputs.diagnostics != ''
+      shell: bash
+      env:
+        FAILURE_RECEIPT: ${{ steps.desktop_cold.outputs.diagnostics }}
+      run: python3 -B scripts/ci_failure_summary.py "$FAILURE_RECEIPT"
     - name: Upload the observed installation stages after a cold-package failure
       if: failure() && steps.desktop_cold.outcome == 'failure' && steps.desktop_cold.outputs.diagnostics != ''
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

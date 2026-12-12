@@ -230,6 +230,27 @@ mode_checks() {
     fi
     say '  6 → 2 已有 Kubernetes：需准备 kubectl 和可读的 kubeconfig，或在向导中指定路径。'
 }
+desktop_checkpoint() {
+    local action=$1 tool=/usr/local/bin/goldenhoop-desktop id endpoint bucket
+    local -a args=()
+    case $action in
+      prepare-restart|prepare-handoff)
+        say '请先休眠所有桌面并回收其他任务。此操作会停写，核实回收后停止专用服务。'
+        if [[ $action == prepare-handoff ]]; then
+            say '仅适用于兼容节点和独占迁移的原始存储。须保留整个安装、文件系统身份和原路径。'
+            ask '目标节点的 /etc/machine-id：'
+            args=(--target-machine-id "$REPLY")
+        fi;;
+      archive-checkpoint|fetch-checkpoint)
+        say '使用管理员配置的 AWS CLI 与已停写的本机检查点。恢复需要保留原安装账本。'
+        ask '快照 UUID：'; id=$REPLY
+        ask 'S3 HTTPS 地址：'; endpoint=$REPLY
+        ask '存储桶：'; bucket=$REPLY
+        args=(--capture "$id" --endpoint "$endpoint" --bucket "$bucket");;
+    esac
+    confirm || return 0
+    "$tool" "$action" "${args[@]}"
+}
 desktop_install() {
     local both=$1 args=()
     [[ $both != commands ]] || args=(--commands-only)
@@ -444,6 +465,7 @@ select_cluster() {
     config=$snapshot
 }
 cluster_online() {
+    cluster_applied=no
     local mode=$1 local_mode=$2 config='' context='' node runtime_class cri_socket ns storage_class spec plan
     local -a args=()
     linux_host; need python3 '集群向导需要 Python 3.10+。'
@@ -501,14 +523,36 @@ cluster_online() {
       both) docker_apply; desktop_install yes approved;; commands) desktop_install commands approved;;
     esac
     python3 -IB "$scratch/cluster_bootstrap.py" "$mode" "${args[@]}" --apply --assets "$scratch" --bundle "$scratch/complete-kube"
+    cluster_applied=yes
+}
+cluster_multinode() {
+    local local_mode=${1:-none} join_node join_machine join_address
+    say '先创建或继续本机专用 K3s 控制节点及其 GoldenHoop/gVisor 安装。'
+    say '后续 agent 仅加入 K3s；要运行 GoldenHoop 沙箱，还需在目标节点单独完成已验证的运行时接入。'
+    say 'host-gw 要求节点之间的私网二层直通。'
+    cluster_online k3s "$local_mode"
+    [[ ${cluster_applied:-no} == yes ]] || return 0
+    ask '控制节点已安装。现在为一个 agent 生成短时加入文件？1 是  0 稍后：'
+    case $REPLY in
+      0) return 0;;
+      1) ask '目标节点名称：'; join_node=$REPLY
+         ask '目标节点 /etc/machine-id（32 位小写十六进制）：'; join_machine=$REPLY
+         ask '目标节点私网 IPv4：'; join_address=$REPLY
+         say '文件含短时凭据和长期管理密钥，必须通过受保护渠道传送。'
+         confirm || return 0
+         python3 -IB "$scratch/cluster_bootstrap.py" --join-token-create-bound "$join_node" "$join_machine" "$join_address";;
+      *) fail '未知操作';;
+    esac
 }
 cluster_deployment() {
     local local_mode=${1:-none}
-    ask 'Kubernetes：1 新建单节点 K3s + gVisor  2 接入已有集群并完整部署 gVisor  3 单角色高级安装  0 返回：'
+    ask 'Kubernetes：1 新建单节点 K3s + gVisor  2 接入已有集群并完整部署 gVisor  3 单角色高级安装  4 新建多节点 K3s  5 管理专用 K3s 节点  0 返回：'
     case $REPLY in
       1) cluster_online k3s "$local_mode";;
       2) cluster_online existing "$local_mode";;
       3) cluster_install "$local_mode";;
+      4) cluster_multinode "$local_mode";;
+      5) [[ $local_mode == none ]] || fail '组合安装请先完成两套实例；节点管理从主菜单 6 进入。'; manage_k3s;;
       0) return;;
       *) fail '未知集群部署方式';;
     esac
@@ -521,8 +565,153 @@ combined() {
       4) "$target" commands;; 0) return 0;; *) fail '未知本机组合。';;
     esac
 }
+discover_local() {
+    say '本机安装记录（只读；发现记录不代表服务健康或拥有操作权限）：'
+    if [[ -d $docker_home && ! -L $docker_home && -f $docker_home/receipt && ! -L $docker_home/receipt ]]; then
+        say '  Docker：发现向导安装记录；请选择 Docker 管理中的查看或诊断以验证。'
+    else say '  Docker：未发现完整的向导安装记录。'; fi
+    if [[ -f /etc/goldenhoop-desktop/install.json && ! -L /etc/goldenhoop-desktop/install.json ]]; then
+        say '  Firecracker：发现安装记录；请选择桌面管理中的诊断以验证。'
+    else say '  Firecracker：未发现安装记录。'; fi
+    if [[ -f /var/lib/goldenhoop-installer/k3s/owner.json && ! -L /var/lib/goldenhoop-installer/k3s/owner.json ]]; then
+        say '  K3s：发现本机所有权记录；不代表集群或工作负载已就绪。'
+        if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null; then
+            if systemctl is-active --quiet goldenhoop-k3s.service; then
+                say '  K3s 服务：active（集群健康尚未验证）。'
+            else say '  K3s 服务：未报告 active；请检查 systemctl status goldenhoop-k3s.service。'; fi
+        else say '  K3s 服务：无法读取本机 systemd 状态。'; fi
+    else say '  K3s：未发现本机所有权记录；已有外部集群不在此检查范围。'; fi
+    say '本次检查未读取凭据，也未修改服务或数据。'
+}
+prepare_host_sqlite_upgrade() {
+    linux_host
+    need sha256sum '需要校验候选二进制。'
+    need python3 '需要核验候选程序的所有权。'
+    local binary expected db installation schema destination actual
+    say '离线准备会读取停写后的 SQLite，并在新的私有目录中生成备份、迁移副本和摘要；不会切换服务或恢复数据。'
+    say '先停止接收请求、收束沙箱及后台工作，停止所有数据库写入者；同时单独备份制品、卷和凭据。'
+    ask '已独立验证的候选 goldenhoopd 绝对路径：'; binary=$REPLY
+    [[ $binary == /* && -f $binary && ! -L $binary && -x $binary ]] || fail '候选程序必须是绝对路径上的可执行普通文件。'
+    [[ $(stat -c '%u:%a' -- "$binary") =~ ^0:(500|555|700|755)$ ]] || fail '候选程序须为 root 所有且不可由其他用户写入。'
+    python3 -I - "$binary" <<'GOLDENHOOP_CANDIDATE_PATH'
+import os, stat, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+if os.path.realpath(path) != str(path):
+    sys.exit('候选程序路径不能包含符号链接或别名。')
+for parent in path.parents:
+    info = parent.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        sys.exit('候选程序的所有父目录须为 root 所有且不可由其他用户写入。')
+GOLDENHOOP_CANDIDATE_PATH
+    ask '候选程序可信 SHA-256：'; expected=$REPLY
+    [[ $expected =~ ^[a-f0-9]{64}$ ]] || fail 'SHA-256 格式无效。'
+    actual=$(sha256sum -- "$binary"); [[ ${actual%% *} == "$expected" ]] || fail '候选程序摘要不匹配。'
+    ask '已停止写入的原 SQLite 数据库绝对路径：'; db=$REPLY
+    [[ $db == /* && -f $db && ! -L $db ]] || fail '数据库路径无效。'
+    ask '原安装 ID（UUID）：'; installation=$REPLY
+    [[ $installation =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || fail '安装 ID 格式无效。'
+    ask '原数据库 schema 版本：'; schema=$REPLY
+    [[ $schema =~ ^[1-9][0-9]{0,8}$ ]] || fail 'schema 版本格式无效。'
+    ask '新备份目录绝对路径（父目录已存在且为 root 私有目录）：'; destination=$REPLY
+    [[ $destination == /* && ! -e $destination && ! -L $destination ]] || fail '输出必须是尚不存在的绝对路径。'
+    say '候选程序会再次检查数据库、锁、身份和排空状态；若检查失败，不会发布结果目录。'
+    confirm || return 0
+    env -i PATH="$PATH" "$binary" --database "$db" prepare-sqlite-upgrade \
+        --installation "$installation" --from-schema "$schema" --output "$destination"
+    say '离线副本已准备。恢复前仍需核对摘要和独立数据；一旦接纳新写入，不得直接覆盖回滚。'
+}
+managed_data() {
+    local action ident=''
+    linux_host
+    need python3 '需要 Python 3.10+。'
+    need jq '请安装 jq。'
+    say '受管 Docker 维护。开始前请排空任务并保持停写；备份保存在 /var/lib/goldenhoop-installer/docker-backups。'
+    say '1 备份  2 校验备份  3 恢复到新卷  4 备份并准备升级  5 启用候选并启动  6 放弃未启用的候选'
+    ask '7 仅切换到候选，继续停写  8 回滚尚未启动的切换  0 返回：'
+    case $REPLY in
+      1) action=backup;; 2) action=verify;; 3) action=restore;; 4) action=upgrade;;
+      5) action=activate;; 6) action=discard;; 7) action=switch;; 8) action=rollback;;
+      0) return;; *) fail '未知数据操作';;
+    esac
+    case $action in
+      verify|restore) ask '备份编号：'; ident=$REPLY;;
+      activate|discard|switch|rollback) ask '候选编号：'; ident=$REPLY;;
+    esac
+    if [[ $action != verify ]]; then
+        case $action in
+          activate) say '将原子切换并启动候选。新写入开始后，恢复旧备份会丢失后续写入。';;
+          switch) say '只切换配置，服务保持停止。核对卷映射后，可用本版向导 8 → 1 → 2 启动，或选 8 → 8 → 8 回滚。';;
+          rollback) say '将恢复原配置和卷映射，保留候选。两组卷必须均未挂载，且数据与切换前一致。';;
+          discard) say '将删除未启用的候选副本。';;
+          *) say '将停止本机受管服务并保留原卷。完成后可选择启用候选，或用原版向导修复并启动原服务。';;
+        esac
+        confirm || return 0
+    fi
+    scratch_dir
+    cat >"$scratch/managed_data.py" <<'GOLDENHOOP_MANAGED_DATA'
+@GOLDENHOOP_INSTALLER_MANAGED_DATA@
+GOLDENHOOP_MANAGED_DATA
+    case $action in
+      upgrade|restore) fetch_assets "$receipt" "$agent" "$server" "$compose" "$launcher";;
+      activate) fetch_assets "$launcher";;
+    esac
+    python3 -IB "$scratch/managed_data.py" "$action" "$ident" "$scratch" "$version"
+    if [[ $action == activate ]]; then
+        bash "$scratch/$launcher" manage "$docker_home" "$version" repair
+    fi
+}
+manage_k3s() {
+    linux_host; need python3 '专用 K3s 管理需要 Python 3。'; cluster_bootstrap_helpers
+    ask '专用 K3s：1 列出节点  2 创建凭据  3 撤销凭据  4 查看记录  5 绑定目标  6 确认加入  7 封锁调度  8 排空  9 恢复调度  10 生成退役请求  11 确认退役  0 返回：'
+    case $REPLY in
+      1) python3 -IB "$scratch/cluster_bootstrap.py" --list-managed-k3s-nodes;;
+      2) say '凭据 10 分钟到期，撤销前可重复使用；只在 root 私有文件中保存。'
+         confirm || return 0
+         python3 -IB "$scratch/cluster_bootstrap.py" --join-token-create;;
+      3) ask '加入记录编号：'; local join_request=$REPLY
+         [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
+         confirm || return 0
+         python3 -IB "$scratch/cluster_bootstrap.py" --join-token-revoke "$join_request";;
+      4) python3 -IB "$scratch/cluster_bootstrap.py" --join-token-records;;
+      5) ask '加入记录编号：'; local join_request=$REPLY
+         [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
+         ask '目标节点名称：'; local join_node=$REPLY
+         ask '目标节点 /etc/machine-id（32 位小写十六进制）：'; local join_machine=$REPLY
+         ask '目标节点私网 IPv4：'; local join_address=$REPLY
+         confirm || return 0
+         python3 -IB "$scratch/cluster_bootstrap.py" --join-target-bind "$join_request" "$join_node" "$join_machine" "$join_address";;
+      6) ask '加入记录编号：'; local join_request=$REPLY
+         [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
+         confirm || return 0
+         python3 -IB "$scratch/cluster_bootstrap.py" --join-target-confirm "$join_request";;
+      7|8|9) local node_operation=$REPLY
+         ask '已确认加入的记录编号：'; local join_request=$REPLY
+         [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
+         case $node_operation in
+           7) node_operation=--agent-cordon; say '只封锁本安装记录对应的非控制面 agent。';;
+           8) node_operation=--agent-drain; say '使用 Kubernetes Eviction 并遵守 PDB；本地临时卷和独立 Pod 会阻止排空。';;
+           9) node_operation=--agent-resume; say '只恢复由本向导标记封锁的节点。';;
+         esac
+         confirm || return 0
+         python3 -IB "$scratch/cluster_bootstrap.py" "$node_operation" "$join_request";;
+      10) ask '已排空节点的加入记录编号：'; local join_request=$REPLY
+          [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
+          say '将仅为本实例已确认、已排空且无任何 Pod 的 agent 生成退役请求。'
+          confirm || return 0
+          python3 -IB "$scratch/cluster_bootstrap.py" --agent-retire-prepare "$join_request";;
+      11) ask '加入记录编号：'; local join_request=$REPLY
+          [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
+          ask '目标机生成的 root 私有退役回执绝对路径：'; local retire_receipt=$REPLY
+          [[ $retire_receipt == /* ]] || fail '需要回执绝对路径。'
+          say '将校验目标 agent 停机回执，并以 Node UID 前置条件删除节点对象；不删除目标数据。'
+          confirm || return 0
+          python3 -IB "$scratch/cluster_bootstrap.py" --agent-retire-confirm "$join_request" "$retire_receipt";;
+      0) return;; *) fail '未知专用 K3s 操作';;
+    esac
+}
 manage() {
-    ask '管理已有实例：1 Docker/gVisor  2 Firecracker 桌面  3 查看跨版本升级和备份指南  0 返回：'
+    ask '管理已有实例：1 Docker/gVisor  2 Firecracker 桌面  3 查看跨版本升级和备份指南  4 发现本机安装和状态  5 导出或核对 Docker 配置计划  6 主机 SQLite 离线备份与迁移检查  7 专用 K3s 节点和短时凭据  8 Docker 备份、还原和升级  0 返回：'
     local mode=$REPLY tool=/usr/local/bin/goldenhoop-desktop
     case $mode in
       1) linux_host
@@ -534,15 +723,124 @@ manage() {
          bash "$scratch/$launcher" manage "$docker_home" "$version" "$mode";;
       2) linux_host
          [[ -x $tool ]] || fail '未发现由向导安装的桌面实例。'
-         ask '1 诊断  2 真实沙箱验证  3 卸载（保留数据）  4 修复并启动原版本服务  0 返回：'
-         case $REPLY in 1) mode=doctor;; 2) mode=smoke;; 3) mode=uninstall;; 4) mode=repair;; 0) return;; *) fail '未知操作';; esac
+         ask '1 诊断  2 真实沙箱验证  3 卸载（保留数据）  4 修复并启动  5 准备重启  6 准备跨节点移交  7 归档快照至 S3  8 从 S3 恢复缺失对象  0 返回：'
+         case $REPLY in
+           1) mode=doctor;; 2) mode=smoke;; 3) mode=uninstall;; 4) mode=repair;;
+           5) desktop_checkpoint prepare-restart; return;;
+           6) desktop_checkpoint prepare-handoff; return;;
+           7) desktop_checkpoint archive-checkpoint; return;;
+           8) desktop_checkpoint fetch-checkpoint; return;;
+           0) return;; *) fail '未知操作';;
+         esac
          [[ $mode == doctor ]] || { confirm || return 0; }
          "$tool" "$mode";;
       3) say '现有实例保持原样。跨版本前先核对安装 ID、排空任务、停写，并按实际存储位置备份。'
          say 'SQLite 升级指南验证的是停服后的数据库副本；Compose 数据卷、制品和凭据需要分别保留。'
          say 'https://mark0-cn.github.io/GoldenHoop/docs/single-host-upgrade.html';;
+      4) discover_local;;
+      5) linux_host
+         ask 'Docker 配置计划：1 导出  2 导入并核对  3 核对并重新应用本机现有配置  0 返回：'
+         case $REPLY in 1) mode=export-plan;; 2) mode=check-plan;; 3) mode=reapply-plan;; 0) return;; *) fail '未知计划操作';; esac
+         ask '计划文件绝对路径（父目录 root:0700，文件 root:0600）：'
+         local plan_path=$REPLY
+         [[ $plan_path == /* ]] || fail '需要计划文件的绝对路径。'
+         if [[ $mode == reapply-plan ]]; then
+             say '仅在计划与当前同版 Docker 配置一致时重新启动现有 Compose 服务；不会导入凭据或替换卷。'
+             confirm || return 0
+         fi
+         fetch_assets "$launcher"
+         bash "$scratch/$launcher" manage "$docker_home" "$version" "$mode" "$plan_path";;
+      6) prepare_host_sqlite_upgrade;;
+      8) managed_data;;
+      7) manage_k3s;;
       0) return;; *) fail '未知实例类别';;
     esac
+}
+deployment_file() {
+    local action=$1 file=$2 selection=none cluster=none namespace=goldenhoop result
+    linux_host
+    need python3 '部署计划需要 Python 3.10+。'
+    if [[ $action == save ]]; then
+        ask '本机组件：1 Docker/gVisor  2 可休眠桌面  3 双运行时  4 Firecracker 命令  5 仅集群  0 返回：'
+        case $REPLY in
+          1) selection=docker;; 2) selection=desktop;; 3) selection=both;;
+          4) selection=commands;; 5) selection=none;; 0) return;; *) fail '请选择本机组件。';;
+        esac
+        if [[ $selection == none ]]; then cluster=k3s
+        else
+            ask '在同一台主机上另建独立 K3s 集群？1 是  2 否  0 返回：'
+            case $REPLY in 1) cluster=k3s;; 2) cluster=none;; 0) return;; *) fail '请选择集群部署方式。';; esac
+        fi
+        if [[ $cluster == k3s ]]; then
+            ask '专用命名空间（回车用 goldenhoop）：'; namespace=${REPLY:-goldenhoop}
+        fi
+    fi
+    result=$(python3 -IB - "$action" "$file" "$version" "$selection" "$cluster" "$namespace" <<'GOLDENHOOP_DEPLOYMENT'
+import json, os, re, stat, sys
+from pathlib import Path
+
+action, filename, version, local, cluster, namespace = sys.argv[1:]
+path = Path(filename)
+def need(condition, message):
+    if not condition:
+        raise SystemExit(message)
+def fields(pairs):
+    need(len(pairs) == len(dict(pairs)), "计划含重复字段。")
+    return dict(pairs)
+
+need(path.is_absolute() and path.parent.resolve(strict=True) == path.parent, "计划需要可信的绝对路径。")
+for parent in path.parents:
+    info = parent.lstat()
+    need(info.st_uid == 0 and not info.st_mode & 0o022, "计划文件的目录必须由 root 控制。")
+data = dict(format=1, version=version, local=local, cluster=cluster, namespace=namespace)
+if action != "save":
+    info = path.lstat()
+    need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == 0 and
+         stat.S_IMODE(info.st_mode) == 0o600 and info.st_size < 4096, "计划必须是 root 所有的 0600 普通文件。")
+    try:
+        supplied = json.loads(path.read_bytes(), object_pairs_hook=fields)
+    except (UnicodeError,ValueError):
+        raise SystemExit("部署计划不是有效的 JSON。")
+    need(type(supplied) is dict and supplied.keys() == data.keys() and
+         type(supplied["format"]) is int and supplied["format"] == 1 and supplied["version"] == version,
+         "计划版本或字段不匹配。")
+    local, cluster, namespace = (supplied[k] for k in ("local","cluster","namespace"))
+need(local in ("none","docker","desktop","both","commands") and cluster in ("none","k3s")
+     and (local != "none" or cluster != "none"), "部署计划包含不支持的组件。")
+need(isinstance(namespace,str) and re.fullmatch("[a-z][a-z0-9-]{1,41}[a-z0-9]",namespace)
+     and namespace not in ("default","kube-system","kube-public","kube-node-lease"), "无效的工作负载命名空间。")
+if action == "save":
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump(data, stream, indent=2)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+print(local, cluster, namespace)
+GOLDENHOOP_DEPLOYMENT
+    )
+    read -r selection cluster namespace <<<"$result"
+    say "GoldenHoop $version · 本机 $selection · 集群 $cluster · 命名空间 $namespace"
+    if [[ $action == save ]]; then say "已写入计划 $file"; return; fi
+    if [[ $action == review ]]; then confirm || return 0; fi
+    # Only validated enum values and a single DNS label reach these paths.
+    # Re-run each real preflight, including local ownership and port checks.
+    if [[ $cluster == k3s ]]; then
+        cluster_online k3s "$selection" <<<"$namespace"$'\n1'
+    else
+        case $selection in
+          docker) docker_install <<<1;;
+          desktop) desktop_install no <<<1;;
+          commands) desktop_install commands <<<1;;
+          both) desktop_check; docker_preview; docker_apply; desktop_install yes approved;;
+        esac
+    fi
+}
+deployment_menu() {
+    local action
+    ask '部署计划：1 生成可复用配置  2 按配置安装  0 返回：'
+    case $REPLY in 1) action=save;; 2) action=review;; 0) return;; *) fail '未知计划操作。';; esac
+    ask '部署计划绝对路径（例如 /root/goldenhoop.json）：'
+    deployment_file "$action" "$REPLY"
 }
 advanced() {
     say '高级部署'
@@ -553,17 +851,20 @@ advanced() {
     say '5  单机 + 已有 Kubernetes：安装两套独立实例，先预览再统一确认'
     say '6  原生 Firecracker：只运行命令，不安装桌面服务'
     say '7  Docker 可信开发模式：显式允许 local-runc-dev'
+    say '8  部署计划：生成或导入单机、K3s、组合部署的同版配置'
     say '0  返回'
     ask '请选择：'
-    case $REPLY in 1) desktop_install no;; 2) desktop_install yes;; 3) cluster_install;; 4) manage;; 5) combined cluster_install;; 6) desktop_install commands;; 7) docker_install interactive trusted;; 0) return;; *) fail '未知选项';; esac
+    case $REPLY in 1) desktop_install no;; 2) desktop_install yes;; 3) cluster_install;; 4) manage;; 5) combined cluster_install;; 6) desktop_install commands;; 7) docker_install interactive trusted;; 8) deployment_menu;; 0) return;; *) fail '未知选项';; esac
 }
 case $# in
   0) ;;
   1) case $1 in --check) environment; exit;; -h|--help)
        say '用法：sudo bash goldenhoop-install.sh [--cached-release 同版制品目录]'
        say '离线系统依赖：sudo bash goldenhoop-install.sh --offline-deps 依赖包 SHA256'
+       say '批量执行已审核的同版安装计划：sudo bash goldenhoop-install.sh --apply-plan /root/goldenhoop.json'
        say '只读检查：bash goldenhoop-install.sh --check'; exit;; *) fail '未知参数';; esac;;
-  2) [[ $1 == --cached-release && -d $2 ]] || fail '请指定已下载的同版发行包目录。'
+  2) if [[ $1 == --apply-plan ]]; then deployment_file apply "$2"; exit; fi
+     [[ $1 == --cached-release && -d $2 ]] || fail '请指定已下载的同版发行包目录。'
      cached_release=$(realpath -e -- "$2");;
   3) [[ $1 == --offline-deps && -r $2 && $3 =~ ^[a-f0-9]{64}$ ]] || fail '需要离线依赖包和可信 SHA-256。'
      linux_host
@@ -571,6 +872,11 @@ case $# in
      load_offline_dependencies "$(realpath -e -- "$2")" "$3"; dependency_selection=custom;;
   *) fail '无需输入版本或运行时参数';;
 esac
+if [[ -f $docker_home/receipt || -f /etc/goldenhoop-desktop/install.json ||
+      -f /var/lib/goldenhoop-installer/k3s/owner.json ]]; then
+    discover_local
+    say '已发现安装记录。选择 8 查看状态、管理组件、备份、恢复或升级。'
+fi
 while :; do
     printf '\nGoldenHoop %s · %s\n' "$version" "${offline:+离线安装}"
     say '1  可休眠桌面：保存正在运行的程序，稍后从原处继续（Linux KVM）'
@@ -578,8 +884,12 @@ while :; do
     say '3  高级部署：双运行时、已有 Kubernetes 或管理现有安装'
     say '4  离线包：从同一 Release 的本机制品安装'
     say '5  只检查环境'
-    say '6  Kubernetes 集群：新建单节点 K3s，或接入已有集群'
+    say '6  Kubernetes 集群：单节点、多节点、已有集群和节点管理'
     say '7  单机 + Kubernetes 集群：本机和集群各运行一个独立实例'
+    say '8  管理已有安装：状态、组件、备份恢复、版本升级和集群节点'
+    say '9  手动指定资产，将本机作为 agent 加入专用 K3s'
+    say '10 停止本机专用 K3s agent 并生成退役回执'
+    say '11 自动准备依赖并将本机作为 agent 加入专用 K3s'
     say '0  退出'
     ask '请输入编号：'
     case $REPLY in
@@ -587,7 +897,37 @@ while :; do
       4) ask "离线包路径（goldenhoop-offline-linux-amd64-$version.tar.gz）："
          [[ -f $REPLY && -r $REPLY ]] || fail '离线包不存在或不可读。'
          offline=$(realpath -e -- "$REPLY"); say '已切换为离线模式；请选择要部署的服务。';;
-      5) environment;; 6) cluster_deployment;; 7) combined;;
-      0) exit;; *) say '请输入 0 到 7 之间的编号。';;
+      5) environment;; 6) cluster_deployment;; 7) combined;; 8) manage;;
+      9) linux_host; need python3 '加入需要 Python 3。'; cluster_bootstrap_helpers
+         say '需要已准备的 runsc、同版固定 K3s 二进制和离线镜像；host-gw 节点须在可直通的私网二层。'
+         ask '控制节点生成的 root 私有加入文件绝对路径：'; join_file=$REPLY
+         ask '固定版本 K3s 二进制绝对路径：'; join_binary=$REPLY
+         ask '固定版本 K3s 离线镜像归档绝对路径：'; join_images=$REPLY
+         [[ $join_file == /* && $join_binary == /* && $join_images == /* ]] || fail '需要三个绝对路径。'
+         confirm || continue
+         python3 -IB "$scratch/cluster_bootstrap.py" --join-k3s-agent "$join_file" "$join_binary" "$join_images";;
+      10) linux_host; need python3 '退役需要 Python 3。'; cluster_bootstrap_helpers
+          ask '控制节点生成的 root 私有退役请求绝对路径：'; retire_request=$REPLY
+          ask '新的 root 私有退役回执绝对路径：'; retire_output=$REPLY
+          [[ $retire_request == /* && $retire_output == /* ]] || fail '需要两个绝对路径。'
+          say '仅在本机 CRI 没有沙箱和容器时停止已验证的专用 agent；保留原数据目录。'
+          confirm || continue
+          python3 -IB "$scratch/cluster_bootstrap.py" --agent-retire-local "$retire_request" "$retire_output";;
+      11) linux_host; need python3 '加入需要 Python 3。'; cluster_bootstrap_helpers
+          ask '控制节点生成的 root 私有加入文件绝对路径：'; join_file=$REPLY
+          [[ $join_file == /* ]] || fail '需要加入文件的绝对路径。'
+          say '将使用同版离线 K3s 依赖包，或联网下载固定摘要的 K3s、镜像和 runsc。'
+          say 'host-gw 节点需要私网二层直通；加入 K3s 本身不会启用 GoldenHoop 节点路由。'
+          confirm || continue
+          if [[ -n $offline ]]; then
+              autoselect_offline_dependencies k3s
+              [[ -n $dependency_cache ]] || fail '请先准备并选择同版 K3s 离线系统依赖包。'
+              python3 -IB "$scratch/cluster_bootstrap.py" --join-k3s-agent-offline "$join_file" "$dependency_cache"
+          else
+              [[ -z $dependency_cache ]] || fail '自制离线依赖需要先选择同版离线发行包。'
+              need curl '联网准备需要 curl。'
+              python3 -IB "$scratch/cluster_bootstrap.py" --join-k3s-agent-online "$join_file"
+          fi;;
+      0) exit;; *) say '请输入 0 到 11 之间的编号。';;
     esac
 done

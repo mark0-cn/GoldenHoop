@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 mod history;
 mod notify;
+mod restart;
 mod retirement;
 mod upgrade;
 pub(super) use history::validate_collected_record;
@@ -126,6 +127,8 @@ pub(super) struct VolumeDrainInventory {
 struct DrainReceipt {
     config_sha256: String,
     inventory: DrainInventory,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restart: Option<restart::Permit>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,6 +373,14 @@ fn acquire_inner(
     let existing = record_present(&path)?
         .then(|| read_json::<NamespaceRecord>(&path))
         .transpose()?;
+    if let Some(record) = &existing
+        && record.boot != boot
+        && returned.is_none()
+    {
+        let cfg =
+            cfg.ok_or_else(|| invalid("restart requires the installed manager configuration"))?;
+        return restart::rebind(cfg, record, root, boot, service, &notify);
+    }
     if let Some(record) = &existing {
         record.validate(installation, root, boot)?;
     }
@@ -516,6 +527,7 @@ fn verify_configuration(
     }
     if receipt.phase == Phase::Drained {
         let cfg = cfg.ok_or_else(|| invalid("installed drain has no configured service"))?;
+        restart::require_target(receipt)?;
         if receipt
             .drain
             .as_ref()
@@ -527,6 +539,7 @@ fn verify_configuration(
             );
         }
         retirement::require_stopped(cfg, receipt)?;
+        restart::verify_recovery(cfg, receipt)?;
     } else if receipt.phase == Phase::Active
         && receipt.configuration_sha256.is_none()
         && let Some(cfg) = cfg
@@ -586,6 +599,7 @@ impl JoinedScope {
         self.receipt.phase = Phase::Drained;
         self.receipt.drain = Some(DrainReceipt {
             config_sha256: configuration,
+            restart: restart::prepare(cfg, &inventory)?,
             inventory,
         });
         self.receipt.validate(

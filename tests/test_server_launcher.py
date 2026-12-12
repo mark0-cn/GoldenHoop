@@ -1,5 +1,6 @@
 """Exercise the actual user-facing up command without contacting Docker or a release server."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -121,6 +122,91 @@ class Install(unittest.TestCase):
                     self.assertNotIn("docker pull", self.log.read_text())
                 self.assertEqual(list(self.install.iterdir()), [])
                 self.assertNotIn("up --pull never", self.log.read_text())
+
+
+@unittest.skipUnless(os.name == "posix" and shutil.which("bash") and shutil.which("jq")
+                     and shutil.which("flock"), "requires Bash, jq and flock")
+class ManagementPlan(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.base = self.root / "installer"
+        self.base.mkdir(mode=0o700)
+        self.install = self.base / "docker"
+        self.install.mkdir(mode=0o700)
+        self.plans = self.root / "plans"
+        self.plans.mkdir(mode=0o700)
+        self.plan = self.plans / "plan.json"
+        self.calls = self.root / "calls"
+        compose = b"services: {}\n"
+        (self.install / "compose.yaml").write_bytes(compose)
+        (self.install / ".env").write_text("SECRET=never-export-this\n")
+        receipt = {"kind": "goldenhoop-managed-docker", "version": "1.2.3",
+                   "profile": "local-gvisor", "compose_sha256": hashlib.sha256(compose).hexdigest(),
+                   "workload_image": "sha256:" + "2" * 64}
+        (self.install / "receipt").write_text(json.dumps(receipt))
+        for name in ("compose.yaml", ".env", "receipt"):
+            (self.install / name).chmod(0o600)
+        source = LAUNCHER.read_text().split("\ncase ${1:-} in\n", 1)[0]
+        source = source.replace("/var/lib/goldenhoop-installer", str(self.base))
+        source = source.replace("0:700", f"{os.getuid()}:700").replace("0:600", f"{os.getuid()}:600")
+        self.driver = self.root / "driver.sh"
+        self.driver.write_text(source + '''
+managed_env() { :; }
+compose_managed() { printf '%s\\n' "$*" >> "$CALLS"; }
+managed_ready() { :; }
+managed_action "$@"
+''')
+
+    def invoke(self, action, plan=None):
+        return subprocess.run(["bash", str(self.driver), str(self.install), "1.2.3", action,
+                               str(plan or self.plan)], env={**os.environ, "CALLS": str(self.calls)},
+                              capture_output=True, text=True, timeout=10, check=False)
+
+    def test_export_check_and_reapply_preserve_existing_secrets_and_volumes(self):
+        original = (self.install / ".env").read_bytes()
+        result = self.invoke("export-plan")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.plan.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("never-export-this", self.plan.read_text())
+        self.assertEqual(json.loads(self.plan.read_text())["format"], 1)
+        self.assertNotEqual(self.invoke("export-plan").returncode, 0)
+        self.assertEqual(self.invoke("check-plan").returncode, 0)
+        for _ in range(2):
+            result = self.invoke("reapply-plan")
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls.read_text().splitlines(), ["up --pull never -d"] * 2)
+        self.assertEqual((self.install / ".env").read_bytes(), original)
+
+    def test_invalid_plan_or_changed_compose_is_refused_before_reapply(self):
+        self.assertEqual(self.invoke("export-plan").returncode, 0)
+        plan = json.loads(self.plan.read_text())
+        plan["profile"] = "local-runc-dev"
+        self.plan.write_text(json.dumps(plan))
+        self.assertNotEqual(self.invoke("reapply-plan").returncode, 0)
+        self.assertFalse(self.calls.exists())
+
+    def test_plan_must_be_private_regular_file_with_only_known_fields(self):
+        self.assertEqual(self.invoke("export-plan").returncode, 0)
+        self.plan.chmod(0o644)
+        self.assertNotEqual(self.invoke("check-plan").returncode, 0)
+        self.plan.chmod(0o600)
+        alias = self.plans / "alias.json"
+        alias.symlink_to(self.plan)
+        self.assertNotEqual(self.invoke("check-plan", alias).returncode, 0)
+        data = json.loads(self.plan.read_text())
+        data["unexpected"] = "never-export-this"
+        self.plan.write_text(json.dumps(data))
+        result = self.invoke("reapply-plan")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("never-export-this", result.stdout + result.stderr)
+        self.assertFalse(self.calls.exists())
+        self.plan.unlink()
+        self.assertEqual(self.invoke("export-plan").returncode, 0)
+        (self.install / "compose.yaml").write_text("changed\n")
+        self.assertNotEqual(self.invoke("reapply-plan").returncode, 0)
+        self.assertFalse(self.calls.exists())
 
 
 if __name__ == "__main__":

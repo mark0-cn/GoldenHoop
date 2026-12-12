@@ -128,6 +128,15 @@ pub fn desktop_portal_routes(image: &str) -> std::io::Result<Router> {
             }),
         )
         .route(
+            "/desktop/provision.js",
+            get(|| async {
+                asset(
+                    "application/javascript; charset=utf-8",
+                    include_str!("desktop_provision.js"),
+                )
+            }),
+        )
+        .route(
             "/desktop/defaults.json",
             get(move || async move {
                 (
@@ -138,7 +147,7 @@ pub fn desktop_portal_routes(image: &str) -> std::io::Result<Router> {
         ))
 }
 
-fn asset(media_type: &'static str, body: &'static str) -> Response {
+pub(super) fn asset(media_type: &'static str, body: &'static str) -> Response {
     let mut response = body.into_response();
     let h = response.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(media_type));

@@ -76,7 +76,7 @@ mod isolated;
 mod pools;
 mod security;
 pub use credentials::CredentialCa;
-pub use desktop::DesktopViewerLink;
+pub use desktop::{Desktop, DesktopOptions, DesktopSize, DesktopViewerLink};
 pub use goldenhoop_credentials::{
     BindingSpec, CredentialBinding, CredentialState, Injection, Scheme, Secret, SecretSource,
     SubstituteAt, Substitution, WriteCredential,

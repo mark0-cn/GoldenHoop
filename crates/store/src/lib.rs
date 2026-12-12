@@ -455,10 +455,12 @@ impl Store {
         let pool = options.connect(url).await.map_err(db)?;
         if worker && original.get() != Some(&true) {
             pool.close().await;
-            return Err(ApiError::new(
+            let mut busy = ApiError::new(
                 ErrorCode::Conflict,
                 "another worker already owns this PostgreSQL installation",
-            ));
+            );
+            busy.retryable = true;
+            return Err(busy);
         }
         let actual = sqlx::query_scalar::<_, String>(
             "SELECT value FROM goldenhoop_control.meta WHERE key='installation_id'",

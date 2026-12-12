@@ -103,6 +103,35 @@ the original descriptor. Keep the descriptor store intact. A retired
 installation cannot reopen its native data root for work. Its ownership
 record and retained data stay in place.
 
+## Plan a dedicated desktop restart or handoff
+
+Use the matching installer’s desktop management menu, or
+`sudo goldenhoop-desktop prepare-restart`. First hibernate desktops, collect
+remaining sandboxes and finish pending operations. Wait for the manager’s
+`drained` receipt before reboot. After boot, check the original installation
+ID, worker and profiles with `sudo goldenhoop-desktop doctor`, then resume
+the original workspace. Interrupted shutdown without a confirmed drain
+requires reconciliation in its original context.
+
+For planned handoff choose the destination machine ID before stopping
+the source. Use `prepare-handoff --target-machine-id ID` and move the original
+installation storage exclusively, including the API database, private state,
+configuration and systemd services. Both machines must retain the same device
+and inode identities for the mounted store, unit path, CPU fingerprint,
+kernel release, supervisor and guest artifact hashes. The destination checks
+the exact journals, object digests, source release and systemd descriptor
+before admitting a new generation. This procedure supports the dedicated
+desktop configuration without native volumes or a pending supervisor change.
+
+While the installation is drained, use the installer’s S3 archive action
+with the snapshot UUID, bucket and HTTPS endpoint. The host AWS CLI uses
+administrator credentials. The bucket must support AES256 server-side encryption.
+The command uploads all three checkpoint objects and verifies each by readback.
+To replace a missing object, fetch the same checkpoint and start the service
+with the repair action. The retained metadata supplies the trusted hashes and
+the single-use restoration claim. Existing files with changed identities
+need operator reconciliation.
+
 ## Upgrade the installed supervisor
 
 This procedure replaces the manager executable after a confirmed drain

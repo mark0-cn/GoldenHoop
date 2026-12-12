@@ -58,7 +58,7 @@ def packages(rootfs):
                       if line and not line.startswith((" ", "\t")) and ": " in line)
         if fields.get("Status") == "install ok installed":
             rows.append({k.lower():fields[k] for k in ("Package", "Architecture", "Version")})
-    require({"mousepad", "xfdesktop4", "xfwm4", "x11vnc"} <= {r["package"] for r in rows},
+    require({"mousepad", "xfdesktop4", "xfwm4", "x11vnc", "chromium", "firefox-esr"} <= {r["package"] for r in rows},
             "missing Xfce desktop packages")
     return sorted(rows, key=lambda r:(r["package"], r["architecture"]))
 

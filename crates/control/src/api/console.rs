@@ -1,0 +1,79 @@
+//! Immutable, credential-free assets. All instance data is fetched from
+//! the ordinary authenticated API, including when served behind a prefix.
+use super::{Router, desktop_viewer::asset, get};
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub(super) struct HostResources {
+    logical_cpus: Option<usize>,
+    memory_bytes: Option<u64>,
+    available_memory_bytes: Option<u64>,
+    disk_bytes: Option<u64>,
+    available_disk_bytes: Option<u64>,
+}
+
+/// Aggregate resources visible to the API process. A container's view can
+/// differ from its node. Never pass mount paths or raw host data to callers.
+#[utoipa::path(get, path="/v1/host-resources", operation_id="getHostResources",
+    summary="Read capacity visible to the API process",
+    responses((status=200, description="Available system observations", body=HostResources),
+              (status="default",description="Access denied", body=goldenhoop_protocol::ApiError)))]
+pub(super) async fn resources(
+    axum::Extension(principal): axum::Extension<crate::security::Principal>,
+) -> Result<axum::Json<HostResources>, super::HttpError> {
+    use goldenhoop_protocol::{ApiError, ErrorCode, KeyResources};
+    if principal
+        .key
+        .as_ref()
+        .is_some_and(|k| k.resources != KeyResources::All)
+    {
+        return Err(ApiError::new(ErrorCode::Forbidden, "global read access required").into());
+    }
+    let mem = tokio::fs::read_to_string("/proc/meminfo")
+        .await
+        .unwrap_or_default();
+    let memory = |field: &str| {
+        mem.lines()
+            .find_map(|line| line.strip_prefix(field))?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(1024)
+    };
+    let disk = tokio::task::spawn_blocking(|| fs2::statvfs("/").ok())
+        .await
+        .ok()
+        .flatten();
+    Ok(axum::Json(HostResources {
+        logical_cpus: std::thread::available_parallelism().ok().map(|n| n.get()),
+        memory_bytes: memory("MemTotal:"),
+        available_memory_bytes: memory("MemAvailable:"),
+        disk_bytes: disk.as_ref().map(|d| d.total_space()),
+        available_disk_bytes: disk.as_ref().map(|d| d.available_space()),
+    }))
+}
+
+pub(super) fn routes() -> Router {
+    let javascript = "application/javascript; charset=utf-8";
+    Router::new()
+        .route(
+            "/console",
+            get(|| async { axum::response::Redirect::permanent("console/") }),
+        )
+        .route(
+            "/console/",
+            get(|| async { asset("text/html; charset=utf-8", include_str!("console.html")) }),
+        )
+        .route(
+            "/console/app.css",
+            get(|| async { asset("text/css; charset=utf-8", include_str!("console.css")) }),
+        )
+        .route(
+            "/console/app.js",
+            get(move || async move { asset(javascript, include_str!("console.js")) }),
+        )
+        .route(
+            "/console/provision.js",
+            get(move || async move { asset(javascript, include_str!("desktop_provision.js")) }),
+        )
+}

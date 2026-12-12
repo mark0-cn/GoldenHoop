@@ -12,10 +12,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from ci_evidence import (case_results, cluster, github_json, list_run_pages, read_pages, release,
                          report_jobs, report_owners, required_batches, retry_artifacts, runtime, save, verdict_name)
 from ci_plan import BATCHES, ROOT, pull_request, select
+from ci_failure_summary import summarize_receipts
 from sync_docs import SOURCES, source_blocks_from_text
 
 
 class RoutingTest(unittest.TestCase):
+    def test_failure_summary_does_not_expose_workload_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            save(root / "desktop.json", {"result": "failed", "cleanup": "unknown", "public": {
+                "error": "AssertionError: confidential sandbox contents",
+                "failure_site": [{"file": "desktop.py", "function": "hibernate"}]}})
+            save(root / "seed.json", {"result": "failed", "stage": "verify_inputs", "failure_type": "StreamError"})
+            save(root / "interrupted.json", {"stage": "clients", "installations": {"desktop": None}})
+            summary = summarize_receipts(sorted(root.iterdir()))
+            self.assertIn("interrupted.json` | clients | unknown | unknown", summary)
+            self.assertIn("desktop.py / hibernate | AssertionError | unknown", summary)
+            self.assertIn("verify_inputs | StreamError", summary)
+            self.assertNotIn("confidential", summary)
+
     def plan(self, *paths, **revisions):
         software, _, profile, cases = pull_request(paths, **revisions)
         return select(profile, cases, software)
@@ -122,6 +137,14 @@ class RoutingTest(unittest.TestCase):
                          {"installed-foundation", "installed-kata", "installed-firecracker", "native-upgrade"})
         self.assertEqual({row["id"] for row in rows if row["batch"] == "installed_gvisor"},
                          {"installed-gvisor-lifecycle", "installed-gvisor-volumes"})
+
+    def test_public_upgrade_runs_both_real_routes_without_publishing(self):
+        cases = {"public-host-upgrade", "public-kube-upgrade"}
+        for path in ("tests/installer_public_host_upgrade.py", "tests/installer_public_kube_upgrade.py"):
+            rows = self.plan(path)
+            self.assertTrue(cases <= {row["id"] for row in rows})
+        for profile in ("release", "weekly"):
+            self.assertFalse(cases & {row["id"] for row in select(profile)})
 
     def test_only_selected_binary_consumers_require_their_producer(self):
         for case, jobs in (

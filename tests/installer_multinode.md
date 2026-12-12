@@ -11,11 +11,17 @@ the same signed Noble image as the K3s-only test, with one disk overlay, UEFI
 state and NoCloud seed per guest. The owner starts both QEMU processes in a new
 network namespace containing only a bridge and its taps. K3s `host-gw`
 requires this shared [private layer-2 network](https://docs.k3s.io/networking/basic-network-options).
-There is no uplink to the runner's network. The target uses menu `4 → 6 → 1`
-and the peer uses the same package's K3s binary and air-gap images. The
-one-run [agent bootstrap token](https://docs.k3s.io/cli/token#bootstrap)
-travels over SSH with separately pinned guest host keys; it is absent from
-the boot media, reports and host command arguments.
+There is no uplink to the runner's network. The target uses menu `4 → 6 → 4`
+and the peer uses menu `11` to select the same package's pinned K3s binary,
+air-gap images and runsc without Internet access. A short-lived [agent bootstrap token](https://docs.k3s.io/cli/token#bootstrap)
+and bound join file travel over SSH with separately pinned guest host keys;
+the secret is absent from boot media, reports, service arguments and logs.
+The controller checks the peer's machine identity, address, Ready state and
+Node UID, then revokes the token. The test restarts the agent after revocation
+and requires the same Node UID to become Ready again. It then verifies that a
+PDB blocks eviction without changing the original Pod UID, permits eviction
+after the policy changes, and confirms scheduling can resume. The token can be
+reused until revocation or expiration; the test does not claim strict single use.
 
 After both nodes are Ready the guest helper creates a one-container Pod on
 the peer using a local image from the pinned K3s pack. It keeps a fresh 32-byte
@@ -60,7 +66,11 @@ while K3s keeps running. The peer must retain its original Pod/container
 identity, restart count and readable marker.
 
 The guest observes sandbox and trial installation cleanup while the original
-peer is still serving. The owner then powers off both guests, checks the QEMU
+peer is still serving. It then deletes the fixture-owned witness namespace by
+UID, drains the peer, transfers an authenticated retirement request and receipt,
+and requires the peer agent to stop before the controller deletes the recorded
+Node UID. The controller and seed installation must remain healthy. The owner
+then powers off both guests, checks the QEMU
 processes exited, removes their private network and reads the three JSON
 receipts from the stopped disks. The `offline-vm.json` owner receipt is the
 pass condition: it binds the raw guest hashes, source, input digests, artifact

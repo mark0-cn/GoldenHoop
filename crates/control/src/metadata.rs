@@ -66,6 +66,28 @@ impl Metadata {
         }
     }
 
+    pub(crate) async fn open_worker_when_available(
+        &self,
+        standby: bool,
+    ) -> Result<(Store, Option<File>), Box<dyn Error>> {
+        loop {
+            match self.open_worker().await {
+                Err(error)
+                    if standby
+                        && error
+                            .downcast_ref::<ApiError>()
+                            .is_some_and(|e| e.code == ErrorCode::Conflict && e.retryable) =>
+                {
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+                        _ = tokio::signal::ctrl_c() => return Err("standby stopped".into()),
+                    }
+                }
+                result => return result,
+            }
+        }
+    }
+
     pub(crate) async fn open_worker(&self) -> Result<(Store, Option<File>), Box<dyn Error>> {
         match self {
             Self::Sqlite(path) => {
@@ -86,6 +108,30 @@ impl Metadata {
             Self::Postgres(path) => Ok((connect_postgres(path, true).await?, None)),
         }
     }
+}
+
+/// A standby API shares metadata with the active pod but cannot reach that
+/// pod's loopback RPC listener. Never forward work across that boundary.
+pub(crate) async fn require_local_worker(
+    axum::extract::State((store, path)): axum::extract::State<(Store, PathBuf)>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if request.uri().path() != "/livez" {
+        let active = async {
+            let id = tokio::fs::read_to_string(path).await.ok()?;
+            let worker = store.worker().await.ok()?;
+            (id == worker.id.to_string()).then_some(())
+        };
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(2), active).await,
+            Ok(Some(()))
+        ) {
+            return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    }
+    next.run(request).await
 }
 
 #[cfg(feature = "postgres-metadata")]
