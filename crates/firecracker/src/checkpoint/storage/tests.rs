@@ -386,6 +386,86 @@ fn ready_objects_survive_source_collection_quota_is_shared_and_never_freed_early
 }
 
 #[test]
+fn a_desktop_drain_needs_the_exact_collected_journal_and_absent_writer() {
+    // SAFETY: geteuid has no arguments and does not access user memory.
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    let mut f = Fixture::new();
+    f.intent.runtime.host_compatibility_sha256 = host_compatibility().unwrap();
+    f.manifest.runtime = f.intent.runtime.clone();
+    let store = f.store();
+    let reference = f.publish(&store);
+    let s = &f.intent.source;
+    let artifact = serde_json::json!({"path":"/fixture","sha256":"a".repeat(64),"size":1});
+    let mut journal: lifecycle::VmJournal = serde_json::from_value(serde_json::json!({
+        "format":1, "owner": { "installation_id":s.installation, "sandbox_id":s.sandbox,
+            "generation":s.source_generation, "request_sha256":s.request_sha256,
+            "expires_at":chrono::Utc::now(), "host_boot_id":f.intent.writer.context.boot,
+            "boot_deadline_ns":1 },
+        "artifacts": {"kernel":artifact,"rootfs":artifact,"jailer":artifact,"firecracker":artifact},
+        "capture_hold":s.capture, "resources":f.intent.resources, "supervisor_artifact":artifact,
+        "original_cgroup":"/fixture", "phase":"collected", "ever_ready":true
+    }))
+    .unwrap();
+    let scan = |j: &lifecycle::VmJournal, expected: Option<&str>| {
+        store.drained_inventory(std::slice::from_ref(j), expected)
+    };
+    assert!(scan(&journal, None).is_err());
+    f.collect_source();
+    journal.phase = "running".into();
+    assert!(scan(&journal, None).is_err());
+    journal.phase = "collected".into();
+    let sealed = scan(&journal, None).unwrap();
+    assert!(scan(&journal, Some(&"0".repeat(64))).is_err());
+    assert_eq!(scan(&journal, Some(&sealed)).unwrap(), sealed);
+    journal.owner.generation = Uuid::new_v4();
+    assert!(scan(&journal, Some(&sealed)).is_err());
+    store.verify(&reference, |_, _| Ok(())).unwrap();
+    store.collect(reference.capture).unwrap();
+    f.close();
+}
+
+#[test]
+fn recovery_recreates_only_absent_content_from_a_matching_staged_copy() {
+    // SAFETY: geteuid reads the caller's effective UID without using pointers.
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    let mut f = Fixture::new();
+    let store = f.store();
+    let reference = f.publish(&store);
+    f.collect_source();
+    let id = reference.capture;
+    let stage = f.cfg.root.join(format!("recovery-{id}"));
+    std::fs::create_dir(&stage).unwrap();
+    for role in ["state", "memory", "disk"] {
+        std::fs::copy(
+            f.cfg.root.join(files::object_name(id, role)),
+            stage.join(role),
+        )
+        .unwrap();
+    }
+    let mut record: Record = store.root.json(&record_name(id)).unwrap();
+    let state = f.cfg.root.join(files::object_name(id, "state"));
+    std::fs::remove_file(&state).unwrap();
+    let retry = stage.join("state");
+    std::fs::rename(&retry, stage.join("saved")).unwrap();
+    std::fs::write(&retry, b"truncated").unwrap();
+    assert!(store.recover_objects(&mut record).is_err());
+    assert!(!state.exists());
+    std::fs::rename(stage.join("saved"), &retry).unwrap();
+    std::fs::write(&state, b"foreign").unwrap();
+    assert!(store.recover_objects(&mut record).is_err());
+    assert_eq!(std::fs::read(&state).unwrap(), b"foreign");
+    std::fs::remove_file(&state).unwrap();
+    store.recover_objects(&mut record).unwrap();
+    store.verify(&reference, |_, _| Ok(())).unwrap();
+    store.collect(id).unwrap();
+    f.close();
+}
+
+#[test]
 fn corrupt_owned_content_collects_but_replaced_objects_and_context_changes_are_preserved() {
     if unsafe { libc::geteuid() } != 0 {
         return;

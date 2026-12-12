@@ -22,6 +22,7 @@ import sys
 import tempfile
 import time
 from urllib import error
+from urllib.parse import urlsplit
 import uuid
 
 ETC = Path("/etc/goldenhoop-desktop")
@@ -737,6 +738,143 @@ def uninstall():
     return {"retired":i, "removed":"services and launcher", "preserved":[str(ETC), str(STATE), str(API_DATA), str(OPT)]}
 
 
+def drain_for_restart(target):
+    instance = check_installed()
+    receipt = marked()
+    need(not receipt["commands_only"] and not receipt["both"], "a dedicated desktop installation is required")
+    machine = uuid.UUID(Path("/etc/machine-id").read_text().strip())
+    destination = uuid.UUID(target) if target else machine
+    need(destination.int and (not target or destination != machine), "specify a different, nonzero destination machine ID")
+
+    def require_quiet():
+        with closing(sqlite3.connect(DATABASE.as_uri()+"?mode=ro", uri=True)) as db:
+            for query in (
+                "SELECT 1 FROM sandboxes WHERE cleanup!='complete' OR handle IS NOT NULL",
+                "SELECT 1 FROM operations WHERE state NOT IN ('succeeded','failed','cancelled')",
+                "SELECT 1 FROM snapshots WHERE state NOT IN ('ready','collected')",
+            ):
+                need(db.execute(query+" LIMIT 1").fetchone() is None,
+                     "hibernate desktops, collect active sandboxes and wait for operations to finish first")
+
+    require_quiet()
+    sc("stop", WORKER, API, timeout=180)
+    require_quiet()
+    owner = NATIVE/"installation-mount-namespace.json"
+    trusted_parent(owner)
+    safe_regular(owner)
+    original = json.loads(owner.read_bytes())
+    boot = identity(Path("/proc/sys/kernel/random/boot_id").read_text().strip())
+    need(original["installation"] == instance and original["boot"] == boot,
+         "restart plan requires the current installation boot")
+    if original["phase"] == "active":
+        intent = NATIVE/"desktop-restart-target.json"
+        if exists(intent):
+            safe_regular(intent)
+            prior = json.loads(intent.read_bytes())
+            need(prior["installation"] == instance, "foreign transfer intent")
+            if prior["source_boot"] != boot:
+                intent.unlink()
+        if target:
+            put(intent, document(dict(installation=instance, source_boot=boot, destination=str(destination))), 0o600)
+        sc("stop", MANAGER.format(instance), timeout=230)
+    saved = stopped_desktop(instance)
+    need(saved["drain"]["restart"]["destination"] == str(destination), "target was not confirmed by the supervisor")
+    return dict(installation=instance, phase="drained", destination=str(destination),
+                keep_exclusive=True, source_boot=boot)
+
+
+def stopped_desktop(instance):
+    for unit in (WORKER, API, MANAGER.format(instance)):
+        need(unit_property(unit,"ActiveState") == "inactive", "prepare-restart or prepare-handoff first")
+    path = NATIVE / "installation-mount-namespace.json"
+    trusted_parent(path)
+    safe_regular(path)
+    data = json.loads(path.read_bytes())
+    need(data["installation"] == instance and data["phase"] == "drained" and
+         data["drain"].get("restart") and not exists(NATIVE/"manager.json") and not exists(NATIVE/"manager.sock"),
+         "missing a verified offline desktop drain")
+    return data
+
+
+def checkpoint_objects(instance, capture):
+    root = NATIVE / "checkpoints"
+    path = root / f"capture-{identity(capture)}.json"
+    trusted_parent(path)
+    safe_regular(path)
+    record = json.loads(path.read_bytes())
+    manifest = record["manifest"]
+    reference = record["reference"]
+    need(record["phase"] == "ready" and record["producer_settled"] and not record.get("restoration")
+         and manifest["source"]["installation"] == reference["installation"] == instance
+         and manifest["source"]["capture"] == reference["capture"] == capture
+         and re.fullmatch("[0-9a-f]{64}", reference["manifest_sha256"]),
+         "expected one unused, settled checkpoint belonging to this installation")
+    items = {}
+    for role in ("state","memory","disk"):
+        item = manifest[role]
+        need(type(item["size_bytes"]) is int and 0 < item["size_bytes"] <= 16 * 1024**3 and
+             re.fullmatch("[0-9a-f]{64}", item["sha256"]), "invalid content declaration")
+        items[role] = (root/f"capture-{capture}-{role}.bin", item["size_bytes"], item["sha256"])
+    return reference["manifest_sha256"], items
+
+
+def transfer_checkpoints(args):
+    instance = check_installed()
+    stopped = stopped_desktop(instance)
+    capture = identity(args.capture)
+    digest, objects = checkpoint_objects(instance, capture)
+    endpoint = urlsplit(args.endpoint)
+    need(endpoint.scheme == "https" and endpoint.hostname and endpoint.path in ("", "/") and
+         not (endpoint.username or endpoint.password or endpoint.query or endpoint.fragment),
+         "supply an HTTPS S3 endpoint with no embedded credentials")
+    need(re.fullmatch("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", args.bucket), "invalid bucket")
+    aws = shutil.which("aws", path="/usr/local/bin:/usr/bin")
+    need(aws, "install the AWS CLI on the maintenance host")
+    prefix = f"s3://{args.bucket}/goldenhoop/{instance}/{capture}/{digest}/"
+    base = [aws, "--endpoint-url", args.endpoint, "s3", "cp", "--only-show-errors", "--no-progress"]
+    download = args.action == "fetch-checkpoint"
+    root = NATIVE / "checkpoints"
+    published = root / ("recovery-" + capture)
+    if download:
+        need(any(not exists(path) for path, _, _ in objects.values()),
+             "all checkpoint objects are present; no recovery is needed")
+        required = sum(size for _, size, _ in objects.values())
+        need(shutil.disk_usage(root).free >= 2 * required, "allow room for staging and verified publication")
+
+    def verify(path, size, value):
+        info = safe_regular(path)
+        need(info.st_size == size and sha(path) == value, "checkpoint content differs from trusted manifest")
+
+    with tempfile.TemporaryDirectory(prefix=".s3-", dir=root) as tmp:
+        folder = Path(tmp)
+        for role, (local, length, checksum) in objects.items():
+            url = prefix + role + "-" + checksum
+            staged = folder/role
+            if not download:
+                verify(local, length, checksum)
+                command(*base, local, url, "--sse", "AES256", timeout=3600)
+            # Verify uploaded content by independent readback. The local
+            # supervisor ledger is the only authority for expected hashes.
+            command(*base, url, staged, timeout=3600)
+            verify(staged, length, checksum)
+            staged.chmod(0o400)
+            with staged.open("rb") as handle:
+                os.fsync(handle.fileno())
+            if not download:
+                staged.unlink()
+        need(stopped_desktop(instance) == stopped and checkpoint_objects(instance,capture)[0] == digest,
+             "installation changed during transfer")
+        if download:
+            if exists(published):
+                private_dir(published)
+                for role, (_, length, checksum) in objects.items():
+                    verify(published/role, length, checksum)
+            else:
+                publish(folder, published)
+    return dict(installation=instance, capture=capture, verified_roles=list(objects),
+                result="staged" if download else "verified_s3_copy", manifest_sha256=digest)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="action", required=True)
@@ -747,6 +885,13 @@ def main(argv=None):
     mode.add_argument("--commands-only", action="store_true", help="use Firecracker commands and files; disable every desktop route")
     for name in ("doctor", "repair", "smoke", "uninstall"):
         subs.add_parser(name)
+    subs.add_parser("prepare-restart")
+    subs.add_parser("prepare-handoff").add_argument("--target-machine-id", required=True)
+    for name in ("archive-checkpoint", "fetch-checkpoint"):
+        cloud = subs.add_parser(name)
+        cloud.add_argument("--endpoint", required=True)
+        cloud.add_argument("--bucket", required=True)
+        cloud.add_argument("--capture", required=True)
     args = parser.parse_args(argv)
     need(sys.platform == "linux" and os.geteuid() == 0, "run with sudo on the Linux installation host")
     os.umask(0o077)
@@ -761,6 +906,10 @@ def main(argv=None):
             result = repair()
         elif args.action == "smoke":
             result = smoke()
+        elif args.action in ("prepare-restart", "prepare-handoff"):
+            result = drain_for_restart(getattr(args,"target_machine_id",None))
+        elif args.action in ("archive-checkpoint","fetch-checkpoint"):
+            result = transfer_checkpoints(args)
         else:
             result = uninstall()
     print(json.dumps(result, sort_keys=True))

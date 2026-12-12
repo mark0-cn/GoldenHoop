@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import subprocess
 import threading
 from pathlib import Path
 import re
@@ -491,6 +492,19 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
                 assert native['owner'] == original_vm['owner'] and native['phase'] == 'collected'
                 assert client.sandbox(sid)['cleanup'] == 'complete'
                 trace.update(snapshot_id=snapshot, source_vm_owner=native['owner'], source_collection=samples[-1])
+                if installed_sdk and generation == 1:
+                    # The disposable installation has a real hibernated workspace.
+                    # Verify a service stop and rejoin before continuing the same
+                    # RAM process. Host boot and machine identity do not change here.
+                    ctl = "/usr/local/bin/goldenhoop-desktop"
+                    prior = json.loads(subprocess.check_output([ctl, "doctor"], timeout=120))["installation_id"]
+                    assert prior == cfg["installation_id"] and os.geteuid() == 0
+                    stopped = json.loads(subprocess.check_output([ctl, "prepare-restart"], timeout=450))
+                    assert stopped["phase"] == "drained" and stopped["installation"] == prior
+                    restarted = json.loads(subprocess.check_output([ctl, "repair"], timeout=1150))
+                    assert restarted["installation_id"] == prior
+                    assert client.workspace_desktop_state(source) == trace["hibernated"]
+                    trace["installed_service_rejoined"] = True
                 trace['resume_calls'] = simultaneous('resume', bound, receipts)
                 for s in trace['resume_calls'].values():
                     assert (s['generation'], s['phase']) in ((generation, 'resuming'), (generation+1, 'active')), s

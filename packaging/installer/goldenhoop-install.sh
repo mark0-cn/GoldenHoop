@@ -230,6 +230,27 @@ mode_checks() {
     fi
     say '  6 → 2 已有 Kubernetes：需准备 kubectl 和可读的 kubeconfig，或在向导中指定路径。'
 }
+desktop_checkpoint() {
+    local action=$1 tool=/usr/local/bin/goldenhoop-desktop id endpoint bucket
+    local -a args=()
+    case $action in
+      prepare-restart|prepare-handoff)
+        say '请先休眠所有桌面并回收其他任务。此操作会停写，核实回收后停止专用服务。'
+        if [[ $action == prepare-handoff ]]; then
+            say '仅适用于兼容节点和独占迁移的原始存储。须保留整个安装、文件系统身份和原路径。'
+            ask '目标节点的 /etc/machine-id：'
+            args=(--target-machine-id "$REPLY")
+        fi;;
+      archive-checkpoint|fetch-checkpoint)
+        say '使用管理员配置的 AWS CLI 与已停写的本机检查点。恢复需要保留原安装账本。'
+        ask '快照 UUID：'; id=$REPLY
+        ask 'S3 HTTPS 地址：'; endpoint=$REPLY
+        ask '存储桶：'; bucket=$REPLY
+        args=(--capture "$id" --endpoint "$endpoint" --bucket "$bucket");;
+    esac
+    confirm || return 0
+    "$tool" "$action" "${args[@]}"
+}
 desktop_install() {
     local both=$1 args=()
     [[ $both != commands ]] || args=(--commands-only)
@@ -534,8 +555,15 @@ manage() {
          bash "$scratch/$launcher" manage "$docker_home" "$version" "$mode";;
       2) linux_host
          [[ -x $tool ]] || fail '未发现由向导安装的桌面实例。'
-         ask '1 诊断  2 真实沙箱验证  3 卸载（保留数据）  4 修复并启动原版本服务  0 返回：'
-         case $REPLY in 1) mode=doctor;; 2) mode=smoke;; 3) mode=uninstall;; 4) mode=repair;; 0) return;; *) fail '未知操作';; esac
+         ask '1 诊断  2 真实沙箱验证  3 卸载（保留数据）  4 修复并启动  5 准备重启  6 准备跨节点移交  7 归档快照至 S3  8 从 S3 恢复缺失对象  0 返回：'
+         case $REPLY in
+           1) mode=doctor;; 2) mode=smoke;; 3) mode=uninstall;; 4) mode=repair;;
+           5) desktop_checkpoint prepare-restart; return;;
+           6) desktop_checkpoint prepare-handoff; return;;
+           7) desktop_checkpoint archive-checkpoint; return;;
+           8) desktop_checkpoint fetch-checkpoint; return;;
+           0) return;; *) fail '未知操作';;
+         esac
          [[ $mode == doctor ]] || { confirm || return 0; }
          "$tool" "$mode";;
       3) say '现有实例保持原样。跨版本前先核对安装 ID、排空任务、停写，并按实际存储位置备份。'

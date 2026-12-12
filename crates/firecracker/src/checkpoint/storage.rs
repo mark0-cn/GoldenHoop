@@ -12,6 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 mod files;
+mod handoff;
 mod outcomes;
 pub(crate) use outcomes::RefusalReceipt;
 use outcomes::{CaptureAdmission, CaptureRefusal};
@@ -145,7 +146,10 @@ impl Writer {
 }
 
 pub(crate) fn host_compatibility() -> Result<String> {
-    let context = Context::current()?;
+    compatibility_for(&Context::current()?)
+}
+
+fn compatibility_for(context: &Context) -> Result<String> {
     context.validate()?;
     let cpu = std::fs::read_to_string("/proc/cpuinfo")?;
     let mut stable = std::collections::BTreeSet::new();
@@ -287,9 +291,23 @@ struct Record {
     error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     restoration: Option<restore::Restoration>,
+    /// Only the installed manager may transfer an already collected source.
+    /// Neither an immutable manifest nor an absent PID implies this authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    released_to: Option<Context>,
 }
 impl Record {
     fn validate(&self, root: &Root) -> Result<()> {
+        if let Some(target) = &self.released_to {
+            target.validate()?;
+            if target.boot == self.intent.writer.context.boot
+                || self.outcome != Outcome::Ready
+                || !self.producer_settled
+                || self.reference.is_none()
+            {
+                return Err(invalid("invalid installed source handoff").into());
+            }
+        }
         if let Some(admission) = root.admission(self.intent.source.capture)?
             && (admission.source != self.intent.source
                 || admission.intent_sha256 != self.intent.digest()?)
@@ -384,7 +402,7 @@ impl CheckpointStore {
             policy: cfg.policy.clone(),
         })
     }
-    fn open(cfg: &CheckpointProbeConfig) -> Result<Self> {
+    pub(crate) fn open(cfg: &CheckpointProbeConfig) -> Result<Self> {
         cfg.validate()?;
         Ok(Self {
             root: Root::open(&cfg.root, cfg.installation)?,
@@ -456,6 +474,7 @@ impl CheckpointStore {
             objects: Vec::new(),
             error: None,
             restoration: None,
+            released_to: None,
         };
         record.validate(&self.root)?;
         metadata::initial_json(&self.root.path.join(record_name(id)), &record)?;
@@ -574,8 +593,7 @@ impl CheckpointStore {
             }
             // Raw state/memory outputs belong to the source jail, which remains
             // charged until the exact original VMM writer is positively absent.
-            record.intent.writer.require_absent()?;
-            record.intent.source_directory.require_absent()?;
+            record.require_retired_source()?;
             if record.outcome == Outcome::Pending {
                 record.outcome = Outcome::Unconfirmed;
             }

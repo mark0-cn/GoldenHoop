@@ -288,6 +288,52 @@ class DesktopBundle(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform=='linux' and os.getuid()==0, 'requires a disposable root Linux filesystem')
 class RootSafety(unittest.TestCase):
+    def test_s3_checkpoint_requires_a_local_receipt_and_validates_each_readback(self):
+        with tempfile.TemporaryDirectory(dir="/var/lib") as folder:
+            root = Path(folder)
+            objects = root / "checkpoints"
+            objects.mkdir()
+            instance, capture = str(uuid.uuid4()), str(uuid.uuid4())
+            roles = ("state","memory","disk")
+            manifest = {"source":{"installation":instance,"capture":capture}}
+            for role in roles:
+                path = objects/f"capture-{capture}-{role}.bin"
+                path.write_bytes(("fixture-"+role).encode())
+                path.chmod(0o400)
+                manifest[role] = {"sha256":ctl.sha(path),"size_bytes":path.stat().st_size}
+            data = {"phase":"ready","producer_settled":True,"manifest":manifest,
+                    "reference":dict(manifest["source"],manifest_sha256="d"*64)}
+            (objects/f"capture-{capture}.json").write_bytes(ctl.document(data))
+            args = SimpleNamespace(action="archive-checkpoint", capture=capture, bucket="test-bucket",
+                                   endpoint="https://storage.invalid")
+            remote = {}
+            def transport(*cmd, **_):
+                if "--sse" in cmd:
+                    self.assertEqual(cmd[-1], "AES256")
+                    remote[cmd[-3]] = Path(cmd[-4]).read_bytes()
+                else:
+                    Path(cmd[-1]).write_bytes(remote[cmd[-2]])
+            with patch.object(ctl,"NATIVE",root), patch.object(ctl,"check_installed",return_value=instance), \
+                    patch.object(ctl,"stopped_desktop",return_value={"phase":"drained"}), \
+                    patch.object(ctl.shutil,"which",return_value="/usr/bin/aws"), patch.object(ctl,"command",transport):
+                self.assertEqual(ctl.transfer_checkpoints(args)["result"],"verified_s3_copy")
+                self.assertEqual(len(remote),3)
+                args.action = "fetch-checkpoint"
+                with self.assertRaises(ValueError):
+                    ctl.transfer_checkpoints(args)
+                (objects/f"capture-{capture}-memory.bin").unlink()
+                first = next(iter(remote))
+                original, remote[first] = remote[first], b"corrupt"
+                with self.assertRaises(ValueError):
+                    ctl.transfer_checkpoints(args)
+                self.assertFalse((objects/f"recovery-{capture}").exists())
+                remote[first] = original
+                self.assertEqual(ctl.transfer_checkpoints(args)["result"],"staged")
+                self.assertEqual((objects/f"recovery-{capture}/memory").read_bytes(),b"fixture-memory")
+                args.endpoint = "http://storage.invalid"
+                with self.assertRaises(ValueError):
+                    ctl.transfer_checkpoints(args)
+
     def test_read_only_plan_interrupted_install_resume_and_refuse_changed_unit(self):
         # Real permissions, bytes, receipts and kernel socket bind; stub external services, not KVM.
         with tempfile.TemporaryDirectory(dir='/root') as d:

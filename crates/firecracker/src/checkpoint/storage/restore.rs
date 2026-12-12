@@ -91,6 +91,7 @@ impl Restoration {
         )?;
         if record.outcome != Outcome::Ready
             || self.producer.context != record.intent.writer.context
+                && record.released_to.as_ref() != Some(&self.producer.context)
             || self.producer.process.uid != 0
             || self.error.as_ref().is_some_and(|s| s.len() > 2048)
             || self.producer_settled
@@ -263,8 +264,7 @@ impl CheckpointStore {
         if serde_json::to_vec(&actual)? != serde_json::to_vec(&record)? {
             return Err(invalid("restore capture preimage changed").into());
         }
-        record.intent.writer.require_absent()?;
-        record.intent.source_directory.require_absent()?;
+        record.require_retired_source()?;
         intent.destination.require_absent()?;
         let records = self.root.records()?;
         if records
@@ -418,8 +418,20 @@ impl RestoreSession {
         self.intent().transfer(&self.record)
     }
     pub(crate) fn source_absent(&self) -> Result<()> {
-        self.record.intent.writer.require_absent()?;
-        self.record.intent.source_directory.require_absent()
+        self.record.require_retired_source()
+    }
+    pub(crate) fn verify_runtime(&self, mut current: CheckpointRuntime) -> Result<()> {
+        self.source_absent()?;
+        if self.record.released_to.is_some() {
+            // Recompute the original fingerprint using this CPU and the original
+            // observer context. The transfer receipt authorizes only the boot change.
+            current.host_compatibility_sha256 =
+                compatibility_for(&self.record.intent.writer.context)?;
+        }
+        if current != self.manifest().runtime {
+            return Err(invalid("checkpoint runtime or CPU is incompatible").into());
+        }
+        Ok(())
     }
     pub(crate) fn files(&self) -> Result<CheckpointFiles> {
         self.store.root.verify_objects(&self.record.objects)
@@ -508,8 +520,7 @@ impl RestoreSession {
             .as_ref()
             .expect("target writer")
             .require_present()?;
-        self.record.intent.writer.require_absent()?;
-        self.record.intent.source_directory.require_absent()?;
+        self.source_absent()?;
         let mut next = self.state().clone();
         next.phase = RestorePhase::Activated;
         next.outcome = RestoreOutcome::Activated;
