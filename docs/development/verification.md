@@ -9,14 +9,18 @@
 | Check a proposed change | Open or update a PR to `main`. **Checks and documentation** selects cases from the changed files. | The PR's **Checks** tab. Start with **GoldenHoop PR gate**. |
 | Update the documentation site | The PR checks the HTML and runs the applicable tests. On `main`, Actions builds the merged site, verifies the merged PR's successful gate, then deploys. | **Actions → Checks and documentation → Verify merged PR gate → Deploy documentation**. |
 | Audit the CI catalog or a shared test recipe | Open or update the PR as usual. The same workflow runs the full audit, including package and install checks, with read-only permissions. | **Affected checks → Select cases** in the PR run. |
-| Check for regressions on `main` | **Acceptance** runs every Sunday at 18:19 UTC (Monday 02:19 UTC+8). | **Actions → Acceptance → Weekly regression**. |
+| Check for regressions on `main` | **Acceptance** runs daily at 18:19 UTC (02:19 UTC+8) with the full audit matrix. | **Actions → Acceptance → Daily regression**. |
 | Verify and publish a version | Start [**Release**](release.md#start-a-release) on `main`. It starts **Acceptance** on the exact release candidate. | Follow the Acceptance link in the Release request summary, then check the promotion run. |
 | Review the weekly dependency batch | Dependabot groups scheduled updates, and a successful PR run triggers the automatic merge decision. | **Merge eligible Dependabot updates → review** and the PR's ordinary **Checks** tab. |
+
+The PR gate links directly to failing jobs and steps. Runtime and installer
+jobs include a summary of the stage, exception type and cleanup when a
+failure receipt is available. Treat unknown cleanup as unverified.
 
 CI selects each case once, even if several files match it. A new commit cancels
 the older run for the same PR, and merging into `main` does not repeat PR
 checks. Changes to workflows or actions also run workflow lint. The PR and
-weekly runs can test packages but do not publish them. The manual dispatch
+daily runs can test packages but do not publish them. The manual dispatch
 for **Acceptance** is reserved for release candidates started by **Release**.
 
 Dependabot opens one weekly PR for routine version updates across Cargo, the
@@ -78,7 +82,7 @@ to see the job IDs and then open the relevant job log.
 
 If the code needs a fix, push it to the PR. For a transient failure on the same
 commit, [rerun the failed jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
-For a full PR audit or weekly regression, the verifier uses the last actual
+For a full PR audit or daily regression, the verifier uses the last actual
 execution of each case within that run. If only runc reruns, its new result
 and reports replace the old ones; the other cases keep their verified results.
 A failed rerun, a missing report or an expired artifact still blocks the gate.
@@ -90,7 +94,7 @@ Release candidates require a complete attempt; follow the
 Extend an existing test or fixture if it can cover the change. If you need a new
 case, define its job ID, inputs, and phase in the [case catalog](../../scripts/ci_cases.json).
 Update the [PR planner](../../scripts/ci_plan.py) if changed paths should select
-it. Keep the weekly and release coverage in the catalog and planner.
+it. Keep the daily and release coverage in the catalog and planner.
 
 From the repository root, test the routing and preview the selection for the
 commits in your PR. Use the PR's base ref in place of `origin/main` if different:

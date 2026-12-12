@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import os
 import posixpath
 import re
 from html import escape, unescape
@@ -18,7 +19,10 @@ from pygments.token import Comment, Keyword, Name, Number, String
 from sync_docs import source_blocks
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("GOLDENHOOP_GUIDE_ROOT", Path(__file__).resolve().parents[1])).resolve()
+EDITION = os.environ.get("GOLDENHOOP_GUIDE_EDITION", "main")
+if not re.fullmatch(r"main|v[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+)?", EDITION):
+    raise ValueError("invalid documentation edition")
 DOCS = ROOT / "docs"
 TEMPLATES = DOCS / "site"
 REPOSITORY = "https://github.com/mark0-cn/GoldenHoop"
@@ -82,7 +86,7 @@ def site_link(url, source, page, routes, image=False):
         path = quote(relative(page, routes[target]))
     else:
         mode = "tree" if target.is_dir() else "blob"
-        path = f"{REPOSITORY}/{mode}/main/{quote(target.relative_to(ROOT).as_posix())}"
+        path = f"{REPOSITORY}/{mode}/{EDITION}/{quote(target.relative_to(ROOT).as_posix())}"
         if image:
             path += "?raw=true"
     if parts.query or parts.fragment:
@@ -215,7 +219,13 @@ def layout(page, title, body, chinese, alternate, routes, home=False):
         alt = f'<a href="{relative(page, alternate)}" hreflang="{alt_lang}" lang="{alt_lang}">{alt_label}</a>'
     else:
         alt = f'<a href="{root}docs/index.zh-CN.html" hreflang="zh-CN" lang="zh-CN">中文文档</a>'
-    edition = "文档对应 main 分支" if chinese else "Documentation for the main branch"
+    edition = ("当前文档版本 " if chinese else "Documentation for ") + EDITION
+    switch = ""
+    if os.environ.get("GOLDENHOOP_GUIDE_EDITION"):
+        target = ("../" if EDITION == "main" else "dev/") + home_page
+        label = (("发行版" if chinese else "Release") if EDITION == "main" else
+                 ("开发版" if chinese else "Development"))
+        switch = f'<a href="{root}{target}">{label}</a>'
     return f"""<!doctype html>
 <html lang="{'zh-CN' if chinese else 'en'}">
 <head>
@@ -231,7 +241,7 @@ def layout(page, title, body, chinese, alternate, routes, home=False):
 <header class="site-header"><div class="site-bar">
 <div class="site-identity">
 <a class="brand" href="{root}{home_page}"><span class="brand-mark" aria-hidden="true">G</span><span class="brand-name">GoldenHoop</span></a>
-<a class="site-edition" href="{REPOSITORY}/tree/main" aria-label="{edition}" title="{edition}">{ui_icon("branch")}main</a></div>
+<a class="site-edition" href="{REPOSITORY}/tree/{EDITION}" aria-label="{edition}" title="{edition}">{ui_icon("branch")}{EDITION}</a>{switch}</div>
 <nav class="site-nav" aria-label="{'主导航' if chinese else 'Main navigation'}">
 {nav_link(page, localized_doc("index", chinese), docs_label)}{nav_link(page, localized_doc("examples", chinese), examples_label)}
 {nav_link(page, localized_doc("design", chinese), "系统架构" if chinese else "Architecture")}

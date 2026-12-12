@@ -69,7 +69,9 @@ def prepare(args, work):
             download(K3S_DOWNLOAD + name, repo / name, digest)
         for name, image in (("postgres", POSTGRES), ("s3", S3)):
             layout = work / name
-            subprocess.run(["skopeo", "copy", "--all", "--preserve-digests", f"docker://{image}",
+            # Registry gateways can fail on one layer of the pinned image.
+            # Let skopeo retry the transfer while still requiring the exact manifest.
+            subprocess.run(["skopeo", "copy", "--retry-times", "4", "--all", "--preserve-digests", f"docker://{image}",
                             f"oci:{layout}:{name}"],
                            check=True, timeout=600)
             index = layout / "index.json"

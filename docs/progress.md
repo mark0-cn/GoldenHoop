@@ -7,7 +7,7 @@ The old Alpha downloads have been withdrawn. Future releases start in
 and run acceptance on the exact candidate before tagging.
 
 [CI](development/verification.md) selects affected checks automatically for
-PRs. A weekly run covers the deeper runtime and Kubernetes matrix.
+PRs. A daily audit covers the runtime, Kubernetes, packaging and installation matrix.
 
 | Area | Historical acceptance result |
 | --- | --- |

@@ -2,7 +2,7 @@
 
 [English](quickstart-rust.md) · [文档](README.zh-CN.md)
 
-从 [crates.io 安装 Rust SDK](https://crates.io/crates/goldenhoop-client/0.1.0-beta.1)，
+从 [crates.io 安装 Rust SDK](https://crates.io/crates/goldenhoop-client/0.1.0-beta.3)，
 用它读写文件、执行命令，并确认沙箱已回收。需要 Rust 1.99 或更新版本。
 
 **在本机试用：**[启动本机服务](quickstart.zh-CN.md#start-local-service)，并继续使用同一个 Bash 终端。
@@ -15,7 +15,7 @@
 
 <a name="创建-cargo-项目"></a>
 
-运行示例时，Cargo 会自动下载客户端及依赖。下面的 `=0.1.0-beta.1` 对应原生安装示例；如果用更新版镜像启动了服务，请换成该版发布说明列出的精确版本。
+运行示例时，Cargo 会自动下载客户端及依赖。下面的 `=0.1.0-beta.3` 对应原生安装示例；如果用更新版镜像启动了服务，请换成该版发布说明列出的精确版本。
 
 <!-- snippet:include rust-project -->
 ```bash
@@ -34,7 +34,7 @@ edition = "2024"
 rust-version = "1.99"
 
 [dependencies]
-goldenhoop-client = "=0.1.0-beta.1"
+goldenhoop-client = "=0.1.0-beta.3"
 tokio = { version = "1.54", features = ["macros", "rt"] }
 ```
 <!-- /snippet -->

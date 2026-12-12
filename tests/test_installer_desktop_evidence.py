@@ -10,10 +10,20 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from installer_desktop_evidence import compact, observe, report
+from installer_desktop_evidence import clients_receipt, compact, observe, report
 
 
 class ColdFailureEvidence(unittest.TestCase):
+    def test_only_typed_browser_observations_survive_a_failed_capture(self):
+        row = clients_receipt({"browser_failure": {"stage":"framebuffer", "reason":"first_frame_deadline",
+            "binary_frames":11, "page_errors":["SECRET"], "ws_errors":True,
+            "display":{"viewer":"connected", "width":1024, "url":"SECRET", "height":"SECRET"},
+            "last_sample":{"viewer":"SECRET", "distinct_sampled_colors":0}}})
+        self.assertEqual(row["browser_failure"], {"stage":"framebuffer", "reason":"first_frame_deadline",
+            "binary_frames":11, "display":{"viewer":"connected", "width":1024},
+            "last_sample":{"distinct_sampled_colors":0}})
+        self.assertNotIn("SECRET", json.dumps(row))
+
     def test_disabled_route_only_records_the_two_observed_numeric_statuses(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GITHUB_SHA="f"*40,
                                                               GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1"):

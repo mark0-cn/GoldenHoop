@@ -242,11 +242,12 @@ def drive():
                         assert different_from is None or re.fullmatch('[0-9a-f]{64}', different_from)
                         deadline = time.monotonic() + 8
                         stats['unchanged_captures'] = 0
+                        stats.pop('reason', None)
                         while True:
                             remaining = deadline - time.monotonic()
                             if remaining <= 0:
-                                stats['reason'] = ('unchanged_frame_deadline' if stats['unchanged_captures']
-                                                   else 'first_frame_deadline')
+                                stats.setdefault('reason', 'unchanged_frame_deadline' if stats['unchanged_captures']
+                                                 else 'first_frame_deadline')
                                 raise AssertionError
                             # A disconnect removes the display element. Inspect the document
                             # directly so no locator auto-wait can obscure this distinction.
@@ -264,11 +265,14 @@ def drive():
                                 try:
                                     png = canvas.screenshot(type='png', timeout=max(1,min(5000,int(1000*remaining))))
                                 except PlaywrightTimeout:
-                                    if remaining < 5 or time.monotonic() >= deadline:
-                                        continue
+                                    # A single compositor stall need not consume the whole
+                                    # deadline. Recheck the live display before another try.
                                     stats['reason'] = 'canvas_capture_timeout'
-                                    raise
-                                assert page.evaluate(INSPECT, [DISPLAY,False])['viewer'] == 'connected'
+                                    continue
+                                stats.pop('reason', None)
+                                if page.evaluate(INSPECT, [DISPLAY,False])['viewer'] != 'connected':
+                                    stats['reason'] = 'viewer_closed_during_capture'
+                                    raise AssertionError
                                 assert png.startswith(b'\x89PNG\r\n\x1a\n') and 1000 < len(png) < 4*1024**2
                                 digest = hashlib.sha256(png).hexdigest()
                                 if digest != different_from:

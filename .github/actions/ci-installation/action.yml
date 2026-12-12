@@ -210,8 +210,7 @@ runs:
       run: |
         set -euo pipefail
         if ! command -v musl-gcc >/dev/null; then
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends musl-tools
+          bash scripts/ci_ubuntu_packages.sh musl-tools
         fi
         command -v musl-gcc
     - name: Build the exact release binaries and static guest programs
@@ -644,8 +643,7 @@ runs:
       id: sqlite-upgrade-preflight-exercise
       run: |
         if ! command -v strace; then
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends strace
+          bash scripts/ci_ubuntu_packages.sh strace
         fi
         python3 -B tests/sqlite_upgrade_contract.py --binary target/release/goldenhoopd \
           --source-commit "$GITHUB_SHA" --interruption-check --output evidence/sqlite-upgrade-preflight.json
