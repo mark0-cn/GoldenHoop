@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -656,6 +657,7 @@ class K3sJoinTokens(unittest.TestCase):
              patch.object(self.boot, "agent_service_stopped") as stopped, \
              patch.object(self.boot, "install_agent_retirement_fence") as fence, \
              patch.object(Path, "samefile", return_value=True), \
+             patch.object(self.boot, "cri_socket_identity", return_value=[1, 2, 3]), \
              patch.object(self.boot, "agent_cri_empty", return_value=True), \
              patch.object(self.boot, "run", side_effect=service_command) as command:
             self.boot.retire_local_agent(path, dest)
@@ -690,6 +692,44 @@ class K3sJoinTokens(unittest.TestCase):
             (dropin.parent / "foreign.conf").write_text("foreign")
             with self.assertRaisesRegex(self.boot.Refused, "其他覆盖文件"):
                 self.boot.install_agent_retirement_fence("a" * 64)
+
+    def test_retirement_checks_the_extracted_k3s_agent_by_inode_and_digest(self):
+        launcher = self.root / "k3s"
+        launcher.write_bytes(b"launcher")
+        data = self.root / "data/data"
+        payload = data / ("a" * 64) / "bin/k3s"
+        payload.parent.mkdir(parents=True)
+        payload.write_bytes(b"extracted")
+        (payload.parent / "k3s-agent").symlink_to("k3s")
+        (data / "current").symlink_to(payload.parent.parent)
+        other = self.root / "another-k3s"
+        other.write_bytes(payload.read_bytes())
+        with patch.object(self.boot, "K3S_AGENT_HOME", self.root), \
+             patch.object(self.boot, "K3S_PAYLOAD_SHA256", hashlib.sha256(b"extracted").hexdigest()):
+            self.boot.require_agent_executable(payload, launcher)
+            with self.assertRaises(self.boot.Refused):
+                self.boot.require_agent_executable(other, launcher)
+            payload.write_bytes(b"changed")
+            with self.assertRaises(self.boot.Refused):
+                self.boot.require_agent_executable(payload, launcher)
+
+    @unittest.skipUnless(sys.platform == "linux" and os.geteuid() == 0, "root-owned Linux CRI socket")
+    def test_stopped_cri_requires_the_original_unbound_socket(self):
+        endpoint = self.root / "runtime.sock"
+        with patch.object(self.boot, "K3S_SOCKET", str(endpoint)):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                listener.bind(str(endpoint))
+                listener.listen()
+                previous = self.boot.cri_socket_identity()
+                with self.assertRaises(self.boot.Refused):
+                    self.boot.require_cri_stopped(previous)
+            self.boot.require_cri_stopped(previous)
+            endpoint.rename(self.root / "old.sock")
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as other:
+                other.bind(str(endpoint))
+            with self.assertRaises(self.boot.Refused):
+                self.boot.require_cri_stopped(previous)
+            self.assertTrue(endpoint.is_socket())
 
     def test_retirement_refuses_nonempty_or_wrong_cgroup(self):
         group = self.root / "cgroup/system.slice/goldenhoop-k3s-agent.service"
