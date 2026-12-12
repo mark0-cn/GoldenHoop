@@ -362,9 +362,10 @@ def main():
         assert result.returncode == 0, "controller retirement confirmation failed"
         journal = json.loads((K3S / "join-tokens" / (request + ".json")).read_bytes())
         assert journal["status"] == "retired" and not k("get", "node", NODES["peer"][0], "--ignore-not-found", "-o", "name")
-        seed = json.loads(Path(RECEIPT.format("seed")).read_bytes())
+        seed_receipt = json.loads(Path(RECEIPT.format("seed")).read_bytes())
         _, installed = selected_state(SEED)
-        assert installed["installation_id"] == seed["seed_installation"] and installed["cluster"]["cluster_uid"] == seed["cluster_uid"]
+        assert installed["installation_id"] == seed_receipt["seed_installation"]
+        assert installed["cluster"]["cluster_uid"] == seed_receipt["cluster_uid"]
         controller = kube_json("get", "node", NODES["target"][0])
         assert any(c.get("type") == "Ready" and c.get("status") == "True" for c in controller["status"]["conditions"])
         print(json.dumps({"node_uid": journal["node_uid"], "node_absent": True, "agent_stopped": True,

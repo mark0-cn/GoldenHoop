@@ -160,8 +160,19 @@ class Guest:
                               capture_output=True, timeout=timeout, check=check)
 
     def step(self, name, *, data=None, timeout):
-        return self.ssh("sudo", "-n", "python3", "-IB", MEDIA / "installer_multinode_vm_guest.py",
-                        name, data=data, timeout=timeout)
+        try:
+            return self.ssh("sudo", "-n", "python3", "-IB", MEDIA / "installer_multinode_vm_guest.py",
+                            name, data=data, timeout=timeout)
+        except subprocess.CalledProcessError as error:
+            # Guest streams can carry join material. Report only source locations
+            # from the bounded set of files shipped on the read-only media.
+            locations = re.findall(r'File "([^"\n]+)", line ([1-9][0-9]{0,4}),',
+                                   (error.stderr or b"")[-8192:].decode(errors="replace"))
+            frames = [f"{Path(path).name}:{line}" for path, line in locations
+                      if Path(path).parent == MEDIA and Path(path).name in SOURCES]
+            if frames:
+                raise AssertionError(f"{name} failed at {frames[-1]} (exit {error.returncode})") from None
+            raise
 
     def start(self):
         with (self.root / "qemu.log").open("xb") as log:
@@ -278,18 +289,23 @@ def owner_run(args, identity, report):
                     assert re.fullmatch(r"[0-9a-f]{32}", request)
                     guests["peer"].step("join", data=bundle, timeout=600)
                     del bundle
+                    report["stage"] = "confirm_join"
                     confirmation = json.loads(guests["target"].step("confirm", data=request.encode(), timeout=360).stdout)
                     assert confirmation["request"] == request
+                    report["stage"] = "restart_joined_peer"
                     restart = json.loads(guests["peer"].step("restart", timeout=150).stdout)
                     confirmation["restart"] = restart
+                    report["stage"] = "verify_node_maintenance"
                     confirmation["maintenance"] = json.loads(
                         guests["target"].step("maintenance", data=request.encode(), timeout=900).stdout)
                     report["stage"] = "run_multinode_contract"
                     guests["target"].step("contract", data=json.dumps(confirmation).encode(), timeout=3550)
                     report["stage"] = "retire_managed_peer"
                     challenge = guests["target"].step("retire-prepare", data=request.encode(), timeout=480).stdout
+                    report["stage"] = "stop_managed_peer"
                     receipt = guests["peer"].step("retire-local", data=challenge, timeout=420).stdout
                     del challenge
+                    report["stage"] = "verify_peer_retirement"
                     retirement = json.loads(guests["target"].step("retire-confirm", data=receipt, timeout=180).stdout)
                     del receipt
                     assert retirement["node_uid"] == confirmation["node_uid"]
