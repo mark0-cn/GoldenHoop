@@ -271,6 +271,7 @@ class K3sJoinTokens(unittest.TestCase):
         bundle.chmod(0o600)
         home = self.root / "agent"
         with patch.object(self.boot, "K3S_AGENT_HOME", home), \
+             patch.object(self.boot, "GVISOR_DIR", self.root), \
              patch.object(self.boot, "K3S_SHA256", hashlib.sha256(source.read_bytes()).hexdigest()), \
              patch.object(self.boot, "K3S_IMAGES_SHA256", hashlib.sha256(images.read_bytes()).hexdigest()), \
              patch.object(self.boot, "agent_host_preflight", return_value={"node": "worker-1", "address": "10.8.0.3", "interface": "ghnet0"}), \
@@ -289,6 +290,60 @@ class K3sJoinTokens(unittest.TestCase):
         self.assertNotIn(self.secret, repr(start.call_args_list))
         self.assertEqual((home / "k3s").read_bytes(), source.read_bytes())
         self.assertEqual((home / "data/agent/images/k3s-airgap-images-amd64.tar.zst").read_bytes(), images.read_bytes())
+
+    def test_offline_agent_prepares_only_digest_verified_gvisor(self):
+        machine = Path("/etc/machine-id").read_text().strip()
+        source, images, bundle = self.root / "k3s", self.root / "images", self.root / "join.json"
+        archive, runtime = self.root / "gvisor.tar.bz2", self.root / "runtime"
+        source.write_bytes(b"k3s")
+        images.write_bytes(b"images")
+        archive.write_bytes(b"gvisor")
+        bundle.write_text(json.dumps({"format": 1, "release": self.boot.K3S_RELEASE,
+                                     "server": "https://10.8.0.2:6443",
+                                     "cluster_uid": "33333333-3333-4333-8333-333333333333",
+                                     "request": self.request.hex, "node": "worker-1", "machine_id": machine,
+                                     "node_ip": "10.8.0.3", "expires": self.expiry, "token": self.token,
+                                     "management_key": "c" * 64}))
+        bundle.chmod(0o600)
+        home = self.root / "agent"
+        with patch.object(self.boot, "K3S_AGENT_HOME", home), patch.object(self.boot, "GVISOR_DIR", runtime), \
+             patch.object(self.boot, "K3S_SHA256", hashlib.sha256(source.read_bytes()).hexdigest()), \
+             patch.object(self.boot, "K3S_IMAGES_SHA256", hashlib.sha256(images.read_bytes()).hexdigest()), \
+             patch.object(self.boot, "GVISOR_SHA512", hashlib.sha512(archive.read_bytes()).hexdigest()), \
+             patch.object(self.boot, "agent_host_preflight", return_value={"node": "worker-1", "address": "10.8.0.3", "interface": "ghnet0"}), \
+             patch.object(self.boot, "install_gvisor", side_effect=lambda _directory: runtime.mkdir()) as install, \
+             patch.object(self.boot, "systemd_start"), patch.object(self.boot, "agent_unit_fingerprint", return_value="d" * 64), \
+             patch.object(self.boot, "agent_cri_ready", return_value=True), \
+             patch.object(self.boot, "wait", side_effect=lambda predicate, *_args: predicate()):
+            self.boot.join_k3s_agent(bundle, source, images, dependency_dir=self.root)
+        install.assert_called_once_with(self.root)
+        self.assertTrue(runtime.is_dir())
+        self.assertNotIn(self.secret, repr(install.call_args_list))
+
+    def test_online_agent_uses_only_pinned_urls_and_removes_staging(self):
+        staged = []
+        def download(url, target, expected):
+            staged.append((url, target, expected))
+            target.write_bytes(b"fixture")
+        with patch.object(self.boot, "agent_host_preflight"), patch.object(self.boot, "download", side_effect=download), \
+             patch.object(self.boot, "join_k3s_agent") as join:
+            self.boot.join_k3s_agent_online("/private/join.json")
+        self.assertEqual([item[0] for item in staged], [self.boot.K3S_DOWNLOAD + "k3s",
+                                                        self.boot.K3S_DOWNLOAD + "k3s-airgap-images-amd64.tar.zst"])
+        self.assertEqual([item[2] for item in staged], [self.boot.K3S_SHA256, self.boot.K3S_IMAGES_SHA256])
+        self.assertTrue(join.call_args.kwargs["allow_download"])
+        self.assertTrue(all(not path.exists() for _url, path, _digest in staged))
+
+    def test_bound_token_failure_revokes_without_deleting_unowned_files(self):
+        journal = self.root / (self.request.hex + ".json")
+        args = ["helper", "--join-token-create-bound", "worker-1", "b" * 32, "10.8.0.3"]
+        with patch.object(sys, "argv", args), \
+             patch.object(self.boot, "create_join_token", return_value=(journal, self.root / "token", {})), \
+             patch.object(self.boot, "bind_join_target", side_effect=self.boot.Refused("existing node")), \
+             patch.object(self.boot, "finish_join_token") as finish:
+            with self.assertRaisesRegex(self.boot.Refused, "existing node"):
+                self.boot.main()
+        finish.assert_called_once_with(self.request.hex, remove_bound_files=False)
 
     def test_agent_refuses_wrong_host_before_creating_state(self):
         machine = Path("/etc/machine-id").read_text().strip()
@@ -382,7 +437,8 @@ class K3sJoinTokens(unittest.TestCase):
                 "spec": {}, "status": {"nodeInfo": {"machineID": "b" * 32},
                                        "addresses": [{"type": "InternalIP", "address": "10.8.0.3"}]}}
         pod = {"metadata": {"name": "work-1", "namespace": "work", "uid": pod_uid,
-                            "ownerReferences": [{"kind": "ReplicaSet", "controller": True}]},
+                            "ownerReferences": [{"kind": "ReplicaSet", "name": "work-set",
+                                                 "uid": "66666666-6666-4666-8666-666666666666", "controller": True}]},
                "spec": {"nodeName": "worker-1", "volumes": [{"name": "config", "configMap": {}}]}}
 
         class FakeKube:
@@ -390,7 +446,12 @@ class K3sJoinTokens(unittest.TestCase):
                 self.node, self.pods, self.calls, self.block_eviction, self.deleted = node, [pod], [], False, False
 
             def get(self, kind, *_args, **_kwargs):
-                value = (None if self.deleted else self.node) if kind == "node" else {"items": self.pods}
+                if kind == "node":
+                    value = None if self.deleted else self.node
+                elif kind == "pods":
+                    value = {"items": self.pods}
+                else:
+                    value = {"metadata": {"uid": "66666666-6666-4666-8666-666666666666"}}
                 return json.loads(json.dumps(value))
 
             def cmd(self, *args, **kwargs):
@@ -471,6 +532,17 @@ class K3sJoinTokens(unittest.TestCase):
             self.boot.resume_managed_agent(self.request.hex)
         self.assertFalse(kube.node["spec"]["unschedulable"])
         self.assertEqual(len(kube.pods), 1)
+        self.assertFalse(any(args[0] == "create" for args, _kw in kube.calls))
+
+    def test_drain_rejects_a_pod_whose_controller_uid_was_replaced(self):
+        _journal, kube, _pod_uid = self.maintenance_fixture()
+        admin = (*self.admin[:2], kube, self.admin[3])
+        kube.pods[0]["metadata"]["ownerReferences"][0]["uid"] = "77777777-7777-4777-8777-777777777777"
+        with patch.object(self.boot, "managed_k3s_admin", return_value=admin), \
+             patch.object(self.boot, "k3s_preflight", return_value={"node": "server"}):
+            self.boot.cordon_managed_agent(self.request.hex)
+            with self.assertRaisesRegex(self.boot.Refused, "控制器不存在或身份已变化"):
+                self.boot.drain_managed_agent(self.request.hex)
         self.assertFalse(any(args[0] == "create" for args, _kw in kube.calls))
 
     def test_changed_uid_control_plane_and_foreign_cordon_are_refused(self):
@@ -742,7 +814,7 @@ class InstallerEntry(unittest.TestCase):
         menu = result.stdout.decode().split("高级部署\n", 1)[0]
         self.assertRegex(menu, r"(?m)^6\s+[^\n]*(?:Kubernetes|集群)")
         self.assertRegex(menu, r"(?m)^7\s+[^\n]*(?:单机|本机)[^\n]*(?:Kubernetes|集群)")
-        self.assertIn("0 到 10", menu)
+        self.assertIn("0 到 11", menu)
         self.assertNotIn(b"@", self.entry.read_bytes().split(b"readonly version=", 1)[1].splitlines()[0])
 
     @unittest.skipUnless(BASH, "requires Bash")
@@ -752,7 +824,7 @@ class InstallerEntry(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("未知本机组合".encode(), result.stderr)
 
-    def routed(self, keys):
+    def routed(self, keys, *, env=None):
         """Drive the rendered menu, replacing host dependencies with recording doubles."""
         rendered = self.entry.read_text(encoding="utf-8")
         functions, main = rendered.split("\ncase $# in\n", 1)
@@ -773,7 +845,8 @@ fetch_assets() {
     else exit 83; fi
 }
 activate_cluster() { echo "unexpected service activation" >&2; exit 84; }
-cluster_online() { echo "ONLINE-CLUSTER:$1:$2"; }
+cluster_online() { echo "ONLINE-CLUSTER:$1:$2"; cluster_applied=${FIXTURE_CLUSTER_APPLIED:-yes}; }
+autoselect_offline_dependencies() { [[ ${FIXTURE_AUTO_DEPS:-} != yes ]] || dependency_cache="$PWD/deps"; }
 stat() { [[ $3 == -- && $4 == "$PWD/plans"* ]] || exit 79; echo 0:700; }
 tar() { :; }
 python3() {
@@ -800,7 +873,7 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
         driver.write_bytes((functions + "\n" + fixture + "\ncase $# in\n" + main).encode())
         (self.root / "config").touch()
         # Preserve Unix menu newlines on Windows instead of feeding CR to read.
-        run = subprocess.run([BASH, str(driver)], cwd=self.root, input="".join(f"{k}\n" for k in keys).encode(),
+        run = subprocess.run([BASH, str(driver)], cwd=self.root, env={**os.environ, **(env or {})}, input="".join(f"{k}\n" for k in keys).encode(),
                              capture_output=True, timeout=15)
         return subprocess.CompletedProcess(run.args, run.returncode, run.stdout.decode(), run.stderr.decode())
 
@@ -875,6 +948,40 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
             run = self.routed(keys)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertNotIn("K3S-MANAGE:", run.stdout)
+
+    @unittest.skipUnless(BASH, "requires Bash")
+    def test_main_cluster_multinode_and_management_preserve_old_routes(self):
+        cancelled = self.routed([6, 4, 0], env={"FIXTURE_CLUSTER_APPLIED": "no"})
+        self.assertEqual(cancelled.returncode, 0, cancelled.stderr)
+        self.assertIn("ONLINE-CLUSTER:k3s:none", cancelled.stdout)
+        self.assertNotIn("K3S-MANAGE:", cancelled.stdout)
+        created = self.routed([6, 4, 1, "worker-1", "b" * 32, "10.8.0.3", 1, 0])
+        self.assertEqual(created.returncode, 0, created.stderr)
+        self.assertIn("K3S-MANAGE:--join-token-create-bound worker-1 " + "b" * 32 + " 10.8.0.3", created.stdout)
+        listing = self.routed([6, 5, 1, 0])
+        self.assertEqual(listing.returncode, 0, listing.stderr)
+        self.assertIn("K3S-MANAGE:--list-managed-k3s-nodes", listing.stdout)
+
+    @unittest.skipUnless(BASH, "requires Bash")
+    def test_automatic_agent_online_route_requires_confirmation(self):
+        cancelled = self.routed([11, "/private/join.json", 0, 0])
+        self.assertEqual(cancelled.returncode, 0, cancelled.stderr)
+        self.assertNotIn("K3S-MANAGE:", cancelled.stdout)
+        accepted = self.routed([11, "/private/join.json", 1, 0])
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertIn("K3S-MANAGE:--join-k3s-agent-online /private/join.json", accepted.stdout)
+
+    @unittest.skipUnless(BASH, "requires Bash")
+    def test_automatic_agent_offline_route_requires_a_selected_pack(self):
+        self.archive.touch()
+        keys = [4, self.archive.name, 11, "/private/join.json", 1, 0]
+        missing = self.routed(keys)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertNotIn("K3S-MANAGE:", missing.stdout)
+        selected = self.routed(keys, env={"FIXTURE_AUTO_DEPS": "yes"})
+        self.assertEqual(selected.returncode, 0, selected.stderr)
+        self.assertIn("K3S-MANAGE:--join-k3s-agent-offline /private/join.json ", selected.stdout)
+        self.assertIn("/deps", selected.stdout)
 
     @unittest.skipUnless(BASH, "requires Bash")
     def test_agent_join_menu_requires_confirmation(self):

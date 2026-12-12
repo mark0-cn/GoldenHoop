@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bootstrap import (GVISOR_DIR, ROOT, Refused, atomic, digest_file, download, install_gvisor,
+from bootstrap import (GVISOR_DIR, GVISOR_SHA512, ROOT, Refused, atomic, digest_file, download, install_gvisor,
                        install_packages, lock, offline_apt, output, port_available, private_root, protected,
                        require, run, tested_ubuntu, unit, verify_gvisor)
 import cluster_storage as storage
@@ -369,7 +369,7 @@ def create_join_token():
             raise
 
 
-def finish_join_token(request):
+def finish_join_token(request, *, remove_bound_files=True):
     require(re.fullmatch(r"[0-9a-f]{32}", request) is not None, "加入记录编号无效。")
     with lock("cluster-bootstrap.lock"):
         binary, config, kube, cluster_uid = managed_k3s_admin()
@@ -384,7 +384,10 @@ def finish_join_token(request):
         removed = revoke_join_token(binary, config, kube, data["description"])
         if data.get("status") != "revoked" and not removed:
             raise Refused("创建结果仍可能延迟出现；保留记录并由管理员核查。")
-        for secret_file in (token_file, directory / (request + ".join.json"), directory / (request + ".management-key")):
+        secret_files = [token_file]
+        if remove_bound_files and data.get("target"):
+            secret_files += [directory / (request + ".join.json"), directory / (request + ".management-key")]
+        for secret_file in secret_files:
             if os.path.lexists(secret_file):
                 protected(secret_file)
                 require(secret_file.stat().st_mode & 0o777 == 0o600, "凭据文件权限不符合要求。")
@@ -604,6 +607,13 @@ def drainable_pods(kube, node_name):
         require(re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", name) is not None and
                 re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", namespace) is not None and
                 str(UUID(uid)) == uid, "Pod 身份无效。")
+        owner = owners[0]
+        owner_name, owner_uid = owner.get("name", ""), owner.get("uid", "")
+        require(re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", owner_name) is not None and
+                str(UUID(owner_uid)) == owner_uid, "Pod 控制器身份无效。")
+        controller = kube.get(owner["kind"].lower(), owner_name, "-n", namespace, optional=True)
+        require(controller is not None and controller.get("metadata", {}).get("uid") == owner_uid and
+                not controller["metadata"].get("deletionTimestamp"), "Pod 控制器不存在或身份已变化。")
         result.append((namespace, name, uid, bool(meta.get("deletionTimestamp"))))
     return result
 
@@ -895,7 +905,7 @@ def retire_confirm(request, receipt_path):
         record(journal, data)
 
 
-def agent_host_preflight():
+def agent_host_preflight(*, allow_missing_gvisor=False):
     require(os.geteuid() == 0 and os.uname().sysname == "Linux" and os.uname().machine == "x86_64",
             "加入需要 root 和 Linux x86-64。")
     require(Path("/proc/1/comm").read_text().strip() == "systemd" and Path("/run/systemd/system").is_dir(),
@@ -908,7 +918,10 @@ def agent_host_preflight():
     require(route.get("prefsrc") == host["address"] and
             re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", interface), "无法确认目标私网接口。")
     host["interface"] = interface
-    verify_gvisor(GVISOR_DIR)
+    if os.path.lexists(GVISOR_DIR):
+        verify_gvisor(GVISOR_DIR)
+    else:
+        require(allow_missing_gvisor, "请先准备本向导固定版本的 gVisor。")
     return host
 
 
@@ -934,11 +947,12 @@ def agent_unit_fingerprint():
     return digest_file(path)
 
 
-def join_k3s_agent(bundle_path, binary_path, images_path):
+def join_k3s_agent(bundle_path, binary_path, images_path, *, dependency_dir=None, allow_download=False):
     # Refuse foreign Kubernetes hosts before creating even our lock file.
-    agent_host_preflight()
+    automatic = dependency_dir is not None or allow_download
+    agent_host_preflight(allow_missing_gvisor=automatic)
     with lock("cluster-bootstrap.lock"):
-        host = agent_host_preflight()
+        host = agent_host_preflight(allow_missing_gvisor=automatic)
         bundle_path, binary_path, images_path = map(Path, (bundle_path, binary_path, images_path))
         for path in (bundle_path, binary_path, images_path):
             require(path.is_absolute() and not path.is_symlink(), "加入文件和资产须为绝对路径上的普通文件。")
@@ -972,6 +986,17 @@ def join_k3s_agent(bundle_path, binary_path, images_path):
                 "加入凭据已过期。")
         require(digest_file(binary_path) == K3S_SHA256 and digest_file(images_path) == K3S_IMAGES_SHA256,
                 "K3s 二进制或离线镜像摘要不符。")
+        if not os.path.lexists(GVISOR_DIR):
+            require(automatic, "请先准备本向导固定版本的 gVisor。")
+            if dependency_dir is not None:
+                dependency_dir = Path(dependency_dir)
+                require(dependency_dir.is_absolute() and dependency_dir.resolve() == dependency_dir,
+                        "离线依赖目录路径无效。")
+                protected(dependency_dir, directory=True)
+                archive = dependency_dir / "gvisor.tar.bz2"
+                protected(archive)
+                require(digest_file(archive, "sha512") == GVISOR_SHA512, "gVisor 离线摘要不符。")
+            install_gvisor(dependency_dir)
         identity = {key: bundle[key] for key in ("format", "release", "server", "cluster_uid", "request",
                                                   "node", "machine_id", "node_ip")}
         owned_directory(K3S_AGENT_HOME, identity)
@@ -1008,6 +1033,16 @@ def join_k3s_agent(bundle_path, binary_path, images_path):
                       path=GVISOR_DIR, delegate=True)
         wait(lambda: agent_cri_ready(binary), 180, "agent 的 CRI 尚未确认 runsc-loopback；请检查服务状态。")
         keep(K3S_AGENT_HOME / "agent-ready.json", serial({"unit_sha256": agent_unit_fingerprint()}) + b"\n")
+
+
+def join_k3s_agent_online(bundle_path):
+    agent_host_preflight(allow_missing_gvisor=True)
+    with tempfile.TemporaryDirectory(prefix="gh-k3s-agent-", dir="/var/tmp") as temp:
+        directory = Path(temp)
+        binary, images = directory / "k3s", directory / "k3s-airgap-images-amd64.tar.zst"
+        download(K3S_DOWNLOAD + binary.name, binary, K3S_SHA256)
+        download(K3S_DOWNLOAD + images.name, images, K3S_IMAGES_SHA256)
+        join_k3s_agent(bundle_path, binary, images, allow_download=True)
 
 
 def bootstrap_k3s(spec, dependencies=None):
@@ -1659,6 +1694,38 @@ def apply_plan(args, plan):
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--join-k3s-agent-offline":
+        bundle, raw = sys.argv[2:]
+        directory = Path(raw)
+        require(directory.is_absolute() and directory.resolve() == directory, "离线依赖目录路径无效。")
+        protected(directory, directory=True)
+        join_k3s_agent(bundle, directory / "k3s", directory / "k3s-airgap-images-amd64.tar.zst",
+                       dependency_dir=directory)
+        print("agent 已启动且本机 CRI 报告 runsc-loopback；请返回控制节点核对 Ready、UID 并撤销凭据。")
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--join-k3s-agent-online":
+        join_k3s_agent_online(sys.argv[2])
+        print("agent 已启动且本机 CRI 报告 runsc-loopback；请返回控制节点核对 Ready、UID 并撤销凭据。")
+        return
+    if len(sys.argv) == 5 and sys.argv[1] == "--join-token-create-bound":
+        name, machine, address = sys.argv[2:]
+        require(re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", name) is not None and
+                re.fullmatch(r"[0-9a-f]{32}", machine) is not None, "目标节点名称或 machine-id 无效。")
+        target = ipaddress.IPv4Address(address)
+        require(any(target in ipaddress.IPv4Network(net) for net in
+                    ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")), "目标节点需要私网 IPv4。")
+        journal, _token_file, data = create_join_token()
+        try:
+            bundle = bind_join_target(journal.stem, name, machine, address)
+        except BaseException:
+            try:
+                finish_join_token(journal.stem, remove_bound_files=False)
+            except Exception:
+                raise Refused("绑定失败且无法确认撤销；请按凭据记录核查。") from None
+            raise
+        print(f"已生成 root 私有加入文件：{bundle}；记录编号 {journal.stem}，到期 {data['expires']}。")
+        print("凭据在撤销或到期前可重复使用；请安全传送，并在节点就绪后确认和撤销。")
+        return
     if len(sys.argv) == 4 and sys.argv[1] == "--agent-retire-local":
         retire_local_agent(sys.argv[2], sys.argv[3])
         print("已确认本机 agent 停止并写入私有回执；原数据目录保留。")
