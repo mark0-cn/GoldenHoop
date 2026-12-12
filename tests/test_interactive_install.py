@@ -1,5 +1,8 @@
 """Exercise the release entry itself without installing services on a developer machine."""
 import hashlib
+import base64
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import io
 import itertools
@@ -15,6 +18,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from uuid import UUID
 
 import installer_offline_vm
 import release_installer
@@ -72,6 +76,114 @@ class K3sReadiness(unittest.TestCase):
         with self.assertRaisesRegex(self.bootstrap.Refused, "与安装计划不符"):
             self.wait([self.node("True", name="other")], 5)
         self.assertEqual(self.probe.call_count, 1)
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux K3s token helper")
+class K3sJoinTokens(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location(
+            "installer_k3s_tokens", REPO / "packaging/installer/cluster_bootstrap.py")
+        cls.boot = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "path", sys.path[:]):
+            spec.loader.exec_module(cls.boot)
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.request = UUID("11111111-1111-4111-8111-111111111111")
+        self.description = "goldenhoop-join-" + self.request.hex
+        self.expiry = (datetime.now(timezone.utc) + timedelta(minutes=9)).isoformat().replace("+00:00", "Z")
+        self.secret = "abcdef.0123456789abcdef"
+        self.token = "K10" + "a" * 64 + "::" + self.secret
+        self.admin = (self.root / "k3s", self.root / "admin.yaml", object(), "cluster-uid")
+        self.patches = [patch.object(self.boot, "K3S_HOME", self.root),
+                        patch.object(self.boot, "private_root", lambda _path: None),
+                        patch.object(self.boot, "protected", lambda path: path.lstat()),
+                        patch.object(self.boot, "lock", lambda _name: nullcontext()),
+                        patch.object(self.boot, "uuid4", return_value=self.request),
+                        patch.object(self.boot, "managed_k3s_admin", return_value=self.admin)]
+        for item in self.patches:
+            item.start()
+            self.addCleanup(item.stop)
+
+    def test_create_and_revoke_do_not_put_secret_in_commands(self):
+        reply = subprocess.CompletedProcess([], 0, (self.token + "\n").encode(), b"")
+        with patch.object(self.boot, "run", return_value=reply) as command, \
+             patch.object(self.boot, "join_secret_records", side_effect=[[("abcdef", self.expiry)],
+                                                                           [("abcdef", self.expiry)], []]):
+            journal, token_file, data = self.boot.create_join_token()
+            self.assertEqual(token_file.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(token_file.read_text().strip(), self.token)
+            self.assertNotIn(self.secret, journal.read_text())
+            self.assertEqual(data["token_id"], "abcdef")
+            self.assertEqual(data["expires"], self.expiry)
+            self.boot.finish_join_token(self.request.hex)
+            self.assertFalse(token_file.exists())
+            self.assertEqual(json.loads(journal.read_text())["status"], "revoked")
+            self.assertNotIn(self.secret, repr(command.call_args_list))
+            self.assertIn("abcdef", command.call_args_list[-1].args[0])
+
+    def test_failed_create_revokes_token_by_pre_recorded_description(self):
+        reply = subprocess.CompletedProcess([], 0, (self.token + "\n").encode(), b"")
+        with patch.object(self.boot, "run", return_value=reply) as command, \
+             patch.object(self.boot, "join_secret_records", side_effect=[[], [("abcdef", self.expiry)], []]):
+            with self.assertRaises(self.boot.Refused):
+                self.boot.create_join_token()
+            journal = self.root / "join-tokens" / (self.request.hex + ".json")
+            self.assertEqual(json.loads(journal.read_text())["status"], "revoked")
+            self.assertFalse(journal.with_suffix(".token").exists())
+            self.assertNotIn(self.secret, repr(command.call_args_list))
+
+    def test_actual_subprocess_captures_secret_without_logging_or_argv(self):
+        binary = self.root / "k3s"
+        args = self.root / "arguments"
+        binary.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + str(args) + "'\n"
+                          + "printf '%s\\n' '" + self.token + "'\n")
+        binary.chmod(0o700)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(self.boot, "join_secret_records", return_value=[("abcdef", self.expiry)]), \
+             redirect_stdout(stdout), redirect_stderr(stderr):
+            journal, token_file, _data = self.boot.create_join_token()
+        self.assertEqual(token_file.read_text().strip(), self.token)
+        self.assertNotIn(self.secret, args.read_text())
+        self.assertNotIn(self.secret, stdout.getvalue() + stderr.getvalue() + journal.read_text())
+        with patch.object(self.boot, "join_secret_records", return_value=[]):
+            with self.assertRaisesRegex(self.boot.Refused, "保留记录"):
+                self.boot.finish_join_token(self.request.hex)
+        self.assertEqual(json.loads(journal.read_text())["status"], "active")
+        self.assertTrue(token_file.exists())
+
+    def test_uncertain_revoke_keeps_nonsecret_journal(self):
+        with patch.object(self.boot, "run", side_effect=self.boot.Refused("test failure")), \
+             patch.object(self.boot, "join_secret_records", side_effect=self.boot.Refused("offline")):
+            with self.assertRaisesRegex(self.boot.Refused, "无法确认撤销"):
+                self.boot.create_join_token()
+        journal = self.root / "join-tokens" / (self.request.hex + ".json")
+        self.assertEqual(json.loads(journal.read_text())["status"], "cleanup_uncertain")
+        with patch.object(self.boot, "join_secret_records", return_value=[]):
+            with self.assertRaisesRegex(self.boot.Refused, "仍可能延迟出现"):
+                self.boot.finish_join_token(self.request.hex)
+        self.assertEqual(json.loads(journal.read_text())["status"], "cleanup_uncertain")
+        self.assertNotIn(self.secret, journal.read_text())
+        self.assertEqual(self.boot.list_join_token_records(), [(self.request.hex, "cleanup_uncertain")])
+
+    def test_lost_create_response_does_not_treat_an_empty_first_listing_as_proof(self):
+        with patch.object(self.boot, "run", side_effect=self.boot.Refused("lost response")), \
+             patch.object(self.boot, "join_secret_records", return_value=[]):
+            with self.assertRaisesRegex(self.boot.Refused, "结果不确定"):
+                self.boot.create_join_token()
+        journal = self.root / "join-tokens" / (self.request.hex + ".json")
+        self.assertEqual(json.loads(journal.read_text())["status"], "cleanup_uncertain")
+
+    def test_token_listing_fails_closed_on_malformed_metadata(self):
+        encoded = lambda value: base64.b64encode(value.encode()).decode()
+        kube = SimpleNamespace(cmd=lambda *_args: f"bootstrap-token-abcdef {encoded(self.description)} {encoded(self.expiry)}")
+        self.assertEqual(self.boot.join_secret_records(kube, self.description), [("abcdef", self.expiry)])
+        kube.cmd = lambda *_args: "bootstrap-token-abcdef broken"
+        with self.assertRaises(self.boot.Refused):
+            self.boot.join_secret_records(kube, self.description)
 
 
 class InstallerAssembly(unittest.TestCase):
@@ -218,6 +330,7 @@ tar() { :; }
 python3() {
     if [[ $2 == -c ]]; then printf '%064d\n' 1
     elif [[ $2 == "$scratch/kube/bin/goldenhoop-cluster.py" ]]; then echo "CLUSTER:${*:3}"
+    elif [[ $2 == "$scratch/cluster_bootstrap.py" ]]; then echo "K3S-MANAGE:${*:3}"
     else exit 80; fi
 }
 bash() {
@@ -290,6 +403,20 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertIn("MANAGE:/var/lib/goldenhoop-installer/docker 0.1.0-beta.3 "
                               + action + " /private/plans/plan.json", run.stdout)
+
+    @unittest.skipUnless(BASH, "requires Bash")
+    def test_k3s_management_uses_explicit_confirmation_for_token_changes(self):
+        for keys, expected in [([8, 7, 1, 0], "--list-managed-k3s-nodes"),
+                               ([8, 7, 2, 1, 0], "--join-token-create"),
+                               ([8, 7, 3, "1" * 32, 1, 0], "--join-token-revoke " + "1" * 32),
+                               ([8, 7, 4, 0], "--join-token-records")]:
+            run = self.routed(keys)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("K3S-MANAGE:" + expected, run.stdout)
+        for keys in ([8, 7, 2, 0, 0], [8, 7, 3, "1" * 32, 0, 0]):
+            run = self.routed(keys)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertNotIn("K3S-MANAGE:", run.stdout)
 
     @unittest.skipUnless(sys.platform == "linux" and BASH, "Linux offline SQLite menu")
     def test_offline_sqlite_menu_cancels_or_invokes_the_chosen_binary(self):

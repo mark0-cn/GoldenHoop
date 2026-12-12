@@ -578,7 +578,7 @@ GOLDENHOOP_CANDIDATE_PATH
     say '离线副本已准备。恢复前仍需核对摘要和独立数据；一旦接纳新写入，不得直接覆盖回滚。'
 }
 manage() {
-    ask '管理已有实例：1 Docker/gVisor  2 Firecracker 桌面  3 查看跨版本升级和备份指南  4 发现本机安装和状态  5 导出或核对 Docker 配置计划  6 主机 SQLite 离线备份与迁移检查  0 返回：'
+    ask '管理已有实例：1 Docker/gVisor  2 Firecracker 桌面  3 查看跨版本升级和备份指南  4 发现本机安装和状态  5 导出或核对 Docker 配置计划  6 主机 SQLite 离线备份与迁移检查  7 专用 K3s 节点和短时凭据  0 返回：'
     local mode=$REPLY tool=/usr/local/bin/goldenhoop-desktop
     case $mode in
       1) linux_host
@@ -611,6 +611,20 @@ manage() {
          fetch_assets "$launcher"
          bash "$scratch/$launcher" manage "$docker_home" "$version" "$mode" "$plan_path";;
       6) prepare_host_sqlite_upgrade;;
+      7) linux_host; need python3 '专用 K3s 管理需要 Python 3。'; cluster_bootstrap_helpers
+         ask '专用 K3s：1 只读列出节点  2 创建短时 agent 凭据  3 撤销凭据  4 查看凭据记录  0 返回：'
+         case $REPLY in
+           1) python3 -IB "$scratch/cluster_bootstrap.py" --list-managed-k3s-nodes;;
+           2) say '凭据 10 分钟到期，撤销前可重复使用；只在 root 私有文件中保存。'
+              confirm || return 0
+              python3 -IB "$scratch/cluster_bootstrap.py" --join-token-create;;
+           3) ask '加入记录编号：'; local join_request=$REPLY
+              [[ $join_request =~ ^[a-f0-9]{32}$ ]] || fail '加入记录编号无效。'
+              confirm || return 0
+              python3 -IB "$scratch/cluster_bootstrap.py" --join-token-revoke "$join_request";;
+           4) python3 -IB "$scratch/cluster_bootstrap.py" --join-token-records;;
+           0) return;; *) fail '未知专用 K3s 操作';;
+         esac;;
       0) return;; *) fail '未知实例类别';;
     esac
 }

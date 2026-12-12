@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import io
@@ -20,7 +21,7 @@ import tarfile
 import tempfile
 import time
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bootstrap import (GVISOR_DIR, ROOT, Refused, atomic, digest_file, download, install_gvisor,
@@ -252,6 +253,158 @@ def wait_for_k3s_node(kube, name, *, seconds=240):
         if (remaining := deadline - time.monotonic()) > 0:
             time.sleep(min(1, remaining))
     raise Refused("K3s 节点未在规定时间内注册并就绪，请检查 goldenhoop-k3s.service。")
+
+
+def managed_k3s_admin():
+    """Bind administrative operations to the locally owned, pinned K3s server."""
+    require(os.geteuid() == 0, "专用 K3s 管理需要 root。")
+    private_root(K3S_HOME)
+    protected(K3S_HOME / "owner.json")
+    k3s_preflight()
+    binary, config = K3S_HOME / "k3s", K3S_HOME / "admin.yaml"
+    protected(binary)
+    protected(config)
+    require(digest_file(binary) == K3S_SHA256, "专用 K3s 程序摘要不符。")
+    require(unit(K3S_UNIT)["ActiveState"] == "active", "专用 K3s 服务未运行。")
+    kube = Kube(K3S_HOME / "kubectl", config, "default")
+    return binary, config, kube, kube.identity()["cluster_uid"]
+
+
+def join_secret_records(kube, description):
+    # Only metadata fields reach stdout; bootstrap-token secret bytes do not.
+    rows = kube.cmd("get", "secrets", "-n", "kube-system", "--field-selector",
+                    "type=bootstrap.kubernetes.io/token", "-o",
+                    "custom-columns=NAME:.metadata.name,DESCRIPTION:.data.description,EXPIRATION:.data.expiration",
+                    "--no-headers")
+    result = []
+    for row in rows.splitlines():
+        parts = row.split()
+        require(len(parts) == 3 and re.fullmatch(r"bootstrap-token-[a-z0-9]{6}", parts[0]),
+                "无法安全读取加入凭据清单。")
+        if parts[1] == "<none>":
+            continue
+        try:
+            desc = base64.b64decode(parts[1], validate=True).decode("utf-8")
+        except (ValueError, UnicodeError):
+            raise Refused("无法安全读取加入凭据说明。") from None
+        if desc == description:
+            try:
+                expiry = base64.b64decode(parts[2], validate=True).decode("ascii")
+            except (ValueError, UnicodeError):
+                raise Refused("无法安全读取加入凭据到期时间。") from None
+            result.append((parts[0].removeprefix("bootstrap-token-"), expiry))
+    return result
+
+
+def revoke_join_token(binary, config, kube, description):
+    records = join_secret_records(kube, description)
+    for token_id, _expiry in records:
+        # K3s accepts an ID alone; never put the secret in argv.
+        run([str(binary), "token", "delete", "--kubeconfig", str(config), token_id], timeout=30)
+    require(not join_secret_records(kube, description), "未能确认加入凭据已撤销。")
+    return len(records)
+
+
+def join_token_directory():
+    directory = K3S_HOME / "join-tokens"
+    if not os.path.lexists(directory):
+        directory.mkdir(mode=0o700)
+    private_root(directory)
+    return directory
+
+
+def create_join_token():
+    with lock("cluster-bootstrap.lock"):
+        binary, config, kube, cluster_uid = managed_k3s_admin()
+        directory = join_token_directory()
+        request = uuid4().hex
+        description = "goldenhoop-join-" + request
+        journal = directory / (request + ".json")
+        token_file = directory / (request + ".token")
+        require(not os.path.lexists(journal) and not os.path.lexists(token_file), "加入记录已存在。")
+        data = {"format": 1, "cluster_uid": cluster_uid, "description": description, "status": "creating"}
+        record(journal, data)
+        try:
+            response = run([str(binary), "token", "create", "--ttl", "10m", "--description", description,
+                            "--kubeconfig", str(config)], timeout=30)
+            token = response.stdout.strip().decode("ascii")
+            match = re.fullmatch(r"K10[0-9a-f]{64}::([a-z0-9]{6})\.[a-z0-9]{16}", token)
+            require(match is not None, "K3s 返回了无效的安全格式凭据。")
+            records = join_secret_records(kube, description)
+            require(len(records) == 1 and records[0][0] == match[1], "无法确认凭据身份。")
+            expiry = datetime.fromisoformat(records[0][1].replace("Z", "+00:00"))
+            remaining = (expiry - datetime.now(timezone.utc)).total_seconds()
+            require(0 < remaining <= 660, "凭据到期时间不符合短时要求。")
+            fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as file:
+                file.write(token.encode("ascii") + b"\n")
+                file.flush()
+                os.fsync(file.fileno())
+            data.update(status="active", token_id=match[1], expires=records[0][1])
+            record(journal, data)
+            return journal, token_file, data
+        except BaseException:
+            # A timed-out create may have succeeded remotely; search by the
+            # unique pre-recorded description and revoke, never by guessing.
+            try:
+                removed = revoke_join_token(binary, config, kube, description)
+            except Exception:
+                data["status"] = "cleanup_uncertain"
+                record(journal, data)
+                raise Refused("凭据创建失败，无法确认撤销；保留记录并等待短时凭据过期。") from None
+            if not removed:
+                # A lost create reply or stale listing cannot prove absence.
+                data["status"] = "cleanup_uncertain"
+                record(journal, data)
+                raise Refused("凭据创建结果不确定；保留记录，稍后重查撤销或等待过期。") from None
+            if os.path.lexists(token_file):
+                token_file.unlink()
+            data["status"] = "revoked"
+            record(journal, data)
+            raise
+
+
+def finish_join_token(request):
+    require(re.fullmatch(r"[0-9a-f]{32}", request) is not None, "加入记录编号无效。")
+    with lock("cluster-bootstrap.lock"):
+        binary, config, kube, cluster_uid = managed_k3s_admin()
+        directory = join_token_directory()
+        journal, token_file = directory / (request + ".json"), directory / (request + ".token")
+        require(not journal.is_symlink(), "加入记录不能是符号链接。")
+        protected(journal)
+        data = read(journal)
+        require(data.get("format") == 1 and data.get("cluster_uid") == cluster_uid and
+                data.get("description") == "goldenhoop-join-" + request,
+                "加入记录与本机集群不匹配。")
+        removed = revoke_join_token(binary, config, kube, data["description"])
+        if data.get("status") != "revoked" and not removed:
+            raise Refused("创建结果仍可能延迟出现；保留记录并由管理员核查。")
+        if os.path.lexists(token_file):
+            protected(token_file)
+            require(token_file.stat().st_mode & 0o777 == 0o600, "凭据文件权限不符合要求。")
+            token_file.unlink()
+        data["status"] = "revoked"
+        record(journal, data)
+
+
+def list_join_token_records():
+    with lock("cluster-bootstrap.lock"):
+        _binary, _config, _kube, cluster_uid = managed_k3s_admin()
+        directory = join_token_directory()
+        result = []
+        for journal in sorted(directory.glob("*.json")):
+            request = journal.stem
+            require(re.fullmatch(r"[0-9a-f]{32}", request) is not None and not journal.is_symlink(),
+                    "发现无法识别的加入记录。")
+            info = protected(journal)
+            require(info.st_mode & 0o777 == 0o600 and info.st_size <= 16384, "加入记录权限或大小无效。")
+            data = read(journal)
+            require(data.get("format") == 1 and data.get("cluster_uid") == cluster_uid and
+                    data.get("description") == "goldenhoop-join-" + request and
+                    data.get("status") in ("creating", "active", "cleanup_uncertain", "revoked"),
+                    "加入记录与本机集群不匹配。")
+            result.append((request, data["status"]))
+        return result
 
 
 def bootstrap_k3s(spec, dependencies=None):
@@ -903,6 +1056,36 @@ def apply_plan(args, plan):
 
 
 def main():
+    if sys.argv[1:] == ["--join-token-create"]:
+        journal, token_file, data = create_join_token()
+        print(f"短时 agent 凭据已写入 root 私有文件：{token_file}")
+        print(f"记录编号 {journal.stem}，token ID {data['token_id']}，到期 {data['expires']}。")
+        print("到期或撤销前凭据可重复使用；请安全传送，完成后立即撤销。")
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--join-token-revoke":
+        finish_join_token(sys.argv[2])
+        print("已确认撤销凭据并清除本机凭据文件。")
+        return
+    if sys.argv[1:] == ["--join-token-records"]:
+        for request, status in list_join_token_records():
+            print(f"记录编号 {request} 状态 {status}")
+        return
+    if sys.argv[1:] == ["--list-managed-k3s-nodes"]:
+        _binary, _config, kube, cluster_uid = managed_k3s_admin()
+        nodes = kube.get("nodes")["items"]
+        print(f"集群 UID：{cluster_uid}；节点列表只读，不授予排空或删除权限。")
+        for node in nodes:
+            meta = node["metadata"]
+            name, uid = meta["name"], meta["uid"]
+            require(re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", name) is not None and
+                    str(UUID(uid)) == uid, "节点身份无效。")
+            labels = meta.get("labels", {})
+            control = any(key in labels for key in ("node-role.kubernetes.io/control-plane",
+                                                     "node-role.kubernetes.io/master"))
+            ready = any(item.get("type") == "Ready" and item.get("status") == "True"
+                        for item in node.get("status", {}).get("conditions", []))
+            print(f"{name} UID={uid} Ready={ready} control_plane={control}")
+        return
     if sys.argv[1:] in (["--check-k3s"], ["--check-k3s", "--offline"]):
         require(Path("/proc/1/comm").read_text().strip() == "systemd" and Path("/run/systemd/system").is_dir(),
                 "新建 K3s 需要运行中的 systemd。")
