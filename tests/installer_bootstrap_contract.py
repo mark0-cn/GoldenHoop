@@ -235,7 +235,24 @@ def docker_contract(assets):
 
         sandbox, ident = workload(docker_cli, live, restart, "local-gvisor", image, pids=128)
         assert not output("docker", "ps", "-aq", "--filter", f"label=dev.goldenhoop.sandbox={sandbox}")
+        # Exercise the shipped menu in a freshly owned installation. Discard
+        # only an unactivated, verified copy and reopen the original volumes.
+        menu(assets, [8, 8, 1, 1, 0])
+        backup, = (ROOT / "docker-backups").iterdir()
+        assert json.loads((backup / "manifest.json").read_bytes())["installation"] == health["installation_id"]
+        menu(assets, [8, 8, 2, backup.name, 0])
+        menu(assets, [8, 8, 3, backup.name, 1, 0])
+        candidate, = (ROOT / "docker-candidates").iterdir()
+        assert (candidate / "prepared.json").is_file()
+        proof = json.loads((candidate / "upgrade.json").read_bytes())
+        assert proof["installation"] == health["installation_id"]
+        assert proof["backup_sha256"] == proof["source_sha256"]
+        menu(assets, [8, 8, 6, candidate.name, 1, 0])
+        assert not candidate.exists()
+        restart()
+        assert json.loads(docker_cli("get", sandbox))["cleanup"] == "complete"
         return {"ubuntu": version, "systemd": before, "docker_initially_absent": True, "runtime": "runsc", "installation_preserved": True,
+                "verified_backup_and_prewrite_rollback": True,
                 "reload_interruption_recovered_with_same_pid": True,
                 "sandbox": sandbox, "container": ident, "workload": "passed", "cleanup": "complete"}
     finally:

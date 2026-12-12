@@ -117,7 +117,20 @@ managed_env() {
 private_dir() {
   [[ -d $1 && ! -L $1 && $(stat -c '%u:%a' -- "$1") == 0:700 ]] || die "需要 root 独占的目录（0700）：$1"
 }
-compose_managed() { docker compose -p goldenhoop-managed --env-file .env -f compose.yaml "$@"; }
+compose_managed() {
+  local -a options=(-p goldenhoop-managed --env-file .env -f compose.yaml)
+  if [[ -e volumes.json || -L volumes.json ]]; then
+    [[ -f volumes.json && ! -L volumes.json && $(stat -c %u:%a -- volumes.json) == 0:600 ]] ||
+      die '恢复卷配置权限错误。'
+    local hash
+    hash=$(jq -er '.volumes_sha256 | select(test("^[0-9a-f]{64}$"))' receipt)
+    printf '%s  volumes.json\n' "$hash" | sha256sum --strict --status -c - || die '恢复卷配置已变化。'
+    options+=(-f volumes.json)
+  elif jq -e 'has("volume_set")' receipt >/dev/null; then
+    die '缺少已切换实例的数据卷映射。'
+  fi
+  docker compose "${options[@]}" "$@"
+}
 managed_ready() {
   local rows='' i profile
   profile=$(jq -er '.profile | select(. == "local-gvisor" or . == "local-runc-dev")' receipt)
@@ -266,6 +279,7 @@ managed_action() (
   esac
 )
 case ${1:-} in
+  load-accepted-server) [[ $# == 3 ]] || die 'expected directory and version'; managed_env; accepted_image "$2" "$3" server;;
   load-accepted-agent) [[ $# == 3 ]] || die 'expected directory and version'; managed_env; accepted_image "$2" "$3" agent;;
   install-accepted) [[ $# == 3 || $# == 4 ]] || die 'expected directory, version and optional mode'; managed_install "${@:2}";;
   smoke-accepted) [[ $# == 3 ]] || die 'expected directory and version'; managed_smoke "${@:2}";;

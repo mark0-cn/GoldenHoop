@@ -50,6 +50,16 @@ If your release’s main menu ends at `5`, look under **Advanced** (`3`): choose
 
 On a prepared Docker host, the installer uses the existing Docker service. If it needs to register runsc on an existing systemd service, the plan lists the Docker configuration change. It reloads the daemon and verifies a sandbox using runsc. On hosts with systemd 249, choose Docker/gVisor for command sandboxes. Native Firecracker requires systemd 254 or later.
 
+## Back up or upgrade a managed Docker installation
+
+Choose `8 → 8` on the Linux Docker host. Suspend submissions, drain sandboxes and retire pools. Keep all writers stopped during maintenance. The wizard requires access to the dedicated local Docker volume mountpoints.
+
+1. Choose `1` to stop the managed services and save configuration, credentials, SQLite and artifacts. Keep the backup ID and protect `/var/lib/goldenhoop-installer/docker-backups` as a private credential directory. Use `2` to verify a backup.
+2. In the target release's wizard, choose `3` to restore a backup into new volumes, or `4` to back up the current instance and stage an upgrade. The verified server image prepares a database copy without network access.
+3. Before admitting writes, choose `6` to discard an unused candidate and restart the original installation with its own wizard via `8 → 1 → 2`. Choose `5` to verify the stored identities, atomically exchange the configurations and start the selected candidate. Verify the original installation ID, retained artifact, new workload and cleanup. The previous volumes and configuration remain available.
+
+After interruption inspect the active receipt and volume mapping. Restoring an older backup after accepting writes loses the newer writes.
+
 ## Restart an existing installation
 
 In an installer with main-menu choice `8`, choose `8 → 4` to discover local Docker, Firecracker and K3s installation records and inspect the local K3s systemd state without changing them. A record or an active service does not prove health; remote clusters are outside this local check. The existing `3 → 4 → 4` path offers the same discovery.

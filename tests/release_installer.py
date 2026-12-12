@@ -31,6 +31,7 @@ COLD = "desktop-cold-install.json"
 CLIENTS = "desktop-installed-clients.json"
 TEMPLATE = "packaging/installer/goldenhoop-install.sh"
 BOOTSTRAP_SOURCES = {
+    b"@GOLDENHOOP_INSTALLER_MANAGED_DATA@": "packaging/installer/managed_data.py",
     b"@GOLDENHOOP_INSTALLER_BOOTSTRAP@": "packaging/installer/bootstrap.py",
     b"@GOLDENHOOP_INSTALLER_CLUSTER_BOOTSTRAP@": "packaging/installer/cluster_bootstrap.py",
     b"@GOLDENHOOP_INSTALLER_CLUSTER_STORAGE@": "packaging/installer/cluster_storage.py",
@@ -70,7 +71,7 @@ def render(template, version, digests, bootstrap=None):
                     (Path(__file__).resolve().parents[1] / path).read_bytes().replace(b"\r\n", b"\n"))
             require(template.count(marker) == 1 and not any(
                 line in (b"GOLDENHOOP_BOOTSTRAP", b"GOLDENHOOP_CLUSTER_BOOTSTRAP", b"GOLDENHOOP_CLUSTER_STORAGE",
-                         b"GOLDENHOOP_OFFLINE_DEPS")
+                         b"GOLDENHOOP_OFFLINE_DEPS", b"GOLDENHOOP_MANAGED_DATA")
                 for line in body.splitlines()), "invalid embedded installer dependency helper")
             template = template.replace(marker, body.rstrip(b"\n"))
     return template

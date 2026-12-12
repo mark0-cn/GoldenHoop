@@ -577,8 +577,44 @@ GOLDENHOOP_CANDIDATE_PATH
         --installation "$installation" --from-schema "$schema" --output "$destination"
     say '离线副本已准备。恢复前仍需核对摘要和独立数据；一旦接纳新写入，不得直接覆盖回滚。'
 }
+managed_data() {
+    local action ident=''
+    linux_host
+    need python3 '需要 Python 3.10+。'
+    need jq '请安装 jq。'
+    say '受管 Docker 维护。开始前请排空任务并保持停写；备份保存在 /var/lib/goldenhoop-installer/docker-backups。'
+    ask '1 备份  2 校验备份  3 恢复到新卷  4 备份并准备升级  5 启用候选并启动  6 放弃未启用的候选  0 返回：'
+    case $REPLY in
+      1) action=backup;; 2) action=verify;; 3) action=restore;; 4) action=upgrade;;
+      5) action=activate;; 6) action=discard;; 0) return;; *) fail '未知数据操作';;
+    esac
+    case $action in
+      verify|restore) ask '备份编号：'; ident=$REPLY;;
+      activate|discard) ask '候选编号：'; ident=$REPLY;;
+    esac
+    if [[ $action != verify ]]; then
+        case $action in
+          activate) say '将原子切换并启动候选。新写入开始后，恢复旧备份会丢失后续写入。';;
+          discard) say '将删除未启用的候选副本。';;
+          *) say '将停止本机受管服务并保留原卷。完成后可选择启用候选，或用原版向导修复并启动原服务。';;
+        esac
+        confirm || return 0
+    fi
+    scratch_dir
+    cat >"$scratch/managed_data.py" <<'GOLDENHOOP_MANAGED_DATA'
+@GOLDENHOOP_INSTALLER_MANAGED_DATA@
+GOLDENHOOP_MANAGED_DATA
+    case $action in
+      upgrade|restore) fetch_assets "$receipt" "$agent" "$server" "$compose" "$launcher";;
+      activate) fetch_assets "$launcher";;
+    esac
+    python3 -IB "$scratch/managed_data.py" "$action" "$ident" "$scratch" "$version"
+    if [[ $action == activate ]]; then
+        bash "$scratch/$launcher" manage "$docker_home" "$version" repair
+    fi
+}
 manage() {
-    ask '管理已有实例：1 Docker/gVisor  2 Firecracker 桌面  3 查看跨版本升级和备份指南  4 发现本机安装和状态  5 导出或核对 Docker 配置计划  6 主机 SQLite 离线备份与迁移检查  7 专用 K3s 节点和短时凭据  0 返回：'
+    ask '管理已有实例：1 Docker/gVisor  2 Firecracker 桌面  3 查看跨版本升级和备份指南  4 发现本机安装和状态  5 导出或核对 Docker 配置计划  6 主机 SQLite 离线备份与迁移检查  7 专用 K3s 节点和短时凭据  8 Docker 备份、还原和升级  0 返回：'
     local mode=$REPLY tool=/usr/local/bin/goldenhoop-desktop
     case $mode in
       1) linux_host
@@ -611,6 +647,7 @@ manage() {
          fetch_assets "$launcher"
          bash "$scratch/$launcher" manage "$docker_home" "$version" "$mode" "$plan_path";;
       6) prepare_host_sqlite_upgrade;;
+      8) managed_data;;
       7) linux_host; need python3 '专用 K3s 管理需要 Python 3。'; cluster_bootstrap_helpers
          ask '专用 K3s：1 只读列出节点  2 创建短时 agent 凭据  3 撤销凭据  4 查看凭据记录  5 绑定目标并生成加入文件  6 确认 Ready 并撤销凭据  0 返回：'
          case $REPLY in
@@ -666,6 +703,11 @@ case $# in
      load_offline_dependencies "$(realpath -e -- "$2")" "$3"; dependency_selection=custom;;
   *) fail '无需输入版本或运行时参数';;
 esac
+if [[ -f $docker_home/receipt || -f /etc/goldenhoop-desktop/install.json ||
+      -f /var/lib/goldenhoop-installer/k3s/owner.json ]]; then
+    discover_local
+    say '已发现安装记录。选择 8 查看状态、管理组件、备份、恢复或升级。'
+fi
 while :; do
     printf '\nGoldenHoop %s · %s\n' "$version" "${offline:+离线安装}"
     say '1  可休眠桌面：保存正在运行的程序，稍后从原处继续（Linux KVM）'
@@ -675,7 +717,7 @@ while :; do
     say '5  只检查环境'
     say '6  Kubernetes 集群：新建单节点 K3s，或接入已有集群'
     say '7  单机 + Kubernetes 集群：本机和集群各运行一个独立实例'
-    say '8  管理已有安装：发现、状态、诊断与升级指南'
+    say '8  管理已有安装：状态、组件、备份恢复、版本升级和集群节点'
     say '9  将本机作为 agent 加入专用 K3s'
     say '0  退出'
     ask '请输入编号：'
