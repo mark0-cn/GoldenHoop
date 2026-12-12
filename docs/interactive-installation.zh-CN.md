@@ -56,6 +56,8 @@ sudo bash goldenhoop-install.sh
 
 支持计划管理的同版向导可选择 `8 → 5`，导出、核对或重新应用现有 Docker 配置。计划只包含版本、运行时模式、Compose 摘要和工作负载镜像身份，不包含令牌；计划目录须为 root:0700，文件为 root:0600。导入时必须与本机现有收据及实际 Compose 文件一致，重新应用沿用本机原凭据和卷。这不是备份，也不能用来创建新实例或恢复数据。
 
+支持 SQLite 离线准备的向导可选择 `8 → 6`。先按[离线升级指南](single-host-upgrade.md)排空并停止所有写入者，独立验证候选 `goldenhoopd` 的来源和 SHA-256，再提供原安装 ID、schema、数据库路径和新的私有输出目录。向导调用候选程序生成备份和迁移副本；它不会停止或启动服务、切换版本或恢复数据，也不备份制品和卷。接纳新写入后不能直接覆盖回滚。
+
 使用**原版本**的向导，选择 `3 → 4` 管理已有实例。由向导安装的 Docker 服务，选 Docker，再选「诊断并重新启动」；Compose 会沿用原凭据和命名卷。已经安装、尚未退役的 Firecracker 桌面，先运行 `sudo /usr/local/bin/goldenhoop-desktop doctor`；如果只是服务停了，可运行 `sudo /usr/local/bin/goldenhoop-desktop repair`。这些操作用于恢复服务，不会回滚数据库，也不会自动唤醒休眠的工作区。
 
 要换版本，先保留原实例，按[单机 SQLite 离线升级指南（英文）](single-host-upgrade.md)停止写入，在元数据库的副本上验证迁移。另行保存原凭据、产物文件和数据卷。该指南不负责切换 Compose 版本或恢复桌面磁盘。

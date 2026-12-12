@@ -539,8 +539,46 @@ discover_local() {
     else say '  K3s：未发现本机所有权记录；已有外部集群不在此检查范围。'; fi
     say '本次检查未读取凭据，也未修改服务或数据。'
 }
+prepare_host_sqlite_upgrade() {
+    linux_host
+    need sha256sum '需要校验候选二进制。'
+    need python3 '需要核验候选程序的所有权。'
+    local binary expected db installation schema destination actual
+    say '离线准备会读取停写后的 SQLite，并在新的私有目录中生成备份、迁移副本和摘要；不会切换服务或恢复数据。'
+    say '先停止接收请求、收束沙箱及后台工作，停止所有数据库写入者；同时单独备份制品、卷和凭据。'
+    ask '已独立验证的候选 goldenhoopd 绝对路径：'; binary=$REPLY
+    [[ $binary == /* && -f $binary && ! -L $binary && -x $binary ]] || fail '候选程序必须是绝对路径上的可执行普通文件。'
+    [[ $(stat -c '%u:%a' -- "$binary") =~ ^0:(500|555|700|755)$ ]] || fail '候选程序须为 root 所有且不可由其他用户写入。'
+    python3 -I - "$binary" <<'GOLDENHOOP_CANDIDATE_PATH'
+import os, stat, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+if os.path.realpath(path) != str(path):
+    sys.exit('候选程序路径不能包含符号链接或别名。')
+for parent in path.parents:
+    info = parent.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        sys.exit('候选程序的所有父目录须为 root 所有且不可由其他用户写入。')
+GOLDENHOOP_CANDIDATE_PATH
+    ask '候选程序可信 SHA-256：'; expected=$REPLY
+    [[ $expected =~ ^[a-f0-9]{64}$ ]] || fail 'SHA-256 格式无效。'
+    actual=$(sha256sum -- "$binary"); [[ ${actual%% *} == "$expected" ]] || fail '候选程序摘要不匹配。'
+    ask '已停止写入的原 SQLite 数据库绝对路径：'; db=$REPLY
+    [[ $db == /* && -f $db && ! -L $db ]] || fail '数据库路径无效。'
+    ask '原安装 ID（UUID）：'; installation=$REPLY
+    [[ $installation =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || fail '安装 ID 格式无效。'
+    ask '原数据库 schema 版本：'; schema=$REPLY
+    [[ $schema =~ ^[1-9][0-9]{0,8}$ ]] || fail 'schema 版本格式无效。'
+    ask '新备份目录绝对路径（父目录已存在且为 root 私有目录）：'; destination=$REPLY
+    [[ $destination == /* && ! -e $destination && ! -L $destination ]] || fail '输出必须是尚不存在的绝对路径。'
+    say '候选程序会再次检查数据库、锁、身份和排空状态；若检查失败，不会发布结果目录。'
+    confirm || return 0
+    env -i PATH="$PATH" "$binary" --database "$db" prepare-sqlite-upgrade \
+        --installation "$installation" --from-schema "$schema" --output "$destination"
+    say '离线副本已准备。恢复前仍需核对摘要和独立数据；一旦接纳新写入，不得直接覆盖回滚。'
+}
 manage() {
-    ask '管理已有实例：1 Docker/gVisor  2 Firecracker 桌面  3 查看跨版本升级和备份指南  4 发现本机安装和状态  5 导出或核对 Docker 配置计划  0 返回：'
+    ask '管理已有实例：1 Docker/gVisor  2 Firecracker 桌面  3 查看跨版本升级和备份指南  4 发现本机安装和状态  5 导出或核对 Docker 配置计划  6 主机 SQLite 离线备份与迁移检查  0 返回：'
     local mode=$REPLY tool=/usr/local/bin/goldenhoop-desktop
     case $mode in
       1) linux_host
@@ -572,6 +610,7 @@ manage() {
          fi
          fetch_assets "$launcher"
          bash "$scratch/$launcher" manage "$docker_home" "$version" "$mode" "$plan_path";;
+      6) prepare_host_sqlite_upgrade;;
       0) return;; *) fail '未知实例类别';;
     esac
 }

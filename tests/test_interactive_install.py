@@ -291,6 +291,36 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
                 self.assertIn("MANAGE:/var/lib/goldenhoop-installer/docker 0.1.0-beta.3 "
                               + action + " /private/plans/plan.json", run.stdout)
 
+    @unittest.skipUnless(sys.platform == "linux" and BASH, "Linux offline SQLite menu")
+    def test_offline_sqlite_menu_cancels_or_invokes_the_chosen_binary(self):
+        candidate = self.root / "candidate"
+        marker = self.root / "called"
+        candidate.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + str(marker) + "'\n")
+        candidate.chmod(0o700)
+        db = self.root / "control.db"
+        db.touch()
+        dest = self.root / "new-backup"
+        digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
+        source = self.entry.read_text(encoding="utf-8")
+        before, main = source.split("\ncase $# in\n", 1)
+        # Exercise argument and confirmation routing with a fake candidate only;
+        # the production Rust preparer owns the real filesystem and SQLite checks.
+        fixture = "\nlinux_host() { :; }\nstat() { printf '0:700\\n'; }\npython3() { :; }\n"
+        driver = self.root / "sqlite-menu.sh"
+        driver.write_text(before + fixture + "\ncase $# in\n" + main, encoding="utf-8")
+        prefix = ["8", "6", str(candidate), digest, str(db),
+                  "11111111-1111-4111-8111-111111111111", "33", str(dest)]
+        for answer in ("0", "1"):
+            run = subprocess.run([BASH, str(driver)], cwd=self.root,
+                                 input="\n".join([*prefix, answer, "0", ""]).encode(),
+                                 capture_output=True, timeout=15, check=False)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(marker.exists(), answer == "1")
+        self.assertEqual(marker.read_text().splitlines(), [
+            "--database", str(db), "prepare-sqlite-upgrade", "--installation",
+            "11111111-1111-4111-8111-111111111111", "--from-schema", "33", "--output", str(dest)])
+        self.assertFalse(dest.exists())
+
     @unittest.skipUnless(BASH, "requires Bash")
     def test_k3s_and_existing_use_the_same_deployer_with_or_without_local_service(self):
         for keys, expected in [([6, 1], "k3s:none"), ([6, 2], "existing:none"),
