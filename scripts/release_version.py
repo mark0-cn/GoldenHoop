@@ -72,6 +72,11 @@ def check(eligible=False):
             "Python and workspace versions differ")
     require(json.loads(read("spec/domain.openapi.json"))["info"]["version"] == version,
             "OpenAPI and workspace versions differ")
+    if (ROOT / "sdk/typescript/package.json").is_file():
+        node_lock = json.loads(read("sdk/typescript/package-lock.json"))
+        require(json.loads(read("sdk/typescript/package.json"))["version"] == version
+                and node_lock["version"] == version and node_lock["packages"][""]["version"] == version,
+                "TypeScript and workspace versions differ")
     require(all(dep["version"] == "=" + version for dep in workspace["dependencies"].values()
                 if isinstance(dep, dict) and "path" in dep and "version" in dep),
             "an internal dependency does not pin the workspace version")
@@ -234,14 +239,15 @@ def version_edits(current, version, names):
     if (ROOT / "sdk/typescript/package.json").is_file():
         for filename in ("package.json", "package-lock.json"):
             path = Path("sdk/typescript") / filename
-            manifest = json.loads(read(path))
-            roots = [manifest]
+            original = read(path)
+            updated = original.replace(f'"version": "{current}"', f'"version": "{version}"',
+                                       2 if filename == "package-lock.json" else 1)
+            expected = json.loads(original)
+            expected["version"] = version
             if filename == "package-lock.json":
-                roots.append(manifest["packages"][""])
-            for entry in roots:
-                require(entry["version"] == current, "Node package version mismatch")
-                entry["version"] = version
-            updates[path] = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+                expected["packages"][""]["version"] = version
+            require(json.loads(updated) == expected, "unexpected TypeScript version edit")
+            updates[path] = updated
     return updates
 
 

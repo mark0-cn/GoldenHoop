@@ -121,6 +121,11 @@ jobs:
         run: |
           python3 -B tests/test_ci_plan.py
           python3 -B scripts/sync_docs.py --check
+      - name: Preflight the upgrade projection before scheduling VM jobs
+        if: steps.scope.outputs.profile == 'audit'
+        run: |
+          python3 -B tests/installer_upgrade_inputs.py project "$GITHUB_SHA" "$RUNNER_TEMP/upgrade-projection"
+          python3 -B tests/test_release_pipeline.py
       - name: Build and check the proposed site
         if: steps.scope.outputs.pages == 'true'
         run: bash scripts/build_checked_pages.sh
