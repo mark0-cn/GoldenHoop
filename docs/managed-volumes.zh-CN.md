@@ -104,5 +104,5 @@ api "$base/volumes/$volume" | jq '{state, cleanup}'
 ## 挂载失败时检查什么
 
 - 核对卷和沙箱的运行环境一致，卷为 `ready`。一个沙箱最多挂 8 个卷，ID 和挂载名都要各自唯一。挂载名长 1 到 48 个字符，首字符用英文字母或数字，后续还可用 `-` 和 `_`。
-- Firecracker 的可写挂载需要独占卷。原沙箱还在清理时，请等待它释放卷。[Kubernetes CSI](kubernetes-managed-volumes.md) 的受管卷即使只读也只允许一个沙箱挂载，创建时使用对应的集群配置和镜像。
+- Firecracker 的可写挂载需要独占卷。原沙箱还在清理时，请等待它释放卷。[Kubernetes CSI](kubernetes-managed-volumes.zh-CN.md) 的受管卷即使只读也只允许一个沙箱挂载，创建时使用对应的集群配置和镜像。
 - 卷长期为 `unknown` 或 `deleting` 时，保留卷 ID 和使用它的沙箱 ID，按[诊断指南](diagnostics.zh-CN.md)检查后台服务和存储。卷快照另需 `volume_snapshot` 能力。恢复时会创建独立的新卷，沿用原来的挂载名、容量和读写方式。

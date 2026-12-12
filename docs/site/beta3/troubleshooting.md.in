@@ -1,0 +1,49 @@
+# Troubleshoot an installation
+
+[简体中文](troubleshooting.zh-CN.md) · [Installation steps](interactive-installation.md) · [Diagnostics](diagnostics.md)
+
+Check the version at the top of the wizard. These steps apply to `v0.1.0-beta.3`. Use the version menu above if your choices differ.
+
+## Installation stops or an option is missing
+
+| Symptom | Next step |
+| --- | --- |
+| Option 6 asks for a cluster configuration | This version deploys to an existing Kubernetes cluster. Choose **2** to run a sandbox on one server. |
+| The wizard cannot find `runsc` | Run `docker info` on the server and look for `runsc` under Runtimes. [Register gVisor](single-host-installation.md#prerequisites) if missing. Choose **5** to check again. |
+| The wizard cannot find `kubectl` | Prepare it and a kubeconfig for a cluster deployment. You can continue with an ordinary sandbox or a desktop on one host. |
+| KVM is available but systemd is 249 | Use a host with systemd 254 or later for a desktop. You can still run an ordinary sandbox on this server. |
+| The offline package fails verification | Download the failed file again from the same release as the wizard, then [select the archive](interactive-installation.md#offline). |
+
+<a name="connection"></a>
+
+## Connection problems
+
+1. On the server, check that the service is running. For a managed installation, use [the wizard](interactive-installation.md#restart-an-existing-installation).
+2. A loopback address refers to the machine you are using. On a remote computer, use the address supplied by your administrator or [forward the desktop port](interactive-installation.md#windows).
+3. Give the SDK the API base URL without a trailing `/v1`. For `401`, check the token and the service it belongs to. For `403`, check permissions. [List the available profiles](clients.md) again.
+
+<a name="runtime"></a>
+
+## Sandbox creation fails
+
+Run `goldenhoop profiles` and check the selected profile's `availability` and `reason`. Check that the image is available on the execution host or node. Compare your requested features with the [capability matrix](runtime-capabilities.md).
+
+<a name="cleanup"></a>
+
+## Capacity has not returned after deletion
+
+Replace `ID` in `goldenhoop get ID` with the original sandbox ID. Wait for `state` to reach `terminated` and `cleanup` to reach `complete`. If cleanup stalls, give your administrator the ID, time and error.
+
+<a name="desktop"></a>
+
+## The desktop will not open or reconnect
+
+Run `sudo /usr/local/bin/goldenhoop-desktop doctor` on the server. Keep the PowerShell tunnel open, visit the [desktop page](http://127.0.0.1:17892/desktop/) and reconnect with the original workspace ID. Get a new viewer link after resuming.
+
+<a name="cluster"></a>
+
+## A cluster node cannot run a task
+
+Check the selected cluster and confirm the node is `Ready`. For gVisor or Kata, check the RuntimeClass on the execution nodes. For Firecracker, check KVM and the registered node address. [Verify the installation](kubernetes-installation.md#verify-the-installation) with a command and file operations.
+
+When asking for help, include the version, menu choice, failed step, time and error. Remove tokens from logs before sharing.

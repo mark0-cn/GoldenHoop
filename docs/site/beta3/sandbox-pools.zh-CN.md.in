@@ -1,0 +1,62 @@
+# 提前启动沙箱，任务来了直接领取
+
+[English](sandbox-pools.md) · [集群安装](kubernetes-installation.zh-CN.md) · [手册首页](README.zh-CN.md)
+
+预热池适合反复使用同一环境的短任务。v0.1.0-beta.3 会按固定数量准备 1 到 8 个空闲沙箱。领走一个后，系统会启动一个全新的沙箱补上。空闲和清理中的沙箱都占用名额。
+
+在有 `goldenhoop` 主机程序和 `jq` 的 Bash 终端[连接服务](clients.zh-CN.md)。需要整个实例的 `read` 和 `write` 权限。运行 `goldenhoop profiles`，确认 `kubernetes-gvisor` 显示 `available` 且包含 `warm_pool`。
+
+<a name="create"></a>
+
+## 建立一个有两个空闲位置的池
+
+向管理员索取批准的完整 Agent 镜像摘要引用。下面按每个沙箱 250 毫核、384 MiB 内存和 256 个进程配置，`pids` 要与集群的 Pod 进程上限一致。模板使用默认网络，不能附加卷、子沙箱预算、功能上限或 GPU。
+
+```bash
+read -rp 'Approved Agent image with digest: ' image
+jq -n --arg image "$image" '{
+  idle_replicas:2, min_remaining_seconds:120,
+  template:{profile:"kubernetes-gvisor", image:$image, ttl_seconds:900,
+    resources:{cpu_millis:250, memory_bytes:402653184, pids:256},
+    required_capabilities:["commands","files"]}
+}' > pool.json
+pool=$(goldenhoop pool create --request pool.json | jq -er '.id')
+goldenhoop pool get "$pool" | jq '{id, ready, starting, collecting, refill_error}'
+```
+
+例子中的沙箱从预热开始计时，有效期为 900 秒，领取时至少还剩 120 秒。`min_remaining_seconds` 最小为 15 秒，总有效期至少比它多 15 秒。
+
+<a name="claim"></a>
+
+## 领取一个可用沙箱
+
+等 `ready` 大于 0 再执行。每次新请求会领取一个沙箱。记下终端打印的请求键和返回的沙箱 ID。
+
+```bash
+goldenhoop pool claim "$pool" > claim.json &&
+  jq '.allocation.sandbox | {id, state, expires_at}' claim.json
+```
+
+检查 `expires_at` 是否足够完成本次工作。领取时沿用原到期时间。如果还有 `execute` 权限，可以试一条命令。
+
+```bash
+sandbox=$(jq -er '.allocation.sandbox.id' claim.json) &&
+  goldenhoop exec "$sandbox" -- /bin/echo ready
+```
+
+- **HTTP 429** 表示目前没有满足条件的空闲沙箱。运行 `goldenhoop pool get "$pool"` 查看启动数量和 `refill_error`，等待补充，或[单独创建沙箱](clients.zh-CN.md#cli)。
+- **领取后断线**，在原命令后加 `--idempotency-key` 和原值。已受理的请求会返回同一个沙箱。忘记池 ID 时用 `goldenhoop pool list` 查找。
+
+<a name="cleanup"></a>
+
+## 结束试用
+
+关闭池会停止补充并回收未领取的沙箱。已经领取的沙箱要单独删除。保存结果后，依次释放本次测试沙箱、关闭示例池并检查状态。
+
+```bash
+goldenhoop delete "$sandbox"
+goldenhoop pool retire "$pool"
+goldenhoop pool get "$pool" | jq '{retired_at, ready, starting, collecting, claimed}'
+```
+
+确认 `retired_at` 有时间，`ready`、`starting` 和 `collecting` 都降为 0。`claimed` 是累计领取次数。

@@ -104,11 +104,30 @@ class DocumentLinks(Treeprocessor):
     def __init__(self, source, page, routes):
         self.source, self.page, self.routes = source, page, routes
 
+    def translated_link(self, element, url):
+        # Chinese articles in beta.3 predate several translated chapters.
+        parts = urlsplit(url)
+        if parts.scheme or parts.netloc or not parts.path.endswith(".md"):
+            return url
+        translated = Path(parts.path).with_suffix(".zh-CN.md")
+        target = (self.source.parent / translated).resolve()
+        if target == self.source or target not in self.routes:
+            return url
+        if element.text:
+            element.text = element.text.removesuffix("（英文）")
+        if element.tail:
+            element.tail = element.tail.removeprefix("（英文）")
+        return urlunsplit(parts._replace(path=translated.as_posix()))
+
     def run(self, root):
+        translate = EDITION == "v0.1.0-beta.3" and self.source.name.endswith(".zh-CN.md")
         for element in root.iter():
             key = {"a": "href", "img": "src"}.get(element.tag)
             if key in element.attrib:
-                element.set(key, site_link(element.get(key), self.source, self.page, self.routes, key == "src"))
+                url = element.get(key)
+                if translate and key == "href":
+                    url = self.translated_link(element, url)
+                element.set(key, site_link(url, self.source, self.page, self.routes, key == "src"))
 
 
 def github_slugs():
@@ -296,7 +315,11 @@ def document(source, page, routes, contents, history=(), graphs=None):
     if page != index:
         crumbs += " / " + nav_link(page, index, "文档" if chinese else "Docs")
     sidebar, pager = navigation(page, chinese, contents)
-    edit = f'{REPOSITORY}/blob/{EDITION}/{quote(source.relative_to(ROOT).as_posix())}'
+    template = TEMPLATES / "beta3" / (source.name + ".in")
+    if EDITION == "v0.1.0-beta.3" and source.parent == DOCS and template.is_file():
+        edit = f'{REPOSITORY}/blob/main/docs/site/beta3/{quote(template.name)}'
+    else:
+        edit = f'{REPOSITORY}/blob/{EDITION}/{quote(source.relative_to(ROOT).as_posix())}'
     context = f'<a class="source-link" href="{edit}">{"在 GitHub 上查看" if chinese else "View source"}</a>'
     body = (
         sidebar
@@ -411,12 +434,12 @@ def homepage(chinese, page, blocks, routes):
                   if chinese else ("One server is enough. The wizard can also install K3s for you." if latest else
                                    "One host can run sandboxes or a desktop. Option 6 requires an existing Kubernetes cluster."))
         faq = f'<details><summary>{cluster}</summary><p>{answer}</p></details>'
-        if latest:
-            for zh, en, guide in (
-                ("无法连接服务器，先检查什么？", "Why can’t I connect?", "troubleshooting"),
-                ("怎样调整沙箱数量上限？", "How do I change the sandbox limit?", "operations"),
-            ):
-                faq += f'<a href="{url(guide)}#{"quota" if guide == "operations" else "connection"}">{zh if chinese else en}</a>'
+        for zh, en, guide, section in (
+            ("无法连接服务器，先检查什么？", "Why can’t I connect?", "troubleshooting", "connection"),
+            ("怎样调整沙箱数量上限？", "How do I change the sandbox limit?", "operations", "quota"),
+        ):
+            if localized_doc(guide, chinese) in available:
+                faq += f'<a href="{url(guide)}#{section}">{zh if chinese else en}</a>'
         label = "常见问题" if chinese else "Common questions"
         target = localized_doc("desktop" if latest else "interactive-installation", chinese)
         popular = (f'<section class="gh-section questions"><h2>{label}</h2>{faq}</section>'

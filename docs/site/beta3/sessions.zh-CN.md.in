@@ -1,0 +1,58 @@
+# 在同一个 Shell 会话里继续工作
+
+[English](sessions.md) · [配置命令行](clients.zh-CN.md#cli) · [手册首页](README.zh-CN.md)
+
+如果后续命令要沿用前面设置的变量或目录，可以打开一个持续运行的 Shell。先准备一个正在运行、镜像中有 `/bin/sh` 的测试沙箱。在已连接服务的 Bash 终端使用 `goldenhoop` 和 `jq`，令牌要有该沙箱的 `read` 和 `execute` 权限。
+
+<a name="start"></a>
+
+## 打开会话
+
+用 `goldenhoop profiles` 检查运行环境是否支持 `shell_sessions`，然后输入目标沙箱 ID。
+
+```bash
+read -rp 'Sandbox ID: ' sandbox
+session=$(goldenhoop session-create "$sandbox" -- /bin/sh | jq -er '.execution.id')
+goldenhoop session-get "$session" | jq '.execution | {id, state}'
+```
+
+记下会话 ID，等 `state=running` 再输入命令。默认会话超时为 300 秒，沙箱的原到期时间也会生效。会话运行期间，同一沙箱里的普通命令可能需要排队。
+
+<a name="input-control"></a>
+
+## 连续输入两次，查看结果
+
+下面先保存一个变量，再读取它，最后关闭输入让 Shell 退出。序号从 1 开始，每次操作加 1。
+
+```bash
+printf 'name=GoldenHoop\n' | goldenhoop session-write "$session" 1 - &&
+  printf '%s\n' 'echo "$name"' | goldenhoop session-write "$session" 2 - &&
+  goldenhoop session-close-input "$session" 3
+```
+
+`applied` 表示输入已送达。读取标准输出并核对实际退出结果。
+
+```bash
+goldenhoop session-events "$session" --after 0 > events.jsonl &&
+  jq -jr 'select(.kind=="stdout") | .data.data | @base64d' events.jsonl
+goldenhoop session-get "$session" | jq '.execution | {state, exit_code, cleanup}'
+```
+
+应当看到 `GoldenHoop`，以及 `succeeded`、退出码 0 和 `cleanup=complete`。会话进程结束后，沙箱可以继续使用。
+
+<a name="public-api"></a>
+<a name="websocket-and-rust-client"></a>
+
+## 断线后继续读取
+
+- 如果断的是输出流，重新运行 `session-events`，把 `--after` 改成收到的最后一个事件的 `sequence`。事件序号与输入序号各自计数。
+- 如果不确定第二次输入是否送达，执行 `goldenhoop session-receipt "$session" 2`。相同序号和内容会得到原回执，跳号或修改内容会冲突。出现 `unknown` 时，程序可能收到过部分输入，请检查已产生的结果，必要时用 `goldenhoop cancel "$session"` 结束会话。
+- 每次输入最多 64 KiB，每个会话累计最多 1 MiB，控制操作最多 1024 次。使用应用接入时可查看[会话接口和事件格式（英文）](sessions.md#public-api)。
+
+<a name="actual-terminals"></a>
+
+## 程序需要交互式终端时
+
+确认运行环境还有 `pty` 能力。用 `goldenhoop session-create "$sandbox" --pty -- /bin/sh` 另开会话。伪终端把标准输出和错误合成一条流，调整大小使用 `session-resize`，退出用 Shell 的 `exit` 或 `goldenhoop cancel`。`session-close-input` 只适用于管道会话。
+
+如果这是专为练习创建的沙箱，用完后保存文件，执行 `goldenhoop delete "$sandbox"` 释放它。

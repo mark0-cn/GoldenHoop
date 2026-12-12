@@ -1,5 +1,7 @@
 # Stateful workloads and durable dispatch
 
+[简体中文](workloads.zh-CN.md)
+
 See [clients](../clients.md) for how to run a command, an interactive session
 or a stateful context, and [code language configuration](../code-languages.md)
 for the image and probe contract.

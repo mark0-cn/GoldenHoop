@@ -1,5 +1,7 @@
 # Local Docker driver
 
+[简体中文](docker.zh-CN.md)
+
 The Rust driver uses Bollard over the local Docker socket or Windows named pipe. The execution engine must be Linux x86_64. Images must already be cached locally; pulling images and registry credentials belong to administrator-managed image preparation.
 
 Profiles are `local-gvisor` (runsc) and `local-runc-dev` (runc). Ordinary containers require explicit development opt-in. Probe verifies the installed runtime, provisions an actual sandbox, checks effective runtime/resource settings, executes a non-root command with no capabilities and no external network, then pauses, resumes and removes it. A failed probe yields no available capabilities. It never selects another runtime.

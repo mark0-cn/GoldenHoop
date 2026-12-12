@@ -301,4 +301,4 @@ unset GOLDENHOOP_API_TOKEN GOLDENHOOP_ENDPOINT GOLDENHOOP_PROFILE GOLDENHOOP_IMA
 
 <!-- /pages:shared -->
 
-[更多示例](examples.zh-CN.md) · [管理实例](operations.zh-CN.md) · [从源码验证](development/verification.md#run-the-quickstart-from-source)
+[更多示例](examples.zh-CN.md) · [管理实例](operations.zh-CN.md) · [从源码验证](development/verification.zh-CN.md#run-the-quickstart-from-source)

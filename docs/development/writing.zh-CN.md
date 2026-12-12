@@ -32,4 +32,4 @@
 
 中英文写在相同目录下，分别以 `.zh-CN.md` 和 `.md` 结尾。按各自的阅读习惯写，保持步骤、限制和结果一致。为常用步骤添加两种语言共用的英文锚点，更改标题时保留旧锚点。新页面登记在 `scripts/pages_navigation.py`。
 
-下载和快速开始的代码来自英文手册中标记的代码块。更新后运行 `python3 -B scripts/sync_docs.py --write` 和 `python3 -B scripts/check.py docs`。检查网页时按[验证指南](verification.md)构建站点，试一次搜索报错、切换版本、复制命令和手机阅读。
+下载和快速开始的代码来自英文手册中标记的代码块。更新后运行 `python3 -B scripts/sync_docs.py --write` 和 `python3 -B scripts/check.py docs`。检查网页时按[验证指南](verification.zh-CN.md)构建站点，试一次搜索报错、切换版本、复制命令和手机阅读。

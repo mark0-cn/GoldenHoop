@@ -72,7 +72,7 @@ v0.1.0-beta.3 的菜单中，**2** 是普通沙箱，**1** 是可休眠桌面，
 
 仓库截图展示开发版控制台。v0.1.0-beta.3 使用旧版向导，集群入口需要已有 Kubernetes。要试用控制台、新建 K3s 或 TypeScript SDK，请选包含相应功能的构建。 <!-- historical-release -->
 
-**从源码运行示例。** 在 Ubuntu 24.04 x86-64 测试主机上[准备 Docker 和编译工具](development/verification.md#run-the-quickstart-from-source)。下面的命令会编译当前检出的代码，运行 Python、Rust 和 CLI 示例，验证沙箱回收并停止演示服务。
+**从源码运行示例。** 在 Ubuntu 24.04 x86-64 测试主机上[准备 Docker 和编译工具](development/verification.zh-CN.md#run-the-quickstart-from-source)。下面的命令会编译当前检出的代码，运行 Python、Rust 和 CLI 示例，验证沙箱回收并停止演示服务。
 
 ```bash
 git clone --depth 1 https://github.com/mark0-cn/GoldenHoop.git
@@ -120,4 +120,4 @@ python3 -B scripts/check.py source-quickstart
 ```
 <!-- /snippet -->
 
-选择 **S**（早期菜单选 **4**），输入打印的离线包路径，再选**单机沙箱**。需要 K3s 或系统依赖时，从同一次验收下载对应依赖包。如果安装包已过期，请[从源码运行示例](development/verification.md#run-the-quickstart-from-source)或选择其他通过验收的构建。
+选择 **S**（早期菜单选 **4**），输入打印的离线包路径，再选**单机沙箱**。需要 K3s 或系统依赖时，从同一次验收下载对应依赖包。如果安装包已过期，请[从源码运行示例](development/verification.zh-CN.md#run-the-quickstart-from-source)或选择其他通过验收的构建。

@@ -1,5 +1,7 @@
 # Configure credential bindings
 
+[简体中文](credentials.zh-CN.md)
+
 Set up [protected networking](network-policy.md#deployment) before enabling
 the credential broker. Before submitting a binding, check that your
 installation advertises `SecretInjection`. A binding grants no network access.

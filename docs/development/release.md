@@ -1,5 +1,7 @@
 # Release GoldenHoop
 
+[简体中文](release.zh-CN.md)
+
 ## Choose a version
 
 GoldenHoop uses `MAJOR.MINOR.PATCH` for its release number. Under

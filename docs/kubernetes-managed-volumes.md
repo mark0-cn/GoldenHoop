@@ -1,5 +1,7 @@
 # Kubernetes managed volume provider
 
+[简体中文](kubernetes-managed-volumes.zh-CN.md)
+
 The Rust provider provisions and collects filesystem PVCs in a dedicated
 namespace. It uses a separate storage identity and PostgreSQL journal.
 Guarded gVisor workloads can use these claims through the public

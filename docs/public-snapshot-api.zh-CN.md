@@ -18,7 +18,7 @@
 
 ## 确认当前服务能拍哪种快照
 
-运行 `goldenhoop profiles`。找到 `local-firecracker`，确认 `availability` 为 `available`，再看 `capabilities` 里有没有所需的 `rootfs_snapshot`、`volume_snapshot` 或 `memory_snapshot`。卷快照还要求 `managed_volumes`，并且源沙箱已经挂载托管卷。如果虚拟机挂载了托管数据卷，原生后端会拒绝根磁盘快照和内存快照，因为它还不能把这些状态和数据卷一起拍下来。三种能力在本机[分别探测](runtime-capabilities.md)，有一种不代表有另外两种。Docker 快速开始用的 profile 不提供快照。
+运行 `goldenhoop profiles`。找到 `local-firecracker`，确认 `availability` 为 `available`，再看 `capabilities` 里有没有所需的 `rootfs_snapshot`、`volume_snapshot` 或 `memory_snapshot`。卷快照还要求 `managed_volumes`，并且源沙箱已经挂载托管卷。如果虚拟机挂载了托管数据卷，原生后端会拒绝根磁盘快照和内存快照，因为它还不能把这些状态和数据卷一起拍下来。三种能力在本机[分别探测](runtime-capabilities.zh-CN.md)，有一种不代表有另外两种。Docker 快速开始用的 profile 不提供快照。
 
 源沙箱必须正在运行，创建时设置的能力范围也要允许拍快照。如果还有活动会话、代码上下文或隔离子沙箱，服务会拒绝拍摄，不会略过它们生成一份看似完整的快照。命令还在派发或取消时，等操作结束再试。
 

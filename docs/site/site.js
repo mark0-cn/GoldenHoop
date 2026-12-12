@@ -132,7 +132,9 @@ function resultsFor(value) {
       results.push({path, anchor, title, heading, excerpt:text.slice(offset, offset + 115), score});
     }
   }
-  return results.sort((left, right) => right.score - left.score);
+  // Earlier releases have some English-only articles. Offer those after matches in Chinese.
+  const preferred = item => chinese && item.path.endsWith(".zh-CN.html");
+  return results.sort((left, right) => preferred(right) - preferred(left) || right.score - left.score);
 }
 
 function showResults() {

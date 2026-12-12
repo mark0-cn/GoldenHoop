@@ -1,0 +1,60 @@
+# 保存一套环境，按版本创建沙箱
+
+[English](template-management.md) · [创建根磁盘快照](public-snapshot-api.zh-CN.md) · [手册首页](README.zh-CN.md)
+
+Firecracker 沙箱里已经配好了系统和依赖时，可以把根磁盘快照发布成模板。每次指定相同的版本 ID，就能从相同的文件内容启动一个独立沙箱。已拿到模板 ID 和版本 ID 的用户可以直接[创建沙箱](#allocate)。
+
+<a name="authority-and-resources"></a>
+
+## 准备权限和工具
+
+在安装了 `goldenhoop` 主机程序和 `jq` 的电脑上打开 Bash，[连接现有服务](clients.zh-CN.md)。管理员管理模板目录需要全局 `templates` 及对应的 `read`、`write` 权限。使用模板分配沙箱需要全局 `write` 和 `template_use` 权限，查看结果需要新沙箱的 `read` 权限。
+
+<a name="publication-and-recovery"></a>
+
+## 发布第一版
+
+先用 `goldenhoop snapshots get` 加快照 ID，确认 `kind=rootfs` 且 `state=ready`。输入源沙箱使用的完整镜像标识。下面的资源规格是 1 核 CPU、256 MiB 内存、64 个进程，按源快照和服务器上限调整。
+
+```bash
+read -rp 'Root filesystem snapshot ID: ' snapshot
+read -rp 'Original source image: ' image
+template=$(goldenhoop templates create demo | jq -er '.template.id')
+jq -n --arg source "$snapshot" --arg image "$image" '{
+  snapshot_id:$source, expected_current:null,
+  definition:{defaults:{
+    profile:"local-firecracker", image:$image, ttl_seconds:300,
+    resources:{cpu_millis:1000, memory_bytes:268435456, pids:64}
+  }}
+}' > version.json
+version=$(goldenhoop templates publish "$template" --request version.json | jq -er '.id') &&
+  goldenhoop templates version "$template" "$version" | jq '{template_id, id, state, version_sha256}'
+```
+
+等到 `state=ready` 再把模板和版本 ID 交给使用者。`expected_current:null` 只适用于还没有当前版本的模板。发布后续版本时，先运行 `goldenhoop templates get "$template"`，核对 `current_version` 后把该 UUID 填入 `expected_current`。如果版本冲突，先检查其他人的修改。
+
+<a name="clients"></a>
+<a name="allocate"></a>
+
+## 用指定版本创建沙箱
+
+```bash
+read -rp 'Template ID: ' template
+read -rp 'Ready version ID: ' version
+sandbox=$(goldenhoop templates allocate "$template" --version "$version" |
+  jq -er '.sandbox.id') &&
+  goldenhoop templates allocation "$sandbox" |
+    jq '{version_id, sandbox:.sandbox.id, operation:.operation.state, state:.sandbox.state, startup}'
+```
+
+确认 `version_id` 与输入一致，`operation=succeeded` 且 `state=running`。如有启动命令，继续查看 `startup` 对应的执行结果，常驻服务还需检查应用是否可用。[分配接口细节（英文）](template-allocations.md)
+
+默认命令会等待结果。选择 `--no-wait` 时请保存受理结果中的操作 ID。超时后用 `goldenhoop operation` 加操作 ID 继续查看。断线重试时沿用原文件、原版本和原来的 `--idempotency-key`。
+
+<a name="retire"></a>
+
+## 用完后清理
+
+- 只想释放本次沙箱，保存数据后执行 `goldenhoop delete "$sandbox"`。用 `goldenhoop get "$sandbox"` 确认 `cleanup=complete`。
+- 管理员要永久停用某一版本，执行 `goldenhoop templates retire-version "$template" "$version"`，等版本为 `closed`。
+- 整套模板都不再使用时，执行 `goldenhoop templates retire "$template"`，等状态为 `retired`。已创建的沙箱仍须单独管理。

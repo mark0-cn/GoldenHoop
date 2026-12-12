@@ -1,0 +1,79 @@
+# 单机服务升级前，先在 SQLite 副本上试一次
+
+[English](single-host-upgrade.md) · [手动安装单机服务](single-host-installation.zh-CN.md) · [返回安装向导](interactive-installation.zh-CN.md)
+
+本页适用于在 Linux 上直接运行的 GoldenHoop 服务。以 v0.1.0-beta.3 为目标版本时，可以用它的 `goldenhoopd` 在独立目录里生成原数据库备份和迁移后的副本。这一步只准备数据，切换程序、恢复文件和重新开放访问需要管理员另行安排。
+
+如果你是在 **2 普通沙箱** 中安装的 Docker 服务，先确认 Docker 数据卷的实际位置，另行保存卷、配置和令牌。下文的 `/var/lib/goldenhoop-api/control.db` 是手动安装的 systemd 服务使用的路径。桌面用户还需要核对[原生虚拟机的停止和恢复条件](firecracker-installation.zh-CN.md#how-the-installed-supervisor-recovers)。
+
+<a name="prepare"></a>
+
+## 1. 保存安装信息，停止写入
+
+在原来的 Linux 服务器上操作。请安排维护时间。停机期间用户无法提交新任务。
+
+1. 暂停提交新任务，等已有命令结束。释放测试沙箱、关闭预热池，确认数据卷已卸载，文件和存储操作都已结束。
+2. 在停止 API 之前，带原令牌访问 `/healthz`，记下 `installation_id`。保存原配置、凭据、结果文件和数据卷。手动安装的 systemd 服务可以用[检查服务的命令](single-host-installation.zh-CN.md#verify-the-installation)查询安装 ID。
+3. 停止 API 和 worker。下面的命令只适用于[本版的 systemd 安装方式](single-host-installation.zh-CN.md#install-and-configure)。执行后检查两项服务都已停止，`MainPID` 为 0。
+
+```bash
+sudo systemctl stop goldenhoop-api.service goldenhoop-worker.service
+sudo systemctl show goldenhoop-api.service goldenhoop-worker.service -p Id -p ActiveState -p MainPID
+```
+
+请保留原来的 `control.worker.lock` 文件。如果数据库旁还有 `-wal`、`-shm` 或 `-journal` 文件，先用旧版本恢复并正常关闭数据库。已经提交的修改可能还在[SQLite 预写日志](https://sqlite.org/wal.html)中，手工删除这些文件可能造成数据丢失。
+
+## 2. 核对来源版本和目标程序
+
+在服务器上校验目标版本的主机程序包，并保留旧版程序。请使用目标包里的 `bin/goldenhoopd`，不用替换正在安装的程序。操作账号需要能读取原数据库并获取 worker 锁。
+
+v0.1.0-beta.3 使用的数据库结构版本是 **33**。命令参数 `--from-schema` 要填写原数据库实际使用的结构版本。它是一个整数，和软件版本号的格式不同。
+
+如果服务器上有 `sqlite3`，可以在服务已正常停止后，按实际数据库路径运行下面的只读查询。示例适用于默认安装路径。
+
+```bash
+sudo sqlite3 -readonly /var/lib/goldenhoop-api/control.db \
+  "SELECT value FROM meta WHERE key='schema_version';"
+```
+
+## 3. 生成并检查副本
+
+下面的示例使用默认的 systemd 数据库路径。输入已经校验过的新程序绝对路径、原安装 ID 和上一步核对的数据库结构版本。输出目录只能由 root 访问，每次都要使用新的目录名。
+
+```bash
+read -rp 'Verified goldenhoopd path: ' candidate
+read -rp 'Installation UUID: ' installation
+read -rp 'Source schema: ' schema
+sudo install -d -o root -g root -m 0700 /var/lib/goldenhoop-upgrade
+output="/var/lib/goldenhoop-upgrade/verify-$(date -u +%Y%m%dT%H%M%SZ)"
+sudo "$candidate" --database /var/lib/goldenhoop-api/control.db \
+  prepare-sqlite-upgrade --installation "$installation" --from-schema "$schema" \
+  --output "$output"
+```
+
+命令成功后，在同一个终端检查以下三个文件。
+
+```bash
+sudo cat "$output/upgrade.json"
+sudo sha256sum /var/lib/goldenhoop-api/control.db "$output/backup.sqlite3" "$output/migrated.sqlite3"
+```
+
+| 文件 | 如何判断符合预期 |
+| --- | --- |
+| `backup.sqlite3` | SHA-256 应与停止写入的原数据库完全相同。 |
+| `migrated.sqlite3` | 新程序已经在这份副本上完成数据库结构迁移。 |
+| `upgrade.json` | 核对原安装 ID、原版本、目标版本和两个文件的校验值。再检查沙箱、操作、执行记录、重复请求、结果文件、数据卷和挂载的数量。 |
+
+备份中包含安装信息。请和原数据库一样限制读取权限。若执行失败，先处理报错。程序被强制中止时，可能在指定的父目录留下 `.goldenhoop-upgrade-*` 临时目录。先确认进程已经退出，只清理能确定属于这一次尝试的目录。
+
+## 4. 切换前检查业务数据
+
+在隔离环境中用新程序读取副本，核对原安装 ID、过去的任务记录和保存的结果文件。再创建、运行并删除一个新沙箱，确认输出和资源释放都正常。
+
+旧程序应配套使用原数据库。新服务开始写入以后，直接覆盖回旧备份会丢失之后的修改。切换前请保留原程序及每类数据的独立备份，记录停止写入的时间。
+
+<a name="version-change-acceptance"></a>
+
+## 这一版本验证过哪些升级情况？
+
+项目用旧源码提交 `40cf9eb7b18b48330749566cff857c152911ba46` 的数据库结构 29，检查了向结构 33 的迁移。测试使用实际运行的 gVisor 沙箱和保留文件，核对了历史记录、重复请求、首次开放新写入前的回退和新任务。使用其他版本组合、外部数据卷或 Kubernetes 之前，请按实际环境另做演练。[英文验证范围](single-host-upgrade.md#version-change-acceptance)

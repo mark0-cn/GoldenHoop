@@ -38,7 +38,7 @@
 
 用原来的向导选 **3 高级部署 → 4 管理已有实例**。如果安装的是 Docker 服务，选择「诊断并重新启动」。如果安装的是桌面，先运行 `sudo /usr/local/bin/goldenhoop-desktop doctor`。服务已停止时，运行 `sudo /usr/local/bin/goldenhoop-desktop repair`。
 
-升级前请备份配置、令牌、任务文件和数据卷。按[单机升级指南（英文）](single-host-upgrade.md)先在数据库副本上验证升级。
+升级前请备份配置、令牌、任务文件和数据卷。按[单机升级指南](single-host-upgrade.zh-CN.md)先在数据库副本上验证升级。
 
 <a name="desktop-legacy"></a>
 <a name="windows"></a>

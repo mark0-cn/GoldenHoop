@@ -1,5 +1,7 @@
 # Native code-language adapters
 
+[简体中文](code-languages.zh-CN.md)
+
 GoldenHoop launches existing language kernels as workload dependencies. The Rust agent owns credentials, private IPC, lifecycle, queues, output bounds and process collection. The platform does not run an interpreter on the host. Current acceptance status and evidence are recorded in [progress](progress.md) and [reference coverage](development/verification.md#retained-acceptance-by-milestone); an adapter or enum declaration alone does not establish a verified runtime capability.
 
 ## Image contract

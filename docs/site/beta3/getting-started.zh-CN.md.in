@@ -24,7 +24,7 @@
 
 ## 3. 如果没有看到预期结果
 
-- Docker 没有列出 `runsc`。请先[配置 gVisor（英文）](single-host-installation.md#prerequisites)，再打开安装向导。
+- Docker 没有列出 `runsc`。请先[配置 gVisor](single-host-installation.zh-CN.md#prerequisites)，再打开安装向导。
 - 服务连不上。重新打开向导，选 **3 高级部署 → 4 管理已有实例**，检查 Docker 服务状态。
 - 已打印沙箱 ID，但没有显示 `complete`。保存这个 ID，按[命令行指南](clients.zh-CN.md#cli)检查清理状态。
 

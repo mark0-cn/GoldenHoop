@@ -1,5 +1,7 @@
 # Kubernetes placement for Firecracker
 
+[简体中文](kubernetes-firecracker.zh-CN.md)
+
 Kubernetes chooses the node. The Firecracker manager on that node owns
 the guest, its resources and its absolute expiry. This follows the split
 between scheduling and node-local VM management in
