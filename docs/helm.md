@@ -1,5 +1,7 @@
 # Install the Kubernetes control plane with Helm
 
+[简体中文](helm.zh-CN.md)
+
 Use the [Kubernetes installation guide](kubernetes-installation.md) to prepare
 the dedicated workload namespace, approved runtime, node routes, operator,
 PostgreSQL metadata and allocation journal, and S3 store. Use a separate

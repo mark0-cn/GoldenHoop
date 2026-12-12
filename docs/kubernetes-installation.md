@@ -4,9 +4,17 @@
 
 [简体中文](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/kubernetes-installation.zh-CN.md)
 
-Use this guide if you administer the cluster that will run the sandboxes. By the end you will have run a command inside one sandbox, checked its output, and confirmed that the worker collected it. If someone has already given you an endpoint and token, start with the [client guide](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/clients.md) instead.
+Choose the step that matches your cluster. With an existing URL and token, [connect a client](clients.md).
 
-For menu-driven deployment, start with the [interactive installer](interactive-installation.md#start-installer). This guide covers cluster prerequisites, bundle verification and service configuration.
+| Current situation | Next step |
+| --- | --- |
+| No Kubernetes cluster | [Install K3s on one or more servers](interactive-installation.md#cluster) |
+| Existing cluster needing the full gVisor service | [Choose a cluster, node and storage](interactive-installation.md#existing-cluster) |
+| Add another machine to a K3s cluster | [Join a worker](interactive-installation.md#join-node) |
+| Use Kata, Firecracker or individual components | [Review cluster roles](interactive-installation.md#roles), then configure the components below |
+| Already installed | [Verify a real workload](#verify-the-installation) · [Troubleshoot](#troubleshoot) · [Back up and recover](#recovery) · [Remove](#remove) |
+
+The following steps are for administrators configuring a cluster manually. Decide which nodes will run sandboxes and which services will create and clean them up. After a complete wizard installation, skip manual setup and [connect with the supplied endpoint and token](clients.md).
 
 ## Prerequisites
 
@@ -262,11 +270,17 @@ The file contains this sandbox's UUID. Comparing its bytes checks the file API, 
 | The API answers but the profile is unavailable | Read `reason` from `"$cli" profiles`. Check the worker's database and private node routes; then check the gVisor guard/handler, Kata CNI/guard, or the registered Firecracker node's KVM and pinned assets. GoldenHoop does not select a weaker profile. |
 | A sandbox still has pending or unknown cleanup | Use `"$cli" get "$id"` for the sandbox and `"$cli" operation "$operation_id"` for the delete operation, if you have its ID. Keep the worker, journal and node available. Inspect the original allocation or VM receipt before changing anything. Removing a finalizer, deleting the namespace or dropping the journal would destroy information the worker needs to confirm collection. |
 
+<a name="recovery"></a>
+
 ## Back up and recover an installation
+
+For one backup of databases, object storage and disks, first review [full backup and drills](operations.md#full-backup). Also check these cluster-specific resources.
 
 Stop admitting writes, wait for in-flight operations to settle and record unresolved IDs before stopping the API and worker. A database dump does not freeze a live guest. If you need one recovery point across the journals, S3 objects and guest disks, quiesce their writers too before copying the data. Save the public database (`pg_dump --format=custom`), the S3 objects it references with keys and checksums, and the placement journals. Keep the original scope, node identities, PVCs or guest disks and service configuration, including the vault key if used.
 
 Restore PostgreSQL into an empty database with `pg_restore --exit-on-error`. Restore objects behind the original S3 endpoint and bucket; the worker rejects a different artifact namespace. Start one worker against the restored metadata and original runtime state. Check the installation UUID, profile and any outstanding IDs before reopening traffic. The [storage recovery test](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/development/verification.md#what-acceptance-covers) replaces PostgreSQL and S3 with a real Docker sandbox; rehearse the Kubernetes journals, PVCs and node disks separately.
+
+<a name="remove"></a>
 
 ## Retire the installation
 

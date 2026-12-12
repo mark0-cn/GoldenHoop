@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,9 +12,73 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import release_pipeline as pipeline
 import release_version as release
+import sync_docs
 
 
 class ReleaseCandidate(unittest.TestCase):
+    def test_guide_pins_advance_without_rewriting_old_wizard_instructions(self):
+        current = sync_docs.source_blocks(release.ROOT)
+        self.assertIn("GOLDENHOOP_IMAGE", current["python-probe"])
+        self.assertIn("local-gvisor", current["managed-client"])
+        for snippet in ("service-start", "compose-client"):
+            self.assertIn("GOLDENHOOP_PROFILE=local-runc-dev", current[snippet])
+        with tempfile.TemporaryDirectory(prefix="goldenhoop-guides-") as folder:
+            root = Path(folder)
+            for path, contents in release.guide_edits("2.4.0-rc.7").items():
+                dest = root / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(contents, encoding="utf-8")
+            sync_docs.sync(root)
+            blocks = sync_docs.source_blocks(root)
+            for snippet in ("service-load", "compose-start", "install-release"):
+                self.assertIn("release_tag=v2.4.0-rc.7", blocks[snippet])
+            self.assertIn("goldenhoop==2.4.0rc7", blocks["python-install"])
+            self.assertIn("goldenhoop-offline-linux-amd64-2.4.0-rc.7.tar.gz", blocks["install-offline"])
+            for file in ("README.md", "README.zh-CN.md", "docs/download.md", "docs/download.zh-CN.md"):
+                text = (root / file).read_text(encoding="utf-8")
+                self.assertIn("v0.1.0-beta.3", text)
+                self.assertIn(blocks["install-release"], text)
+            broken = root / "README.md"
+            broken.write_text(broken.read_text(encoding="utf-8").replace("v2.4.0-rc.7", "v2.4.0-rc.8"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "install-release differs"):
+                sync_docs.sync(root)
+            sync_docs.sync(root, write=True)
+            sync_docs.sync(root)
+
+    def test_installer_snippet_requires_exactly_one_checksum_and_complete_download(self):
+        bash = shutil.which("bash")
+        if os.name == "nt" and shutil.which("git"):
+            bash = str(Path(shutil.which("git")).resolve().parents[1] / "bin" / "bash.exe")
+        if not bash or not Path(bash).is_file():
+            self.skipTest("Bash is required for the installer example")
+        probe = r"""
+curl() {
+  if [[ "$*" == *"/goldenhoop-install.sh"* ]]; then
+    printf 'fixture\n' > goldenhoop-install.sh
+    [[ $scenario != incomplete-script ]]
+    return
+  fi
+  # Match the release manifest's two-space format on Git Bash as well as Linux.
+  line="$(sha256sum goldenhoop-install.sh | cut -d ' ' -f1)  goldenhoop-install.sh"
+  case "$scenario" in
+    mismatch) printf '%064d  goldenhoop-install.sh\n' 0 ;;
+    missing) printf 'unrelated\n' ;;
+    duplicate) printf '%s\n' "$line" "$line" ;;
+    incomplete-list) printf '%s\n' "$line"; return 18 ;;
+    valid) printf '%s\n' "$line" ;;
+  esac
+}
+sudo() { [[ "$*" == 'bash goldenhoop-install.sh' ]] && printf 'wizard started\n'; }
+"""
+        script = probe + sync_docs.source_blocks(release.ROOT)["install-release"]
+        for scenario in ("valid", "missing", "mismatch", "duplicate", "incomplete-script", "incomplete-list"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as folder:
+                result = subprocess.run([bash, "--noprofile", "--norc", "-c", script], cwd=folder,
+                                        env={**os.environ, "scenario": scenario},
+                                        capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode == 0, scenario == "valid", result.stderr)
+                self.assertEqual("wizard started" in result.stdout, scenario == "valid")
+
     def test_version_formats_and_precedence(self):
         examples = {"0.1.0-alpha.3": "0.1.0a3", "0.1.0-beta.1": "0.1.0b1",
                     "0.1.0-rc.2": "0.1.0rc2", "0.1.0": "0.1.0", "1.0.0": "1.0.0"}
@@ -141,6 +206,9 @@ class ReleaseCandidate(unittest.TestCase):
             self.assertIn(f"[Tested configurations]({docs}/runtime-capabilities.md)", notes)
             self.assertIn("export GOLDENHOOP_VERSION=v0.2.0", notes)
             self.assertIn("sudo bash goldenhoop-install.sh", notes)
+            self.assertIn("release_tag=v0.2.0", notes)
+            self.assertIn("sha256sum --strict -c -", notes)
+            self.assertIn("download.md#assets", notes)
             self.assertIn("interactive-installation.zh-CN.md", notes)
             self.assertIn("releases/download/v0.2.0/goldenhoop-compose.yaml", notes)
 

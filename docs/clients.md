@@ -2,18 +2,29 @@
 
 [简体中文](clients.zh-CN.md)
 
-For the Node.js client, MCP integration, browser control, service previews and snapshot branches, see [Agent workspaces](agent-workspaces.md).
+Connect from Windows, macOS or Linux. The server runs Docker or virtual machines. For a browser walkthrough, [open the console](getting-started.md#console).
 
-To run a command from your application, you need the **API URL**, a **bearer token** allowed to create sandboxes and execute commands, and a **profile and workload image** your operator supports. Docker and the Linux x86-64 server run on the execution host. Your Rust or Python client can run on Windows, macOS or Linux, including ARM64, without Docker or a copy of the GoldenHoop repository. If you need to start the service yourself, use the [local quickstart](quickstart.md#start-local-service).
+| Goal | Start here |
+| --- | --- |
+| Run commands from an application | [Python](#python) · [Rust](#rust) · [TypeScript](agent-workspaces.md#typescript) |
+| Write scripts or use another language | [CLI](#cli) · [HTTP](#http) · [API index](api-reference.md) |
+| Connect an AI assistant | [Configure MCP](agent-workspaces.md#connect-an-mcp-client) |
+| Automate a desktop or recover a disconnected task | [Desktop SDK](#desktop-sdk) · [Retries and results](#outcomes-retries-and-observation) |
+
+Ask for the **API root URL, token, runtime profile and image**. The examples need permission to create and delete sandboxes, run commands and read and write files. For your own installer-managed Docker service, [read the four values on the host](quickstart.md#managed-service). If you need a service, [install one](interactive-installation.md#start-installer).
+
+<a name="connect"></a>
 
 ## Check the connection and choose a profile
 
-Put the API base URL and token in your client environment. Use the public API address, without `/v1`, so the SDK can append its routes. Keep the token out of sandbox commands and files. In Bash:
+Set four variables in the terminal that will run your application. For example, if the console is at `http://127.0.0.1:18080/console/`, enter `http://127.0.0.1:18080` as the API root. SDKs add `/v1` for you. Keep the token on the client. For Bash, run these commands.
 
 ```bash
 read -rp 'GoldenHoop API URL: ' GOLDENHOOP_ENDPOINT
 read -rsp 'API token: ' GOLDENHOOP_API_TOKEN; printf '\n'
-export GOLDENHOOP_ENDPOINT GOLDENHOOP_API_TOKEN
+read -rp 'Profile: ' GOLDENHOOP_PROFILE
+read -rp 'Image: ' GOLDENHOOP_IMAGE
+export GOLDENHOOP_ENDPOINT GOLDENHOOP_API_TOKEN GOLDENHOOP_PROFILE GOLDENHOOP_IMAGE
 ```
 
 In PowerShell:
@@ -22,6 +33,8 @@ In PowerShell:
 $env:GOLDENHOOP_ENDPOINT = Read-Host 'GoldenHoop API URL'
 $secret = Read-Host 'API token' -AsSecureString
 $env:GOLDENHOOP_API_TOKEN = [System.Net.NetworkCredential]::new('', $secret).Password
+$env:GOLDENHOOP_PROFILE = Read-Host 'Profile'
+$env:GOLDENHOOP_IMAGE = Read-Host 'Image'
 ```
 
 Use HTTPS for a remote endpoint. If the API only listens on the server's loopback interface, run `ssh -N -L 127.0.0.1:18080:127.0.0.1:18080 user@server` in a second terminal, replacing `user@server` with your SSH login. Keep it open and use `http://127.0.0.1:18080` as the endpoint. The SDKs accept plain HTTP only on loopback; they reject embedded URL credentials and do not follow redirects or pick up environment proxies.
@@ -36,7 +49,7 @@ printf 'Authorization: Bearer %s\n' "$GOLDENHOOP_API_TOKEN" |
 
 Find the `id` of the profile you intend to use. Receiving the profile list means the API accepted the token for this request. **Look for `availability: "available"` on that particular profile** before trying to create a sandbox. If it is unavailable, read its `reason`; GoldenHoop will not substitute a different runtime. A `401` points to the token, a `403` to the permissions of the credential. Listing profiles does not grant permission to create a sandbox.
 
-The examples below run `/bin/echo ready` on `local-gvisor` with `debian:bookworm-slim` already cached on its Docker host. Substitute the profile and image you were given. For the [trusted local demo](quickstart.md), use `local-runc-dev`. Choose [Rust](#rust) or [Python](#python) for application code, the [CLI](#cli) for a terminal or script, or [HTTP](#http) for another language.
+The Python, Rust and CLI examples run `/bin/echo ready`. Choose an image containing `/bin/echo`. Enter the runtime name as `GOLDENHOOP_PROFILE`, usually `local-gvisor` for the installer-managed Docker service. Use the image name or digest supplied by the operator. For a cluster with specific process limits or other resource constraints, follow the [cluster example](kubernetes-installation.md#verify-the-installation).
 
 ## Rust
 
@@ -61,7 +74,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let endpoint = env::var("GOLDENHOOP_ENDPOINT")?;
     let token = env::var("GOLDENHOOP_API_TOKEN")?;
     let client = Client::new(&endpoint, &token)?;
-    let mut request = CreateSandbox::new("local-gvisor", "debian:bookworm-slim");
+    let profile = env::var("GOLDENHOOP_PROFILE")?;
+    let image = env::var("GOLDENHOOP_IMAGE")?;
+    let mut request = CreateSandbox::new(profile, image);
     request.ttl_seconds = 300;
     let mut lease = client.lease(&request).await?;
     let id = lease.id();
@@ -98,27 +113,32 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install 'goldenhoop==0.1.0b3'
 ```
 
-Save this as `probe.py` and run `.venv/bin/python probe.py` (Windows: `.\.venv\Scripts\python.exe probe.py`) from the shell with the two connection variables set:
+Save this as `probe.py` and run `.venv/bin/python probe.py` (Windows: `.\.venv\Scripts\python.exe probe.py`) from the shell with the four variables set:
 
+<!-- snippet:source python-probe -->
 ```python
 import os
-
 from goldenhoop import Client, Command, CreateSandbox
 
 with Client(os.environ["GOLDENHOOP_ENDPOINT"], os.environ["GOLDENHOOP_API_TOKEN"]) as client:
-    spec = CreateSandbox("local-gvisor", "debian:bookworm-slim", ttl_seconds=300)
+    spec = CreateSandbox(os.environ["GOLDENHOOP_PROFILE"], os.environ["GOLDENHOOP_IMAGE"], ttl_seconds=300)
     with client.lease(spec) as sandbox:
         result = client.run(sandbox.id, Command(["/bin/echo", "ready"]))
         if result.execution["state"] != "succeeded" or result.stdout != b"ready\n":
             raise RuntimeError(f"command failed in {sandbox.id}: {result.execution}")
     print(result.stdout.decode("ascii"), end="")
 ```
+<!-- /snippet -->
 
 The SDK returns the execution record as a dictionary and stdout/stderr as bytes. The example prints `ready` only after the command succeeded and the lease confirmed collection. Leaving the inner `with` also cleans up after an exception. If that raises `CleanupError`, keep its `sandbox_id` and look it up before assuming the workspace has gone. Closing the HTTP client on its own does not delete a sandbox you created manually.
 
 For asyncio, use `async with AsyncClient(...) as client`, `async with client.lease(spec) as sandbox` and `await client.run(...)`. For an example that writes and reads back a file, see the [Python quickstart](quickstart.md#3-create-and-use-a-sandbox).
 
+<a name="desktop-sdk"></a>
+
 ## Open a workspace desktop
+
+To connect manually, use the [browser desktop guide](desktop.md).
 
 This requires a server and SDK built with the workspace desktop feature and an explicitly provisioned `local-firecracker` desktop. Ordinary sandboxes and the published beta.2 SDK do not provide this entry point.
 
@@ -211,7 +231,7 @@ The Linux x86-64 [host archive](quickstart.md#download-release) includes `bin/go
 With the CLI available in your shell, run the same command and keep the sandbox ID. These Bash commands use `jq`:
 
 ```bash
-id=$(goldenhoop create --profile local-gvisor --image debian:bookworm-slim --ttl 300 |
+id=$(goldenhoop create --profile "$GOLDENHOOP_PROFILE" --image "$GOLDENHOOP_IMAGE" --ttl 300 |
   jq -er '.sandbox.id')
 goldenhoop exec "$id" -- /bin/echo ready
 ```

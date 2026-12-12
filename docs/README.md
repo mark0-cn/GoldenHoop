@@ -1,60 +1,61 @@
-# GoldenHoop documentation
+# GoldenHoop handbook
 
-[简体中文](README.zh-CN.md)
+[简体中文](README.zh-CN.md) · [Download](download.md) · [Troubleshoot](troubleshooting.md)
 
-[Quick start](#getting-started) · [Use GoldenHoop](#guides) ·
-[Deploy](#deployment) · [Reference](#reference) · [Architecture](design.md)
+GoldenHoop runs programs in isolated Linux environments. Use the browser yourself or let an application create workspaces for AI assistants.
 
 ## Getting started
 
-The [Agent workspaces guide](agent-workspaces.md) covers MCP, TypeScript, desktop networking, previews, evaluation and capacity planning.
-
-Open `/console/` on the API origin to connect with your installation token.
-The console includes files, terminal sessions, desktop workspaces and snapshots.
-For a prepared cluster, see the [Helm chart](helm.md).
-
-[Use the interactive installer](interactive-installation.md#start-installer) for a local host, an existing cluster, or both.
-
-Use either quickstart below to run a sandbox and verify its cleanup. If you have a service URL and API token, go straight to the SDK for your project.
-
-- [Run your first sandbox with Python or the CLI](quickstart.md) · [中文快速开始](quickstart.zh-CN.md).
-- [Run your first sandbox with Rust](quickstart-rust.md) · [Rust 快速开始](quickstart-rust.zh-CN.md).
-
-<a name="use-goldenhoop"></a>
-
-## Guides
-
-- [Connect to an existing service](clients.md) using the [Python package on PyPI](https://pypi.org/project/goldenhoop/), the [Rust client on crates.io](https://crates.io/crates/goldenhoop-client), or the CLI in the Linux release bundle.
-- [Open an interactive session](sessions.md), [run stateful Python code](clients.md#python-code-contexts), or [keep outputs after deleting a sandbox](artifacts.md#public-contract-and-clients).
-- [Set network policy](network-policy.md) and [configure credential bindings](credentials.md).
-- [Attach a managed volume](managed-volumes.md) to keep working on the same data, [capture a snapshot](public-snapshot-api.md) to keep a disk or VM state, or [restore an interrupted command](public-snapshot-restoration.md) from a memory snapshot. Check [profile capabilities](runtime-capabilities.md) first.
-- [Create a template](template-management.md) when new sandboxes should start from the same published version.
-
-## Examples
-
-[Choose a task](examples.md) · [场景示例](examples.zh-CN.md).
+| What do you want to do? | Next step |
+| --- | --- |
+| Start from an empty server | [Install](getting-started.md#install) → [Open the console](getting-started.md#console) → [Create, use and delete a sandbox](getting-started.md#first-sandbox) |
+| Use an existing URL and token | [Open the console](getting-started.md#console) or [connect an application](clients.md) |
+| Control a Linux desktop from Windows | [Connect, hibernate and resume](desktop.md) |
+| Check or upgrade an installation | [Open the management menu](operations.md#manage) |
+| Fix an error or a menu mismatch | [Find your symptom](troubleshooting.md) |
 
 <a name="deploy-and-operate"></a>
 
 ## Deployment
 
-1. [Choose a runtime](choose-runtime.md) · [运行时选型](choose-runtime.zh-CN.md).
-2. Install [Docker with gVisor on one host](single-host-installation.md), [Firecracker on a KVM host](firecracker-installation.md), or [on Kubernetes](kubernetes-installation.md).
-3. Use [runtime diagnostics](diagnostics.md) to check your installation, or follow the [single-host upgrade guide](single-host-upgrade.md).
-4. [Set installation quotas, back up storage and schedule a recovery drill](operations.md).
+- **Single host** · [Requirements](interactive-installation.md#requirements) · [Command sandboxes](interactive-installation.md#single-host) · [Resumable desktop](interactive-installation.md#desktop)
+- **Cluster** · [Create K3s](interactive-installation.md#cluster) · [Use Kubernetes](interactive-installation.md#existing-cluster) · [Join a worker](interactive-installation.md#join-node) · [Run separate local and cluster services](interactive-installation.md#both)
+- **Special setups** · [Offline installation](interactive-installation.md#offline) · [Choose components](interactive-installation.md#custom) · [Repeat an installation](interactive-installation.md#batch)
+- **Manual configuration** · [Choose a runtime](choose-runtime.md) · [Systemd](single-host-installation.md) · [Firecracker](firecracker-installation.md) · [Cluster components](kubernetes-installation.md) · [Helm](helm.md)
 
-## Reference
+<a name="use-goldenhoop"></a>
+<a name="guides"></a>
+<a name="examples"></a>
 
-- [SDKs and CLI](clients.md), [HTTP endpoints](control.md#rest-surface), and the [OpenAPI schema](../spec/domain.openapi.json).
-- [Service configuration](control.md), [runtime capabilities and tested platforms](runtime-capabilities.md), and [release process](development/release.md).
+## Use a sandbox
 
-## Architecture
+- [Run a command and download a file](getting-started.md#first-sandbox) · [Keep a shell open](sessions.md) · [Reuse Python variables](clients.md#python-code-contexts) · [Browse examples](examples.md)
+- [Keep an output](artifacts.md) · [Attach a volume](managed-volumes.md) · [Create independent copies](public-snapshot-api.md) · [Resume a running command](public-snapshot-restoration.md)
+- [Build a starter image](agent-workspaces.md#prepare-templates) · [Publish a template](template-management.md) · [Preview a web service](agent-workspaces.md#preview) · [Control network access](examples.md#network) · [Bind credentials](credentials.md)
 
-[Read the developer architecture guide](design.md) to follow a sandbox request,
-see which component owns each step, and find the corresponding Rust crates.
+## Use a cloud desktop
 
-## Develop and verify
+[Connect from Windows](desktop.md#windows) · [Mouse and keyboard](desktop.md#controls) · [Network access](agent-workspaces.md#network-and-browser-control) · [Hibernate and resume](desktop.md#resume) · [Record and replay](desktop.md#replay)
 
-[Maintainer documentation](development/README.md) covers implementation,
-acceptance and release procedures.
-Use the [performance dashboard](performance.md) to compare manual single-host benchmarks.
+<a name="reference"></a>
+
+## Connect an assistant or application
+
+- [Configure MCP](agent-workspaces.md#connect-an-mcp-client) · [Evaluate agents](agent-workspaces.md#evaluate-agents) · [Recover a disconnected task](clients.md#outcomes-retries-and-observation)
+- [Python](quickstart.md) · [Rust](quickstart-rust.md) · [TypeScript](agent-workspaces.md#typescript) · [CLI](clients.md#cli) · [HTTP](clients.md#http) · [API reference](api-reference.md)
+
+## Manage an installation
+
+- [Find connection details and restart](operations.md#manage) · [Issue and revoke keys](operations.md#tokens) · [Adjust quotas](operations.md#quota) · [Maintain nodes](operations.md#nodes)
+- [Monitor health and capacity](operations.md#monitoring) · [Back up and rehearse recovery](operations.md#backup) · [Upgrade and roll back](operations.md#upgrade) · [Uninstall](operations.md#remove)
+
+## Troubleshooting
+
+[Console access](troubleshooting.md#connection) · [Sandbox creation](troubleshooting.md#runtime) · [Desktop access](troubleshooting.md#desktop) · [Cluster tasks](troubleshooting.md#cluster) · [Capacity after deletion](troubleshooting.md#cleanup) · [Service logs](troubleshooting.md#logs)
+
+<a name="architecture"></a>
+<a name="develop-and-verify"></a>
+
+## Developer documentation
+
+[Architecture](design.md) · [OpenAPI schema](../spec/domain.openapi.json) · [Service configuration](control.md) · [Benchmarks](performance.md) · [Runtime capabilities](runtime-capabilities.md) · [Development and releases](development/README.md) · [GitHub Releases](https://github.com/mark0-cn/GoldenHoop/releases)

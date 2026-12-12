@@ -19,7 +19,7 @@ export function quotaPanel(status, {button, form, openPanel, request, complete})
       field(name === "memory_gib" ? "内存（GiB）" : title, limits[name], "number",
         {min:1, max:4294967295, step:1}));
     openPanel("调整安装实例配额",
-      element("small","需要管理员引导令牌。正在回收或回收未确认的沙箱仍占用配额。"),
+      element("small","请用安装时生成的管理员令牌登录。删除沙箱后，系统确认资源已释放，名额才会恢复。"),
       form(inputs, "保存配额", async () => {
         const next = Object.fromEntries(dimensions.map(([, name], i) => [name, inputs[i].input.valueAsNumber]));
         await request("v1/quota", {method:"PUT", body:{installation_id,expected_revision:revision,limits:next}});
@@ -27,7 +27,7 @@ export function quotaPanel(status, {button, form, openPanel, request, complete})
       }));
   }
   return [
-    group("row",element("h2","安装实例配额"),button("调整配额",edit)),
+    group("row",element("h2","资源配额"),button("调整配额",edit)),
     table(["资源","已预留","剩余","上限"],dimensions.map(([title,name,key,format]) =>
       [title, format(used[key]), format(available[key]), String(limits[name]) + (name==="memory_gib" ? " GiB" : "")]))
   ];

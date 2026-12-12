@@ -151,6 +151,15 @@ def replace_once(content, before, after):
 
 
 def release_notes(version, since):
+    from sync_docs import DOWNLOAD, parse as parse_snippets
+
+    # Keep the downloadable command identical to the one exercised by the
+    # documentation tests. Only the release tag changes during promotion.
+    guide = Path(__file__).resolve().parents[1] / DOWNLOAD
+    _, snippets = parse_snippets(DOWNLOAD, guide.read_text(encoding="utf-8"))
+    install, count = re.subn(r"^release_tag=v[0-9][a-z0-9.-]*$", f"release_tag=v{version}",
+                             snippets["install-release"].fenced, flags=re.MULTILINE)
+    require(count == 1, "the download guide must pin exactly one installer release")
     # First-parent history has one entry per merge and excludes the feature branch's commits.
     history = capture("git", "log", "--first-parent", "-z",
                       "--format=%P%n%s%n%b", f"{since}..HEAD")
@@ -174,14 +183,11 @@ def release_notes(version, since):
     return (f"# GoldenHoop {version}\n\n"
             f"[Quickstart]({docs}/quickstart.md) · [Tested configurations]({docs}/runtime-capabilities.md)\n"
             f"\n## Install on Linux x86-64\n\n"
+            f"[Downloads]({docs}/download.md#assets) · "
             f"[Installation guide]({docs}/interactive-installation.md) · "
             f"[中文安装手册]({docs}/interactive-installation.zh-CN.md) · "
             f"[Files and checksums](https://github.com/{REPO}/releases/download/v{version}/SHA256SUMS)\n\n"
-            f"```bash\nrelease=https://github.com/{REPO}/releases/download/v{version}\n"
-            'curl -fsSL --retry 3 "$release/goldenhoop-install.sh" -o goldenhoop-install.sh &&\n'
-            'curl -fsSL --retry 3 "$release/SHA256SUMS" -o SHA256SUMS &&\n'
-            '  awk \'$2 == "goldenhoop-install.sh"\' SHA256SUMS | sha256sum --strict --check - &&\n'
-            "  sudo bash goldenhoop-install.sh\n```\n\n"
+            f"{install}\n"
             f"## Docker Compose\n\nOn a Linux x86-64 Docker host, "
             f"register gVisor (`runsc`) with Docker and run this in a new empty directory. "
             f"For the trusted local demo with plain Docker, append `--trusted-local` to the last command.\n\n"
@@ -209,13 +215,16 @@ def guide_edits(version):
     previous = match[1]
     old_python, new_python = parse(previous)[1], parse(version)[1]
     updates = {}
-    for stem in ("README", "docs/quickstart", "docs/quickstart-rust", "docs/clients", "docs/kubernetes-installation"):
+    guides = ["README", "docs/quickstart", "docs/quickstart-rust", "docs/clients", "docs/kubernetes-installation"]
+    if (ROOT / "docs/download.md").is_file():
+        guides.append("docs/download")
+    for stem in guides:
         for language in ("", ".zh-CN"):
             path = Path(f"{stem}{language}.md")
             original = read(path)
             require(previous in original or old_python in original, f"{path} uses a different SDK baseline")
-            # The first beta predates the server image, even when viewed from a newer guide.
-            historical = ("predates the server image", "尚未提供服务镜像")
+            # Tagged trees predate the explicit marker for historical comparisons.
+            historical = ("<!-- historical-release -->", "predates the server image", "尚未提供服务镜像")
             updates[path] = "".join(
                 line if any(phrase in line for phrase in historical) else
                 re.sub(rf"(?<!\d)({re.escape(previous)}|{re.escape(old_python)})(?![0-9.]*\d)",

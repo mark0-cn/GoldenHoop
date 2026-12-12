@@ -64,10 +64,10 @@ def read_inputs(role, report):
 
 
 def seed(release, report, machine):
-    report["stage"] = "seed_6_4"
-    result = launch_wizard(MEDIA, [6, 4, SEED, 1, 1, NODES["peer"][0], machine, NODES["peer"][1], 1, 0],
+    report["stage"] = "seed_3_2"
+    result = launch_wizard(MEDIA, [3, 2, SEED, 1, 1, NODES["peer"][0], machine, NODES["peer"][1], 1, 0],
                            archive=release)
-    assert result.returncode == 0, f"6 -> 4 installer exited {result.returncode}"
+    assert result.returncode == 0, f"3 -> 2 installer exited {result.returncode}"
     _, installed = selected_state(SEED)
     assert installed["node"] == NODES["target"][0] and installed["worker_ready"]
     directory = K3S / "join-tokens"
@@ -87,7 +87,7 @@ def join(pack, report):
     join_file = PEER_STATE / "join.json"
     with join_file.open("xb") as file:
         file.write(bundle)
-    result = launch_wizard(MEDIA, [11, join_file, 1, 0], archive=MEDIA / "release.tar.gz")
+    result = launch_wizard(MEDIA, [3, 4, 1, join_file, 1, 0], archive=MEDIA / "release.tar.gz")
     secrets = [json.loads(bundle)[field].encode() for field in ("token", "management_key")]
     assert all(secret not in result.stdout + result.stderr for secret in secrets), "join secret leaked"
     if result.returncode:
@@ -185,9 +185,9 @@ def maintenance_probe(request):
     original_uid = original["metadata"]["uid"]
     assert original["spec"]["nodeName"] == nodes["peer"]["name"]
     release = MEDIA / "release.tar.gz"
-    cordon = launch_wizard(MEDIA, [6, 5, 7, request, 1, 0], archive=release)
+    cordon = launch_wizard(MEDIA, [5, 1, 7, request, 1, 0], archive=release)
     assert cordon.returncode == 0, "managed node cordon failed"
-    refused = launch_wizard(MEDIA, [6, 5, 8, request, 1, 0], archive=release)
+    refused = launch_wizard(MEDIA, [5, 1, 8, request, 1, 0], archive=release)
     assert refused.returncode != 0, "PDB-protected eviction unexpectedly succeeded"
     same = kube_json("get", "pod", original["metadata"]["name"], "-n", namespace)
     assert same["metadata"]["uid"] == original_uid and not same["metadata"].get("deletionTimestamp")
@@ -195,9 +195,9 @@ def maintenance_probe(request):
     assert journal["maintenance"]["state"] == "drain_incomplete"
     k("patch", "pdb", "probe", "-n", namespace, "--type=merge", "-p", '{"spec":{"minAvailable":0}}')
     budget(1)
-    drained = launch_wizard(MEDIA, [6, 5, 8, request, 1, 0], archive=release)
+    drained = launch_wizard(MEDIA, [5, 1, 8, request, 1, 0], archive=release)
     assert drained.returncode == 0, "PDB-permitted drain failed"
-    resumed = launch_wizard(MEDIA, [6, 5, 9, request, 1, 0], archive=release)
+    resumed = launch_wizard(MEDIA, [5, 1, 9, request, 1, 0], archive=release)
     assert resumed.returncode == 0, "managed node resume failed"
     live = kube_json("get", "node", nodes["peer"]["name"])
     assert live["metadata"]["uid"] == nodes["peer"]["uid"] and not live.get("spec", {}).get("unschedulable", False)
@@ -269,7 +269,7 @@ def main():
         request = sys.stdin.buffer.read(64).decode("ascii").strip()
         assert re.fullmatch(r"[0-9a-f]{32}", request), "invalid join request"
         nodes = wait_nodes()
-        result = launch_wizard(MEDIA, [8, 7, 6, request, 1, 0], archive=MEDIA / "release.tar.gz")
+        result = launch_wizard(MEDIA, [5, 1, 6, request, 1, 0], archive=MEDIA / "release.tar.gz")
         assert result.returncode == 0, "join confirmation or token revocation failed"
         directory = K3S / "join-tokens"
         data = json.loads((directory / (request + ".json")).read_bytes())
@@ -316,7 +316,7 @@ def main():
         else:
             raise AssertionError("peer witness namespace did not clean up")
         for action in (7, 8, 10):
-            result = launch_wizard(MEDIA, [6, 5, action, request, 1, 0], archive=MEDIA / "release.tar.gz")
+            result = launch_wizard(MEDIA, [5, 1, action, request, 1, 0], archive=MEDIA / "release.tar.gz")
             assert result.returncode == 0, f"retirement preparation step {action} failed"
         challenge = K3S / "join-tokens" / (request + ".retire.json")
         assert challenge.stat().st_mode & 0o777 == 0o600
@@ -342,7 +342,7 @@ def main():
             time.sleep(2)
         else:
             raise AssertionError("peer CRI retained sandboxes or containers")
-        result = launch_wizard(MEDIA, [10, path, receipt, 1, 0], archive=MEDIA / "release.tar.gz")
+        result = launch_wizard(MEDIA, [5, 2, path, receipt, 1, 0], archive=MEDIA / "release.tar.gz")
         assert result.returncode == 0, "local agent retirement failed"
         secrets = json.loads((PEER_STATE / "join.json").read_bytes())
         assert all(secrets[field].encode() not in result.stdout + result.stderr for field in ("token", "management_key"))
@@ -358,7 +358,7 @@ def main():
         path = K3S / "join-tokens" / (request + ".receipt")
         with path.open("xb") as file:
             file.write(receipt)
-        result = launch_wizard(MEDIA, [6, 5, 11, request, path, 1, 0], archive=MEDIA / "release.tar.gz")
+        result = launch_wizard(MEDIA, [5, 1, 11, request, path, 1, 0], archive=MEDIA / "release.tar.gz")
         assert result.returncode == 0, "controller retirement confirmation failed"
         journal = json.loads((K3S / "join-tokens" / (request + ".json")).read_bytes())
         assert journal["status"] == "retired" and not k("get", "node", NODES["peer"][0], "--ignore-not-found", "-o", "name")

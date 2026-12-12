@@ -1,10 +1,10 @@
 # Install GoldenHoop on one Linux host
 
-For the default container installation, see the [Docker Compose quickstart](quickstart.md#docker-compose).
-Use this guide to run the `local-gvisor` profile as a native systemd service on one
-Linux host. The API listens on loopback under `goldenhoop-api`; only the
-worker runs as root and accesses Docker. This setup uses SQLite metadata
-and local artifact storage.
+[简体中文](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/single-host-installation.zh-CN.md)
+
+For your first installation, choose **单机沙箱** in the [interactive installer](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/interactive-installation.md#single-host). For a temporary trusted demo, see the [Docker Compose quickstart](quickstart.md#docker-compose).
+
+Use this guide to run `local-gvisor` under systemd on a Linux host. The API listens on loopback as `goldenhoop-api`. The worker runs as root and accesses Docker. Metadata lives in SQLite and retained files stay on local storage. For an existing installation, [prepare an offline upgrade](single-host-upgrade.md).
 
 ## Prerequisites
 

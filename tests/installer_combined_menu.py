@@ -63,9 +63,13 @@ def menu(a):
     # The overlap fixture exercises the retained, prepared scope path.
     from release_installer import combined_menu_path
     route = combined_menu_path(entry.read_bytes())
-    keys = [4, archives[0], *route, config, a.context, a.namespace, scope, 1, 0]
+    current = entry.read_bytes().splitlines()[1] == b"# installer-menu-contract: 4"
+    keys = ["S" if current else 4, archives[0], *route, config, a.context, a.namespace, scope, 1, 0]
     assert all("\n" not in str(k) for k in keys)
-    subprocess.run(["sudo", "-n", "bash", str(entry)], input="".join(f"{k}\n" for k in keys),
+    command = ["sudo", "-n", "bash", str(entry)]
+    if current:
+        command.append("--menu-v4")
+    subprocess.run(command, input="".join(f"{k}\n" for k in keys),
                    text=True, check=True, timeout=500)
     after = set(sudo("bash", "-ec", "for f in /var/lib/goldenhoop-installer/cluster-plans/plan.????????/cluster/receipt.json; do test -f \"$f\" && echo \"$f\"; done").splitlines())
     assert len(after - before) == 1

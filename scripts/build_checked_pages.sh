@@ -19,19 +19,12 @@ git fetch --no-tags --depth=1 origin "refs/tags/$RELEASE_TAG"
 test "$(git rev-parse FETCH_HEAD)" = "$revision"
 git worktree add --detach "$release_dir/source" "$revision"
 unset GH_TOKEN
-# Use the reviewed builder from main for both editions. Older release trees
-# have SDK examples pinned to an even earlier tag. Re-pin only the examples.
-GOLDENHOOP_GUIDE_ROOT="$release_dir/source" "$python" -B - <<'PY'
-import os, sys
-from pathlib import Path
-sys.path.insert(0, "scripts")
-import release_version
-release_version.ROOT = Path(os.environ["GOLDENHOOP_GUIDE_ROOT"])
-for path, content in release_version.guide_edits(os.environ["RELEASE_TAG"][1:]).items():
-    release_version.write(path, content)
-PY
+# Only the reviewed builder on main processes tagged Markdown.
+"$python" -B scripts/pages_editions.py prepare "$release_dir/source" "$RELEASE_TAG"
 GOLDENHOOP_GUIDE_EDITION="$RELEASE_TAG" GOLDENHOOP_GUIDE_ROOT="$release_dir/source" \
     "$python" -B scripts/build_pages.py --output _site "$@"
 GOLDENHOOP_GUIDE_EDITION=main "$python" -B scripts/build_pages.py --output _site/dev "$@"
 GOLDENHOOP_GUIDE_ROOT="$release_dir/source" "$python" -B tests/test_pages.py _site
 "$python" -B tests/test_pages.py _site/dev
+"$python" -B scripts/pages_editions.py archive _site "$RELEASE_TAG" --fetch
+"$python" -B tests/test_pages.py _site --editions

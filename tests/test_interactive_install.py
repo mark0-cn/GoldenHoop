@@ -948,7 +948,115 @@ class InstallerEntry(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("未知本机组合".encode(), result.stderr)
 
-    def routed(self, keys, *, env=None):
+    @unittest.skipUnless(BASH, "requires Bash")
+    def test_task_menu_distinguishes_fresh_and_existing_hosts_without_reading_secrets(self):
+        source = self.entry.read_text(encoding="utf-8")
+        for fmt, path in (("/var/lib/goldenhoop-installer", "installed"), ("/etc/goldenhoop-desktop", "desktop"),
+                          ("/usr/local/bin/goldenhoop-desktop", "launcher")):
+            source = source.replace(fmt, path)
+        self.entry.write_text(source, encoding="utf-8", newline="\n")
+
+        def menu(keys):
+            result = subprocess.run([BASH, self.entry, "--menu-v4"], input=keys, cwd=self.root,
+                                    capture_output=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(b"private-token", result.stdout + result.stderr)
+            return result.stdout.decode()
+
+        first = menu(b"3\n0\n4\n0\n5\n0\n0\n")
+        self.assertIn("1 单机沙箱", first)
+        self.assertIn("2 可休眠桌面", first)
+        self.assertIn("安装 K3s 和 GoldenHoop", first)
+        self.assertIn("多台服务器", first)
+        self.assertIn("两套独立服务", first)
+        self.assertNotIn("移除组件", first)
+        self.assertNotIn("14 灾备管理", first)
+        # The real release sequence retires the dual-runtime desktop, then
+        # installs Docker alongside a prepared cluster on the very same host.
+        desktop = self.root / "desktop"
+        desktop.mkdir()
+        (desktop / "install.json").write_text("{}")
+        (desktop / "retiring").write_text("private-token")
+        launcher = self.root / "launcher"
+        launcher.touch()
+        self.assertIn("管理中心", menu(b"0\n"))
+        launcher.unlink()
+        retired = menu(b"5\n3\n2\n0\n0\n")
+        self.assertIn("旧桌面已卸载", retired)
+        self.assertIn("选择安装范围", retired)
+        self.assertNotIn("使用「服务状态与日志」", retired)
+        record = self.root / "installed/docker/receipt"
+        record.parent.mkdir(parents=True)
+        record.write_text("private-token", encoding="utf-8")
+        existing = menu(b"1\n9\n1\n0\n0\n")
+        self.assertIn("管理中心", existing)
+        self.assertIn("单机沙箱", existing)
+        self.assertIn("127.0.0.1:18080/console/", existing)
+        self.assertIn("ssh -N -L 127.0.0.1:18080:127.0.0.1:18080", existing)
+        self.assertNotIn("127.0.0.1:17892/desktop/", existing)
+        self.assertEqual(record.read_bytes(), b"private-token")
+
+    @unittest.skipUnless(BASH and sys.platform == "linux", "requires a Linux pseudo-terminal")
+    def test_terminal_is_task_first_and_accepts_arrows_without_user_flags(self):
+        import pty
+        import select
+        import time
+
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        proc = subprocess.Popen([BASH, self.entry], cwd=self.root, env={**os.environ, "TERM": "xterm"},
+                                stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+        seen = bytearray()
+
+        def expect(text):
+            marker = text.encode()
+            deadline = time.monotonic() + 8
+            while marker not in seen:
+                self.assertIsNone(proc.poll(), seen)
+                self.assertGreater(deadline, time.monotonic(), seen)
+                if select.select([master], [], [], 0.2)[0]:
+                    seen.extend(os.read(master, 8192))
+            del seen[:seen.index(marker) + len(marker)]
+
+        try:
+            expect("› 1 单机沙箱")
+            # Unrecognised digits cannot accept the default when Enter follows.
+            os.write(master, b"8\n")
+            expect("无效按键")
+            expect("› 1 单机沙箱")
+            os.write(master, b"\x1b[B\x1b[B\n")
+            expect("你有 Kubernetes 集群吗")
+            expect("› 1 在这台服务器")
+            os.write(master, b"0\n")
+            expect("› 1 单机沙箱")
+            os.write(master, b"0\n")
+            self.assertEqual(proc.wait(timeout=5), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    @unittest.skipUnless(BASH and sys.platform == "linux", "Linux air-gap source selection")
+    def test_v4_offline_source_matches_the_actual_installer_before_showing_ready(self):
+        data = self.root / self.name
+        data.write_bytes(self.content)
+        inputs = {self.name: data, self.entry.name: self.entry}
+        create_offline(self.archive, inputs, {**self.pins, self.entry.name: hashlib.sha256(self.entry.read_bytes()).hexdigest()})
+        command = [BASH, self.entry, "--menu-v4"]
+        keys = f"s\n{self.archive}\ns\n2\n0\n".encode()
+        accepted = subprocess.run(command, input=keys, capture_output=True, timeout=15)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertIn("版本和清单已匹配", accepted.stdout.decode())
+        self.assertIn("安装来源  离线包", accepted.stdout.decode())
+        self.assertEqual(accepted.stdout.decode().count("安装来源  在线下载"), 2)
+        self.entry.write_bytes(self.entry.read_bytes() + b"# another build\n")
+        refused = subprocess.run(command, input=keys, capture_output=True, timeout=15)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("清单与当前向导版本不匹配", refused.stderr.decode())
+        self.assertNotIn("安装来源  离线包", refused.stdout.decode())
+
+    def routed(self, keys, *, env=None, current=False):
         """Drive the rendered menu, replacing host dependencies with recording doubles."""
         rendered = self.entry.read_text(encoding="utf-8")
         functions, main = rendered.split("\ncase $# in\n", 1)
@@ -963,6 +1071,7 @@ desktop_check() { :; }
 need() { echo "NEED:$1"; }
 docker_check() { :; }
 fetch_assets() {
+    scratch="$PWD/inputs"
     echo "FETCH:$*"
     if [[ -z $offline ]]; then echo SOURCE:online
     elif [[ $offline -ef "$PWD/offline.tar.gz" ]]; then echo SOURCE:offline
@@ -997,9 +1106,27 @@ ask() { echo "ASK:$1" >&2; IFS= read -r REPLY || exit 0; [[ $REPLY != TEST_CONFI
         driver.write_bytes((functions + "\n" + fixture + "\ncase $# in\n" + main).encode())
         (self.root / "config").touch()
         # Preserve Unix menu newlines on Windows instead of feeding CR to read.
-        run = subprocess.run([BASH, str(driver)], cwd=self.root, env={**os.environ, **(env or {})}, input="".join(f"{k}\n" for k in keys).encode(),
+        cmd = [BASH, str(driver), "--menu-v4" if current else "--menu-v3"]
+        run = subprocess.run(cmd, cwd=self.root, env={**os.environ, **(env or {})}, input="".join(f"{k}\n" for k in keys).encode(),
                              capture_output=True, timeout=15)
         return subprocess.CompletedProcess(run.args, run.returncode, run.stdout.decode(), run.stderr.decode())
+
+    @unittest.skipUnless(BASH, "requires Bash")
+    def test_task_menu_cluster_choices_and_approved_pair_reach_the_same_backends(self):
+        for keys, expected in [([3, 1], "k3s:none"), ([3, 3], "existing:none"),
+                               ([4, 1, 1], "k3s:docker"), ([4, 4, 3], "existing:commands")]:
+            result = self.routed([*keys, 0], current=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("ONLINE-CLUSTER:" + expected, result.stdout)
+        route = release_installer.combined_menu_path(ENTRY)
+        keys = [*route, "TEST_CONFIG", "context", "namespace", ""]
+        for approved in (0, 1):
+            result = self.routed([*keys, approved, 0], current=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr.count("确认执行以上计划"), 1)
+            self.assertIn("--plan-only", result.stdout)
+            self.assertEqual("INSTALL:docker isolated" in result.stdout, bool(approved))
+            self.assertEqual("--confirm-plan" in result.stdout, bool(approved))
 
     @unittest.skipUnless(BASH, "requires Bash")
     def test_management_shortcut_and_legacy_route_discover_without_changing_files(self):

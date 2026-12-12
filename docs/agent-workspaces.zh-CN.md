@@ -2,13 +2,17 @@
 
 [English](agent-workspaces.md)
 
-以下入口要求服务、CLI、Agent 和 SDK 都来自包含这些功能的同一版本。先按[接入指南](clients.zh-CN.md)配置 `GOLDENHOOP_ENDPOINT` 和 `GOLDENHOOP_API_TOKEN`。本机 Docker 指执行主机，Windows 可以作为客户端。
+先在[客户端设置服务地址和令牌](clients.zh-CN.md)。想让助手直接操作沙箱，先[连接 MCP](#接入-mcp)。要写自己的应用，可以跳到 [TypeScript 示例](#typescript)。要给沙箱预装工具，在运行 Docker 的 Linux 服务器上[准备模板](#准备环境模板)。
+
+请按服务版本选择 CLI 和 SDK。下文的“客户端”指运行应用的电脑，可以是 Windows。构建镜像和调整桌面联网权限要在服务器上操作。
 
 ## 接入 MCP
 
-安装向导第 12 项使用 Kubernetes 归档中静态链接的 `bin/goldenhoop`。在 Ubuntu 22.04 上单独安装 CLI 时也请取这个文件。单机原生服务包要求 glibc 2.38 及以上。
+在安装向导的 **管理中心 → 配置 Agent 工具** 里，可以生成配置、测试连接、给指定沙箱发放 24 小时有效的密钥，或查看当前用户的 MCP 客户端。首次安装时也可以走 **自定义安装 → Agent 工具**。
 
-在客户端安装同版 `goldenhoop`，让 MCP 客户端进程继承令牌。运行以下命令，第一条输出可导入的配置，第二条访问当前 API 并列出工具。
+向导使用 Kubernetes 安装包里的 `bin/goldenhoop`。它是静态链接的，Ubuntu 22.04 也可以单独使用。原生单机服务包需要 glibc 2.38 或更高版本。
+
+在运行 AI 助手的电脑上安装与服务器版本一致的 `goldenhoop`。在设置了服务地址和令牌的终端执行以下命令，启动助手时也要让它能读取这两个环境变量。
 
 ```bash
 goldenhoop mcp --config
@@ -16,13 +20,13 @@ goldenhoop mcp --check
 goldenhoop mcp --clients
 ```
 
-`goldenhoop mcp` 使用标准输入输出。每个客户端启动一个进程。客户端列表只显示当前操作系统用户在本机登记的连接。安装向导 **12 → 1 至 4** 也提供这些入口和限时密钥。通过 sudo 运行时，列表属于 root。限定到已有沙箱的密钥适合文件与执行工具。创建新沙箱需要覆盖整个实例的相应权限。
+将第一条命令输出的配置导入助手。第二条命令应列出工具。每个客户端通过标准输入输出和一个 `goldenhoop mcp` 进程通信。第三条命令只列出本机当前用户登记的连接。用 sudo 启动向导时，看到的是 root 的连接。密钥只允许访问一个已有沙箱时，助手可以在该沙箱内执行获准的操作。要创建新沙箱，需要整个实例的相应权限。
 
-先调用 `profiles`，再按需调用 `sandbox_create`、`sandbox_exec`、`file_write`、`file_read` 和 `sandbox_destroy`。每次新操作分配独立的 `key`，请求结果不明时用相同参数和原键重试。桌面工具使用固定的 `workspace_id`。
+先让助手调用 `profiles` 查看可用环境，再按需调用 `sandbox_create`、`sandbox_exec`、`file_write`、`file_read` 和 `sandbox_destroy`。每次新操作分配独立的 `key`，没有收到结果时，用相同的参数和请求键重试。桌面工具使用固定的 `workspace_id`。
 
 ## 准备环境模板
 
-在 Linux Docker 执行主机运行向导 **12 → 5**，或执行以下命令。模板使用 `local-gvisor`，镜像必须已在目标 Docker 引擎中。构建会运行模板自检。
+在运行 Docker 的 Linux 服务器上，选 **配置 Agent 工具 → 在线构建官方环境模板**，或执行下面的命令。前两条会列出模板、构建并检查 Python 环境。第三条把镜像导出到 `python.tar`，供另一台服务器离线导入。使用模板前，确认该服务器的 `local-gvisor` 可用，且镜像已在本地。
 
 ```bash
 goldenhoop catalog list
@@ -30,27 +34,31 @@ goldenhoop catalog build python
 goldenhoop catalog export python python.tar
 ```
 
-可选模板有 `python`、`nodejs`、`rust`、`browser`、`office`、`ai-coding`、`data-analysis` 和 `vscode`。浏览器模板可在 Playwright 启动参数中指定 `executable_path="/usr/bin/chromium"`。可休眠的 `desktop` 由安装向导 **1** 单独部署。
+可选模板有 `python`、`nodejs`、`rust`、`browser`、`office`、`ai-coding`、`data-analysis` 和 `vscode`。浏览器模板可在 Playwright 启动参数中指定 `executable_path="/usr/bin/chromium"`。可休眠的 `desktop` 由向导的 **可休眠桌面** 单独部署。
 
-在离线主机选择 **12 → 6**，用可信渠道取得导出时打印的归档 SHA-256 和完整镜像 ID。也可以运行 `goldenhoop catalog import python python.tar "$ARCHIVE_SHA256" "$IMAGE_ID"`。使用 `goldenhoop catalog build python --context ./custom` 从自有 Dockerfile 构建，会更新本机同名标签。需要固定内容时用构建输出的镜像 ID。
+在离线主机上选 **配置 Agent 工具 → 导入离线模板归档**，用可信渠道取得导出时打印的归档 SHA-256 和完整镜像 ID。也可以运行 `goldenhoop catalog import python python.tar "$ARCHIVE_SHA256" "$IMAGE_ID"`。使用 `goldenhoop catalog build python --context ./custom` 从自有 Dockerfile 构建，会更新本机同名标签。需要固定内容时用构建输出的镜像 ID。
 
 在控制台“镜像与模板”选择环境，或在应用中用 Python 的 `CreateSandbox.from_template("python")`、Rust 的 `goldenhoop_client::environment("python")?`、TypeScript 的 `environment("python")` 创建请求。
 
 ## 桌面联网和浏览器
 
-桌面默认离线。在本机向导 **12 → 7** 输入活动工作区 ID，选择完全离线、指定域名、指定内网服务或代理。每个目标填写一个精确的 `域名=IPv4:端口`，私网模式只接受 RFC 1918 地址。代理使用 CONNECT，HTTPS 代理还需要证书域名。授权会替换该工作区原有目标，恢复桌面后需要重新授权。
+桌面默认离线。在桌面服务器上打开 **配置 Agent 工具 → 调整桌面联网授权**，输入活动工作区 ID，选择完全离线、指定域名、指定内网服务或代理。每个目标填写一个精确的 `域名=IPv4:端口`，私网模式只接受 RFC 1918 地址。代理使用 CONNECT，HTTPS 代理还需要证书域名。授权会替换该工作区原有目标，恢复桌面后需要重新授权。
+
+例如，先让桌面处于运行状态。在服务器上把 `WORKSPACE` 设为它的工作区 ID，把下方域名、地址和端口换成你获准访问的服务。
 
 ```bash
 sudo goldenhoop-desktop network "$WORKSPACE" --allow "reports.internal=10.20.0.5:443" --private
-sudo goldenhoop-desktop network "$WORKSPACE" --offline
 ```
 
-上面第二条撤销授权。Worker 每秒重新读取授权文件，日志中的 `desktop_egress` 记录目标和连接结果。Chromium、Firefox 使用虚机内的 SOCKS5 代理，其他应用需显式配置 `socks5h://127.0.0.1:1080`。宿主机按名称匹配后连接固定 IP 和端口。该授权允许 TCP 字节流，同 IP 的站点和 URL 路径需要由上游代理进一步约束。
+后台服务（worker）每秒重新读取授权文件，日志中的 `desktop_egress` 记录目标和连接结果。Chromium、Firefox 使用虚机内的 SOCKS5 代理，其他应用需显式配置 `socks5h://127.0.0.1:1080`。宿主机按名称匹配后连接固定 IP 和端口。该授权允许 TCP 字节流，同 IP 的站点和 URL 路径需要由上游代理进一步约束。
+
+在运行脚本的电脑上设置 `GOLDENHOOP_ENDPOINT`、`GOLDENHOOP_API_TOKEN` 和 `WORKSPACE`，使用相同的工作区 ID。把示例网址和页面元素换成你刚授权的站点。
 
 ```python
+import os
 from goldenhoop import Desktop
 
-with Desktop.connect(workspace_id, auto_resume=True) as desktop:
+with Desktop.connect(os.environ["WORKSPACE"]) as desktop:
     browser = desktop.browser()
     browser.goto("https://reports.internal/")
     browser.fill("#query", "sales")
@@ -59,42 +67,76 @@ with Desktop.connect(workspace_id, auto_resume=True) as desktop:
     browser.screenshot("report.png")
 ```
 
-例子假设目标已为当前代次授权且网页具有对应元素。Rust 的 `desktop.browser()` 和 TypeScript 的 `desktop.browser()` 提供相同的异步操作。选择器必须唯一。通过 `snapshot()` 获取页面摘要。CDP 只在虚机内通信。
+看到查询结果并确认 `report.png` 已保存后，在服务器上运行下面的命令，关闭桌面联网。
 
-## 预览、回放和分叉
+```bash
+sudo goldenhoop-desktop network "$WORKSPACE" --offline
+```
 
-- 在本机 Docker 沙箱内启动一个服务。控制台选择“服务预览”，或运行 `goldenhoop preview "$SANDBOX"` 查看工作负载用户监听的端口。执行 `goldenhoop preview "$SANDBOX" --port 5173 --seconds 600` 后，在同一台客户端的 Edge 或 Chrome 打开输出的随机 localhost 地址。支持 HTTP 和 WebSocket。按 Ctrl+C 撤销。沙箱终止、权限失效或链接过期会关闭通道。
-- 连接桌面后点击“开始录像”。点击“遮挡画面”可暂时录制黑屏。停止后可在时间轴上跳转、保存 WebM 和事件 JSON 或删除。每段上限约 10 分钟或 128 MiB。回放保留在当前页面 15 分钟，关闭页面即清除。下载的文件由用户管理。“任务时间轴”读取实例审计记录，需要审计权限。
-- 对已就绪的根文件系统快照执行 `goldenhoop fork "$SNAPSHOT" --count 3 --key experiment-17`。每个分支独立启动，有效期 600 秒。中断后保留原键重试，逐个检查分支 ID 和失败信息。用 `goldenhoop delete ID` 回收无需保留的分支。三个 SDK 的 `client.fork(snapshot, target, key)` 每次返回一个运行中的分支。内存快照仍只允许一次接续。
+Rust 的 `desktop.browser()` 和 TypeScript 的 `desktop.browser()` 提供相同的异步操作。选择器必须唯一。通过 `snapshot()` 获取页面摘要。CDP 只在虚机内通信。
+
+<a name="预览回放和分叉"></a>
+<a name="preview"></a>
+
+## 在自己的电脑上预览沙箱里的网页
+
+先在本机 Docker 沙箱里启动网页服务。打开控制台的 **服务预览**，或在自己的电脑上运行 `goldenhoop preview "$SANDBOX"`。将 `SANDBOX` 设为对应的沙箱 ID，命令会列出沙箱用户正在监听的端口。
+
+假设服务在 5173 端口运行，执行 `goldenhoop preview "$SANDBOX" --port 5173 --seconds 600`。在同一台电脑上，用 Edge 或 Chrome 打开命令返回的临时地址。预览支持 HTTP 和 WebSocket。按 Ctrl+C 可提前结束。沙箱终止、权限失效或链接到期时，预览也会结束。
+
+要录下操作过程，请看[桌面录像和回放](desktop.zh-CN.md#replay)。控制台的「任务时间轴」显示审计记录，需要相应权限。
+
+<a name="fork"></a>
+
+## 从一份快照启动多组试验
+
+把 `SNAPSHOT` 设为[已就绪的根磁盘快照](public-snapshot-api.zh-CN.md) ID，执行 `goldenhoop fork "$SNAPSHOT" --count 3 --key experiment-17`。这会启动三个独立沙箱，每个有效期 600 秒。为每组新试验换一个请求键。同一组中途断线时，沿用原来的键重试。
+
+逐个检查返回的沙箱 ID 和错误信息。试验完成后，用 `goldenhoop delete ID` 逐个释放沙箱。Python、Rust 和 TypeScript 都可以用 `client.fork(snapshot, target, key)` 每次启动一个副本。要保留正在运行的进程，请改用[只能恢复一次的内存快照](public-snapshot-restoration.zh-CN.md)。
 
 ## TypeScript
 
-在源码的 `sdk/typescript` 目录用 Node.js 22 或更高版本运行 `npm ci`、`npm test`、`npm pack`。在应用目录用 `npm install` 安装生成的 tgz。
+在运行应用的电脑上准备 Node.js 22 或更高版本。使用[对应版本的 SDK 安装包](download.zh-CN.md#assets)。如果你用的是源码，在 `sdk/typescript` 目录依次运行 `npm ci`、`npm test` 和 `npm pack`。进入你的应用目录，用 `npm install /path/to/client.tgz` 安装，把路径换成实际文件名。
 
-```ts
-import { Client, environment } from "@goldenhoop/client";
+按[接入指南](clients.zh-CN.md)设置 `GOLDENHOOP_ENDPOINT`、`GOLDENHOOP_API_TOKEN`、`GOLDENHOOP_PROFILE` 和 `GOLDENHOOP_IMAGE`。选一个带 `/bin/cat` 的镜像。把下面的代码保存为 `hello.mjs`。这段 TypeScript 示例只用了标准 JavaScript 语法，可以直接运行 `node hello.mjs`。
+
+```typescript
+import { strict as assert } from "node:assert";
 import { randomUUID } from "node:crypto";
+import { Client } from "@goldenhoop/client";
 
-const client = new Client(process.env.GOLDENHOOP_ENDPOINT!, process.env.GOLDENHOOP_API_TOKEN!);
-const box = await client.create(environment("python"), randomUUID());
+const { GOLDENHOOP_ENDPOINT: endpoint, GOLDENHOOP_API_TOKEN: token,
+  GOLDENHOOP_PROFILE: profile, GOLDENHOOP_IMAGE: image } = process.env;
+assert.ok(endpoint && token && profile && image, "Check the four GoldenHoop variables");
+const client = new Client(endpoint, token);
+const box = await client.create({ profile, image, ttl_seconds: 300 }, randomUUID());
 try {
-  const result = await client.run(box.id, {argv:["python3","--version"]});
-  if (result.execution.state !== "succeeded") throw Error("Python failed");
-  console.log(result.stdout.toString());
+  const message = Buffer.from("Hello from GoldenHoop\n");
+  await client.writeFile(box.id, "hello.txt", message);
+  const result = await client.run(box.id, { argv: ["/bin/cat", "/workspace/hello.txt"] });
+  assert.equal(result.execution.state, "succeeded");
+  assert.deepEqual(result.stdout, message);
+  assert.deepEqual(await client.readFile(box.id, "hello.txt"), message);
+  process.stdout.write(result.stdout);
 } finally {
-  await client.terminate(box.id, randomUUID());
+  const final = await client.terminate(box.id, randomUUID());
+  assert.equal(final.state, "terminated");
+  assert.equal(final.cleanup, "complete");
+  console.log("Sandbox cleanup: complete");
 }
 ```
 
+正常情况下会依次看到 `Hello from GoldenHoop` 和 `Sandbox cleanup: complete`。如果执行中断，先根据保存的 ID 查找记录。
+
 ## 断线后继续观察命令
 
-每次提交前保存幂等键。命令结果不确定时，使用原参数和原键重试。Python 的
+每次提交前保存请求键（幂等键）。没有收到结果时，用相同的参数和键重试。Python 的
 `UncertainRequest.idempotency_key`、Rust 的 `Error::UncertainRequest(key)` 和
 TypeScript 的 `UncertainRequest.idempotencyKey` 都能取回原键。
 
 服务已受理命令后，保存执行 ID。连接中断时，SDK 会从最后确认的序号读取后续事件。
 如果仍然失败，用异常中的执行 ID 重新读取完整输出。等待超时仅结束本次等待。
-要停止远端命令，请调用 `cancel`，再确认终态和 `cleanup=complete`。
+要停止服务器上的命令，请调用 `cancel`，再检查命令是否已经结束、`cleanup` 是否显示 `complete`。
 
 | SDK | 恢复观察 | 等待超时 |
 | --- | --- | --- |
@@ -102,8 +144,7 @@ TypeScript 的 `UncertainRequest.idempotencyKey` 都能取回原键。
 | Rust | `client.observe(sandbox_id, execution_id, Duration::from_secs(60), 4 * 1024 * 1024).await` | `Error::Timeout(id)` |
 | TypeScript | `await client.observe(sandboxId, executionId, 60000)` | `WaitTimeout.identity` |
 
-新桌面的空闲休眠范围为 30 至 1080 秒。默认总时限 1200 秒，为启动和快照各留出 60 秒。
-查看器连接、前台任务和新的输入会重置空闲计时。查看[接口索引](api-reference.zh-CN.md)。
+桌面的空闲时间和自动休眠设置见[休眠与恢复](desktop.zh-CN.md#resume)。更多调用方式见[接口索引](api-reference.zh-CN.md)。
 
 ## 批量评测
 

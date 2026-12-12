@@ -1,13 +1,53 @@
 # GoldenHoop examples
 
-[简体中文](examples.zh-CN.md) · [Documentation](README.md)
+[简体中文](examples.zh-CN.md) · [First steps](getting-started.md)
 
-| If you want to … | Example |
+| Goal | Example |
 | --- | --- |
-| Give an agent a temporary workspace | Use the [Python SDK](quickstart.md#3-create-and-use-a-sandbox) or [Rust SDK](quickstart-rust.md) to work with a file, run a command, and verify sandbox cleanup. |
-| Run a sandbox from a shell script | [Try the CLI](quickstart.md#4-try-the-cli-optional) against the local demo. |
-| Keep a file after deleting a sandbox | [Save a task’s score](artifacts.md#public-contract-and-clients), delete its sandbox, then download the original result. |
-| Run several Python snippets that share variables | [Start a Python code context](clients.md#python-code-contexts). Use an available profile with that language configured. |
+| Run a command in a temporary workspace and get the file back | [Browser](getting-started.md#first-sandbox) · [Python](quickstart.md#3-create-and-use-a-sandbox) · [Rust](quickstart-rust.md) · [TypeScript](agent-workspaces.md#typescript) · [CLI](clients.md#cli) |
+| Share variables between Python snippets | [Open a Python code context](clients.md#python-code-contexts) |
+| Download a score after a task ends | [Keep a result outside the sandbox](artifacts.md#public-contract-and-clients) |
+| Start several experiments from the same environment | [Take a snapshot](public-snapshot-api.md) · [Create independent sandboxes](agent-workspaces.md#fork) |
+| Open a web app running in a sandbox | [Preview a service](agent-workspaces.md#preview) |
+| Give an AI assistant tools and compare prompts | [Connect MCP](agent-workspaces.md#connect-an-mcp-client) · [Evaluate agents](agent-workspaces.md#evaluate-agents) |
+| Pick up a document on another computer | [Resume in a browser](desktop.md#resume) or [control the desktop with Python](#desktop-code) |
 
-Start with the [Quick Start](quickstart.md) if you do not have a service
-yet. For optional features, check [what your runtime offers](runtime-capabilities.md).
+<a name="network"></a>
+
+## Let a sandbox reach a website
+
+Sandboxes start offline. To open an app inside a sandbox from your computer, use [service preview](agent-workspaces.md#preview). To let the sandbox reach an external service, follow these steps.
+
+1. Ask the administrator to configure the network controller and allowed destinations. Run `goldenhoop profiles` on the client and look for `network_policy` on the selected profile.
+2. Read the current rules and `revision` with `GET /v1/sandboxes/{id}/network-policy`. Confirm the destination name or address and port with the administrator.
+3. Follow the [network policy example](network-policy.md#api-and-clients). Send `PUT` to the same URL with the current revision and new rules. Keep the operation ID. Once it succeeds, try the destination from inside the sandbox.
+
+For `unsupported_capability`, have the administrator verify the controller and create a new sandbox with the capability. Desktops use [separate network settings](agent-workspaces.md#network-and-browser-control).
+
+<a name="desktop-code"></a>
+
+## Continue work on a cloud desktop
+
+[Configure the desktop service URL and token](clients.md#connect) and install a Python SDK with `Desktop` support. Set a unique ID for this creation request in the same terminal. Keep it in case you need to retry after a disconnect.
+
+```bash
+export WORKSPACE_KEY=$(python -c "import uuid; print(uuid.uuid4())")
+```
+
+Save the following as `desktop_demo.py` and run `python desktop_demo.py`. It opens a text editor, types two lines, saves a screenshot on your computer and hibernates the desktop. Save the workspace ID printed in your terminal.
+
+```python
+import os
+from goldenhoop import Desktop
+
+with Desktop.create(key=os.environ["WORKSPACE_KEY"], size="1280x720", idle_seconds=300) as desktop:
+    print(desktop.workspace_id)
+    desktop.launch("mousepad")
+    desktop.type("first line\nsecond line")
+    desktop.screenshot("editor.png", region=(0, 0, 600, 400))
+    desktop.hibernate()
+```
+
+Check `editor.png` in the current directory. Next time use `Desktop.connect(workspace_id, auto_resume=True)` or select the saved workspace in the [desktop list](desktop.md#resume). Rust provides `Desktop::create_with_options` and `Desktop::connect_or_resume`.
+
+The example also requests hibernation after five idle minutes. If it stops early, a connected viewer or active foreground work can interrupt that countdown. The normal runtime limit still applies. After the test, save any files you need and delete the unused hibernation snapshot from the desktop list.

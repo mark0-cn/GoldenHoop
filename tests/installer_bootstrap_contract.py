@@ -33,9 +33,20 @@ def output(*args, **kw):
     return run(*args, **kw).stdout.decode().strip()
 
 
+def install_keys(keys):
+    # An existing local record opens the management center first. Drive the
+    # same Add installation choice a returning administrator uses.
+    installed = any((ROOT / name).is_file() for name in (
+        "docker/receipt", "k3s/owner.json", "k3s-agent/owner.json")) or any(ROOT.glob("cluster-*/installed.json"))
+    if installed and keys[0] in (1, 3, 4):
+        return [9, 1, *keys]
+    return keys
+
+
 def menu(assets, keys):
+    keys = install_keys(keys)
     assert all("\n" not in str(x) for x in keys)
-    result = subprocess.run(["bash", assets / "goldenhoop-install.sh", "--cached-release", assets],
+    result = subprocess.run(["bash", assets / "goldenhoop-install.sh", "--menu-v4", "--cached-release", assets],
                             input="".join(f"{x}\n" for x in keys).encode(), timeout=1350)
     assert result.returncode == 0, "installer did not complete the selected menu"
 
@@ -155,9 +166,9 @@ def interrupt_docker_reload(assets):
         file.write(f"[Service]\nExecReload=\nExecReload=/bin/sh -c 'touch {marker}; sleep 8'\n")
     try:
         run("systemctl", "daemon-reload")
-        proc = subprocess.Popen(["bash", assets / "goldenhoop-install.sh", "--cached-release", assets],
+        proc = subprocess.Popen(["bash", assets / "goldenhoop-install.sh", "--menu-v4", "--cached-release", assets],
                                 stdin=subprocess.PIPE, start_new_session=True)
-        proc.stdin.write(b"2\n1\n0\n")
+        proc.stdin.write(b"1\n1\n0\n")
         proc.stdin.close()
         until = time.monotonic() + 800
         while not marker.is_file() and proc.poll() is None and time.monotonic() < until:
@@ -204,15 +215,15 @@ def docker_contract(assets):
     if version == "22.04":
         assert before.startswith("systemd 249 ") and "需要 systemd 254+" in status
     cold_docker()
-    assert "2 普通沙箱：确认后可自动补齐" in output("bash", assets / "goldenhoop-install.sh", "--check")
+    assert "单机沙箱：确认后可自动补齐" in output("bash", assets / "goldenhoop-install.sh", "--check")
     assert not ROOT.exists()
-    menu(assets, [2, 0, 0])
+    menu(assets, [1, 0, 0])
     assert not shutil.which("docker"), "cancel started installation"
     try:
         pid_before_reload = interrupt_docker_reload(assets)
-        menu(assets, [2, 1, 0])
+        menu(assets, [1, 1, 0])
         assert output("docker", "compose", "version")
-        assert "2 普通沙箱：可用" in output("bash", assets / "goldenhoop-install.sh", "--check")
+        assert "单机沙箱：可用" in output("bash", assets / "goldenhoop-install.sh", "--check")
         daemon = output("systemctl", "show", "docker.service", "-p", "MainPID", "--value")
         assert daemon == pid_before_reload and not (ROOT / "docker-runsc-pending.json").exists()
         receipt = json.loads((ROOT / "docker/receipt").read_bytes())
@@ -229,7 +240,7 @@ def docker_contract(assets):
             return ident[0]
 
         def restart():
-            menu(assets, [2, 1, 0])
+            menu(assets, [1, 1, 0])
             assert output("systemctl", "show", "docker.service", "-p", "MainPID", "--value") == daemon
             assert hashlib.sha256((ROOT / "docker/.env").read_bytes()).hexdigest() == credentials
             again = json.loads(compose("exec", "-T", "api", "goldenhoop", "doctor", "--limit", "1"))["health"]
@@ -238,21 +249,21 @@ def docker_contract(assets):
         sandbox, ident = workload(docker_cli, live, restart, "local-gvisor", image, pids=128)
         assert not output("docker", "ps", "-aq", "--filter", f"label=dev.goldenhoop.sandbox={sandbox}")
         # Rehearse the configuration exchange without admitting a new writer.
-        menu(assets, [8, 8, 1, 1, 0])
+        menu(assets, [6, 1, 1, 1, 0])
         backup, = (ROOT / "docker-backups").iterdir()
         assert json.loads((backup / "manifest.json").read_bytes())["installation"] == health["installation_id"]
-        menu(assets, [8, 8, 2, backup.name, 0])
-        menu(assets, [8, 8, 3, backup.name, 1, 0])
+        menu(assets, [6, 1, 2, backup.name, 0])
+        menu(assets, [6, 1, 3, backup.name, 1, 0])
         candidate, = (ROOT / "docker-candidates").iterdir()
         assert (candidate / "prepared.json").is_file()
         proof = json.loads((candidate / "upgrade.json").read_bytes())
         assert proof["installation"] == health["installation_id"]
         assert proof["backup_sha256"] == proof["source_sha256"]
-        menu(assets, [8, 8, 7, candidate.name, 1, 0])
+        menu(assets, [6, 1, 7, candidate.name, 1, 0])
         assert json.loads((ROOT / "docker/receipt").read_bytes())["volume_set"] == candidate.name
-        menu(assets, [8, 8, 8, candidate.name, 1, 0])
+        menu(assets, [6, 1, 8, candidate.name, 1, 0])
         assert "volume_set" not in json.loads((ROOT / "docker/receipt").read_bytes())
-        menu(assets, [8, 8, 6, candidate.name, 1, 0])
+        menu(assets, [6, 1, 6, candidate.name, 1, 0])
         assert not candidate.exists()
         restart()
         assert json.loads(docker_cli("get", sandbox))["cleanup"] == "complete"
@@ -524,23 +535,23 @@ def external_storage_contract(assets, route, namespace, resources):
 
 def cluster_contract(assets):
     assert not ROOT.exists() and not Path(NODE_SOCKET).exists()
-    assert "6 → 1 新建 K3s：确认后可自动补齐" in output("bash", assets / "goldenhoop-install.sh", "--check")
+    assert "新建 K3s：确认后可自动补齐" in output("bash", assets / "goldenhoop-install.sh", "--check")
     assert not ROOT.exists()
     suffix = uuid4().hex[:8]
     first, second, third = (prefix + suffix for prefix in ("gh-k3s-", "gh-existing-", "gh-external-"))
-    new = [6, 1, first, 1, 0]
+    new = [3, 1, first, 1, 0]
     with ExitStack() as stores:
         try:
-            menu(assets, [6, 1, first, 0, 0])
+            menu(assets, [3, 1, first, 0, 0])
             assert not ROOT.exists(), "cancel created a cluster"
             menu(assets, new)
-            assert "6 → 1 新建 K3s：可用" in output("bash", assets / "goldenhoop-install.sh", "--check")
+            assert "新建 K3s：可用" in output("bash", assets / "goldenhoop-install.sh", "--check")
             managed = cluster_workload(assets, first, new)
             _, found = selected_state(first)
             cni = verify_cni(found["cluster"]["cluster_uid"], found["agent"])
             kubeconf = K3S / "installation-kubeconfig.json"
             node = found["node"]
-            select = [6, 2, str(kubeconf), "default", node, found["runtime_class"], NODE_SOCKET]
+            select = [3, 3, str(kubeconf), "default", node, found["runtime_class"], NODE_SOCKET]
             reattach = [*select, 1, "local-path", second, 1, 0]
             menu(assets, reattach)
             existing = cluster_workload(assets, second, reattach)

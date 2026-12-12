@@ -1,0 +1,290 @@
+# The terminal and the release-test driver use the same named actions. Plain
+# numeric input redirected from older scripts keeps the v3 protocol.
+choose() {
+    local title=$1 entry key keys='' cursor=0 typed='' seq='' count i
+    shift
+    local -a rows=("$@")
+    count=${#rows[@]}
+    say "$title"
+    for entry in "${rows[@]}"; do
+        say "  $entry"
+        keys+=" ${entry%% *} "
+    done
+    if [[ ! -t 0 || ! -t 2 || ${TERM:-dumb} == dumb ]]; then
+        while :; do
+            ask '请输入编号或按键，再按回车：'
+            REPLY=${REPLY^^}
+            for entry in "${rows[@]}"; do
+                if [[ ${entry%% *} == "$REPLY" ]]; then return 0; fi
+            done
+            [[ -t 0 ]] || fail "无效选项。可选按键：$keys"
+            say '请从当前菜单中选择。'
+        done
+    fi
+    while :; do
+        if [[ -n $typed && $typed != "${rows[cursor]%% *}" ]]; then
+            printf '\r\033[K无效按键，按退格重选。' >&2
+        else
+            printf '\r\033[K↑↓ 选择，回车确认  › %s' "${rows[cursor]}" >&2
+        fi
+        IFS= read -rsn1 key || exit 0
+        case $key in
+          $'\e')
+            typed=''
+            if IFS= read -rsn2 -t .2 seq; then
+                case $seq in
+                  '[A'|'OA') cursor=$(( (cursor+count-1) % count ));;
+                  '[B'|'OB') cursor=$(( (cursor+1) % count ));;
+                esac
+            elif [[ $keys == *' 0 '* ]]; then
+                REPLY=0; printf '\n' >&2; return 0
+            fi;;
+          $'\b'|$'\x7f') typed='';;
+          '') if [[ -n $typed && $typed != "${rows[cursor]%% *}" ]]; then
+                  typed=''; printf '\a' >&2; continue
+              fi
+              REPLY=${rows[cursor]%% *}; printf '\n' >&2; return 0;;
+          *) if ((${#typed} < 3)); then typed+=${key^^}; fi
+             for ((i=0;i<count;i++)); do
+                 if [[ ${rows[i]%% *} == "$typed" ]]; then cursor=$i; break; fi
+             done;;
+        esac
+    done
+}
+
+has_installation() {
+    local file
+    if docker_record || desktop_record || systemd_record; then return 0; fi
+    for file in "$installer_root"/{k3s,k3s-agent}/owner.json "$installer_root"/cluster-*/installed.json; do
+        if [[ -f $file && ! -L $file ]]; then return 0; fi
+    done
+    return 1
+}
+
+host_summary() {
+    local kvm='不可用' engine='未检测到' os machine processors check
+    machine=$(uname -m)
+    os=$(uname -s)
+    if [[ -r /etc/os-release ]]; then
+        os=$(sed -n 's/^PRETTY_NAME="\([^"]*\)".*/\1/p' /etc/os-release | head -n 1)
+    fi
+    processors=$(getconf _NPROCESSORS_ONLN 2>/dev/null || printf '?')
+    if [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]]; then kvm='可用'; fi
+    if command -v docker >/dev/null; then
+        engine='已安装，服务待检查'
+        if [[ -S /var/run/docker.sock ]] && systemctl is-active --quiet docker.service 2>/dev/null &&
+           check=$(unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_API_VERSION
+            timeout 3 docker -H unix:///var/run/docker.sock info --format '{{json .Runtimes}}' 2>/dev/null); then
+            engine='服务可用'
+            [[ $check != *'"runsc":'* ]] || engine='已注册 gVisor'
+        fi
+    fi
+    say "系统  ${os:-Linux} · $machine · $processors 个逻辑处理器"
+    say "Docker  $engine    KVM  $kvm"
+}
+
+source_title() {
+    if [[ -n $offline ]]; then printf '离线包 %s' "${offline##*/}"
+    elif [[ -n $cached_release ]]; then printf '本地发行缓存'
+    else printf '在线下载'; fi
+}
+
+# The archive's own checksum list is untrusted. Bind it to the exact entry
+# point and the digests approved by the release pipeline. Each file is
+# independently verified again by fetch_assets before it can be used.
+verify_source() {
+    local manifest=$1
+    scratch_dir || return 1
+    pins >"$scratch/source-pins" || return 1
+    python3 -IB - "$manifest" "$scratch/source-pins" "$0" <<'GOLDENHOOP_SOURCE'
+import hashlib
+from pathlib import Path
+import sys
+import tarfile
+
+archive, pins, entry = map(Path, sys.argv[1:])
+expected = [line for line in pins.read_bytes().splitlines()
+            if line and not line.split()[-1].startswith(b"goldenhoop-deps-")]
+expected.append(hashlib.sha256(entry.read_bytes()).hexdigest().encode() + b"  goldenhoop-install.sh")
+try:
+    with tarfile.open(archive, "r|gz") as items:
+        # The signed producer sorts entries by name. Only the small
+        # distribution receipt may precede SHA256SUMS.
+        for item in items:
+            if not item.isfile() or item.size > 65536:
+                break
+            if item.name == "SHA256SUMS":
+                if sorted(items.extractfile(item).read().splitlines()) == sorted(expected):
+                    sys.exit(0)
+                break
+            if item.name != "GOLDENHOOP-DISTRIBUTION.json":
+                break
+except (OSError, EOFError, tarfile.TarError):
+    pass
+sys.exit("离线包无法读取，或清单与当前向导版本不匹配。请使用同一发布页的安装器和离线包。")
+GOLDENHOOP_SOURCE
+}
+
+switch_source() {
+    local path
+    if [[ -n $offline ]]; then
+        choose '当前使用离线包' '1 更换离线包' '2 切换到在线下载' '0 返回'
+        case $REPLY in
+            0) return 0;;
+            2) if [[ $dependency_selection == custom ]]; then
+                   say '使用自制依赖时，请重新启动向导切换在线下载。'; return 0
+               fi
+               offline=''
+               cached_release=''
+               dependency_cache=''
+               dependency_selection=''
+               return 0;;
+        esac
+    fi
+    while :; do
+        say "选择 goldenhoop-offline-linux-amd64-$version.tar.gz。系统依赖包请放在同一目录。"
+        ask '发行包路径，输入 0 返回：'
+        [[ $REPLY != 0 ]] || return 0
+        if [[ -f $REPLY && -r $REPLY && ! -L $REPLY && $REPLY != *[[:cntrl:]]* ]] &&
+           path=$(realpath -e -- "$REPLY") && (verify_source "$path"); then
+            offline=$path
+            say '版本和清单已匹配。向导将逐项校验所用文件的 SHA-256。'
+            return 0
+        fi
+        say "请检查文件、读取权限和版本。下载页 https://github.com/mark0-cn/GoldenHoop/releases/tag/v$version"
+        [[ -t 0 ]] || return 1
+    done
+}
+
+new_installation() {
+    local reason desktop_label='保存正在运行的程序，以后从原处继续'
+    host_summary
+    if ! reason=$(desktop_check 2>&1); then
+        desktop_label="暂不可用  ${reason#GoldenHoop：}"
+    fi
+    choose '希望安装什么？    填表时输入 :back 可返回首页' \
+        '1 单机沙箱      隔离执行命令、读写文件，使用 Docker 和 gVisor' \
+        "2 可休眠桌面    $desktop_label" \
+        '3 Kubernetes 集群    新建 K3s 或部署到已有集群' \
+        '4 单机和集群同时安装    两套独立的服务、凭据和数据' \
+        '5 自定义安装    选择组件、运行环境、存储或部署计划' \
+        'S 切换在线或离线安装' 'D 查看环境检查详情' "0 $back_label"
+}
+
+choose_cluster() {
+    local mode=$1
+    local -a items=('1 在这台服务器上安装 K3s 和 GoldenHoop'
+        '2 用多台服务器新建 K3s，先设置控制节点'
+        '3 部署到已有 Kubernetes 集群，选择节点和存储')
+    if [[ $mode == none ]]; then items+=('4 将当前服务器加入已有的专用 K3s'); fi
+    choose '你有 Kubernetes 集群吗？' "${items[@]}" '0 返回'
+    case $REPLY in
+        1) cluster_online k3s "$mode";;
+        2) say '控制节点生成加入文件 → 工作节点加入 → 控制节点核验 → 验证调度'
+           cluster_multinode "$mode";;
+        3) say '准备好可信的 kubeconfig、运行 runsc-loopback 的本机节点和存储。'
+           cluster_online existing "$mode";;
+        4) choose '请先在控制节点生成加入文件，安全传送至当前服务器。' \
+               '1 由向导准备依赖' '2 手动指定已准备的 K3s 文件' '0 返回'
+           case $REPLY in 1) legacy_action 11;; 2) legacy_action 9;; 0) return 0;; esac;;
+        0) return 0;;
+    esac
+}
+
+choose_pair() {
+    local mode
+    say '将安装两套独立服务。确认时会显示各自的端口和存储。'
+    choose '本机要运行什么？' '1 单机沙箱' '2 可休眠桌面' '3 双运行时' '4 Firecracker 命令模式' '0 返回'
+    case $REPLY in 1) mode=docker;; 2) mode=desktop;; 3) mode=both;; 4) mode=commands;; 0) return 0;; esac
+    choose_cluster "$mode"
+}
+
+custom_install() {
+    choose '自定义安装' \
+        '1 双运行时    一个本机实例同时支持 gVisor 和 Firecracker' \
+        '2 Firecracker 命令模式    需要 KVM，关闭桌面功能' \
+        '3 只安装指定的集群组件    gVisor、Kata 或 Firecracker 节点池' \
+        '4 可信开发模式    仅运行自己信任的本机代码' \
+        '5 导入或导出部署计划' '6 Agent 工具    MCP、模板和桌面联网' \
+        '7 管理已有安装' '0 返回'
+    case $REPLY in
+        1) desktop_install yes;;
+        2) desktop_install commands;;
+        3) choose '选择安装范围' '1 只安装集群组件' '2 同时安装本机服务' '0 返回'
+           case $REPLY in 1) cluster_install;; 2) combined cluster_install;; 0) return 0;; esac;;
+        4) docker_install interactive trusted;;
+        5) deployment_menu;;
+        6) agent_tools;;
+        7) management_action_menu;;
+        0) return 0;;
+    esac
+}
+
+wizard_action() {
+    local action=$1
+    case $action in
+        1) docker_install;;
+        2) desktop_install no;;
+        3) choose_cluster none;;
+        4) choose_pair;;
+        5) custom_install;;
+        D) environment;;
+        *) fail '未知安装操作。';;
+    esac
+}
+
+run_wizard_task() {
+    local status
+    while :; do
+        # Do not put the action under "if" or "||": Bash would then ignore
+        # failures inside functions, including failed identity/digest checks.
+        set +e
+        (
+            set -e
+            scratch=''
+            "$@"
+        )
+        status=$?
+        set -e
+        if ((status == 0)); then return 0; fi
+        [[ -t 0 ]] || exit "$status"
+        say '该步骤未完成。请按上面的原因修复，再重新检查计划。'
+        say '若已启动服务，请先在管理中心检查状态；组合安装可能已完成本机部分。'
+        choose '接下来' '0 返回主菜单' '1 修复后重试' '2 查看检查详情'
+        case $REPLY in
+            0) return 0;;
+            2) environment; return 0;;
+        esac
+    done
+}
+
+wizard() {
+    local home=auto back_label
+    while :; do
+        printf '\nGoldenHoop %s  ·  安装来源  %s\n' "$version" "$(source_title)"
+        if [[ $home == auto ]] && has_installation; then home=manage; fi
+        if [[ $home == manage ]]; then
+            management_home
+            case $REPLY in
+                0) return 0;;
+                9) choose '添加或移除组件' '1 添加安装' '2 移除本机服务，保留数据' '0 返回'
+                   case $REPLY in
+                      1) home=add;;
+                      2) run_wizard_task remove_local;;
+                   esac;;
+                S) switch_source;;
+                D) run_wizard_task environment;;
+                *) run_wizard_task management_action "$REPLY";;
+            esac
+        else
+            back_label=退出
+            [[ $home != add ]] || back_label=返回管理中心
+            new_installation
+            case $REPLY in
+                0) if [[ $home == add ]]; then home=manage; else return 0; fi;;
+                S) switch_source;;
+                *) run_wizard_task wizard_action "$REPLY"; home=auto;;
+            esac
+        fi
+    done
+}

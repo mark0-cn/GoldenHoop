@@ -236,6 +236,72 @@ managed_smoke() (
   printf '已验证真实 runsc 沙箱：写入、执行、读回、回收均成功。API http://127.0.0.1:18080，令牌在 %s/.env 的 GOLDENHOOP_API_TOKEN。\n' "$PWD"
   sandbox=''
 )
+require_drained() {
+  local api=$1 page cursor='' next
+  local -a args=()
+  while :; do
+    page=$(docker exec "$api" goldenhoop list --limit 100 "${args[@]}") ||
+      die '无法核实沙箱状态，请先启动或修复服务。'
+    jq -e '(.items | type == "array") and all(.items[]; .cleanup == "complete")' <<<"$page" >/dev/null ||
+      die '还有沙箱待回收，请先暂停提交并排空任务。'
+    next=$(jq -er '.next_cursor // ""' <<<"$page")
+    [[ -n $next ]] || return 0
+    [[ $next =~ ^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ && $next > $cursor ]] ||
+      die '无法确认沙箱分页结果，已取消操作。'
+    cursor=$next
+    args=(--after "$cursor")
+  done
+}
+managed_lifecycle() {
+  local id labels service api='' worker='' ids
+  ids=$(docker ps -aq --no-trunc --filter label=com.docker.compose.project=goldenhoop-managed)
+  # A project name alone can collide with another checkout. Validate both
+  # containers before touching either, then address only immutable IDs.
+  while IFS= read -r id; do
+    [[ -n $id ]] || break
+    [[ $id =~ ^[a-f0-9]{64}$ ]] || die '未找到本实例的完整容器，请先查看服务状态。'
+    labels=$(docker inspect --type container --format '{{json .Config.Labels}}' "$id")
+    service=$(jq -er --arg root "$PWD" '
+      select(.["com.docker.compose.project"] == "goldenhoop-managed" and
+             .["com.docker.compose.project.working_dir"] == $root and
+             (.["com.docker.compose.project.config_files"] == ($root + "/compose.yaml") or
+              .["com.docker.compose.project.config_files"] == ($root + "/compose.yaml," + $root + "/volumes.json"))) |
+      .["com.docker.compose.service"]' <<<"$labels") || die '检测到归属不明的容器，已取消操作。'
+    case $service in
+      api) [[ -z $api ]] || die '发现重复 API 容器。'; api=$id;;
+      worker) [[ -z $worker ]] || die '发现重复 worker 容器。'; worker=$id;;
+      *) die '本实例的容器集合发生变化。';;
+    esac
+  done <<<"$ids"
+  if [[ $1 == repair ]]; then
+    compose_managed up --pull never -d
+    managed_ready
+    return 0
+  fi
+  [[ -n $worker && -n $api ]] || die '受管服务不完整，请先诊断。'
+  if [[ $1 != start ]]; then
+    local api_running worker_running
+    api_running=$(docker inspect --type container --format '{{.State.Running}}' "$api")
+    worker_running=$(docker inspect --type container --format '{{.State.Running}}' "$worker")
+    if [[ $api_running == true ]]; then
+      require_drained "$api"
+    elif [[ $api_running != false || $worker_running != false ]]; then
+      die 'API 不可用，无法确认后台任务已排空。请先修复服务。'
+    fi
+    if [[ $1 == uninstall ]]; then
+      compose_managed down
+      printf '已卸载服务。数据卷、登录信息和安装记录已保留。\n'
+      return 0
+    fi
+    docker stop "$worker" >/dev/null
+    docker stop "$api" >/dev/null
+  fi
+  if [[ $1 != stop ]]; then
+    docker start "$api" >/dev/null
+    docker start "$worker" >/dev/null
+    managed_ready
+  else printf '已停止受管 Docker 服务，配置和数据卷已保留。\n'; fi
+}
 managed_action() (
   umask 077
   managed_env
@@ -245,8 +311,7 @@ managed_action() (
   private_dir "$1"; cd "$1"; verify_files "$2"
   case $3 in
     status) compose_managed ps && compose_managed exec -T api goldenhoop doctor --limit 1;;
-    repair) compose_managed up --pull never -d && managed_ready;;
-    uninstall) compose_managed down && printf '已卸载服务；命名卷、凭据和安装收据保留在原处。\n';;
+    start|stop|restart|repair|uninstall) managed_lifecycle "$3";;
     export-plan|check-plan|reapply-plan)
       local path=${4:-} parent expected actual
       [[ $path == /* && $path != */ && $path != *$'\n'* ]] || die '需要计划文件的绝对路径。'

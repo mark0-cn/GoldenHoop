@@ -2,6 +2,7 @@
 
 Start with the [architecture](../design.md) and the [contribution guide](../../CONTRIBUTING.md).
 For installation and SDK use, see the [user documentation](../README.md).
+For changes to a guide, read [Write a GoldenHoop guide](writing.md) or [中文写作规范](writing.zh-CN.md).
 
 | If you are changing … | Review |
 | --- | --- |

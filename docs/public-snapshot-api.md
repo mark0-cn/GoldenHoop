@@ -2,7 +2,7 @@
 
 <a name="public-snapshots-and-durable-deletion"></a>
 
-[简体中文](public-snapshot-api.zh-CN.md)
+[简体中文](public-snapshot-api.zh-CN.md) · [Hibernate a desktop](desktop.md#resume) · [Keep a single file](artifacts.md)
 
 Suppose you want to run two tests against the same prepared workspace. A `rootfs` snapshot lets each test boot with its own writable copy of the files. Neither test inherits a running command. If you need to continue a command from the instruction where it stopped, use a [memory-and-disk snapshot](public-snapshot-restoration.md) instead. That choice changes what happens to the original sandbox.
 
@@ -13,6 +13,8 @@ Suppose you want to run two tests against the same prepared workspace. A `rootfs
 | RAM, disk and running commands | `memory_and_disk` | One continuation on a new sandbox. Capture holds the source; you must collect it before restoring. |
 
 If all you want is to download a result after a sandbox ends, [capture the file as an artifact](artifacts.md). You won't need to provision another sandbox to read it.
+
+The example requires a Firecracker server that supports snapshots. Check the available capabilities below before you [create a copy](#clients-and-cli).
 
 ## Check the source
 

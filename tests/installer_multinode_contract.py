@@ -1,4 +1,4 @@
-"""Check menu 6 -> 2 on the target of a disposable, prepared two-node K3s fixture."""
+"""Check menu 3 -> 3 on the target of a disposable, prepared two-node K3s fixture."""
 
 import argparse
 import hashlib
@@ -13,7 +13,7 @@ import time
 from uuid import UUID, uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from installer_bootstrap_contract import K3S, NODE_SOCKET, ROOT, cluster_workload, k, output, run, selected_state
+from installer_bootstrap_contract import K3S, NODE_SOCKET, ROOT, cluster_workload, install_keys, k, output, run, selected_state
 
 
 READY = "SANDBOX_READY"
@@ -101,11 +101,12 @@ def installation_surface():
 
 
 def launch_wizard(assets, route, *, timeout=1350, archive=None):
-    command = ["bash", assets / "goldenhoop-install.sh"]
+    command = ["bash", assets / "goldenhoop-install.sh", "--menu-v4"]
+    route = install_keys(route)
     if archive is None:
         command.extend(["--cached-release", assets])
     else:
-        route = [4, archive, *route]
+        route = ["S", archive, *route]
     assert all("\n" not in str(field) and "\r" not in str(field) for field in route)
     return run(*command, data="".join(f"{field}\n" for field in route).encode(), timeout=timeout, check=False)
 
@@ -147,7 +148,7 @@ def placement(target, namespace, installed, pod):
 
 
 def retire_trial(cluster_uid, namespace, proof):
-    # Only the fresh 6 -> 2 installation is retired while the peer is still running.
+    # Only the fresh 3 -> 3 installation is retired while the peer is still running.
     assert re.fullmatch(r"gh-multinode-[0-9a-f]{12}-target", namespace)
     assert namespace_uid("kube-system") == cluster_uid, "refusing cleanup in a different cluster"
     state, installed = selected_state(namespace)
@@ -210,7 +211,7 @@ def contract(assets, fixture, report, launch=launch_wizard):
     report.update(cluster_uid=fixture["cluster_uid"], nodes=nodes, peer_before=pre)
 
     def route(node, ns):
-        return [6, 2, str(K3S / "installation-kubeconfig.json"), "default", node, seed["runtime_class"],
+        return [3, 3, str(K3S / "installation-kubeconfig.json"), "default", node, seed["runtime_class"],
                 NODE_SOCKET, 1, "local-path", ns, 1, 0]
 
     report["stage"] = "refuse_peer"
@@ -223,7 +224,7 @@ def contract(assets, fixture, report, launch=launch_wizard):
     selected = route(target["name"], namespace)
     def install(assets, keys):
         exit_code = launch(assets, keys).returncode
-        assert exit_code == 0, f"6 -> 2 installer exited {exit_code}"
+        assert exit_code == 0, f"3 -> 3 installer exited {exit_code}"
 
     install(assets, selected)
     proof = cluster_workload(assets, namespace, selected, invoke_menu=install, observe_placement=lambda installed, pod: (

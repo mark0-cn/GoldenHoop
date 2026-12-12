@@ -1,5 +1,7 @@
 # Runtime diagnostics
 
+[简体中文](diagnostics.zh-CN.md)
+
 ## Probe the service
 
 The current `main` branch adds three HTTP probes. For Alpha 2 use

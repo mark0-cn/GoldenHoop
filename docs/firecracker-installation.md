@@ -1,5 +1,7 @@
 # Native Firecracker installation
 
+[简体中文](firecracker-installation.zh-CN.md)
+
 Use this guide to install the supervisor for the `local-firecracker`
 profile. The supervisor manages native microVMs on one Linux host. A
 GoldenHoop API and worker on that host expose the profile to clients.

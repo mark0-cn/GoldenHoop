@@ -21,7 +21,8 @@ LINK = re.compile(r"(?:\]\(\s*<?|^ {0,3}\[[^]]+\]:[ \t]*<?)([^<>\s)]+)")
 HEADER = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
 HTML_ANCHOR = re.compile(r'<a[^>]*\b(?:name|id)=["\x27]([^"\x27]+)')
 FENCE = re.compile(r"^\s*(\x60{3,}|~{3,})(.*)$")
-PAGES_TOOLS = {"scripts/build_pages.py", "scripts/sync_docs.py", "scripts/verify_pages_gate.py",
+PAGES_TOOLS = {"scripts/build_pages.py", "scripts/pages_navigation.py", "scripts/pages_editions.py",
+               "scripts/pages_search.py", "scripts/sync_docs.py", "scripts/verify_pages_gate.py",
                "scripts/benchmark_history.py", "scripts/benchmark_report.py", "scripts/build_checked_pages.sh",
                "scripts/pages-requirements.txt", "tests/test_pages.py", "tests/test_pages_gate.py"}
 PAGES_INPUTS = PAGES_TOOLS | {"README.md", "README.zh-CN.md", "spec/domain.openapi.json",
@@ -110,6 +111,7 @@ def docs():
 
     blocks = source_blocks(ROOT)
     ast.parse(blocks["python-example"])
+    ast.parse(blocks["python-probe"])
     bash = shutil.which("bash")
     if os.name == "nt":
         git = shutil.which("git")
@@ -117,7 +119,7 @@ def docs():
         if companion and companion.is_file():
             bash = str(companion)
     if bash:
-        for path in ("docs/quickstart.md", "docs/quickstart-rust.md"):
+        for path in ("docs/quickstart.md", "docs/quickstart-rust.md", "docs/download.md"):
             for lang, block in parsed[path][1]:
                 if lang == "bash":
                     run(bash, "-n", input=block.encode("utf-8"))
@@ -129,7 +131,8 @@ def docs():
     need(isinstance(pin, str) and pin.startswith("="), "Rust quickstart must pin a published crate")
     version = pin[1:]
     _, python_version = parse_release_version(version)
-    need(re.search(rf"^release_tag=v{re.escape(version)}$", blocks["service-load"], re.MULTILINE)
+    need(all(re.search(rf"^[ \t]*release_tag=v{re.escape(version)}$", blocks[key], re.MULTILINE)
+             for key in ("service-load", "install-release", "compose-start"))
          and re.search(rf"""['"]goldenhoop=={re.escape(python_version)}['"]""", blocks["python-install"]),
          "Docker, host and SDK quickstarts must use the same release")
     rust_pin = tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]

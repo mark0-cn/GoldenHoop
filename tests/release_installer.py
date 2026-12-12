@@ -31,6 +31,8 @@ COLD = "desktop-cold-install.json"
 CLIENTS = "desktop-installed-clients.json"
 TEMPLATE = "packaging/installer/goldenhoop-install.sh"
 BOOTSTRAP_SOURCES = {
+    b"@GOLDENHOOP_INSTALLER_WIZARD@": "packaging/installer/wizard.sh",
+    b"@GOLDENHOOP_INSTALLER_MANAGEMENT@": "packaging/installer/management.sh",
     b"@GOLDENHOOP_INSTALLER_AGENT_TOOLS@": "packaging/installer/agent_tools.sh",
     b"@GOLDENHOOP_INSTALLER_CLUSTER_MENU@": "packaging/installer/cluster_menu.sh",
     b"@GOLDENHOOP_INSTALLER_DEPLOYMENT_PLAN@": "packaging/installer/deployment_plan.sh",
@@ -65,7 +67,7 @@ def native_entry(root, build=False):
             stream.write(footer)
         path.chmod(0o755)
         subprocess.run([path, "--check"], check=True, timeout=60)
-        subprocess.run([path], input=b"0\n", check=True, timeout=60)
+        subprocess.run([path, "--menu-v4"], input=b"0\n", check=True, timeout=60)
     data = regular(path, 16 * 1024**2).read_bytes()
     require(data.startswith(b"\x7fELF\x02\x01") and data[18:20] == b"\x3e\x00" and data.endswith(footer),
             "native launcher does not contain the accepted installer")
@@ -120,6 +122,8 @@ def combined_menu_path(template):
     markers = [line for line in template.splitlines() if line.startswith(b"# installer-menu-contract")]
     if not markers:  # First installer release format: advanced > combined.
         return [3, 5, 1, 1, 1]
+    if markers == [b"# installer-menu-contract: 4"]:
+        return [5, 3, 2, 1, 1, 1]  # custom, role, paired, Docker, gVisor, scope
     if markers == [b"# installer-menu-contract: 3"]:
         return [7, 1, 3, 1, 1]
     require(markers == [b"# installer-menu-contract: 2"], "unknown or ambiguous installer menu contract")

@@ -10,13 +10,13 @@ An artifact holds one file of up to **16 MiB**. To mount writable storage in a l
 
 ## Save a result and verify it after deletion
 
-Use Bash, jq and the Linux release CLI installed on the machine **where you want the download**. A CLI invoked via `docker compose exec` writes the file inside the service container. [Connect the CLI](clients.md#cli) to a service. The example uses an available `local-gvisor` profile and a cached Debian image; substitute the profile and image your operator provides.
+On the machine **where you want the download**, install Bash, jq and the CLI from the Linux package. [Set the service URL, token, profile and image](clients.md#connect). A CLI invoked via `docker compose exec` writes files inside the service container. The example needs `/bin/sh` in the image.
 
 Create a sandbox just for this example and write one result. Requiring `artifacts` makes creation fail early if the worker has no working artifact store.
 
 ```bash
 set -o pipefail
-sandbox_id=$(goldenhoop create --profile local-gvisor --image debian:bookworm-slim \
+sandbox_id=$(goldenhoop create --profile "$GOLDENHOOP_PROFILE" --image "$GOLDENHOOP_IMAGE" \
   --require artifacts --ttl 300 | jq -er '.sandbox.id')
 goldenhoop exec "$sandbox_id" -- /bin/sh -c 'printf "score=42\n" > /workspace/result.txt'
 ```

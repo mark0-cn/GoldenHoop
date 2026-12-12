@@ -150,21 +150,22 @@ select_cluster() {
         fail '无法读取所选 context。'
     cat "$snapshot" |
         python3 -IB -c 'import json,sys; d=json.load(sys.stdin); k=d["clusters"][0]["cluster"]; u=d["users"][0]["user"]; sys.exit(not(k["server"].startswith("https://") and not k.get("insecure-skip-tls-verify") and not {"exec","auth-provider"} & u.keys()))' ||
-        fail '完整路径需要静态、校验证书的 kubeconfig；其他凭据提供方可使用单角色路径。'
+        fail '请使用验证证书且带有静态凭据的 kubeconfig。如需其他登录方式，请在自定义安装中选择“只安装指定的集群组件”。'
     config=$snapshot
 }
 cluster_online() {
     cluster_applied=no
+    phase '检查集群、网络和系统依赖'
     local mode=$1 local_mode=$2 config='' context='' node runtime_class cri_socket ns storage_class spec plan
     local -a args=()
     linux_host; need python3 '集群向导需要 Python 3.10+。'
     if [[ $local_mode == docker || $local_mode == both ]]; then autoselect_offline_dependencies both
     else autoselect_offline_dependencies k3s; fi
     if [[ -z $offline ]]; then
-        [[ -z $dependency_cache ]] || fail '请先选择 4 并指定同版 GoldenHoop 离线发行包。'
-        need curl '需要从上游取已固定的制品。'
+        [[ -z $dependency_cache ]] || fail '请先切换到同版 GoldenHoop 离线发行包。'
+        need curl '在线下载安装包需要 curl。'
     else
-        [[ -n $dependency_cache ]] || fail '请另备同版 K3s 离线系统依赖包，或从单角色路径部署到已准备的集群。'
+        [[ -n $dependency_cache ]] || fail '请准备同一版本的 K3s 离线系统依赖包。已有集群且依赖齐全时，也可以选择“只安装指定的集群组件”。'
     fi
     cluster_bootstrap_helpers
     if [[ $mode == existing ]]; then
@@ -202,6 +203,7 @@ cluster_online() {
     plan="$(mktemp -d "$scratch/cluster-plan.XXXXXXXX")/plan.json"
     args+=(--namespace "$ns" --version "$version" --plan "$plan")
     [[ -z $dependency_cache ]] || args+=(--dependency-dir "$dependency_cache")
+    phase '核对安装计划'
     python3 -IB "$scratch/cluster_bootstrap.py" "$mode" "${args[@]}"
     confirm || { docker_plan=''; return 0; }
     fetch_assets "$kube" "$receipt" "$agent"
@@ -211,17 +213,24 @@ cluster_online() {
       docker) docker_install approved;; desktop) desktop_install no approved;;
       both) docker_apply; desktop_install yes approved;; commands) desktop_install commands approved;;
     esac
+    phase '部署集群服务并验证沙箱'
     python3 -IB "$scratch/cluster_bootstrap.py" "$mode" "${args[@]}" --apply --assets "$scratch" --bundle "$scratch/complete-kube"
     cluster_applied=yes
+    if [[ $menu_version == 4 ]]; then
+        phase '集群验证完成'
+        local state api_port
+        read -r state api_port < <(python3 -IB -c 'import json,sys; plan=json.load(open(sys.argv[1])); print(plan["state"], plan["ports"]["api"])' "$plan")
+        connection "$api_port" "$state/api-token" Kubernetes
+    fi
 }
 cluster_multinode() {
     local local_mode=${1:-none} join_node join_machine join_address
-    say '先创建或继续本机专用 K3s 控制节点及其 GoldenHoop/gVisor 安装。'
-    say '后续 agent 仅加入 K3s；要运行 GoldenHoop 沙箱，还需在目标节点单独完成已验证的运行时接入。'
-    say 'host-gw 要求节点之间的私网二层直通。'
+    say '先在这台服务器上安装 K3s 控制节点、GoldenHoop 和 gVisor。'
+    say '其他服务器加入集群后，还需要配置运行环境并执行一次测试任务，才能确认它们可以运行沙箱。'
+    say '这些服务器的私网网卡需要在同一个二层网络中（host-gw）。'
     cluster_online k3s "$local_mode"
     [[ ${cluster_applied:-no} == yes ]] || return 0
-    ask '控制节点已安装。现在为一个 agent 生成短时加入文件？1 是  0 稍后：'
+    ask '控制节点已安装。现在为一台工作节点生成加入文件吗？1 是  0 稍后：'
     case $REPLY in
       0) return 0;;
       1) ask '目标节点名称：'; join_node=$REPLY
