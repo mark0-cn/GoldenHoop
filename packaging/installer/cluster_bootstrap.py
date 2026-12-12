@@ -3,6 +3,7 @@
 import argparse
 import base64
 from datetime import datetime, timedelta, timezone
+import errno
 import hashlib
 import hmac
 import importlib.util
@@ -16,6 +17,7 @@ import secrets
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
@@ -33,6 +35,9 @@ import cluster_storage as storage
 
 K3S_RELEASE = "v1.36.7+k3s1"
 K3S_SHA256 = "4fb5ac92de0e3a374e84120d2b4b593aa70e2b48a15a5f75fe5b609bf056122f"
+# Extracted bin/k3s from the verified amd64 launcher above. Linux uses exec
+# to replace the launcher with this payload while retaining systemd's MainPID.
+K3S_PAYLOAD_SHA256 = "84bd34b0c17c40b64e8a86c19db1e074ee7219c1f74be5b6db28ae606789d6ef"
 K3S_IMAGES_SHA256 = "c7b8304be598b57acfe2a992b84e0e51c683ce17f0a609d694405d202689d4a0"
 K3S_DOWNLOAD = "https://github.com/k3s-io/k3s/releases/download/v1.36.7%2Bk3s1/"
 K3S_SOCKET = "/run/k3s/containerd/containerd.sock"
@@ -780,10 +785,48 @@ def agent_service_details(*, retirement_fence=False):
     return details
 
 
-def agent_service_stopped(details, old_pid, old_group):
+def require_agent_executable(executable, launcher):
+    if executable.samefile(launcher):
+        return
+    data = K3S_AGENT_HOME / "data/data"
+    payload = (data / "current/bin/k3s-agent").resolve(strict=True)
+    require(payload.parent.parent.parent == data and payload.parts[-2:] == ("bin", "k3s")
+            and re.fullmatch(r"[0-9a-f]{64}", payload.parent.parent.name),
+            "agent 程序不在专用安装的解包目录中。")
+    protected(payload)
+    require(executable.samefile(payload) and digest_file(executable) == K3S_PAYLOAD_SHA256,
+            "运行中的 agent 程序与固定版本不符。")
+
+
+def cri_socket_identity():
+    path = Path(K3S_SOCKET)
+    info = path.lstat()
+    require(stat.S_ISSOCK(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+            and path.resolve(strict=True) == path, "无法确认专用 CRI 套接字身份。")
+    return [info.st_dev, info.st_ino, info.st_ctime_ns]
+
+
+def require_cri_stopped(previous):
+    # An abrupt containerd exit may leave its socket inode behind. Never
+    # unlink it, or accept a replacement or a still-bound endpoint.
+    with open("/proc/net/unix", encoding="utf-8", errors="replace") as sockets:
+        for row in sockets:
+            fields = row.rstrip("\n").split(maxsplit=7)
+            require(len(fields) < 8 or fields[7] != K3S_SOCKET, "CRI 套接字仍在使用。")
+    try:
+        current = cri_socket_identity()
+    except FileNotFoundError:
+        return
+    require(current == previous, "停机期间 CRI 套接字已被替换。")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(2)
+        require(probe.connect_ex(K3S_SOCKET) == errno.ECONNREFUSED and cri_socket_identity() == previous,
+                "CRI 端点仍可连接或已变化。")
+
+
+def agent_service_stopped(details, old_pid, old_group, old_socket=None):
     require(details["ActiveState"] == "inactive" and details["MainPID"] == "0" and
-            not os.path.lexists(f"/proc/{old_pid}") and not os.path.lexists(K3S_SOCKET),
-            "未确认 agent 进程和 CRI 已停止。")
+            not os.path.lexists(f"/proc/{old_pid}"), "未确认 agent 进程已停止。")
     require(old_group == "/system.slice/" + K3S_AGENT_UNIT,
             "原 agent cgroup 身份无效。")
     group = CGROUP_ROOT / old_group.lstrip("/")
@@ -791,6 +834,7 @@ def agent_service_stopped(details, old_pid, old_group):
         require(group.is_dir() and group.resolve() == group and (group / "cgroup.procs").is_file() and
                 all(not p.read_text().strip() for p in group.rglob("cgroup.procs")),
                 "原 agent cgroup 仍有进程。")
+    require_cri_stopped(old_socket)
 
 
 def install_agent_retirement_fence(challenge_digest):
@@ -839,9 +883,11 @@ def retire_local_agent(challenge_path, output_path):
         state = agent_service_details(retirement_fence=has_fence)
         if state["ActiveState"] == "active":
             pid = int(state["MainPID"])
-            require(pid > 0 and Path(f"/proc/{pid}/exe").samefile(binary), "运行中的 agent 身份不符。")
+            require(pid > 0, "运行中的 agent 身份不符。")
+            require_agent_executable(Path(f"/proc/{pid}/exe"), binary)
             require(agent_cri_empty(binary), "CRI 仍有沙箱或容器；不能停止 agent。")
-            checkpoint_data = {"challenge_sha256": challenge_digest, "pid": pid, "group": state["ControlGroup"]}
+            checkpoint_data = {"challenge_sha256": challenge_digest, "pid": pid, "group": state["ControlGroup"],
+                               "cri_socket": cri_socket_identity()}
             keep(checkpoint, serial(checkpoint_data) + b"\n")
             install_agent_retirement_fence(challenge_digest)
             run(["systemctl", "stop", K3S_AGENT_UNIT], timeout=100)
@@ -854,7 +900,8 @@ def retire_local_agent(challenge_path, output_path):
         enabled = run(["systemctl", "is-enabled", K3S_AGENT_UNIT], check=False, timeout=15)
         require(enabled is not None and enabled.returncode != 0 and enabled.stdout.decode().strip() == "disabled",
                 "未确认 agent 已禁用自动启动。")
-        agent_service_stopped(agent_service_details(retirement_fence=True), checkpoint_data["pid"], checkpoint_data["group"])
+        agent_service_stopped(agent_service_details(retirement_fence=True), checkpoint_data["pid"],
+                              checkpoint_data["group"], checkpoint_data.get("cri_socket"))
         result = {"format": 1, "challenge": challenge, "state": "stopped"}
         receipt = {**result, "mac": signed_management(result, key)}
         fd = os.open(output_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
