@@ -41,6 +41,7 @@ BOOTSTRAP_SOURCES = {
     b"@GOLDENHOOP_INSTALLER_BOOTSTRAP@": "packaging/installer/bootstrap.py",
     b"@GOLDENHOOP_INSTALLER_CLUSTER_BOOTSTRAP@": "packaging/installer/cluster_bootstrap.py",
     b"@GOLDENHOOP_INSTALLER_CLUSTER_RUNTIME@": "packaging/installer/cluster_runtime.py",
+    b"@GOLDENHOOP_INSTALLER_CLUSTER_RECOVERY@": "packaging/installer/cluster_recovery.py",
     b"@GOLDENHOOP_INSTALLER_CLUSTER_STORAGE@": "packaging/installer/cluster_storage.py",
     b"@GOLDENHOOP_INSTALLER_OFFLINE_DEPS@": "packaging/installer/offline_deps.py",
 }
@@ -102,7 +103,7 @@ def render(template, version, digests, bootstrap=None):
                     (Path(__file__).resolve().parents[1] / path).read_bytes().replace(b"\r\n", b"\n"))
             require(template.count(marker) == 1 and not any(
                 line in (b"GOLDENHOOP_BOOTSTRAP", b"GOLDENHOOP_CLUSTER_BOOTSTRAP", b"GOLDENHOOP_CLUSTER_RUNTIME",
-                         b"GOLDENHOOP_CLUSTER_STORAGE",
+                         b"GOLDENHOOP_CLUSTER_STORAGE", b"GOLDENHOOP_CLUSTER_RECOVERY",
                          b"GOLDENHOOP_OFFLINE_DEPS", b"GOLDENHOOP_MANAGED_DATA")
                 for line in body.splitlines()), "invalid embedded installer dependency helper")
             template = template.replace(marker, body.rstrip(b"\n"))
@@ -179,22 +180,28 @@ def verify(root, output, version, revision, run_id, attempt, repo, expected=None
     require(all(proof.get(k) == v for k, v in current.items()) and proof["dependencies"] == bound,
             "installer evidence differs from this release")
     metadata = subprocess.check_output(["git", "show", f"{revision}:Cargo.toml"], cwd=repo, timeout=30)
-    native = distribution_format(tomllib.loads(metadata.decode())["workspace"]) >= 6
+    schema = distribution_format(tomllib.loads(metadata.decode())["workspace"])
+    native = schema >= 6
     files = {INSTALL, desktop, offline, PROOF, CLUSTER}
     if native:
         files.add(NATIVE_ENTRY)
+    storage = {}
+    if schema >= 7:
+        storage = {name: disk_sha(regular(output / name)) for name in offline_deps.STORAGE_ASSETS.values()}
+        files.update(storage)
     require({p.name for p in output.iterdir()} == files, "unexpected installer artifact")
     template = subprocess.check_output(["git", "show", f"{revision}:{TEMPLATE}"], cwd=repo, timeout=30)
     dep_pins = {}
     if offline_deps.active(repo, revision):
-        dep_pins = offline_deps.pins(offline_deps.validate_records(proof["offline_dependency_packs"], version, revision, run_id))
+        dep_pins = offline_deps.pins(offline_deps.validate_records(proof["offline_dependency_packs"], version, revision, run_id, schema))
     else:
         require("offline_dependency_packs" not in proof, "historical installer cannot claim extra offline packages")
-    require(regular(output / INSTALL, 1024**2).read_bytes() == render_revision(repo, revision, version, {**bound, **dep_pins}),
+    require(regular(output / INSTALL, 1024**2).read_bytes() == render_revision(repo, revision, version, {**bound, **dep_pins, **storage}),
             "rendered installer differs from its source and inputs")
     public = {name: disk_sha(regular(output / name)) for name in (INSTALL, desktop, offline)}
     if native:
         public[NATIVE_ENTRY] = native_entry(output)
+    public.update(storage)
     require(proof["assets"] == public and (expected is None or proof == expected), "installer acceptance changed")
     want = {**identity(revision, run_id, desktop_attempt or attempt, version), "archive_sha256": bound[desktop],
             "result": "passed", "kernel": "kvm", "install": True, "doctor": True, "smoke": True, "uninstall": True}
@@ -303,8 +310,13 @@ def build(root, output, version, revision, run_id, attempt, repo, scratch):
         os.link(inputs[desktop], output / desktop)
     except OSError:
         shutil.copyfile(inputs[desktop], output / desktop)
+    storage = {}
+    if schema >= 7:
+        for name in offline_deps.STORAGE_ASSETS.values():
+            regular(scratch / name).rename(output / name)
+            storage[name] = disk_sha(output / name)
     entry = output / INSTALL
-    entry.write_bytes(render_revision(repo, revision, version, {**bound, **offline_deps.pins(offline_packages)}))
+    entry.write_bytes(render_revision(repo, revision, version, {**bound, **offline_deps.pins(offline_packages), **storage}))
     entry.chmod(0o755)
     create_offline(output / offline, {**inputs, INSTALL: entry}, {**bound, INSTALL: disk_sha(entry)})
     record = regular(root / DESKTOP_ARTIFACT / CLIENTS, 2*1024**2)
@@ -332,6 +344,7 @@ def build(root, output, version, revision, run_id, attempt, repo, scratch):
              "offline_cold_install": cold, "combined": combined}
     if schema >= 6:
         proof["assets"][NATIVE_ENTRY] = native_entry(output, build=True)
+    proof["assets"].update(storage)
     if offline_packages:
         proof["offline_dependency_packs"] = offline_packages
     (scratch / "installer-build.json").write_text(json.dumps(proof), encoding="utf-8")

@@ -8,8 +8,12 @@ from urllib.parse import urlsplit
 from bootstrap import atomic, protected, require
 
 
+# The offline system bundle carries these same OCI files under shorter names.
+IMAGES = {"postgres.oci.tar": "goldenhoop-postgres-linux-amd64.oci.tar",
+          "s3.oci.tar": "goldenhoop-rustfs-linux-amd64.oci.tar"}
 POSTGRES = "docker.io/library/postgres@sha256:c7a16500f728a9c09731e772f228ee7a29615585e8019772f05b620522f62d03"
 S3 = "docker.io/rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a"
+PINNED = {"postgres.oci.tar": POSTGRES, "s3.oci.tar": S3}
 EXTERNAL = {"metadataUrlFile", "journalUrlFile", "s3Endpoint", "s3Bucket", "s3Region",
             "s3AccessKeyFile", "s3SecretKeyFile"}
 
@@ -60,6 +64,7 @@ def pods(c, kube, plan, state, owner):
          {"RUSTFS_CONSOLE_ENABLE": "false", "RUSTFS_OBS_LOG_DIRECTORY": "/logs", "RUSTFS_OBS_LOGGER_LEVEL": "error"}),
     ):
         is_pg = name == "postgres"
+        c.recovery.checkpoint(c, state, 6 if is_pg else 7)
         selector = {"app.kubernetes.io/name": name, "app.kubernetes.io/instance": owner}
         c.create(kube, c.resource("v1", "Service", name, owner, n,
                                   spec={"clusterIP": "None", "selector": selector,
@@ -67,7 +72,7 @@ def pods(c, kube, plan, state, owner):
         env = [{"name": k, "value": v} for k, v in settings.items()]
         for key in (["POSTGRES_PASSWORD"] if is_pg else ["RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY"]):
             env.append({"name": key, "valueFrom": {"secretKeyRef": {"name": "storage-auth", "key": key}}})
-        container = {"name": name, "image": image, "imagePullPolicy": "Never" if plan["offline"] else "IfNotPresent",
+        container = {"name": name, "image": image, "imagePullPolicy": "Never",
                      "env": env, "ports": [{"containerPort": target, "name": name}],
                      "volumeMounts": [{"name": "data", "mountPath": data_path}, *mounts],
                      "securityContext": {"allowPrivilegeEscalation": False},

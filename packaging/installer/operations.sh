@@ -10,12 +10,10 @@ operation_cli() {
 }
 
 quota_menu() (
-    operation_cli
     need python3 '读取实例信息需要 Python 3。'
-    local default_url=http://127.0.0.1:17892
-    if docker_record; then default_url=http://127.0.0.1:18080; fi
-    ask "要管理的服务地址（直接按回车使用 $default_url）："
-    endpoint=${REPLY:-$default_url}
+    select_endpoint
+    [[ -n $endpoint ]] || exit 0
+    operation_cli
     IFS= read -rs -p '请输入令牌。修改配额需要安装时生成的管理员令牌：' GOLDENHOOP_API_TOKEN
     printf '\n' >&2
     export GOLDENHOOP_API_TOKEN

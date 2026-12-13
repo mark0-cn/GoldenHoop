@@ -200,6 +200,13 @@ for binary in "${programs[@]}"; do "$CI_GUEST_DIR/$binary"; done
         self.assertEqual({row["id"] for row in rows},
                          {row["id"] for row in select("audit")} | {"host-quickstart"})
 
+    def test_menu_routes_do_not_suppress_packaging_or_release_coverage(self):
+        menu = "packaging/installer/management.sh"
+        self.assertEqual({row["id"] for row in self.plan(menu)}, {"python"})
+        self.assertEqual(pull_request([menu, "packaging/installer/cluster_bootstrap.py"])[2], "audit")
+        self.assertEqual({row["os"] for row in select("release")
+                          if row["id"] in ("host-release", "kubernetes-package")}, {"ubuntu-22.04"})
+
     def test_wider_network_check_subsumes_focused_cases(self):
         rows = self.plan("crates/credentials/src/lib.rs", "crates/egress/src/lib.rs",
                          "tests/public_network_create_contract.py")

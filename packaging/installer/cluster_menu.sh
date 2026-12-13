@@ -192,7 +192,12 @@ cluster_online() {
           0) return;; *) fail '未知存储选项';;
         esac
     fi
-    ask '专用工作负载命名空间（回车用 goldenhoop）：'; ns=${REPLY:-goldenhoop}
+    if [[ -n ${3:-} ]]; then
+        ns=$4
+        args+=(--resume "$3")
+    else
+        ask '专用工作负载命名空间（回车用 goldenhoop）：'; ns=${REPLY:-goldenhoop}
+    fi
     case $local_mode in
       docker) docker_preview
               say "本机：Docker/gVisor，127.0.0.1:18080，保留 $docker_home 中的凭据与数据。";;
@@ -209,6 +214,18 @@ cluster_online() {
     fetch_assets "$kube" "$receipt" "$agent"
     mkdir -p "$scratch/complete-kube"
     tar --no-same-owner -xzf "$scratch/$kube" -C "$scratch/complete-kube"
+    phase '验证主机程序和镜像来源'
+    python3 -IB "$scratch/cluster_bootstrap.py" --check-bundle "$scratch/complete-kube"
+    if [[ -z $dependency_cache ]]; then
+        local missing image
+        missing=$(python3 -IB "$scratch/cluster_bootstrap.py" --missing-storage "$plan")
+        while IFS= read -r image; do
+            if [[ -n $image ]]; then fetch_assets "$image"; fi
+        done <<<"$missing"
+        if [[ $mode == k3s ]]; then
+            python3 -IB "$scratch/cluster_bootstrap.py" --prepare-downloads "$scratch"
+        fi
+    fi
     case $local_mode in
       docker) docker_install approved;; desktop) desktop_install no approved;;
       both) docker_apply; desktop_install yes approved;; commands) desktop_install commands approved;;

@@ -8,7 +8,15 @@
 
 On the **Linux server that will run sandboxes**, follow the [download instructions](download.md#installer). Check the version at the top. If your menu lacks **单机沙箱** (single host) or the option to create K3s, follow the [release instructions](download.md#installer) or [use a development build with these options](download.md#development).
 
-Use the arrow keys and Enter or type a number. **D** shows host checks, **S** switches between online and offline sources, and **0** goes back or exits. At a text prompt, enter `:back` to return home. If the installer finds an existing installation, it opens the [management menu](operations.md#manage).
+Use the arrow keys and Enter or type a number. **D** shows host checks, **S** switches between online and offline sources, and **0** goes back or exits. At a text prompt, enter `:back` to return home. Completed installations open the [management menu](operations.md#manage). An interrupted cluster installation opens the recovery menu with the namespace and last step.
+
+### Resume an interrupted installation
+
+Choose **自动修复并继续安装** (repair and resume), review the target and ports, and confirm. The installer rechecks completed steps. For an existing cluster, select the original kubeconfig and node again. Press **S** to switch to the matching offline release.
+
+Starting with beta.5, Ubuntu 22.04 and 24.04 both have K3s and combined dependency packs. Online installs verify and import the PostgreSQL and RustFS images from the release, skipping cached images. External storage needs neither download.
+
+For a beta.4 failure at CRD creation with a missing `GLIBC_2.38`, use the newer installer. It verifies the original programs, managed K3s and resource ownership, backs up the old programs and records, and reuses the namespace and ports. **回滚未完成的本机程序部署** rolls back local staging before storage creation and keeps cluster resources. Once data exists, resume with the original version and use the [upgrade guide](operations.md#upgrade).
 
 <a name="requirements"></a>
 

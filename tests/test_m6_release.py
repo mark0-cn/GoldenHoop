@@ -36,12 +36,17 @@ class CurrentRelease(unittest.TestCase):
                                          installer.NATIVE_ENTRY})
         self.assertTrue(old <= current)
 
-    def test_final_report_requires_all_eight_distinct_receipts(self):
+    def test_final_report_requires_distinct_receipts_for_each_cluster_and_host(self):
         from ci_installer_report import VARIANTS, verify_summary
         summary = {f"{route}-{mode}-{ubuntu}": {"attempt": 2, "job_id": i, "artifact_id": 100+i,
                    "result": "passed", "cleanup": "complete", "report_sha256": "1"*64, "artifact_sha256": "2"*64}
                    for i, (route, ubuntu, mode) in enumerate(VARIANTS, 1)}
-        self.assertEqual(len(summary), 8)
+        self.assertEqual(len(summary), 11)
+        legacy = {k: v for k, v in summary.items() if k not in {
+            "online-cluster-22.04", "offline-k3s-22.04", "offline-both-22.04"}}
+        verify_summary(legacy, 2, schema=6)
+        with self.assertRaises(ValueError):
+            verify_summary(legacy, 2)
         verify_summary(summary, 2)
         key = "online-docker-22.04"
         for mismatch in ({"cleanup": "unknown"}, {"result": "failed"}, {"attempt": 1},

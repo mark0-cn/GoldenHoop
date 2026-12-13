@@ -10,7 +10,7 @@ Choose the CLI and SDK for your server version. The client can run on Windows. B
 
 In the installer, open **管理中心 → 配置 Agent 工具** (manage → configure agent tools). You can generate a configuration, check the connection, issue a 24-hour key for one sandbox or list local clients. On a fresh host, open **自定义安装 → Agent 工具** (custom installation → agent tools).
 
-The installer uses the static `bin/goldenhoop` executable from the Kubernetes archive. This CLI also runs on Ubuntu 22.04. The native service package requires glibc 2.38 or later.
+The installer uses the static `bin/goldenhoop` executable from the Kubernetes archive. This CLI also runs on Ubuntu 22.04. The native service package requires glibc 2.35 or later starting with beta.5. For beta.4, use glibc 2.38 or later.
 
 Install the matching CLI on the client machine. Pass the API token in the MCP process environment. Generate the client configuration, check the service and inspect registered processes with the following commands.
 

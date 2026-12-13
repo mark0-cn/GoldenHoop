@@ -71,7 +71,17 @@ def pull_request(paths, base=None, head=None, *, repo=ROOT):
     other = [p for p in paths if not p.startswith("sdk/typescript/")]
     if paths and not other:
         return "typescript", False, "pr", set()
+    # Menu-only edits exercise the rendered entry, prompts and status routing in
+    # the Python suite. Shared bootstrap / archive / CI changes still run audit.
+    menu_files = {"packaging/installer/" + name for name in (
+        "agent_tools.sh", "management.sh", "operations.sh", "wizard.sh")}
+    menu_changed = not menu_files.isdisjoint(other)
+    other = [p for p in other if p not in menu_files]
+    if menu_changed and (not other or check_scope(other)[0] == "docs") and SOURCES.keys().isdisjoint(other):
+        return "python", False, "pr", {"python"}
     software, lint = check_scope(other)
+    if menu_changed and software != "all":
+        software = "all" if software == "rust" else "python"
     chosen = set()
     if not SOURCES.keys().isdisjoint(paths) and (
             not base or not head or quickstart_changed(base, head, repo)):
@@ -92,6 +102,7 @@ def pull_request(paths, base=None, head=None, *, repo=ROOT):
         chosen.add("desktop-continuation")
     # Accumulate path-specific requirements even for full audits. A broader
     # change must never suppress a PR-only test like the source quickstart.
+    paths = [p for p in paths if p not in menu_files]
     audit = not ROUTING_INPUTS.isdisjoint(paths)
     if any(p.startswith(("packaging/installer/", "packaging/desktop/", "packaging/helm/", "tests/helm_",
                          "tests/installer_", "tests/release_installer", "scripts/release_",

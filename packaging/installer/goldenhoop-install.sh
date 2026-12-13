@@ -77,6 +77,15 @@ autoselect_offline_dependencies() {
     name=$(python3 -IB "$scratch/offline_deps.py" --name "$version" "$1" 2>/dev/null) || return 0
     expected=$(pins | awk -v name="$name" '$2 == name { print $1 }')
     archive="${offline%/*}/$name"
+    if [[ $1 != both && ! -r $archive ]]; then
+        local combined_name
+        combined_name=$(python3 -IB "$scratch/offline_deps.py" --name "$version" both)
+        if [[ -r ${offline%/*}/$combined_name ]]; then
+            name=$combined_name
+            archive="${offline%/*}/$name"
+            expected=$(pins | awk -v name="$name" '$2 == name { print $1 }')
+        fi
+    fi
     # Only the rendered release entry supplies the digest. A file next to the
     # release archive never grants itself permission to install system packages.
     if [[ $expected =~ ^[a-f0-9]{64}$ && -r $archive ]]; then
@@ -100,6 +109,9 @@ GOLDENHOOP_CLUSTER_RUNTIME
         cat >"$scratch/cluster_storage.py" <<'GOLDENHOOP_CLUSTER_STORAGE'
 @GOLDENHOOP_INSTALLER_CLUSTER_STORAGE@
 GOLDENHOOP_CLUSTER_STORAGE
+        cat >"$scratch/cluster_recovery.py" <<'GOLDENHOOP_CLUSTER_RECOVERY'
+@GOLDENHOOP_INSTALLER_CLUSTER_RECOVERY@
+GOLDENHOOP_CLUSTER_RECOVERY
     fi
 }
 # Offline files are data, never scripts to source. Only requested, regular,
@@ -156,8 +168,9 @@ PY
                     [[ -f $cached_release/$name && ! -L $cached_release/$name ]] || fail "本地安装包目录缺少 $name"
                     cp -- "$cached_release/$name" "$scratch/$name"
                 else
-                    curl -q --fail --silent --show-error --location --retry 2 --proto '=https' --proto-redir '=https' \
-                        "https://github.com/mark0-cn/GoldenHoop/releases/download/v$version/$name" -o "$scratch/$name"
+                    curl -q --fail --silent --show-error --location --retry 2 --connect-timeout 12 --max-time 900 --proto '=https' --proto-redir '=https' \
+                        "https://github.com/mark0-cn/GoldenHoop/releases/download/v$version/$name" -o "$scratch/$name" ||
+                        fail "下载 $name 失败。请检查 GitHub 连接或按 S 选择同版离线包。"
                 fi
             fi
             (cd "$scratch" && printf '%s  %s\n' "$digest" "$name" | sha256sum --strict --status -c -) ||
@@ -211,9 +224,16 @@ docker_check() {
 }
 environment() {
     printf '系统：%s %s\n' "$(uname -s)" "$(uname -m)"
-    local x
+    local x path
     for x in bash python3 curl sha256sum tar jq docker runsc systemctl kubectl; do
-        if command -v "$x" >/dev/null; then printf '  %-14s %s\n' "$x" '可用'; else printf '  %-14s %s\n' "$x" '未在 PATH 中发现'; fi
+        if command -v "$x" >/dev/null; then printf '  %-14s %s\n' "$x" '可用'; continue; fi
+        path=''
+        case $x in
+            kubectl) path="$installer_root/k3s/kubectl";;
+            runsc) for path in "$installer_root"/gvisor-*/runsc; do [[ ! -x $path ]] || break; done;;
+        esac
+        if [[ -n $path && -f $path && -x $path && ! -L $path ]]; then printf '  %-14s 向导专用  %s\n' "$x" "$path"
+        else printf '  %-14s %s\n' "$x" '未在 PATH 中发现'; fi
     done
     if [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]]; then say 'KVM：当前用户可读写 /dev/kvm'
     else say 'KVM：未发现可读写的 /dev/kvm，无法安装原生桌面'; fi

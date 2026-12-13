@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
-from installer_dependency_release import VARIANTS, label, passes, successful_execution
+from installer_dependency_release import LEGACY_VARIANTS as VARIANTS, label, passes, successful_execution
 import m6_release
 
 

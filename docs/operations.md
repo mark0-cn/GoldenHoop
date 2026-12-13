@@ -20,7 +20,7 @@ Rerun the original installer on the Linux server. For the shell version, run `su
 | Connect an AI assistant, build images or enable desktop networking | **配置 Agent 工具** (configure agent tools). See [agent workspaces](agent-workspaces.md). |
 | Add components or [remove a local service](#remove) | **添加或移除组件** (add or remove components) |
 
-This menu shows local installation records. Check external clusters using their kubeconfig. Repairing a local Docker installation reuses existing credentials and volumes. For read-only inspection, choose **服务状态与日志**.
+After a cluster interruption, select **自动修复并继续安装** (repair and resume) or press **M** to manage other services. Connection and quota actions appear for ready services. If several are available, choose the target endpoint before changing quotas. Check external clusters using their kubeconfig. Repairing a local Docker installation reuses existing credentials and volumes. For read-only inspection, choose **服务状态与日志**.
 
 <a name="tokens"></a>
 

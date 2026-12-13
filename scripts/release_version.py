@@ -120,7 +120,7 @@ def record_latest_release(catalog, target):
         run("gh", "release", "download", tag, "--repo", REPO, "--pattern", manifest.name, "--output", str(manifest))
         raw = manifest.read_bytes()
         identity = json.loads(raw)
-        require(identity["format"] in (2, 3, 4, 5, 6)
+        require(identity["format"] in (2, 3, 4, 5, 6, 7)
                 and (identity["repository"], identity["version"], identity["tag"], identity["source_commit"])
                 == (REPO, version, tag, revision), "SDK baseline identity differs")
         base = identity.get("base_commit", revision)

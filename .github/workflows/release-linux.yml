@@ -217,6 +217,7 @@ jobs:
           subject-path: |
             ${{ steps.directory.outputs.path }}/verified/goldenhoop-*.tar.gz
             ${{ steps.directory.outputs.path }}/verified/goldenhoop-*.tgz
+            ${{ steps.directory.outputs.path }}/verified/goldenhoop-*.oci.tar
             ${{ steps.directory.outputs.path }}/verified/goldenhoop-install-linux-amd64
             ${{ steps.directory.outputs.path }}/verified/release-acceptance-report.json
             ${{ steps.directory.outputs.path }}/verified/*.whl

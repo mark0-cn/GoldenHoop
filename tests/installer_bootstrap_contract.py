@@ -1,13 +1,15 @@
 """Run the online installer against real runtimes on a disposable Linux VM."""
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import signal
+import socket
 import shutil
 import subprocess
 import sys
@@ -232,6 +234,8 @@ def docker_contract(assets):
     assert not shutil.which("docker"), "cancel started installation"
     try:
         pid_before_reload = interrupt_docker_reload(assets)
+        preview = output("bash", assets / "goldenhoop-install.sh", "--menu-v4", "--cached-release", assets, data=b"0\n")
+        assert "自动修复并继续安装" in preview and "资源配额" not in preview
         menu(assets, [1, 1, 0])
         assert output("docker", "compose", "version")
         assert "单机沙箱：可用" in output("bash", assets / "goldenhoop-install.sh", "--check")
@@ -545,6 +549,74 @@ def external_storage_contract(assets, route, namespace, resources):
     return proof
 
 
+@contextmanager
+def unavailable_hub():
+    """Limit the fault to the disposable installer job, including containerd."""
+    assert os.environ["GH_TEST_RUNNER"] == "github-hosted" and os.environ["GITHUB_ACTIONS"] == "true"
+    hosts = Path("/etc/hosts")
+    original = hosts.read_bytes()
+    domains = ("registry-1.docker.io", "auth.docker.io", "index.docker.io")
+    blocked = original + b"\n127.0.0.1 " + " ".join(domains).encode() + b"\n"
+    try:
+        hosts.write_bytes(blocked)
+        for domain in domains:
+            assert {x[4][0] for x in socket.getaddrinfo(domain, 443)} == {"127.0.0.1"}
+            with socket.socket() as probe:
+                assert probe.connect_ex((domain, 443)) != 0
+        yield
+    finally:
+        assert hosts.read_bytes() == blocked, "unexpected change in disposable runner hosts file"
+        hosts.write_bytes(original)
+        assert hosts.read_bytes() == original
+
+
+def resume_beta4(assets, namespace):
+    assert output("getconf", "GNU_LIBC_VERSION") == "glibc 2.35"
+    pins = {
+        "goldenhoop-install.sh": "9b224e1f82d9db97ec91ebc70bba34cea298e009b27ceec2d1d045b1d47bc3c8",
+        "goldenhoop-kubernetes-linux-amd64.tar.gz": "6d75a71f39c26c84fb2ab66fb35434620815138711aa4891be78f22dcf1a26dd",
+        "goldenhoop-agent-linux-amd64.tar.gz": "31a01b014f5672fdff0579ce8ee04ec9d72192e123aa0afa05d3b05d747e32f6",
+        "GOLDENHOOP-DISTRIBUTION.json": "f20cf3ef8d58c57153fdb37c71338c0b6a0d07839fd123f2ea4c7cb03b7568fd",
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        old = Path(directory)
+        for name, digest in pins.items():
+            url = "https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.4/" + name
+            subprocess.run(["curl", "-q", "-fsSL", "--retry", "3", "--proto", "=https", "--proto-redir", "=https",
+                            "--connect-timeout", "15", url, "-o", old / name], check=True, timeout=300)
+            assert packet(old, [name]) == digest
+        failed = run("bash", old / "goldenhoop-install.sh", "--menu-v4", "--cached-release", old,
+                     data=f"3\n1\n{namespace}\n1\n".encode(), timeout=1350, check=False)
+        assert failed.returncode and b"goldenhoop-kube-operator crd" in failed.stderr, "expected beta.4 loader failure"
+    state, = ROOT.glob("cluster-*/owner.json")
+    state = state.parent
+    owner = (state / "owner.json").read_bytes()
+    original = json.loads(owner)
+    assert original["identity"]["version"] == "0.1.0-beta.4" and not (state / "installed.json").exists()
+    failure = run(state / "bundle/bin/goldenhoop-kube-operator", "crd", check=False)
+    assert failure.returncode != 0 and b"GLIBC_2.38" in failure.stderr
+    node_uid = k("get", "node", original["identity"]["node"], "-o", "jsonpath={.metadata.uid}")
+    namespace_uid = k("get", "namespace", namespace, "-o", "jsonpath={.metadata.uid}")
+    before = output("systemctl", "show", "goldenhoop-k3s", "-p", "MainPID", "--value")
+    command = ["bash", assets / "goldenhoop-install.sh", "--menu-v4", "--cached-release", assets]
+    preview = output(*command, data=b"1\n0\n0\n", timeout=100)
+    assert "上次安装未完成" in preview and "资源配额" not in preview
+    assert (state / "owner.json").read_bytes() == owner and not (state / "previous").exists()
+    subprocess.run(command, input=b"1\n1\n0\n", timeout=1350, check=True)
+    current, installed = selected_state(namespace)
+    assert current == state and installed["namespace_uid"] == namespace_uid
+    assert (state / "previous/owner.json").read_bytes() == owner
+    assert (state / "previous/bundle/SHA256SUMS").is_file()
+    final = json.loads((state / "owner.json").read_bytes())
+    assert (final["owner"], final["ports"]) == (original["owner"], original["ports"])
+    assert final["identity"]["version"] == json.loads((assets / "GOLDENHOOP-DISTRIBUTION.json").read_bytes())["version"]
+    assert not (state / "progress.json").exists()
+    assert k("get", "node", installed["node"], "-o", "jsonpath={.metadata.uid}") == node_uid
+    assert before != "0" and output("systemctl", "show", "goldenhoop-k3s", "-p", "MainPID", "--value") == before
+    return {"from": "0.1.0-beta.4", "failure": "GLIBC_2.38", "owner_and_ports_preserved": True,
+            "node_uid": node_uid, "namespace_uid": namespace_uid, "backup_verified": True, "cancel_preserved": True}
+
+
 def cluster_contract(assets, *, timings=None):
     assert not ROOT.exists() and not Path(NODE_SOCKET).exists()
     assert "新建 K3s：确认后可自动补齐" in output("bash", assets / "goldenhoop-install.sh", "--check")
@@ -556,7 +628,20 @@ def cluster_contract(assets, *, timings=None):
         try:
             menu(assets, [3, 1, first, 0, 0])
             assert not ROOT.exists(), "cancel created a cluster"
-            menu(assets, new)
+            os_info = platform.freedesktop_os_release()
+            ubuntu = os_info["VERSION_ID"]
+            assert os_info["ID"] == "ubuntu" and ubuntu in ("22.04", "24.04")
+            recovery = {}
+            with unavailable_hub():
+                if ubuntu == "22.04":
+                    recovery = resume_beta4(assets, first)
+                else:
+                    menu(assets, new)
+                for name in ("postgres", "s3"):
+                    pod_info = json.loads(k("get", "pod", name + "-0", "-n", first + "-data", "-o", "json"))
+                    container, = pod_info["spec"]["containers"]
+                    assert container["imagePullPolicy"] == "Never" and "@sha256:" in container["image"]
+                    assert pod_info["status"]["containerStatuses"][0]["ready"] is True
             assert "新建 K3s：可用" in output("bash", assets / "goldenhoop-install.sh", "--check")
             managed = cluster_workload(assets, first, new)
             _, found = selected_state(first)
@@ -574,7 +659,8 @@ def cluster_contract(assets, *, timings=None):
             assert len({item["installation"] for item in placements}) == len(placements)
             assert len({item["namespace_uid"] for item in placements}) == len(placements)
             assert k("get", "node", node, "-o", "jsonpath={.status.nodeInfo.kubeletVersion}") == "v1.36.7+k3s1"
-            return {"k3s": managed, "existing": existing, "external": external, "cni": cni, "helm": helm,
+            return {"ubuntu": ubuntu, "hub_unavailable": True, "storage_preloaded": True, "recovery": recovery,
+                    "k3s": managed, "existing": existing, "external": external, "cni": cni, "helm": helm,
                     "k3s_version": "v1.36.7+k3s1",
                     "same_live_cluster_independent_installations": True}
         finally:

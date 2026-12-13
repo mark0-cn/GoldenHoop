@@ -1,28 +1,131 @@
-# Read only installation metadata. In particular, never source .env or
-# print private token contents, service configuration or raw logs.
-cluster_connections() {
-    command -v python3 >/dev/null || return 0
-    python3 -IB - "$installer_root" <<'GOLDENHOOP_CONNECTIONS'
-import json
-from pathlib import Path
+# No bearer is passed in argv. Cluster probes verify the loopback listener's
+# owner before authenticating. Only public status and token paths reach Bash.
+cluster_rows=''
+systemd_port=''
+ready_ports=()
+pending_rows=()
+docker_ready=no
+desktop_ready=no
+update_ready=no
+
+newer_installer() {
+    python3 -IB - "$version" "$1" <<'GOLDENHOOP_VERSION_ORDER'
 import re
 import sys
 
-root = Path(sys.argv[1])
-for path in sorted(root.glob("cluster-*/installed.json")):
-    if not re.fullmatch("cluster-[a-f0-9]{20}", path.parent.name):
-        continue
-    try:
-        if path.is_symlink() or path.parent.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
-            continue
-        record = json.loads(path.read_bytes())
-        token = path.parent / "api-token"
-        port = re.fullmatch(r"http://127\.0\.0\.1:([0-9]{1,5})", record["endpoint"])
-        if port and 0 < int(port[1]) < 65536 and record["token_file"] == str(token):
-            print(port[1], token)
-    except (KeyError, OSError, TypeError, ValueError):
-        continue
-GOLDENHOOP_CONNECTIONS
+def rank(v):
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?", v)
+    if not m:
+        sys.exit(1)
+    return (*map(int, m.groups()[:3]), ("alpha", "beta", "rc", None).index(m[4]), int(m[5] or 0))
+
+sys.exit(0 if rank(sys.argv[1]) > rank(sys.argv[2]) else 1)
+GOLDENHOOP_VERSION_ORDER
+}
+
+refresh_instances() {
+    local path state key mode ns old port detail id profile
+    ready_ports=()
+    pending_rows=()
+    cluster_rows=''
+    docker_ready=no
+    desktop_ready=no
+    update_ready=no
+    systemd_port=''
+    if systemd_record && systemctl is-active --quiet goldenhoop-api.service 2>/dev/null &&
+       systemctl is-active --quiet goldenhoop-worker.service 2>/dev/null; then
+        # These Type=notify services report readiness. Read only the actual
+        # loopback bind argument, including overrides from api.env.
+        local pid
+        if pid=$(systemctl show goldenhoop-api.service -p MainPID --value) && [[ $pid =~ ^[1-9][0-9]*$ ]]; then
+            systemd_port=$(python3 -IB - "$pid" <<'GOLDENHOOP_SYSTEMD_PORT'
+from pathlib import Path
+import re
+import sys
+try:
+    args = (Path("/proc") / sys.argv[1] / "cmdline").read_bytes().split(b"\0")
+    bind = args[args.index(b"--bind") + 1]
+    match = re.fullmatch(rb"127\.0\.0\.1:([1-9][0-9]{0,4})", bind)
+    if match and int(match[1]) < 65536:
+        print(int(match[1]))
+except (OSError, ValueError, IndexError):
+    pass
+GOLDENHOOP_SYSTEMD_PORT
+            )
+            if [[ -n $systemd_port ]]; then ready_ports+=("$systemd_port"); fi
+        fi
+    fi
+    if docker_record && command -v jq >/dev/null; then
+        if old=$(jq -er '.version' "$docker_home/receipt" 2>/dev/null) && newer_installer "$old"; then update_ready=yes; fi
+        if [[ -S /var/run/docker.sock ]] && command -v docker >/dev/null &&
+           systemctl is-active --quiet docker.service 2>/dev/null &&
+           profile=$(jq -er '.profile' "$docker_home/receipt" 2>/dev/null) &&
+           id=$(unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_API_VERSION
+             timeout 3 docker -H unix:///var/run/docker.sock ps --no-trunc -q \
+               --filter label=com.docker.compose.project=goldenhoop-managed \
+               --filter "label=com.docker.compose.project.working_dir=$docker_home" \
+               --filter label=com.docker.compose.service=api 2>/dev/null) && [[ $id =~ ^[a-f0-9]{64}$ ]] &&
+           (unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_API_VERSION
+            timeout 5 docker -H unix:///var/run/docker.sock exec "$id" goldenhoop profiles 2>/dev/null) |
+            jq -e --arg p "$profile" 'any(.[]; .id==$p and .availability=="available")' >/dev/null; then
+            docker_ready=yes
+            ready_ports+=(18080)
+        fi
+    fi
+    if desktop_record; then
+        if old=$(python3 -IB -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' \
+                /etc/goldenhoop-desktop/install.json 2>/dev/null) && newer_installer "$old"; then update_ready=yes; fi
+        if [[ -x /usr/local/bin/goldenhoop-desktop && ! -L /usr/local/bin/goldenhoop-desktop ]] &&
+           timeout 10 /usr/local/bin/goldenhoop-desktop doctor >/dev/null 2>&1; then
+            desktop_ready=yes
+            ready_ports+=(17892)
+        fi
+    fi
+    for path in "$installer_root"/cluster-*/owner.json; do
+        [[ -f $path || -L $path ]] || continue
+        cluster_bootstrap_helpers
+        cluster_rows=$(python3 -IB "$scratch/cluster_bootstrap.py" --inventory)
+        break
+    done
+    while read -r state key mode ns old port detail; do
+        case $state in
+            ready) ready_ports+=("$port");;
+            pending) pending_rows+=("$key $mode $ns $old $port $detail");;
+        esac
+        if [[ $state == ready || $state == unhealthy ]] && newer_installer "$old"; then update_ready=yes; fi
+    done <<<"$cluster_rows"
+}
+
+cluster_connections() {
+    local state key mode ns old port detail
+    while read -r state key mode ns old port detail; do
+        if [[ $state == ready ]]; then printf '%s %s\n' "$port" "$installer_root/$key/api-token"; fi
+    done <<<"$cluster_rows"
+}
+
+select_endpoint() {
+    local port endpoint_default=''
+    refresh_instances
+    if ((${#ready_ports[@]} == 1)); then
+        endpoint_default=http://127.0.0.1:${ready_ports[0]}
+        ask "服务地址（回车使用 $endpoint_default）："
+    elif ((${#ready_ports[@]} > 1)) && [[ $menu_version == 4 ]]; then
+        local -a options=()
+        for port in "${ready_ports[@]}"; do options+=("$((${#options[@]}+1)) http://127.0.0.1:$port"); done
+        choose '选择要管理的服务' "${options[@]}" 'A 输入其他服务地址' '0 返回'
+        case $REPLY in
+            0) endpoint=''; return 0;;
+            A) ask '请输入服务地址，按回车返回：';;
+            *) endpoint=http://127.0.0.1:${ready_ports[REPLY-1]}; return 0;;
+        esac
+    elif [[ -n ${1:-} ]] && ! has_installation; then
+        # A client configuration can be generated before a server exists.
+        endpoint_default=$1
+        ask "生成 MCP 配置的目标地址（回车使用桌面模板 $endpoint_default）："
+    else
+        ask '请输入要管理的服务地址，按回车返回：'
+    fi
+    endpoint=${REPLY:-$endpoint_default}
 }
 
 connection() {
@@ -58,12 +161,9 @@ desktop_name() {
 
 connections() {
     local port token
-    if systemd_record; then
-        say 'systemd 服务默认地址为 http://127.0.0.1:8080/console/。如果改过端口，请核对 /etc/goldenhoop/api.env 里的 GOLDENHOOP_LISTEN。'
-        say '管理员令牌保存在 /etc/goldenhoop/bootstrap-token。'
-    fi
-    if docker_record; then connection 18080 "$docker_home/.env 中的 GOLDENHOOP_API_TOKEN" 单机沙箱; fi
-    if desktop_record; then connection 17892 /etc/goldenhoop-desktop/token "$(desktop_name)"; fi
+    if [[ -n $systemd_port ]]; then connection "$systemd_port" /etc/goldenhoop/bootstrap-token systemd; fi
+    if [[ $docker_ready == yes ]]; then connection 18080 "$docker_home/.env 中的 GOLDENHOOP_API_TOKEN" 单机沙箱; fi
+    if [[ $desktop_ready == yes ]]; then connection 17892 /etc/goldenhoop-desktop/token "$(desktop_name)"; fi
     while read -r port token; do
         connection "$port" "$token" Kubernetes
     done < <(cluster_connections)
@@ -71,48 +171,54 @@ connections() {
 }
 
 management_home() {
-    local port token state
-    say '管理中心     本机安装记录 · 使用「服务状态与日志」核实可用性'
-    if systemd_record; then say '  单机 systemd 服务    已发现本机配置和数据库'; fi
+    local state key mode ns old port detail upgrade='7 升级版本'
+    local -a actions=()
+    say '管理中心     本机服务与集群'
+    if [[ -n $systemd_port ]]; then say "  单机 systemd   http://127.0.0.1:$systemd_port  已就绪"
+    elif systemd_record; then say '  单机 systemd 服务    请在服务状态中核对自定义配置'; fi
     if docker_record; then
-        state='待检查'
-        if [[ -S /var/run/docker.sock ]] && command -v docker >/dev/null &&
-           systemctl is-active --quiet docker.service 2>/dev/null; then
-            if state=$(unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_API_VERSION
-                timeout 3 docker -H unix:///var/run/docker.sock ps -a \
-                    --filter label=com.docker.compose.project=goldenhoop-managed \
-                    --filter label=com.docker.compose.service=api --format '{{.State}}' 2>/dev/null); then
-                case $state in running) state='API 运行中';; exited) state='API 已停';; *) state='待检查';; esac
-            else state='待检查'; fi
-        fi
-        say "  单机 Docker   http://127.0.0.1:18080  $state"
+        if [[ $docker_ready == yes ]]; then say '  单机 Docker   http://127.0.0.1:18080  已就绪'
+        else say '  单机 Docker   服务未就绪，请检查状态或修复'; fi
     fi
     if desktop_record; then
-        state='服务待检查'
-        if systemctl is-active --quiet goldenhoop-desktop-api.service 2>/dev/null; then state='API 运行中'; fi
-        say "  $(desktop_name)   http://127.0.0.1:17892  $state"
+        if [[ $desktop_ready == yes ]]; then say "  $(desktop_name)   http://127.0.0.1:17892  已就绪"
+        else say "  $(desktop_name)   服务未就绪，请检查状态或修复"; fi
     fi
-    if [[ -f $installer_root/k3s/owner.json ]]; then say '  专用 K3s 控制节点    已登记'; fi
-    if [[ -f $installer_root/k3s-agent/owner.json ]]; then say '  专用 K3s 工作节点    已登记，需核实调度状态'; fi
-    while read -r port token; do say "  Kubernetes   http://127.0.0.1:$port  已登记"; done < <(cluster_connections)
-    local -a actions=('1 查看连接' '2 服务状态与日志')
+    if [[ -f $installer_root/k3s/owner.json ]]; then
+        if systemctl is-active --quiet goldenhoop-k3s.service 2>/dev/null; then say '  K3s 控制节点    服务运行中'
+        else say '  K3s 控制节点    服务异常，请检查日志'; fi
+    fi
+    if [[ -f $installer_root/k3s-agent/owner.json ]]; then say '  K3s 工作节点    已登记，需核实调度状态'; fi
+    while read -r state key mode ns old port detail; do
+        case $state in
+            ready) say "  Kubernetes  $ns  v$old  http://127.0.0.1:$port  已就绪";;
+            unhealthy|invalid) say "  Kubernetes  $ns  $detail";;
+            pending) say "  Kubernetes  $ns  未完成，停在 $detail";;
+        esac
+    done <<<"$cluster_rows"
+    if ((${#ready_ports[@]})); then actions+=('1 查看连接'); fi
+    actions+=('2 服务状态与日志')
     if docker_record || desktop_record; then actions+=('3 启停与重启'); fi
-    actions+=('4 资源配额')
+    if ((${#ready_ports[@]})); then actions+=('4 资源配额'); fi
     if [[ -f $installer_root/k3s/owner.json || -f $installer_root/k3s-agent/owner.json ]]; then
         actions+=('5 集群节点管理')
     fi
+    if [[ $update_ready == yes ]]; then upgrade="7 发现新版 v$version    查看升级和备份步骤"; fi
+    if ((${#pending_rows[@]})); then actions+=('R 修复未完成的安装'); fi
     choose '要管理什么？' "${actions[@]}" \
-        '6 备份与恢复' '7 升级版本' '8 配置 Agent 工具' '9 添加或移除组件' \
+        '6 备份与恢复' "$upgrade" '8 配置 Agent 工具' '9 添加或移除组件' \
         'S 切换在线或离线安装' 'D 查看环境检查详情' '0 退出'
 }
 
 management_action_menu() {
+    refresh_instances
     management_home
     case $REPLY in
         0) return 0;;
         9) choose '组件' '1 返回安装首页添加组件' '2 移除本机服务，保留数据' '0 返回'
            if [[ $REPLY == 2 ]]; then remove_local; fi;;
         D) environment;;
+        R) return 0;;
         S) say '请在安装首页按 S 切换来源。';;
         *) management_action "$REPLY";;
     esac
@@ -179,6 +285,13 @@ management_action() {
            if docker_record; then say "Docker 日志  sudo docker compose -p goldenhoop-managed --project-directory $docker_home logs --tail 80"; fi
            if desktop_record; then say '桌面日志  sudo journalctl -u goldenhoop-desktop-api -u goldenhoop-desktop-worker -n 80'; fi
            if [[ -f $installer_root/k3s/owner.json ]]; then say 'K3s 日志  sudo journalctl -u goldenhoop-k3s -n 80'; fi
+           local status key mode ns old port detail
+           while read -r status key mode ns old port detail; do
+               if [[ $status == ready || $status == unhealthy ]]; then
+                   say "集群 $ns  $detail"
+                   python3 -IB -c 'import json,re,sys; owner=json.load(open(sys.argv[1]))["owner"]; print("  sudo journalctl -u goldenhoop-"+owner+"-service -n 80") if re.fullmatch("[0-9a-f]{16}",owner) else None' "$installer_root/$key/owner.json"
+               fi
+           done <<<"$cluster_rows"
            local_target '进一步诊断本机服务'
            case $REPLY in 1) docker_action status;; 2) /usr/local/bin/goldenhoop-desktop doctor;; esac;;
         3) service_control;;
