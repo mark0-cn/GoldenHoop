@@ -7,10 +7,12 @@ mod desktop_network;
 mod desktop_policy;
 mod driver;
 mod executions;
+mod file_stream;
 mod lifecycle;
 pub(crate) mod metrics;
 mod network_bootstrap;
 mod network_probe;
+mod notifications;
 mod pools;
 pub use credentials::{CredentialOptions, CredentialProbe, CredentialSetup};
 pub use driver::RuntimeSetup;
@@ -20,6 +22,7 @@ mod network_policy;
 mod networks;
 mod restorations;
 mod rootfs_restorations;
+mod scheduler;
 mod sessions;
 mod snapshots;
 mod template_allocations;
@@ -60,7 +63,7 @@ pub struct Worker {
     drivers: HashMap<String, Arc<dyn WorkerDriver>>,
     registration: WorkerRegistration,
     locks: Mutex<HashMap<Uuid, Weak<Mutex<()>>>>,
-    concurrency: Arc<Semaphore>,
+    wake: tokio::sync::Notify,
     cancellations: Mutex<HashMap<Uuid, Instant>>,
     context_closures: Mutex<HashMap<Uuid, Instant>>,
     artifacts: goldenhoop_artifacts::BlobStore,
@@ -308,7 +311,7 @@ impl Worker {
             drivers,
             registration,
             locks: Mutex::new(HashMap::new()),
-            concurrency: Arc::new(Semaphore::new(4)),
+            wake: tokio::sync::Notify::new(),
             cancellations: Mutex::new(HashMap::new()),
             context_closures: Mutex::new(HashMap::new()),
             artifacts,
@@ -415,6 +418,13 @@ impl Worker {
                 post(desktop::enroll).layer(DefaultBodyLimit::max(16)),
             )
             .route("/internal/files", post(files))
+            .route(
+                "/internal/file-chunks/{sandbox}/{id}/{offset}",
+                axum::routing::put(file_stream::write)
+                    .get(file_stream::read)
+                    .layer(DefaultBodyLimit::max(FILE_CHUNK_BYTES)),
+            )
+            .route("/internal/execution-updates", post(notifications::stream))
             .route("/internal/preview", post(preview))
             .route(
                 "/internal/snapshots",
@@ -434,6 +444,7 @@ impl Worker {
             )
             .route("/internal/diagnostics", post(diagnostics))
             .route("/internal/metrics", post(metrics::read))
+            .route("/internal/wake", post(scheduler::wake))
             .route("/internal/artifact-content", post(artifacts::content))
             .fallback(not_found)
             .layer(middleware::from_fn_with_state(
@@ -459,161 +470,6 @@ impl Worker {
         let lock = Arc::new(Mutex::new(()));
         locks.insert(id, Arc::downgrade(&lock));
         lock
-    }
-
-    pub async fn run(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
-        let mut tasks = JoinSet::new();
-        let mut offset = 0_usize;
-        let mut artifact_offset = 0_usize;
-        let mut snapshot_offset = 0_usize;
-        let mut template_offset = 0_usize;
-        let volume_slots = Arc::new(Semaphore::new(1));
-        let mut volume_cursor = None;
-        let mut volume_scan = Instant::now();
-        let mut pool_scan = Instant::now();
-        loop {
-            if *shutdown.borrow() {
-                break;
-            }
-            if let Err(error) = self.store.check_worker_ownership().await {
-                if error.code == ErrorCode::BackendUnavailable {
-                    report("worker_ownership_unverified", &error);
-                    tokio::select! {
-                        result = shutdown.changed() => { if result.is_err() { break; } }
-                        _ = tokio::time::sleep(Duration::from_millis(200)) => {}
-                    }
-                    continue;
-                }
-                report("worker_ownership_lost", &error);
-                tasks.shutdown().await;
-                return;
-            }
-            if Instant::now() >= pool_scan {
-                pool_scan = Instant::now() + Duration::from_secs(1);
-                if let Err(error) = self.refill_warm_pools().await {
-                    report("sandbox_pool_refill_failed", &error);
-                }
-            }
-            if let Err(error) = self
-                .schedule_snapshot_work(&mut tasks, &mut snapshot_offset)
-                .await
-            {
-                report("snapshot_work_scan_failed", &error);
-            }
-            if let Err(error) = self
-                .schedule_template_work(&mut tasks, &mut template_offset)
-                .await
-            {
-                report("template_work_scan_failed", &error);
-            }
-            if Instant::now() >= volume_scan {
-                volume_scan = Instant::now() + Duration::from_secs(1);
-                if let Err(error) = self
-                    .schedule_volume_work(&mut tasks, &volume_slots, &mut volume_cursor)
-                    .await
-                {
-                    report("volume_work_scan_failed", &error);
-                }
-            }
-            match self.store.work().await {
-                Ok(mut work) => {
-                    if !work.is_empty() {
-                        let start = offset % work.len();
-                        work.rotate_left(start);
-                        offset = offset.wrapping_add(4);
-                    }
-                    for stored in work {
-                        let Ok(permit) = self.concurrency.clone().try_acquire_owned() else {
-                            break;
-                        };
-                        let Ok(guard) = self.lock(stored.sandbox.id).await.try_lock_owned() else {
-                            continue;
-                        };
-                        let worker = self.clone();
-                        let id = stored.sandbox.id;
-                        tasks.spawn(async move {
-                            let _guard = guard;
-                            let _permit = permit;
-                            let started = Instant::now();
-                            let observation = worker.reconcile(id).await;
-                            worker.metrics.observe(
-                                "reconcile",
-                                started.elapsed(),
-                                observation.is_ok(),
-                            );
-                            if let Err(error) = observation {
-                                if stored.sandbox.desired_state == DesiredState::Terminated {
-                                    worker.metrics.cleanup_failure();
-                                }
-                                if let Err(persist) = worker.record_error(id, &error).await {
-                                    report("observation_persist_failed", &persist);
-                                }
-                                report("reconciliation_failed", &error);
-                            }
-                        });
-                    }
-                }
-                Err(error) => report("work_scan_failed", &error),
-            }
-            while let Some(result) = tasks.try_join_next() {
-                if result.is_err() {
-                    eprintln!("{{\"event\":\"reconciliation_task_failed\"}}");
-                }
-            }
-            if let Err(error) = self.store.settle_network_policy_changes().await {
-                report("network_policy_change_settlement_failed", &error);
-            }
-            match self.store.artifact_work().await {
-                Ok(mut work) => {
-                    if !work.is_empty() {
-                        let start = artifact_offset % work.len();
-                        work.rotate_left(start);
-                        artifact_offset = artifact_offset.wrapping_add(2);
-                    }
-                    for stored in work {
-                        let Ok(permit) = self.artifact_concurrency.clone().try_acquire_owned()
-                        else {
-                            break;
-                        };
-                        let id = stored.artifact.id;
-                        let Ok(guard) = self.lock(id).await.try_lock_owned() else {
-                            continue;
-                        };
-                        let worker = self.clone();
-                        tasks.spawn(async move {
-                            let _permit = permit;
-                            let _guard = guard;
-                            if let Err(error) = worker.reconcile_artifact(id).await {
-                                worker.artifact_error(id, &error).await;
-                                report("artifact_reconciliation_failed", &error);
-                            }
-                        });
-                    }
-                }
-                Err(error) => report("artifact_work_scan_failed", &error),
-            }
-            tokio::select! {result = shutdown.changed()=>{if result.is_err(){break;}},_ = tokio::time::sleep(Duration::from_millis(200))=>{}}
-        }
-        // Allow in-flight operations to finish. Crash recovery still uses owned labels.
-        let drain = async { while tasks.join_next().await.is_some() {} };
-        if tokio::time::timeout(Duration::from_secs(30), drain)
-            .await
-            .is_err()
-        {
-            tasks.shutdown().await;
-        }
-        let ids = self
-            .network_tasks
-            .lock()
-            .await
-            .keys()
-            .copied()
-            .collect::<Vec<_>>();
-        for id in ids {
-            if let Err(error) = self.stop_network_task(id).await {
-                report("network_session_shutdown_unconfirmed", &error);
-            }
-        }
     }
 
     pub async fn heartbeat(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
@@ -773,6 +629,7 @@ async fn files(
     if !matches!(
         call.request,
         AgentRequest::WriteFile { .. }
+            | AgentRequest::Transfer { .. }
             | AgentRequest::ReadFile { .. }
             | AgentRequest::ListFiles { .. }
             | AgentRequest::RemoveFile { .. }

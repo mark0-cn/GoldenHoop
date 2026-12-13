@@ -18,6 +18,7 @@ import shutil
 import socket
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,7 @@ import time
 from urllib import error
 from urllib.parse import urlsplit
 import uuid
+import zlib
 
 ETC = Path("/etc/goldenhoop-desktop")
 OPT = Path("/opt/goldenhoop-desktop")
@@ -57,9 +59,17 @@ def document(value):
     return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
 
 
-def command(*args, timeout=120):
+def command(*args, timeout=120, file_limit=None):
+    options = {}
+    if file_limit is not None:
+        # Only the downloader inherits this bound. An oversized S3 object must
+        # not exhaust the filesystem before we can check the downloaded file.
+        import resource
+        current, _ = resource.getrlimit(resource.RLIMIT_FSIZE)
+        if current == resource.RLIM_INFINITY or file_limit < current:
+            options["preexec_fn"] = lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (file_limit, file_limit))
     return subprocess.run([str(x) for x in args], check=True, text=True, stdout=subprocess.PIPE,
-                          timeout=timeout).stdout.strip()
+                          timeout=timeout, **options).stdout.strip()
 
 
 def sc(*args, timeout=120):
@@ -802,6 +812,7 @@ def checkpoint_objects(instance, capture):
     root = NATIVE / "checkpoints"
     path = root / f"capture-{identity(capture)}.json"
     trusted_parent(path)
+    need(stat.S_IMODE(root.lstat().st_mode) == 0o700, "checkpoint directory must be private")
     safe_regular(path)
     record = json.loads(path.read_bytes())
     manifest = record["manifest"]
@@ -818,6 +829,147 @@ def checkpoint_objects(instance, capture):
              re.fullmatch("[0-9a-f]{64}", item["sha256"]), "invalid content declaration")
         items[role] = (root/f"capture-{capture}-{role}.bin", item["size_bytes"], item["sha256"])
     return reference["manifest_sha256"], items
+
+
+# Each S3 object is independently recoverable. A frame describes one 256 KiB
+# block. References are offsets into this object's already reconstructed bytes,
+# never filenames, other snapshots, or a shared cache of guest memory.
+PACK_MAGIC = b"GHCP\x01\x00\x00\x00"
+PACK_PAGE = 4096
+PACK_BLOCK = 64 * PACK_PAGE
+PACK_FRAME = struct.Struct(">BI32s")  # kind, payload length or prior block number, raw SHA-256
+RAW, ZERO, REPEAT, DEFLATE, DELTA = range(5)
+
+
+def checkpoint_frame(block, previous, seen, index):
+    digest = hashlib.sha256(block).digest()
+    if block.count(0) == len(block):
+        return PACK_FRAME.pack(ZERO, 0, digest), b""
+    if digest in seen:
+        return PACK_FRAME.pack(REPEAT, seen[digest], digest), b""
+    seen[digest] = index
+    compressed = zlib.compress(block, 1)
+    kind, payload = (DEFLATE, compressed) if len(compressed) < len(block) else (RAW, block)
+    # Retain just the changed 4 KiB pages if this beats whole-block compression.
+    if len(previous) == len(block) == PACK_BLOCK:
+        mask = 0
+        changed = bytearray()
+        for offset in range(0, PACK_BLOCK, PACK_PAGE):
+            page = block[offset:offset + PACK_PAGE]
+            if previous[offset:offset + PACK_PAGE] != page:
+                mask |= 1 << (offset // PACK_PAGE)
+                changed.extend(page)
+        if 0 < len(changed) < PACK_BLOCK:
+            delta = mask.to_bytes(8, "big") + zlib.compress(changed, 1)
+            if len(delta) < len(payload):
+                kind, payload = DELTA, delta
+    return PACK_FRAME.pack(kind, len(payload), digest), payload
+
+
+def pack_checkpoint(source, packed, size, checksum):
+    """Use the legacy raw object unless the entire encoding saves at least 5%."""
+    if size < 4 * PACK_BLOCK or shutil.disk_usage(packed.parent).free < 2 * size:
+        return source
+    budget = size * 95 // 100
+    envelope = hashlib.sha256()
+    seen = {}
+    previous = b""
+    with source.open("rb") as inp, packed.open("xb") as out:
+        header = PACK_MAGIC + bytes.fromhex(checksum)
+        envelope.update(header)
+        out.write(header)
+        for offset in range(0, size, PACK_BLOCK):
+            count = min(PACK_BLOCK, size - offset)
+            block = inp.read(count)
+            need(len(block) == count, "checkpoint changed during compression")
+            frame, payload = checkpoint_frame(block, previous, seen, offset // PACK_BLOCK)
+            if out.tell() + len(frame) + len(payload) + envelope.digest_size > budget:
+                break
+            for part in (frame, payload):
+                envelope.update(part)
+                out.write(part)
+            previous = block
+        else:
+            need(not inp.read(1), "checkpoint grew during compression")
+            out.write(envelope.digest())
+            return packed
+    packed.unlink()
+    return source
+
+
+def inflate_checkpoint(payload, expected):
+    decoder = zlib.decompressobj()
+    try:
+        data = decoder.decompress(payload, expected + 1)
+    except zlib.error as exc:
+        raise ValueError("corrupt compressed checkpoint frame") from exc
+    need(len(data) == expected and decoder.eof and not decoder.unused_data and not decoder.unconsumed_tail,
+         "checkpoint frame exceeds its bounds or is incomplete")
+    return data
+
+
+def unpack_checkpoint(archive, target, size, checksum):
+    """Decode to a private file. Only the original local ledger sets the output size and digest."""
+    envelope = hashlib.sha256()
+    stats = dict(zero_bytes=0, reused_bytes=0, unchanged_pages=0)
+    previous = b""
+    with archive.open("rb") as inp, target.open("x+b") as out:
+        def read_exact(count):
+            data = inp.read(count)
+            need(len(data) == count, "truncated checkpoint archive")
+            envelope.update(data)
+            return data
+
+        need(read_exact(len(PACK_MAGIC) + 32) == PACK_MAGIC + bytes.fromhex(checksum),
+             "unexpected checkpoint archive format or identity")
+        for offset in range(0, size, PACK_BLOCK):
+            count = min(PACK_BLOCK, size - offset)
+            kind, value, digest = PACK_FRAME.unpack(read_exact(PACK_FRAME.size))
+            if kind == ZERO and value == 0:
+                block = bytes(count)
+                stats["zero_bytes"] += count
+            elif kind == REPEAT and value < offset // PACK_BLOCK and count == PACK_BLOCK:
+                out.seek(value * PACK_BLOCK)
+                block = out.read(count)
+                out.seek(offset)
+                stats["reused_bytes"] += count
+            elif kind == RAW and value == count:
+                block = read_exact(count)
+            elif kind == DEFLATE and 0 < value < count:
+                block = inflate_checkpoint(read_exact(value), count)
+            elif kind == DELTA and 8 < value < count == PACK_BLOCK and previous:
+                mask = int.from_bytes(read_exact(8), "big")
+                need(0 < mask.bit_count() < 64, "invalid checkpoint page mask")
+                changes = inflate_checkpoint(read_exact(value - 8), mask.bit_count() * PACK_PAGE)
+                rebuilt = bytearray(previous)
+                cursor = 0
+                for page in range(64):
+                    if mask & (1 << page):
+                        start = page * PACK_PAGE
+                        rebuilt[start:start + PACK_PAGE] = changes[cursor:cursor + PACK_PAGE]
+                        cursor += PACK_PAGE
+                block = bytes(rebuilt)
+                stats["unchanged_pages"] += 64 - mask.bit_count()
+            else:
+                raise ValueError("invalid checkpoint frame length, reference or encoding")
+            need(len(block) == count and hashlib.sha256(block).digest() == digest,
+                 "checkpoint block checksum mismatch")
+            if kind == ZERO:
+                out.seek(offset + count)
+            else:
+                out.write(block)
+            previous = block
+        need(inp.read(32) == envelope.digest() and not inp.read(1), "checkpoint archive checksum mismatch")
+        out.truncate(size)
+    return stats
+
+
+def sync_checkpoint_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def transfer_checkpoints(args):
@@ -843,38 +995,54 @@ def transfer_checkpoints(args):
         required = sum(size for _, size, _ in objects.values())
         need(shutil.disk_usage(root).free >= 2 * required, "allow room for staging and verified publication")
 
-    def verify(path, size, value):
+    def verify(path, size, value, *, sealed=False):
         info = safe_regular(path)
+        if sealed:
+            need(stat.S_IMODE(info.st_mode) == 0o400, "expected a read-only, private checkpoint file")
         need(info.st_size == size and sha(path) == value, "checkpoint content differs from trusted manifest")
 
+    storage = {}
     with tempfile.TemporaryDirectory(prefix=".s3-", dir=root) as tmp:
         folder = Path(tmp)
         for role, (local, length, checksum) in objects.items():
             url = prefix + role + "-" + checksum
             staged = folder/role
             if not download:
-                verify(local, length, checksum)
-                command(*base, local, url, "--sse", "AES256", timeout=3600)
+                verify(local, length, checksum, sealed=True)
+                upload = local if role == "state" else pack_checkpoint(local, folder/"packed", length, checksum)
+                command(*base, upload, url, "--sse", "AES256", timeout=3600)
+                if upload != local:
+                    upload.unlink()
             # Verify uploaded content by independent readback. The local
             # supervisor ledger is the only authority for expected hashes.
-            command(*base, url, staged, timeout=3600)
+            command(*base, url, staged, timeout=3600, file_limit=length)
+            stored = safe_regular(staged).st_size
+            storage[role] = dict(raw_bytes=length, stored_bytes=stored)
+            if role != "state" and 0 < stored < length:
+                archive = folder/"downloaded"
+                staged.rename(archive)
+                storage[role].update(unpack_checkpoint(archive, staged, length, checksum))
+                archive.unlink()
             verify(staged, length, checksum)
             staged.chmod(0o400)
             with staged.open("rb") as handle:
                 os.fsync(handle.fileno())
             if not download:
                 staged.unlink()
-        need(stopped_desktop(instance) == stopped and checkpoint_objects(instance,capture)[0] == digest,
+        need(stopped_desktop(instance) == stopped and checkpoint_objects(instance,capture) == (digest, objects),
              "installation changed during transfer")
         if download:
             if exists(published):
                 private_dir(published)
+                need(set(os.listdir(published)) == set(objects), "unexpected files in staged checkpoint")
                 for role, (_, length, checksum) in objects.items():
-                    verify(published/role, length, checksum)
+                    verify(published/role, length, checksum, sealed=True)
             else:
+                sync_checkpoint_directory(folder)
                 publish(folder, published)
+            sync_checkpoint_directory(root)
     return dict(installation=instance, capture=capture, verified_roles=list(objects),
-                result="staged" if download else "verified_s3_copy", manifest_sha256=digest)
+                result="staged" if download else "verified_s3_copy", manifest_sha256=digest, storage=storage)
 
 
 def network_address(value, private=False):

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator
 from contextlib import aclosing
 from uuid import uuid4
 
@@ -18,6 +18,7 @@ from ._protocol import (
 from ._protocol import ArtifactError, CreateArtifact, check_artifact_bytes, check_artifact_created
 from ._protocol import SessionSpec, SessionControl, SessionControlError, check_session, check_session_receipt
 from ._code_async import AsyncCodeClientMixin
+from ._files import FileDigest, ResumableUpload
 from ._template_clients import AsyncTemplateClientMixin
 from ._protocol import CreateIsolatedSession
 from ._isolated import check_scope, check_isolated_created
@@ -91,7 +92,7 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
         """List workspace states for an installation-wide reader."""
         return await self._request("GET", "v1/workspaces", params={"after": identity(after)} if after else None)
 
-    async def create_workspace_desktop(self, key: str, *, size: str = "1024x768",
+    async def create_workspace_desktop(self, key: str, *, size: str = "1024x768", pool_id: str | None = None,
                                  idle_seconds: int | None = None, retention_seconds: int | None = None) -> _desktop.DesktopLifecycleState:
         """Create and enroll the installed desktop image. Retain key across retries.
 
@@ -101,7 +102,14 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
         _actions.display_args(size)
         request = _desktop.sandbox_request(await self._request("GET", "desktop/defaults.json"), size,
                                            idle_seconds, retention_seconds)
-        created = await self.create(request, key)
+        service_seconds = wire.DESKTOP_SERVICE_SECONDS
+        if pool_id is None:
+            created = await self.create(request, key)
+        else:
+            _desktop.check_standby(await self.pool(pool_id), request)
+            claim = await self.claim_pool(pool_id, key)
+            created = claim["allocation"]
+            service_seconds = _desktop.standby_seconds(claim, request)
         sid = _desktop.resource_id(created["sandbox"]["id"])
         op = await self.wait_operation(created["operation"]["id"], timeout=90)
         if op.get("resource_id") != sid:
@@ -111,7 +119,7 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
         except ApiError as exc:
             if exc.status != 404 or exc.code != "not_found":
                 raise
-        service = await self.start_desktop_service(sid, wire.DESKTOP_SERVICE_SECONDS, "desktop-start-" + sid, size=size)
+        service = await self.start_desktop_service(sid, service_seconds, "desktop-start-" + sid, size=size)
         deadline = asyncio.get_running_loop().time() + 90
         while asyncio.get_running_loop().time() < deadline:
             proc = await self.execution(service["id"])
@@ -497,6 +505,67 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
         """Discover listening workload ports on a local container."""
         value = await self._request("POST", f"v1/sandboxes/{identity(sandbox_id)}/preview", {"action":"ports"})
         return _protocol_ports(value)
+
+    async def upload_resumable(self, sandbox_id: str, path: str, data: bytes, upload_id: str) -> str:
+        """Resume with the original UUID and bytes. Return the committed SHA-256."""
+        upload = ResumableUpload(sandbox_id, path, data, upload_id)
+        try:
+            while True:
+                async with self._http.stream("PUT", upload.route, params=upload.params,
+                                             headers={"content-type": "application/octet-stream"},
+                                             content=upload.chunk) as reply:
+                    progress = decode_json(reply.status_code, await self._read(reply, maximum=4096))
+                if upload.advance(progress):
+                    return upload.sha256
+        except httpx.RequestError:
+            raise TransportError() from None
+
+    async def cancel_upload(self, sandbox_id: str, path: str, data: bytes, upload_id: str) -> None:
+        """Discard the incomplete transfer bound to this path, UUID and digest."""
+        upload = ResumableUpload(sandbox_id, path, data, upload_id)
+        await self._request("DELETE", upload.route, params=upload.params)
+
+    async def upload_file(self, sandbox_id: str, path: str, chunks: AsyncIterable[bytes] | bytes) -> str:
+        """Stream an atomic replacement once and verify the returned SHA-256."""
+        digest = FileDigest()
+
+        async def source():
+            if isinstance(chunks, bytes):
+                yield digest.consume(chunks)
+            else:
+                async for chunk in chunks:
+                    yield digest.consume(chunk)
+
+        route = f"v1/sandboxes/{identity(sandbox_id)}/files/content"
+        try:
+            async with self._http.stream("PUT", route, params={"path": path},
+                                         headers={"content-type": "application/octet-stream"},
+                                         content=source()) as reply:
+                if not reply.is_success:
+                    decode_json(reply.status_code, await self._read(reply))
+                return digest.verify(reply, upload=True)
+        except httpx.RequestError:
+            raise TransportError() from None
+
+    async def download_file(self, sandbox_id: str, path: str, max_bytes: int = MAX_FILE, *,
+                            prefix: bytes = b"", sha256: str | None = None) -> AsyncIterator[bytes]:
+        """Yield the missing suffix. Supply saved bytes and original SHA-256 to resume.
+
+        Finish async iteration to verify the combined file before using it.
+        """
+        digest = FileDigest(max_bytes)
+        headers = digest.resume(prefix, sha256)
+        route = f"v1/sandboxes/{identity(sandbox_id)}/files/content"
+        try:
+            async with self._http.stream("GET", route, params={"path": path, "max_bytes": max_bytes}, headers=headers) as reply:
+                if not reply.is_success:
+                    decode_json(reply.status_code, await self._read(reply))
+                digest.download_headers(reply)
+                async for chunk in reply.aiter_bytes():
+                    yield digest.consume(chunk)
+                digest.verify(reply)
+        except httpx.RequestError:
+            raise TransportError() from None
 
     async def write_file(self, sandbox_id: str, path: str, data: bytes):
         if len(data) > MAX_FILE:

@@ -214,7 +214,7 @@ impl Store {
                 "invalid session control observation",
             ));
         }
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_resource_write(receipt.execution_id).await?;
         let previous: SessionControlReceipt = decode(
             &sqlx::query_scalar::<_, String>(
                 "SELECT payload FROM session_controls WHERE execution_id=$1 AND sequence=$2",

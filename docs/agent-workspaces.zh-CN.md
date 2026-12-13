@@ -173,6 +173,8 @@ goldenhoop eval task.yaml --agent ./adapter --repeat 2 --output results
 
 ## 集群容量
 
+多套独立服务之间可以用[多机网关](fleet.zh-CN.md)分配新任务。下面的操作在同一 Kubernetes 集群内进行。
+
 ```bash
 goldenhoop capacity --context production --selector pool=agents
 ```
@@ -186,6 +188,14 @@ goldenhoop capacity --context production --selector pool=agents --apply \
   --watch-seconds 30 --reserve-cpu-millis 500 --reserve-memory-mib 512
 ```
 
-以上命令每 30 秒刷新一次，每个节点预留 500 毫核和 512 MiB。刷新周期可选 15 至 90 秒。发布进程停止后，新建 Pod 和控制台会自动忽略超过两分钟的样本。已有 Pod 保留创建时的偏好。调度器继续执行原有的资源和放置约束，维护前仍应使用 cordon 封锁节点。
+以上命令每 30 秒刷新一次，每个节点预留 500 毫核和 512 MiB。刷新周期可选 15 至 90 秒。发布进程停止后，新建 Pod 和控制台会自动忽略超过两分钟的样本。已有 Pod 保留创建时的偏好。
+
+还可添加以下选项。先去掉 `--apply` 查看估算，再决定是否写入节点标签。
+
+- `--ephemeral-mib 512` 按每个任务需要 512 MiB 临时存储估算。会扣除已有 Pod 请求的空间，实际剩余磁盘容量还要结合节点监控检查。
+- `--image-cache` 从节点报告的镜像中选取最多 32 个固定摘要。调度新 Pod 时优先选择缓存了所需镜像且有余量的节点。
+- `--numa` 需要集群提供 NodeResourceTopology 和读取权限。用最近两分钟的同一 NUMA 区域内可用 CPU 与内存判断任务能否放在一起，缺少可信时间戳时跳过这项偏好。
+
+这些偏好只影响候选顺序。节点范围、资源申请、隔离配置、镜像摘要和实际运行前检查仍由 Kubernetes 和运行环境执行。调度器继续执行原有的资源和放置约束，维护前仍应使用 cordon 封锁节点。
 
 创建预热池时可选择五分钟预测，取最近一分钟领取数与五分钟每分钟均值向上取整后的较大值，受池上限约束。运行概览从最多 512 个成功操作样本统计创建与快照恢复耗时。

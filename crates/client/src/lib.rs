@@ -72,6 +72,7 @@ mod contexts;
 mod credentials;
 mod desktop;
 mod events;
+mod files;
 mod isolated;
 mod pools;
 mod quota;

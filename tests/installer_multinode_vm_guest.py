@@ -371,6 +371,7 @@ def main():
         print(json.dumps({"node_uid": journal["node_uid"], "node_absent": True, "agent_stopped": True,
                           "control_node_ready": True, "seed_installation_preserved": True}))
     else:
+        timings = {}
         def execute(report):
             join = json.loads(sys.stdin.buffer.read(4096))
             assert re.fullmatch(r"[0-9a-f]{32}", join["request"])
@@ -397,8 +398,12 @@ def main():
             report["agent_join"] = {"request": join["request"], "node_uid": join["node_uid"], "token_id": join["token_id"], "token_revoked": True,
                                     "restart": join["restart"]}
             report["agent_maintenance"] = join["maintenance"]
-            contract(MEDIA, fixture, report, launch=partial(launch_wizard, archive=MEDIA / "release.tar.gz"))
+            contract(MEDIA, fixture, report, launch=partial(launch_wizard, archive=MEDIA / "release.tar.gz"),
+                     timings=timings)
         record(step, execute)
+        # The owner verifies the guest's immutable disk receipt independently.
+        # Only numeric durations travel back over the private control channel.
+        print(json.dumps(timings, allow_nan=False))
 
 
 if __name__ == "__main__":

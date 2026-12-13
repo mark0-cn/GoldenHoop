@@ -1,6 +1,6 @@
 //! Worker-only observations go over the existing authenticated loopback RPC.
 use super::*;
-use goldenhoop_store::LATENCY_MILLIS;
+use goldenhoop_store::{LATENCY_MILLIS, WorkClass};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -12,6 +12,7 @@ use std::{
 #[derive(Default)]
 pub(super) struct WorkerMetrics {
     histograms: SyncMutex<BTreeMap<String, Histogram>>,
+    queues: SyncMutex<BTreeMap<String, QueueSample>>,
     cleanup_failures: AtomicU64,
     residues: AtomicU64,
     storage: OnceLock<(PathBuf, u64)>,
@@ -38,15 +39,50 @@ impl Histogram {
     }
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct QueueSample {
+    pub depth: usize,
+    pub limit: usize,
+    #[serde(default)]
+    pub active: usize,
+    #[serde(default)]
+    pub reduced: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Sample {
     pub histograms: BTreeMap<String, Histogram>,
+    #[serde(default)]
+    pub queues: BTreeMap<String, QueueSample>,
     pub cleanup_failures: u64,
     pub residues: u64,
     pub checkpoint_disk: Option<(u64, u64, u64)>,
 }
 
 impl WorkerMetrics {
+    pub(super) fn queue(&self, class: WorkClass, sample: QueueSample) {
+        let name = match class {
+            WorkClass::Command => "command",
+            WorkClass::Cleanup => "cleanup",
+            WorkClass::Lifecycle => "lifecycle",
+            WorkClass::Inspection => "inspection",
+            WorkClass::Artifact => "artifact",
+        };
+        let mut queues = self.queues.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(previous) = queues.get_mut(name) {
+            *previous = sample;
+        } else {
+            queues.insert(name.into(), sample);
+        }
+    }
+
+    pub(super) fn dispatch(&self, action: &'static str, created_at: chrono::DateTime<Utc>) {
+        // API and worker clocks may differ on a remote installation.
+        if let Ok(elapsed) = (Utc::now() - created_at).to_std() {
+            self.observe(action, elapsed, true);
+        }
+    }
+
     #[cfg(target_os = "linux")]
     pub(super) fn set_checkpoint_storage(&self, path: PathBuf, limit: u64) {
         let _ = self.storage.set((path, limit));
@@ -105,6 +141,11 @@ pub(super) async fn read(State(worker): State<Arc<Worker>>) -> Json<Sample> {
         None
     };
     Json(Sample {
+        queues: metrics
+            .queues
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone(),
         histograms: metrics
             .histograms
             .lock()
@@ -125,7 +166,7 @@ mod tests {
         histogram.add(50, 2, 70);
         histogram.add(250, 1, 220);
         histogram.add(-1, 1, 480000);
-        assert_eq!(&histogram.buckets[..3], &[2, 2, 3]);
+        assert_eq!(&histogram.buckets[..7], &[0, 0, 0, 0, 2, 2, 3]);
         assert_eq!(histogram.count, 4);
         assert_eq!(histogram.total_ms, 480290);
     }

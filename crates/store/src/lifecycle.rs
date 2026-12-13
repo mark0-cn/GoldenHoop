@@ -1,6 +1,9 @@
 use super::*;
 use goldenhoop_core::{expired, request_fingerprint, transition, validate_create};
 
+mod scheduler;
+pub use scheduler::WorkClass;
+
 /// Operations awaiting a worker observation when the database was read.
 /// A later request is picked up on the next reconciliation.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -537,6 +540,15 @@ impl Store {
         &self,
         id: Uuid,
     ) -> Result<PendingLifecycleOperations, ApiError> {
+        Ok(self.pending_lifecycle_with_warm_slot(id).await?.0)
+    }
+
+    /// Include the private standby marker in the same indexed read so a
+    /// normal running sandbox never needs a pool heartbeat write.
+    pub async fn pending_lifecycle_with_warm_slot(
+        &self,
+        id: Uuid,
+    ) -> Result<(PendingLifecycleOperations, bool), ApiError> {
         let mut conn = self.pool.acquire().await.map_err(db)?;
         #[cfg(feature = "postgres")]
         if matches!(self.backend, MetadataBackend::PostgresWorker(_)) {
@@ -544,22 +556,26 @@ impl Store {
         }
         let kinds = sqlx::query_scalar::<_, String>(
             "SELECT DISTINCT kind FROM operations WHERE resource_id=$1
-             AND kind IN ('create','pause','resume') AND state IN ('pending','running')",
+             AND kind IN ('create','pause','resume') AND state IN ('pending','running')
+             UNION ALL SELECT 'standby' FROM sandbox_pool_slots
+             WHERE sandbox_id=$1 AND claimed_at IS NULL",
         )
         .bind(id.to_string())
         .fetch_all(&mut *conn)
         .await
         .map_err(db)?;
         let mut pending = PendingLifecycleOperations::default();
+        let mut standby = false;
         for kind in kinds {
             match kind.as_str() {
                 "create" => pending.create = true,
                 "pause" => pending.pause = true,
                 "resume" => pending.resume = true,
+                "standby" => standby = true,
                 _ => return Err(internal()),
             }
         }
-        Ok(pending)
+        Ok((pending, standby))
     }
 
     pub async fn finish_operations(

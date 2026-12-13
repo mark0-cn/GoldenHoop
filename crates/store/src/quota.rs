@@ -63,6 +63,47 @@ pub(super) async fn usage(tx: &mut MetadataTx<'_>) -> Result<QuotaResources, Api
     charges(used)
 }
 
+/// Additional speculative allocations that fit while leaving ten percent
+/// (at least one template) for foreground work. A negative result asks an
+/// adaptive pool to release excess idle slots. Admission still checks the
+/// hard limits under the same transaction, including unfinished cleanup.
+pub(super) async fn warm_headroom(
+    tx: &mut MetadataTx<'_>,
+    resources: &ResourceLimits,
+) -> Result<i64, ApiError> {
+    let limits = policy(tx).await?.limits;
+    let used = usage(tx).await?;
+    let dimensions = [
+        (u64::from(limits.max_sandboxes), used.sandboxes, 1),
+        (
+            u64::from(limits.cpu_cores) * 1000,
+            used.cpu_millis,
+            u64::from(resources.cpu_millis),
+        ),
+        (
+            u64::from(limits.memory_gib) << 30,
+            used.memory_bytes,
+            resources.memory_bytes,
+        ),
+        (
+            u64::from(limits.max_pids),
+            used.pids,
+            u64::from(resources.pids),
+        ),
+    ];
+    let mut spare = i64::MAX;
+    for (limit, used, unit) in dimensions {
+        if unit == 0 {
+            return Err(internal());
+        }
+        let reserve = limit.div_ceil(10).max(unit);
+        let remaining = i128::from(limit) - i128::from(used) - i128::from(reserve);
+        let slots = remaining.div_euclid(i128::from(unit));
+        spare = spare.min(i64::try_from(slots).map_err(|_| internal())?);
+    }
+    Ok(spare)
+}
+
 fn charges((live, cpu, memory, pids): (i64, i64, i64, i64)) -> Result<QuotaResources, ApiError> {
     Ok(QuotaResources {
         sandboxes: live.try_into().map_err(|_| internal())?,

@@ -196,9 +196,6 @@ impl Worker {
             let Ok(capture_permit) = self.snapshot_concurrency.clone().try_acquire_owned() else {
                 break;
             };
-            let Ok(permit) = self.concurrency.clone().try_acquire_owned() else {
-                break;
-            };
             let Ok(guard) = self
                 .lock(stored.snapshot.source_sandbox_id)
                 .await
@@ -209,7 +206,7 @@ impl Worker {
             let worker = self.clone();
             let id = stored.snapshot.id;
             tasks.spawn(async move {
-                let (_guard, _permit, _capture_permit) = (guard, permit, capture_permit);
+                let (_guard, _capture_permit) = (guard, capture_permit);
                 if let Err(error) = worker.reconcile_snapshot(id).await {
                     if let Err(persist) = worker.snapshot_error(id, &error).await {
                         report("snapshot_error_persist_failed", &persist);

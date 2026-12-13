@@ -447,6 +447,15 @@ impl DockerDriver {
             .inspect_image(&request.image)
             .await
             .map_err(backend)?;
+        if request.image.starts_with("sha256:")
+            && request.image.len() == 71
+            && image.id.as_deref() != Some(request.image.as_str())
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "Docker resolved a different local image ID",
+            ));
+        }
         if image.os.as_deref() != Some("linux") || image.architecture.as_deref() != Some("amd64") {
             return Err(ApiError::new(
                 ErrorCode::UnsupportedCapability,
@@ -1008,6 +1017,7 @@ impl RuntimeDriver for DockerDriver {
                     Capability::Files,
                     Capability::Pause,
                     Capability::NetworkIsolation,
+                    Capability::WarmPool,
                 ]
                 .into_iter()
                 .collect();

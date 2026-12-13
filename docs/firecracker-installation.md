@@ -105,6 +105,12 @@ the original descriptor. Keep the descriptor store intact. A retired
 installation cannot reopen its native data root for work. Its ownership
 record and retained data stay in place.
 
+## Size storage for snapshots and recovery
+
+For large artifacts on one filesystem supporting `FICLONE`, image preparation, snapshot storage and recovery can clone data extents into independent files. Writes allocate private changed blocks. Across filesystems or without reflink support, the verified streaming copy preserves zero ranges as sparse holes. Both paths check length and SHA-256.
+
+Firecracker uses a private file mapping to fault in guest RAM on demand. Verification still runs before resuming the guest. Original source collection and single-use restoration remain mandatory. Budgets use logical sizes, so allow space for later writes even when the initial physical footprint is small.
+
 ## Plan a dedicated desktop restart or handoff
 
 Use the matching installer’s desktop management menu, or
@@ -129,8 +135,21 @@ While the installation is drained, use the installer’s S3 archive action
 with the snapshot UUID, bucket and HTTPS endpoint. The host AWS CLI uses
 administrator credentials. The bucket must support AES256 server-side encryption.
 The command uploads all three checkpoint objects and verifies each by readback.
+
+Compare `storage.memory.raw_bytes` and `storage.memory.stored_bytes` in the
+receipt to see how much space the RAM archive saved. The same fields under
+`storage.disk` cover the disk. For objects of at least 1 MiB, the tool can skip
+zero blocks, reference earlier identical blocks in that object, and encode
+just the changed 4 KiB pages between adjacent blocks. It uses the compressed
+format when the whole object saves at least 5% and staging has enough space.
+Each archive is self-contained. Keep this version of the tool to read it.
+
 To replace a missing object, fetch the same checkpoint and start the service
-with the repair action. The retained metadata supplies the trusted hashes and
+with the repair action. Fetch also accepts older raw objects. It checks
+each packed block, the archive checksum, and the original byte count and
+SHA-256 before staging a recovery. Reserve twice the combined original size
+of all three objects. After a failed transfer, retry with the same capture ID.
+The retained metadata supplies the trusted hashes and
 the single-use restoration claim. Existing files with changed identities
 need operator reconciliation.
 

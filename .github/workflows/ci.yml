@@ -15,6 +15,14 @@ on:
         type: choice
         default: 'off'
         options: ['off', burst, steady, agent]
+      matrix:
+        description: Also measure API, command streams, transfers and standby claims
+        type: boolean
+        default: false
+      soak_seconds:
+        description: Additional matrix soak in seconds (0 to 3600)
+        type: number
+        default: 0
   pull_request:
     branches: [main]
   push:
@@ -71,6 +79,16 @@ jobs:
           variant: single-host-install-installed
           manual-mode: ${{ inputs.mode }}
           manual-profile: ${{ inputs.profile }}
+          manual-matrix: ${{ inputs.matrix }}
+          manual-soak-seconds: ${{ inputs.soak_seconds }}
+      - name: Keep the optional performance matrix
+        if: ${{ !cancelled() && hashFiles('evidence/manual-benchmark/matrix.json') != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: performance-matrix-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/manual-benchmark/matrix.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Write the measured results to the Actions summary
         if: ${{ !cancelled() && (success() || hashFiles('evidence/manual-benchmark/report.json') != '') }}
         run: python3 -B scripts/benchmark_report.py summary --input evidence/manual-benchmark/report.json --output "$GITHUB_STEP_SUMMARY"

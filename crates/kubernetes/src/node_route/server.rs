@@ -777,6 +777,7 @@ fn kata_agent_request(request: &AgentRequest) -> bool {
             | AgentRequest::Events { .. }
             | AgentRequest::Cancel { .. }
             | AgentRequest::WriteFile { .. }
+            | AgentRequest::Transfer { .. }
             | AgentRequest::ReadFile { .. }
             | AgentRequest::ListFiles { .. }
             | AgentRequest::RemoveFile { .. }

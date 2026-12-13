@@ -21,7 +21,7 @@ async function until(observe) {
 }
 const statePath = id => "v1/workspaces/" + id + "/desktop-state";
 function state(request, id) { return request(statePath(id)).then(value => binding(value, id)); }
-async function provision(request, { keyName, remember, progress, size = "1024x768", metadata = {} }) {
+async function provision(request, { keyName, remember, progress, size = "1024x768", metadata = {}, poolId }) {
   check(["1024x768","1280x720","1600x900"].includes(size), "不支持所选分辨率。");
   const args = ["/usr/local/bin/goldenhoop-desktop", "serve"];
   if (size !== "1024x768") {
@@ -37,9 +37,30 @@ async function provision(request, { keyName, remember, progress, size = "1024x76
     check(Number.isInteger(idle) && idle >= 30 && idle <= max_idle_seconds, "空闲时间需要为桌面启动和快照保留时间。");
   }
   check(/^sha256:[0-9a-f]{64}$/.test(image), "实例没有配置已验证的桌面镜像。");
-  const created = await request("v1/sandboxes", {method:"POST",key,body:{profile:"local-firecracker",image,
-    ttl_seconds,metadata,resources:{cpu_millis:1000,memory_bytes:536870912,pids:256},
-    required_capabilities:["commands","files","memory_snapshot","network_isolation"]}});
+  let created, timeout = service_seconds;
+  if (poolId !== undefined) {
+    check(!Object.keys(metadata).length, "预热桌面使用默认分辨率和休眠设置。");
+    const path = "v1/sandbox-pools/" + uuid(poolId);
+    const pool = await request(path);
+    const template = pool.spec.template;
+    const matches = sandbox => sandbox.profile === "local-firecracker" && sandbox.image === image &&
+      sandbox.resources?.cpu_millis === 1000 && sandbox.resources.memory_bytes === 536870912 &&
+      sandbox.resources.pids === 256;
+    check(pool.id === poolId && matches(template) &&
+      template.required_capabilities?.includes("memory_snapshot"), "预热池与本机桌面镜像不匹配。");
+    const claim = await request(path + "/claims", {method:"POST",key});
+    created = claim.allocation;
+    const taken = Date.parse(claim.claimed_at);
+    const remaining = Math.floor(Date.parse(created.sandbox.expires_at) / 1000) - Math.floor(taken / 1000);
+    check(claim.pool_id === poolId && matches(created.sandbox) && created.operation.state === "succeeded" &&
+      Date.parse(created.sandbox.created_at) <= taken && remaining >= 120, "预热桌面身份或剩余时间不符合要求。");
+    // Retries must send exactly the original start command.
+    timeout = Math.min(timeout, remaining - 60);
+  } else {
+    created = await request("v1/sandboxes", {method:"POST",key,body:{profile:"local-firecracker",image,
+      ttl_seconds,metadata,resources:{cpu_millis:1000,memory_bytes:536870912,pids:256},
+      required_capabilities:["commands","files","memory_snapshot","network_isolation"]}});
+  }
   const id = uuid(created.sandbox.id), op = uuid(created.operation.id);
   check(created.operation.resource_id === id && created.sandbox.profile === "local-firecracker" && created.sandbox.image === image,
         "新建沙箱的身份或镜像不匹配。"); remember(id);
@@ -58,7 +79,7 @@ async function provision(request, { keyName, remember, progress, size = "1024x76
     return s;
   } catch (error) { if (error.status !== 404 || error.code !== "not_found") throw error; }
   const execution = await request("v1/sandboxes/" + id + "/commands", {method:"POST", key:"desktop-start-" + id,
-    body:{argv:args,timeout_seconds:service_seconds,max_output_bytes:16384}});
+    body:{argv:args,timeout_seconds:timeout,max_output_bytes:16384}});
   const eid = uuid(execution.id); check(execution.sandbox_id === id,"桌面服务与沙箱不匹配。");
   await until(async () => {
     const e = await request("v1/executions/" + eid);
@@ -70,7 +91,9 @@ async function provision(request, { keyName, remember, progress, size = "1024x76
       check(b.generation === 1 && b.transport === "novnc", "初次桌面绑定无效。"); return b;
     } catch (error) { if (error.status !== 503 || error.code !== "backend_unavailable" || !error.retryable) throw error; }
   });
-  sessionStorage.removeItem(keyName); return state(request,id);
+  const current = await state(request,id);
+  sessionStorage.removeItem(keyName);
+  return current;
 }
 
 export { binding, check, provision, state, until, uuid };

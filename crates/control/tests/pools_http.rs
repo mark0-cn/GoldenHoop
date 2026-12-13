@@ -214,6 +214,7 @@ async fn pool_slot_is_private_and_a_replacement_worker_must_observe_it_before_cl
         .await
         .unwrap();
     assert_eq!(store.sandbox_pool(pool.id).await.unwrap().ready, 1);
+    let previous_worker = w.id;
     w.id = Uuid::new_v4();
     store.register_worker(&w).await.unwrap();
     assert_eq!(store.sandbox_pool(pool.id).await.unwrap().ready, 0);
@@ -228,6 +229,14 @@ async fn pool_slot_is_private_and_a_replacement_worker_must_observe_it_before_cl
         .await
         .unwrap();
 
+    // A delayed observation from the old worker cannot take the slot back.
+    store
+        .mark_warm_sandbox_ready(id, previous_worker, Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(store.sandbox_pool(pool.id).await.unwrap().ready, 1);
+    assert!(store.pending_lifecycle_with_warm_slot(id).await.unwrap().1);
+
     let (left, right) = tokio::join!(
         request(&app, TOKEN, "POST", &claims, "claim-left", None),
         request(&app, TOKEN, "POST", &claims, "claim-right", None),
@@ -241,6 +250,7 @@ async fn pool_slot_is_private_and_a_replacement_worker_must_observe_it_before_cl
     assert_eq!(claim.allocation.sandbox.id, id);
     assert_eq!(claim.allocation.sandbox.expires_at, slot.sandbox.expires_at);
     assert_eq!(claim.allocation.operation.id, op);
+    assert!(!store.pending_lifecycle_with_warm_slot(id).await.unwrap().1);
     assert_eq!(
         request(&app, TOKEN, "GET", &path, "", None).await.0,
         StatusCode::OK

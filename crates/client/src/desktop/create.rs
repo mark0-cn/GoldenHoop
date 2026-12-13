@@ -37,6 +37,27 @@ impl Client {
         key: &str,
         options: DesktopOptions,
     ) -> Result<DesktopLifecycleState> {
+        self.provision_desktop(key, options, None).await
+    }
+
+    /// Claim a freshly booted desktop VM and start its first display. The
+    /// original expiration still applies. Reuse both pool and key after a
+    /// timeout. An empty pool returns an error without starting a second VM.
+    pub async fn claim_workspace_desktop(
+        &self,
+        pool: Uuid,
+        key: &str,
+    ) -> Result<DesktopLifecycleState> {
+        self.provision_desktop(key, DesktopOptions::default(), Some(pool))
+            .await
+    }
+
+    async fn provision_desktop(
+        &self,
+        key: &str,
+        options: DesktopOptions,
+        pool: Option<Uuid>,
+    ) -> Result<DesktopLifecycleState> {
         let DesktopOptions {
             size,
             idle_seconds,
@@ -84,7 +105,37 @@ impl Client {
         ]
         .into_iter()
         .collect();
-        let created = self.create(&spec, key).await?;
+        let (created, service_seconds) = if let Some(pool) = pool {
+            let template = self.pool(pool).await?.spec.template;
+            if template.profile != spec.profile
+                || template.image != spec.image
+                || template.resources != spec.resources
+                || !template
+                    .required_capabilities
+                    .contains(&Capability::MemorySnapshot)
+            {
+                return Err(Error::Protocol("pool is not for the installed desktop"));
+            }
+            let claim = self.claim_pool(pool, key).await?;
+            let sandbox = &claim.allocation.sandbox;
+            // Derive the same command fingerprint on every retry, even after
+            // enrollment or a lost response. The server enforces absolute TTL.
+            let remaining = sandbox.expires_at.timestamp() - claim.claimed_at.timestamp();
+            if sandbox.profile != spec.profile
+                || sandbox.image != spec.image
+                || sandbox.resources != spec.resources
+                || remaining < (2 * DESKTOP_SNAPSHOT_RESERVE_SECONDS) as i64
+            {
+                return Err(Error::Protocol(
+                    "desktop standby claim differs from the expected template",
+                ));
+            }
+            let seconds =
+                (remaining as u64 - DESKTOP_SNAPSHOT_RESERVE_SECONDS).min(DESKTOP_SERVICE_SECONDS);
+            (claim.allocation, seconds)
+        } else {
+            (self.create(&spec, key).await?, DESKTOP_SERVICE_SECONDS)
+        };
         let sid = created.sandbox.id;
         let op = self
             .wait_operation(created.operation.id, Duration::from_secs(90))
@@ -101,7 +152,7 @@ impl Client {
         let service = self
             .start_sized_desktop_service(
                 sid,
-                DESKTOP_SERVICE_SECONDS,
+                service_seconds,
                 &format!("desktop-start-{sid}"),
                 size,
             )

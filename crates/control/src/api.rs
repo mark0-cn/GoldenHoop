@@ -13,7 +13,6 @@ use goldenhoop_core::{request_fingerprint, require_capability};
 use goldenhoop_protocol::*;
 use goldenhoop_store::{Store, fingerprint};
 use serde::Deserialize;
-use tower::limit::ConcurrencyLimitLayer;
 use uuid::Uuid;
 
 use crate::{InternalArtifactCall, InternalFileCall, InternalSandboxCall, http::*};
@@ -27,10 +26,13 @@ pub(crate) mod desktop;
 pub(crate) mod desktop_lifecycle;
 mod desktop_socket;
 mod desktop_viewer;
+mod event_stream;
+mod file_stream;
 pub use desktop_viewer::{desktop_asset_routes, desktop_portal_routes};
+use event_stream::{EventsQuery, events};
 mod isolated;
 mod network_policy;
-mod nodes;
+pub(crate) mod nodes;
 mod observability;
 mod pools;
 mod quota;
@@ -40,8 +42,10 @@ mod snapshots;
 mod template_allocations;
 mod templates;
 mod volumes;
+mod wake;
 
 struct App {
+    admission: Arc<crate::admission::Admission>,
     store: Store,
     vault: Option<goldenhoop_credentials::VaultKey>,
     desktop_browser: Option<Arc<crate::desktop_grants::DesktopBrowserAuth>>,
@@ -49,6 +53,8 @@ struct App {
     session_sockets: Arc<tokio::sync::Semaphore>,
     desktop_sockets: Arc<tokio::sync::Semaphore>,
     context_streams: Arc<tokio::sync::Semaphore>,
+    event_streams: event_stream::Hub,
+    transfers: Arc<tokio::sync::Semaphore>,
     metrics: observability::CreateMetrics,
 }
 type AppState = Arc<App>;
@@ -112,6 +118,7 @@ pub fn router_with_desktop_mode(
             )
         })?;
     let app = Arc::new(App {
+        admission: crate::admission::Admission::configured()?,
         store,
         vault,
         desktop_browser,
@@ -119,6 +126,8 @@ pub fn router_with_desktop_mode(
         session_sockets: Arc::new(tokio::sync::Semaphore::new(64)),
         desktop_sockets: Arc::new(tokio::sync::Semaphore::new(16)),
         context_streams: Arc::new(tokio::sync::Semaphore::new(16)),
+        event_streams: event_stream::Hub::default(),
+        transfers: Arc::new(tokio::sync::Semaphore::new(file_stream::TRANSFER_SLOTS)),
         metrics: observability::CreateMetrics::default(),
     });
     let routes = Router::new()
@@ -252,6 +261,14 @@ pub fn router_with_desktop_mode(
             put(write_file).get(read_file).delete(remove_file),
         )
         .route("/v1/sandboxes/{id}/directories", get(list_files))
+        .route(
+            "/v1/sandboxes/{id}/files/content",
+            put(file_stream::upload).get(file_stream::download),
+        )
+        .route(
+            "/v1/sandboxes/{id}/files/upload",
+            put(file_stream::resumable::part).delete(file_stream::resumable::cancel),
+        )
         .route("/v1/sandboxes/{id}/preview", post(preview))
         .route("/v1/sandboxes/{id}/artifacts", post(create_artifact))
         .route("/v1/artifacts", get(list_artifacts))
@@ -283,14 +300,25 @@ pub fn router_with_desktop_mode(
         .route("/v1/code-runs/{id}/cancel", post(contexts::cancel))
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(
+            wake::Wake::new(app.clone()),
+            wake::after_write,
+        ))
+        .layer(middleware::from_fn_with_state(
             crate::telemetry::Exporter::new("goldenhoop-api")?,
             crate::telemetry::record,
         ))
         .layer(DefaultBodyLimit::max(24 * 1024 * 1024))
-        .layer(ConcurrencyLimitLayer::new(64))
         .layer(middleware::from_fn_with_state(
             auth,
             crate::security::authenticate,
+        ))
+        .layer(middleware::from_fn_with_state(
+            app.admission.clone(),
+            crate::admission::limit,
+        ))
+        .layer(middleware::from_fn_with_state(
+            app.store.installation_id(),
+            crate::fleet::check_installation,
         ))
         // Process liveness must not depend on authorization, worker or store I/O.
         .route("/livez", get(observability::live))
@@ -371,10 +399,14 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         operation,
         command,
         execution,
-        events,
+        event_stream::events,
         preview,
         write_file,
         read_file,
+        file_stream::upload,
+        file_stream::download,
+        file_stream::resumable::part,
+        file_stream::resumable::cancel,
         security::issue,
         security::inspect,
         security::revoke,
@@ -769,107 +801,6 @@ async fn cancel(
     app.store.redact_template_execution(&mut value).await?;
     Ok((StatusCode::ACCEPTED, Json(value)))
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EventsQuery {
-    after: Option<u64>,
-}
-#[utoipa::path(
-    get, path = "/v1/executions/{id}/events", operation_id = "streamExecutionEvents",
-    summary = "Stream persisted command output and completion events",
-    params(("id" = Uuid, Path, description = "Execution ID"), ("after" = Option<u64>, Query, description = "Sequence to resume after"), ("Last-Event-ID" = Option<String>, Header, description = "Execution UUID and sequence separated by a colon")),
-    responses((status = 200, description = "Server-sent events; EOF alone does not establish success", body = String, content_type = "text/event-stream"),
-        (status = "default", description = "Request rejected or a backend is unavailable", body = ApiError))
-)]
-async fn events(
-    State(app): State<AppState>,
-    ApiPath(id): ApiPath<Uuid>,
-    headers: HeaderMap,
-    ApiQuery(query): ApiQuery<EventsQuery>,
-) -> Result<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>, HttpError> {
-    let header_cursor = headers
-        .get("last-event-id")
-        .map(|value| {
-            let (execution, sequence) = value
-                .to_str()
-                .ok()
-                .and_then(|value| value.rsplit_once(':'))
-                .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest, "invalid Last-Event-ID"))?;
-            if Uuid::parse_str(execution).ok() != Some(id) {
-                return Err(ApiError::new(
-                    ErrorCode::InvalidRequest,
-                    "Last-Event-ID belongs to another execution",
-                ));
-            }
-            sequence.parse::<u64>().map_err(|_| {
-                ApiError::new(ErrorCode::InvalidRequest, "invalid Last-Event-ID sequence")
-            })
-        })
-        .transpose()?;
-    if query
-        .after
-        .zip(header_cursor)
-        .is_some_and(|(left, right)| left != right)
-    {
-        return Err(ApiError::new(ErrorCode::InvalidRequest, "event cursors disagree").into());
-    }
-    let mut cursor = header_cursor.or(query.after).unwrap_or(0);
-    if cursor > app.store.execution(id).await?.cursor {
-        return Err(ApiError::new(
-            ErrorCode::InvalidRequest,
-            "event cursor is ahead of persisted history",
-        )
-        .into());
-    }
-    let stream = async_stream::stream! {
-        loop {
-            // Read the result first: observing a terminal snapshot then querying its
-            // atomic event history cannot miss a completion committed between reads.
-            let snapshot=app.store.execution(id).await;
-            let batch=app.store.public_execution_events(id,cursor).await;
-            match (snapshot,batch) {
-                (Ok(snapshot),Ok(batch)) => {
-                    let terminal = snapshot.execution.state.is_terminal();
-                    if terminal && ((batch.is_empty() && cursor != snapshot.cursor)
-                        || batch.iter().enumerate().any(|(i, event)| {
-                            cursor.checked_add(i as u64 + 1) != Some(event.sequence)
-                                || event.sequence > snapshot.cursor
-                        }))
-                    {
-                        let error = ApiError::new(ErrorCode::Internal,
-                            "terminal event history does not match its persisted cursor");
-                        if let Ok(event) = Event::default().event("error").json_data(error) { yield Ok(event); }
-                        break;
-                    }
-                    for event in batch {
-                        cursor=event.sequence;
-                        match Event::default().id(format!("{id}:{cursor}")).event("execution").json_data(&event) {
-                            Ok(event)=>yield Ok::<Event,Infallible>(event),
-                            Err(_)=>return,
-                        }
-                    }
-                    // A terminal history is immutable. Drain every remaining page
-                    // without waiting for events that can no longer be appended.
-                    if terminal {
-                        if cursor == snapshot.cursor { break; }
-                        continue;
-                    }
-                },
-                (Err(error),_)|(_,Err(error)) => {
-                    if let Ok(event)=Event::default().event("error").json_data(error) {yield Ok(event);}
-                    break;
-                },
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    };
-    Ok(Sse::new(stream).keep_alive(
-        KeepAlive::new()
-            .interval(Duration::from_secs(10))
-            .text("heartbeat"),
-    ))
-}
-
 #[utoipa::path(post, path="/v1/sandboxes/{id}/preview",operation_id="previewService",
     summary="Discover and access a sandbox-local TCP service with execution authority",
     params(("id"=Uuid,Path,description="Sandbox ID")),request_body=PreviewRequest,
@@ -972,26 +903,43 @@ async fn worker_call<T: serde::de::DeserializeOwned>(
     route: &str,
     request: &(impl serde::Serialize + Sync),
 ) -> Result<T, ApiError> {
+    let request = worker_request(app, reqwest::Method::POST, route)
+        .await?
+        .json(request);
+    worker_response(request).await?.json().await.map_err(|_| {
+        ApiError::new(
+            ErrorCode::BackendUnavailable,
+            "invalid private worker reply",
+        )
+    })
+}
+
+async fn worker_request(
+    app: &App,
+    method: reqwest::Method,
+    route: &str,
+) -> Result<reqwest::RequestBuilder, ApiError> {
     let worker = app.store.worker().await?;
     let endpoint = private_endpoint(&worker.endpoint)?;
-    let response = app
+    Ok(app
         .worker_client
-        .post(
+        .request(
+            method,
             endpoint
                 .join(route)
                 .map_err(|_| ApiError::new(ErrorCode::Internal, "invalid internal route"))?,
         )
         .bearer_auth(&worker.token)
-        .headers(crate::telemetry::child_headers())
-        .json(request)
-        .send()
-        .await
-        .map_err(|_| {
-            ApiError::new(
-                ErrorCode::BackendUnavailable,
-                "private worker transport failed",
-            )
-        })?;
+        .headers(crate::telemetry::child_headers()))
+}
+
+async fn worker_response(request: reqwest::RequestBuilder) -> Result<reqwest::Response, ApiError> {
+    let response = request.send().await.map_err(|_| {
+        ApiError::new(
+            ErrorCode::BackendUnavailable,
+            "private worker transport failed",
+        )
+    })?;
     if !response.status().is_success() {
         let error = response.json::<ApiError>().await.map_err(|_| {
             ApiError::new(
@@ -1008,12 +956,7 @@ async fn worker_call<T: serde::de::DeserializeOwned>(
             error
         });
     }
-    response.json().await.map_err(|_| {
-        ApiError::new(
-            ErrorCode::BackendUnavailable,
-            "invalid private worker reply",
-        )
-    })
+    Ok(response)
 }
 
 #[utoipa::path(

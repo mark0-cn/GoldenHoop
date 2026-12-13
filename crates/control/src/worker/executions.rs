@@ -324,6 +324,10 @@ impl Worker {
                     }
                 };
                 trace_dispatch(handle, id, "start_requested");
+                if stored.execution.state == ExecutionState::Pending {
+                    self.metrics
+                        .dispatch("command_dispatch", stored.execution.created_at);
+                }
                 match self.rpc(driver, handle, &start).await {
                     Ok(AgentResponse::Execution(record)) => {
                         let accepted = normalize(record, &stored, binding.as_ref())?;

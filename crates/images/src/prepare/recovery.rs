@@ -152,7 +152,7 @@ impl ImagePreparer {
                             return Err(conflict());
                         }
                         self.blobs
-                            .put_large(reference, stream.reader.as_mut().take(stream.size))
+                            .resume_large(reference, stream.reader.as_mut().take(stream.size))
                             .await?;
                         stream.finish().await.map_err(bad_output)
                     })

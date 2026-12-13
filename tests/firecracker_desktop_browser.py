@@ -69,6 +69,16 @@ def console_category(message):
     return None
 
 
+def binary_bytes(event):
+    """Count CDP's base64-encoded WebSocket payload without retaining its content."""
+    frame = event['response']
+    if frame['opcode'] != 2:
+        return 0
+    encoded = frame['payloadData']
+    padding = 2 if encoded.endswith('==') else int(encoded.endswith('='))
+    return len(encoded) * 3 // 4 - padding
+
+
 def pointer_frame(event):
     # noVNC flushes each RFB pointer event as its own binary frame. Keep only
     # the button mask and coordinates; never log keyboard or clipboard traffic.
@@ -127,8 +137,11 @@ def drive():
             cdp = ctx.new_cdp_session(page)
             cdp.send('Network.enable')
             stats = {'stage':'start'}
+            traffic = {}
             def reset():
                 stats.clear()
+                traffic.clear()
+                traffic.update(sent_bytes=0, received_bytes=0)
                 stats.update(stage='navigate', handshakes=[], exchange=None, asset_modules=0,
                              binary_frames=0, ws_closed=0, ws_errors=0, page_errors=[],
                              rfb_errors=[], outside_origin=False)
@@ -139,8 +152,14 @@ def drive():
                 stats[name] += 1
             cdp.on('Network.webSocketClosed', lambda _: count('ws_closed'))
             cdp.on('Network.webSocketFrameError', lambda _: count('ws_errors'))
-            cdp.on('Network.webSocketFrameReceived',
-                   lambda e: count('binary_frames') if e['response']['opcode'] == 2 else None)
+            def frame_received(event):
+                if event['response']['opcode'] == 2:
+                    count('binary_frames')
+                    traffic['received_bytes'] += binary_bytes(event)
+            def frame_sent(event):
+                traffic['sent_bytes'] += binary_bytes(event)
+            cdp.on('Network.webSocketFrameReceived', frame_received)
+            cdp.on('Network.webSocketFrameSent', frame_sent)
             def page_error(error):
                 name = getattr(error, 'name', None)
                 category = name if name in ('Error','TypeError','RangeError','SecurityError','SyntaxError') else 'other'
@@ -187,6 +206,8 @@ def drive():
                         origin = 'http://' + u.netloc
                         reset()
                         modules.clear()
+                        input_at = None
+                        opened_at = time.perf_counter()
                         page.goto(url)
                         stats['stage'] = 'rfb_connect'
                         expect(page.locator('#status')).to_have_text('Connected', timeout=20000)
@@ -225,6 +246,7 @@ def drive():
                                 wire.append(point)
                         cdp.on('Network.webSocketFrameSent', sent)
                         try:
+                            input_at = time.perf_counter()
                             page.mouse.click(box['x'] + (x+.5)*box['width']/dims[0],
                                              box['y'] + (y+.5)*box['height']/dims[1])
                             page.keyboard.press('Control+End')
@@ -281,11 +303,19 @@ def drive():
                                 else:
                                     stats['unchanged_captures'] += 1
                             page.wait_for_timeout(max(0, min(100, 1000*(deadline-time.monotonic()))))
+                        frame_at = time.perf_counter()
+                        if different_from is None:
+                            traffic['first_frame_ms'] = round((frame_at - opened_at) * 1000, 3)
+                        elif input_at is not None:
+                            traffic['input_to_update_ms'] = round((frame_at - input_at) * 1000, 3)
+                            traffic['window_ms'] = round((frame_at - opened_at) * 1000, 3)
                         result = {'framebuffer_size': [view['width'],view['height']],
                                   'distinct_sampled_colors': view['distinct_sampled_colors'],
                                   'png_bytes': len(png), 'png_sha256': digest}
                         if request.get('keep_private'):
                             result['png'] = base64.b64encode(png).decode('ascii')
+                    elif op == 'measure':
+                        result = traffic.copy()
                     elif op == 'disconnected':
                         stats['stage'] = 'expected_disconnect'
                         expect(page.locator('#status')).to_have_text(re.compile('^Disconnected'), timeout=20000)

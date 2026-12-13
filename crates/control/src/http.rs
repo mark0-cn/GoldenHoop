@@ -32,7 +32,17 @@ impl IntoResponse for HttpError {
             ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         });
         let id = *self.0.request_id.get_or_insert_with(Uuid::new_v4);
+        let retry = self.0.retryable
+            && matches!(
+                status,
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+            );
         let mut response = (status, Json(self.0)).into_response();
+        if retry {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+        }
         response.headers_mut().insert(
             "x-request-id",
             HeaderValue::from_str(&id.to_string()).expect("UUID is a header value"),

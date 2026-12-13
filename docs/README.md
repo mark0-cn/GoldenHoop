@@ -21,7 +21,7 @@ GoldenHoop runs programs in isolated Linux environments. Use the browser yoursel
 - **Single host** · [Requirements](interactive-installation.md#requirements) · [Command sandboxes](interactive-installation.md#single-host) · [Resumable desktop](interactive-installation.md#desktop)
 - **Cluster** · [Create K3s](interactive-installation.md#cluster) · [Use Kubernetes](interactive-installation.md#existing-cluster) · [Join a worker](interactive-installation.md#join-node) · [Run separate local and cluster services](interactive-installation.md#both)
 - **Special setups** · [Offline installation](interactive-installation.md#offline) · [Choose components](interactive-installation.md#custom) · [Repeat an installation](interactive-installation.md#batch)
-- **Manual configuration** · [Choose a runtime](choose-runtime.md) · [Systemd](single-host-installation.md) · [Firecracker](firecracker-installation.md) · [Cluster components](kubernetes-installation.md) · [Helm](helm.md)
+- **Manual configuration** · [Choose a runtime](choose-runtime.md) · [Systemd](single-host-installation.md) · [Firecracker](firecracker-installation.md) · [Cluster components](kubernetes-installation.md) · [Helm](helm.md) · [Distribute jobs across servers](fleet.md)
 
 <a name="use-goldenhoop"></a>
 <a name="guides"></a>

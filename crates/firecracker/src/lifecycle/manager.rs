@@ -225,6 +225,31 @@ mod volume_operations;
 use connection::serve;
 
 impl FirecrackerDriver {
+    /// Only a fresh boot of the administrator-pinned desktop image may
+    /// enter standby. Prepared disks, previous workspaces and checkpoint
+    /// continuations never become pool templates.
+    pub fn validate_desktop_standby(
+        &self,
+        request: &CreateSandbox,
+    ) -> std::result::Result<(), ApiError> {
+        if self.cfg.desktop_rootfs_sha256.as_ref() != Some(&self.cfg.artifacts.rootfs.sha256)
+            || request.image != self.cfg.image
+            || !request
+                .required_capabilities
+                .contains(&Capability::MemorySnapshot)
+            || request
+                .metadata
+                .keys()
+                .any(|key| key.starts_with("desktop."))
+        {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                "a desktop standby requires the installed base image, memory snapshots and no workspace policy",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn connect(cfg: DriverConfig) -> Result<Self> {
         cfg.validate()?;
         if unsafe { libc::geteuid() } != 0 {

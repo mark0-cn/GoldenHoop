@@ -1,5 +1,12 @@
 use super::*;
 use goldenhoop_core::validate_command;
+use std::sync::LazyLock;
+use tokio::sync::broadcast;
+
+// These hints never carry output. Independent stores in the same process must
+// filter on installation identity before exposing a committed execution ID.
+static COMMITS: LazyLock<broadcast::Sender<(Uuid, Uuid)>> =
+    LazyLock::new(|| broadcast::channel(1024).0);
 
 /// Final guest cursor awaiting confirmation. A restored execution uses its
 /// original agent identity and an offset; the public replay cursor stays local.
@@ -105,7 +112,52 @@ pub(super) async fn insert_pending(
     Ok(record)
 }
 
+/// Lossy, installation-scoped wakeups, never an authority for event contents.
+pub struct ExecutionCommits {
+    installation: Uuid,
+    receiver: broadcast::Receiver<(Uuid, Uuid)>,
+}
+
+impl ExecutionCommits {
+    /// A nil ID means the receiver lagged and must refresh every active cursor.
+    pub async fn recv(&mut self) -> Uuid {
+        loop {
+            match self.receiver.recv().await {
+                Ok((owner, id)) if owner == self.installation => return id,
+                Ok(_) => continue,
+                Err(_) => return Uuid::nil(),
+            }
+        }
+    }
+}
+
 impl Store {
+    /// Subscribe to output committed by workers in this process.
+    pub fn execution_commits(&self) -> ExecutionCommits {
+        ExecutionCommits {
+            installation: self.installation_id,
+            receiver: COMMITS.subscribe(),
+        }
+    }
+
+    /// Read the committed event high-water mark and outcome without loading the
+    /// command's potentially large arguments and environment.
+    pub async fn execution_progress(&self, id: Uuid) -> Result<(u64, bool), ApiError> {
+        let (cursor, state): (i64, String) =
+            sqlx::query_as("SELECT cursor, state FROM executions WHERE id=$1")
+                .bind(id.to_string())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db)?
+                .ok_or_else(|| not_found("execution"))?;
+        let state: ExecutionState =
+            serde_json::from_value(serde_json::Value::String(state)).map_err(|_| internal())?;
+        Ok((
+            cursor.try_into().map_err(|_| internal())?,
+            state.is_terminal(),
+        ))
+    }
+
     pub async fn execution(&self, id: Uuid) -> Result<StoredExecution, ApiError> {
         execution_row(
             &sqlx::query("SELECT * FROM executions WHERE id=$1")
@@ -202,10 +254,19 @@ impl Store {
     }
 
     pub async fn events(&self, id: Uuid, after: u64) -> Result<Vec<ExecutionEvent>, ApiError> {
+        self.event_page(id, after, 256).await
+    }
+
+    pub(super) async fn event_page(
+        &self,
+        id: Uuid,
+        after: u64,
+        limit: i64,
+    ) -> Result<Vec<ExecutionEvent>, ApiError> {
         let after = i64::try_from(after)
             .map_err(|_| ApiError::new(ErrorCode::InvalidRequest, "event cursor is too large"))?;
-        sqlx::query("SELECT payload FROM events WHERE execution_id=$1 AND sequence>$2 ORDER BY sequence LIMIT 256")
-            .bind(id.to_string()).bind(after).fetch_all(&self.pool).await.map_err(db)?
+        sqlx::query("SELECT payload FROM events WHERE execution_id=$1 AND sequence>$2 ORDER BY sequence LIMIT $3")
+            .bind(id.to_string()).bind(after).bind(limit).fetch_all(&self.pool).await.map_err(db)?
             .iter().map(|row| decode(row.try_get("payload").map_err(db)?)).collect()
     }
 
@@ -225,7 +286,7 @@ impl Store {
         events: &[ExecutionEvent],
         guest_observed: bool,
     ) -> Result<Option<ExecutionOutputAck>, ApiError> {
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_resource_write(record.id).await?;
         let previous = execution_row(
             &sqlx::query("SELECT * FROM executions WHERE id=$1")
                 .bind(record.id.to_string())
@@ -347,6 +408,9 @@ impl Store {
             None
         };
         tx.commit().await.map_err(db)?;
+        if previous.cursor != cursor {
+            let _ = COMMITS.send((self.installation_id, record.id));
+        }
         Ok(ack)
     }
 
@@ -371,7 +435,7 @@ impl Store {
         sandbox: Uuid,
         ack: ExecutionOutputAck,
     ) -> Result<(), ApiError> {
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_resource_write(ack.execution_id).await?;
         sqlx::query("DELETE FROM execution_output_acks WHERE sandbox_id=$1 AND execution_id=$2 AND agent_id=$3 AND agent_cursor=$4")
             .bind(sandbox.to_string()).bind(ack.execution_id.to_string()).bind(ack.agent_id.to_string())
             .bind(i64::try_from(ack.agent_cursor).map_err(|_| internal())?).execute(&mut *tx).await.map_err(db)?;
@@ -385,7 +449,7 @@ impl Store {
         sandbox: Uuid,
         ack: ExecutionOutputAck,
     ) -> Result<(), ApiError> {
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_resource_write(ack.execution_id).await?;
         sqlx::query("UPDATE execution_output_acks SET attempts=attempts+1 WHERE sandbox_id=$1 AND execution_id=$2")
             .bind(sandbox.to_string()).bind(ack.execution_id.to_string()).execute(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)

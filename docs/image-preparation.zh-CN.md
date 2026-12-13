@@ -99,7 +99,7 @@ job=$(sed -n '1p' image-ids.txt)
 images reconcile-image --id "$job"
 ```
 
-- **已经验证转换输出**。从 `output_verified` 起，服务可核对原磁盘内容，继续上传或清理。它会沿用原任务和原存储对象。恢复后重新检查 `image_ready`、`provider_cleanup` 和镜像引用。
+- **已经验证转换输出**。从 `output_verified` 起，服务可核对原磁盘内容，继续上传或清理。它会沿用原任务和原存储对象。恢复上传时，服务从头读取原始数据，逐块核对已保存的内容，从首个缺失的分块继续写入。每块最多 4 MiB，发布前还要核对整个文件的摘要。恢复后重新检查 `image_ready`、`provider_cleanup` 和镜像引用。
 - **仍在创建、上传输入或启动**。这些阶段可能无法判断上一次调用是否已经生效。保留原任务和相关资源，检查服务日志。仅在服务明确认定为输入前失败、原进程已退出时，管理员才可用 `images abort-before-input --id "$job"` 清理该失败任务。
 - **只做了源文件导出**。独立的 `export` 任务使用 `reconcile-export --id` 和它自己的任务 ID。成功应看到 `archive_ready=true`。如果服务尚未确认原容器已创建，又查不到原容器，结果会继续显示不确定。
 - **存储或主机已经变更**。中断恢复只适用于受支持的本地文件系统，包括 ext 系列、XFS、Btrfs、tmpfs 和 overlayfs。S3、NFS、CIFS、FUSE、跨主机恢复和缺少原始锁信息的旧任务需要单独处理。

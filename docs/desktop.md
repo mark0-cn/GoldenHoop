@@ -24,6 +24,8 @@ ssh -N -L 127.0.0.1:17892:127.0.0.1:17892 user@linux-host
 
 If you lose the ID, look under **云电脑** (cloud desktops) in the [console](http://127.0.0.1:17892/console/). You can resume a saved workspace there.
 
+To shorten startup for a new desktop, an administrator can [preboot a fresh VM](sandbox-pools.md#desktop). Your display starts after claim and retains the original expiry. To continue a previous session, [resume the saved workspace](#resume).
+
 <a name="controls"></a>
 
 ## Use the mouse, keyboard and browser

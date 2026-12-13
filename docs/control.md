@@ -93,6 +93,8 @@ of them into an ordinary public sandbox at most once.
 | GET | /v1/operations/{id} | Asynchronous operation result |
 | PUT | /v1/sandboxes/{id}/files | Binary replacement: path and data_base64 |
 | GET | /v1/sandboxes/{id}/files?path=...&max_bytes=... | Bounded base64 file content |
+| GET / PUT | /v1/sandboxes/{id}/files/content?path=... | Raw workspace bytes, up to 16 MiB per file |
+| PUT / DELETE | /v1/sandboxes/{id}/files/upload | Probe, continue or discard a resumable upload |
 | DELETE | /v1/sandboxes/{id}/files?path=... | Remove a workspace file |
 | GET | /v1/sandboxes/{id}/directories?path=... | Workspace directory entries |
 | POST | /v1/sandboxes/{id}/artifacts | 202 retained artifact and capture operation |
@@ -126,6 +128,68 @@ Interactive sessions share execution IDs/events/cancellation. The API durably qu
 Code contexts are optional. Start the worker with `--kernel-probe-image <cached-image>` (or `GOLDENHOOP_KERNEL_PROBE_IMAGE`) to run an actual kernel gate per available runtime; the default worker leaves this capability disabled. There is no image pull or runtime/interpreter fallback. A positive probe verifies a selected administrator fixture, not that every requested workload image contains a kernel. Missing workload dependencies produce a failed context with confirmed collection. Context/run creation and context deletion require Idempotency-Key. Existing requests replay before worker freshness checks; close/cancel intent and historical reads work during worker downtime. See [context execution and collection](development/workloads.md#stateful-code-contexts).
 
 Code-context event IDs use `context-UUID:sequence`. A run's `events_after` is its public context cursor at acceptance and remains unchanged on create-key replay. Use that cursor to collect a previous result without missing its completion. Context events include late/background provenance; output after a completed run does not change that result. Reads are capped at 256 events and 16 MiB per store batch, and at most 16 context SSE connections remain open per API instance. Disconnecting a stream does not cancel the interpreter. EOF cannot establish kernel success or context collection.
+
+Up to 128 execution and session SSE responses can remain open per API process.
+Readers of one execution share the current page and retain their own cursors.
+The worker sends a hint after commit. The API also checks the stored cursor
+every two seconds in case a notification was lost. On HTTP 429 close unused
+responses and reconnect with the last processed event ID.
+
+### Stream a workspace file
+
+Upload with `Content-Type: application/octet-stream`. To check the source
+before replacement, include its lowercase SHA-256 in `X-Content-SHA256`.
+The agent checks the length and digest before publishing the temporary
+file. Success returns 204 and the digest. If the reply is lost, inspect
+the destination before restarting the upload. Each API process allows
+eight simultaneous binary transfers, with four per workspace.
+
+On download save the strong `ETag` and `X-Content-SHA256`. To resume after
+the first MiB, request the same file with `Range: bytes=1048576-` and
+`If-Match` set to the original quoted ETag. Check the 206 response and
+`Content-Range`, append the suffix to local staging and verify the digest
+of the entire file. A changed file returns 412. An offset past the last
+byte returns 416. Each request needs valid credentials for that sandbox.
+
+Python supports `upload_file` and `download_file`, with `prefix` and `sha256`
+for resuming. Rust exposes `upload_file`, `download_file` and `resume_download`.
+In TypeScript use `uploadFile` and `downloadFile`, passing `{prefix, sha256}`
+as the fourth argument to resume. Finish iteration to verify the combined file.
+
+### Resume an interrupted upload
+
+Save a UUID before starting. Reuse that UUID with the same credentials,
+sandbox, destination and source bytes. With a connected Python client and
+a running sandbox, a disconnected transfer can continue as follows.
+
+```python
+from uuid import uuid4
+from goldenhoop import TransportError
+
+upload_id = str(uuid4())
+data = b"example\n" * 200_000
+try:
+    digest = client.upload_resumable(sandbox_id, "input.txt", data, upload_id)
+except TransportError:
+    digest = client.upload_resumable(sandbox_id, "input.txt", data, upload_id)
+print(digest)
+```
+
+Use `client.upload_resumable(id, "input.txt", &data, upload_id).await?` in Rust
+or `await client.uploadResumable(id, "input.txt", data, uploadId)` in TypeScript.
+Call `cancel_upload` or `cancelUpload` with the same arguments to discard staging.
+The agent expires an idle upload after 60 seconds. A later probe starts over.
+The four workspace transfer slots share a 32 MiB reservation for resumable
+uploads. Each file remains limited to 16 MiB.
+
+For direct HTTP, PUT an empty `application/octet-stream` body to
+`files/upload` with query parameters `path`, `upload_id`, `size` in bytes
+and the full lowercase `sha256`. Verify the returned `offset` and
+`prefix_sha256` against the same source. Send those two additional query
+parameters and up to 1 MiB of the next bytes per PUT until `complete` is
+true. If the response is lost, probe again. A 409 means a binding, offset,
+digest or original destination changed. DELETE takes the original four
+parameters and discards pending staging only.
 
 ### Desktop workspace bindings
 

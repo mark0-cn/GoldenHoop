@@ -242,6 +242,13 @@ export type TemplateState = "active" | "retiring" | "retired";
 
 export type TemplateVersionState = "pending" | "verifying" | "ready" | "unknown" | "retiring" | "closed" | "legacy_unverified";
 
+export type UploadProgress = {
+  complete: boolean;
+  offset: number;
+  prefix_sha256: string;
+  upload_id: string;
+};
+
 export type VolumeState = "pending" | "provisioning" | "ready" | "unknown" | "deleting" | "collected";
 
 export type WriteFile = {

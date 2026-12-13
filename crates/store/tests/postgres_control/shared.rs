@@ -3,7 +3,7 @@ use goldenhoop_core::request_fingerprint;
 use goldenhoop_protocol::*;
 use goldenhoop_runtime::RuntimeHandle;
 use goldenhoop_store::{
-    Store, WorkerRegistration,
+    ExecutionOutputAck, FleetResource, Store, WorkerRegistration,
     postgres::{PostgresControl, RootCollection},
 };
 use uuid::Uuid;
@@ -30,6 +30,58 @@ fn profile() -> RuntimeProfile {
 
 fn intent() -> CreateSandbox {
     CreateSandbox::new(profile().id, "fixture@sha256:shared")
+}
+
+fn pending_ack() -> ExecutionOutputAck {
+    ExecutionOutputAck {
+        execution_id: Uuid::new_v4(),
+        agent_id: Uuid::new_v4(),
+        agent_cursor: 1,
+    }
+}
+
+async fn independent_event_writes(worker: &Store, inspection: &sqlx::PgPool) {
+    use tokio::time::{Duration, timeout};
+
+    let mut blocker = inspection.begin().await.unwrap();
+    let ack = pending_ack();
+    sqlx::query("SELECT pg_advisory_xact_lock($1,hashtext($2))")
+        .bind(0x4748_4556_i32)
+        .bind(ack.execution_id.to_string())
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let writer = worker.clone();
+    let sandbox = Uuid::new_v4();
+    let stalled = tokio::spawn(async move { writer.confirm_output_ack(sandbox, ack).await });
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_locks WHERE locktype='advisory'
+                 AND classid=CAST($1 AS oid) AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(0x4748_4556_i32)
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("first stream never reached its resource lock");
+    timeout(
+        Duration::from_secs(2),
+        worker.confirm_output_ack(sandbox, pending_ack()),
+    )
+    .await
+    .expect("unrelated stream was serialized")
+    .unwrap();
+    assert!(!stalled.is_finished());
+    blocker.rollback().await.unwrap();
+    stalled.await.unwrap().unwrap();
 }
 
 async fn check_busy_worker(worker: &Store, inspection: &sqlx::PgPool, owner: i32) {
@@ -293,6 +345,37 @@ async fn postgres_shared_contract() {
     );
     shared_contract(&a, &b).await;
     let inspection = sqlx::PgPool::connect(&url).await.unwrap();
+    let wake = std::sync::Arc::new(tokio::sync::Notify::new());
+    let receive = wake.clone();
+    let listening = a.clone();
+    let listener = tokio::spawn(async move { listening.watch_work(&receive).await });
+    let wait = || tokio::time::timeout(std::time::Duration::from_secs(4), wake.notified());
+    wait().await.expect("worker did not subscribe");
+    assert!(b.signal_worker().await.unwrap());
+    wait()
+        .await
+        .expect("committed work did not wake the worker");
+    listener.abort();
+    assert!(listener.await.unwrap_err().is_cancelled());
+    let peer = Store::open_postgres(&url).await.unwrap();
+    let owner = b
+        .assign_fleet_worker("fleet-replay", "fingerprint", id)
+        .await
+        .unwrap();
+    assert_eq!(
+        owner,
+        peer.assign_fleet_worker("fleet-replay", "fingerprint", Uuid::new_v4())
+            .await
+            .unwrap()
+    );
+    peer.bind_fleet_resources(owner, &[(FleetResource::Sandbox, id)])
+        .await
+        .unwrap();
+    assert_eq!(
+        b.fleet_sandboxes(None, 10).await.unwrap(),
+        vec![(id, owner)]
+    );
+    peer.close().await;
     let owners: Vec<i32> = sqlx::query_scalar(
         "SELECT pid FROM pg_catalog.pg_locks WHERE locktype='advisory'
          AND classid=CAST($1 AS oid) AND objid=1 AND objsubid=2 AND granted
@@ -305,6 +388,7 @@ async fn postgres_shared_contract() {
     let [original] = owners.as_slice() else {
         panic!("expected one scoped worker session: {owners:?}");
     };
+    independent_event_writes(&a, &inspection).await;
     check_busy_worker(&a, &inspection, *original).await;
     assert!(
         sqlx::query_scalar::<_, bool>("SELECT pg_catalog.pg_terminate_backend($1,5000)")
@@ -316,6 +400,13 @@ async fn postgres_shared_contract() {
     let replacement = Store::open_postgres_worker(&url).await.unwrap();
     replacement.check_worker_ownership().await.unwrap();
     assert_eq!(replacement.installation_id(), a.installation_id());
+    assert_eq!(
+        a.confirm_output_ack(id, pending_ack())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict,
+    );
     assert_eq!(
         a.check_worker_ownership().await.unwrap_err().code,
         ErrorCode::Conflict,

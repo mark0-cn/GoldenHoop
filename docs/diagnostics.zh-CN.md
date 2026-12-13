@@ -66,6 +66,9 @@ scrape_configs:
 | --- | --- |
 | `lifecycle_seconds` | 从提交到真正完成，创建、删除、快照和恢复各花了多久？按操作和最终结果统计。 |
 | `operations_pending`、`executions_pending`、`oldest_cleanup_seconds` | 有多少操作或命令还在排队或执行？最早一条待处理的删除请求等了多久？ |
+| `execution_stream_connections`、`execution_stream_executions` | 有多少条命令和终端事件流？它们正在查看多少个不同的任务？ |
+| `execution_stream_cache_hits_total`、`execution_stream_refreshes_total` | 多少次读取直接用了共享的事件？有多少次重新查库？一次刷新可能执行多条 SQL。 |
+| `file_transfers_active` | API 的 8 个文件传输名额用了几个？正在中止的传输也占名额。每个工作区最多同时传输 4 个文件。 |
 | `worker_action_seconds`、`worker_action_failures_total` | 耗时来自后台处理、集群调度还是对象存储？ |
 | `cleanup_failures_total`、`artifact_residues_total` | 哪些删除尝试失败了？是否发现后来才写入的残留文件？同一个文件可能被多次发现。 |
 | `quota_*_available` | 扣除已占用资源后还剩多少配额？ |

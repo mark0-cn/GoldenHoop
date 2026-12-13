@@ -40,6 +40,27 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: Checkpoint storage is low or the root filesystem may fill within a day
+      - alert: GoldenHoopAdmissionSaturated
+        expr: rate(goldenhoop_api_rejected_total[5m]) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: The API is repeatedly rejecting requests at its admission limit
+          description: Compare queued requests and queue timeouts with available worker capacity before raising concurrency.
+      - alert: GoldenHoopSlowUploads
+        expr: increase(goldenhoop_api_body_timeouts_total[10m]) >= 5
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: Several requests timed out waiting for body bytes
+          description: Inspect client upload progress, reverse proxy buffering and connection quality.
+      - alert: GoldenHoopSchedulerThrottled
+        expr: goldenhoop_scheduler_pressure == 1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: Worker scheduling capacity has remained reduced for five minutes
+          description: Check memory and IO pressure and metadata query latency. The worker reserves separate capacity for collection.
       - alert: GoldenHoopPlacementFailures
         expr: rate(goldenhoop_worker_action_failures_total{action="placement"}[10m]) / on(job, instance, action) rate(goldenhoop_worker_action_seconds_count{action="placement"}[10m]) > 0.1
         for: 5m

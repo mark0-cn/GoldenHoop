@@ -426,7 +426,7 @@ fn worker(
             profiles: vec![profile()],
         },
         locks: Mutex::new(HashMap::new()),
-        concurrency: Arc::new(Semaphore::new(4)),
+        wake: tokio::sync::Notify::new(),
         cancellations: Mutex::new(HashMap::new()),
         context_closures: Mutex::new(HashMap::new()),
         artifacts,

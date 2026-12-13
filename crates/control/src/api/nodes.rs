@@ -6,15 +6,63 @@ use axum::Extension;
 use serde_json::Value;
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
-pub(super) struct NodeList {
+pub(crate) struct NodeList {
     enabled: bool,
     items: Vec<Node>,
+}
+
+impl NodeList {
+    /// Size only speculative gVisor capacity. A capacity sample is in
+    /// units of the operator's reference workload, not the pool template.
+    /// Placement and all native checks still run for every new allocation.
+    pub(crate) fn warm_burst_slots(&self, request: &ResourceLimits) -> Option<u32> {
+        if !self.enabled {
+            return None;
+        }
+        let mut total = 0u64;
+        for node in &self.items {
+            let Some(sample) = &node.estimate else {
+                continue;
+            };
+            if !node.ready
+                || node.cordoned
+                || !node.accepts_standby
+                || !sample_is_fresh(sample.timestamp)
+                || !node.pressure.is_empty()
+                || !matches!(node.capacity_tier.as_deref(), Some("medium" | "high"))
+                || !node.handlers.iter().any(|name| name == "runsc-loopback")
+            {
+                continue;
+            }
+            let cpu = u64::from(sample.cpu_millis) * u64::from(sample.slots);
+            let ram = (u64::from(sample.memory_mib) << 20).saturating_mul(u64::from(sample.slots));
+            let cpu_slots = cpu.checked_div(u64::from(request.cpu_millis)).unwrap_or(0);
+            let ram_slots = ram.checked_div(request.memory_bytes).unwrap_or(0);
+            total = total.saturating_add(cpu_slots.min(ram_slots));
+        }
+        Some(total.min(u64::from(MAX_SANDBOX_POOL_IDLE)) as u32)
+    }
+}
+
+/// Read one bounded inventory per adaptive refill pass without taking a
+/// database lease while contacting the cluster. If configured but stale or
+/// unreachable, withhold speculative growth, preserving the pool minimum.
+pub(crate) async fn warm_inventory() -> NodeList {
+    match tokio::time::timeout(Duration::from_secs(1), inventory()).await {
+        Ok(Ok(Json(nodes))) => nodes,
+        _ => NodeList {
+            enabled: true,
+            items: Vec::new(),
+        },
+    }
 }
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
 struct Node {
     #[serde(skip)]
     usage: Option<Usage>,
+    #[serde(skip)]
+    accepts_standby: bool,
     name: String,
     capacity_tier: Option<String>,
     estimate: Option<CapacityEstimate>,
@@ -30,22 +78,29 @@ struct Node {
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
 struct CapacityEstimate {
+    #[serde(skip)]
+    timestamp: i64,
     cpu_millis: u32,
     memory_mib: u32,
     slots: u32,
+}
+
+fn sample_is_fresh(timestamp: i64) -> bool {
+    (-10..=120).contains(&chrono::Utc::now().timestamp().saturating_sub(timestamp))
 }
 
 fn estimate(entry: &Value) -> Option<CapacityEstimate> {
     let raw = entry["metadata"]["labels"]["goldenhoop.dev.node-restriction.kubernetes.io/capacity-sample"].as_str()?;
     let mut fields = raw.split('.');
     let timestamp = fields.next()?.parse::<i64>().ok()?;
-    if !(-10..=120).contains(&chrono::Utc::now().timestamp().saturating_sub(timestamp)) {
+    if !sample_is_fresh(timestamp) {
         return None;
     }
     let cpu_millis = fields.next()?.parse().ok()?;
     let memory_mib = fields.next()?.parse().ok()?;
     let slots = fields.next()?.parse().ok()?;
     (fields.next().is_none() && cpu_millis > 0 && memory_mib > 0).then_some(CapacityEstimate {
+        timestamp,
         cpu_millis,
         memory_mib,
         slots,
@@ -66,6 +121,20 @@ fn observation(entry: &Value) -> Result<Node, ApiError> {
         rows.iter()
             .any(|c| c["type"] == "Ready" && c["status"] == "True")
     });
+    // A cordon, taint or lost health signal can postdate a high-capacity
+    // label. Unknown pressure is insufficient for speculative allocation.
+    let accepts_standby = status["conditions"].as_array().is_some_and(|rows| {
+        ["MemoryPressure", "DiskPressure", "PIDPressure"]
+            .iter()
+            .all(|name| {
+                rows.iter()
+                    .any(|c| c["type"] == *name && c["status"] == "False")
+            })
+    }) && !entry["spec"]["taints"].as_array().is_some_and(|taints| {
+        taints
+            .iter()
+            .any(|taint| matches!(taint["effect"].as_str(), Some("NoSchedule" | "NoExecute")))
+    });
     let handlers = status["runtimeHandlers"]
         .as_array()
         .into_iter()
@@ -85,20 +154,18 @@ fn observation(entry: &Value) -> Result<Node, ApiError> {
                 let ram = pieces.next()?.parse().ok()?;
                 let cpu_limit = pieces.next()?.parse().ok()?;
                 let ram_limit = pieces.next()?.parse().ok()?;
-                (pieces.next().is_none()
-                    && cpu_limit > 0
-                    && ram_limit > 0
-                    && (-10..=120).contains(&chrono::Utc::now().timestamp().saturating_sub(at)))
-                .then_some(Usage {
-                    count: 1,
-                    cpu,
-                    ram,
-                    cpu_limit,
-                    ram_limit,
-                })
+                (pieces.next().is_none() && cpu_limit > 0 && ram_limit > 0 && sample_is_fresh(at))
+                    .then_some(Usage {
+                        count: 1,
+                        cpu,
+                        ram,
+                        cpu_limit,
+                        ram_limit,
+                    })
             });
     Ok(Node {
         usage,
+        accepts_standby,
         capacity_tier: estimate.as_ref().and_then(|_| {
             entry["metadata"]["labels"]["goldenhoop.dev.node-restriction.kubernetes.io/capacity"]
                 .as_str()
@@ -255,6 +322,69 @@ async fn inventory() -> Result<Json<NodeList>, HttpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warm_burst_respects_node_health_sample_expiry_and_template_shape() {
+        let mut entry = serde_json::json!({
+            "metadata":{"name":"worker-1","labels":{
+                "goldenhoop.dev.node-restriction.kubernetes.io/capacity":"high",
+                "goldenhoop.dev.node-restriction.kubernetes.io/capacity-sample":
+                    format!("{}.1000.1024.3",chrono::Utc::now().timestamp())
+            }},
+            "status":{"conditions":[{"type":"Ready","status":"True"},{"type":"MemoryPressure","status":"False"},
+                {"type":"DiskPressure","status":"False"},{"type":"PIDPressure","status":"False"}],
+                "runtimeHandlers":[{"name":"runsc-loopback"}]}
+        });
+        let limits = ResourceLimits {
+            cpu_millis: 500,
+            memory_bytes: 2 << 30,
+            pids: 256,
+        };
+        let slots = |entry: &Value| {
+            NodeList {
+                enabled: true,
+                items: vec![observation(entry).unwrap()],
+            }
+            .warm_burst_slots(&limits)
+        };
+        assert_eq!(slots(&entry), Some(1));
+        entry["spec"] = serde_json::json!({"unschedulable":true});
+        assert_eq!(slots(&entry), Some(0));
+        entry["spec"]["unschedulable"] = false.into();
+        entry["spec"]["taints"] = serde_json::json!([{"effect":"NoSchedule"}]);
+        assert_eq!(slots(&entry), Some(0));
+        entry["spec"]["taints"] = serde_json::json!([]);
+        entry["status"]["conditions"][1]["status"] = "Unknown".into();
+        assert_eq!(slots(&entry), Some(0));
+        entry["status"]["conditions"][1]["status"] = "True".into();
+        assert_eq!(slots(&entry), Some(0));
+        entry["status"]["conditions"][1]["status"] = "False".into();
+        assert_eq!(slots(&entry), Some(1));
+        let mut aged = observation(&entry).unwrap();
+        aged.estimate.as_mut().unwrap().timestamp -= 180;
+        assert_eq!(
+            NodeList {
+                enabled: true,
+                items: vec![aged]
+            }
+            .warm_burst_slots(&limits),
+            Some(0)
+        );
+        entry["metadata"]["labels"]["goldenhoop.dev.node-restriction.kubernetes.io/capacity-sample"] =
+            "1.1000.1024.99".into();
+        assert_eq!(slots(&entry), Some(0));
+        entry["metadata"]["labels"]["goldenhoop.dev.node-restriction.kubernetes.io/capacity-sample"] =
+            format!("{}.1000.1024.99", chrono::Utc::now().timestamp() + 600).into();
+        assert_eq!(slots(&entry), Some(0));
+        assert_eq!(
+            NodeList {
+                enabled: false,
+                items: vec![]
+            }
+            .warm_burst_slots(&limits),
+            None
+        );
+    }
 
     #[test]
     fn inventory_omits_host_identifiers_and_never_guesses_support() {

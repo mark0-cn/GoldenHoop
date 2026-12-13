@@ -258,7 +258,13 @@ def verify_receipts(identity, receipts):
     assert len(guest["trial_retired"]["removed_uids"]) == 3
 
 
-def owner_run(args, identity, report):
+def owner_run(args, identity, report, *, timings=None):
+    if timings is None:
+        timings = {}
+
+    def elapsed(start):
+        return round((time.perf_counter() - start) * 1000, 3)
+
     guest_receipts, guests = {}, {}
     root = Path(tempfile.mkdtemp(prefix="gh-multinode-"))
     try:
@@ -284,6 +290,7 @@ def owner_run(args, identity, report):
                     assert re.fullmatch(rb"[0-9a-f]{32}", machine)
                     guests["target"].step("seed", data=machine, timeout=1380)
                     report["stage"] = "join_peer"
+                    joining = time.perf_counter()
                     bundle = guests["target"].step("token", timeout=90).stdout
                     request = json.loads(bundle)["request"]
                     assert re.fullmatch(r"[0-9a-f]{32}", request)
@@ -292,15 +299,25 @@ def owner_run(args, identity, report):
                     report["stage"] = "confirm_join"
                     confirmation = json.loads(guests["target"].step("confirm", data=request.encode(), timeout=360).stdout)
                     assert confirmation["request"] == request
+                    timings["peer_join_ms"] = elapsed(joining)
                     report["stage"] = "restart_joined_peer"
+                    restart_started = time.perf_counter()
                     restart = json.loads(guests["peer"].step("restart", timeout=150).stdout)
+                    timings["peer_restart_ms"] = elapsed(restart_started)
                     confirmation["restart"] = restart
                     report["stage"] = "verify_node_maintenance"
+                    maintenance = time.perf_counter()
                     confirmation["maintenance"] = json.loads(
                         guests["target"].step("maintenance", data=request.encode(), timeout=900).stdout)
+                    timings["maintenance_ms"] = elapsed(maintenance)
                     report["stage"] = "run_multinode_contract"
-                    guests["target"].step("contract", data=json.dumps(confirmation).encode(), timeout=3550)
+                    result = guests["target"].step("contract", data=json.dumps(confirmation).encode(), timeout=3550)
+                    target_times = json.loads(result.stdout)
+                    assert set(target_times) == {"target_create_ms", "target_reinstall_ms", "target_command_ms",
+                                                "target_cleanup_ms"}
+                    timings.update(target_times)
                     report["stage"] = "retire_managed_peer"
+                    retirement_started = time.perf_counter()
                     challenge = guests["target"].step("retire-prepare", data=request.encode(), timeout=480).stdout
                     report["stage"] = "stop_managed_peer"
                     receipt = guests["peer"].step("retire-local", data=challenge, timeout=420).stdout
@@ -312,6 +329,7 @@ def owner_run(args, identity, report):
                     assert all(retirement[key] is True for key in ("node_absent", "agent_stopped", "control_node_ready",
                                                                    "seed_installation_preserved"))
                     report["agent_retirement"] = retirement
+                    timings["peer_retire_ms"] = elapsed(retirement_started)
                 finally:
                     for role, guest in reversed(guests.items()):
                         try:
@@ -374,7 +392,8 @@ def main():
               "guest_sha256": {}, "scratch_absent": False}
     os.umask(0o077)
     try:
-        receipts = owner_run(args, identity, report)
+        timings = {}
+        receipts = owner_run(args, identity, report, timings=timings)
         verify_receipts(identity, receipts)
         assert report["scratch_absent"] and report["network_resources_absent"] and report["runner_network_restored"]
         assert set(report["guests"]) == set(NODES) and all(
@@ -391,6 +410,8 @@ def main():
         with args.output.open("x", encoding="utf-8") as file:
             json.dump(report, file, indent=2)
             file.write("\n")
+    from acceptance_metrics import publish
+    publish("multinode", [timings], args.output)
 
 
 if __name__ == "__main__":

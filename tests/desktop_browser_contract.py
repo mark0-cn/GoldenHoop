@@ -139,6 +139,9 @@ def first_frame(binary, bundle, mode, channel):
         if mode == 'desktop':
             frame = drive('screen')
             assert frame['framebuffer_size'] == [1024, 768] and frame['distinct_sampled_colors'] > 16
+            # The synthetic peer only verifies instrumentation. Real typing
+            # requires the KVM guest's independent accessibility observation.
+            drive('input', point=[480, 400], text='probe')
             # The second rectangle changes pixels but has exactly the same number
             # of sampled colors. Wait for the composited image to change.
             later = threading.Timer(.4, release)
@@ -149,6 +152,10 @@ def first_frame(binary, bundle, mode, channel):
                 later.join()
             assert changed['png_sha256'] != frame['png_sha256']
             assert changed['distinct_sampled_colors'] == frame['distinct_sampled_colors']
+            timing = drive('measure')
+            assert timing['sent_bytes'] > 0 and timing['received_bytes'] >= 1024 * 768
+            assert 0 < timing['first_frame_ms'] < timing['window_ms']
+            assert 0 < timing['input_to_update_ms'] < timing['window_ms']
             # No further rectangle is sent: a populated but stale PNG must fail.
             try:
                 drive('screen', different_from=changed['png_sha256'])

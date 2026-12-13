@@ -186,10 +186,32 @@ impl BlobStore {
     pub async fn put_large(
         &self,
         reference: &LargeBlobRef,
-        mut input: impl AsyncRead + Unpin,
+        input: impl AsyncRead + Unpin,
     ) -> Result<(), ApiError> {
+        self.upload_large(reference, input, false).await.map(|_| ())
+    }
+
+    /// Resume the exact journaled generation. The source starts at byte zero:
+    /// callers may supply a non-seekable Docker export. Reuse only a contiguous
+    /// prefix whose stored bytes match the source. Return its length after the
+    /// complete digest and immutable manifest have been verified.
+    pub async fn resume_large(
+        &self,
+        reference: &LargeBlobRef,
+        input: impl AsyncRead + Unpin,
+    ) -> Result<u64, ApiError> {
+        self.upload_large(reference, input, true).await
+    }
+
+    async fn upload_large(
+        &self,
+        reference: &LargeBlobRef,
+        mut input: impl AsyncRead + Unpin,
+        mut reuse_prefix: bool,
+    ) -> Result<u64, ApiError> {
         let prefix = self.large_prefix(reference)?;
         let transfer = async {
+            let mut reused = 0;
             let intent =
                 serde_json::to_vec(reference).map_err(|_| invalid("invalid upload intent"))?;
             self.immutable_object(&prefix.clone().join("intent"), intent.into())
@@ -207,8 +229,19 @@ impl BlobStore {
                     sha256: sha(&bytes),
                     size_bytes: bytes.len() as u64,
                 });
-                self.immutable_object(&Self::chunk_path(&prefix, index), bytes.into())
-                    .await?;
+                let path = Self::chunk_path(&prefix, index);
+                if reuse_prefix {
+                    match self.bounded_object(&path, bytes.len()).await {
+                        Ok(stored) if stored == bytes => {
+                            reused += bytes.len() as u64;
+                            continue;
+                        }
+                        Ok(_) => return Err(corrupt()),
+                        Err(error) if error.code == ErrorCode::NotFound => reuse_prefix = false,
+                        Err(error) => return Err(error),
+                    }
+                }
+                self.immutable_object(&path, bytes.into()).await?;
             }
             let mut extra = [0; 1];
             if input.read(&mut extra).await.map_err(|_| uncertain())? != 0 {
@@ -232,7 +265,7 @@ impl BlobStore {
             self.immutable_object(&prefix.clone().join("manifest"), bytes.into())
                 .await?;
             self.large_manifest(&prefix, reference).await?;
-            Ok(())
+            Ok(reused)
         };
         tokio::time::timeout(LARGE_DEADLINE, transfer)
             .await

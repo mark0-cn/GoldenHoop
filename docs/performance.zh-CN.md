@@ -22,6 +22,53 @@
 
 就绪计时直到实际写入并读回文件。延迟百分位数只统计成功的样本，要结合失败数和未确认回收数阅读。成批测试的吞吐是每秒成功执行并完成回收的任务数；持续到达时，吞吐只计投放窗口内完成的任务，客户端满载时标记为**未投放**。收尾阶段完成的任务计入最终成功数。Agent 的十步在同一沙箱里完成，包括改代码和跑测试，整个会话计作一个任务。
 
+## 测 API、命令和文件传输
+
+在上面的手动工作流勾选 **matrix**。如需持续创建、执行命令、删除并确认资源释放，把 **soak_seconds** 设为 1 到 3600。常规测量结束后，在 **Artifacts → performance-matrix-…** 下载 `matrix.json`。先看 `result` 是否为 `passed`、`cleanup` 是否为 `complete`。标为 `unmeasured` 的项目会注明缺少的条件。
+
+| 你想了解什么 | 看哪一项 |
+| --- | --- |
+| API 能处理多少请求 | `api` 记录并发查询运行中沙箱的 QPS 和 p50、p95、p99。每次都重新连接，包含客户端和网络开销。 |
+| 用户要等多久 | `cold` 从请求新建计到沙箱运行，镜像已在本机。`pool` 从领取预热实例计到核对成功。两组都执行命令验证结果。 |
+| 命令何时有输出 | `commands` 从提交开始计时，分别记录收到第一段标准输出、确认命令成功并清理的时刻。 |
+| 文件性能 | `files` 记录每个并发客户端上传再下载 4 MiB 文件的耗时、双向总吞吐、API 和 worker 的 CPU 秒数与每 50 毫秒采样的内存峰值。每份文件都核对长度和 SHA-256。 |
+| 任务在哪里排队 | `metrics` 保存测试时的服务指标。看 `operations_pending`、`executions_pending` 了解数据库待办数。调度器的 `queue_depth` 只统计已取出、等待执行的 ID。查看 `create_dispatch` 和 `command_dispatch` 衡量从创建记录到派发的等待时间。 |
+
+也可在源码目录用 Python 3.11 以上测试自己的实例。先按[连接服务](clients.zh-CN.md)设置 `GOLDENHOOP_ENDPOINT` 和 `GOLDENHOOP_API_TOKEN`。下面的命令会创建临时沙箱和预热池，结束时逐项确认回收。将 `AGENT_IMAGE_ID` 设为该服务器已批准的完整镜像 ID（`sha256:` 加 64 位小写十六进制字符）。本机 Linux 测试可加 `--api-pid` 和 `--worker-pid` 采样进程。
+
+```bash
+python3 -B tests/performance_matrix.py --image "$AGENT_IMAGE_ID" \
+  --concurrency 4 --samples 6 --file-mib 4 --soak-seconds 60 --output matrix.json
+```
+
+再次运行时，使用新的输出文件名，加 `--baseline matrix.json`。先核对主机、运行环境和服务配置一致，再看 `change_percent`。延迟为正表示变慢，吞吐为正表示变快。命令行最长可持续 86400 秒。
+
+- 在支持根磁盘快照的主机上，指定 `--profile local-firecracker --snapshot`，并用 `--resources` 传入适用的资源配置 JSON。脚本会创建快照、恢复到新沙箱并核对原文件。
+- 测桌面时，在已启用桌面的 Firecracker 实例上安装当前[Python SDK](clients.zh-CN.md)，加 `--desktop`。脚本使用服务器默认桌面镜像，测首次截图、休眠和恢复后重新截图。
+- 测多节点时，指定 `--profile kubernetes-gvisor --kube-context 集群上下文 --namespace 沙箱命名空间`，并使用该集群批准的镜像和资源配置。脚本通过 `kubectl` 核对 Pod 和节点。只有本批任务实际分布到至少两个就绪节点时，才分别统计各节点的命令耗时。
+
+## 查看真实环境中的桌面、集群和故障恢复耗时
+
+在已运行对应验收的 GitHub Actions 页面打开 **Artifacts**。每份性能文件名都带有运行编号和尝试次数，里面的 `acceptance_sha256` 对应同一次运行中原始验收 JSON 的 SHA-256。只在验收成功、资源回收已确认后上传。
+
+| 下载哪一份 | 计时范围 |
+| --- | --- |
+| `performance-desktop-…` | KVM 桌面首次连接和两次恢复后的连接，共三次。记录打开查看器到看到有效桌面画面、开始点击和输入到画面变化、来宾确认文字已写入的耗时。另有两次休眠和恢复耗时。 |
+| `performance-helm-…` | Helm 升级失败后的回退、原主 Pod 退出到新主接管、原沙箱可再次访问、节点服务重启到原命令成功、工作负载清理。 |
+| `performance-multinode-…` | 两台私网 K3s 虚拟机上的加入、重启、维护、退出耗时，以及指定节点创建沙箱、重新运行安装向导、命令读回文件和删除沙箱的耗时。 |
+
+桌面的 `received_bytes_per_second` 和 `sent_bytes_per_second` 是从打开查看器到输入后首次确认画面变化之间的平均 WebSocket 二进制载荷速率，单位是字节每秒。输入计时包括鼠标、键盘逐字输入和浏览器截图。它与命令行测试中的 SDK 首次截图计时不同。
+
+故障恢复数据包含等待服务状态和轮询的时间。双节点测试会保留另一台机器上已有的进程，并确认它在测试后仍在运行。若要比较实际承接任务的多个节点，请使用上面的 `--kube-context` 测试。普通手动基准只运行本机测量。Helm 和双节点数据来自完整审计或发版验收。
+
+## 请求过多时，服务如何恢复
+
+每个 API 进程默认同时处理 64 个普通请求，另有 64 个先进先出的排队名额。队列已满或等待超过 100 毫秒，会返回 HTTP 429。看到 `retryable: true` 时，按 `Retry-After` 等待，用原请求内容和原幂等键重试。若收到 408，先查客户端上传进度。每次等待下一块数据最多 25 秒，接收请求体时累计等待客户端的时间最多 300 秒。
+
+可在 API 进程的环境变量中设置 `GOLDENHOOP_API_CONCURRENCY`（1 到 4096），重启后生效。清理请求和健康检查各自预留普通并发上限的八分之一，最少 1 个，最多 16 个。按默认配置，即使普通请求达到 64 个，仍有 8 个清理名额和 8 个管理名额。
+
+从[监控面板](../packaging/monitoring/grafana.json)查看 `goldenhoop_api_queued` 和 `goldenhoop_api_rejected_total`。如果 `goldenhoop_scheduler_pressure` 持续为 1，先查主机内存、磁盘 I/O 和数据库查询耗时。此时 worker 会降低新任务并发、暂停补充预热实例，并且保留两条清理任务的并发名额。压力解除后会自动恢复。持续拒绝请求、慢上传及调度降速都有对应的[告警规则](../packaging/monitoring/alerts.yaml)。
+
 ## 对比历史与定位 CPU 热点
 
 同条件历史数据达到三次后，以最近三次的中位数为参照。就绪 p95 同时增加至少 20% 和 50 ms，或吞吐下降至少 20%，页面会提示复核，不会阻止合并。若要判断版本之间的性能差异，应使用等价硬件做对照；共享 runner 上的变化本身不足以归因于一次提交。

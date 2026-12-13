@@ -28,6 +28,7 @@ SECTIONS = (
         ("firecracker-installation", "Firecracker setup", "安装 Firecracker"),
         ("kubernetes-installation", "Kubernetes configuration", "配置 Kubernetes"),
         ("helm", "Helm deployment", "使用 Helm 部署"),
+        ("fleet", "Multiple workers", "多台服务器分担任务"),
     )),
     ("Work with sandboxes", "使用沙箱", (
         ("examples", "Run commands and use files", "执行命令和读写文件"),

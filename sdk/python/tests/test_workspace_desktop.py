@@ -8,6 +8,37 @@ from goldenhoop import ApiError, AsyncClient, Client, Desktop, ProtocolError, de
 
 
 class WorkspaceDesktopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_warm_desktop_replays_one_claim_and_rejects_a_foreign_image_before_claim(self):
+        from goldenhoop import _desktop
+        pool, sid, operation = (str(uuid4()) for _ in range(3))
+        image = "sha256:" + "b" * 64
+        request = _desktop.sandbox_request({"image":image})
+        template = {"profile":request.profile,"image":image,"resources":request.resources,
+                    "required_capabilities":request.required_capabilities}
+        allocation = {"sandbox":{**template, "id":sid, "expires_at":"2026-01-01T00:20:00Z"},
+                      "operation":{"id":operation,"resource_id":sid,"state":"succeeded"}}
+        claim = {"allocation":allocation,"claimed_at":"2026-01-01T00:05:00Z"}
+        self.assertEqual(_desktop.standby_seconds(claim, request), 840)
+        for kind in (Client, AsyncClient):
+            client = Mock(spec=kind)
+            client._request.return_value = {"image":image}
+            client.pool.return_value = {"spec":{"template":template}}
+            client.claim_pool.return_value = claim
+            client.wait_operation.return_value = allocation["operation"]
+            client.workspace_desktop_state.return_value = {"workspace_id":sid,"phase":"hibernated"}
+
+            async def recover():
+                result = kind.create_workspace_desktop(client, "one-claim", pool_id=pool)
+                return await result if kind is AsyncClient else result
+
+            self.assertEqual((await recover())["workspace_id"], sid)
+            client.pool.return_value = {"spec":{"template":{**template,"image":"sha256:"+"c"*64}}}
+            with self.assertRaises(ProtocolError):
+                await recover()
+            client.claim_pool.assert_called_once_with(pool,"one-claim")
+            client.start_desktop_service.assert_not_called()
+            client.create.assert_not_called()
+
     def test_handle_wakes_once_and_refuses_input_after_a_second_restore(self):
         client = Mock(spec=Client)
         wid = str(uuid4())

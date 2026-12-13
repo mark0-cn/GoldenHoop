@@ -246,6 +246,61 @@ class Contract(ContextCases, IsolatedCases):
                              "seconds": round(time.monotonic() - started, 3)})
         print(f"passed: {name}", flush=True)
 
+    def warm_pool_uses_a_new_private_container_on_each_claim(self):
+        profile = "local-gvisor" if self.args.runtime == "runsc" else "local-runc-dev"
+        image = docker("image", "inspect", "--format", "{{.Id}}", self.args.image)
+        assert image.startswith("sha256:") and len(image) == 71
+        definition = {"idle_replicas":1, "min_remaining_seconds":60, "template":{
+            "profile":profile, "image":image, "ttl_seconds":180,
+            "resources":{"cpu_millis":500, "memory_bytes":268435456, "pids":128}}}
+        pool = self.request("POST", "/v1/sandbox-pools", definition, str(uuid.uuid4()))
+        path = "/v1/sandbox-pools/" + pool["id"]
+        original_ids = []
+        try:
+            for attempt in range(2):
+                deadline = time.monotonic() + self.operation_wait_seconds
+                while not self.request("GET",path)["ready"]:
+                    if time.monotonic() >= deadline:
+                        raise AssertionError(self.request("GET",path))
+                    time.sleep(.1)
+                with closing(sqlite3.connect(self.database.as_uri()+"?mode=ro", uri=True)) as connection:
+                    idle = connection.execute(
+                        "SELECT sandbox_id FROM sandbox_pool_slots WHERE pool_id=? AND claimed_at IS NULL AND ready_at_ms IS NOT NULL",
+                        (pool["id"],)).fetchall()
+                assert len(idle) == 1, idle
+                standby = idle[0][0]
+                assert standby not in original_ids
+                original_ids.append(standby)
+                native = self.container(standby)
+                self.reject("GET", f"/v1/sandboxes/{standby}", 404, "not_found")
+                key = str(uuid.uuid4())
+                claim = self.request("POST", path + "/claims", key=key)
+                sandbox = claim["allocation"]["sandbox"]
+                assert sandbox["id"] == standby and sandbox["image"] == image
+                assert self.container(standby) == native
+                replay = self.request("POST", path + "/claims", key=key)
+                assert replay["allocation"]["sandbox"]["expires_at"] == sandbox["expires_at"]
+                assert replay["allocation"]["sandbox"]["id"] == standby
+                endpoint = f"/v1/sandboxes/{standby}"
+                script = "test ! -e /workspace/previous && echo fresh && touch /workspace/previous"
+                run = self.request("POST", endpoint + "/commands", {"argv":["/bin/sh","-c",script]}, str(uuid.uuid4()))
+                done = self.wait_execution(run["id"])
+                assert done["state"] == "succeeded" and done["exit_code"] == 0, (attempt,done)
+                assert self.output(self.events(run["id"])) == b"fresh\n"
+                self.wait_operation(self.request("DELETE",endpoint,key=str(uuid.uuid4()))["id"])
+                assert self.request("GET",endpoint)["cleanup"] == "complete"
+                assert not self.container_ids(standby)
+        finally:
+            self.request("DELETE",path,key=str(uuid.uuid4()))
+        deadline = time.monotonic() + self.operation_wait_seconds
+        while True:
+            retired = self.request("GET",path)
+            if retired["retired_at"] and not any(retired[k] for k in ("ready","starting","collecting")):
+                break
+            if time.monotonic() >= deadline:
+                raise AssertionError(retired)
+            time.sleep(.1)
+
     def authentication_and_profile_refusal(self):
         self.reject("GET", "/v1/profiles", 401, "unauthorized", authenticated=False)
         profiles = self.request("GET", "/v1/profiles")
@@ -975,7 +1030,8 @@ assert not alive,alive
                          "pty_public_controls_resize_binary_input_and_half_close_refusal",
                          "lost_runtime_never_replays_queued_session_input",
                          "paused_interactive_session_expires_while_api_is_down",
-                         "completed_commands_release_output_budget")
+                         "completed_commands_release_output_budget",
+                         "warm_pool_uses_a_new_private_container_on_each_claim")
             for name in (() if self.args.clients_only or self.args.contexts_only or self.args.isolated_only else cases):
                 self.check(name, getattr(self, name))
             if self.args.kernel_image and not self.args.clients_only and not self.args.isolated_only:

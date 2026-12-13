@@ -47,6 +47,9 @@ scrape_configs:
 | --- | --- |
 | `lifecycle_seconds` | Histogram by operation and terminal outcome. Admission to committed create, termination, snapshot capture, restore or collection. Totals come from retained operations in the database. |
 | `operations_pending`, `executions_pending` | Pending and running operations and executions. |
+| `execution_stream_connections`, `execution_stream_executions` | Open command and session event streams and the number of distinct executions they follow. |
+| `execution_stream_cache_hits_total`, `execution_stream_refreshes_total` | Requests served from a shared event page and page refreshes from storage. One refresh can use several SQL queries. |
+| `file_transfers_active` | Binary transfers using the eight API slots, including aborts awaiting cleanup. Each workspace can also hold up to four active transfers. |
 | `oldest_cleanup_seconds` | Age of the oldest outstanding termination or snapshot collection request. |
 | `worker_action_seconds`, `worker_action_failures_total` | Per-worker reconciliation, Kubernetes placement attempts, and S3 list, read, write and delete requests. Placement includes runtime admission and retries. |
 | `cleanup_failures_total`, `artifact_residues_total` | Failed termination reconciliation attempts and observed late artifacts. Retries can observe the same residue. |

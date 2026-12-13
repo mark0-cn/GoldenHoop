@@ -615,20 +615,50 @@ async function templates() {
       [box.profile,element("code",box.image),button("再次使用",() => createSandbox(box))]))];
 }
 
+function poolProfiles() {
+  return profiles.filter(p => p.availability === "available" && p.capabilities.includes("warm_pool"));
+}
+
 function newPool() {
-  const image = field("已批准的 Agent 镜像摘要");
+  const runtime = select("运行环境", poolProfiles().map(p => [p.id,p.id]));
+  const image = field("镜像 ID 或集群批准的完整镜像摘要");
+  const hint = element("small");
   const idle = field("最大预热实例数", "2", "number",{min:1,max:8});
   const minimum = field("最低预热实例数", "1", "number",{min:1,max:8});
   const replay = key();
   const forecast = select("需求预测",[["1m","最近一分钟领取数"],["5m","近一分钟和五分钟均值取较大值"]]);
-  openPanel("创建预热池",form([image,minimum,idle,forecast],"创建",async () => {
+  function update() {
+    const desktop = runtime.input.value === "local-firecracker";
+    image.input.disabled = image.label.hidden = desktop;
+    idle.input.value = desktop ? "1" : "2";
+    minimum.input.value = "1";
+    hint.textContent = desktop
+      ? "每台桌面都从本机基础镜像重新启动。领取时至少剩余 10 分钟。请为正常创建和恢复保留资源。"
+      : runtime.input.value === "kubernetes-gvisor"
+        ? "填写管理员批准的镜像。根据领取量和节点余量补充，最低数与上限相同时保持固定数量。"
+        : "填写服务器已有的完整 sha256: 镜像 ID。预热池只补充新沙箱，已领取的沙箱不会再次分配。";
+  }
+  runtime.input.onchange = update;
+  update();
+  openPanel("创建预热池",form([runtime,hint,image,minimum,idle,forecast],"创建",async () => {
+    const session = lifetime.signal;
     check(+minimum.input.value <= +idle.input.value, "最低预热数不能超过上限。");
-    const template = {profile:"kubernetes-gvisor",image:image.input.value.trim(),ttl_seconds:900,
-      metadata:{"goldenhoop.pool.min_idle": minimum.input.value},
-      resources:{cpu_millis:250,memory_bytes:402653184,pids:256},required_capabilities:["commands","files"]};
-    if (forecast.input.value === "5m") template.metadata["goldenhoop.pool.forecast"] = "5m";
+    const p = profile(runtime.input.value);
+    const desktop = p.id === "local-firecracker";
+    const source = desktop ? (await request("desktop/defaults.json")).image : image.input.value.trim();
+    session.throwIfAborted();
+    check(!p.id.startsWith("local-") || /^sha256:[0-9a-f]{64}$/.test(source), "本机预热需要完整的 sha256: 镜像 ID。");
+    const template = {profile:p.id,image:source,ttl_seconds:desktop ? 1200 : 900, metadata:{},
+      resources:desktop ? {cpu_millis:1000,memory_bytes:536870912,pids:256} :
+        {cpu_millis:250,memory_bytes:402653184,pids:p.id === "kubernetes-gvisor" ? p.max_resources.pids : 256},
+      required_capabilities:desktop ? ["commands","files","memory_snapshot","network_isolation"] : ["commands","files"]};
+    if (+minimum.input.value < +idle.input.value) {
+      template.metadata["goldenhoop.pool.min_idle"] = minimum.input.value;
+      if (forecast.input.value === "5m") template.metadata["goldenhoop.pool.forecast"] = "5m";
+    }
     const pool = await post("v1/sandbox-pools",{template,idle_replicas:idle.input.valueAsNumber,
-      min_remaining_seconds:120},replay);
+      min_remaining_seconds:desktop ? 600 : 120},replay);
+    session.throwIfAborted();
     await complete("已提交预热池 · " + pool.id);
   }));
 }
@@ -646,15 +676,36 @@ async function cluster() {
   const [pools, nodes, boxes, quota] = await Promise.all([
     collection("v1/sandbox-pools"), request("v1/nodes"), collection("v1/sandboxes"), request("v1/quota")
   ]);
-  const enabled = profile("kubernetes-gvisor")?.capabilities.includes("warm_pool");
+  const enabled = poolProfiles().length > 0;
   const rows = pools.map(pool => {
     const path = "v1/sandbox-pools/" + uuid(pool.id);
     const actions = group("actions",detail("详情",pool));
-    if (!pool.retired_at) {
-      if (pool.ready) actions.append(button("领取沙箱",async () => {
-        const claim = await post(path + "/claims");
+    const desktop = pool.spec.template.profile === "local-firecracker";
+    const keyName = "goldenhoop.console.pool." + health.installation_id + "." + pool.id;
+    if (desktop && (pool.ready || sessionStorage.getItem(keyName))) {
+      actions.append(button("领取并打开云电脑",async () => {
+        const session = lifetime.signal;
+        const send = (...args) => { session.throwIfAborted(); return request(...args); };
+        const result = await provision(send,{keyName,poolId:pool.id,
+          remember:id => notice("工作区 " + id),progress:message => notice(message)});
+        session.throwIfAborted();
+        location.hash = "workspaces";
+        notice("请连接云电脑 " + result.workspace_id);
+      }));
+    }
+    if (!desktop && (pool.ready || sessionStorage.getItem(keyName))) {
+      actions.append(button("领取沙箱",async () => {
+        const session = lifetime.signal;
+        const pending = sessionStorage.getItem(keyName) || key();
+        sessionStorage.setItem(keyName,pending);
+        const claim = await post(path + "/claims",undefined,pending);
+        session.throwIfAborted();
+        check(claim.pool_id === pool.id && uuid(claim.allocation.sandbox.id), "预热池领取结果不匹配。");
+        sessionStorage.removeItem(keyName);
         await complete("已领取 · " + claim.allocation.sandbox.id);
       }));
+    }
+    if (!pool.retired_at) {
       actions.append(button("停用预热池",async () => {
         if (confirm("停止补充该池并回收空闲实例？")) {
           await remove(path);
@@ -662,7 +713,7 @@ async function cluster() {
         }
       },"danger"));
     }
-    return [identifier(pool.id),String(pool.spec.idle_replicas),String(pool.ready),String(pool.starting),
+    return [identifier(pool.id),pool.spec.template.profile,String(pool.spec.idle_replicas),String(pool.ready),String(pool.starting),
       String(pool.collecting),String(pool.claimed),actions];
   });
   const inventory = nodes.enabled ? table(["节点","状态","可调度 CPU","内存","GPU","KVM 设备","运行时处理器","空闲等级","资源压力"],
@@ -684,7 +735,7 @@ async function cluster() {
     element("small","按 1 核、1 GiB、256 个进程估算。两分钟内的样本覆盖 "+samples.length+" 个可调度节点。"),
     element("h2","节点可分配资源"),inventory,element("h2","运行时与调度位置"),runtimeTable(),
     group("row",element("h2","预热池"),enabled ? button("新建预热池",newPool) : null),
-    table(["资源池","上限","就绪","启动","回收","累计领取","操作"],rows)];
+    table(["资源池","运行环境","上限","就绪","启动","回收","累计领取","操作"],rows)];
 }
 
 function keys() {

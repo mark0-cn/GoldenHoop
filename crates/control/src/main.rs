@@ -113,6 +113,24 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Role {
+    /// Route trusted, single-team SDK requests to independent worker installations.
+    Fleet {
+        #[arg(long, default_value = "127.0.0.1:8080")]
+        bind: SocketAddr,
+        /// Private JSON inventory of worker installations.
+        #[arg(long)]
+        workers: PathBuf,
+        #[arg(
+            long,
+            env = "GOLDENHOOP_API_TOKEN",
+            hide_env_values = true,
+            required_unless_present = "token_file",
+            conflicts_with = "token_file"
+        )]
+        token: Option<String>,
+        #[arg(long)]
+        token_file: Option<PathBuf>,
+    },
     VaultInit {
         path: PathBuf,
     },
@@ -220,6 +238,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             goldenhoop_credentials::VaultKey::create(&path)?;
+        }
+        Role::Fleet {
+            bind,
+            workers,
+            token,
+            token_file,
+        } => {
+            if !bind.ip().is_loopback() || args.credential_key_file.is_some() {
+                return Err(
+                    "fleet requires a loopback bind and its own private worker inventory".into(),
+                );
+            }
+            let readiness = service::Readiness::open(args.systemd_notify)?;
+            let token = service::bootstrap_token(token, token_file.as_deref(), None)?;
+            let store = metadata.open_api().await?;
+            let router = goldenhoop_control::fleet::router(store.clone(), &token, &workers).await?;
+            drop(token);
+            let listener = tokio::net::TcpListener::bind(bind).await?;
+            readiness.publish()?;
+            println!(
+                "{}",
+                serde_json::json!({"event":"fleet_started","address":listener.local_addr()?,"installation_id":store.installation_id()})
+            );
+            let result = axum::serve(listener, router)
+                .with_graceful_shutdown(async {
+                    let _ = tokio::signal::ctrl_c().await;
+                })
+                .await;
+            store.close().await;
+            result?;
         }
         Role::Api {
             bind,

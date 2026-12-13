@@ -8,6 +8,8 @@ use tower::ServiceExt;
 
 const TOKEN: &str = "local-http-contract-token-0123456789abcdef";
 
+#[path = "http_contract/file_stream.rs"]
+mod file_stream;
 #[path = "http_contract/terminal_event_stream.rs"]
 mod terminal_event_stream;
 

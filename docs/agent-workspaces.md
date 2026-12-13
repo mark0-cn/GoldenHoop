@@ -173,6 +173,8 @@ The verifier supports `text_equals`, `sha256` and `expected_total`. For an XLSX 
 
 ## Cluster capacity
 
+Use the [fleet gateway](fleet.md) to spread new work across installations. The steps below affect placement within a Kubernetes cluster.
+
 ```bash
 goldenhoop capacity --context production --selector pool=agents
 ```
@@ -187,5 +189,13 @@ goldenhoop capacity --context production --selector pool=agents --apply \
 ```
 
 The reserves above apply to every node. Use a refresh interval of 15–90 seconds. New Pods and the console ignore preferences older than two minutes, even if the publisher stops. Kubernetes evaluates CPU and memory preferences alongside the original placement requirements. Cordon nodes for maintenance. Existing Pods retain the preferences they received at admission.
+
+Preview the following options without `--apply` before publishing the labels.
+
+- `--ephemeral-mib 512` estimates slots using 512 MiB of ephemeral storage per task after existing Pod requests. Check actual free disk space separately.
+- `--image-cache` records up to 32 pinned digests from the node image inventory. New Pods prefer nodes with capacity and a matching image.
+- `--numa` needs permission to list NodeResourceTopology objects. It checks CPU and memory availability within the same NUMA zone. Observations without a recent zone timestamp are ignored.
+
+These are soft preferences. Kubernetes and the runtime still enforce the required node pool, resource limits, isolation and image identity.
 
 Select five-minute prediction when creating a warm pool to use the larger of the last minute's claim count and the rounded-up per-minute average over five minutes, capped at the configured ceiling. The overview shows creation and snapshot restoration times based on up to 512 successful operation samples.

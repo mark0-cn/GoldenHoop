@@ -40,16 +40,13 @@ impl Worker {
             let Ok(template_permit) = self.template_concurrency.clone().try_acquire_owned() else {
                 break;
             };
-            let Ok(permit) = self.concurrency.clone().try_acquire_owned() else {
-                break;
-            };
             let id = stored.pin.version;
             let Ok(guard) = self.lock(id).await.try_lock_owned() else {
                 continue;
             };
             let worker = self.clone();
             tasks.spawn(async move {
-                let (_guard, _permit, _template_permit) = (guard, permit, template_permit);
+                let (_guard, _template_permit) = (guard, template_permit);
                 if let Err(error) = worker.reconcile_template(id).await {
                     report("template_reconciliation_failed", &error);
                 }

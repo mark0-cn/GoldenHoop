@@ -3,8 +3,10 @@ from contextlib import closing, redirect_stderr
 from io import StringIO
 import json
 import errno
+import hashlib
 import os
 from pathlib import Path
+import random
 import socket
 import sqlite3
 import subprocess
@@ -15,11 +17,18 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import uuid
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/'scripts'), str(ROOT/'packaging/desktop')]
 import build_desktop_bundle as builder
 import desktopctl as ctl
+
+
+def memory_fixture():
+    block = random.Random(33).randbytes(ctl.PACK_BLOCK)
+    modified = b"x" * ctl.PACK_PAGE + block[ctl.PACK_PAGE:]
+    return block + modified + block + bytes(ctl.PACK_BLOCK) + b"a" * ctl.PACK_BLOCK + b"tail"
 
 
 def make_source(folder):
@@ -38,6 +47,70 @@ def make_source(folder):
 
 
 class DesktopBundle(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux", "uses the Linux downloader's file size limit")
+    def test_checkpoint_download_cannot_exceed_the_local_ledger_size(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"oversize"
+            command = """import pathlib, sys
+try:
+    pathlib.Path(sys.argv[1]).write_bytes(bytes(8192))
+except OSError:
+    sys.exit(2)
+"""
+            with self.assertRaises(subprocess.CalledProcessError):
+                ctl.command(sys.executable, "-c", command, path, file_limit=4096)
+            self.assertLessEqual(path.stat().st_size, 4096)
+            path.write_bytes(bytes(8192))
+
+    def test_checkpoint_packing_preserves_page_deltas_duplicates_holes_and_partial_tail(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, packed, target = root/"input", root/"packed", root/"decoded"
+            content = memory_fixture()
+            source.write_bytes(content)
+            size, digest = len(content), ctl.sha(source)
+            self.assertEqual(ctl.pack_checkpoint(source, packed, size, digest), packed)
+            self.assertLess(packed.stat().st_size, size // 4)
+            stats = ctl.unpack_checkpoint(packed, target, size, digest)
+            self.assertEqual(stats, {"zero_bytes":ctl.PACK_BLOCK, "reused_bytes":ctl.PACK_BLOCK,
+                                     "unchanged_pages":63})
+            self.assertEqual(target.read_bytes(), content)
+            encoded = packed.read_bytes()
+            packed.unlink()
+            self.assertEqual(ctl.pack_checkpoint(source, packed, size, digest), packed)
+            self.assertEqual(packed.read_bytes(), encoded)
+            packed.unlink()
+            source.write_bytes(random.Random(27).randbytes(size))
+            self.assertEqual(ctl.pack_checkpoint(source, packed, size, ctl.sha(source)), source)
+            self.assertFalse(packed.exists())
+
+    def test_checkpoint_decoder_bounds_references_compression_and_whole_archive(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, packed = root/"input", root/"packed"
+            source.write_bytes(memory_fixture())
+            size, digest = source.stat().st_size, ctl.sha(source)
+            ctl.pack_checkpoint(source, packed, size, digest)
+            encoded = packed.read_bytes()
+            header = ctl.PACK_MAGIC + bytes.fromhex(digest)
+            bad_frames = [
+                ctl.PACK_FRAME.pack(ctl.REPEAT, 0, bytes(32)),
+                ctl.PACK_FRAME.pack(ctl.RAW, 2**32 - 1, bytes(32)),
+                ctl.PACK_FRAME.pack(ctl.ZERO, 0, bytes(32)),
+            ]
+            cases = [encoded[:-1], encoded + b"x", encoded[:-1] + bytes([encoded[-1] ^ 1]),
+                     b"x" + encoded[1:], encoded[:80], encoded[:200] + b"x" + encoded[201:]]
+            for frame in bad_frames:
+                cases.append(header + frame + hashlib.sha256(header + frame).digest())
+            for index, malformed in enumerate(cases):
+                with self.subTest(case=index), self.assertRaises(ValueError):
+                    packed.write_bytes(malformed)
+                    ctl.unpack_checkpoint(packed, root/f"output-{index}", size, digest)
+            compressed = zlib.compress(bytes(ctl.PACK_BLOCK))
+            for case in (compressed + compressed, compressed[:-1], zlib.compress(bytes(2 * ctl.PACK_BLOCK))):
+                with self.assertRaises(ValueError):
+                    ctl.inflate_checkpoint(case, ctl.PACK_BLOCK)
+
     @unittest.skipUnless(sys.platform == 'linux', 'uses the Linux TCP state table')
     def test_port_probe_distinguishes_a_retired_connection_from_an_owned_port(self):
         with socket.create_server(('127.0.0.1', 0)) as server:
@@ -289,16 +362,21 @@ class DesktopBundle(unittest.TestCase):
 @unittest.skipUnless(sys.platform=='linux' and os.getuid()==0, 'requires a disposable root Linux filesystem')
 class RootSafety(unittest.TestCase):
     def test_s3_checkpoint_requires_a_local_receipt_and_validates_each_readback(self):
+        for memory in (b"fixture-memory", memory_fixture()):
+            with self.subTest(size=len(memory)):
+                self.checkpoint_roundtrip(memory)
+
+    def checkpoint_roundtrip(self, memory):
         with tempfile.TemporaryDirectory(dir="/var/lib") as folder:
             root = Path(folder)
             objects = root / "checkpoints"
-            objects.mkdir()
+            objects.mkdir(mode=0o700)
             instance, capture = str(uuid.uuid4()), str(uuid.uuid4())
             roles = ("state","memory","disk")
             manifest = {"source":{"installation":instance,"capture":capture}}
             for role in roles:
                 path = objects/f"capture-{capture}-{role}.bin"
-                path.write_bytes(("fixture-"+role).encode())
+                path.write_bytes(memory if role == "memory" else ("fixture-"+role).encode())
                 path.chmod(0o400)
                 manifest[role] = {"sha256":ctl.sha(path),"size_bytes":path.stat().st_size}
             data = {"phase":"ready","producer_settled":True,"manifest":manifest,
@@ -316,20 +394,47 @@ class RootSafety(unittest.TestCase):
             with patch.object(ctl,"NATIVE",root), patch.object(ctl,"check_installed",return_value=instance), \
                     patch.object(ctl,"stopped_desktop",return_value={"phase":"drained"}), \
                     patch.object(ctl.shutil,"which",return_value="/usr/bin/aws"), patch.object(ctl,"command",transport):
-                self.assertEqual(ctl.transfer_checkpoints(args)["result"],"verified_s3_copy")
+                state = objects/f"capture-{capture}-state.bin"
+                state.chmod(0o600)
+                with self.assertRaisesRegex(ValueError, "read-only"):
+                    ctl.transfer_checkpoints(args)
+                self.assertFalse(remote)
+                state.chmod(0o400)
+                receipt = ctl.transfer_checkpoints(args)
+                self.assertEqual(receipt["result"],"verified_s3_copy")
                 self.assertEqual(len(remote),3)
+                memory_url = next(key for key in remote if "/memory-" in key)
+                stats = receipt["storage"]["memory"]
+                self.assertEqual(stats["raw_bytes"], len(memory))
+                self.assertEqual(stats["stored_bytes"], len(remote[memory_url]))
+                if len(memory) >= 4 * ctl.PACK_BLOCK:
+                    self.assertLess(stats["stored_bytes"], len(memory) // 4)
+                else:
+                    self.assertEqual(remote[memory_url], memory)
                 args.action = "fetch-checkpoint"
                 with self.assertRaises(ValueError):
                     ctl.transfer_checkpoints(args)
                 (objects/f"capture-{capture}-memory.bin").unlink()
-                first = next(iter(remote))
-                original, remote[first] = remote[first], b"corrupt"
+                original, remote[memory_url] = remote[memory_url], remote[memory_url][:-1]
                 with self.assertRaises(ValueError):
                     ctl.transfer_checkpoints(args)
                 self.assertFalse((objects/f"recovery-{capture}").exists())
-                remote[first] = original
-                self.assertEqual(ctl.transfer_checkpoints(args)["result"],"staged")
-                self.assertEqual((objects/f"recovery-{capture}/memory").read_bytes(),b"fixture-memory")
+                self.assertEqual(list(objects.glob(".s3-*")), [])
+                remote[memory_url] = original
+                with patch.object(ctl, "stopped_desktop", side_effect=[{"phase":"drained"}, {"phase":"changed"}]):
+                    with self.assertRaisesRegex(ValueError, "installation changed"):
+                        ctl.transfer_checkpoints(args)
+                self.assertFalse((objects/f"recovery-{capture}").exists())
+                self.assertEqual(list(objects.glob(".s3-*")), [])
+                for _ in range(2):
+                    self.assertEqual(ctl.transfer_checkpoints(args)["result"],"staged")
+                self.assertEqual((objects/f"recovery-{capture}/memory").read_bytes(), memory)
+                self.assertEqual(set(p.name for p in (objects/f"recovery-{capture}").iterdir()), set(roles))
+                unexpected = objects/f"recovery-{capture}/unexpected"
+                unexpected.write_bytes(b"preserve")
+                with self.assertRaisesRegex(ValueError, "unexpected files"):
+                    ctl.transfer_checkpoints(args)
+                self.assertEqual(unexpected.read_bytes(), b"preserve")
                 args.endpoint = "http://storage.invalid"
                 with self.assertRaises(ValueError):
                     ctl.transfer_checkpoints(args)
