@@ -28,6 +28,37 @@ def snapshot(path, payload):
 
 
 class CurrentRelease(unittest.TestCase):
+    def test_node_clients_exercise_their_own_pinned_contracts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stage = root / "stage"
+            stage.mkdir()
+            source = root / "sdk/typescript/test/live.mjs"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"candidate.uploadFile()")
+            baseline = {"version": "0.1.0-beta.4", "source_commit": "a" * 40, "typescript": True}
+            revision = "b" * 40
+            scripts = {baseline["source_commit"]: b"previous.writeFile()", revision: source.read_bytes()}
+
+            def commands(tool, *args, **options):
+                if tool == "npm" and args[0] == "install":
+                    consumer = options["cwd"]
+                    installed = consumer / "node_modules/@goldenhoop/client"
+                    installed.mkdir(parents=True)
+                    version = consumer.name.removeprefix("node-")
+                    self.assertEqual(args[-1].name, distribution.node_package(version))
+                    snapshot(installed / "package.json", {"version": version})
+                elif tool == "git":
+                    commit, name = args[-1].split(":")
+                    self.assertEqual(name, "sdk/typescript/test/live.mjs")
+                    options["stdout"].write(scripts[commit])
+
+            with patch.object(distribution, "run", side_effect=commands), patch.object(distribution, "verify_packages"):
+                previous, candidate = distribution.prepare_node_and_chart(
+                    root, stage, root / "out", "0.1.0-beta.5", revision, baseline)
+            self.assertEqual(previous[1].read_bytes(), scripts[baseline["source_commit"]])
+            self.assertEqual(candidate[1].read_bytes(), scripts[revision])
+
     def test_new_assets_and_old_schema_are_distinct(self):
         version = "0.1.0-beta.4"
         old, _ = release.required_assets(version, 5)
@@ -72,6 +103,50 @@ def image_archive(path, tag, labels):
 
 
 class DockerHubPromotion(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "requires Bash and jq on the release runner")
+    def test_current_manifest_prepares_both_verified_image_roles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            shutil.copyfile(distribution.REPOSITORY / "scripts/ci_publish_images.sh", scripts / "ci_publish_images.sh")
+            revision = "a" * 40
+            version = "0.1.0-beta.5"
+            manifest = {"version": version, "format": 7, "source_commit": revision, "files": {}}
+            receipt = {"source_commit": revision, "format": 6, "run_id": "71", "run_attempt": "2",
+                       "cleanup": "complete", "files": {}}
+            for role in ("agent", "server"):
+                name = f"goldenhoop-{role}-linux-amd64.tar.gz"
+                config = image_archive(root / name, f"goldenhoop-host-install-{role}:71-2", {"role": role})
+                receipt["files"][name] = release.disk_sha(root / name)
+                manifest["files"][name] = {"sha256": receipt["files"][name]}
+                if role == "server":
+                    receipt["server"] = {"image_id": config, "cleanup": "complete", "smoke": "passed"}
+                else:
+                    receipt["image_id"] = config
+            snapshot(root / distribution.RECEIPT, receipt)
+            manifest["files"][distribution.RECEIPT] = {"sha256": release.disk_sha(root / distribution.RECEIPT)}
+            snapshot(root / release.MANIFEST, manifest)
+            # Supply the files that the authenticated download would place in staging.
+            (scripts / "ci_published_release.sh").write_text(
+                'cp GOLDENHOOP-*.json "$1/"\necho ' + revision + '\n', newline="\n")
+            for name, script in {
+                "curl": """echo '{"namespace":"fixture","name":"goldenhoop","is_private":false}'""",
+                "gh": '[[ $1 == release && $2 == download ]] || exit 1\ncp goldenhoop-*.tar.gz "$7/"',
+            }.items():
+                shim = scripts / name
+                shim.write_text("#!/usr/bin/env bash\nset -eu\n" + script + "\n", newline="\n")
+                shim.chmod(0o755)
+            env = {**os.environ, "HUB_NAMESPACE": "fixture", "RELEASE_TAG": "v" + version,
+                   "GITHUB_REPOSITORY": "fixture/goldenhoop", "RUNNER_TEMP": directory,
+                   "GITHUB_ENV": str(root / "env"), "PATH": str(scripts) + os.pathsep + os.environ["PATH"]}
+            subprocess.run(["bash", "scripts/ci_publish_images.sh", "prepare"], cwd=root, env=env, check=True,
+                           capture_output=True, timeout=20)
+            scratch = Path((root / "env").read_text().strip().split("=", 1)[1])
+            records = (scratch / "images").read_text().splitlines()
+            self.assertEqual([row.split("\t")[:2] for row in records],
+                             [["agent", "v" + version], ["server", "server-v" + version]])
+
     @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "requires Bash and jq on the release runner")
     def test_partial_publication_and_conflicting_public_tag(self):
         # The registry already has the agent; neither a retry nor a mismatched server may overwrite it.
