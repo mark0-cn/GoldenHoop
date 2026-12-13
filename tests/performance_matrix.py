@@ -205,7 +205,7 @@ def process_usage(pid):
 
 
 @contextmanager
-def resources(pids, results):
+def resources(pids, results, interval=.05):
     first = {}
     last = {}
     peaks = {}
@@ -217,15 +217,15 @@ def resources(pids, results):
                 continue
             try:
                 start, cpu, rss = process_usage(pid)
-                previous = first.setdefault(name, (start, cpu))
+                previous = first.setdefault(name, (start, cpu, rss))
                 require(previous[0] == start and cpu >= previous[1], "service restarted")
                 peaks[name] = max(peaks.get(name, 0), rss)
-                last[name] = cpu
+                last[name] = (cpu, rss)
             except (OSError, RuntimeError, ValueError, IndexError):
                 results[name] = skipped("process counters unavailable or service restarted")
 
     def monitor():
-        while not stop.wait(.05):
+        while not stop.wait(interval):
             sample()
 
     sample()
@@ -240,7 +240,8 @@ def resources(pids, results):
         for name in pids:
             if name not in results:
                 results[name] = dict(status="measured", peak_rss_bytes=peaks[name],
-                                     cpu_seconds=round(last[name] - first[name][1], 4))
+                                     initial_rss_bytes=first[name][2], final_rss_bytes=last[name][1],
+                                     cpu_seconds=round(last[name][0] - first[name][1], 4))
         if not pids:
             results.update(skipped("API and worker PIDs not supplied"))
 
@@ -251,7 +252,7 @@ def metrics(client):
     values = {}
     for line in lines:
         if re.match(r"goldenhoop_(api_|scheduler_|operations_pending|executions_pending|oldest_cleanup|"
-                    r"store_|sql_|metadata_|db_|postgres_|worker_|cleanup_failures|nodes_)", line):
+                    r"store_|sql_|metadata_|db_|postgres_|worker_|execution_stream_|cleanup_failures|nodes_)", line):
             name, value = line.rsplit(" ", 1)
             values[name] = float(value)
     return values
@@ -362,7 +363,7 @@ def run(client, template, *, samples, concurrency, file_mib, soak_seconds, outpu
         pids=None, baseline=None, snapshot=False, desktop=False, kube_context=None,
         namespace=None, source=None, expected_installation=None):
     require(1 <= concurrency <= 8 and 1 <= samples <= 128 and 1 <= file_mib <= 16
-            and 0 <= soak_seconds <= 86400, "invalid benchmark sizing")
+            and 0 <= soak_seconds <= 72 * 3600, "invalid benchmark sizing")
     require(bool(kube_context) == bool(namespace), "specify a Kubernetes context and namespace together")
     require(not pids or client.target.hostname in ("127.0.0.1", "localhost", "::1"),
             "local process sampling requires a loopback URL")
@@ -457,8 +458,13 @@ def run(client, template, *, samples, concurrency, file_mib, soak_seconds, outpu
             else:
                 groups["desktop"] = skipped("requires --desktop and a configured local Firecracker desktop")
             stage = "soak"
-            groups["soak"] = (measure_soak(client, template, soak_seconds) if soak_seconds
-                              else skipped("duration set to zero"))
+            if soak_seconds:
+                usage = {}
+                with resources(pids or {}, usage, interval=5):
+                    groups["soak"] = measure_soak(client, template, soak_seconds)
+                groups["soak"]["processes"] = usage
+            else:
+                groups["soak"] = skipped("duration set to zero")
             report["metrics"]["after"] = metrics(client)
             if baseline:
                 stage = "comparison"

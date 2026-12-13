@@ -10,9 +10,9 @@
 | Connect to a running service | [Configure a client](docs/clients.md) on Windows, macOS or Linux with the API URL and token. |
 | Manage an installation | [Check health, manage capacity and recover data](docs/operations.md). |
 
-![GoldenHoop development console showing sandbox activity and resources](docs/site/console-overview.png)
+![The GoldenHoop console showing sandbox activity and resource use](docs/site/console-overview.png)
 
-The screenshot shows the development console. The v0.1.0-beta.3 wizard offers standard sandboxes, desktops and deployment into an existing cluster. For the console or K3s setup, see [development builds](docs/download.md#development). <!-- historical-release -->
+On a new host, choose **1** for a sandbox, **2** for a hibernating desktop or **3** to create a K3s cluster or use an existing cluster. For v0.1.0-beta.3, follow the [earlier menu](https://mark0-cn.github.io/GoldenHoop/versions/v0.1.0-beta.3/docs/interactive-installation.html). <!-- historical-release -->
 
 ## Install on Linux x86-64
 
@@ -20,7 +20,7 @@ Run this in Bash in an empty directory. The script starts after its checksum mat
 
 <!-- snippet:include install-release -->
 ```bash
-release_tag=v0.1.0-beta.3
+release_tag=v0.1.0-beta.4
 (
   set -o pipefail
   base="https://github.com/mark0-cn/GoldenHoop/releases/download/$release_tag"
@@ -33,7 +33,7 @@ release_tag=v0.1.0-beta.3
 ```
 <!-- /snippet -->
 
-For the example below, [prepare Docker, Compose and gVisor](docs/download.md#installer), then choose **Standard sandbox**. [Read your connection settings](docs/quickstart.md#managed-service) after installation. [Offline installation](docs/download.md#offline) · [Console walkthrough](docs/getting-started.md#first-sandbox)
+For the example below, choose **1 单机沙箱** in an interactive terminal and follow the Docker, Compose and gVisor checks. [Read your connection settings](docs/quickstart.md#managed-service) after installation. [Offline installation](docs/download.md#offline) · [Console walkthrough](docs/getting-started.md#first-sandbox)
 
 <a name="run-your-first-command"></a>
 <a name="connect-to-an-existing-service"></a>

@@ -41,7 +41,7 @@ python3 -B tests/performance_matrix.py --image "$AGENT_IMAGE_ID" \
   --concurrency 4 --samples 6 --file-mib 4 --soak-seconds 60 --output matrix.json
 ```
 
-再次运行时，使用新的输出文件名，加 `--baseline matrix.json`。先核对主机、运行环境和服务配置一致，再看 `change_percent`。延迟为正表示变慢，吞吐为正表示变快。命令行最长可持续 86400 秒。
+再次运行时，使用新的输出文件名，加 `--baseline matrix.json`。先核对主机、运行环境和服务配置一致，再看 `change_percent`。延迟为正表示变慢，吞吐为正表示变快。专用主机可用 `--soak-seconds 259200` 持续运行 72 小时。在本机指定 `--api-pid` 和 `--worker-pid` 后，报告的 `soak.processes` 会记录进程开始、结束和采样峰值的常驻内存，以及累计 CPU 时间。长稳测试每 5 秒采样一次。
 
 - 在支持根磁盘快照的主机上，指定 `--profile local-firecracker --snapshot`，并用 `--resources` 传入适用的资源配置 JSON。脚本会创建快照、恢复到新沙箱并核对原文件。
 - 测桌面时，在已启用桌面的 Firecracker 实例上安装当前[Python SDK](clients.zh-CN.md)，加 `--desktop`。脚本使用服务器默认桌面镜像，测首次截图、休眠和恢复后重新截图。

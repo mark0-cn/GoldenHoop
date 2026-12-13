@@ -55,6 +55,20 @@ def prepare(root, tag):
     release_version.ROOT = root
     for file, content in release_version.guide_edits(tag[1:]).items():
         release_version.write(file, content)
+    if tag == "v0.1.0-beta.4":
+        # The tagged download page preserved two beta.3-only paragraphs
+        # directly below the new installer and in the development section.
+        menus = {
+            "": "Choose **1** for a single host, **2** for a hibernating desktop, or **3** for Kubernetes. Under **3**, choose **1** to install K3s locally, **2** to set up several servers or **3** for an existing cluster.",
+            ".zh-CN": "首次安装时，选 **1 单机沙箱**、**2 可休眠桌面**或 **3 Kubernetes 集群**。进入集群菜单后，选 **1** 在本机安装 K3s，选 **2** 搭建多机集群，选 **3** 接入已有集群。",
+        }
+        for lang, menu in menus.items():
+            page = Path(f"docs/download{lang}.md")
+            body = release_version.read(page)
+            history = [line for line in body.splitlines() if "<!-- historical-release -->" in line]
+            if len(history) != 3:
+                raise ValueError("unexpected beta.4 installer comparisons")
+            release_version.write(page, body.replace(history[0], menu).replace(history[2] + "\n\n", ""))
     if tag == "v0.1.0-beta.3":
         from sync_docs import source_blocks
         script = source_blocks(REPO)["install-release"]

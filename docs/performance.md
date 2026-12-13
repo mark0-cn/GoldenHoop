@@ -41,7 +41,7 @@ python3 -B tests/performance_matrix.py --image "$AGENT_IMAGE_ID" \
   --concurrency 4 --samples 6 --file-mib 4 --soak-seconds 60 --output matrix.json
 ```
 
-Run again with a fresh output filename and `--baseline matrix.json`. Match the hardware, runtime and service configuration before interpreting `change_percent`. Positive latency changes mean slower responses. Positive throughput changes mean faster transfers. The CLI supports soak periods up to 86400 seconds.
+Run again with a fresh output filename and `--baseline matrix.json`. Match the hardware, runtime and service configuration before interpreting `change_percent`. Positive latency changes mean slower responses. Positive throughput changes mean faster transfers. On a dedicated host, use `--soak-seconds 259200` for a 72-hour run. Supply local `--api-pid` and `--worker-pid` values to record initial, final and peak sampled resident memory and CPU time under `soak.processes`. The soak samples both processes every five seconds.
 
 - For root disk capture and restore, use `--profile local-firecracker --snapshot` and pass the required resource limits as JSON with `--resources`. A restored sandbox must read the original marker.
 - To time the first frame, hibernation and the first frame after resume, add `--desktop` on a Firecracker desktop installation with the current [Python SDK](clients.md). This uses the server's default desktop image.
