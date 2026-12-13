@@ -237,6 +237,10 @@ impl Store {
     /// Page in cancellation, active-work and creation order. Offsets are
     /// short-lived scheduling hints, never acknowledgements. When completed
     /// commands shrink the set past the requested offset, wrap immediately.
+    ///
+    /// # Errors
+    /// Rejects an offset outside the database integer range. Returns a store
+    /// error if the active rows cannot be read or decoded.
     pub async fn execution_batch(
         &self,
         sandbox_id: Uuid,
