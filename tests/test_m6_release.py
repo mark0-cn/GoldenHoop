@@ -28,6 +28,37 @@ def snapshot(path, payload):
 
 
 class CurrentRelease(unittest.TestCase):
+    def test_node_clients_exercise_their_own_pinned_contracts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stage = root / "stage"
+            stage.mkdir()
+            source = root / "sdk/typescript/test/live.mjs"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"candidate.uploadFile()")
+            baseline = {"version": "0.1.0-beta.4", "source_commit": "a" * 40, "typescript": True}
+            revision = "b" * 40
+            scripts = {baseline["source_commit"]: b"previous.writeFile()", revision: source.read_bytes()}
+
+            def commands(tool, *args, **options):
+                if tool == "npm" and args[0] == "install":
+                    consumer = options["cwd"]
+                    installed = consumer / "node_modules/@goldenhoop/client"
+                    installed.mkdir(parents=True)
+                    version = consumer.name.removeprefix("node-")
+                    self.assertEqual(args[-1].name, distribution.node_package(version))
+                    snapshot(installed / "package.json", {"version": version})
+                elif tool == "git":
+                    commit, name = args[-1].split(":")
+                    self.assertEqual(name, "sdk/typescript/test/live.mjs")
+                    options["stdout"].write(scripts[commit])
+
+            with patch.object(distribution, "run", side_effect=commands), patch.object(distribution, "verify_packages"):
+                previous, candidate = distribution.prepare_node_and_chart(
+                    root, stage, root / "out", "0.1.0-beta.5", revision, baseline)
+            self.assertEqual(previous[1].read_bytes(), scripts[baseline["source_commit"]])
+            self.assertEqual(candidate[1].read_bytes(), scripts[revision])
+
     def test_new_assets_and_old_schema_are_distinct(self):
         version = "0.1.0-beta.4"
         old, _ = release.required_assets(version, 5)

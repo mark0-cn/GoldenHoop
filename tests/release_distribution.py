@@ -246,7 +246,7 @@ def verify_packages(root, version):
                         "chart metadata differs from the release")
 
 
-def prepare_node_and_chart(repo, stage, out, version, baseline):
+def prepare_node_and_chart(repo, stage, out, version, revision, baseline):
     """Package once and execute the same bytes from a clean consumer directory."""
     source = repo / "sdk/typescript"
     npm_flags = ("--ignore-scripts", "--no-audit", "--no-fund")
@@ -256,18 +256,24 @@ def prepare_node_and_chart(repo, stage, out, version, baseline):
         "--app-version", version, "--destination", out, timeout=60)
     verify_packages(out, version)
     tasks = []
-    packages = [(version, out)]
+    packages = [(version, out, revision)]
     if baseline.get("typescript"):
-        packages.insert(0, (baseline["version"], stage / "previous"))
-    for ver, directory in packages:
+        packages.insert(0, (baseline["version"], stage / "previous", baseline["source_commit"]))
+    for ver, directory, source_commit in packages:
         consumer = stage / f"node-{ver}"
         consumer.mkdir()
         (consumer / "package.json").write_text('{"private":true}', encoding="utf-8")
         run("npm", "install", "--offline", *npm_flags, directory / node_package(ver), cwd=consumer, timeout=90)
         installed = json.loads((consumer / "node_modules/@goldenhoop/client/package.json").read_bytes())
         require(installed["version"] == ver, "installed the wrong Node SDK")
-        shutil.copyfile(source / "test/live.mjs", consumer / "live.mjs")
-        tasks.append(["node", consumer / "live.mjs"])
+        # Use the contract shipped in each SDK's source tree. New client methods
+        # must still be exercised by the candidate against the same server.
+        probe = consumer / "live.mjs"
+        with probe.open("xb") as script:
+            run("git", "-C", str(repo), "show", f"{source_commit}:sdk/typescript/test/live.mjs",
+                stdout=script, timeout=30)
+        require(probe.stat().st_size > 0, f"missing Node SDK live test at {source_commit}")
+        tasks.append(["node", probe])
     return tasks
 
 
@@ -349,7 +355,7 @@ def prepare_sdks(repo, stage, out, version, revision):
         rust.append([binary])
     clients = python + rust
     if distribution_format(tomllib.loads((repo / "Cargo.toml").read_text())["workspace"]) >= 6:
-        clients.extend(prepare_node_and_chart(repo, stage, out, version, baseline))
+        clients.extend(prepare_node_and_chart(repo, stage, out, version, revision, baseline))
     return clients
 
 
