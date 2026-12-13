@@ -152,11 +152,14 @@ impl Store {
                 "desktop runtime identity changed after verification",
             ));
         }
+        // The claim row survives retirement for replay. Only an unclaimed
+        // standby is private to the pool and ineligible for enrollment.
         let DbFlag(root) = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM sandboxes b JOIN sandbox_scopes s ON s.sandbox_id=b.id
               JOIN operations o ON o.id=b.create_operation AND o.resource_id=b.id
               WHERE b.id=$1 AND s.parent_id IS NULL AND o.kind='create' AND o.state='succeeded'
-              AND NOT EXISTS(SELECT 1 FROM sandbox_pool_slots p WHERE p.sandbox_id=b.id))",
+              AND NOT EXISTS(SELECT 1 FROM sandbox_pool_slots p
+                             WHERE p.sandbox_id=b.id AND p.claimed_at IS NULL))",
         )
         .bind(sandbox_id.to_string())
         .fetch_one(&mut *tx)

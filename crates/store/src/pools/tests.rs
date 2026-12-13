@@ -73,8 +73,7 @@ async fn refill(store: &Store, pool: Uuid, worker: Uuid, slots: Option<u32>) {
         .unwrap();
 }
 
-#[test]
-fn desktop_standbys_require_a_clean_default_shape_and_time_to_start_the_display() {
+fn desktop_pool() -> (RuntimeProfile, CreateSandboxPool) {
     let mut profile = runtime(Placement::Local);
     profile.id = "local-firecracker".into();
     profile.isolation = Isolation::Firecracker;
@@ -82,6 +81,70 @@ fn desktop_standbys_require_a_clean_default_shape_and_time_to_start_the_display(
     let mut spec = template(&profile);
     spec.template.ttl_seconds = DESKTOP_TTL_SECONDS;
     spec.template.resources.memory_bytes = 512 * 1024 * 1024;
+    spec.template
+        .required_capabilities
+        .insert(Capability::MemorySnapshot);
+    (profile, spec)
+}
+
+#[tokio::test]
+async fn only_claimed_desktops_can_enroll_and_replay_after_pool_retirement() {
+    let store = Store::memory().await.unwrap();
+    let (profile, mut spec) = desktop_pool();
+    spec.idle_replicas = 1;
+    let worker = worker_for_pool(&store, &profile).await;
+    let pool = store
+        .create_sandbox_pool(&profile, &spec, "desktop")
+        .await
+        .unwrap()
+        .id;
+    let id = ready_standby(&store, pool, worker).await;
+    let handle = store.sandbox(id).await.unwrap().handle.unwrap();
+    assert_eq!(
+        store
+            .register_verified_desktop_binding(id, &handle)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidState
+    );
+    let claimed = store.claim_sandbox_pool(pool, "claim").await.unwrap();
+    assert_eq!(claimed.allocation.sandbox.id, id);
+    store.retire_sandbox_pool(pool).await.unwrap();
+    let binding = store
+        .register_verified_desktop_binding(id, &handle)
+        .await
+        .unwrap();
+    assert_eq!(binding.sandbox_id, id);
+    assert_eq!(
+        store
+            .claim_sandbox_pool(pool, "claim")
+            .await
+            .unwrap()
+            .allocation
+            .sandbox
+            .id,
+        id
+    );
+    assert_eq!(
+        store
+            .register_verified_desktop_binding(id, &handle)
+            .await
+            .unwrap(),
+        binding
+    );
+    let plan = store
+        .desktop_hibernate_plan(id, binding.generation, &KeyResources::All)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.source_id, id);
+}
+
+#[test]
+fn desktop_standbys_require_a_clean_default_shape_and_time_to_start_the_display() {
+    let (profile, mut spec) = desktop_pool();
+    spec.template.required_capabilities.clear();
     assert!(validate_pool(&profile, &spec).is_err());
     spec.template
         .required_capabilities
