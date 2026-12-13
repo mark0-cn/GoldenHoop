@@ -1691,7 +1691,12 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--missing-storage":
         plan = read(Path(sys.argv[2]))
         if not plan["external_storage"]:
-            runtime = Runtime(plan["mode"], plan["cri_socket"]) if Path(plan["cri_socket"]).is_socket() else None
+            # During K3s bootstrap the socket can appear before its private
+            # clients are installed. Cache discovery must not block this retry.
+            inspectable = Path(plan["cri_socket"]).is_socket()
+            if plan["mode"] == "k3s":
+                inspectable = inspectable and (K3S_HOME / "ctr").is_file() and unit(K3S_UNIT)["ActiveState"] == "active"
+            runtime = Runtime(plan["mode"], plan["cri_socket"]) if inspectable else None
             for filename, image in storage.PINNED.items():
                 if not runtime or not runtime.target(image):
                     print(storage.IMAGES[filename])

@@ -314,16 +314,28 @@ wizard() {
     fi
     while :; do
         printf '\nGoldenHoop %s  ·  安装来源  %s\n' "$version" "$(source_title)"
-        if [[ $home == auto ]] && has_installation; then
+        if [[ $home == auto && -f $installer_root/docker-runsc-pending.json &&
+              ! -L $installer_root/docker-runsc-pending.json ]] && ! docker_record; then
+            say '单机沙箱安装中断，等待 Docker 加载 gVisor 配置。'
+            choose '核对配置与 Docker 进程后继续' '1 自动修复并继续安装' '2 查看详细诊断' \
+                'S 切换在线或离线安装' 'M 管理已有服务' '0 退出'
+            case $REPLY in
+                1) run_wizard_task docker_install;;
+                2) run_wizard_task environment;;
+                S) switch_source;;
+                M) home=manage;;
+                0) return 0;;
+            esac
+            continue
+        fi
+        if [[ $home == manage ]] || { [[ $home == auto ]] && has_installation; }; then
             refresh_instances
-            if ((${#pending_rows[@]})); then
+            if [[ $home == auto ]] && ((${#pending_rows[@]})); then
                 recovery_home
                 [[ $home != exit ]] || return 0
                 continue
             fi
             home=manage
-        fi
-        if [[ $home == manage ]]; then
             management_home
             case $REPLY in
                 0) return 0;;

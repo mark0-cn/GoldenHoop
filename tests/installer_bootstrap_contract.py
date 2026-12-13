@@ -234,6 +234,8 @@ def docker_contract(assets):
     assert not shutil.which("docker"), "cancel started installation"
     try:
         pid_before_reload = interrupt_docker_reload(assets)
+        preview = output("bash", assets / "goldenhoop-install.sh", "--menu-v4", "--cached-release", assets, data=b"0\n")
+        assert "自动修复并继续安装" in preview and "资源配额" not in preview
         menu(assets, [1, 1, 0])
         assert output("docker", "compose", "version")
         assert "单机沙箱：可用" in output("bash", assets / "goldenhoop-install.sh", "--check")

@@ -916,8 +916,13 @@ time.sleep(30)
             # A runtime crash under its host task quota is a failure, never a
             # successful command cancellation. Require observed exit + removal.
             self.pid_pressure["outcome"] = "runtime_failed_and_removed"
-            assert "runtime exited" in (record.get("reason") or ""), self.pid_pressure
-            assert any(event.get("Action") == "die" for event in self.pid_pressure["runtime_events"]), self.pid_pressure
+            # The execution lookup can observe the same exit before the lifecycle
+            # poll. Neither observation alone proves that this container died.
+            reason = record.get("reason") or ""
+            assert (reason.startswith("runtime exited before a terminal result was collected;") or
+                    reason == "runtime was lost while locating an execution"), self.pid_pressure
+            assert any(event.get("Action") == "die" and event["Actor"]["ID"] == container
+                       for event in self.pid_pressure["runtime_events"]), self.pid_pressure
             observation = self.pid_pressure["sandbox_collection_observations"] = {}
             record = self.wait_failed_sandbox_cleanup(identity, wait_started, wait_deadline, observation, initial=record)
             self.pid_pressure["terminal_sandbox"] = record

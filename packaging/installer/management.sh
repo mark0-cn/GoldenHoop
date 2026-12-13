@@ -169,7 +169,6 @@ connections() {
 management_home() {
     local state key mode ns old port detail upgrade='7 升级版本'
     local -a actions=()
-    refresh_instances
     say '管理中心     本机服务与集群'
     if [[ -n $systemd_port ]]; then say "  单机 systemd   http://127.0.0.1:$systemd_port  已就绪"
     elif systemd_record; then say '  单机 systemd 服务    请在服务状态中核对自定义配置'; fi
@@ -208,6 +207,7 @@ management_home() {
 }
 
 management_action_menu() {
+    refresh_instances
     management_home
     case $REPLY in
         0) return 0;;
