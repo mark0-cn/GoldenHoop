@@ -72,7 +72,7 @@ def status(c, state, row):
             if c.verify_ready(service, ("127.0.0.1", port), token.read_text().strip(), item["installation_id"]):
                 return "ready", "已就绪"
         return "unhealthy", "服务异常，请检查日志"
-    stage = "系统依赖"
+    stage = "已回滚本机程序，等待重新部署" if (state / "withdrawn.json").is_file() else "系统依赖"
     if (state / "progress.json").is_file():
         protected(state / "progress.json")
         stage = c.read(state / "progress.json")["stage"]
@@ -235,7 +235,9 @@ def withdraw(c, key):
         # Never remove shared K3s, namespace, RuntimeClass, or data on rollback.
         if bundle.exists() and (not previous.exists() or (previous / "bundle").exists()):
             protected(bundle, directory=True)
-            bundle.rename(c.ROOT / (".withdrawn-" + uuid4().hex))
+            archive = c.ROOT / (".withdrawn-" + uuid4().hex)
+            bundle.rename(archive)
+            print("已撤回的程序保存在", archive)
         if (previous / "bundle").exists():
             (previous / "bundle").rename(bundle)
         if previous.exists():

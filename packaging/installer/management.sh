@@ -1,6 +1,7 @@
 # No bearer is passed in argv. Cluster probes verify the loopback listener's
 # owner before authenticating. Only public status and token paths reach Bash.
 cluster_rows=''
+systemd_port=''
 ready_ports=()
 pending_rows=()
 docker_ready=no
@@ -30,6 +31,30 @@ refresh_instances() {
     docker_ready=no
     desktop_ready=no
     update_ready=no
+    systemd_port=''
+    if systemd_record && systemctl is-active --quiet goldenhoop-api.service 2>/dev/null &&
+       systemctl is-active --quiet goldenhoop-worker.service 2>/dev/null; then
+        # These Type=notify services report readiness. Read only the actual
+        # loopback bind argument, including overrides from api.env.
+        local pid
+        if pid=$(systemctl show goldenhoop-api.service -p MainPID --value) && [[ $pid =~ ^[1-9][0-9]*$ ]]; then
+            systemd_port=$(python3 -IB - "$pid" <<'GOLDENHOOP_SYSTEMD_PORT'
+from pathlib import Path
+import re
+import sys
+try:
+    args = (Path("/proc") / sys.argv[1] / "cmdline").read_bytes().split(b"\0")
+    bind = args[args.index(b"--bind") + 1]
+    match = re.fullmatch(rb"127\.0\.0\.1:([1-9][0-9]{0,4})", bind)
+    if match and int(match[1]) < 65536:
+        print(int(match[1]))
+except (OSError, ValueError, IndexError):
+    pass
+GOLDENHOOP_SYSTEMD_PORT
+            )
+            if [[ -n $systemd_port ]]; then ready_ports+=("$systemd_port"); fi
+        fi
+    fi
     if docker_record && command -v jq >/dev/null; then
         if old=$(jq -er '.version' "$docker_home/receipt" 2>/dev/null) && newer_installer "$old"; then update_ready=yes; fi
         if [[ -S /var/run/docker.sock ]] && command -v docker >/dev/null &&
@@ -84,8 +109,16 @@ select_endpoint() {
     if ((${#ready_ports[@]} == 1)); then
         endpoint_default=http://127.0.0.1:${ready_ports[0]}
         ask "服务地址（回车使用 $endpoint_default）："
+    elif ((${#ready_ports[@]} > 1)) && [[ $menu_version == 4 ]]; then
+        local -a options=()
+        for port in "${ready_ports[@]}"; do options+=("$((${#options[@]}+1)) http://127.0.0.1:$port"); done
+        choose '选择要管理的服务' "${options[@]}" 'A 输入其他服务地址' '0 返回'
+        case $REPLY in
+            0) endpoint=''; return 0;;
+            A) ask '请输入服务地址，按回车返回：';;
+            *) endpoint=http://127.0.0.1:${ready_ports[REPLY-1]}; return 0;;
+        esac
     else
-        for port in "${ready_ports[@]}"; do say "  已就绪  http://127.0.0.1:$port"; done
         ask '请输入要管理的服务地址，按回车返回：'
     fi
     endpoint=${REPLY:-$endpoint_default}
@@ -124,10 +157,7 @@ desktop_name() {
 
 connections() {
     local port token
-    if systemd_record; then
-        say 'systemd 服务默认地址为 http://127.0.0.1:8080/console/。如果改过端口，请核对 /etc/goldenhoop/api.env 里的 GOLDENHOOP_LISTEN。'
-        say '管理员令牌保存在 /etc/goldenhoop/bootstrap-token。'
-    fi
+    if [[ -n $systemd_port ]]; then connection "$systemd_port" /etc/goldenhoop/bootstrap-token systemd; fi
     if [[ $docker_ready == yes ]]; then connection 18080 "$docker_home/.env 中的 GOLDENHOOP_API_TOKEN" 单机沙箱; fi
     if [[ $desktop_ready == yes ]]; then connection 17892 /etc/goldenhoop-desktop/token "$(desktop_name)"; fi
     while read -r port token; do
@@ -141,7 +171,8 @@ management_home() {
     local -a actions=()
     refresh_instances
     say '管理中心     本机服务与集群'
-    if systemd_record; then say '  单机 systemd 服务    请在服务状态中核对自定义配置'; fi
+    if [[ -n $systemd_port ]]; then say "  单机 systemd   http://127.0.0.1:$systemd_port  已就绪"
+    elif systemd_record; then say '  单机 systemd 服务    请在服务状态中核对自定义配置'; fi
     if docker_record; then
         if [[ $docker_ready == yes ]]; then say '  单机 Docker   http://127.0.0.1:18080  已就绪'
         else say '  单机 Docker   服务未就绪，请检查状态或修复'; fi

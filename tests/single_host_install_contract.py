@@ -301,7 +301,9 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as handle:
                   if entry.is_file() and not entry.is_symlink() and entry.stat().st_size == len(payload)
                   and digest(entry) == checksum]
 
-        text("systemctl", "kill", "--kill-whom=main", "--signal=SIGKILL", WORKER)
+        # Jammy systemd 249 calls the main-process selector --kill-who.
+        selector = "--kill-whom" if "--kill-whom=" in text("systemctl", "--help") else "--kill-who"
+        text("systemctl", "kill", selector + "=main", "--signal=SIGKILL", WORKER)
         replacement = self.ready(WORKER, "worker", previous=worker)
         assert not Path(f"/proc/{worker}").exists() and self.runtime(sid) == original
         text("systemctl", "restart", API, timeout=55)
