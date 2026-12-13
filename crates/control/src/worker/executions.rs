@@ -103,6 +103,45 @@ impl Worker {
         Ok(had_work)
     }
 
+    /// The caller holds the sandbox lock. Advance after each selected row so
+    /// even an early return on a repeatedly failing command cannot pin the
+    /// next pass to the front of a full page. A restart begins at the head.
+    pub(super) async fn sync_execution_batch(
+        &self,
+        handle: &RuntimeHandle,
+        driver: &dyn WorkerDriver,
+        protected_network: bool,
+    ) -> Result<(), ApiError> {
+        let id = handle.sandbox_id;
+        let offset = self
+            .execution_offsets
+            .lock()
+            .await
+            .remove(&id)
+            .unwrap_or_default();
+        let (offset, batch) = self.store.execution_batch(id, offset).await?;
+        let count = batch.len();
+        for (index, execution) in batch.into_iter().enumerate() {
+            if protected_network {
+                self.require_network_dispatch(id).await?;
+            } else if self.store.effective_desired(id).await? != DesiredState::Running {
+                break;
+            }
+            {
+                let mut offsets = self.execution_offsets.lock().await;
+                if index + 1 < count || count == Store::EXECUTION_BATCH {
+                    offsets.insert(id, offset + index + 1);
+                } else {
+                    offsets.remove(&id);
+                }
+            }
+            if !self.sync_execution(handle, driver, execution).await? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn sync_execution(
         &self,
         handle: &RuntimeHandle,

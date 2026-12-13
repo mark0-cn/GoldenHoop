@@ -54,6 +54,8 @@ goldenhoopd --database /var/lib/goldenhoop-fleet/routes.db fleet \
 
 网关提供普通沙箱创建、列表、查询、暂停、恢复、删除、命令及输出事件、文件、目录和诊断。桌面、预热池、快照、卷、网络授权和管理操作使用对应实例的地址。分页查询一次最多返回 100 条，请沿用返回的 `next_cursor`。
 
+某台服务器失联时，默认列表查询会返回 503。要继续查看其余沙箱，使用 `GET /v1/sandboxes?partial=true`。查不到状态的沙箱 ID 会列在 `unavailable_ids` 中。即使这页 `items` 为空，也要保留 `partial=true`，把游标填入 `after` 继续查，直到 `next_cursor` 为 null。命令输出订阅和文件传输各有独立的并发上限，达到上限后仍能查询任务和回收进度。
+
 <a name="placement"></a>
 
 ## 怎样选择服务器？

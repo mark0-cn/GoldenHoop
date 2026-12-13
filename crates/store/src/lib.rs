@@ -685,8 +685,26 @@ impl Store {
     pub async fn watch_work(&self, wake: &tokio::sync::Notify) {
         if let MetadataBackend::PostgresWorker(owner) = &self.backend {
             let channel = self.work_channel();
+            let mut disconnected = false;
             loop {
-                let _ = owner.listen(&channel, wake).await;
+                if let Ok(mut listener) = owner.listen(&channel).await {
+                    if disconnected {
+                        eprintln!("{{\"event\":\"worker_queue_listener_restored\"}}");
+                        disconnected = false;
+                    }
+                    // Cover commits that raced initial subscription or reconnect.
+                    wake.notify_one();
+                    while let Ok(Some(_)) = listener.try_recv().await {
+                        wake.notify_one();
+                    }
+                }
+                if !disconnected {
+                    // DB errors may contain the connection URL. Log only transitions.
+                    eprintln!(
+                        "{{\"event\":\"worker_queue_listener_unavailable\",\"fallback\":\"polling\"}}"
+                    );
+                    disconnected = true;
+                }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }

@@ -114,12 +114,36 @@ pub(super) async fn create(
 pub(super) struct Page {
     after: Option<Uuid>,
     limit: Option<u32>,
+    #[serde(default)]
+    partial: bool,
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct FleetPage {
+    #[serde(flatten)]
+    page: SandboxPage,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unavailable_ids: Vec<Uuid>,
+}
+
+async fn lookup(fleet: &Fleet, owner: Uuid, id: Uuid) -> Result<Sandbox, ApiError> {
+    let worker = fleet.member(owner)?;
+    let _slot = worker
+        .list_slots
+        .acquire()
+        .await
+        .map_err(|_| unavailable())?;
+    let item: Sandbox = worker.fetch(&format!("/v1/sandboxes/{id}")).await?;
+    if item.id != id {
+        return Err(unavailable());
+    }
+    Ok(item)
 }
 
 pub(super) async fn list(
     State(fleet): State<Shared>,
     ApiQuery(query): ApiQuery<Page>,
-) -> Result<Json<SandboxPage>, HttpError> {
+) -> Result<Json<FleetPage>, HttpError> {
     let limit = query.limit.unwrap_or(100);
     if !(1..=1000).contains(&limit) {
         return Err(invalid("page limit must be 1..1000").into());
@@ -129,34 +153,30 @@ pub(super) async fn list(
     let limit = limit.min(100);
     let rows = fleet.store.fleet_sandboxes(query.after, limit + 1).await?;
     let more = rows.len() > limit as usize;
-    let pending = stream::iter(rows.into_iter().take(limit as usize))
-        .map(|(id, owner)| {
-            let fleet = &fleet;
-            async move {
-                let worker = fleet.member(owner)?;
-                let _slot = worker
-                    .list_slots
-                    .acquire()
-                    .await
-                    .map_err(|_| unavailable())?;
-                let item: Sandbox = worker.fetch(&format!("/v1/sandboxes/{id}")).await?;
-                if item.id != id {
-                    return Err(unavailable());
-                }
-                Ok(item)
-            }
+    // Advance by the scanned ledger rows even if the whole page is offline.
+    // Existing SDKs require complete pages. Partial results are opt-in.
+    let next_cursor = more.then(|| rows[limit as usize - 1].0);
+    let deadline = Instant::now() + CONTROL_TIMEOUT;
+    let fleet = &fleet;
+    let mut pending = stream::iter(rows.into_iter().take(limit as usize))
+        .map(|(id, owner)| async move {
+            let result = tokio::time::timeout_at(deadline, lookup(fleet, owner, id)).await;
+            (id, result)
         })
-        .buffered(8)
-        .try_collect::<Vec<Sandbox>>();
-    let items = timeout(CONTROL_TIMEOUT, pending)
-        .await
-        .map_err(|_| unavailable())??;
-    let next_cursor = if more {
-        items.last().map(|s| s.id)
-    } else {
-        None
-    };
-    Ok(Json(SandboxPage { items, next_cursor }))
+        .buffered(8);
+    let mut items = Vec::new();
+    let mut unavailable_ids = Vec::new();
+    while let Some((id, result)) = pending.next().await {
+        match result {
+            Ok(Ok(item)) => items.push(item),
+            _ if query.partial => unavailable_ids.push(id),
+            _ => return Err(unavailable().into()),
+        }
+    }
+    Ok(Json(FleetPage {
+        page: SandboxPage { items, next_cursor },
+        unavailable_ids,
+    }))
 }
 
 pub(super) async fn forward(
@@ -183,9 +203,15 @@ pub(super) async fn forward(
     let permit = if priority {
         None
     } else {
+        let slots = if path.ends_with("/events") {
+            &worker.events
+        } else if path.ends_with("/files") || path.contains("/files/") {
+            &worker.transfers
+        } else {
+            &worker.in_flight
+        };
         Some(
-            worker
-                .in_flight
+            slots
                 .clone()
                 .try_acquire_owned()
                 .map_err(|_| unavailable())?,

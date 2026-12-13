@@ -366,15 +366,7 @@ impl Worker {
         if !self.sync_contexts(&handle, driver).await? {
             return Ok(());
         }
-        for execution in self.store.execution_work(id).await?.into_iter().take(16) {
-            if self.store.effective_desired(id).await? != DesiredState::Running {
-                break;
-            }
-            if !self.sync_execution(&handle, driver, execution).await? {
-                break;
-            }
-        }
-        Ok(())
+        self.sync_execution_batch(&handle, driver, false).await
     }
 
     async fn reconcile_initial_start(
@@ -497,6 +489,7 @@ impl Worker {
         execution_state: ExecutionState,
     ) -> Result<(), ApiError> {
         let id = stored.sandbox.id;
+        self.execution_offsets.lock().await.remove(&id);
         // Expiry or ancestor closure can become effective after reconcile's
         // first intent check. Persist it before collection: observations retain
         // desired state, and a completely collected node can leave the work scan.
@@ -941,6 +934,7 @@ mod tests {
                 },
                 locks: Mutex::new(HashMap::new()),
                 wake: tokio::sync::Notify::new(),
+                execution_offsets: Mutex::new(HashMap::new()),
                 cancellations: Mutex::new(HashMap::new()),
                 context_closures: Mutex::new(HashMap::new()),
                 artifacts,

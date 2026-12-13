@@ -284,8 +284,24 @@ def parallel(samples, concurrency, invoke):
 
 
 def measure_pool(client, template, count):
+    minimum = 30
+    if template["profile"] == "local-firecracker":
+        # Only the installation's clean desktop image may enter standby.
+        # Keep command/snapshot limits and metadata out of this separate VM.
+        try:
+            defaults = client.get("/desktop/defaults.json")
+        except UnexpectedResponse as error:
+            if error.status == 404:
+                return skipped("Firecracker standby requires a configured desktop image")
+            raise
+        require(re.fullmatch(r"sha256:[0-9a-f]{64}", defaults["image"]), "invalid desktop image")
+        template = dict(profile="local-firecracker", image=defaults["image"],
+                        resources=dict(cpu_millis=1000, memory_bytes=512 * 1024**2, pids=256),
+                        ttl_seconds=defaults["ttl_seconds"],
+                        required_capabilities=["commands", "files", "memory_snapshot", "network_isolation"])
+        minimum = 600
     created = client.write("POST", "/v1/sandbox-pools", dict(template=template, idle_replicas=1,
-                           min_remaining_seconds=30), allocation=True)
+                           min_remaining_seconds=minimum), allocation=True)
     pool = "/v1/sandbox-pools/" + str(UUID(created["id"]))
     client.pending[pool] = "pool"
     try:
@@ -295,7 +311,9 @@ def measure_pool(client, template, count):
             with client.sandbox(template, pool=pool) as (path, ready):
                 command(client, path)
                 claims.append(ready)
-        return dict(status="measured", samples=len(claims), claim_ms=distribution(claims))
+        return dict(status="measured", samples=len(claims), claim_ms=distribution(claims),
+                    resources=template["resources"], ttl_seconds=template["ttl_seconds"],
+                    min_remaining_seconds=minimum, image_digest=hashlib.sha256(template["image"].encode()).hexdigest())
     finally:
         client.write("DELETE", pool)
         client.wait(pool, lambda value: value["retired_at"] and not any(
@@ -325,6 +343,10 @@ def compare(report, baseline):
         other = baseline["measurements"].get(group, {})
         if row["status"] != "measured" or other.get("status") != "measured":
             continue
+        if group == "pool":
+            require(all(row.get(key) == other.get(key) for key in
+                        ("resources", "ttl_seconds", "min_remaining_seconds", "image_digest")),
+                    "incompatible standby pool baseline")
         for name, value in row.items():
             if name.endswith("_ms"):
                 for quantile in ("p50", "p95", "p99"):
@@ -417,7 +439,8 @@ def run(client, template, *, samples, concurrency, file_mib, soak_seconds, outpu
             stage = "pool"
             if "warm_pool" not in capabilities:
                 groups["pool"] = skipped("profile does not advertise warm_pool")
-            elif profile["placement"] == "local" and not re.fullmatch(r"sha256:[0-9a-f]{64}", template["image"]):
+            elif (profile["placement"] == "local" and template["profile"] != "local-firecracker"
+                  and not re.fullmatch(r"sha256:[0-9a-f]{64}", template["image"])):
                 groups["pool"] = skipped("local pools require --image sha256:<64 lowercase hex digits>")
             else:
                 groups["pool"] = measure_pool(client, template, samples)

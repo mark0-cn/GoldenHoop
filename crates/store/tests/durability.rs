@@ -106,6 +106,53 @@ fn spec() -> CommandSpec {
 }
 
 #[tokio::test]
+async fn execution_batches_reach_the_tail_and_wrap_when_the_front_finishes() {
+    let store = Store::memory().await.unwrap();
+    let sandbox = running(&store).await.id;
+    let mut expected = BTreeSet::new();
+    for i in 0..37 {
+        let command = store
+            .create_execution(sandbox, &spec(), &format!("command-{i}"))
+            .await
+            .unwrap();
+        expected.insert(command.id);
+    }
+    let last = store
+        .execution_work(sandbox)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .execution
+        .id;
+    store.cancel_execution(last).await.unwrap();
+    let mut seen = BTreeSet::new();
+    for (offset, count) in [(0, 16), (16, 16), (32, 5)] {
+        let (start, page) = store.execution_batch(sandbox, offset).await.unwrap();
+        assert_eq!((start, page.len()), (offset, count));
+        if start == 0 {
+            assert_eq!(page[0].execution.id, last);
+            assert!(page[0].cancel_requested);
+        }
+        for record in page {
+            assert!(seen.insert(record.execution.id));
+        }
+    }
+    assert_eq!(seen, expected);
+    let full = store.execution_work(sandbox).await.unwrap();
+    assert_eq!(full.len(), 37);
+    for record in &full[..32] {
+        store
+            .finish_execution(record.execution.id, ExecutionState::Cancelled, "complete")
+            .await
+            .unwrap();
+    }
+    let (start, page) = store.execution_batch(sandbox, 32).await.unwrap();
+    assert_eq!((start, page.len()), (0, 5));
+    assert_eq!(page[0].execution.id, full[32].execution.id);
+}
+
+#[tokio::test]
 async fn scheduler_pages_recover_pending_commands_and_stops_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("scheduler.db");

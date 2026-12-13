@@ -63,8 +63,7 @@ impl WorkerObserver {
     pub(crate) async fn listen(
         &self,
         channel: &str,
-        wake: &tokio::sync::Notify,
-    ) -> Result<(), sqlx::Error> {
+    ) -> Result<sqlx::postgres::PgListener, sqlx::Error> {
         // LISTEN occupies a connection for its entire lifetime. Never borrow
         // the watchdog connection or the session carrying the ownership lock.
         let pool = PgPoolOptions::new()
@@ -72,12 +71,7 @@ impl WorkerObserver {
             .connect_lazy_with((*self.catalog.connect_options()).clone());
         let mut listener = sqlx::postgres::PgListener::connect_with(&pool).await?;
         listener.listen(channel).await?;
-        // Cover commits that raced the subscription or a reconnect.
-        wake.notify_one();
-        while listener.try_recv().await?.is_some() {
-            wake.notify_one();
-        }
-        Ok(())
+        Ok(listener)
     }
 
     /// A successor must obtain the exclusive control lock before taking over.

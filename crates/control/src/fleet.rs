@@ -17,7 +17,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{StreamExt, stream};
 use goldenhoop_protocol::*;
 use goldenhoop_store::{FleetResource, Store, fingerprint};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -33,6 +33,9 @@ use zeroize::Zeroizing;
 
 const INSTALLATION: &str = "x-goldenhoop-installation";
 const MAX_WORKERS: usize = 64;
+const RPC_SLOTS: usize = 64;
+const EVENT_SLOTS: usize = 64;
+const FILE_SLOTS: usize = 16;
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Deserialize)]
@@ -55,6 +58,8 @@ struct Worker {
     client: reqwest::Client,
     sample: tokio::sync::RwLock<Option<placement::Sample>>,
     in_flight: Arc<tokio::sync::Semaphore>,
+    events: Arc<tokio::sync::Semaphore>,
+    transfers: Arc<tokio::sync::Semaphore>,
     list_slots: tokio::sync::Semaphore,
 }
 
@@ -135,7 +140,9 @@ impl Worker {
             token,
             client,
             sample: Default::default(),
-            in_flight: Arc::new(tokio::sync::Semaphore::new(64)),
+            in_flight: Arc::new(tokio::sync::Semaphore::new(RPC_SLOTS)),
+            events: Arc::new(tokio::sync::Semaphore::new(EVENT_SLOTS)),
+            transfers: Arc::new(tokio::sync::Semaphore::new(FILE_SLOTS)),
             list_slots: tokio::sync::Semaphore::new(8),
         })
     }

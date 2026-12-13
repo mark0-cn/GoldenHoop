@@ -20,6 +20,41 @@ from firecracker_desktop_browser import binary_bytes
 
 
 class PerformanceMatrixTests(unittest.TestCase):
+    def test_firecracker_pool_uses_the_installed_clean_desktop_without_mutating_cold_requests(self):
+        client = matrix.Client("http://127.0.0.1:18080", "private")
+        cold = dict(profile="local-firecracker", image="sha256:" + "a" * 64, resources=matrix.RESOURCES,
+                    ttl_seconds=matrix.TTL_SECONDS, metadata={"purpose": "cold"})
+        original = json.loads(json.dumps(cold))
+        defaults = {"image": "sha256:" + "b" * 64, "ttl_seconds": 1200}
+        pool_id = str(uuid4())
+        with (patch.object(client, "get", return_value=defaults) as get,
+              patch.object(client, "write", return_value={"id": pool_id}) as write,
+              patch.object(client, "wait"), patch.object(client, "sandbox") as sandbox,
+              patch.object(matrix, "command")):
+            sandbox.return_value.__enter__.return_value = ("/v1/sandboxes/" + str(uuid4()), 5)
+            result = matrix.measure_pool(client, cold, 1)
+        get.assert_called_once_with("/desktop/defaults.json")
+        request = write.call_args_list[0].args[2]
+        self.assertEqual(request["min_remaining_seconds"], 600)
+        self.assertEqual(request["template"], dict(profile="local-firecracker", **defaults,
+                         resources=dict(cpu_millis=1000, memory_bytes=536870912, pids=256),
+                         required_capabilities=["commands", "files", "memory_snapshot", "network_isolation"]))
+        sandbox.assert_called_once_with(request["template"], pool="/v1/sandbox-pools/" + pool_id)
+        self.assertEqual(result["resources"], request["template"]["resources"])
+        self.assertEqual(cold, original)
+        self.assertFalse(client.pending)
+        report = dict(suite="matrix", schema_version=1, conditions={}, result="passed",
+                      cleanup="complete", measurements={"pool": result})
+        baseline = json.loads(json.dumps(report))
+        baseline["measurements"]["pool"]["image_digest"] = "0" * 64
+        with self.assertRaisesRegex(RuntimeError, "incompatible standby"):
+            matrix.compare(report, baseline)
+
+        with (patch.object(client, "get", side_effect=matrix.UnexpectedResponse("GET", "/desktop/defaults.json", 404)),
+              patch.object(client, "write") as write):
+            self.assertEqual(matrix.measure_pool(client, cold, 1)["status"], "unmeasured")
+            write.assert_not_called()
+
     def test_desktop_payload_bytes_and_three_generations(self):
         for size in (0, 1, 2, 3, 4096, 65537):
             encoded = base64.b64encode(bytes(size)).decode()

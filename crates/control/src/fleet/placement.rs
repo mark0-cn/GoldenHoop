@@ -64,11 +64,31 @@ impl Worker {
 pub(super) async fn refresh(fleet: &Fleet) {
     stream::iter(fleet.members.values())
         .for_each_concurrent(MAX_WORKERS, |worker| async move {
-            let next = timeout(Duration::from_secs(3), worker.probe())
+            let before = worker
+                .sample
+                .read()
+                .await
+                .as_ref()
+                .map_or(0, |s| s.accepted.len());
+            let mut next = timeout(Duration::from_secs(3), worker.probe())
                 .await
                 .ok()
                 .and_then(Result::ok);
-            *worker.sample.write().await = next;
+            let mut current = worker.sample.write().await;
+            // A create may have committed between the quota read and this
+            // update. Neither miss the charge nor subtract it twice. A later
+            // uncontested sample restores credits released during the probe.
+            if let (Some(old), Some(new)) = (current.as_ref(), next.as_mut())
+                && old.accepted.len() > before
+            {
+                let previous = &old.quota.available;
+                let free = &mut new.quota.available;
+                free.sandboxes = free.sandboxes.min(previous.sandboxes);
+                free.cpu_millis = free.cpu_millis.min(previous.cpu_millis);
+                free.memory_bytes = free.memory_bytes.min(previous.memory_bytes);
+                free.pids = free.pids.min(previous.pids);
+            }
+            *current = next;
         })
         .await;
 }
@@ -130,7 +150,7 @@ impl Sample {
         .map(|(left, total)| (u128::from(left) * 1000 / u128::from(total.max(1))).min(1000) as i64)
         .min()?;
         let cached = worker.config.cached_images.contains(&request.image);
-        let pending = 64 - worker.in_flight.available_permits() as i64;
+        let pending = (RPC_SLOTS - worker.in_flight.available_permits()) as i64;
         Some(
             headroom + 150 * i64::from(cached)
                 - 500 * i64::from(low_memory)
@@ -259,7 +279,18 @@ pub(super) async fn metrics(State(fleet): State<Shared>) -> impl IntoResponse {
         for (name, value) in [
             ("ready", u64::from(ready)),
             ("draining", u64::from(worker.config.drain)),
-            ("inflight", 64 - worker.in_flight.available_permits() as u64),
+            (
+                "inflight",
+                (RPC_SLOTS - worker.in_flight.available_permits()) as u64,
+            ),
+            (
+                "event_streams",
+                (EVENT_SLOTS - worker.events.available_permits()) as u64,
+            ),
+            (
+                "file_transfers",
+                (FILE_SLOTS - worker.transfers.available_permits()) as u64,
+            ),
             (
                 "free_sandboxes",
                 sample.map_or(0, |v| v.quota.available.sandboxes),

@@ -227,6 +227,7 @@ fn worker(
         },
         locks: Mutex::new(HashMap::new()),
         wake: tokio::sync::Notify::new(),
+        execution_offsets: Mutex::new(HashMap::new()),
         cancellations: Mutex::new(HashMap::new()),
         context_closures: Mutex::new(HashMap::new()),
         artifacts,

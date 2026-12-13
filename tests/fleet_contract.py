@@ -127,6 +127,12 @@ def exercise(args, directory):
         client.wait_operation(failover["operation"]["id"])
         failover_id = failover["sandbox"]["id"]
         assert nodes[1-owner].request("GET", "/v1/sandboxes/" + failover_id)["id"] == failover_id
+        client.reject("GET", "/v1/sandboxes", 503, "backend_unavailable")
+        partial = client.request("GET", "/v1/sandboxes?partial=true&limit=1")
+        rest = client.request("GET", "/v1/sandboxes?partial=true&after=" + partial["next_cursor"])
+        assert partial.get("unavailable_ids", []) + rest.get("unavailable_ids", []) == [original]
+        assert [v["id"] for v in partial["items"] + rest["items"]] == [failover_id]
+        assert rest["next_cursor"] is None
         nodes[owner].launch("api")
         configs[owner]["endpoint"] = nodes[owner].base
         inventory = private_file(directory / "recovered.json", json.dumps(configs))
@@ -149,7 +155,8 @@ def exercise(args, directory):
 
         # A miswired endpoint cannot be used to mutate another installation.
         client.stop("fleet")
-        configs[0]["endpoint"], configs[1]["endpoint"] = configs[1]["endpoint"], configs[0]["endpoint"]
+        for field in ("endpoint", "token_file"):
+            configs[0][field], configs[1][field] = configs[1][field], configs[0][field]
         gateway(client, private_file(directory / "mismatched.json", json.dumps(configs)))
         assert not client.request("GET", "/healthz")["worker_ready"]
         client.reject("POST", "/v1/sandboxes", 503, "backend_unavailable", body=req, key=key)

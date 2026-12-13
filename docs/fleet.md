@@ -54,6 +54,8 @@ For multiple replicas, use a PostgreSQL-enabled build and replace `--database /v
 
 The gateway supports sandbox creation, listing, inspection, pause, resume, deletion, commands, output streams, files, directories and diagnostics. Use each installation directly for desktops, pools, snapshots, volumes, networking and administration. Follow `next_cursor` when listing sandboxes. Pages contain at most 100 entries.
 
+If a member is unreachable, the default list request returns HTTP 503. Use `GET /v1/sandboxes?partial=true` to see reachable sandboxes and the IDs that could not be checked in `unavailable_ids`. Pass the returned cursor as `after` with `partial=true` even when `items` is empty. Stop when `next_cursor` is null. Event streams and file transfers have separate limits so you can still query task and cleanup status.
+
 <a name="placement"></a>
 
 ## How the gateway chooses a worker

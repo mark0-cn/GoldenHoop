@@ -183,6 +183,9 @@ async fn shared_contract(a: &Store, b: &Store) {
         .create_execution(id, &CommandSpec::new(["echo", "ok"]), "ack")
         .await
         .unwrap();
+    let (start, pending) = b.execution_batch(id, 16).await.unwrap();
+    assert_eq!((start, pending.len()), (0, 1));
+    assert_eq!(pending[0].execution.id, command.id);
     command.state = ExecutionState::Succeeded;
     command.exit_code = Some(0);
     command.cleanup = CleanupState::Complete;

@@ -227,8 +227,48 @@ impl Store {
     }
 
     pub async fn execution_work(&self, sandbox_id: Uuid) -> Result<Vec<StoredExecution>, ApiError> {
-        sqlx::query("SELECT * FROM executions WHERE sandbox_id=$1 AND state IN('pending','running','unknown') ORDER BY cancel_requested DESC,CASE state WHEN 'running' THEN 0 WHEN 'unknown' THEN 1 ELSE 2 END,json_extract(payload,'$.created_at'),id")
-            .bind(sandbox_id.to_string()).fetch_all(&self.pool).await.map_err(db)?.iter().map(execution_row).collect()
+        // Recovery and collection need the full outstanding set.
+        self.execution_window(sandbox_id, i64::MAX, 0).await
+    }
+
+    /// Maximum active records decoded per ordinary dispatch pass.
+    pub const EXECUTION_BATCH: usize = 16;
+
+    /// Page in cancellation, active-work and creation order. Offsets are
+    /// short-lived scheduling hints, never acknowledgements. When completed
+    /// commands shrink the set past the requested offset, wrap immediately.
+    pub async fn execution_batch(
+        &self,
+        sandbox_id: Uuid,
+        offset: usize,
+    ) -> Result<(usize, Vec<StoredExecution>), ApiError> {
+        let limit = Self::EXECUTION_BATCH as i64;
+        let page = self.execution_window(sandbox_id, limit, offset).await?;
+        if offset != 0 && page.is_empty() {
+            return Ok((0, self.execution_window(sandbox_id, limit, 0).await?));
+        }
+        Ok((offset, page))
+    }
+
+    async fn execution_window(
+        &self,
+        sandbox_id: Uuid,
+        limit: i64,
+        offset: usize,
+    ) -> Result<Vec<StoredExecution>, ApiError> {
+        let offset = i64::try_from(offset).map_err(|_| {
+            ApiError::new(ErrorCode::InvalidRequest, "execution offset is too large")
+        })?;
+        sqlx::query(
+            "SELECT * FROM executions WHERE sandbox_id=$1 AND state IN('pending','running','unknown')
+             ORDER BY cancel_requested DESC,CASE state WHEN 'running' THEN 0 WHEN 'unknown' THEN 1 ELSE 2 END,
+                 json_extract(payload,'$.created_at'),id LIMIT $2 OFFSET $3",
+        )
+        .bind(sandbox_id.to_string())
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&self.pool).await.map_err(db)?
+        .iter().map(execution_row).collect()
     }
 
     pub async fn cancel_execution(&self, id: Uuid) -> Result<Execution, ApiError> {
