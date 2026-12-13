@@ -90,6 +90,10 @@ runs:
         cargo build --locked -p goldenhoop-cli
         cargo build --locked -p goldenhoop-client --example sdk_contract
       shell: bash
+    - name: Verify multi-worker placement, replay, drain and recovery
+      if: ${{ inputs.variant == 'agent-contract' && !fromJSON(inputs.params).kernel_only && fromJSON(inputs.options).runtime == 'runsc' }}
+      shell: bash
+      run: python3 -B tests/fleet_contract.py --binary target/debug/goldenhoopd --image goldenhoop-agent:test --runtime runsc
     - name: Verify actual separate-runtime isolation without advertising native hierarchy
       if: ${{ inputs.variant == 'agent-contract' && (!fromJSON(inputs.params).kernel_only) }}
       env:

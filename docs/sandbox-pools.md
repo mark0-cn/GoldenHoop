@@ -2,16 +2,26 @@
 
 A pool keeps 1–8 idle sandboxes running from one immutable template. A
 claim exposes one ready instance to the public API. It keeps the same
-sandbox ID, create operation, native Pod, and absolute expiry. The pool
+sandbox ID, create operation, native container, Pod or VM, and absolute expiry. The pool
 replenishes with a fresh sandbox; a claimed instance never returns to
 inventory. Terminate it through the ordinary sandbox API, or let its
 original deadline collect it.
 
-The `kubernetes-gvisor` profile exposes `warm_pool` when the configured
-worker passes its guarded runtime readiness probe. The template requires
-the administrator's approved Agent digest and native resource limits. It
-uses the profile's default network and cannot include volumes or a child
-budget. A claim has no request-specific launch configuration.
+Run `goldenhoop profiles` and choose an available profile advertising `warm_pool`. Pools require installation-wide read and write access. Running commands and enrolling desktops also require execute permission. To configure a pool in the console, open **集群与节点 → 新建预热池** (cluster and nodes → new warm pool).
+
+| Target | Profile | Image |
+| --- | --- | --- |
+| Local Docker | `local-gvisor` or explicitly enabled `local-runc-dev` for trusted tasks | A full `sha256:…` image ID. On the Docker host run `docker image inspect --format '{{.Id}}' IMAGE`. |
+| Kubernetes | `kubernetes-gvisor` | The administrator-approved Agent digest and native resource limits, including the node's exact PID limit. |
+| Local desktop | `local-firecracker` | The installed desktop base image. See [desktop pools](#desktop). |
+
+Use the default network and omit volumes, child budgets, feature ceilings and GPU devices. A claim uses the original immutable template.
+
+<a name="create"></a>
+
+## Create a pool
+
+Save the example as `pool.json`, set the profile and image, then run `goldenhoop pool create --request pool.json`. Use `goldenhoop pool get ID` to check `ready` and `refill_error`.
 
 ```json
 {
@@ -34,10 +44,21 @@ before replacement. Check `allocation.sandbox.expires_at` in the claim
 response for the exact deadline. Standbys, including ones still being
 collected, count against installation quota.
 
-For demand-based sizing, set `template.metadata["goldenhoop.pool.min_idle"]`
-to a decimal string from 1 through `idle_replicas`. The worker adds one
-standby per claim in the preceding 60 seconds up to `idle_replicas` and
-retires the oldest excess unclaimed slots first. Omit the key for fixed sizing.
+<a name="adaptive"></a>
+
+## Adjust idle capacity to demand
+
+Set `template.metadata["goldenhoop.pool.min_idle"]` to a decimal string from 1 through `idle_replicas`. The worker adds one standby per claim in the previous minute, capped at `idle_replicas`. Set `goldenhoop.pool.forecast` to `"5m"` to use the higher of that count and the rounded-up five-minute average per minute.
+
+For growth above the minimum, the worker leaves about 10% of each installation limit, or at least one template's worth, for regular work. Every allocation still requires normal quota admission. Omit `min_idle` or set it equal to the ceiling for a fixed target.
+
+To include Kubernetes pressure, [publish recent capacity samples](agent-workspaces.md#cluster-capacity) and set `GOLDENHOOP_NODE_OBSERVER_DIR` on the worker. With `observeNodes=true`, Helm mounts read-only credentials in the API and worker. The observer role can only list Nodes.
+
+Extra inventory uses medium or high capacity samples from the last two minutes. Nodes must be ready, schedulable, report `runsc-loopback`, and explicitly report `False` for memory, disk and PID pressure. If no node qualifies or the configured observer is unavailable, the target returns to the minimum. Without an observer the worker uses demand and installation quota. When shrinking a pool, it retires unclaimed sandboxes closest to expiry first. Cleanup still counts against quota.
+
+<a name="claim"></a>
+
+## Claim a running sandbox
 
 Use the installation-wide Read or Write grant for these endpoints:
 
@@ -63,6 +84,28 @@ Use `goldenhoop pool create --request pool.json`, `pool get`,
 clients expose `create_pool`, `pool`, `pools`, `claim_pool` and
 `retire_pool`. Keep the returned sandbox ID for ordinary work and
 termination.
+
+<a name="desktop"></a>
+
+## Preboot a desktop
+
+The local Firecracker profile must advertise both `warm_pool` and `memory_snapshot`. Select `local-firecracker` in the console, start with one slot, and choose **领取并打开云电脑** once ready. Connect through the desktop list. Each VM boots independently from the installed base disk. The first display and workspace are created only after the claim. A retained workspace, prepared user disk or checkpoint cannot supply a new standby.
+
+Use default desktop resources (1 CPU, 512 MiB and 256 tasks), `ttl_seconds: 1200`, the `memory_snapshot` capability and at least 120 seconds of remaining lifetime. The console requests 600 seconds. The original deadline still applies. Claims use 1024×768 with automatic hibernation and snapshot expiration disabled. For custom settings, [create a desktop normally](desktop.md).
+
+| SDK | Claim and enroll a desktop |
+| --- | --- |
+| Python | `client.create_workspace_desktop(key, pool_id=pool_id)` or `Desktop.create(key=key, pool_id=pool_id)`. Await the async client method. |
+| Rust | `client.claim_workspace_desktop(pool_id, key).await?` |
+| TypeScript | `await client.createDesktop(key, {poolId})` |
+
+Reuse the original pool ID and key on retry. A pool with no ready capacity returns HTTP 429. Prebooted VMs consume host capacity. On a host with room for a single VM, retire the pool and wait for unclaimed members to release resources before resuming an existing workspace.
+
+<a name="cleanup"></a>
+
+## Stop refilling and verify cleanup
+
+Run `goldenhoop pool retire ID`. Wait until `retired_at` is present and `ready`, `starting` and `collecting` are zero. Delete each sandbox you claimed when done with it. The lifetime count `claimed` stays available for inspection.
 
 OpenSandbox's [pool controller](https://github.com/opensandbox-group/OpenSandbox/blob/main/docs/architecture/control-plane/operator.md)
 separates ready capacity from starting workloads and defaults to replacing

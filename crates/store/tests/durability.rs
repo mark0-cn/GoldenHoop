@@ -104,6 +104,195 @@ async fn installation_quota_serializes_admission_and_edits_across_connections() 
 fn spec() -> CommandSpec {
     serde_json::from_value(serde_json::json!({"argv":["printf","hello"]})).unwrap()
 }
+
+#[tokio::test]
+async fn execution_batches_reach_the_tail_and_wrap_when_the_front_finishes() {
+    let store = Store::memory().await.unwrap();
+    let sandbox = running(&store).await.id;
+    let mut expected = BTreeSet::new();
+    for i in 0..37 {
+        let command = store
+            .create_execution(sandbox, &spec(), &format!("command-{i}"))
+            .await
+            .unwrap();
+        expected.insert(command.id);
+    }
+    let last = store
+        .execution_work(sandbox)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .execution
+        .id;
+    store.cancel_execution(last).await.unwrap();
+    let mut seen = BTreeSet::new();
+    for (offset, count) in [(0, 16), (16, 16), (32, 5)] {
+        let (start, page) = store.execution_batch(sandbox, offset).await.unwrap();
+        assert_eq!((start, page.len()), (offset, count));
+        if start == 0 {
+            assert_eq!(page[0].execution.id, last);
+            assert!(page[0].cancel_requested);
+        }
+        for record in page {
+            assert!(seen.insert(record.execution.id));
+        }
+    }
+    assert_eq!(seen, expected);
+    let full = store.execution_work(sandbox).await.unwrap();
+    assert_eq!(full.len(), 37);
+    for record in &full[..32] {
+        store
+            .finish_execution(record.execution.id, ExecutionState::Cancelled, "complete")
+            .await
+            .unwrap();
+    }
+    let (start, page) = store.execution_batch(sandbox, 32).await.unwrap();
+    assert_eq!((start, page.len()), (0, 5));
+    assert_eq!(page[0].execution.id, full[32].execution.id);
+}
+
+#[tokio::test]
+async fn scheduler_pages_recover_pending_commands_and_stops_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scheduler.db");
+    let store = Store::open(&path).await.unwrap();
+    let command = running(&store).await.id;
+    let stop = running(&store).await.id;
+    for key in ["first", "second"] {
+        store.create_execution(command, &spec(), key).await.unwrap();
+    }
+    store
+        .set_desired(stop, DesiredState::Terminated, "stop")
+        .await
+        .unwrap();
+    let create = store
+        .create_sandbox(&profile(), &request(), "create")
+        .await
+        .unwrap()
+        .sandbox
+        .id;
+    store.close().await;
+    let reopened = Store::open(&path).await.unwrap();
+    for (class, id) in [
+        (WorkClass::Lifecycle, create),
+        (WorkClass::Cleanup, stop),
+        (WorkClass::Command, command),
+    ] {
+        assert_eq!(reopened.work_page(class, None, 16).await.unwrap(), vec![id]);
+        assert!(
+            reopened
+                .work_page(class, Some(id), 16)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert!(
+        reopened
+            .work_page(WorkClass::Artifact, None, 16)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        reopened
+            .work_page(WorkClass::Cleanup, None, 0)
+            .await
+            .is_err()
+    );
+    assert!(
+        reopened
+            .work_page(WorkClass::Command, None, 129)
+            .await
+            .is_err()
+    );
+    reopened.close().await;
+}
+
+#[tokio::test]
+async fn scheduler_deadline_discovers_a_live_idle_sandbox_without_a_stop_request() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("expiry.db");
+    let store = Store::open(&path).await.unwrap();
+    let sandbox = running(&store).await;
+    assert!(
+        store
+            .work_page(WorkClass::Cleanup, None, 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let mut fixture = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sandboxes SET payload=json_set(payload,'$.expires_at',$1) WHERE id=$2")
+        .bind((Utc::now() - Duration::seconds(10)).to_rfc3339())
+        .bind(sandbox.id.to_string())
+        .execute(&mut fixture)
+        .await
+        .unwrap();
+    fixture.close().await.unwrap();
+    assert_eq!(
+        store.work_page(WorkClass::Cleanup, None, 1).await.unwrap(),
+        vec![sandbox.id]
+    );
+    assert_eq!(
+        store.effective_desired(sandbox.id).await.unwrap(),
+        DesiredState::Terminated
+    );
+    store.close().await;
+}
+
+#[tokio::test]
+async fn scheduler_pages_visit_every_id_with_varying_capacity() {
+    let store = Store::memory().await.unwrap();
+    store
+        .update_installation_quota(&UpdateInstallationQuota {
+            installation_id: store.installation_id(),
+            expected_revision: 0,
+            limits: InstallationQuota {
+                max_sandboxes: 128,
+                cpu_cores: 128,
+                memory_gib: 128,
+                max_pids: 32768,
+            },
+        })
+        .await
+        .unwrap();
+    let mut expected = Vec::new();
+    for n in 1..=104 {
+        expected.push(
+            store
+                .create_sandbox(&profile(), &request(), &format!("root-{n}"))
+                .await
+                .unwrap()
+                .sandbox
+                .id,
+        );
+        if !matches!(n, 16 | 104) {
+            continue;
+        }
+        expected.sort();
+        for class in [WorkClass::Lifecycle, WorkClass::Inspection] {
+            let mut visited = Vec::new();
+            for size in [1, 3, 2, 4].into_iter().cycle().take(n + 1) {
+                let page = store
+                    .work_page(class, visited.last().copied(), size)
+                    .await
+                    .unwrap();
+                assert!(page.len() <= size as usize);
+                if page.is_empty() {
+                    break;
+                }
+                visited.extend(page);
+            }
+            assert_eq!(visited, expected);
+        }
+    }
+}
+
 async fn running(store: &Store) -> Sandbox {
     let created = store
         .create_sandbox(&profile(), &request(), &Uuid::new_v4().to_string())
@@ -267,10 +456,21 @@ async fn stale_observation_preserves_desired_termination_and_absolute_expiry() {
     );
     stopped.sandbox.cleanup = CleanupState::Complete;
     store.observe(stopped).await.unwrap();
+    assert_eq!(
+        store.work_page(WorkClass::Cleanup, None, 4).await.unwrap(),
+        vec![sandbox.id]
+    );
     store
         .finish_operations(sandbox.id, "terminate", OperationState::Succeeded, None)
         .await
         .unwrap();
+    assert!(
+        store
+            .work_page(WorkClass::Cleanup, None, 4)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         store.operation(delete.id).await.unwrap().state,
         OperationState::Succeeded

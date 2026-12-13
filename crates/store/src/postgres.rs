@@ -113,6 +113,13 @@ impl PostgresControl {
                 .await
                 .map_err(db)?;
         }
+        sqlx::raw_sql(concat!(
+            "SET LOCAL search_path TO goldenhoop_control, pg_catalog, pg_temp;\n",
+            include_str!("scheduler-indexes.sql")
+        ))
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         sqlx::query(
             "CREATE INDEX IF NOT EXISTS desktop_policy_running ON goldenhoop_control.sandboxes(id)
                      WHERE state='running' AND desired='running' AND cleanup='pending'",

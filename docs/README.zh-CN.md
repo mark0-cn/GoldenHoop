@@ -21,7 +21,7 @@ GoldenHoop 让程序在独立的 Linux 环境里运行。你可以在网页上�
 - **单机** · [检查服务器条件](interactive-installation.zh-CN.md#requirements) · [安装单机沙箱](interactive-installation.zh-CN.md#single-host) · [安装可休眠桌面](interactive-installation.zh-CN.md#desktop)
 - **集群** · [新建 K3s](interactive-installation.zh-CN.md#cluster) · [接入已有 Kubernetes](interactive-installation.zh-CN.md#existing-cluster) · [添加工作节点](interactive-installation.zh-CN.md#join-node) · [同时安装单机和集群](interactive-installation.zh-CN.md#both)
 - **特殊环境** · [离线安装](interactive-installation.zh-CN.md#offline) · [自选组件](interactive-installation.zh-CN.md#custom) · [批量安装](interactive-installation.zh-CN.md#batch)
-- **手动配置** · [选择运行时](choose-runtime.zh-CN.md) · [单机 systemd](single-host-installation.zh-CN.md) · [集群组件](kubernetes-installation.zh-CN.md) · [Helm 部署](helm.zh-CN.md)
+- **手动配置** · [选择运行时](choose-runtime.zh-CN.md) · [单机 systemd](single-host-installation.zh-CN.md) · [集群组件](kubernetes-installation.zh-CN.md) · [Helm 部署](helm.zh-CN.md) · [多台服务器分担任务](fleet.zh-CN.md)
 
 <a name="保留任务结果"></a>
 

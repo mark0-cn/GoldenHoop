@@ -191,10 +191,27 @@ async fn failed_input_does_not_publish_and_same_journaled_generation_resumes() {
     );
     drop(store);
     let reopened = BlobStore::local(&root, installation).unwrap();
-    reopened
-        .put_large(&reference, Pattern::new(size))
+    let reused = reopened
+        .resume_large(&reference, Pattern::new(size))
         .await
         .unwrap();
+    assert_eq!(reused, LARGE_CHUNK_BYTES as u64);
+    assert_eq!(
+        reopened
+            .resume_large(&reference, Pattern::new(size))
+            .await
+            .unwrap(),
+        size
+    );
+    let wrong = vec![0xff; size as usize];
+    assert_eq!(
+        reopened
+            .resume_large(&reference, wrong.as_slice())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
     reopened
         .download_large(&reference, CheckOutput::default())
         .await

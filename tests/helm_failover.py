@@ -166,7 +166,13 @@ def provision(stack, directory, namespace, state, host, peer):
     return renderer, ca, worker["podPidLimit"]
 
 
-def exercise(assets, workload_namespace):
+def exercise(assets, workload_namespace, *, timings=None):
+    if timings is None:
+        timings = {}
+
+    def elapsed(start):
+        return round((time.perf_counter() - start) * 1000, 3)
+
     assert os.environ["GITHUB_ACTIONS"] == "true" and os.environ["GH_TEST_RUNNER"] == "github-hosted"
     assert re.fullmatch(r"gh-k3s-[a-f0-9]{8}", workload_namespace)
     state, installed = selected_state(workload_namespace)
@@ -250,6 +256,7 @@ def exercise(assets, workload_namespace):
 
         wait(healthy, "gateway did not route to the original installation")
         print("Helm: submitting an invalid candidate and verifying atomic rollback", flush=True)
+        rollback = time.perf_counter()
         wrong = run(*helm, "upgrade", *arguments, "--set-string", "workerSecret=invalid-worker",
                     "--timeout", "60s", check=False, timeout=160)
         assert wrong.returncode != 0, "incompatible standby configuration reached Ready"
@@ -259,6 +266,7 @@ def exercise(assets, workload_namespace):
         assert output(*kube, "get", "deployment", service, "-o", "jsonpath={.status.readyReplicas}") == "2"
         assert wait(active, "rollback lost the primary")["uid"] == primary["uid"]
         assert healthy()
+        timings["rollback_ms"] = elapsed(rollback)
 
         spec = {"profile": "kubernetes-gvisor", "image": installed["agent"], "ttl_seconds": 1200,
                 "resources": {"cpu_millis": 250, "memory_bytes": 384 * 1024**2, "pids": pids}}
@@ -281,14 +289,17 @@ def exercise(assets, workload_namespace):
             pod_uid = workload_uid()
             print("Helm: retiring the owning Pod and checking the original sandbox", flush=True)
             options = {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": primary["uid"]}}
+            failover = time.perf_counter()
             run(*kube, "delete", "--raw", f"/api/v1/namespaces/{namespace}/pods/{primary['name']}",
                 "-f", "-", data=json.dumps(options).encode())
             replacement = wait(lambda: (p if (p := active()) and p["uid"] != primary["uid"] else None),
                                "standby did not acquire PostgreSQL ownership", 420)
+            timings["election_ms"] = elapsed(failover)
             wait(healthy, "gateway did not switch to the standby")
             assert api("/v1/sandboxes", "POST", spec, admission_key)["sandbox"]["id"] == sandbox
             assert workload_uid() == pod_uid
             assert api(path)["state"] == "running"
+            timings["failover_ms"] = elapsed(failover)
             command = {"argv": ["/bin/sh", "-ec", "test -r /proc/gvisor/kernel_is_gvisor; "
                                 "echo started >> /workspace/once; sleep 12; test $(wc -l < /workspace/once) -eq 1"]}
             command_key = str(uuid4())
@@ -297,6 +308,7 @@ def exercise(assets, workload_namespace):
             execution_path = "/v1/executions/" + execution_id
             wait(lambda: api(execution_path)["state"] == "running", "command did not start", 45)
             print("Helm: disconnecting the private node route during a running command", flush=True)
+            interrupted = time.perf_counter()
             try:
                 run("systemctl", "stop", node, timeout=95)
                 assert output("systemctl", "show", node, "-p", "ActiveState", "--value") == "inactive"
@@ -307,19 +319,24 @@ def exercise(assets, workload_namespace):
                 # The installer declares Requires=<node> on the operator unit.
                 # Stopping the node also stops its operator. Start both so the
                 # original allocation can be reconciled and collected.
+                reconnect = time.perf_counter()
                 run("systemctl", "start", node, operator, timeout=95)
                 for unit in (node, operator):
                     assert output("systemctl", "is-active", unit) == "active"
             wait(lambda: api(execution_path)["state"] == "succeeded", "original execution not recovered", 120)
             settled = api(execution_path)
             assert settled["exit_code"] == 0 and settled["cleanup"] == "complete"
+            timings["route_recovery_ms"] = elapsed(reconnect)
+            timings["interrupted_command_ms"] = elapsed(interrupted)
             assert workload_uid() == pod_uid
             assert b"goldenhoop_worker_ready 1\n" in api("/metrics")
         finally:
+            cleanup = time.perf_counter()
             api(path, "DELETE")
             wait(lambda: api(path)["cleanup"] == "complete", "sandbox cleanup unconfirmed")
             if pod_uid:
                 assert wait_for_cri_collection(workload_namespace, pod_uid)[-1] == "absent"
+            timings["workload_cleanup_ms"] = elapsed(cleanup)
         print("Helm: verified old and new worker identity, execution continuity and CRI cleanup", flush=True)
     assert not k("get", "ns", namespace, "--ignore-not-found", "-o", "name")
     return {"ready_replicas": 2, "primary_changed": True, "atomic_rollback": True,

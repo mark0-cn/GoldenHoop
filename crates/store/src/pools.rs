@@ -12,6 +12,9 @@ const REFILL_INTERVAL_MS: i64 = 3_000;
 const MAX_PAGE: u32 = 50;
 type Tx<'a> = crate::MetadataTx<'a>;
 
+#[cfg(test)]
+mod tests;
+
 struct PoolRecord {
     spec: CreateSandboxPool,
     created_at: DateTime<Utc>,
@@ -137,7 +140,7 @@ impl Store {
             "SELECT p.sandbox_id FROM sandbox_pool_slots p
              JOIN sandboxes s ON s.id=p.sandbox_id
              JOIN operations o ON o.id=s.create_operation
-             WHERE p.pool_id=$1 AND p.claimed_at IS NULL AND p.worker_id=$2 AND p.ready_at_ms>=$3
+             WHERE p.pool_id=$1 AND p.claimed_at IS NULL AND p.worker_id=$2 AND p.ready_at_ms BETWEEN $3 AND $5
                AND p.expires_at_ms>=$4 AND s.state='running' AND s.desired='running'
                AND s.handle IS NOT NULL AND s.cleanup='pending' AND o.state='succeeded'
              ORDER BY p.expires_at_ms,p.sandbox_id LIMIT 1",
@@ -146,6 +149,7 @@ impl Store {
         .bind(worker.id.to_string())
         .bind(now.timestamp_millis() - READY_WINDOW_MS)
         .bind(claim_deadline(now, &pool.spec))
+        .bind(now.timestamp_millis())
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?
@@ -202,7 +206,8 @@ impl Store {
 
     pub async fn sandbox_pool_work(&self) -> Result<Vec<(Uuid, CreateSandbox)>, ApiError> {
         let rows =
-            sqlx::query("SELECT id,spec FROM sandbox_pools WHERE retired_at IS NULL ORDER BY id")
+            sqlx::query("SELECT id,spec FROM sandbox_pools WHERE retired_at IS NULL AND next_refill_ms<=$1 ORDER BY next_refill_ms,id")
+                .bind(Utc::now().timestamp_millis())
                 .fetch_all(&self.pool)
                 .await
                 .map_err(db)?;
@@ -223,18 +228,32 @@ impl Store {
         worker_id: Uuid,
         native_validation: Result<(), ApiError>,
     ) -> Result<(), ApiError> {
+        self.refill_sandbox_pool_with_capacity(id, worker_id, native_validation, None)
+            .await
+    }
+
+    /// Cap demand-based burst inventory at the worker's most recent
+    /// schedulable-node estimate. Fixed pools retain their original target.
+    pub async fn refill_sandbox_pool_with_capacity(
+        &self,
+        id: Uuid,
+        worker_id: Uuid,
+        native_validation: Result<(), ApiError>,
+        burst_slots: Option<u32>,
+    ) -> Result<(), ApiError> {
         let mut tx = self.begin_write().await?;
         let pool = read(&mut tx, id).await?;
         let now = Utc::now();
-        if pool.retired_at.is_some()
-            || pool.next_refill_ms > now.timestamp_millis()
-            || worker(&mut tx, now).await?.id != worker_id
-        {
+        if pool.retired_at.is_some() || pool.next_refill_ms > now.timestamp_millis() {
+            tx.commit().await.map_err(db)?;
+            return Ok(());
+        }
+        let registered = worker(&mut tx, now).await?;
+        if registered.id != worker_id {
             tx.commit().await.map_err(db)?;
             return Ok(());
         }
         stop_idle(&mut tx, id, Some(claim_deadline(now, &pool.spec))).await?;
-        let target = target_inventory(&mut tx, id, &pool.spec, now).await?;
         let live: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sandbox_pool_slots p JOIN sandboxes s ON s.id=p.sandbox_id
              WHERE p.pool_id=$1 AND p.claimed_at IS NULL AND s.cleanup<>'complete'",
@@ -243,7 +262,19 @@ impl Store {
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-        let mut error = native_validation.err();
+        let target = target_inventory(&mut tx, id, &pool.spec, now, live, burst_slots).await?;
+        let mut error = native_validation
+            .and_then(|()| {
+                let profile = registered
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.id == pool.spec.template.profile)
+                    .ok_or_else(|| {
+                        ApiError::new(ErrorCode::BackendUnavailable, "pool profile is absent")
+                    })?;
+                validate_pool(profile, &pool.spec)
+            })
+            .err();
         if error.is_none() && live < target {
             let request = &pool.spec.template;
             match check_quota(&mut tx, &request.resources).await {
@@ -284,19 +315,34 @@ impl Store {
     pub async fn mark_warm_sandbox_ready(
         &self,
         id: Uuid,
-        worker: Uuid,
+        worker_id: Uuid,
         observed_at: DateTime<Utc>,
     ) -> Result<(), ApiError> {
+        let mut tx = self.begin_resource_write(id).await?;
+        let now = Utc::now();
+        let age = now.timestamp_millis() - observed_at.timestamp_millis();
+        if !(-READY_WINDOW_MS..=READY_WINDOW_MS).contains(&age)
+            || worker(&mut tx, now).await?.id != worker_id
+        {
+            tx.commit().await.map_err(db)?;
+            return Ok(());
+        }
         sqlx::query(
             "UPDATE sandbox_pool_slots SET worker_id=$1,ready_at_ms=$2
-             WHERE sandbox_id=$3 AND claimed_at IS NULL",
+             WHERE sandbox_id=$3 AND claimed_at IS NULL
+               AND (worker_id IS NULL OR worker_id<>$1 OR ready_at_ms<=$4 OR ready_at_ms>$5)
+               AND EXISTS (SELECT 1 FROM sandboxes WHERE id=$3 AND state='running'
+                           AND desired='running' AND cleanup='pending' AND handle IS NOT NULL)",
         )
-        .bind(worker.to_string())
-        .bind(observed_at.timestamp_millis())
+        .bind(worker_id.to_string())
+        .bind(observed_at.min(now).timestamp_millis())
         .bind(id.to_string())
-        .execute(&self.pool)
+        .bind(observed_at.min(now).timestamp_millis() - 1000)
+        .bind(now.timestamp_millis())
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         Ok(())
     }
 
@@ -353,6 +399,8 @@ async fn target_inventory(
     id: Uuid,
     spec: &CreateSandboxPool,
     now: DateTime<Utc>,
+    live_count: i64,
+    burst_slots: Option<u32>,
 ) -> Result<i64, ApiError> {
     let ceiling = i64::from(spec.idle_replicas);
     let minimum = i64::from(minimum_idle(spec)?);
@@ -385,7 +433,15 @@ async fn target_inventory(
     } else {
         claims
     };
-    let target = ceiling.min(minimum + recent);
+    let headroom = quota::warm_headroom(tx, &spec.template.resources).await?;
+    let target = (minimum + recent)
+        .min(ceiling)
+        .min(live_count.saturating_add(headroom))
+        .min(minimum + i64::from(burst_slots.unwrap_or(spec.idle_replicas)))
+        .max(minimum);
+    if live_count <= target {
+        return Ok(target);
+    }
     let live: Vec<String> = sqlx::query_scalar(
         "SELECT p.sandbox_id FROM sandbox_pool_slots p JOIN sandboxes s ON s.id=p.sandbox_id
          WHERE p.pool_id=$1 AND p.claimed_at IS NULL AND s.desired='running'
@@ -409,6 +465,45 @@ async fn target_inventory(
 }
 
 fn validate_pool(profile: &RuntimeProfile, spec: &CreateSandboxPool) -> Result<(), ApiError> {
+    if profile.placement == Placement::Local {
+        let digest = spec.template.image.strip_prefix("sha256:");
+        if !digest.is_some_and(|hex| {
+            hex.len() == 64
+                && hex
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }) {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                "a local warm pool requires a pinned sha256 image ID",
+            ));
+        }
+        validate_desktop_policy(&spec.template)?;
+        if profile.isolation == Isolation::Firecracker {
+            let base = &spec.template;
+            let display = ResourceLimits {
+                cpu_millis: 1000,
+                memory_bytes: 512 * 1024 * 1024,
+                pids: 256,
+            };
+            if base.resources != display
+                || base.ttl_seconds != DESKTOP_TTL_SECONDS
+                || spec.min_remaining_seconds < 2 * DESKTOP_SNAPSHOT_RESERVE_SECONDS as u32
+                || !base
+                    .required_capabilities
+                    .contains(&Capability::MemorySnapshot)
+                || base
+                    .metadata
+                    .keys()
+                    .any(|key| !key.starts_with("goldenhoop.pool."))
+            {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidRequest,
+                    "desktop standby needs default resources, 1200s TTL, memory snapshots, at least 120s remaining, and no workspace metadata",
+                ));
+            }
+        }
+    }
     if spec
         .template
         .metadata
@@ -540,7 +635,7 @@ async fn pool_status(
                 COUNT(*) FILTER (WHERE p.claimed_at IS NULL AND s.cleanup!='complete'
                    AND (s.desired='terminated' OR s.state IN ('failed','stopping','terminated')
                         OR p.expires_at_ms<$1)) AS collecting,
-                COUNT(*) FILTER (WHERE p.claimed_at IS NULL AND p.worker_id=$2 AND p.ready_at_ms>=$3
+                COUNT(*) FILTER (WHERE p.claimed_at IS NULL AND p.worker_id=$2 AND p.ready_at_ms BETWEEN $3 AND $6
                    AND p.expires_at_ms>=$4 AND s.state='running' AND s.desired='running'
                    AND s.handle IS NOT NULL AND s.cleanup='pending' AND o.state='succeeded') AS ready
          FROM sandbox_pool_slots p JOIN sandboxes s ON s.id=p.sandbox_id
@@ -551,6 +646,7 @@ async fn pool_status(
     .bind(now.timestamp_millis() - READY_WINDOW_MS)
     .bind(claim_deadline(now, &record.spec))
     .bind(id.to_string())
+    .bind(now.timestamp_millis())
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;

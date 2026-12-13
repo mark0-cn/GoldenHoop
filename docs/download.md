@@ -8,11 +8,11 @@ For a new Linux x86-64 installation, start with the installer below. If you alre
 
 ## Start the installer
 
-Open an empty directory on the installation host and paste the whole block into Bash. It downloads the installer for [v0.1.0-beta.3](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.3) and checks it against the same release’s SHA-256 list. Only a successful verification starts the menu.
+Open an empty directory on the installation host and paste the whole block into Bash. It downloads the installer for [v0.1.0-beta.4](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.4) and checks it against the same release’s SHA-256 list. Only a successful verification starts the menu.
 
 <!-- snippet:source install-release -->
 ```bash
-release_tag=v0.1.0-beta.3
+release_tag=v0.1.0-beta.4
 (
   set -o pipefail
   base="https://github.com/mark0-cn/GoldenHoop/releases/download/$release_tag"
@@ -25,23 +25,25 @@ release_tag=v0.1.0-beta.3
 ```
 <!-- /snippet -->
 
-The v0.1.0-beta.3 menu uses **2** for a standard sandbox, **1** for a hibernating desktop and **6** to deploy into an existing Kubernetes cluster. On that release, prepare Docker Engine, Compose v2 and gVisor (`runsc`) before choosing **2**. <!-- historical-release -->
+On a new host, an interactive terminal offers **1** for a single host, **2** for a hibernating desktop, **3** for Kubernetes, **4** for a host and a cluster together, or **5** for custom installation. To create a cluster, choose **3**, then **1** for K3s on this host or **2** for multiple servers.
 
-For the published wizard, [read the managed settings](quickstart.md#managed-service) and run the Python or Rust example. With a console-enabled build, follow [the browser walkthrough](getting-started.md#first-sandbox). Check [host requirements](interactive-installation.md#start-installer) before installing.
+In the earlier v0.1.0-beta.3 menu, **6** requires an existing cluster. Download the wizard above to create a new one. <!-- historical-release -->
+
+Check the [host requirements](interactive-installation.md#start-installer). After installation, [run your first sandbox in the console](getting-started.md#first-sandbox) or [read your connection settings](quickstart.md#managed-service) to run the Python or Rust example.
 
 <a name="assets"></a>
 
 ## Choose a release file
 
-Download files from [the same release](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.3). The online wizard retrieves the components you select.
+Download files from [the same release](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.4). The online wizard retrieves the components you select.
 
 | Goal | Files |
 | --- | --- |
-| Start the wizard | [goldenhoop-install.sh](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.3/goldenhoop-install.sh) and [SHA256SUMS](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.3/SHA256SUMS) |
-| Install without network access | Add [the offline archive](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.3/goldenhoop-offline-linux-amd64-0.1.0-beta.3.tar.gz) and prepare the [host dependencies](#offline). |
+| Start the wizard | [goldenhoop-install.sh](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.4/goldenhoop-install.sh) and [SHA256SUMS](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.4/SHA256SUMS) |
+| Install without network access | Add [the offline archive](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.4/goldenhoop-offline-linux-amd64-0.1.0-beta.4.tar.gz) and prepare the [host dependencies](#offline). |
 | Deploy manually | Use the [host programs](quickstart.md#download-release), [Docker Compose launcher](quickstart.md#docker-compose), [desktop bundle](desktop.md) or [Kubernetes package](kubernetes-installation.md). |
 | Connect an application | Install the matching [Python SDK](quickstart.md) or [Rust SDK](quickstart-rust.md). Check the release assets for the TypeScript SDK. |
-| Check versions and file integrity | [Release manifest](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.3/GOLDENHOOP-RELEASE.json) and [checksums](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.3/SHA256SUMS) |
+| Check versions and file integrity | [Release manifest](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.4/GOLDENHOOP-RELEASE.json) and [checksums](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.4/SHA256SUMS) |
 
 <a name="offline"></a>
 
@@ -53,7 +55,7 @@ Copy the script, checksum list and offline archive into one directory on the tar
 ```bash
 (
   set -euo pipefail
-  offline=goldenhoop-offline-linux-amd64-0.1.0-beta.3.tar.gz
+  offline=goldenhoop-offline-linux-amd64-0.1.0-beta.4.tar.gz
   for file in goldenhoop-install.sh "$offline"; do
     awk -v file="$file" '$2 == file {print; n++} END {exit n != 1}' SHA256SUMS |
       sha256sum --strict -c -
@@ -70,7 +72,7 @@ Select **Switch online or offline installation** (`S`), enter the printed archiv
 
 ## Try a development build
 
-The screenshot in the repository shows the development console. The v0.1.0-beta.3 release uses the earlier wizard and supports an existing Kubernetes cluster. To try the console, K3s setup or TypeScript SDK, use a build that includes them. <!-- historical-release -->
+To try changes that have yet to ship, run the examples from source or download the packages from one successful check on a dedicated test host.
 
 **Run the source examples.** On an Ubuntu 24.04 x86-64 test machine, prepare [Docker and the build tools](development/verification.md#run-the-quickstart-from-source). This builds the checked-out code, runs the Python, Rust and CLI examples, verifies cleanup and stops the demo service.
 

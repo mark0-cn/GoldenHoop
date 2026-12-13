@@ -281,6 +281,13 @@ TemplateState: TypeAlias = Literal["active", "retiring", "retired"]
 
 TemplateVersionState: TypeAlias = Literal["pending", "verifying", "ready", "unknown", "retiring", "closed", "legacy_unverified"]
 
+
+class UploadProgress(TypedDict):
+    complete: bool
+    offset: int
+    prefix_sha256: str
+    upload_id: str
+
 VolumeState: TypeAlias = Literal["pending", "provisioning", "ready", "unknown", "deleting", "collected"]
 
 

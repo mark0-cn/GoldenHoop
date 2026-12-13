@@ -284,12 +284,18 @@ impl RuntimeDriver for FirecrackerDriver {
     async fn probe(&self) -> RuntimeProfile {
         let result: std::result::Result<RuntimeProfile, ApiError> =
             self.call(DriverCall::Probe).await;
-        let profile = result.unwrap_or_else(|_| {
+        let mut profile = result.unwrap_or_else(|_| {
             let mut value = crate::lifecycle::driver::profile(&self.cfg);
             value.availability = Availability::Unavailable;
             value.reason = Some("native manager or actual lifecycle probe is unavailable".into());
             value
         });
+        if self.cfg.desktop_rootfs_sha256.is_some()
+            && profile.availability == Availability::Available
+            && profile.capabilities.contains(&Capability::MemorySnapshot)
+        {
+            profile.capabilities.insert(Capability::WarmPool);
+        }
         *self.profile.write().await = profile.clone();
         profile
     }

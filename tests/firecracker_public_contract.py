@@ -26,7 +26,7 @@ def recovery_program(nonce, workspace='/workspace'):
 
 def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_contract=False,
           rootfs_contract=False, inspector_image=None, inspector_owner=None, task_contract=False,
-          desktop_contract=False):
+          desktop_contract=False, desktop_timings=None):
     memory_enabled = memory_contract or desktop_contract
     report = {'result': 'failed', 'cleanup': 'unknown', 'cases': [], 'observations': {},
               'scope': 'basic native public lifecycle only; full M4 remains unaccepted'}
@@ -83,6 +83,7 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
         process_env = env
         if name == 'api' and desktop_contract:
             process_env = dict(env, GOLDENHOOP_DESKTOP_ORIGIN='http://' + desktop_address,
+                               GOLDENHOOP_DESKTOP_IMAGE='sha256:' + boot['rootfs']['sha256'],
                                GOLDENHOOP_DESKTOP_ASSETS=os.environ['GH_DESKTOP_ASSETS'])
         if name == 'worker' and task_contract:
             process_env = dict(env, GOLDENHOOP_TRACE_EXECUTION_DISPATCH='1')
@@ -169,6 +170,8 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
         expected = {'commands', 'files', 'pause', 'network_isolation', 'artifacts'}
         if memory_enabled:
             expected.add('memory_snapshot')
+        if desktop_contract:
+            expected.add('warm_pool')
         if rootfs_contract:
             expected.add('rootfs_snapshot')
             expected.add('template_startup')
@@ -185,7 +188,8 @@ def suite(control, cli, native, boot, fixture, manager_recovery=False, memory_co
             return report
         if desktop_contract:
             from firecracker_desktop_contract import exercise
-            exercise(client, endpoint, token, cfg, complete, terminate, record, manager, report, sandboxes, memory_snapshots)
+            exercise(client, endpoint, token, cfg, complete, terminate, record, manager, report, sandboxes,
+                     memory_snapshots, timings=desktop_timings)
             report['result'] = 'passed'
             return report
         if memory_contract:

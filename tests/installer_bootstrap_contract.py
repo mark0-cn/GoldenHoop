@@ -65,13 +65,16 @@ def bucket_objects(store):
     return {element.text for element in document.iter() if element.tag.rsplit("}", 1)[-1] == "Key"}
 
 
-def workload(cli, live, check_restart, profile, image, *, pids, external_s3=None):
+def workload(cli, live, check_restart, profile, image, *, pids, external_s3=None, timings=None):
+    started = time.perf_counter()
     created = json.loads(cli("create", "--profile", profile, "--image", image, "--ttl", "1200",
                              "--memory-bytes", str(384 * 1024**2), "--cpu-millis", "250", "--pids", str(pids),
                              "--idempotency-key", str(uuid4())))
     sandbox = str(UUID(created["sandbox"]["id"]))
     witness = None
     try:
+        if timings is not None:
+            timings["target_create_ms"] = round((time.perf_counter() - started) * 1000, 3)
         witness = live(sandbox)
         with tempfile.TemporaryDirectory(prefix="gh-install-probe-") as temp:
             root = Path(temp)
@@ -79,8 +82,13 @@ def workload(cli, live, check_restart, profile, image, *, pids, external_s3=None
             content = f"install-proof:{sandbox}\n".encode()
             original.write_bytes(content)
             cli("file-put", sandbox, str(original), "proof.txt")
+            restart = time.perf_counter()
             check_restart()
+            command = time.perf_counter()
             assert cli("exec", sandbox, "--", "/bin/cat", "/workspace/proof.txt") == content
+            if timings is not None:
+                timings["target_reinstall_ms"] = round((command - restart) * 1000, 3)
+                timings["target_command_ms"] = round((time.perf_counter() - command) * 1000, 3)
             target = root / "received"
             cli("file-get", sandbox, "proof.txt", str(target))
             assert target.read_bytes() == content
@@ -98,9 +106,12 @@ def workload(cli, live, check_restart, profile, image, *, pids, external_s3=None
                     assert result["state"] == "deleted" and result["cleanup"] == "complete"
                 assert bucket_objects(external_s3) == before
     finally:
+        cleanup = time.perf_counter()
         cli("delete", sandbox)
     result = json.loads(cli("get", sandbox))
     assert (result["id"], result["state"], result["cleanup"]) == (sandbox, "terminated", "complete")
+    if timings is not None:
+        timings["target_cleanup_ms"] = round((time.perf_counter() - cleanup) * 1000, 3)
     return sandbox, witness
 
 
@@ -388,7 +399,7 @@ def wait_for_cri_collection(namespace, pod_uid):
     raise AssertionError("the original sandbox's CRI record was not collected")
 
 
-def cluster_workload(assets, ns, route, invoke_menu=menu, *, external_s3=None, observe_placement=None):
+def cluster_workload(assets, ns, route, invoke_menu=menu, *, external_s3=None, observe_placement=None, timings=None):
     state, installed = selected_state(ns)
     pid_limit = json.loads((state / "worker.json").read_bytes())["podPidLimit"]
     assert type(pid_limit) is int and 0 < pid_limit <= 2**32 - 1
@@ -442,7 +453,8 @@ def cluster_workload(assets, ns, route, invoke_menu=menu, *, external_s3=None, o
         assert later["public_workload_probe"]["pod_pid_limit"] == pid_limit
         assert {p.name: p.read_bytes() for p in state.glob("*.kubeconfig")} == credentials
 
-    sandbox, obj = workload(cli, live, restart, "kubernetes-gvisor", scope["agentImage"], pids=pid_limit, external_s3=external_s3)
+    sandbox, obj = workload(cli, live, restart, "kubernetes-gvisor", scope["agentImage"],
+                            pids=pid_limit, external_s3=external_s3, timings=timings)
     assert not json.loads(k("get", "pods", "-n", ns, "-l", obj["selector"], "-o", "json"))["items"]
     cri_states = wait_for_cri_collection(ns, obj["uid"])
     proof = {"installation": installed["installation_id"], "namespace_uid": installed["namespace_uid"],
@@ -533,7 +545,7 @@ def external_storage_contract(assets, route, namespace, resources):
     return proof
 
 
-def cluster_contract(assets):
+def cluster_contract(assets, *, timings=None):
     assert not ROOT.exists() and not Path(NODE_SOCKET).exists()
     assert "新建 K3s：确认后可自动补齐" in output("bash", assets / "goldenhoop-install.sh", "--check")
     assert not ROOT.exists()
@@ -557,7 +569,7 @@ def cluster_contract(assets):
             existing = cluster_workload(assets, second, reattach)
             external = external_storage_contract(assets, select, third, stores)
             from helm_failover import exercise
-            helm = exercise(assets, first)
+            helm = exercise(assets, first, timings=timings)
             placements = (managed, existing, external)
             assert len({item["installation"] for item in placements}) == len(placements)
             assert len({item["namespace_uid"] for item in placements}) == len(placements)
@@ -580,6 +592,7 @@ def main():
     os.umask(0o077)
     receipt = json.loads((args.assets / "GOLDENHOOP-DISTRIBUTION.json").read_bytes())
     assert receipt["source_commit"] == os.environ["GITHUB_SHA"]
+    timings = {}
     report = {"case": args.case, "source_commit": receipt["source_commit"], "result": "failed",
               "run_id": os.environ["GITHUB_RUN_ID"], "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
               "distribution_sha256": packet(args.assets, ["GOLDENHOOP-DISTRIBUTION.json"]),
@@ -591,11 +604,14 @@ def main():
             chart = f"goldenhoop-{receipt['version']}.tgz"
             report["chart_sha256"] = packet(args.assets, [chart])
             assert report["chart_sha256"] == receipt["files"][chart]
-            report.update(cluster_contract(args.assets))
+            report.update(cluster_contract(args.assets, timings=timings))
         report["result"] = "passed"
     finally:
         args.report.write_text(json.dumps(report, indent=2) + "\n")
         args.report.chmod(0o644)
+    if args.case == "cluster":
+        from acceptance_metrics import publish
+        publish("helm", [timings], args.report)
 
 
 if __name__ == "__main__":

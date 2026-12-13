@@ -79,6 +79,13 @@ pub(super) async fn metrics(State(app): State<AppState>) -> Result<impl IntoResp
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let mut body = String::new();
+    app.admission.metrics(&mut body);
+    app.event_streams.metrics(&mut body);
+    gauge(
+        &mut body,
+        "file_transfers_active",
+        super::file_stream::TRANSFER_SLOTS - app.transfers.available_permits(),
+    );
     for (name, value) in [
         ("worker_ready", i64::from(ready)),
         ("cleanup_unknown", cleanup.unknown),
@@ -233,6 +240,38 @@ fn write_histogram(body: &mut String, kind: &str, labels: &str, h: &Histogram) {
 }
 
 fn render_worker(body: &mut String, sample: Sample) {
+    gauge(
+        body,
+        "scheduler_pressure",
+        u8::from(sample.queues.values().any(|q| q.reduced)),
+    );
+    body.push_str("# TYPE goldenhoop_scheduler_inflight gauge\n");
+    body.push_str("# HELP goldenhoop_scheduler_queue_depth Buffered IDs waiting for a worker slot, excluding durable backlog.\n# TYPE goldenhoop_scheduler_queue_depth gauge\n# TYPE goldenhoop_scheduler_concurrency_limit gauge\n");
+    for (class, queue) in sample.queues {
+        if matches!(
+            class.as_str(),
+            "command" | "cleanup" | "lifecycle" | "inspection" | "artifact"
+        ) {
+            writeln!(
+                body,
+                "goldenhoop_scheduler_inflight{{class=\"{class}\"}} {}",
+                queue.active
+            )
+            .unwrap();
+            writeln!(
+                body,
+                "goldenhoop_scheduler_queue_depth{{class=\"{class}\"}} {}",
+                queue.depth
+            )
+            .unwrap();
+            writeln!(
+                body,
+                "goldenhoop_scheduler_concurrency_limit{{class=\"{class}\"}} {}",
+                queue.limit
+            )
+            .unwrap();
+        }
+    }
     if let Some((total, free, limit)) = sample.checkpoint_disk {
         gauge(body, "checkpoint_disk_bytes", total);
         gauge(body, "checkpoint_disk_available_bytes", free);
@@ -254,7 +293,14 @@ fn render_worker(body: &mut String, sample: Sample) {
     for (kind, histogram) in sample.histograms {
         if !matches!(
             kind.as_str(),
-            "s3_read" | "s3_write" | "s3_delete" | "s3_list" | "reconcile" | "placement"
+            "s3_read"
+                | "s3_write"
+                | "s3_delete"
+                | "s3_list"
+                | "reconcile"
+                | "placement"
+                | "create_dispatch"
+                | "command_dispatch"
         ) {
             continue;
         }

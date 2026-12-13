@@ -138,9 +138,15 @@ spec:
                   name: {{ $.Values.storageSecret | quote }}
                   key: {{ $key | lower | replace "_" "-" }}
             {{- end }}
+            {{- if .Values.observeNodes }}
+            - {name: GOLDENHOOP_NODE_OBSERVER_DIR, value: /observer}
+            {{- end }}
           volumeMounts:
             - {name: worker-config, mountPath: /private, readOnly: true}
             - {name: ownership, mountPath: /run/ownership}
+            {{- if .Values.observeNodes }}
+            - {name: observer, mountPath: /observer, readOnly: true}
+            {{- end }}
         - name: gateway
           image: {{ $proxy | quote }}
           command: ["haproxy", "-W", "-db", "-f", "/config/haproxy.cfg"]

@@ -180,6 +180,16 @@ pub(super) trait WorkerDriver: SandboxRuntime {
 
 #[async_trait]
 impl WorkerDriver for DockerDriver {
+    fn validate_warm_template(&self, request: &CreateSandbox) -> Result<(), ApiError> {
+        if request.resources.pids < 16 || request.resources.memory_bytes < 64 * 1024 * 1024 {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                "a Docker standby requires at least 64 MiB and 16 PIDs",
+            ));
+        }
+        Ok(())
+    }
+
     async fn profile_snapshot(&self) -> RuntimeProfile {
         DockerDriver::profile_snapshot(self).await
     }
@@ -257,6 +267,10 @@ impl WorkerDriver for goldenhoop_kubernetes::KubernetesFirecrackerDriver {
 #[cfg(target_os = "linux")]
 #[async_trait]
 impl WorkerDriver for goldenhoop_firecracker::lifecycle::FirecrackerDriver {
+    fn validate_warm_template(&self, request: &CreateSandbox) -> Result<(), ApiError> {
+        self.validate_desktop_standby(request)
+    }
+
     fn desktop_backend(&self) -> Option<&dyn DesktopBackend> {
         Some(self)
     }

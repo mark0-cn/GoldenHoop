@@ -1,11 +1,48 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
 import { Client, environment, ObservationError, UncertainRequest, WaitTimeout, Protocol } from "../dist/index.js";
 
 const box = "11111111-1111-4111-8111-111111111111";
 const eid = "22222222-2222-4222-8222-222222222222";
 const job = "33333333-3333-4333-8333-333333333333";
+
+test("workspace streaming verifies raw bytes and rejects a corrupt digest", async t => {
+  let file = Buffer.alloc(0);
+  const server = createServer(async (req, res) => {
+    assert.equal(req.headers.authorization, "Bearer test-key");
+    const url = new URL(req.url, "http://localhost");
+    assert.equal(url.pathname, "/prefix/v1/sandboxes/" + box + "/files/content");
+    if (req.method === "PUT") {
+      assert.equal(req.headers["content-type"], "application/octet-stream");
+      const parts = [];
+      for await (const chunk of req) parts.push(chunk);
+      file = Buffer.concat(parts);
+      res.statusCode = 204;
+    }
+    const digest = createHash("sha256").update(file).digest("hex");
+    res.setHeader("x-content-sha256", url.searchParams.get("path") === "bad" ? "0".repeat(64) : digest);
+    if (req.method === "GET") {
+      res.setHeader("content-length", file.length);
+      res.setHeader("content-type", "application/octet-stream");
+      res.end(file);
+    } else res.end();
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const client = new Client("http://127.0.0.1:" + server.address().port + "/prefix/", "test-key");
+  const parts = [Buffer.from([0, 255]), Buffer.alloc(1048576, 31)];
+  await client.uploadFile(box, "a file", parts);
+  assert.deepEqual(file, Buffer.concat(parts));
+  async function read(path) {
+    const received = [];
+    for await (const chunk of client.downloadFile(box, path)) received.push(chunk);
+    return Buffer.concat(received);
+  }
+  assert.deepEqual(await read("a file"), file);
+  await assert.rejects(read("bad"), /digest mismatch/);
+});
 
 async function fixture(t, handle) {
   const server = createServer(async (req,res) => {
@@ -132,6 +169,31 @@ test("a mismatched event cursor identifies the interrupted execution", async t =
     res.end("id: "+eid+":2\nevent: execution\ndata: "+JSON.stringify({execution_id:eid,sequence:1})+"\n\n");
   });
   await assert.rejects(client.observe(box,eid), error => error instanceof ObservationError && error.executionId === eid);
+});
+
+test("a warm desktop replays its original VM and refuses mismatched settings before claiming", async t => {
+  const image = "sha256:" + "a".repeat(64);
+  const template = {profile:"local-firecracker",image,required_capabilities:["memory_snapshot"],
+    resources:{cpu_millis:1000,memory_bytes:536870912,pids:256}};
+  const operation = {id:job,resource_id:box,state:"succeeded"};
+  const sandbox = {...template,id:box,created_at:"2026-01-01T00:00:00Z",expires_at:"2026-01-01T00:20:00Z"};
+  const claims = [];
+  const client = await fixture(t,(path,body,req) => {
+    if (path === "desktop/defaults.json") return {image};
+    if (path === "v1/sandbox-pools/"+eid) return {id:eid,spec:{template}};
+    if (path === "v1/sandbox-pools/"+eid+"/claims") {
+      claims.push(req.headers["idempotency-key"]);
+      assert.equal(body,null);
+      return {pool_id:eid,claimed_at:"2026-01-01T00:04:00Z",allocation:{operation,sandbox}};
+    }
+    if (path === "v1/operations/"+job) return operation;
+    assert.equal(path,"v1/workspaces/"+box+"/desktop-state");
+    return {workspace_id:box,sandbox_id:box,generation:1,phase:"hibernated"};
+  });
+  const desktop = await client.createDesktop("one",{poolId:eid});
+  assert.equal(desktop.state.workspace_id,box);
+  await assert.rejects(client.createDesktop("two",{poolId:eid,size:"1280x720"}),/default display/);
+  assert.deepEqual(claims,["one"]);
 });
 
 test("desktop policy leaves time for snapshot admission", async t => {

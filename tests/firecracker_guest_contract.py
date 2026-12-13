@@ -379,6 +379,7 @@ def main():
     if args.managed_restore_cut_contract:
         sources += [root/'tests/firecracker_driver_contract.py',root/'tests/firecracker_manager_fixture.py',root/'tests/firecracker_restore_cut_contract.py',root/'.github/actions/ci-firecracker/action.yml']
     sources += sorted((root / 'images/microvm').glob('*.json'))
+    desktop_timings = []
     report = {
         'suite': 'actual jailed Firecracker guest bootstrap',
         'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -598,7 +599,8 @@ def main():
                 public = public_suite(*tools, binary, boot, fixture, manager_recovery=args.manager_recovery_contract,
                                       memory_contract=args.memory_public_contract, rootfs_contract=args.rootfs_public_contract,
                                       inspector_image=args.builder_image, inspector_owner=args.builder_owner,
-                                      task_contract=args.agent_task_contract, desktop_contract=args.desktop_contract)
+                                      task_contract=args.agent_task_contract, desktop_contract=args.desktop_contract,
+                                      desktop_timings=desktop_timings)
             report['public'] = public
             guest_collected = public['cleanup'] == 'complete'
             report['cases'] += ['public:' + case for case in public['cases']]
@@ -704,6 +706,9 @@ def main():
             report['result'] = 'failed'
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8', newline='\n')
+    if args.desktop_contract and report['result'] == 'passed':
+        from acceptance_metrics import publish
+        publish('desktop', desktop_timings, args.output)
     print(json.dumps({key: report[key] for key in ['result', 'cleanup', 'guest_started', 'runtime_capabilities_verified']}))
     return 0 if report['result'] == 'passed' else 1
 

@@ -1,10 +1,11 @@
 """Metadata for one generation of a workspace desktop."""
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Literal, TypedDict
 
 import httpx
 
-from ._protocol import CreateSandbox, ProtocolError, identity
+from ._protocol import CreateSandbox, Json, ProtocolError, identity
 from . import protocol as wire
 
 
@@ -28,6 +29,28 @@ def sandbox_request(defaults: object, size: str = "1024x768", idle_seconds: int 
     return CreateSandbox("local-firecracker", image, ttl_seconds=wire.DESKTOP_TTL_SECONDS, metadata=metadata,
                          resources={"cpu_millis": 1000, "memory_bytes": 536870912, "pids": 256},
                          required_capabilities=["commands", "files", "memory_snapshot", "network_isolation"])
+
+
+def check_standby(pool: Json, request: CreateSandbox) -> None:
+    """Reject an incompatible pool before transferring a private sandbox."""
+    template = pool["spec"]["template"]
+    if (request.metadata or template.get("profile") != request.profile or template.get("image") != request.image
+            or template.get("resources") != request.resources
+            or "memory_snapshot" not in template.get("required_capabilities", [])):
+        raise ProtocolError("expected a default desktop pool for the installed image")
+
+
+def standby_seconds(claim: Json, request: CreateSandbox) -> int:
+    """Derive a replay-stable timeout from the original claim, never the local clock."""
+    sandbox = claim["allocation"]["sandbox"]
+    expiry = datetime.fromisoformat(sandbox["expires_at"])
+    taken = datetime.fromisoformat(claim["claimed_at"])
+    remaining = int(expiry.timestamp()) - int(taken.timestamp())
+    if (sandbox.get("profile") != request.profile or sandbox.get("image") != request.image
+            or sandbox.get("resources") != request.resources
+            or remaining < 2 * wire.DESKTOP_SNAPSHOT_RESERVE_SECONDS):
+        raise ProtocolError("desktop standby claim differs from the expected template")
+    return min(wire.DESKTOP_SERVICE_SECONDS, remaining - wire.DESKTOP_SNAPSHOT_RESERVE_SECONDS)
 
 
 class WorkspaceDesktop(TypedDict):

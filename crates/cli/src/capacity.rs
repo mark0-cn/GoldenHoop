@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::process::Command as Kubectl;
 
 const LABEL: &str = "goldenhoop.dev.node-restriction.kubernetes.io/capacity";
+const NUMA: &str = "goldenhoop.dev.node-restriction.kubernetes.io/numa";
 
 #[derive(clap::Args)]
 pub(super) struct Options {
@@ -28,6 +29,15 @@ pub(super) struct Options {
     /// Memory headroom kept free on every selected node, in MiB.
     #[arg(long, default_value_t = 0)]
     reserve_memory_mib: u32,
+    /// Also limit projected slots by the node's unrequested ephemeral storage.
+    #[arg(long, default_value_t = 0)]
+    ephemeral_mib: u32,
+    /// Prefer fresh cache hits on the selected nodes (at most 32 pinned images each).
+    #[arg(long)]
+    image_cache: bool,
+    /// Read NodeResourceTopology and publish a soft single-zone fit hint.
+    #[arg(long)]
+    numa: bool,
 }
 
 fn quantity(value: &Value) -> Option<f64> {
@@ -58,6 +68,7 @@ fn quantity(value: &Value) -> Option<f64> {
 struct Resources {
     cpu: f64,
     memory: f64,
+    ephemeral: f64,
 }
 
 impl Resources {
@@ -66,17 +77,20 @@ impl Resources {
         Some(Self {
             cpu: parse(&request["cpu"])?,
             memory: parse(&request["memory"])?,
+            ephemeral: parse(&request["ephemeral-storage"])?,
         })
     }
 
     fn add(&mut self, other: Self) {
         self.cpu += other.cpu;
         self.memory += other.memory;
+        self.ephemeral += other.ephemeral;
     }
 
     fn max(&mut self, other: Self) {
         self.cpu = self.cpu.max(other.cpu);
         self.memory = self.memory.max(other.memory);
+        self.ephemeral = self.ephemeral.max(other.ephemeral);
     }
 }
 
@@ -161,9 +175,14 @@ fn grade(
     let ram_in_use = quantity(&metrics["usage"]["memory"])?.max(requested.memory);
     let free_cpu = (cpu - cpu_in_use - f64::from(options.reserve_cpu_millis) / 1000.0).max(0.0);
     let free_ram = (ram - ram_in_use - f64::from(options.reserve_memory_mib) * 1048576.0).max(0.0);
-    let slots = ((free_cpu * 1000.0 / f64::from(options.cpu_millis))
+    let mut slots = ((free_cpu * 1000.0 / f64::from(options.cpu_millis))
         .min(free_ram / 1048576.0 / f64::from(options.memory_mib)))
     .floor() as u64;
+    if options.ephemeral_mib > 0 {
+        let disk = quantity(&status["allocatable"]["ephemeral-storage"])?;
+        let available = (disk - requested.ephemeral).max(0.0);
+        slots = slots.min((available / (f64::from(options.ephemeral_mib) * 1048576.0)) as u64);
+    }
     let spare = (free_cpu / cpu).min(free_ram / ram);
     let tier = if slots == 0 {
         "full"
@@ -175,6 +194,72 @@ fn grade(
         "low"
     };
     Some((tier, slots))
+}
+
+fn cache_updates(node: &Value, until: i64) -> Vec<String> {
+    let mut cached = std::collections::BTreeSet::new();
+    if until > 0 {
+        for image in node["status"]["images"].as_array().into_iter().flatten() {
+            let Some(key) = image["names"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .find_map(placement::image_cache_key)
+            else {
+                continue;
+            };
+            cached.insert(key);
+            if cached.len() == 32 {
+                break;
+            }
+        }
+    }
+    let mut changes: Vec<_> = cached.iter().map(|key| format!("{key}={until}")).collect();
+    for key in node["metadata"]["labels"]
+        .as_object()
+        .into_iter()
+        .flat_map(|map| map.keys())
+    {
+        if key
+            .strip_prefix(placement::CACHE_PREFIX)
+            .is_some_and(|hash| hash.len() == 56 && hash.bytes().all(|v| v.is_ascii_hexdigit()))
+            && !cached.contains(key)
+        {
+            changes.push(format!("{key}-"));
+        }
+    }
+    changes
+}
+
+// Keep CPU and memory paired. Independently maximizing them across zones
+// would advertise a combination that no one NUMA node can actually serve.
+fn numa_hint(topology: &Value, options: &Options, now: i64) -> Option<(u64, u64, i64)> {
+    let updated = topology["metadata"]["managedFields"]
+        .as_array()?
+        .iter()
+        .filter(|field| !field["fieldsV1"]["f:zones"].is_null())
+        .filter_map(|field| chrono::DateTime::parse_from_rfc3339(field["time"].as_str()?).ok())
+        .map(|time| time.timestamp())
+        .max()?;
+    if !(-10..=120).contains(&now.saturating_sub(updated)) {
+        return None;
+    }
+    topology["zones"]
+        .as_array()?
+        .iter()
+        .filter(|zone| zone["type"] == "Node")
+        .filter_map(|zone| {
+            let resources = zone["resources"].as_array()?;
+            let available =
+                |name: &str| quantity(&resources.iter().find(|r| r["name"] == name)?["available"]);
+            let cpu = (available("cpu")? * 1000.0) as u64;
+            let memory = (available("memory")? / 1048576.0) as u64;
+            Some((cpu, memory, updated.saturating_add(120)))
+        })
+        .max_by_key(|&(cpu, memory, _)| {
+            (cpu / u64::from(options.cpu_millis)).min(memory / u64::from(options.memory_mib))
+        })
 }
 
 fn read(context: &str, args: &[&str]) -> CliResult<Value> {
@@ -222,6 +307,30 @@ fn sample(options: &Options) -> CliResult<u8> {
         &["get", "pods", "--all-namespaces", "-o", "json"],
     )?;
     let requested = reservations(&pods)?;
+    let topologies = if options.numa {
+        read(
+            &options.context,
+            &[
+                "get",
+                "noderesourcetopologies.topology.node.k8s.io",
+                "--show-managed-fields=true",
+                "-o",
+                "json",
+            ],
+        )?
+    } else {
+        Value::Null
+    };
+    let topology_by_name: std::collections::HashMap<_, _> = topologies["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some((entry["metadata"]["name"].as_str()?, entry)))
+        .collect();
+    let metrics_by_name: std::collections::HashMap<_, _> = metrics
+        .iter()
+        .filter_map(|entry| Some((entry["metadata"]["name"].as_str()?, entry)))
+        .collect();
     let mut total = 0;
     let mut items = vec![];
     let mut conflicted = Vec::new();
@@ -229,10 +338,10 @@ fn sample(options: &Options) -> CliResult<u8> {
         let name = node["metadata"]["name"]
             .as_str()
             .ok_or("missing node name")?;
-        let observation = metrics
-            .iter()
-            .find(|m| m["metadata"]["name"] == name)
-            .unwrap_or(&Value::Null);
+        let observation = metrics_by_name.get(name).copied().unwrap_or(&Value::Null);
+        let numa = topology_by_name
+            .get(name)
+            .and_then(|t| numa_hint(t, options, chrono::Utc::now().timestamp()));
         let used = requested.get(name).copied().unwrap_or_default();
         let estimate = grade(node, observation, options, used);
         let (tier, slots) = estimate.unwrap_or(("unknown", 0));
@@ -269,6 +378,18 @@ fn sample(options: &Options) -> CliResult<u8> {
             let version = node["metadata"]["resourceVersion"]
                 .as_str()
                 .ok_or("missing node revision")?;
+            let mut hints = Vec::new();
+            if options.image_cache {
+                hints.extend(cache_updates(node, until));
+            }
+            if options.numa {
+                let (cpu, memory, expires) = numa.unwrap_or_default();
+                hints.extend([
+                    format!("{NUMA}-cpu={cpu}"),
+                    format!("{NUMA}-memory={memory}"),
+                    format!("{NUMA}-until={}", expires.min(until)),
+                ]);
+            }
             let result = Kubectl::new("kubectl")
                 .args([
                     "--request-timeout=15s",
@@ -285,13 +406,18 @@ fn sample(options: &Options) -> CliResult<u8> {
                     "--resource-version",
                     version,
                 ])
+                .args(hints)
                 .stdout(std::process::Stdio::null())
                 .status()?;
             if !result.success() {
                 conflicted.push(name);
             }
         }
-        items.push(json!({"node":name,"tier":tier,"slots":estimate.map(|e|e.1)}));
+        let mut item = json!({"node":name,"tier":tier,"slots":estimate.map(|e|e.1)});
+        if options.numa {
+            item["numa_cpu_memory_expiry"] = json!(numa);
+        }
+        items.push(item);
     }
     if !conflicted.is_empty() {
         return Err(format!(
@@ -312,7 +438,7 @@ mod tests {
     use super::*;
     #[test]
     fn capacity_accounts_for_pressure_and_missing_observations() {
-        let options = Options {
+        let mut options = Options {
             context: "test".into(),
             selector: "pool=a".into(),
             cpu_millis: 500,
@@ -321,6 +447,9 @@ mod tests {
             watch_seconds: None,
             reserve_cpu_millis: 0,
             reserve_memory_mib: 0,
+            ephemeral_mib: 0,
+            image_cache: false,
+            numa: false,
         };
         let mut node = json!({"status":{"conditions":[{"type":"Ready","status":"True"},
             {"type":"DiskPressure","status":"False"},{"type":"MemoryPressure","status":"False"},
@@ -342,6 +471,35 @@ mod tests {
             "overhead":{"cpu":"100m"}}}]});
         let reserved = reservations(&pods).unwrap()["n"];
         assert_eq!(grade(&node, &metrics, &options, reserved), Some(("low", 1)));
+        options.ephemeral_mib = 512;
+        assert_eq!(grade(&node, &metrics, &options, reserved), None);
+        node["status"]["allocatable"]["ephemeral-storage"] = json!("1024Mi");
+        assert_eq!(
+            grade(&node, &metrics, &options, Resources::default()),
+            Some(("high", 2))
+        );
+        let topology = json!({
+            "metadata":{"managedFields":[{"fieldsV1":{"f:zones":{}}, "time":"2025-01-01T00:00:00Z"}]},
+            "zones":[
+                {"type":"Node","resources":[{"name":"cpu","available":"5"},{"name":"memory","available":"512Mi"}]},
+                {"type":"Node","resources":[{"name":"cpu","available":"2"},{"name":"memory","available":"4Gi"}]}
+            ]
+        });
+        assert_eq!(
+            numa_hint(&topology, &options, 1735689600),
+            Some((2000, 4096, 1735689720))
+        );
+        assert_eq!(numa_hint(&topology, &options, 1735689721), None);
+        let image = format!("repo/img@sha256:{}", "cd".repeat(32));
+        let old = format!("{}{}", placement::CACHE_PREFIX, "ab".repeat(28));
+        node["metadata"]["labels"] = json!({ (old.clone()):"1", "example.com/unrelated":"yes" });
+        node["status"]["images"] = json!([{"names":["repo/img:latest",image]}]);
+        let key = placement::image_cache_key(&image).unwrap();
+        assert_eq!(
+            cache_updates(&node, 42),
+            vec![format!("{key}=42"), format!("{old}-")]
+        );
+        assert_eq!(cache_updates(&node, 0), vec![format!("{old}-")]);
         node["status"]["conditions"][1]["status"] = json!("True");
         assert_eq!(
             grade(&node, &metrics, &options, Resources::default()),

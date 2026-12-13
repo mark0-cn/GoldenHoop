@@ -532,6 +532,66 @@
           "expr": "goldenhoop_nodes_memory_utilization_ratio"
         }
       ]
+    },
+    {
+      "id": 16,
+      "title": "API admission and waiting requests",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 56},
+      "targets": [
+        {"refId": "A", "legendFormat": "Active · {{instance}}", "expr": "goldenhoop_api_inflight"},
+        {"refId": "B", "legendFormat": "Queued · {{instance}}", "expr": "goldenhoop_api_queued"},
+        {"refId": "C", "legendFormat": "Capacity · {{instance}}", "expr": "goldenhoop_api_concurrency_limit"},
+        {"refId": "D", "legendFormat": "Reserved for cleanup in use · {{instance}}", "expr": "goldenhoop_api_cleanup_inflight"}
+      ]
+    },
+    {
+      "id": 17,
+      "title": "Worker tasks and dispatch limits",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 64},
+      "targets": [
+        {"refId": "A", "legendFormat": "{{class}} active · {{instance}}", "expr": "goldenhoop_scheduler_inflight"},
+        {"refId": "B", "legendFormat": "{{class}} buffered · {{instance}}", "expr": "goldenhoop_scheduler_queue_depth"},
+        {"refId": "C", "legendFormat": "{{class}} limit · {{instance}}", "expr": "goldenhoop_scheduler_concurrency_limit"}
+      ]
+    },
+    {
+      "id": 18,
+      "title": "Admission failures in the last five minutes",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 64},
+      "targets": [
+        {"refId": "A", "legendFormat": "All rejections · {{instance}}", "expr": "increase(goldenhoop_api_rejected_total[5m])"},
+        {"refId": "B", "legendFormat": "Queue timeout · {{instance}}", "expr": "increase(goldenhoop_api_queue_timeouts_total[5m])"},
+        {"refId": "C", "legendFormat": "Body timeout · {{instance}}", "expr": "increase(goldenhoop_api_body_timeouts_total[5m])"}
+      ]
+    },
+    {
+      "id": 19,
+      "title": "Event subscribers and binary file transfers",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 72},
+      "targets": [
+        {"refId": "A", "legendFormat": "Open event streams · {{instance}}", "expr": "goldenhoop_execution_stream_connections"},
+        {"refId": "B", "legendFormat": "Distinct executions · {{instance}}", "expr": "goldenhoop_execution_stream_executions"},
+        {"refId": "C", "legendFormat": "Binary transfers · {{instance}}", "expr": "goldenhoop_file_transfers_active"}
+      ]
+    },
+    {
+      "id": 20,
+      "title": "Event reads per second",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 72},
+      "targets": [
+        {"refId": "A", "legendFormat": "Shared page hits · {{instance}}", "expr": "rate(goldenhoop_execution_stream_cache_hits_total[5m])"},
+        {"refId": "B", "legendFormat": "Store refreshes · {{instance}}", "expr": "rate(goldenhoop_execution_stream_refreshes_total[5m])"}
+      ]
     }
   ]
 }

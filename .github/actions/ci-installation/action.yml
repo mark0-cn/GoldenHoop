@@ -16,6 +16,12 @@ inputs:
   manual-profile:
     description: Optional scenario to replay after the manual measurement
     default: 'off'
+  manual-matrix:
+    description: Measure dispatch, transfers and warm claims on the manual benchmark fixture
+    default: 'false'
+  manual-soak-seconds:
+    description: Duration of the optional sustained lifecycle loop
+    default: '0'
 runs:
   using: composite
   steps:
@@ -410,8 +416,15 @@ runs:
       env:
         MODE: ${{ inputs.manual-mode }}
         PROFILE: ${{ inputs.manual-profile }}
+        MATRIX: ${{ inputs.manual-matrix }}
+        SOAK_SECONDS: ${{ inputs.manual-soak-seconds }}
       run: |
         set -euo pipefail
+        [[ "$SOAK_SECONDS" =~ ^[0-9]{1,4}$ ]] && (( 10#$SOAK_SECONDS <= 3600 )) || exit 2
+        matrix_args=()
+        if [[ "$MATRIX" == true || "$SOAK_SECONDS" != 0 ]]; then
+          matrix_args=(--matrix-seconds "$SOAK_SECONDS")
+        fi
         if [[ "$PROFILE" != off ]] && ! perf version >/dev/null 2>&1; then
           # Measurement must still run on hosts without matching kernel tools.
           sudo -n timeout 120 apt-get install -y --no-install-recommends "linux-tools-$(uname -r)" ||
@@ -433,6 +446,7 @@ runs:
           --source-commit "$GITHUB_SHA" --image "$GH_HOST_IMAGE" --owner "$GH_HOST_OWNER" \
           --runsc-bin "$GH_HOST_SCRATCH/runsc-release/runsc" --manual-mode "$MODE" --manual-profile "$PROFILE" \
           --manual-output "$PWD/evidence/manual-benchmark" --output "$PWD/evidence/single-host-install.json" \
+          "${matrix_args[@]}" \
           --runner-image "${ImageOS:-}" --runner-image-version "${ImageVersion:-}"
     - name: Require actual installation, authentication, recovery and collection
       if: ${{ inputs.variant == 'single-host-install-installed' && inputs.manual-mode == '' && !fromJSON(inputs.params).published_upgrade && (!fromJSON(inputs.params).installed_upgrade || fromJSON(inputs.params).release_acceptance)

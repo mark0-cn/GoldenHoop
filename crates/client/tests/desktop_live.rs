@@ -19,6 +19,7 @@ struct Call {
     generation: NonZeroU64,
     sandbox: Uuid,
     key: Option<String>,
+    pool: Option<Uuid>,
     text: Option<String>,
     point: Option<[u16; 2]>,
 }
@@ -37,6 +38,12 @@ async fn private_call() {
     let key = call.key.as_deref().unwrap_or("");
     let result = match call.action.as_str() {
         "create" => json!(client.create_workspace_desktop(key).await.unwrap()),
+        "claim" => json!(
+            client
+                .claim_workspace_desktop(call.pool.unwrap(), key)
+                .await
+                .unwrap()
+        ),
         "start" => json!(
             client
                 .start_desktop_service(call.sandbox, 1140, key)

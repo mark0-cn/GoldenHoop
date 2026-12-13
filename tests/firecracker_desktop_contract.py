@@ -193,7 +193,7 @@ def failure_cleanup(client, workspace, endpoint, token, database, root, sandboxe
 
 
 def exercise(client, endpoint, token, cfg, complete, terminate, record, manager, report, sandboxes, snapshots,
-             *, database=None, installed_sdk=False):
+             *, database=None, installed_sdk=False, timings=None):
     db = (database if database is not None else Path(cfg['data_root']).parent/'public.db').as_uri() + '?mode=ro'
     observed = report['observations']['desktop'] = {}
     probe_dir = Path(cfg['data_root']) / 'memory-probes'
@@ -238,10 +238,30 @@ def exercise(client, endpoint, token, cfg, complete, terminate, record, manager,
         sandboxes.append(source)
         assert state['sandbox_id'] == source and state['generation'] == 1 and state['phase'] == 'active', state
     else:
-        created = client.create(request,key)
-        source = created['sandbox']['id']
-        sandboxes.append(source)
-        complete(created['operation'])
+        before = {item['id'] for item in client.list()['items']}
+        pool = client.create_pool({'template':request, 'idle_replicas':1, 'min_remaining_seconds':600},
+                                  'fresh-desktop-'+key)
+        try:
+            until = time.monotonic() + 120
+            while not client.pool(pool['id'])['ready']:
+                if time.monotonic() >= until:
+                    raise TimeoutError(f"desktop standby was not ready: {client.pool(pool['id'])}")
+                time.sleep(.25)
+            assert {item['id'] for item in client.list()['items']} == before
+            started = time.monotonic()
+            claim = client.claim_pool(pool['id'],key)
+            source = claim['allocation']['sandbox']['id']
+            sandboxes.append(source)
+            observed['warm_claim_seconds'] = time.monotonic() - started
+            observed['warm_pool'] = pool['id']
+        finally:
+            client.retire_pool(pool['id'],'stop-fresh-'+key)
+        replay = client.claim_pool(pool['id'],key)
+        assert replay['allocation']['sandbox']['id'] == source and source not in before
+        assert replay['claimed_at'] == claim['claimed_at']
+        assert replay['allocation']['sandbox']['expires_at'] == claim['allocation']['sandbox']['expires_at']
+        complete(claim['allocation']['operation'])
+        report['cases'].append('private_fresh_desktop_claim_replays_original_vm_and_deadline')
     observed['source'] = source
 
     def rust_call(action, b, **args):
@@ -280,6 +300,10 @@ def exercise(client, endpoint, token, cfg, complete, terminate, record, manager,
     enroll = client.enroll_workspace_desktop(source)
     bound = client.workspace_desktop(source)
     assert rust_call('enroll',initial) == enroll == bound and bound['generation'] == 1 and bound['sandbox_id'] == source
+    if not installed_sdk:
+        state = client.create_workspace_desktop(key, pool_id=pool['id'])
+        assert state['phase'] == 'active' and state['sandbox_id'] == source
+        assert rust_call('claim', initial, pool=pool['id'], key=key) == state
     current_gui, current_job = gui, job
     cycles = observed['generations'] = []
     target = source
@@ -382,13 +406,14 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
                 mark('attach_start')
                 trace['attach'] = drive('open', url=url)
                 mark('attach_connected')
+                # Observe the first rendered frame before any guest-side RPC.
+                mark('first_screen_start')
+                trace['before_input'] = screenshot(drive, f'g{generation}-before', screenshots)
+                mark('first_screen_verified')
                 mark('observe_start')
                 before_reconnect = desktop(sid, 'observe')
                 mark('observe_end')
                 assert window(before_reconnect, text) == original_window and before_reconnect['title'] == before['title']
-                mark('first_screen_start')
-                trace['before_input'] = screenshot(drive, f'g{generation}-before', screenshots)
-                mark('first_screen_verified')
                 (x,y,w,h), prior_pointer = geometry(sid, original_window[2])
                 candidates = [(x+w//3,y+h//2), (x+2*w//3,y+2*h//3)]
                 # Revisit the same browser coordinates after the SDK moved the X
@@ -402,7 +427,11 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
                     assert max(abs(a-b) for a,b in zip(point,prior_pointer)) > 5, (point,prior_pointer)
                 trace['guest_pointer_before'] = prior_pointer
                 suffix = '-g'+str(generation)+'-'+uuid.uuid4().hex[:10]
+                input_at = time.perf_counter()
                 trace['input'] = drive('input', point=point, text=suffix)
+                trace['after_input'] = screenshot(drive, f'g{generation}-after', screenshots,
+                                                  different_from=trace['before_input']['png_sha256'])
+                assert trace['after_input']['png_sha256'] != trace['before_input']['png_sha256']
                 text += suffix
                 deadline = time.monotonic()+10
                 while True:
@@ -411,13 +440,15 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
                         break
                     assert time.monotonic()<deadline, 'browser keyboard edit not observed by guest AT-SPI'
                     time.sleep(.1)
+                confirmed_ms = round(1000 * (time.perf_counter() - input_at), 3)
                 assert window(edited,text) == original_window
                 _, new_pointer = geometry(sid, original_window[2])
                 trace.update(guest_pointer=new_pointer, window=edited)
                 assert max(abs(a-b) for a,b in zip(point,new_pointer)) <= 2, (point,new_pointer)
-                trace['after_input'] = screenshot(drive, f'g{generation}-after', screenshots,
-                                                  different_from=trace['before_input']['png_sha256'])
-                assert trace['after_input']['png_sha256'] != trace['before_input']['png_sha256']
+                if timings is not None:
+                    timing = drive('measure')
+                    timing['input_to_guest_ms'] = confirmed_ms
+                    timings.append(timing)
                 if generation < 3:
                     # Exercise each SDK's native guest actions independently of the browser input.
                     # Verify effects with a real X11 window, a PNG and the original live GTK buffer.
@@ -471,11 +502,14 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
                 active_vms = {s['id'] for s in client.list()['items']}
                 original_vm = record(sid)
                 assert original_vm['phase'] == 'running' and original_vm['process'] and original_vm['supervisor']
+                started = time.perf_counter()
                 trace['hibernate_calls'] = simultaneous('hibernate', bound, receipts)
                 for s in trace['hibernate_calls'].values():
                     assert s['generation'] == generation and s['phase'] in ('hibernating','hibernated'), s
                 trace['socket_closed_by_hibernation'] = drive('disconnected')
                 trace['hibernated'], captured_row = state('hibernated', generation, receipts)
+                if timings is not None:
+                    timing['hibernate_ms'] = round((time.perf_counter() - started) * 1000, 3)
                 same = client.hibernate_workspace(source,generation)
                 assert same == trace['hibernated']
                 snap = client.list_snapshots(sid)['items']
@@ -505,10 +539,13 @@ print(json.dumps([fields,[int(re.search(r'^'+k+r'=(\\d+)',pointer,re.M)[1]) for 
                     assert restarted["installation_id"] == prior
                     assert client.workspace_desktop_state(source) == trace["hibernated"]
                     trace["installed_service_rejoined"] = True
+                started = time.perf_counter()
                 trace['resume_calls'] = simultaneous('resume', bound, receipts)
                 for s in trace['resume_calls'].values():
                     assert (s['generation'], s['phase']) in ((generation, 'resuming'), (generation+1, 'active')), s
                 resumed_state, terminal = state('active', generation+1, receipts, capture=snapshot)
+                if timings is not None:
+                    timing['resume_ms'] = round((time.perf_counter() - started) * 1000, 3)
                 trace['resumed'] = resumed_state
                 assert client.resume_workspace(source,generation) == resumed_state
                 stale = httpx.post(f'{endpoint}/v1/workspaces/{source}/desktop/{generation}/tickets',

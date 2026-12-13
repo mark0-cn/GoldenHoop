@@ -4,7 +4,10 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, OpenOptionsExt},
+    },
     path::Path,
 };
 
@@ -118,10 +121,38 @@ pub(crate) fn copy_to(
     copy_checked(input, output, Some(expected_sha), expected_size, || Ok(())).map(|(file, _)| file)
 }
 
-/// A frozen producer may compute the source digest in its single copy pass.
-/// Restore instead supplies the independently pinned digest. Both modes read
-/// back the exact independent output. The caller owns output publication and
-/// collection, including on guard failure.
+/// Clone data extents into a new inode when the local filesystem supports
+/// copy-on-write. Never share an inode, path, file permissions or write handle.
+fn clone_extents(input: &File, output: &File) -> io::Result<bool> {
+    let source = input.metadata()?;
+    let target = output.metadata()?;
+    if source.dev() != target.dev() {
+        return Ok(false);
+    }
+    if source.ino() == target.ino() || !source.is_file() || !target.is_file() || target.len() != 0 {
+        return Err(invalid(
+            "extent clone requires distinct files and an empty destination",
+        ));
+    }
+    // SAFETY: FICLONE takes an integer source fd, not a pointer. Both files
+    // are borrowed for the duration of this synchronous descriptor-only call.
+    if unsafe { libc::ioctl(output.as_raw_fd(), libc::FICLONE, input.as_raw_fd()) } == 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    if matches!(
+        error.raw_os_error(),
+        Some(libc::EXDEV | libc::ENOTTY | libc::EOPNOTSUPP | libc::ENOSYS | libc::EINVAL)
+    ) && output.metadata()?.len() == 0
+    {
+        return Ok(false);
+    }
+    Err(error)
+}
+
+/// A frozen producer hashes its source. Restore supplies an independently
+/// pinned digest. Both modes read back and verify the exact independent
+/// output. The caller owns publication and collection on all failure paths.
 pub(crate) fn copy_checked(
     mut input: File,
     mut output: File,
@@ -135,6 +166,24 @@ pub(crate) fn copy_checked(
     }
     input.rewind()?;
     output.rewind()?;
+    if expected_size >= WINDOW && clone_extents(&input, &output)? {
+        guard()?;
+        output.sync_all()?;
+        // A successful whole-file clone snapshots the source atomically. For
+        // pinned images verify those bytes directly on the new inode. When
+        // capturing a frozen producer, still compare two independent reads.
+        let (sha, _) = digest_exact_guarded(output.try_clone()?, expected_size, &mut guard)?;
+        let matches = match expected_sha {
+            Some(expected) => sha == expected,
+            None => digest_exact_guarded(input, expected_size, &mut guard)?.0 == sha,
+        };
+        if !matches {
+            return Err(invalid("cloned artifact digest mismatch"));
+        }
+        guard()?;
+        output.rewind()?;
+        return Ok((output, sha));
+    }
     advise(&input, 0, 0, libc::POSIX_FADV_RANDOM)?;
     let mut hash = Sha256::new();
     let mut count = 0u64;
@@ -194,7 +243,72 @@ pub(crate) fn copy_checked(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn clone_or_stream_keeps_distinct_inodes_and_obeys_source_and_cancellation_fences() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("frozen");
+        let output = root.path().join("captured");
+        let body = vec![0x27u8; 2 * WINDOW as usize];
+        std::fs::write(&source, &body).unwrap();
+        let create = || {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&output)
+                .unwrap()
+        };
+        let (mut captured, hash) = copy_checked(
+            File::open(&source).unwrap(),
+            create(),
+            None,
+            body.len() as u64,
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(hash, format!("{:x}", Sha256::digest(&body)));
+        assert_ne!(
+            captured.metadata().unwrap().ino(),
+            source.metadata().unwrap().ino()
+        );
+        assert_eq!(captured.stream_position().unwrap(), 0);
+        std::fs::write(&source, b"subsequent write").unwrap();
+        assert_eq!(digest(captured).unwrap(), (hash.clone(), body.len() as u64));
+        let mut checks = 0;
+        let mut stopped = || {
+            checks += 1;
+            if checks > 1 {
+                Err(io::Error::other("capture cancelled"))
+            } else {
+                Ok(())
+            }
+        };
+        let mut target = tempfile::tempfile_in(root.path()).unwrap();
+        assert!(
+            copy_checked(
+                File::open(&output).unwrap(),
+                target.try_clone().unwrap(),
+                Some(&hash),
+                body.len() as u64,
+                &mut stopped,
+            )
+            .is_err()
+        );
+        target.set_len(0).unwrap();
+        target.rewind().unwrap();
+        assert!(
+            copy_checked(
+                File::open(&output).unwrap(),
+                target,
+                Some(&"0".repeat(64)),
+                body.len() as u64,
+                || Ok(()),
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn sparse_copy_has_exact_bytes_length_independent_mutation_and_no_overwrite() {
         let directory = tempfile::tempdir().unwrap();

@@ -1,5 +1,5 @@
 /** Node.js client. Use a separate, scoped token for each application. */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
 type Id = string;
@@ -16,6 +16,8 @@ export type Command = Wire.CommandSpec;
 export type Workspace = Wire.DesktopLifecycleState;
 type Created = Wire.SandboxCreated;
 type DesktopOptions = {
+  /** Claim a default desktop from this pool. The original sandbox expiry still applies. */
+  poolId?: Id;
   size?: "1024x768" | "1280x720" | "1600x900";
   idleSeconds?: number; retentionSeconds?: number;
 };
@@ -124,22 +126,32 @@ export class Client {
     this.#token = token;
   }
 
-  async #fetch(path: string, method: string, body?: unknown, key?: string, deadline?: AbortSignal) {
+  async #fetch(path: string, method: string, body?: unknown, key?: string, deadline?: AbortSignal,
+               transfer?: {upload?: ReadableStream<Uint8Array>; resume?: {offset: number; sha256: string}}) {
     const url = new URL(path, this.#base);
     check(url.origin === this.#base.origin && url.pathname.startsWith(this.#base.pathname),
       "Invalid relative path");
     const headers = new Headers({ Authorization: "Bearer " + this.#token });
     if (body !== undefined) headers.set("Content-Type", "application/json");
+    const {upload, resume} = transfer ?? {};
+    if (upload) headers.set("Content-Type", "application/octet-stream");
+    if (resume) {
+      headers.set("Range", "bytes=" + resume.offset + "-");
+      headers.set("If-Match", '"' + resume.sha256 + '"');
+    }
     if (key !== undefined) {
       check(/^[!-~]{1,128}$/.test(key), "Invalid idempotency key");
       headers.set("Idempotency-Key", key);
     }
     const events = path.includes("/events?");
     if (events) headers.set("Accept", "text/event-stream");
-    const timeout = AbortSignal.timeout(events ? 60000 : 30000);
+    const timeout = AbortSignal.timeout(path.includes("/files/content?") ? 120000 : events ? 60000 : 30000);
     const signal = deadline ? AbortSignal.any([timeout, deadline]) : timeout;
-    const encoded = JSON.stringify(body);
-    const response = await fetch(url, { method, headers, body: encoded, redirect: "error", signal })
+    const options: RequestInit & {duplex?: "half"} = {
+      method, headers, body: upload ?? JSON.stringify(body), redirect: "error", signal,
+    };
+    if (upload) options.duplex = "half";
+    const response = await fetch(url, options)
       .catch(() => { throw new TransportError(); });
     if (!response.ok) {
       const detail = await response.json().catch(() => ({})) as {code?: string; retryable?: boolean};
@@ -211,6 +223,127 @@ export class Client {
       "Fork target mismatch");
     return this.#running(result, target);
   }
+  #uploadRoute(sandbox: Id, path: string, bytes: Uint8Array, uploadId: Id) {
+    check(bytes.byteLength <= 16777216, "File exceeds upload limit");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const query = new URLSearchParams({path, upload_id: id(uploadId), size: String(bytes.byteLength), sha256});
+    return {route: "v1/sandboxes/" + id(sandbox) + "/files/upload?", query, sha256};
+  }
+
+  /** Resume with the same UUID and source. Only a verified complete receipt succeeds. */
+  async uploadResumable(sandbox: Id, path: string, bytes: Uint8Array, uploadId: Id) {
+    const {route, query, sha256} = this.#uploadRoute(sandbox, path, bytes, uploadId);
+    let offset = 0;
+    let probe = true;
+    const hash = createHash("sha256");
+    for (;;) {
+      const end = probe ? 0 : Math.min(offset + 1048576, bytes.byteLength);
+      if (!probe) {
+        query.set("offset", String(offset));
+        query.set("prefix_sha256", hash.copy().digest("hex"));
+      }
+      const upload = new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (end > offset) controller.enqueue(bytes.subarray(offset, end));
+          controller.close();
+        },
+      });
+      const response = await this.#fetch(route + query, "PUT", undefined, undefined, undefined, {upload});
+      const progress = await response.json().catch(() => { throw new ProtocolError("Invalid upload receipt"); }) as Wire.UploadProgress;
+      check(progress.upload_id === uploadId && Number.isSafeInteger(progress.offset) && progress.offset >= 0 &&
+        progress.offset <= bytes.byteLength && (probe || progress.offset === end), "Unexpected upload identity or cursor");
+      hash.update(bytes.subarray(offset, progress.offset));
+      check(progress.prefix_sha256 === hash.copy().digest("hex") && progress.complete === (progress.offset === bytes.byteLength),
+        "Upload prefix or completion mismatch");
+      if (progress.complete) {
+        check(progress.prefix_sha256 === sha256, "Upload source changed");
+        return sha256;
+      }
+      offset = progress.offset;
+      probe = false;
+    }
+  }
+
+  /** Cancel the pending upload without deleting a published file. */
+  async cancelUpload(sandbox: Id, path: string, bytes: Uint8Array, uploadId: Id) {
+    const {route, query} = this.#uploadRoute(sandbox, path, bytes, uploadId);
+    await this.request(route + query, "DELETE");
+  }
+
+  /** Stream one replacement. After an ambiguous transport failure, check the destination before retrying. */
+  async uploadFile(sandbox: Id, path: string, source: AsyncIterable<Uint8Array> | Iterable<Uint8Array> | Uint8Array) {
+    const hash = createHash("sha256");
+    const chunks = source instanceof Uint8Array ? [source] : source;
+    let bytes = 0;
+    async function* frames() {
+      for await (const chunk of chunks) {
+        check(chunk instanceof Uint8Array, "Invalid upload chunk");
+        bytes += chunk.byteLength;
+        check(bytes <= 16777216, "File exceeds upload limit");
+        hash.update(chunk);
+        yield chunk;
+      }
+    }
+    const iterator = frames();
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const frame = await iterator.next();
+        if (frame.done) controller.close();
+        else controller.enqueue(frame.value);
+      },
+      async cancel() { await iterator.return(undefined); },
+    });
+    const route = "v1/sandboxes/" + id(sandbox) + "/files/content?" + new URLSearchParams({path});
+    const response = await this.#fetch(route, "PUT", undefined, undefined, undefined, {upload: stream});
+    const digest = hash.digest("hex");
+    check(response.status === 204 && response.headers.get("x-content-sha256") === digest,
+      "File upload digest mismatch");
+    return digest;
+  }
+
+  /** Finish iteration to verify the digest. Discard any partially written output on failure. */
+  async *downloadFile(sandbox: Id, path: string, max = 16777216,
+                      previous?: {prefix: Uint8Array; sha256: string}) {
+    check(Number.isSafeInteger(max) && max > 0 && max <= 16777216, "Invalid read limit");
+    const hash = createHash("sha256");
+    let bytes = 0;
+    if (previous) {
+      bytes = previous.prefix.byteLength;
+      check(bytes > 0 && bytes < max && /^[a-f0-9]{64}$/.test(previous.sha256), "Invalid resume prefix or SHA-256");
+      hash.update(previous.prefix);
+    }
+    const resume = previous && {offset: bytes, sha256: previous.sha256};
+    const query = new URLSearchParams({path, max_bytes: String(max)});
+    const route = "v1/sandboxes/" + id(sandbox) + "/files/content?" + query;
+    const response = await this.#fetch(route, "GET", undefined, undefined, undefined, {resume});
+    check(response.body, "Missing workspace file body");
+    const reader = response.body.getReader();
+    try {
+      const length = response.headers.get("content-length") ?? "";
+      const expected = response.headers.get("x-content-sha256") ?? "";
+      const total = Number(length) + bytes;
+      check(response.status === (resume ? 206 : 200) && response.headers.get("content-type") === "application/octet-stream" &&
+        /^[0-9]{1,8}$/.test(length) && total <= max && /^[a-f0-9]{64}$/.test(expected),
+        "Invalid workspace download headers");
+      if (resume) {
+        const range = "bytes " + bytes + "-" + (total - 1) + "/" + total;
+        check(total > bytes && expected === resume.sha256 && response.headers.get("content-range") === range,
+          "File resume mismatch");
+      }
+      for (;;) {
+        const chunk = await reader.read().catch(() => { throw new TransportError(); });
+        if (chunk.done) break;
+        bytes += chunk.value.byteLength;
+        check(bytes <= total, "Excess workspace file bytes");
+        hash.update(chunk.value);
+        yield chunk.value;
+      }
+      check(bytes === total && hash.digest("hex") === expected, "File length or digest mismatch");
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+  }
+
   async readFile(sandbox: Id, path: string, max = 16777216) {
     check(Number.isSafeInteger(max) && max > 0 && max <= 16777216, "Invalid read limit");
     const query = new URLSearchParams({path, max_bytes:String(max)});
@@ -349,17 +482,40 @@ export class Client {
       metadata["desktop.retention_seconds"] = String(options.retentionSeconds);
       metadata["desktop.policy"] = "v1";
     }
-    const created = await this.#submit<Created>("v1/sandboxes","POST", {
-      profile:"local-firecracker", image, ttl_seconds:Wire.DESKTOP_TTL_SECONDS, metadata,
-      resources:{cpu_millis:1000,memory_bytes:536870912,pids:256},
-      required_capabilities:["commands","files","memory_snapshot","network_isolation"]
-    },key);
+    let created: Created;
+    let serviceSeconds: number = Wire.DESKTOP_SERVICE_SECONDS;
+    if (options.poolId !== undefined) {
+      check(Object.keys(metadata).length === 0, "A desktop pool requires default display options");
+      const path = "v1/sandbox-pools/" + id(options.poolId);
+      const pool = await this.request<Wire.SandboxPool>(path);
+      const template = pool.spec.template;
+      const matches = (sandbox: {profile:string; image:string; resources?:Resources}) =>
+        sandbox.profile === "local-firecracker" && sandbox.image === image &&
+        sandbox.resources?.cpu_millis === 1000 && sandbox.resources.memory_bytes === 536870912 &&
+        sandbox.resources.pids === 256;
+      check(pool.id === options.poolId && matches(template) &&
+        template.required_capabilities?.includes("memory_snapshot"), "Pool is not for the installed desktop");
+      const claim = await this.#submit<Wire.SandboxPoolClaim>(path + "/claims", "POST", undefined, key);
+      created = claim.allocation;
+      const taken = Date.parse(claim.claimed_at);
+      const remaining = Math.floor(Date.parse(created.sandbox.expires_at) / 1000) - Math.floor(taken / 1000);
+      check(claim.pool_id === options.poolId && matches(created.sandbox) &&
+        created.operation.state === "succeeded" && Date.parse(created.sandbox.created_at) <= taken &&
+        remaining >= 2 * Wire.DESKTOP_SNAPSHOT_RESERVE_SECONDS, "Invalid desktop claim");
+      serviceSeconds = Math.min(serviceSeconds, remaining - Wire.DESKTOP_SNAPSHOT_RESERVE_SECONDS);
+    } else {
+      created = await this.#submit<Created>("v1/sandboxes","POST", {
+        profile:"local-firecracker", image, ttl_seconds:Wire.DESKTOP_TTL_SECONDS, metadata,
+        resources:{cpu_millis:1000,memory_bytes:536870912,pids:256},
+        required_capabilities:["commands","files","memory_snapshot","network_isolation"]
+      },key);
+    }
     const sid = id(created.sandbox.id);
     check(created.operation.resource_id === sid, "Desktop target mismatch");
     await this.waitOperation(created.operation);
     try { return await this.connect(sid); }
     catch (err) { if (!(err instanceof ApiError && err.status === 404 && err.code === "not_found")) throw err; }
-    const process = await this.start(sid,{argv,timeout_seconds:Wire.DESKTOP_SERVICE_SECONDS,max_output_bytes:16384},"desktop-start-"+sid);
+    const process = await this.start(sid,{argv,timeout_seconds:serviceSeconds,max_output_bytes:16384},"desktop-start-"+sid);
     await poll(async () => {
       const e = await this.request<Execution>("v1/executions/" + process.id);
       check(e.id === process.id && e.sandbox_id === sid && ["running","pending"].includes(e.state),

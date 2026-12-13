@@ -212,3 +212,84 @@ async fn live_subscriber_receives_the_output_and_completion_committed_after_its_
     assert_eq!(tail[1].data, json!(&execution));
     store.close().await;
 }
+
+#[tokio::test]
+async fn slow_consumers_have_bounded_slots_and_keep_independent_replay_cursors() {
+    let (store, app, mut execution) = fixture().await;
+    let id = execution.id;
+    let mut held = Vec::new();
+    for _ in 0..128 {
+        let response = get(&app, id, None, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        held.push(response);
+    }
+    assert_eq!(
+        get(&app, id, None, None).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let slow = held.pop().unwrap();
+    drop(held);
+    finish(
+        &store,
+        &mut execution,
+        (1..99).map(|n| output(id, n)).collect(),
+        99,
+    )
+    .await;
+    let tail = events(get(&app, id, None, Some((id, 97))).await)
+        .map(|e| e.sequence)
+        .collect::<Vec<_>>()
+        .await;
+    assert_eq!(tail, [98, 99]);
+    let all = events(slow).map(|e| e.sequence).collect::<Vec<_>>().await;
+    assert_eq!(all, (1..=99).collect::<Vec<_>>());
+    store.close().await;
+}
+
+#[tokio::test]
+async fn subscribers_share_the_persisted_page_without_sharing_cursors() {
+    let (store, app, mut execution) = fixture().await;
+    let id = execution.id;
+    finish(
+        &store,
+        &mut execution,
+        vec![output(id, 1), output(id, 2)],
+        3,
+    )
+    .await;
+    let mut first = Box::pin(events(get(&app, id, None, None).await));
+    let mut second = Box::pin(events(get(&app, id, Some(1), None).await));
+    assert_eq!(first.next().await.unwrap().sequence, 1);
+    assert_eq!(second.next().await.unwrap().sequence, 2);
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .header("authorization", format!("Bearer {TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let metrics = std::str::from_utf8(&bytes).unwrap();
+    for sample in [
+        "goldenhoop_execution_stream_connections 2",
+        "goldenhoop_execution_stream_executions 1",
+        "goldenhoop_execution_stream_refreshes_total 1",
+        "goldenhoop_execution_stream_cache_hits_total 1",
+    ] {
+        assert!(
+            metrics.lines().any(|line| line == sample),
+            "missing {sample}"
+        );
+    }
+    assert!(!metrics.contains(&id.to_string()));
+    assert_eq!(second.next().await.unwrap().kind, EventKind::Completed);
+    assert_eq!(first.next().await.unwrap().sequence, 2);
+    drop((first, second));
+    store.close().await;
+}

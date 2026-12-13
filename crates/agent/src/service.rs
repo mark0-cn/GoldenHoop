@@ -141,6 +141,7 @@ impl Agent {
                     | AgentRequest::Events { .. }
                     | AgentRequest::Cancel { .. }
                     | AgentRequest::WriteFile { .. }
+                    | AgentRequest::Transfer { .. }
                     | AgentRequest::ReadFile { .. }
                     | AgentRequest::ListFiles { .. }
                     | AgentRequest::RemoveFile { .. }
@@ -242,6 +243,12 @@ impl Agent {
                     self.close_context(context_id, "code cancellation closes the entire context and discards interpreter state").await?;
                 }
                 Ok(AgentResponse::CodeRun(job.record.lock().await.clone()))
+            }
+            AgentRequest::Transfer { id, request } => {
+                let agent = self.clone();
+                tokio::task::spawn_blocking(move || agent.workspace.transfer(id, request))
+                    .await
+                    .map_err(internal)?
             }
             AgentRequest::WriteFile { path, data_base64 } => {
                 self.workspace.write(&path, &data_base64)?;
@@ -682,6 +689,7 @@ pub async fn serve_with_limits(
                 break;
             };
             agent.preview.reap().await;
+            let _ = tokio::task::spawn_blocking(move || agent.workspace.reap_transfers()).await;
         }
     });
     loop {

@@ -26,12 +26,13 @@ class Desktop:
 
     @classmethod
     def create(cls, *, key: str | None = None, size: str = "1024x768", client: Client | None = None,
-               idle_seconds: int | None = None, retention_seconds: int | None = None):
-        """Wait for enrollment. Supply a persistent key for recovery across client restarts."""
+               idle_seconds: int | None = None, retention_seconds: int | None = None, pool_id: str | None = None):
+        """Use pool_id to claim a default desktop with its original expiry. Retain the same key on retry."""
         connection = cls._client(client)
         try:
             state = connection.create_workspace_desktop(str(uuid4()) if key is None else key, size=size,
-                                                        idle_seconds=idle_seconds, retention_seconds=retention_seconds)
+                                                        idle_seconds=idle_seconds, retention_seconds=retention_seconds,
+                                                        pool_id=pool_id)
             return cls(connection, state, owns_client=client is None)
         except BaseException:
             if client is None:

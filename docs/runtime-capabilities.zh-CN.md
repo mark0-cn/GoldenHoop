@@ -48,7 +48,7 @@ goldenhoop profiles
 | 保留结果文件 `artifacts` | 可选 | 可选 | 可选 | 可选 | 可选 | 需要[结果文件存储](artifacts.zh-CN.md)通过读写检查。 |
 | 沙箱资源诊断 `diagnostics` | 可选 | — | — | — | — | 查看[实际的 CPU、内存和任务数](diagnostics.zh-CN.md#check-an-installation)。 |
 | 从模板启动 `template_startup` | — | 可选 | — | — | — | 需要[已发布的模板版本](template-management.zh-CN.md)和通过验证的启动方式。 |
-| 预热池 `warm_pool` | — | — | 基础 | — | — | 只在有可用资源时补充[提前启动的沙箱](sandbox-pools.zh-CN.md)。 |
+| 预热池 `warm_pool` | 基础 | 可选 | 基础 | — | — | [预热新沙箱](sandbox-pools.zh-CN.md)。本机 Firecracker 仅限已通过内存快照检查的桌面配置。 |
 
 集群 gVisor 还支持[批量创建和停止任务](sandbox-batches.zh-CN.md)。本机 Firecracker 的可休眠桌面需要专用桌面镜像，详见[安装和使用云桌面](desktop.zh-CN.md)。普通的命令沙箱只提供自己运行环境中已启用的功能。
 

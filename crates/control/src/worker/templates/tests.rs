@@ -247,7 +247,8 @@ fn worker(
             profiles: vec![profile()],
         },
         locks: Mutex::new(HashMap::new()),
-        concurrency: Arc::new(Semaphore::new(4)),
+        wake: tokio::sync::Notify::new(),
+        execution_offsets: Mutex::new(HashMap::new()),
         cancellations: Mutex::new(HashMap::new()),
         context_closures: Mutex::new(HashMap::new()),
         artifacts,
@@ -808,7 +809,7 @@ async fn scheduler_bounds_pin_work_and_rotates_uncertain_versions_without_starvi
             .unwrap();
         wait_verifications(&backend, 2).await;
         assert_eq!(w.template_concurrency.available_permits(), 0);
-        assert_eq!(w.concurrency.available_permits(), 2);
+        assert_eq!(w.snapshot_concurrency.available_permits(), 1);
         assert_eq!(tasks.len(), 2);
         w.schedule_template_work(&mut tasks, &mut offset)
             .await
@@ -843,7 +844,7 @@ async fn scheduler_bounds_pin_work_and_rotates_uncertain_versions_without_starvi
                 .unwrap();
             w.reconcile_template(value.pin.version).await.unwrap();
         }
-        assert_eq!(w.concurrency.available_permits(), 4);
+        assert_eq!(w.snapshot_concurrency.available_permits(), 1);
         assert_eq!(w.template_concurrency.available_permits(), 2);
     })
     .await;

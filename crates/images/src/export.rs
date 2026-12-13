@@ -545,6 +545,7 @@ impl SourceExporter {
             if !committed {
                 let (id, observed) = self.observe(job, request).await?;
                 let (sha, size) = self.hash_export(&id).await?;
+                let resuming = value.archive.is_some();
                 if let Some(reference) = &value.archive {
                     if reference.sha256 != sha || reference.size_bytes != size {
                         return Err(conflict());
@@ -561,9 +562,12 @@ impl SourceExporter {
                 }));
                 // Every object is create-only with exact readback. This resumes
                 // the same journaled reference; it never allocates another one.
-                self.blobs
-                    .put_large(value.archive.as_ref().ok_or_else(conflict)?, reader)
-                    .await?;
+                let reference = value.archive.as_ref().ok_or_else(conflict)?;
+                if resuming {
+                    self.blobs.resume_large(reference, reader).await?;
+                } else {
+                    self.blobs.put_large(reference, reader).await?;
+                }
                 value.source_observation = Some(self.observe(job, request).await?.1);
             }
             value.phase = Phase::ArchiveStored;

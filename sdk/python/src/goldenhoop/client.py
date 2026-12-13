@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import base64
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import closing
 from uuid import uuid4
 
@@ -18,6 +18,7 @@ from ._protocol import (
 from ._protocol import ArtifactError, CreateArtifact, check_artifact_bytes, check_artifact_created
 from ._protocol import SessionSpec, SessionControl, SessionControlError, check_session, check_session_receipt
 from ._code_sync import CodeClientMixin
+from ._files import FileDigest, ResumableUpload
 from ._protocol import CreateIsolatedSession
 from ._isolated import check_scope, check_isolated_created
 from ._network import policy_state, policy_request, policy_change
@@ -93,7 +94,7 @@ class Client(CodeClientMixin, TemplateClientMixin):
         """List workspace states for an installation-wide reader."""
         return self._request("GET", "v1/workspaces", params={"after": identity(after)} if after else None)
 
-    def create_workspace_desktop(self, key: str, *, size: str = "1024x768",
+    def create_workspace_desktop(self, key: str, *, size: str = "1024x768", pool_id: str | None = None,
                                  idle_seconds: int | None = None, retention_seconds: int | None = None) -> _desktop.DesktopLifecycleState:
         """Create and enroll the installed desktop image. Retain key across retries.
 
@@ -103,7 +104,14 @@ class Client(CodeClientMixin, TemplateClientMixin):
         _actions.display_args(size)
         request = _desktop.sandbox_request(self._request("GET", "desktop/defaults.json"), size,
                                            idle_seconds, retention_seconds)
-        created = self.create(request, key)
+        service_seconds = wire.DESKTOP_SERVICE_SECONDS
+        if pool_id is None:
+            created = self.create(request, key)
+        else:
+            _desktop.check_standby(self.pool(pool_id), request)
+            claim = self.claim_pool(pool_id, key)
+            created = claim["allocation"]
+            service_seconds = _desktop.standby_seconds(claim, request)
         sid = _desktop.resource_id(created["sandbox"]["id"])
         op = self.wait_operation(created["operation"]["id"], timeout=90)
         if op.get("resource_id") != sid:
@@ -113,7 +121,7 @@ class Client(CodeClientMixin, TemplateClientMixin):
         except ApiError as exc:
             if exc.status != 404 or exc.code != "not_found":
                 raise
-        service = self.start_desktop_service(sid, wire.DESKTOP_SERVICE_SECONDS, "desktop-start-" + sid, size=size)
+        service = self.start_desktop_service(sid, service_seconds, "desktop-start-" + sid, size=size)
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
             proc = self.execution(service["id"])
@@ -498,6 +506,60 @@ class Client(CodeClientMixin, TemplateClientMixin):
         """Discover listening workload ports on a local container."""
         value = self._request("POST", f"v1/sandboxes/{identity(sandbox_id)}/preview", {"action":"ports"})
         return _protocol_ports(value)
+
+    def upload_resumable(self, sandbox_id: str, path: str, data: bytes, upload_id: str) -> str:
+        """Resume with the original UUID and bytes. Return the committed SHA-256."""
+        upload = ResumableUpload(sandbox_id, path, data, upload_id)
+        try:
+            while True:
+                with self._http.stream("PUT", upload.route, params=upload.params,
+                                       headers={"content-type": "application/octet-stream"},
+                                       content=upload.chunk) as reply:
+                    progress = decode_json(reply.status_code, self._read(reply, maximum=4096))
+                if upload.advance(progress):
+                    return upload.sha256
+        except httpx.RequestError:
+            raise TransportError() from None
+
+    def cancel_upload(self, sandbox_id: str, path: str, data: bytes, upload_id: str) -> None:
+        """Discard the incomplete transfer bound to this path, UUID and digest."""
+        upload = ResumableUpload(sandbox_id, path, data, upload_id)
+        self._request("DELETE", upload.route, params=upload.params)
+
+    def upload_file(self, sandbox_id: str, path: str, chunks: Iterable[bytes] | bytes) -> str:
+        """Stream an atomic replacement once and verify the returned SHA-256."""
+        digest = FileDigest()
+        source = (chunks,) if isinstance(chunks, bytes) else chunks
+        route = f"v1/sandboxes/{identity(sandbox_id)}/files/content"
+        try:
+            with self._http.stream("PUT", route, params={"path": path},
+                                   headers={"content-type": "application/octet-stream"},
+                                   content=(digest.consume(chunk) for chunk in source)) as reply:
+                if not reply.is_success:
+                    decode_json(reply.status_code, self._read(reply))
+                return digest.verify(reply, upload=True)
+        except httpx.RequestError:
+            raise TransportError() from None
+
+    def download_file(self, sandbox_id: str, path: str, max_bytes: int = MAX_FILE, *,
+                      prefix: bytes = b"", sha256: str | None = None) -> Iterator[bytes]:
+        """Yield the missing suffix. Supply saved bytes and original SHA-256 to resume.
+
+        Consume the entire iterator to verify the combined file before using it.
+        """
+        digest = FileDigest(max_bytes)
+        headers = digest.resume(prefix, sha256)
+        route = f"v1/sandboxes/{identity(sandbox_id)}/files/content"
+        try:
+            with self._http.stream("GET", route, params={"path": path, "max_bytes": max_bytes}, headers=headers) as reply:
+                if not reply.is_success:
+                    decode_json(reply.status_code, self._read(reply))
+                digest.download_headers(reply)
+                for chunk in reply.iter_bytes():
+                    yield digest.consume(chunk)
+                digest.verify(reply)
+        except httpx.RequestError:
+            raise TransportError() from None
 
     def write_file(self, sandbox_id: str, path: str, data: bytes):
         if len(data) > MAX_FILE:

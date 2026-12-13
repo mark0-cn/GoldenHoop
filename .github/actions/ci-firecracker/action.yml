@@ -152,6 +152,8 @@ runs:
           args+=(--desktop-package-dir "$RUNNER_TEMP/gh-desktop-package-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")
         fi
         sudo -n env PYTHONPATH="$PWD/sdk/python/src" GH_DESKTOP_ASSETS="$GH_DESKTOP_ASSETS" \
+          GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" GITHUB_SHA="$GITHUB_SHA" \
+          GH_ACCEPTANCE_METRICS="$RUNNER_TEMP/performance-desktop.json" \
           GH_DESKTOP_BROWSER_CHANNEL="$GH_DESKTOP_BROWSER_CHANNEL" GH_DESKTOP_RUST_DRIVER="$GH_DESKTOP_RUST_DRIVER" \
           "$pythonLocation/bin/python3" -B tests/firecracker_guest_contract.py --public-contract \
           --desktop-contract --source-commit "$GITHUB_SHA" --binary "$PWD/target/release/goldenhoop-firecracker" --control "$PWD/target/release/goldenhoopd" \
@@ -230,6 +232,14 @@ runs:
         name: ${{ inputs.variant }}
         path: evidence/*.json
         if-no-files-found: error
+    - name: Retain verified desktop frame, input and transport timings
+      if: success() && inputs.variant == 'firecracker-desktop'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: performance-desktop-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/performance-desktop.json
+        if-no-files-found: error
+        retention-days: 30
     - name: Build the exact explicitly ignored owned cgroup contract
       if: ${{ contains(fromJSON('["firecracker-continuation","firecracker-image-placement"]'), inputs.variant) }}
       run: python -B tests/firecracker_cgroup_contract.py --build-output "$PWD/$M4_CGROUP_BUILD" --owner "$M4_OWNER" --root-recovery-contract

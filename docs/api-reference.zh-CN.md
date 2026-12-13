@@ -68,6 +68,10 @@
 | GET | /v1/sandboxes/{id}/diagnostics | diagnostics | — | — | 200 SandboxDiagnostics |
 | GET | /v1/sandboxes/{id}/directories | listFiles | — | — | 200 FileInfo[] |
 | DELETE | /v1/sandboxes/{id}/files | removeFile | — | — | 204 — |
+| GET | /v1/sandboxes/{id}/files/content | downloadFile | — | — | 200 application/octet-stream, 206 application/octet-stream |
+| PUT | /v1/sandboxes/{id}/files/content | uploadFile | application/octet-stream | — | 204 — |
+| PUT | /v1/sandboxes/{id}/files/upload | uploadFilePart | application/octet-stream | — | 200 UploadProgress |
+| DELETE | /v1/sandboxes/{id}/files/upload | cancelFileUpload | — | — | 204 — |
 | GET | /v1/sandboxes/{id}/isolated-sessions | isolatedList | — | — | 200 SandboxPage |
 | POST | /v1/sandboxes/{id}/isolated-sessions | isolatedCreate | CreateIsolatedSession | 必填 | 202 IsolatedSessionCreated |
 | GET | /v1/sandboxes/{id}/network-policy | networkPolicyGetPolicy | — | — | 200 NetworkPolicyState |

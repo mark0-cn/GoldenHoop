@@ -330,7 +330,7 @@ impl Store {
         if bytes > 24 * 1024 * 1024 {
             return Err(invalid_event("context event batch exceeds byte limit"));
         }
-        let mut tx = self.begin_write().await?;
+        let mut tx = self.begin_resource_write(id).await?;
         let mut stored = load(&mut tx, id).await?;
         let mut cursor: u64 =
             sqlx::query_scalar::<_, i64>("SELECT event_cursor FROM code_contexts WHERE id=$1")

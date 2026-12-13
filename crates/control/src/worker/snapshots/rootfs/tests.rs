@@ -322,7 +322,8 @@ impl Context {
                 profiles: vec![profile()],
             },
             locks: Mutex::new(HashMap::new()),
-            concurrency: Arc::new(Semaphore::new(4)),
+            wake: tokio::sync::Notify::new(),
+            execution_offsets: Mutex::new(HashMap::new()),
             cancellations: Mutex::new(HashMap::new()),
             context_closures: Mutex::new(HashMap::new()),
             artifacts,
@@ -423,7 +424,19 @@ async fn released_rootfs_source_keeps_running_during_inspector_uncertainty_then_
             .await
             .unwrap();
         backend.mode.store(READY, Ordering::SeqCst);
-        worker.reconcile_snapshot(id).await.unwrap();
+        // After thaw a continuously running command can own the source on
+        // every maintenance tick. One scheduling pass must retain its turn.
+        let command = worker.lock(src.id).await.lock_owned().await;
+        let mut tasks = JoinSet::new();
+        worker
+            .schedule_snapshot_work(&mut tasks, &mut 0)
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        drop(command);
+        while let Some(result) = tasks.join_next().await {
+            result.unwrap();
+        }
         assert_eq!(
             worker.store.snapshot(id).await.unwrap().snapshot.state,
             SnapshotState::Ready

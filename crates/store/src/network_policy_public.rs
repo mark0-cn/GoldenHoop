@@ -481,6 +481,17 @@ impl Store {
         Ok(NetworkPolicyChanged { policy, operation })
     }
     pub async fn settle_network_policy_changes(&self) -> Result<(), ApiError> {
+        // Avoid taking the installation-wide writer for an empty queue.
+        // A concurrent admission also calls settle in its own transaction.
+        let pending = sqlx::query(
+            "SELECT 1 FROM operations WHERE state IN ('pending','running') AND kind='network_policy' LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db)?;
+        if pending.is_none() {
+            return Ok(());
+        }
         let mut tx = self.begin_write().await?;
         settle(&mut tx).await?;
         tx.commit().await.map_err(db)?;

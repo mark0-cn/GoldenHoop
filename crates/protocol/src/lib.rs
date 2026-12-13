@@ -68,6 +68,7 @@ mod error;
 mod gpu_probe;
 mod isolated;
 mod models;
+pub mod placement;
 mod quota;
 mod schema;
 mod security;

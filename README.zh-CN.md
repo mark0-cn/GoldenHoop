@@ -10,9 +10,9 @@
 | 接入已有服务 | 拿到 API 地址和令牌后，在 Windows、macOS 或 Linux 上[配置客户端](docs/clients.zh-CN.md)。 |
 | 管理已有实例 | [检查服务、管理容量和恢复数据](docs/operations.zh-CN.md)。 |
 
-![GoldenHoop 开发版控制台中的沙箱活动和资源使用情况](docs/site/console-overview.png)
+![GoldenHoop 控制台中的沙箱活动和资源使用情况](docs/site/console-overview.png)
 
-截图展示开发版控制台。v0.1.0-beta.3 向导可安装普通沙箱、可休眠桌面，或部署到已有集群。要试用控制台或新建 K3s，请查看[开发版安装方式](docs/download.zh-CN.md#development)。 <!-- historical-release -->
+首次安装时，选 **1** 运行单机沙箱、**2** 使用可休眠桌面，或选 **3** 新建 K3s 或接入已有集群。还在用 v0.1.0-beta.3 的用户，请按[旧版向导](https://mark0-cn.github.io/GoldenHoop/versions/v0.1.0-beta.3/docs/interactive-installation.zh-CN.html)操作。 <!-- historical-release -->
 
 ## 在 Linux x86-64 上安装
 
@@ -20,7 +20,7 @@
 
 <!-- snippet:include install-release -->
 ```bash
-release_tag=v0.1.0-beta.3
+release_tag=v0.1.0-beta.4
 (
   set -o pipefail
   base="https://github.com/mark0-cn/GoldenHoop/releases/download/$release_tag"
@@ -33,7 +33,7 @@ release_tag=v0.1.0-beta.3
 ```
 <!-- /snippet -->
 
-要运行下方示例，先[准备 Docker、Compose 和 gVisor](docs/download.zh-CN.md#installer)，在向导里选择**普通沙箱**。装好后[读取连接信息](docs/quickstart.zh-CN.md#managed-service)。[离线安装](docs/download.zh-CN.md#offline) · [控制台入门](docs/getting-started.zh-CN.md#first-sandbox)
+要运行下方示例，请在交互终端选择 **1 单机沙箱**，按提示检查 Docker、Compose 和 gVisor。装好后[读取连接信息](docs/quickstart.zh-CN.md#managed-service)。[离线安装](docs/download.zh-CN.md#offline) · [控制台入门](docs/getting-started.zh-CN.md#first-sandbox)
 
 <a name="跑第一条命令"></a>
 <a name="接入已有服务"></a>

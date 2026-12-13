@@ -193,7 +193,7 @@ def retire_trial(cluster_uid, namespace, proof):
     return {"removed_uids": {name: uid for _, name, _, uid in owned}, "inactive_units": units}
 
 
-def contract(assets, fixture, report, launch=launch_wizard):
+def contract(assets, fixture, report, launch=launch_wizard, *, timings=None):
     report["stage"] = "verify_fixture"
     local_machine = Path("/etc/machine-id").read_text().strip()
     nodes = topology(fixture, local_machine)
@@ -227,7 +227,8 @@ def contract(assets, fixture, report, launch=launch_wizard):
         assert exit_code == 0, f"3 -> 3 installer exited {exit_code}"
 
     install(assets, selected)
-    proof = cluster_workload(assets, namespace, selected, invoke_menu=install, observe_placement=lambda installed, pod: (
+    proof = cluster_workload(assets, namespace, selected, invoke_menu=install, timings=timings,
+                             observe_placement=lambda installed, pod: (
         placement(target, namespace, installed, pod)))
     assert proof["installation"] != seed["installation_id"] and proof["namespace_uid"] != seed["namespace_uid"]
     assert proof["pod_uid"] == proof["placement"]["pod_uid"] and proof["cri_states"][-1] == "absent"
