@@ -8,7 +8,9 @@ agent_tools() {
     choice=$REPLY
     case $choice in
       0) return;;
-      1|2|3) select_endpoint
+      1) select_endpoint http://127.0.0.1:17892
+         [[ -n $endpoint ]] || return 0;;
+      2|3) select_endpoint
          [[ -n $endpoint ]] || return 0;;
       4) ;;
       5|6)

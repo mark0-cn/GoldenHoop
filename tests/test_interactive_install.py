@@ -1112,6 +1112,29 @@ unused_refresh() {"""), encoding="utf-8", newline="\n")
                 proc.kill()
                 proc.wait()
 
+    @unittest.skipUnless(BASH and sys.platform == "linux", "rendered offline MCP entry")
+    def test_offline_mcp_template_before_install_does_not_default_live_operations(self):
+        package = self.root / "goldenhoop-kubernetes-linux-amd64.tar.gz"
+        tool = b'#!/bin/sh\nprintf "cli %s\\n" "$*"\n'
+        with tarfile.open(package, "w:gz") as tar:
+            item = tarfile.TarInfo("./bin/goldenhoop")
+            item.size, item.mode = len(tool), 0o755
+            tar.addfile(item, io.BytesIO(tool))
+        pins = {package.name: hashlib.sha256(package.read_bytes()).hexdigest()}
+        entry = render(ENTRY, "0.1.0-beta.5", pins).replace(b"/var/lib/goldenhoop-installer", b"no-local-install")
+        self.entry.write_bytes(entry)
+        inputs = {package.name: package, self.entry.name: self.entry}
+        create_offline(self.archive, inputs, {**pins, self.entry.name: hashlib.sha256(entry).hexdigest()})
+        for choice in (1, 2, 3):
+            keys = f"S\n{self.archive}\n5\n6\n{choice}\n\n0\n".encode()
+            result = subprocess.run([BASH, self.entry, "--menu-v4"], input=keys, cwd=self.root,
+                                    capture_output=True, timeout=15, check=True)
+            self.assertNotIn("输入实例 API 令牌", result.stderr.decode())
+            if choice == 1:
+                self.assertIn(b"cli --endpoint http://127.0.0.1:17892 mcp --config", result.stdout)
+            else:
+                self.assertNotIn(b"cli --endpoint", result.stdout)
+
     @unittest.skipUnless(BASH and sys.platform == "linux", "Linux air-gap source selection")
     def test_v4_offline_source_matches_the_actual_installer_before_showing_ready(self):
         data = self.root / self.name

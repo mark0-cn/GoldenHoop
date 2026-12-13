@@ -118,6 +118,10 @@ select_endpoint() {
             A) ask '请输入服务地址，按回车返回：';;
             *) endpoint=http://127.0.0.1:${ready_ports[REPLY-1]}; return 0;;
         esac
+    elif [[ -n ${1:-} ]] && ! has_installation; then
+        # A client configuration can be generated before a server exists.
+        endpoint_default=$1
+        ask "生成 MCP 配置的目标地址（回车使用桌面模板 $endpoint_default）："
     else
         ask '请输入要管理的服务地址，按回车返回：'
     fi
