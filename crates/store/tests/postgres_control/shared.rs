@@ -114,6 +114,15 @@ async fn check_busy_worker(worker: &Store, inspection: &sqlx::PgPool, owner: i32
     .await
     .expect("worker never waited for the metadata lock");
 
+    // Reading the ledger must not queue behind or impersonate the owner.
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        worker.pending_lifecycle_with_warm_slot(Uuid::new_v4()),
+    )
+    .await
+    .expect("ledger read waited for the writer")
+    .unwrap();
+
     // Span the watchdog deadline without borrowing or releasing the writer.
     for _ in 0..6 {
         worker.check_worker_ownership().await.unwrap();
@@ -147,6 +156,8 @@ async fn shared_contract(a: &Store, b: &Store) {
     let id = left.sandbox.id;
     assert_eq!(id, right.sandbox.id);
     assert_eq!(left.operation.id, right.operation.id);
+    let (pending, standby) = a.pending_lifecycle_with_warm_slot(id).await.unwrap();
+    assert!(pending.create && !standby);
 
     let mut oversized = input.clone();
     oversized.resources.cpu_millis = profile.max_resources.cpu_millis;
@@ -403,6 +414,11 @@ async fn postgres_shared_contract() {
     let replacement = Store::open_postgres_worker(&url).await.unwrap();
     replacement.check_worker_ownership().await.unwrap();
     assert_eq!(replacement.installation_id(), a.installation_id());
+    replacement.pending_lifecycle_operations(id).await.unwrap();
+    assert_eq!(
+        a.pending_lifecycle_operations(id).await.unwrap_err().code,
+        ErrorCode::Conflict,
+    );
     assert_eq!(
         a.confirm_output_ack(id, pending_ack())
             .await

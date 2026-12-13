@@ -95,12 +95,21 @@ impl WorkerObserver {
             .execute(&mut **tx)
             .await
             .map_err(db)?;
+        self.verify_owner_on(tx).await
+    }
+
+    // Pooled readers and event writers never hold the installation lock.
+    // Check the original session without occupying the watchdog connection.
+    pub(crate) async fn verify_owner_on(
+        &self,
+        connection: &mut AnyConnection,
+    ) -> Result<(), ApiError> {
         let owns = sqlx::query_scalar(OWNS_SESSION)
             .bind(self.pid)
             .bind(self.started_us)
             .bind(WORKER_LOCK_CLASS)
             .bind(WORKER_LOCK_ID)
-            .fetch_one(&mut **tx)
+            .fetch_one(connection)
             .await
             .map_err(db)?;
         require_ownership(owns)

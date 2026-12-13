@@ -551,8 +551,8 @@ impl Store {
     ) -> Result<(PendingLifecycleOperations, bool), ApiError> {
         let mut conn = self.pool.acquire().await.map_err(db)?;
         #[cfg(feature = "postgres")]
-        if matches!(self.backend, MetadataBackend::PostgresWorker(_)) {
-            postgres::verify_worker_session(&mut conn).await?;
+        if let MetadataBackend::PostgresWorker(observer) = &self.backend {
+            observer.verify_owner_on(&mut conn).await?;
         }
         let kinds = sqlx::query_scalar::<_, String>(
             "SELECT DISTINCT kind FROM operations WHERE resource_id=$1
