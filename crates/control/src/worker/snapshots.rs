@@ -196,17 +196,25 @@ impl Worker {
             let Ok(capture_permit) = self.snapshot_concurrency.clone().try_acquire_owned() else {
                 break;
             };
-            let Ok(guard) = self
-                .lock(stored.snapshot.source_sandbox_id)
-                .await
-                .try_lock_owned()
-            else {
-                continue;
-            };
+            let source = self.lock(stored.snapshot.source_sandbox_id).await;
             let worker = self.clone();
             let id = stored.snapshot.id;
             tasks.spawn(async move {
-                let (_guard, _capture_permit) = (guard, capture_permit);
+                // A thawed source may run commands before the inspector has
+                // published Ready. Queue behind the current RPC so the next
+                // command cannot repeatedly steal every polling opportunity.
+                // Only the snapshot slot waits. On timeout rotate to the next
+                // capture without changing the original dispatch or its state.
+                let _capture_permit = capture_permit;
+                let Ok(_guard) =
+                    tokio::time::timeout(Duration::from_millis(500), source.lock_owned()).await
+                else {
+                    return;
+                };
+                if let Err(error) = worker.store.check_worker_ownership().await {
+                    report("snapshot_ownership_unverified", &error);
+                    return;
+                }
                 if let Err(error) = worker.reconcile_snapshot(id).await {
                     if let Err(persist) = worker.snapshot_error(id, &error).await {
                         report("snapshot_error_persist_failed", &persist);
