@@ -20,7 +20,7 @@ Run this in Bash in an empty directory. The script starts after its checksum mat
 
 <!-- snippet:include install-release -->
 ```bash
-release_tag=v0.1.0-beta.3
+release_tag=v0.1.0-beta.4
 (
   set -o pipefail
   base="https://github.com/mark0-cn/GoldenHoop/releases/download/$release_tag"

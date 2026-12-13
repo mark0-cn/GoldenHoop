@@ -1,6 +1,6 @@
 {
   "name": "@goldenhoop/client",
-  "version": "0.1.0-alpha.2",
+  "version": "0.1.0-beta.4",
   "description": "Typed Node.js client for GoldenHoop workspaces",
   "license": "Apache-2.0",
   "repository": {

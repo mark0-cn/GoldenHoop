@@ -1,5 +1,11 @@
 {
-  "published": [],
+  "published": [
+    {
+      "version": "0.1.0-beta.3",
+      "source_commit": "453acd95dff5c2257cbfd331fc83cafc59e86f2a",
+      "manifest_sha256": "3102d2d7a7a135e37f12d5d62f3ede2d16cb15740a73abdc4c506f5063e354b8"
+    }
+  ],
   "retired": [
     {
       "version": "0.1.0-alpha.1",

@@ -8,7 +8,7 @@
 
 <a name="创建-cargo-项目"></a>
 
-在同一个终端运行下方命令。依赖版本与[发布版安装向导](download.zh-CN.md#installer)匹配。接入其他版本时，按发布说明修改[客户端依赖](https://crates.io/crates/goldenhoop-client/0.1.0-beta.3)。
+在同一个终端运行下方命令。依赖版本与[发布版安装向导](download.zh-CN.md#installer)匹配。接入其他版本时，按发布说明修改[客户端依赖](https://crates.io/crates/goldenhoop-client/0.1.0-beta.4)。
 
 <!-- snippet:include rust-project -->
 ```bash
@@ -27,7 +27,7 @@ edition = "2024"
 rust-version = "1.99"
 
 [dependencies]
-goldenhoop-client = "=0.1.0-beta.3"
+goldenhoop-client = "=0.1.0-beta.4"
 tokio = { version = "1.54", features = ["macros", "rt"] }
 ```
 <!-- /snippet -->
