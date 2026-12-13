@@ -8,11 +8,11 @@ For a new Linux x86-64 installation, start with the installer below. If you alre
 
 ## Start the installer
 
-Open an empty directory on the installation host and paste the whole block into Bash. It downloads the installer for [v0.1.0-beta.4](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.4) and checks it against the same release’s SHA-256 list. Only a successful verification starts the menu.
+Open an empty directory on the installation host and paste the whole block into Bash. It downloads the installer for [v0.1.0-beta.5](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.5) and checks it against the same release’s SHA-256 list. Only a successful verification starts the menu.
 
 <!-- snippet:source install-release -->
 ```bash
-release_tag=v0.1.0-beta.4
+release_tag=v0.1.0-beta.5
 (
   set -o pipefail
   base="https://github.com/mark0-cn/GoldenHoop/releases/download/$release_tag"
@@ -35,15 +35,15 @@ Check the [host requirements](interactive-installation.md#start-installer). Afte
 
 ## Choose a release file
 
-Download files from [the same release](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.4). The online wizard retrieves the components you select.
+Download files from [the same release](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.5). The online wizard retrieves the components you select.
 
 | Goal | Files |
 | --- | --- |
-| Start the wizard | [goldenhoop-install.sh](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.4/goldenhoop-install.sh) and [SHA256SUMS](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.4/SHA256SUMS) |
-| Install without network access | Add [the offline archive](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.4/goldenhoop-offline-linux-amd64-0.1.0-beta.4.tar.gz) and prepare the [host dependencies](#offline). |
+| Start the wizard | [goldenhoop-install.sh](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.5/goldenhoop-install.sh) and [SHA256SUMS](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.5/SHA256SUMS) |
+| Install without network access | Add [the offline archive](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.5/goldenhoop-offline-linux-amd64-0.1.0-beta.5.tar.gz) and prepare the [host dependencies](#offline). |
 | Deploy manually | Use the [host programs](quickstart.md#download-release), [Docker Compose launcher](quickstart.md#docker-compose), [desktop bundle](desktop.md) or [Kubernetes package](kubernetes-installation.md). |
 | Connect an application | Install the matching [Python SDK](quickstart.md) or [Rust SDK](quickstart-rust.md). Check the release assets for the TypeScript SDK. |
-| Check versions and file integrity | [Release manifest](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.4/GOLDENHOOP-RELEASE.json) and [checksums](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.4/SHA256SUMS) |
+| Check versions and file integrity | [Release manifest](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.5/GOLDENHOOP-RELEASE.json) and [checksums](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.5/SHA256SUMS) |
 
 <a name="offline"></a>
 
@@ -55,7 +55,7 @@ Copy the script, checksum list and offline archive into one directory on the tar
 ```bash
 (
   set -euo pipefail
-  offline=goldenhoop-offline-linux-amd64-0.1.0-beta.4.tar.gz
+  offline=goldenhoop-offline-linux-amd64-0.1.0-beta.5.tar.gz
   for file in goldenhoop-install.sh "$offline"; do
     awk -v file="$file" '$2 == file {print; n++} END {exit n != 1}' SHA256SUMS |
       sha256sum --strict -c -

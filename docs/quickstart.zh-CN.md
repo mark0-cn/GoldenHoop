@@ -61,7 +61,7 @@ export GOLDENHOOP_ENDPOINT GOLDENHOOP_API_TOKEN GOLDENHOOP_PROFILE GOLDENHOOP_IM
 <!-- snippet:include python-install -->
 ```bash
 python3 -m venv "$demo/venv" &&
-  "$demo/venv/bin/python" -m pip install 'goldenhoop==0.1.0b4'
+  "$demo/venv/bin/python" -m pip install 'goldenhoop==0.1.0b5'
 ```
 <!-- /snippet -->
 
@@ -164,7 +164,7 @@ goldenhoop() {
 ```bash
 (
   set -euo pipefail
-  release_tag=v0.1.0-beta.4
+  release_tag=v0.1.0-beta.5
   base="https://github.com/mark0-cn/GoldenHoop/releases/download/$release_tag"
   curl -fsSL --retry 3 --proto '=https' "$base/goldenhoop-docker.sh" -o goldenhoop-docker.sh
   curl -fsSL --retry 3 --proto '=https' "$base/SHA256SUMS" |
@@ -202,7 +202,7 @@ goldenhoop profiles | jq '.[] | {id, availability, reason}'
 <!-- snippet:include service-load -->
 ```bash
 demo=$(mktemp -d /tmp/goldenhoop-demo.XXXXXXXX)
-release_tag=v0.1.0-beta.4
+release_tag=v0.1.0-beta.5
 release_url="https://github.com/mark0-cn/GoldenHoop/releases/download/$release_tag"
 archive=goldenhoop-host-linux-amd64.tar.gz
 receipt="$demo/GOLDENHOOP-DISTRIBUTION.json"

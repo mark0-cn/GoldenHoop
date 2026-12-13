@@ -8,11 +8,11 @@
 
 ## 启动安装向导
 
-在安装主机上进入一个空目录，将整段命令粘贴到 Bash。命令会下载 [v0.1.0-beta.4](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.4) 的安装脚本，用同版 SHA-256 清单校验，通过后打开菜单。
+在安装主机上进入一个空目录，将整段命令粘贴到 Bash。命令会下载 [v0.1.0-beta.5](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.5) 的安装脚本，用同版 SHA-256 清单校验，通过后打开菜单。
 
 <!-- snippet:include install-release -->
 ```bash
-release_tag=v0.1.0-beta.4
+release_tag=v0.1.0-beta.5
 (
   set -o pipefail
   base="https://github.com/mark0-cn/GoldenHoop/releases/download/$release_tag"
@@ -35,15 +35,15 @@ release_tag=v0.1.0-beta.4
 
 ## 选择下载文件
 
-请从[同一版发布页](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.4)获取文件。在线安装时，向导会按选择下载组件。
+请从[同一版发布页](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.5)获取文件。在线安装时，向导会按选择下载组件。
 
 | 目标 | 需要的文件 |
 | --- | --- |
-| 打开安装向导 | [goldenhoop-install.sh](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.4/goldenhoop-install.sh) 和 [SHA256SUMS](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.4/SHA256SUMS) |
-| 在断网主机安装 | 另下[离线发行包](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.4/goldenhoop-offline-linux-amd64-0.1.0-beta.4.tar.gz)，按[离线安装](#offline)准备主机依赖。 |
+| 打开安装向导 | [goldenhoop-install.sh](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.5/goldenhoop-install.sh) 和 [SHA256SUMS](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.5/SHA256SUMS) |
+| 在断网主机安装 | 另下[离线发行包](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.5/goldenhoop-offline-linux-amd64-0.1.0-beta.5.tar.gz)，按[离线安装](#offline)准备主机依赖。 |
 | 手动部署 | 按需选择[主机程序包](quickstart.zh-CN.md#download-release)、[Docker Compose 启动脚本](quickstart.zh-CN.md#docker-compose)、[桌面包](desktop.zh-CN.md)或 [Kubernetes 包](kubernetes-installation.zh-CN.md)。 |
 | 应用接入 | 安装同版 [Python SDK](quickstart.zh-CN.md) 或 [Rust SDK](quickstart-rust.zh-CN.md)。TypeScript SDK 请查看对应版本的发布附件。 |
-| 核对版本和文件 | [发布清单](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.4/GOLDENHOOP-RELEASE.json)和[校验值](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.4/SHA256SUMS) |
+| 核对版本和文件 | [发布清单](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.5/GOLDENHOOP-RELEASE.json)和[校验值](https://github.com/mark0-cn/GoldenHoop/releases/download/v0.1.0-beta.5/SHA256SUMS) |
 
 <a name="offline"></a>
 
@@ -55,7 +55,7 @@ release_tag=v0.1.0-beta.4
 ```bash
 (
   set -euo pipefail
-  offline=goldenhoop-offline-linux-amd64-0.1.0-beta.4.tar.gz
+  offline=goldenhoop-offline-linux-amd64-0.1.0-beta.5.tar.gz
   for file in goldenhoop-install.sh "$offline"; do
     awk -v file="$file" '$2 == file {print; n++} END {exit n != 1}' SHA256SUMS |
       sha256sum --strict -c -

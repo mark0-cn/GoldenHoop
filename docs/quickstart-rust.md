@@ -8,7 +8,7 @@ Use Rust 1.99 or newer and Bash. First [connect to your service](quickstart.md#1
 
 <a name="create-the-cargo-project"></a>
 
-Keep the same shell. The manifest matches the [published installer](download.md#installer). For a different service version, use the exact [client crate](https://crates.io/crates/goldenhoop-client/0.1.0-beta.4) from its release notes.
+Keep the same shell. The manifest matches the [published installer](download.md#installer). For a different service version, use the exact [client crate](https://crates.io/crates/goldenhoop-client/0.1.0-beta.5) from its release notes.
 
 <!-- snippet:source rust-project -->
 ```bash
@@ -27,7 +27,7 @@ edition = "2024"
 rust-version = "1.99"
 
 [dependencies]
-goldenhoop-client = "=0.1.0-beta.4"
+goldenhoop-client = "=0.1.0-beta.5"
 tokio = { version = "1.54", features = ["macros", "rt"] }
 ```
 <!-- /snippet -->
