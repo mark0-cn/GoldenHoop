@@ -1008,7 +1008,7 @@ jobs:
           test ! -e "$input"
 
   installer_report:
-    name: Seal eight installer receipts into the release report
+    name: Seal all installer receipts into the release report
     needs: [plan, evidence, installer_bootstrap, installer_bootstrap_offline]
     if: needs.plan.outputs.profile == 'audit' || needs.plan.outputs.profile == 'release'
     permissions:
