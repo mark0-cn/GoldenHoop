@@ -1,4 +1,4 @@
-"""Seal the release report after all eight installer jobs, including selective PR retries."""
+"""Seal the release report after all installer jobs, including selective PR retries."""
 import argparse
 from datetime import datetime
 import hashlib
@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 import installer_dependency_release as deps
 from release_installer import INSTALL, names
 
-ONLINE = (("22.04", "docker"), ("24.04", "docker"), ("24.04", "cluster"))
+ONLINE = (("22.04", "docker"), ("24.04", "docker"), ("24.04", "cluster"), ("22.04", "cluster"))
 OFFLINE = (*deps.VARIANTS, ("24.04", "multinode"))
 VARIANTS = [("online", *item) for item in ONLINE] + [("offline", *item) for item in OFFLINE]
 
@@ -30,8 +30,10 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def verify_summary(summary, attempt, release=True):
+def verify_summary(summary, attempt, release=True, *, schema=7):
     expected = {f"{route}-{mode}-{ubuntu}" for route, ubuntu, mode in VARIANTS}
+    if schema < 7:
+        expected -= {"online-cluster-22.04", "offline-k3s-22.04", "offline-both-22.04"}
     require(set(summary) == expected, "missing or unexpected installer case")
     for field in ("job_id", "artifact_id"):
         require(len({row[field] for row in summary.values()}) == len(summary), "duplicate installer producer")
@@ -51,6 +53,14 @@ def verify_online(report, mode, ubuntu, stage):
                 and report["verified_backup_and_prewrite_rollback"] is True, "wrong Docker host or rollback result")
         cases = [report]
     else:
+        require(report["ubuntu"] == ubuntu and report["hub_unavailable"] is True and report["storage_preloaded"] is True,
+                "missing registry-independent storage installation")
+        if ubuntu == "22.04":
+            recovery = report["recovery"]
+            require(recovery["from"] == "0.1.0-beta.4" and recovery["failure"] == "GLIBC_2.38"
+                    and UUID(recovery["node_uid"]).int and recovery["namespace_uid"] == report["k3s"]["namespace_uid"]
+                    and all(recovery[k] is True for k in ("owner_and_ports_preserved", "backup_verified", "cancel_preserved")),
+                    "missing observed beta.4 recovery on Ubuntu 22.04")
         cases = [report[k] for k in ("k3s", "existing", "external")]
         require(report["same_live_cluster_independent_installations"] is True and
                 len({row["installation"] for row in cases}) == 3 and

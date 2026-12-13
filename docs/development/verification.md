@@ -60,8 +60,8 @@ is the first place to look:
 | kind, gVisor and CNI tools | Each runner checks the downloaded or restored tool against the [pinned upstream digest](../../.github/actions/ci-tool-archive/pins.txt) before using it. |
 | Firecracker guest tests | Continuation, restore, placement, template and image tests share the same checked Rust binaries, rootfs, image builder, VMM and kernel. Each job loads its own images. The browser desktop uses its dedicated image. |
 
-The preliminary report starts three online and five offline installer jobs on
-independent VMs. The final release report is generated after all eight succeed.
+The preliminary report starts four online and seven offline installer jobs on
+independent VMs. The final release report is generated after all eleven succeed.
 It binds each receipt to its exact execution and checks the workload and cleanup.
 The cluster case also installs the packaged Helm chart and exercises failover.
 TypeScript-only pull requests run the package build and tests in the scope job.

@@ -10,7 +10,7 @@
 
 ## 安装前准备
 
-- 准备 Linux x86-64 服务器，安装 systemd、Docker Engine、Bash、curl、jq、OpenSSL、tar 和 sha256sum。程序需要 glibc 2.38 或更高版本，已在 Ubuntu 24.04 上验证。
+- 准备 Linux x86-64 服务器，安装 systemd、Docker Engine、Bash、curl、jq、OpenSSL、tar 和 sha256sum。从 beta.5 起程序需要 glibc 2.35 或更高版本。beta.4 需要 glibc 2.38。
 - [为 Docker 安装 gVisor](https://gvisor.dev/docs/user_guide/install/)，用 `sudo docker info --format '{{json .Runtimes}}'` 检查是否已注册 `runsc`。这里使用的运行时名称是 `local-gvisor`。
 - 确认服务器可访问 GitHub Releases 和 Docker Hub，以便下载程序包、配套的 Agent 镜像和运行命令用的镜像。
 

@@ -61,6 +61,21 @@ class K3sReadiness(unittest.TestCase):
                 "status": {"conditions": [{"type": "Ready", "status": ready}]}}
         return subprocess.CompletedProcess([], 0, json.dumps(data).encode(), b"")
 
+    def test_completed_cluster_or_different_target_cannot_be_migrated(self):
+        c = self.bootstrap
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            old = {"mode": "k3s", "namespace": "sample", "offline_storage": False, "version": "0.1.0-beta.4"}
+            target = dict(old, version="0.1.0-beta.5")
+            row = {"identity": old}
+            for alternate, key in ((target, None), (dict(target, namespace="other"), state.name),
+                                   (dict(target, mode="existing"), state.name)):
+                with self.assertRaises(c.Refused):
+                    c.recovery.review(c, state, row, alternate, key)
+            (state / "installed.json").touch()
+            with self.assertRaises(c.Refused):
+                c.recovery.review(c, state, row, target, state.name)
+
     def test_waits_for_registration_and_ready_after_early_api_failures(self):
         self.wait([None, subprocess.CompletedProcess([], 1, b"", b"not serving yet"),
                    subprocess.CompletedProcess([], 0, b"", b""), self.node("False"), self.node("True")], 8)
@@ -792,12 +807,31 @@ class K3sJoinTokens(unittest.TestCase):
 
 
 class InstallerAssembly(unittest.TestCase):
+    def test_independent_storage_assets_are_byte_exact_and_unique(self):
+        from installer_dependency_release import export_storage, STORAGE_ASSETS
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for files in (list(STORAGE_ASSETS), ["postgres.oci.tar"], [*STORAGE_ASSETS, "s3.oci.tar"]):
+                with self.subTest(files=files), tempfile.TemporaryDirectory() as target:
+                    with tarfile.open(root / "pack", "w:gz") as source:
+                        for name in files:
+                            obj = tarfile.TarInfo(name)
+                            obj.size = len(name)
+                            source.addfile(obj, io.BytesIO(name.encode()))
+                    if files == list(STORAGE_ASSETS):
+                        export_storage(root / "pack", Path(target))
+                        for src, dst in STORAGE_ASSETS.items():
+                            self.assertEqual((Path(target) / dst).read_bytes(), src.encode())
+                    else:
+                        with self.assertRaises(ValueError):
+                            export_storage(root / "pack", Path(target))
+
     def test_rendered_cluster_includes_all_runtime_helpers(self):
         rendered = render(ENTRY, "0.1.0-beta.4", {"fixture.tar.gz": "0" * 64})
         self.assertNotIn(b"@GOLDENHOOP_INSTALLER_", rendered)
         with tempfile.TemporaryDirectory() as directory:
             media = Path(directory)
-            for module in ("bootstrap", "cluster_bootstrap", "cluster_runtime", "cluster_storage"):
+            for module in ("bootstrap", "cluster_bootstrap", "cluster_runtime", "cluster_storage", "cluster_recovery"):
                 marker = "GOLDENHOOP_" + module.upper()
                 header = f"cat >\"$scratch/{module}.py\" <<'{marker}'\n".encode()
                 self.assertEqual(rendered.count(header), 1)
@@ -988,6 +1022,14 @@ class InstallerEntry(unittest.TestCase):
         record = self.root / "installed/docker/receipt"
         record.parent.mkdir(parents=True)
         record.write_text("private-token", encoding="utf-8")
+        stopped = menu(b"0\n")
+        self.assertIn("服务未就绪", stopped)
+        self.assertNotIn("1 查看连接", stopped)
+        self.assertNotIn("4 资源配额", stopped)
+        self.assertNotIn("private-token", stopped)
+        self.entry.write_text(source.replace("refresh_instances() {", """
+refresh_instances() { docker_ready=yes; ready_ports=(18080); }
+unused_refresh() {"""), encoding="utf-8", newline="\n")
         existing = menu(b"1\n9\n1\n0\n0\n")
         self.assertIn("管理中心", existing)
         self.assertIn("单机沙箱", existing)
@@ -995,6 +1037,39 @@ class InstallerEntry(unittest.TestCase):
         self.assertIn("ssh -N -L 127.0.0.1:18080:127.0.0.1:18080", existing)
         self.assertNotIn("127.0.0.1:17892/desktop/", existing)
         self.assertEqual(record.read_bytes(), b"private-token")
+
+    @unittest.skipUnless(BASH and sys.platform == "linux" and os.geteuid() == 0, "requires a private Linux root")
+    def test_recovery_home_identifies_a_partial_cluster_and_rejects_changed_ownership(self):
+        root = self.root / "state"
+        root.mkdir(mode=0o700)
+        ip = "192.168.1.2"
+        key = hashlib.sha256(f"k3s:{ip}:sample".encode()).hexdigest()[:20]
+        folder = root / ("cluster-" + key)
+        folder.mkdir(mode=0o700)
+        original = {"owner": "a" * 16, "identity": {"mode": "k3s", "version": "0.1.0-beta.4",
+                    "host": {"address": ip}, "namespace": "sample", "external_storage": None},
+                    "ports": {"api": 17895, "postgres": 17432, "s3": 17900, "node": 18443}}
+        record = folder / "owner.json"
+        record.write_text(json.dumps(original))
+        record.chmod(0o600)
+        source = self.entry.read_text().replace("/var/lib/goldenhoop-installer", str(root))
+        self.entry.write_text(source, newline="\n")
+
+        def view():
+            proc = subprocess.run([BASH, self.entry, "--menu-v4"], input=b"0\n", capture_output=True, timeout=20)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return proc.stdout.decode()
+
+        preview = view()
+        self.assertIn("自动修复并继续安装", preview)
+        self.assertIn("sample", preview)
+        self.assertNotIn("资源配额", preview)
+        self.assertFalse((folder / "api-token").exists())
+        original["identity"]["namespace"] = "replaced"
+        record.write_text(json.dumps(original))
+        rejected = view()
+        self.assertIn("校验失败", rejected)
+        self.assertNotIn("自动修复并继续安装", rejected)
 
     @unittest.skipUnless(BASH and sys.platform == "linux", "requires a Linux pseudo-terminal")
     def test_terminal_is_task_first_and_accepts_arrows_without_user_flags(self):

@@ -55,7 +55,7 @@ choose() {
 has_installation() {
     local file
     if docker_record || desktop_record || systemd_record; then return 0; fi
-    for file in "$installer_root"/{k3s,k3s-agent}/owner.json "$installer_root"/cluster-*/installed.json; do
+    for file in "$installer_root"/{k3s,k3s-agent}/owner.json "$installer_root"/cluster-*/owner.json; do
         if [[ -f $file && ! -L $file ]]; then return 0; fi
     done
     return 1
@@ -104,7 +104,7 @@ import tarfile
 
 archive, pins, entry = map(Path, sys.argv[1:])
 expected = [line for line in pins.read_bytes().splitlines()
-            if line and not line.split()[-1].startswith(b"goldenhoop-deps-")]
+            if line and not line.split()[-1].startswith(b"goldenhoop-deps-") and not line.endswith(b".oci.tar")]
 expected.append(hashlib.sha256(entry.read_bytes()).hexdigest().encode() + b"  goldenhoop-install.sh")
 try:
     with tarfile.open(archive, "r|gz") as items:
@@ -258,11 +258,71 @@ run_wizard_task() {
     done
 }
 
+recovery_home() {
+    local key mode ns old port detail i
+    local -a choices=()
+    if ((${#pending_rows[@]} > 1)); then
+        for i in "${!pending_rows[@]}"; do
+            read -r key mode ns old port detail <<<"${pending_rows[i]}"
+            choices+=("$((i+1)) $ns  v$old  $mode  $detail")
+        done
+        choose '有多项安装未完成，请选择要处理的实例' "${choices[@]}" '0 退出'
+        [[ $REPLY != 0 ]] || return 0
+        i=$((REPLY-1))
+    else i=0; fi
+    read -r key mode ns old port detail <<<"${pending_rows[i]}"
+    say "上次安装未完成    $ns  ·  $mode  ·  v$old"
+    say "待核实的步骤  $detail"
+    if [[ $old == 0.1.0-beta.4 && $mode == k3s ]]; then
+        say '旧版集群程序需要 glibc 2.38。修复时会验证程序、备份记录并复用已登记的集群。'
+    fi
+    say '存储镜像来自同版发行包，向导会校验并导入缺少的镜像。'
+    choices=('1 自动修复并继续安装' '2 查看详细诊断' '3 重新检查环境')
+    if [[ $mode == k3s ]]; then choices+=('4 回滚未完成的本机程序部署（仅限创建存储前）'); fi
+    choose '请选择操作' "${choices[@]}" 'S 切换在线或离线安装' 'M 管理已有服务' '0 退出'
+    case $REPLY in
+        1) run_wizard_task cluster_online "$mode" none "$key" "$ns";;
+        2) run_wizard_task diagnose_cluster "$key";;
+        3) run_wizard_task environment;;
+        4) say '将撤回未完成的本机程序部署，优先恢复更新前的安装记录。保留 K3s、命名空间、运行时和数据。'
+           if confirm; then run_wizard_task withdraw_cluster "$key"; fi;;
+        S) switch_source;;
+        M) home=manage;;
+        0) home=exit;;
+    esac
+}
+
+diagnose_cluster() {
+    cluster_bootstrap_helpers
+    python3 -IB "$scratch/cluster_bootstrap.py" --diagnose "$1"
+}
+
+withdraw_cluster() {
+    linux_host
+    cluster_bootstrap_helpers
+    python3 -IB "$scratch/cluster_bootstrap.py" --withdraw "$1"
+}
+
 wizard() {
     local home=auto back_label
+    if [[ -t 0 && -z $cached_release && -z $offline ]] && {
+        [[ -n $dependency_cache ]] || ! command -v curl >/dev/null ||
+        ! curl -q -fsSI --connect-timeout 3 --max-time 5 --proto '=https' https://github.com/ >/dev/null 2>&1
+    }; then
+        say '当前无法在线获取发行文件。可选择本地离线包，或返回首页检查环境。'
+        switch_source
+    fi
     while :; do
         printf '\nGoldenHoop %s  ·  安装来源  %s\n' "$version" "$(source_title)"
-        if [[ $home == auto ]] && has_installation; then home=manage; fi
+        if [[ $home == auto ]] && has_installation; then
+            refresh_instances
+            if ((${#pending_rows[@]})); then
+                recovery_home
+                [[ $home != exit ]] || return 0
+                continue
+            fi
+            home=manage
+        fi
         if [[ $home == manage ]]; then
             management_home
             case $REPLY in
@@ -273,6 +333,7 @@ wizard() {
                       2) run_wizard_task remove_local;;
                    esac;;
                 S) switch_source;;
+                R) home=auto;;
                 D) run_wizard_task environment;;
                 *) run_wizard_task management_action "$REPLY";;
             esac

@@ -9,7 +9,7 @@ Use this guide to run `local-gvisor` under systemd on a Linux host. The API list
 ## Prerequisites
 
 - A Linux x86-64 host with systemd, Docker Engine, Bash, curl, jq, OpenSSL,
-  tar, sha256sum and glibc 2.38 or newer (tested on Ubuntu 24.04).
+  tar, sha256sum and glibc 2.35 or newer for beta.5 and later (beta.4 requires 2.38).
 - [gVisor installed for Docker](https://gvisor.dev/docs/user_guide/install/),
   with `runsc` registered as a Docker runtime. The worker does not fall back
   to `runc`.

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import tomllib
 import zipfile
 
@@ -143,7 +144,8 @@ def digest_files(root, names):
     digests = {}
     for name in sorted(names):
         file = root / name
-        large = name.startswith(("goldenhoop-desktop-linux-amd64-", "goldenhoop-offline-linux-amd64-", "goldenhoop-deps-ubuntu-"))
+        large = name in offline_deps.STORAGE_ASSETS.values() or name.startswith((
+            "goldenhoop-desktop-linux-amd64-", "goldenhoop-offline-linux-amd64-", "goldenhoop-deps-ubuntu-"))
         require(file.is_file() and not file.is_symlink() and 0 < file.stat().st_size <= (installer.MAX if large else 512 * 1024**2),
                 f"invalid release file {name}")
         digests[name] = {"sha256": disk_sha(file), "bytes": file.stat().st_size}
@@ -161,9 +163,11 @@ def required_assets(version, schema=1):
     if schema >= 4:
         content |= {installer.INSTALL, *installer.names(version)}
     if schema >= 5:
-        content |= offline_deps.pack_assets(version)
+        content |= offline_deps.pack_assets(version, schema)
     if schema >= 6:
         content.add(installer.NATIVE_ENTRY)
+    if schema >= 7:
+        content.update(offline_deps.STORAGE_ASSETS.values())
     return content, content | {MANIFEST, SUMS}
 
 
@@ -174,7 +178,7 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
     version = checkout_version(repo, revision)
     schema = distribution_format(checkout_metadata(repo, revision))
     distro = schema >= 2
-    extra = {offline_deps.pack_artifact(ubuntu, mode) for ubuntu, mode in offline_deps.VARIANTS} if schema >= 5 else set()
+    extra = {offline_deps.pack_artifact(ubuntu, mode) for ubuntu, mode in offline_deps.variants(schema)} if schema >= 5 else set()
     require(bool(nvidia_packet) == needs_nvidia(version),
             "stable v1 and later require signed physical NVIDIA evidence")
     require(type(attempt) is int and attempt > 0, "invalid stage attempt")
@@ -191,7 +195,7 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
     verify_stage_report(report, revision, run_id, attempt, version)
     if schema >= 6:
         from ci_installer_report import verify_summary
-        verify_summary(report["installer_cases"], attempt)
+        verify_summary(report["installer_cases"], attempt, schema=schema)
         require(report["installer_cases"] == index["installer_cases"], "installer proof changed during promotion")
 
     specs = package_specs(schema)
@@ -225,9 +229,9 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
         installer.verify(incoming, incoming / installer.ARTIFACT, version, revision, run_id, attempt,
                          repo, expected=report["installer"])
     if schema >= 5:
-        packs = offline_deps.validate_records(report["installer"]["offline_dependency_packs"], version, revision, run_id)
+        packs = offline_deps.validate_records(report["installer"]["offline_dependency_packs"], version, revision, run_id, schema)
         facts = index.get("offline_acceptance", {})
-        require(set(facts) == {offline_deps.label(ubuntu, mode) for ubuntu, mode in offline_deps.VARIANTS},
+        require(set(facts) == {offline_deps.label(ubuntu, mode) for ubuntu, mode in offline_deps.variants(schema)},
                 "the release does not have each offline VM result")
         for item in packs.values():
             name = offline_deps.pack_artifact(item["ubuntu"], item["mode"])
@@ -235,7 +239,13 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
             require(index["artifacts"][name] == {"id": item["artifact_id"], "sha256": item["artifact_sha256"]}
                     and accepted["pack_sha256"] == item["sha256"] and valid_digest(accepted["report_sha256"]),
                     "the promoted pack is not the pack tested in the offline VM")
-            offline_deps.verify_pack(incoming / name, item)
+            pack = offline_deps.verify_pack(incoming / name, item)
+            if schema >= 7 and item["ubuntu"] == "22.04" and item["mode"] == "k3s":
+                with tempfile.TemporaryDirectory(dir=incoming) as folder:
+                    offline_deps.export_storage(pack, Path(folder))
+                    for image in offline_deps.STORAGE_ASSETS.values():
+                        require(disk_sha(Path(folder) / image) == report["installer"]["assets"][image],
+                                "storage image differs from the offline acceptance package")
     nvidia_raw, nvidia_sig, nvidia_summary = None, None, None
     if nvidia_packet:
         nvidia_raw, nvidia_sig = unpack_evidence(nvidia_packet)
@@ -264,6 +274,8 @@ def prepare(repo, incoming, index, output, nvidia_packet="", nvidia_key=None):
         entries = [installer.INSTALL, *installer.names(version)]
         if schema >= 6:
             entries.append(installer.NATIVE_ENTRY)
+        if schema >= 7:
+            entries.extend(offline_deps.STORAGE_ASSETS.values())
         for name in entries:
             shutil.copyfile(incoming / installer.ARTIFACT / name, output / name)
             require(disk_sha(output / name) == report["installer"]["assets"][name], "installer changed during promotion")
@@ -305,7 +317,7 @@ def load_payload(root, revision, repository, manifest_sha):
             and disk_sha(file) == manifest_sha, "release manifest changed after verification")
     data = json.loads(file.read_bytes())
     version = data["version"]
-    require(type(data["format"]) is int and data["format"] in (1, 2, 3, 4, 5, 6)
+    require(type(data["format"]) is int and data["format"] in (1, 2, 3, 4, 5, 6, 7)
             and data["source_commit"] == revision and data["repository"] == repository
             and VERSION.fullmatch(version) and data["tag"] == "v" + version, "release identity mismatch")
     pool = data.get("nvidia_pool")
@@ -320,9 +332,9 @@ def load_payload(root, revision, repository, manifest_sha):
             "release payload changed after verification")
     if data["format"] >= 5:
         offline = data.get("offline_acceptance", {})
-        require(set(offline) == {offline_deps.label(ubuntu, mode) for ubuntu, mode in offline_deps.VARIANTS},
+        require(set(offline) == {offline_deps.label(ubuntu, mode) for ubuntu, mode in offline_deps.variants(data["format"])},
                 "release manifest does not cover the offline VM cases")
-        for ubuntu, mode in offline_deps.VARIANTS:
+        for ubuntu, mode in offline_deps.variants(data["format"]):
             accepted = offline[offline_deps.label(ubuntu, mode)]
             name = offline_deps.filename(version, ubuntu, mode)
             require(valid_digest(accepted["report_sha256"]) and
@@ -331,7 +343,7 @@ def load_payload(root, revision, repository, manifest_sha):
                     "release dependency bytes do not match the offline acceptance summary")
     if data["format"] >= 6:
         from ci_installer_report import verify_summary
-        verify_summary(data["installer_cases"], data["stage_run_attempt"])
+        verify_summary(data["installer_cases"], data["stage_run_attempt"], schema=data["format"])
         require(json.loads((root / STAGE_REPORT).read_bytes())["installer_cases"] == data["installer_cases"],
                 "manifest omits the final installer evidence")
     return data, assets
@@ -373,7 +385,7 @@ class GitHub:
 
 
 def inspect(api, revision, run_id, incoming, index_path, distribution=False, base=None, branch=None, approval=None,
-            installers=False, offline=False):
+            installers=False, offline=False, schema=7):
     identity(api.repository, revision, run_id)
     run = api.request(f"actions/runs/{run_id}")
     attempt = stage_identity(run, api.repository, revision, run_id, branch)
@@ -385,7 +397,7 @@ def inspect(api, revision, run_id, incoming, index_path, distribution=False, bas
     accepted_report = json.loads(report_from_zip(blob, report["sha256"]))
     extra, offline_acceptance = {}, None
     if offline:
-        extra, offline_acceptance = offline_deps.release_bindings(api, run, revision, accepted_report, available)
+        extra, offline_acceptance = offline_deps.release_bindings(api, run, revision, accepted_report, available, schema)
         bindings.update(extra)
     incoming.mkdir()
     write(incoming / STAGE_ZIP, blob)
@@ -400,7 +412,7 @@ def inspect(api, revision, run_id, incoming, index_path, distribution=False, bas
     if "installer_cases" in accepted_report:
         from ci_installer_report import verify_summary
         summary = accepted_report["installer_cases"]
-        verify_summary(summary, attempt)
+        verify_summary(summary, attempt, schema=schema)
         by_id = {item["id"]: item for item in available}
         for key, row in summary.items():
             item = by_id[row["artifact_id"]]
@@ -546,7 +558,7 @@ def main():
         if args.mode == "inspect":
             schema = distribution_format(checkout_metadata(Path.cwd().resolve(), revision))
             ids = inspect(GitHub(repo), revision, args.stage_run, args.incoming, args.index,
-                          schema >= 2, base, branch, approval, installers=schema >= 4, offline=schema >= 5)
+                          schema >= 2, base, branch, approval, installers=schema >= 4, offline=schema >= 5, schema=schema)
             print(f"download_ids={ids}")
         elif args.mode == "prepare":
             require(args.index.stat().st_size <= 64 * 1024, "stage index too large")

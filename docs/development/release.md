@@ -152,10 +152,10 @@ first-parent change log and a link to the complete comparison.
 | TypeScript | Install the tarball offline on Node 22 and verify files, SSE, replay, cancellation and cleanup | Previous verified tarball when that release shipped one |
 
 The signed report records the clients exercised and the original baseline commit.
-Three online and five disconnected VM receipts must pass before the final report is
+Four online and seven disconnected VM receipts must pass before the final report is
 uploaded. The verifier checks the run, attempt, workload and cleanup against each
 artifact. The online K3s case binds the deployed chart digest and the results of the
-failover and rollback drill. The manifest carries all eight receipt identities.
+failover and rollback drill. The manifest carries all eleven receipt identities. Both online cluster jobs verify storage installation with Docker Hub unavailable. Ubuntu 22.04 also reproduces and resumes the interrupted beta.4 deployment.
 Verify the manifest and check the downloaded files against its digests:
 
 ```sh

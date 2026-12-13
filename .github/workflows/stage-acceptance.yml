@@ -85,7 +85,9 @@ jobs:
           python3 -B tests/test_interactive_install.py K3sReadiness InstallerAssembly PackageProvisioning
           sudo -n /usr/bin/python3 -IB tests/test_installer_managed_data.py
           sudo -n /usr/bin/python3 -EBs tests/test_installer_ci_parent.py
-          sudo -n /usr/bin/python3 -EBs tests/test_interactive_install.py InstallerEntry.test_deployment_file_roundtrip_requires_the_same_version_and_fixed_fields
+          sudo -n /usr/bin/python3 -EBs tests/test_interactive_install.py \
+            InstallerEntry.test_deployment_file_roundtrip_requires_the_same_version_and_fixed_fields \
+            InstallerEntry.test_recovery_home_identifies_a_partial_cluster_and_rejects_changed_ownership
           python3 -B tests/test_installer_multinode.py
           archive=$(mktemp "$RUNNER_TEMP/ruff.XXXXXXXX")
           lint=$(mktemp "$RUNNER_TEMP/ruff-run.XXXXXXXX")
@@ -478,6 +480,10 @@ jobs:
           - mode: docker
             ubuntu: '24.04'
           - mode: k3s
+            ubuntu: '22.04'
+          - mode: both
+            ubuntu: '22.04'
+          - mode: k3s
             ubuntu: '24.04'
           - mode: both
             ubuntu: '24.04'
@@ -701,7 +707,8 @@ jobs:
           install -m 0644 "$r/goldenhoop-distribution-candidate/"{goldenhoop-compose.yaml,goldenhoop-docker.sh,goldenhoop-server-linux-amd64.tar.gz} \
             "$CI_EVIDENCE_DIR/bootstrap-local/"
           version=$(jq -er .version "$r/goldenhoop-distribution-candidate/GOLDENHOOP-DISTRIBUTION.json")
-          install -m 0644 "$r/goldenhoop-distribution-candidate/goldenhoop-$version.tgz" \
+          install -m 0644 "$r/goldenhoop-installers-candidate/"*.oci.tar \
+            "$r/goldenhoop-distribution-candidate/goldenhoop-$version.tgz" \
             "$r/goldenhoop-kubernetes-linux-amd64-candidate/goldenhoop-kubernetes-linux-amd64.tar.gz" \
             "$CI_EVIDENCE_DIR/bootstrap-cluster/"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -786,6 +793,8 @@ jobs:
           - case: docker
             os: ubuntu-24.04
           - case: cluster
+            os: ubuntu-22.04
+          - case: cluster
             os: ubuntu-24.04
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.case == 'cluster' && 85 || 60 }}
@@ -868,6 +877,10 @@ jobs:
             ubuntu: '22.04'
           - mode: docker
             ubuntu: '24.04'
+          - mode: k3s
+            ubuntu: '22.04'
+          - mode: both
+            ubuntu: '22.04'
           - mode: k3s
             ubuntu: '24.04'
           - mode: both

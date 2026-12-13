@@ -101,7 +101,7 @@ jq -r '.files | to_entries[] | "\(.value.sha256)  \(.key)"' GOLDENHOOP-RELEASE.j
 | [全新单机安装](../single-host-installation.zh-CN.md) | 在干净的 Linux 主机上启动服务、验证登录、执行命令、保留文件，并检查重启后的沙箱清理。重新载入保存的镜像，用随包 Compose 文件复测。 |
 | SDK 兼容性 | 用 Python wheel、四个 Rust 包和 Node.js 22 离线安装的 TypeScript 包运行任务。对照上一版可用的 SDK 复测，记录基准提交。TypeScript 还要验证文件、事件重放、取消和资源释放。 |
 | [集群安装](../kubernetes-installation.zh-CN.md) | 用同一归档在四个全新集群上验证 gVisor、gVisor CSI、Kata QEMU 和原生 Firecracker。检查 PostgreSQL、S3、权限、实际执行和原资源清理。 |
-| 安装向导 | 三次联网和五次断网安装都成功。核对每份报告的运行 ID、轮次、实际任务和清理状态。K3s 还要核对 Chart 校验值、故障切换与回退结果。 |
+| 安装向导 | 四次联网和七次断网安装都成功。两版 Ubuntu 均验证 Docker Hub 不可用时的存储导入。22.04 还要复现 beta.4 中断并完成续装。核对每份报告的运行 ID、轮次、实际任务和清理状态。K3s 还要核对 Chart 校验值、故障切换与回退结果。 |
 | [单机升级](../single-host-upgrade.zh-CN.md) | 使用有数据的旧版本验证升级和允许范围内的回退。核对配置、标识、保留文件和卷数据。检查中断后能否恢复，以及旧请求是否被拒绝。 |
 | [Firecracker 服务](../firecracker-installation.zh-CN.md) | 检查 `firecracker-installed-native-volumes` 中管理进程恢复后的原虚拟机、挂载和读写结果。再看 `firecracker-installed-supervisor-upgrade`，确认新进程读到原数据、旧请求被拒绝，且旧资源全部释放。 |
 | [性能](../lifecycle-benchmark.zh-CN.md)和[支持范围](../runtime-capabilities.zh-CN.md) | 记录硬件、运行环境、缓存、并发和样本量，分别核对收到请求、可执行命令、任务完成、资源释放的时间与失败次数。只将实际通过的配置列为已验证。 |

@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import re
 import sys
+import shutil
+import tarfile
 import tempfile
 import tomllib
 import subprocess
@@ -22,7 +24,10 @@ sys.path.insert(0, str(REPO / "packaging/installer"))
 from offline_deps import MAX_ARCHIVE, filename, sha256
 
 
-VARIANTS = (("22.04", "docker"), ("24.04", "docker"), ("24.04", "k3s"), ("24.04", "both"))
+LEGACY_VARIANTS = (("22.04", "docker"), ("24.04", "docker"), ("24.04", "k3s"), ("24.04", "both"))
+VARIANTS = (*LEGACY_VARIANTS, ("22.04", "k3s"), ("22.04", "both"))
+STORAGE_ASSETS = {"postgres.oci.tar": "goldenhoop-postgres-linux-amd64.oci.tar",
+                  "s3.oci.tar": "goldenhoop-rustfs-linux-amd64.oci.tar"}
 DIGEST = re.compile(r"[0-9a-f]{64}")
 RELEASE_JOB = "Prepare offline dependency pack"
 ACCEPT_JOB = "Offline installer"
@@ -41,8 +46,12 @@ def pack_artifact(ubuntu, mode):
     return "goldenhoop-offline-deps-" + label(ubuntu, mode)
 
 
-def pack_assets(version):
-    return {filename(version, ubuntu, mode) for ubuntu, mode in VARIANTS}
+def variants(schema):
+    return VARIANTS if schema >= 7 else LEGACY_VARIANTS
+
+
+def pack_assets(version, schema=7):
+    return {filename(version, ubuntu, mode) for ubuntu, mode in variants(schema)}
 
 
 def active(repo, source):
@@ -50,9 +59,9 @@ def active(repo, source):
     return tomllib.loads(cargo.decode())["workspace"].get("metadata", {}).get("goldenhoop", {}).get("distribution", 1) >= 5
 
 
-def validate_records(data, version, source, run_id):
-    require(isinstance(data, dict) and set(data) == pack_assets(version), "missing offline dependency variants")
-    for ubuntu, mode in VARIANTS:
+def validate_records(data, version, source, run_id, schema=7):
+    require(isinstance(data, dict) and set(data) == pack_assets(version, schema), "missing offline dependency variants")
+    for ubuntu, mode in variants(schema):
         name = filename(version, ubuntu, mode)
         row = data[name]
         expected = {"release": version, "filename": name, "ubuntu": ubuntu, "mode": mode, "arch": "amd64",
@@ -76,6 +85,20 @@ def verify_pack(root, item):
     require(path.is_file() and not path.is_symlink() and path.stat().st_size == item["size"]
             and sha256(path) == item["sha256"], "dependency package differs from the approved input")
     return path
+
+
+def export_storage(pack, target):
+    """Publish the exact OCI archives exercised by the isolated K3s guest."""
+    pending = STORAGE_ASSETS.copy()
+    with tarfile.open(pack, "r|gz") as archive:
+        for member in archive:
+            if member.name not in STORAGE_ASSETS:
+                continue
+            require(member.name in pending and member.isfile() and 0 < member.size < MAX_ARCHIVE,
+                    "duplicate or invalid storage archive")
+            with archive.extractfile(member) as source, (target / pending.pop(member.name)).open("xb") as dest:
+                shutil.copyfileobj(source, dest, 1024**2)
+    require(not pending, "missing storage archive")
 
 
 def pins(data):
@@ -143,10 +166,10 @@ def during(artifact, start, end):
     return start <= datetime.fromisoformat(artifact["created_at"]).replace(microsecond=0) <= end
 
 
-def release_bindings(api, run, source, report, artifacts):
+def release_bindings(api, run, source, report, artifacts, schema=7):
     proof = report["installer"]
     version = report["release_version"]
-    pack_index = validate_records(proof["offline_dependency_packs"], version, source, run["id"])
+    pack_index = validate_records(proof["offline_dependency_packs"], version, source, run["id"], schema)
     endpoint = f"actions/runs/{run['id']}/jobs?filter=all&per_page=50"
     pages = api.request(endpoint, pages=True)
     jobs = [j for page in pages for j in page["jobs"]]
@@ -158,7 +181,7 @@ def release_bindings(api, run, source, report, artifacts):
         require(attempt_info["head_sha"] == source and attempt_info["run_attempt"] == n, "invalid offline attempt metadata")
         starts[n] = datetime.fromisoformat(attempt_info["run_started_at"])
     tested, bindings = {}, {}
-    for ubuntu, mode in VARIANTS:
+    for ubuntu, mode in variants(schema):
         case = label(ubuntu, mode)
         item = pack_index[filename(version, ubuntu, mode)]
         job_name = f"{ACCEPT_JOB} / {mode} / {ubuntu}"
@@ -239,7 +262,12 @@ def github_index(repo, run, source, version, output):
         data[meta["filename"]] = meta
     with output.open("x", encoding="utf-8") as file:
         json.dump(data, file, sort_keys=True)
-    records(output, version, source, run)
+    catalog = records(output, version, source, run)
+    # Reuse a digest-checked producer rather than pulling and repacking the images.
+    pack = catalog[filename(version, "22.04", "k3s")]
+    with tempfile.TemporaryDirectory(dir=shelf, prefix=".storage-") as tmp:
+        fetch_fixture(Path(tmp), repo, run, str(pack["artifact_id"]))
+        export_storage(verify_pack(Path(tmp), pack), shelf)
 
 
 def main():
