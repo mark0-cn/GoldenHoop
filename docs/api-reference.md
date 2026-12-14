@@ -10,6 +10,7 @@ Optional routes depend on installation settings and runtime capabilities. See [O
 | GET | /livez | getLiveness | — | — | 204 — |
 | GET | /metrics | getMetrics | — | — | 200 text/plain |
 | GET | /readyz | getReadiness | — | — | 204 — |
+| GET | /v1/capabilities | discoverCapabilities | — | — | 200 AgentCapabilities |
 | GET | /v1/executions/{id} | getExecution | — | — | 200 Execution |
 | GET | /v1/executions/{id}/events | streamExecutionEvents | — | — | 200 text/event-stream |
 | GET | /v1/host-resources | getHostResources | — | — | 200 HostResources |

@@ -9,12 +9,27 @@ DESKTOP_SNAPSHOT_RESERVE_SECONDS = 60
 DESKTOP_TTL_SECONDS = 1200
 
 
+class AgentAction(TypedDict):
+    authorized: bool
+    id: str
+    profiles: list[str]
+    ready: bool
+    reason: NotRequired[str | None]
+
+
+class AgentEnvironment(TypedDict):
+    name: str
+    profile: str
+
+KeyPermission: TypeAlias = Literal["read", "write", "execute", "network", "templates", "template_use"]
+
+Capability: TypeAlias = Literal["commands", "files", "shell_sessions", "pty", "code_contexts", "isolated_sessions", "pause", "rootfs_snapshot", "managed_volumes", "volume_snapshot", "memory_snapshot", "network_isolation", "network_policy", "secret_injection", "gpu", "artifacts", "diagnostics", "template_startup", "warm_pool"]
+
+
 class AllocateTemplateVersion(TypedDict):
     version_id: str
 
 ErrorCode: TypeAlias = Literal["invalid_request", "unauthorized", "forbidden", "not_found", "conflict", "invalid_state", "unsupported_capability", "backend_unavailable", "quota_exceeded", "deadline_exceeded", "internal"]
-
-KeyPermission: TypeAlias = Literal["read", "write", "execute", "network", "templates", "template_use"]
 
 
 class _KeyResourcesVariant1(TypedDict):
@@ -57,8 +72,6 @@ class _InjectionVariant3(TypedDict):
 Injection: TypeAlias = _InjectionVariant0 | _InjectionVariant1 | _InjectionVariant2 | _InjectionVariant3
 
 Scheme: TypeAlias = Literal["http", "https"]
-
-Capability: TypeAlias = Literal["commands", "files", "shell_sessions", "pty", "code_contexts", "isolated_sessions", "pause", "rootfs_snapshot", "managed_volumes", "volume_snapshot", "memory_snapshot", "network_isolation", "network_policy", "secret_injection", "gpu", "artifacts", "diagnostics", "template_startup", "warm_pool"]
 
 
 class CapacityEstimate(TypedDict):
@@ -308,6 +321,13 @@ VolumeState: TypeAlias = Literal["pending", "provisioning", "ready", "unknown", 
 class WriteFile(TypedDict):
     data_base64: str
     path: str
+
+
+class AgentRuntime(TypedDict):
+    available_slots: NotRequired[int | None]
+    capabilities: list[Capability]
+    profile: str
+    ready: bool
 
 
 class ApiError(TypedDict):
@@ -565,6 +585,18 @@ class Volume(TypedDict):
     id: str
     profile: str
     state: VolumeState
+
+
+class AgentCapabilities(TypedDict):
+    actions: list[AgentAction]
+    administrator: bool
+    environments: list[AgentEnvironment]
+    global_access: bool
+    installation_id: str
+    permissions: list[KeyPermission]
+    runtimes: list[AgentRuntime]
+    schema_version: int
+    server_version: str
 
 
 class Artifact(TypedDict):

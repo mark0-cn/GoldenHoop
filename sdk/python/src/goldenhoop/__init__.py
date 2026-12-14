@@ -9,12 +9,14 @@ from ._protocol import (
 )
 from .client import Client, SandboxLease
 from .desktop import Desktop
+from .agent import GoldenHoop, Sandbox
 from .async_client import AsyncClient, AsyncSandboxLease
 from ._batches import CreateSandboxBatch
 from ._pools import CreateSandboxPool
 from ._desktop import DesktopLifecycleState, DesktopViewerLink, WorkspaceDesktop, desktop_socket_path
 
 __all__ = [
+    "GoldenHoop", "Sandbox",
     "Client", "AsyncClient", "SandboxLease", "AsyncSandboxLease", "Command",
     "CreateSandbox", "CreateArtifact", "ArtifactError", "RunOutput", "Error", "ApiError", "ProtocolError",
     "CreateSandboxBatch", "CreateSandboxPool",

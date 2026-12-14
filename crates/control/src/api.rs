@@ -39,6 +39,7 @@ mod pools;
 mod quota;
 mod security;
 mod sessions;
+mod skill;
 mod snapshots;
 mod template_allocations;
 mod templates;
@@ -162,6 +163,7 @@ pub fn router_with_desktop_mode(
                 .layer(DefaultBodyLimit::max(64 * 1024)),
         )
         .route("/v1/profiles", get(profiles))
+        .route("/v1/capabilities", get(capabilities))
         .merge(if enabled {
             private_desktop_routes()
         } else {
@@ -383,6 +385,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         nodes::list,
         health,
         profiles,
+        capabilities,
         desktop_lifecycle::list,
         desktop_lifecycle::state,
         desktop_lifecycle::hibernate,
@@ -531,6 +534,32 @@ async fn health(State(app): State<AppState>) -> Json<HealthStatus> {
         worker_ready: app.store.worker().await.is_ok(),
     })
 }
+#[utoipa::path(get,path="/v1/capabilities",operation_id="discoverCapabilities",
+    summary="Discover available operations, scope and registered environments for this caller",
+    responses((status=200,description="Current task discovery",body=AgentCapabilities),
+        (status="default",description="Read access required",body=ApiError)))]
+async fn capabilities(
+    State(app): State<AppState>,
+    axum::Extension(principal): axum::Extension<crate::security::Principal>,
+) -> Result<Json<AgentCapabilities>, HttpError> {
+    let mut report = AgentCapabilities::new(
+        app.store.installation_id(),
+        principal.key.as_ref(),
+        env!("CARGO_PKG_VERSION"),
+    );
+    let quota = if report.global_access {
+        Some(app.store.installation_quota().await?)
+    } else {
+        None
+    };
+    if let Ok(worker) = app.store.worker().await {
+        for p in &worker.profiles {
+            report.add(p, quota.as_ref().map(|q| &q.available), &[]);
+        }
+    }
+    Ok(Json(report.finish(app.desktop_browser.is_some())))
+}
+
 #[utoipa::path(
     get, path = "/v1/profiles", operation_id = "listProfiles",
     summary = "List available and unavailable runtime profiles",

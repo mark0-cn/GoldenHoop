@@ -71,7 +71,9 @@ mod batches;
 mod contexts;
 mod credentials;
 mod desktop;
+mod discovery;
 mod events;
+pub use discovery::EnvironmentOptions;
 mod files;
 mod isolated;
 mod pools;
@@ -319,10 +321,27 @@ impl Client {
         if response.status().is_success() {
             return Ok(response);
         }
+        let status = response.status().as_u16();
         let body = Self::body(response, 64 * 1024).await?;
-        Err(Error::Api(
-            serde_json::from_slice(&body).map_err(|_| Error::Protocol("invalid error envelope"))?,
-        ))
+        let error = match serde_json::from_slice(&body) {
+            Ok(api) => api,
+            Err(_) if status == 401 => ApiError::new(
+                ErrorCode::Unauthorized,
+                "Missing, expired or revoked API credential",
+            ),
+            Err(_) if status == 403 => {
+                ApiError::new(ErrorCode::Forbidden, "Permission or resource scope denied")
+            }
+            Err(_) if status == 404 => {
+                ApiError::new(ErrorCode::NotFound, "Unknown resource or unsupported route")
+            }
+            Err(_) if status >= 500 => ApiError::new(
+                ErrorCode::BackendUnavailable,
+                "Execution service unavailable",
+            ),
+            Err(_) => return Err(Error::Protocol("invalid error envelope")),
+        };
+        Err(Error::Api(error))
     }
     async fn body(response: reqwest::Response, max: usize) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();

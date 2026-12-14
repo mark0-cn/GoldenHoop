@@ -36,6 +36,34 @@
 
 打开 **Agent Skill**，点 **复制安装提示**，把这句话发给支持 Skill 的 Agent。提示里的链接取自当前浏览器地址。Agent 要能访问同一个入口并信任服务证书。通过密钥管理工具设置 `GOLDENHOOP_ENDPOINT` 和 `GOLDENHOOP_API_TOKEN`，无需在对话里粘贴令牌。页面会根据环境目录和运行状态更新能力说明，实际可用权限以 Agent 自己的密钥为准。
 
+### 用 Skill 运行真实任务
+
+1. 打开 **Agent Skill**，点 **复制安装提示**。Agent 可从同目录的 `manifest.json` 获取文件列表和摘要，核验 `bundle.tar` 后再启用。也可点击 **下载完整技能包**，自行查看文件。下载地址包含实际入口前缀，分享前确认对方能访问该地址。
+2. 在 Agent 所在设备配置 `GOLDENHOOP_ENDPOINT` 和 `GOLDENHOOP_API_TOKEN`。私有 HTTPS 证书可在 Python 中通过 `GOLDENHOOP_CA_FILE` 指定已核验的 PEM 文件，Node.js 启动前可使用 `NODE_EXTRA_CA_CERTS`。Rust 客户端需要系统信任服务证书。
+3. 在技能目录执行 `python scripts/doctor.py`，或在已配置的客户端执行 `goldenhoop mcp --check`。检查过程中不会创建沙箱。若本地文件与服务提供的版本不同，先查看差异再更新。网页展示的是当前登录权限，独立 Agent 要以自己的检查结果为准。
+4. 例如要汇总表格，给 MCP 客户端设置 `GOLDENHOOP_TRANSFER_DIR`，指向仅用于本次任务的本地目录。客户端只显示有权使用的工具。上传和下载使用相对路径，每个文件最多 16 MiB。下载会验证内容并拒绝覆盖已有文件。
+
+可以向 Agent 发送“在数据分析沙箱中按月汇总 sales.xlsx，核对总额，把汇总表和图表保存到 summary.xlsx”。首次运行需要读取、写入、执行和创建资源的授权。只读密钥可以查看权限和状态。
+
+### 通过 SDK 指定环境
+
+使用与当前服务匹配的 SDK。Python 可以直接运行下例，退出 with 时会确认本次创建的沙箱已回收。
+
+```python
+from goldenhoop import GoldenHoop
+
+with GoldenHoop.from_env() as client:
+    report = client.capabilities()
+    with client.sandboxes.create(environment="python") as box:
+        result = box.run(["python3", "--version"])
+        assert result.execution["exit_code"] == 0
+        print(result.stdout.decode())
+```
+
+已有目标使用 `client.sandboxes.connect(id)`，关闭借用句柄只会断开连接。异步 Python 及 Rust 使用 `create_environment(name, key)`，拿到受理回执后跟踪操作到完成。TypeScript 使用 `createEnvironment(name, key)` 或 `withEnvironment(name, callback)`。可通过 `environment_batch` 和 `environment_pool` 批量申请或创建预热池，TypeScript 对应 `environmentBatch` 和 `environmentPool`。每个新请求使用独立幂等键，重试保留原参数和键。
+
+`GET /v1/capabilities` 返回当前密钥的操作范围、授权、就绪状态、环境名称与可选配额估算。已登记的环境可通过统一入口的 `POST /v1/environments/{name}/sandboxes` 创建，默认请求体为 `{}`。批处理和预热分别使用 `/sandbox-batches` 和 `/sandbox-pools` 后缀，参数为 `{"replicas": 2}`。单实例如未登记环境，继续使用已核实的运行时和镜像。访问受限时不要改用管理员凭据。
+
 ## 查看节点资源和可用名额
 
 **集群与节点** 显示节点健康状态、采样时间和资源用量。专用 K3s 从已核对身份的本机采集 CPU、内存、系统盘和 KVM 状态。远程节点可使用[容量采样](agent-workspaces.zh-CN.md#集群容量)。估算的沙箱和云电脑数量共用节点。预热中和等待回收的资源也会占用名额。

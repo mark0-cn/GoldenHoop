@@ -41,6 +41,7 @@ async-trait.workspace = true
 chrono.workspace = true
 clap.workspace = true
 fs2.workspace = true
+tar = { version = "=0.4.46", default-features = false }
 uuid.workspace = true
 utoipa.workspace = true
 zeroize.workspace = true

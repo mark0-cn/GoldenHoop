@@ -24,6 +24,7 @@ from ._protocol import CreateIsolatedSession
 from ._isolated import check_scope, check_isolated_created
 from ._network import policy_state, policy_request, policy_change
 from . import protocol as wire
+from . import _discovery
 from . import _credentials, _desktop, _snapshots
 from . import _desktop_actions as _actions
 from ._protocol import CreateSnapshot, RestoreSnapshot
@@ -34,10 +35,10 @@ from ._pools import CreateSandboxPool
 
 
 class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
-    def __init__(self, base_url: str, token: str):
+    def __init__(self, base_url: str, token: str, *, ca_file: str | None = None):
         self._http = httpx.AsyncClient(base_url=endpoint(base_url, token),
                                        headers={"authorization": "Bearer " + token},
-                                       trust_env=False, follow_redirects=False,
+                                       trust_env=False, follow_redirects=False, verify=_discovery.trust(ca_file),
                                        timeout=httpx.Timeout(30, connect=5, pool=5))
 
     async def close(self):
@@ -84,6 +85,70 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
 
     async def audit(self, after: int = 0, limit: int = 100, through: int | None = None) -> Json:
         return await self._request("GET", "v1/audit", params={"after": after, "limit": limit, **({"through": through} if through is not None else {})})
+
+    @classmethod
+    def from_env(cls):
+        """Use private client configuration. Never pass the token into a guest."""
+        import os
+        return cls(os.environ["GOLDENHOOP_ENDPOINT"], os.environ["GOLDENHOOP_API_TOKEN"],
+                   ca_file=os.environ.get("GOLDENHOOP_CA_FILE"))
+
+    async def capabilities(self) -> wire.AgentCapabilities:
+        return _discovery.capabilities(await self._request("GET", "v1/capabilities"))
+
+    async def create_environment(self, name: str, key: str, **options: int) -> wire.SandboxCreated:
+        """Submit one named environment. Reuse key and options after an uncertain response."""
+        path = _discovery.environment(name, options)
+        try:
+            result = await self._request("POST", path, options, key=key)
+        except TransportError:
+            raise UncertainRequest(key) from None
+        return _discovery.created(result, options)
+
+    async def environment_batch(self, name: str, replicas: int, key: str) -> wire.SandboxBatch:
+        path = _discovery.environment(name, {}).rsplit("/", 1)[0] + "/sandbox-batches"
+        if type(replicas) is not int or not 1 <= replicas <= 16:
+            raise ValueError("batch size must be in [1, 16]")
+        batch = _batches.record(await self._request("POST", path, {"replicas": replicas}, key=key))
+        if len(batch["members"]) != replicas:
+            raise ProtocolError("batch size mismatch")
+        return batch
+
+    async def environment_pool(self, name: str, replicas: int, key: str) -> wire.SandboxPool:
+        path = _discovery.environment(name, {}).rsplit("/", 1)[0] + "/sandbox-pools"
+        if type(replicas) is not int or not 1 <= replicas <= 8:
+            raise ValueError("pool size must be in [1, 8]")
+        pool = _pools.record(await self._request("POST", path, {"replicas": replicas}, key=key))
+        if pool["spec"]["idle_replicas"] != replicas:
+            raise ProtocolError("pool size mismatch")
+        return pool
+
+    async def create_volume(self, profile: str, capacity_bytes: int, key: str) -> wire.Volume:
+        volume = await self._request("POST", "v1/volumes", {"profile": profile, "capacity_bytes": capacity_bytes}, key=key)
+        if volume["profile"] != profile or volume["capacity_bytes"] != capacity_bytes:
+            raise ProtocolError("volume receipt mismatch")
+        identity(volume["id"])
+        return volume
+
+    async def volumes(self, after: str | None = None, limit: int = 50) -> wire.VolumePage:
+        return await self._request("GET", "v1/volumes", params={"limit": limit, **({"after": identity(after)} if after else {})})
+
+    async def volume(self, volume_id: str) -> wire.Volume:
+        vid = identity(volume_id)
+        return check_record(await self._request("GET", "v1/volumes/" + vid), vid)
+
+    async def delete_volume(self, volume_id: str) -> wire.Volume:
+        vid = identity(volume_id)
+        return check_record(await self._request("DELETE", "v1/volumes/" + vid), vid)
+
+    async def nodes(self) -> wire.NodeList:
+        return await self._request("GET", "v1/nodes")
+
+    async def overview(self) -> Json:
+        return await self._request("GET", "v1/overview")
+
+    async def activity(self, before: str | None = None) -> Json:
+        return await self._request("GET", "v1/activity", params={"before": before} if before else None)
 
     async def profiles(self) -> list[wire.RuntimeProfile]:
         return await self._request("GET", "v1/profiles")

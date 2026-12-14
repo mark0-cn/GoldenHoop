@@ -1,7 +1,6 @@
 """Operate an enrolled workspace while keeping control of retries and generations."""
 
 import json
-import os
 from pathlib import Path
 import time
 from uuid import uuid4
@@ -22,7 +21,7 @@ class Desktop:
 
     @staticmethod
     def _client(client: Client | None) -> Client:
-        return client or Client(os.environ["GOLDENHOOP_ENDPOINT"], os.environ["GOLDENHOOP_API_TOKEN"])
+        return client or Client.from_env()
 
     @classmethod
     def create(cls, *, key: str | None = None, size: str = "1024x768", client: Client | None = None,

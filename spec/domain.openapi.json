@@ -488,6 +488,35 @@
         }
       }
     },
+    "/v1/capabilities": {
+      "get": {
+        "tags": [],
+        "summary": "Discover available operations, scope and registered environments for this caller",
+        "operationId": "discoverCapabilities",
+        "responses": {
+          "200": {
+            "description": "Current task discovery",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentCapabilities"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Read access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/code-contexts": {
       "get": {
         "tags": [
@@ -5294,6 +5323,145 @@
   },
   "components": {
     "schemas": {
+      "AgentAction": {
+        "type": "object",
+        "required": [
+          "id",
+          "authorized",
+          "ready",
+          "profiles"
+        ],
+        "properties": {
+          "authorized": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AgentCapabilities": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "server_version",
+          "installation_id",
+          "global_access",
+          "administrator",
+          "permissions",
+          "environments",
+          "runtimes",
+          "actions"
+        ],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentAction"
+            }
+          },
+          "administrator": {
+            "type": "boolean"
+          },
+          "environments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentEnvironment"
+            }
+          },
+          "global_access": {
+            "type": "boolean"
+          },
+          "installation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeyPermission"
+            },
+            "uniqueItems": true
+          },
+          "runtimes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentRuntime"
+            }
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Major version of the discovery and Skill contract.",
+            "minimum": 0
+          },
+          "server_version": {
+            "type": "string"
+          }
+        }
+      },
+      "AgentEnvironment": {
+        "type": "object",
+        "required": [
+          "name",
+          "profile"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string"
+          }
+        }
+      },
+      "AgentRuntime": {
+        "type": "object",
+        "required": [
+          "profile",
+          "ready",
+          "capabilities"
+        ],
+        "properties": {
+          "available_slots": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Estimated number of default-size requests within the remaining quota.\nOmitted for restricted callers and unknown budgets. Never a reservation.",
+            "minimum": 0
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Capability"
+            },
+            "uniqueItems": true
+          },
+          "profile": {
+            "type": "string"
+          },
+          "ready": {
+            "type": "boolean"
+          }
+        }
+      },
       "AllocateTemplateVersion": {
         "type": "object",
         "description": "Allocate a new sandbox from the exact immutable version specified.",

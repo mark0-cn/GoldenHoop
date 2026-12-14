@@ -1,0 +1,405 @@
+//! Agent tool policy and SDK orchestration. All task data stays inside the
+//! caller's explicit workspace or a dedicated transfer directory.
+use super::*;
+use sha2::{Digest, Sha256};
+
+const MAX: usize = 16 * 1024 * 1024;
+fn transfer_root() -> Option<cap_std::fs::Dir> {
+    let path = PathBuf::from(std::env::var_os("GOLDENHOOP_TRANSFER_DIR")?);
+    if !path.is_absolute() || path.parent().is_none() {
+        return None;
+    }
+    cap_std::fs::Dir::open_ambient_dir(path, cap_std::ambient_authority()).ok()
+}
+fn transfer_path(path: &str) -> CliResult<&std::path::Path> {
+    let p = std::path::Path::new(path);
+    if path.is_empty()
+        || path.contains(['\\', ':'])
+        || p.components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err("use a relative file under GOLDENHOOP_TRANSFER_DIR".into());
+    }
+    Ok(p)
+}
+
+fn enabled(name: &str, report: &AgentCapabilities, transfer: bool) -> bool {
+    let supported = |id: &str| {
+        report
+            .action(id)
+            .is_some_and(|a| a.authorized && !a.profiles.is_empty())
+    };
+    let global = report.global_access;
+    let access = |permission| report.permissions.contains(&permission);
+    let has = |feature| {
+        report
+            .runtimes
+            .iter()
+            .any(|p| p.ready && p.capabilities.contains(&feature))
+    };
+    match name {
+        "profiles" | "capabilities" | "operation_get" | "sandbox_get" | "execution_get" => true,
+        "nodes" | "quota" | "sandbox_list" | "batch_get" => global,
+        "sandbox_diagnostics" => has(Capability::Diagnostics),
+        "sandbox_destroy" => access(KeyPermission::Write),
+        "sandbox_pause" | "sandbox_resume" => {
+            has(Capability::Pause) && access(KeyPermission::Write)
+        }
+        "execution_cancel" => supported("sandbox_exec"),
+        "file_upload" => transfer && supported("file_write"),
+        "file_download" => transfer && supported("file_read"),
+        "file_list" => supported("file_read"),
+        "desktop_list" => global && has(Capability::MemorySnapshot),
+        "desktop_state" => has(Capability::MemorySnapshot),
+        "desktop_claim" => supported("desktop_create") && supported("pool_claim"),
+        "desktop_create" | "desktop_hibernate" | "desktop_resume" => supported(name),
+        "snapshot_get" | "snapshot_list" => {
+            global
+                && (has(Capability::MemorySnapshot)
+                    || has(Capability::RootfsSnapshot)
+                    || has(Capability::VolumeSnapshot))
+        }
+        "snapshot_fork" => global && supported("snapshot"),
+        "snapshot_create" => supported("snapshot"),
+        "template_list" => supported("template_publish"),
+        "template_allocate" => supported("template_use"),
+        "batch_create" | "batch_terminate" => supported("batch"),
+        "environment_batch" => supported("batch") && supported("environment_create"),
+        "environment_pool" => supported("pool_claim") && supported("environment_create"),
+        "pool_retire" => supported("pool_claim"),
+        "artifact_list" => has(Capability::Artifacts),
+        "artifact_create" => supported("artifacts"),
+        "volume_list" | "volume_get" => has(Capability::ManagedVolumes) && global,
+        "volume_create" => supported("volume"),
+        n if n.starts_with("session_") => supported("session"),
+        n if n.starts_with("desktop_") || n.starts_with("browser_") => supported("desktop_control"),
+        n if n.starts_with("context_") || n == "code_status" => supported("code_context"),
+        n => supported(n),
+    }
+}
+
+pub(crate) fn allowed(report: &AgentCapabilities) -> Vec<Value> {
+    let transfer = transfer_root().is_some();
+    tools()
+        .into_iter()
+        .filter(|t| enabled(t["name"].as_str().unwrap_or_default(), report, transfer))
+        .collect()
+}
+
+pub(super) async fn discover(client: &Client) -> Vec<Value> {
+    match tokio::time::timeout(Duration::from_secs(8), client.capabilities()).await {
+        Ok(Ok(report)) => allowed(&report),
+        _ => tools()
+            .into_iter()
+            .filter(|t| matches!(t["name"].as_str(), Some("profiles" | "capabilities")))
+            .collect(),
+    }
+}
+
+async fn read_events(client: &Client, id: Uuid, mut after: u64) -> CliResult<Value> {
+    let mut stream = client.events(id, Some(after)).await?;
+    let mut events = Vec::new();
+    let mut size = 0;
+    for _ in 0..64 {
+        let ms = if events.is_empty() { 1800 } else { 150 };
+        let Ok(Some(event)) = tokio::time::timeout(Duration::from_millis(ms), stream.next()).await
+        else {
+            break;
+        };
+        let event = event?;
+        if event.execution_id != id
+            || event.sequence != after.checked_add(1).ok_or("invalid cursor")?
+        {
+            return Err("event cursor mismatch".into());
+        }
+        let mut row = json!({"sequence":event.sequence,"kind":event.kind});
+        if matches!(event.kind, EventKind::Stdout | EventKind::Stderr) {
+            let data = STANDARD.decode(event.data["data"].as_str().ok_or("invalid event")?)?;
+            size += data.len();
+            row["text"] = json!(String::from_utf8_lossy(&data));
+        }
+        after = event.sequence;
+        events.push(row);
+        if size >= 256 * 1024 {
+            break;
+        }
+    }
+    Ok(json!({"after":after,"events":events,"execution":client.execution(id).await?}))
+}
+
+async fn transfer(
+    client: &Client,
+    sid: Uuid,
+    path: &str,
+    local: &str,
+    upload: Option<Uuid>,
+) -> CliResult<Value> {
+    let root =
+        transfer_root().ok_or("set GOLDENHOOP_TRANSFER_DIR to a dedicated transfer folder")?;
+    let local = transfer_path(local)?;
+    let mut bytes = Vec::new();
+    if let Some(key) = upload {
+        let file = root.open(local)?;
+        if !file.metadata()?.is_file() {
+            return Err("expected a regular file".into());
+        }
+        file.take(MAX as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > MAX {
+            return Err("transfer exceeds 16 MiB".into());
+        }
+        client.upload_resumable(sid, path, &bytes, key).await?;
+    } else {
+        client
+            .download_file(sid, path, MAX as u64, &mut bytes)
+            .await?;
+        // Complete digest verification before reserving a new local filename.
+        let mut out = root.open_with(
+            local,
+            cap_std::fs::OpenOptions::new().create_new(true).write(true),
+        )?;
+        if let Err(e) = out.write_all(&bytes).and_then(|_| out.sync_all()) {
+            drop(out);
+            let _ = root.remove_file(local);
+            return Err(e.into());
+        }
+    }
+    Ok(json!({"path":path,"bytes":bytes.len(),"sha256":format!("{:x}",Sha256::digest(&bytes))}))
+}
+
+pub(super) async fn call(
+    client: &Client,
+    name: &str,
+    args: &Value,
+    wait: Duration,
+) -> CliResult<Option<Value>> {
+    let string = |k: &str| args[k].as_str().ok_or("missing string argument");
+    let id = |k: &str| -> CliResult<Uuid> { Ok(string(k)?.parse()?) };
+    let sid = || id("sandbox_id");
+    let key = || string("key");
+    let number = |k: &str| args[k].as_u64().ok_or("invalid sequence or cursor");
+    let spec = || args["spec"].clone();
+    let v = match name {
+        "capabilities" => json!(client.capabilities().await?),
+        "environment_create" => {
+            let made = client
+                .create_environment(string("environment")?, key()?)
+                .await?;
+            let sandbox = made.sandbox.id;
+            let op = made.operation.id;
+            if let Err(err) = client.wait_operation(op, wait).await {
+                return Err(format!("environment operation {op}, sandbox {sandbox}: {err}").into());
+            }
+            let b = client.sandbox(sandbox).await?;
+            if b.state != SandboxState::Running
+                || b.image != made.sandbox.image
+                || b.profile != made.sandbox.profile
+            {
+                return Err("sandbox did not match environment receipt".into());
+            }
+            json!(b)
+        }
+        "file_download" | "file_upload" => {
+            transfer(
+                client,
+                sid()?,
+                string("path")?,
+                string("local_path")?,
+                if name == "file_upload" {
+                    Some(id("upload_id")?)
+                } else {
+                    None
+                },
+            )
+            .await?
+        }
+        "session_read" => read_events(client, id("session_id")?, number("after")?).await?,
+        "session_write" | "session_close" => {
+            let session = id("session_id")?;
+            let sequence = number("sequence")?;
+            let action = if name == "session_write" {
+                SessionAction::Write {
+                    data_base64: STANDARD.encode(string("text")?),
+                }
+            } else {
+                SessionAction::CloseInput
+            };
+            client
+                .session_control(session, &SessionControl { sequence, action })
+                .await?;
+            let receipt = client
+                .wait_session_control(session, sequence, Duration::from_secs(15))
+                .await?;
+            if receipt.state != SessionControlState::Applied {
+                return Err(
+                    "terminal control not confirmed; inspect the sequence before retrying".into(),
+                );
+            }
+            if name == "session_close" {
+                json!(
+                    client
+                        .wait_execution(session, Duration::from_secs(20))
+                        .await?
+                )
+            } else {
+                json!(receipt)
+            }
+        }
+        "environment_batch" => json!(
+            client
+                .environment_batch(
+                    string("environment")?,
+                    number("replicas")?.try_into()?,
+                    key()?
+                )
+                .await?
+        ),
+        "environment_pool" => json!(
+            client
+                .environment_pool(
+                    string("environment")?,
+                    number("replicas")?.try_into()?,
+                    key()?
+                )
+                .await?
+        ),
+        "pool_retire" => json!(client.retire_pool(id("pool_id")?, key()?).await?),
+        "pool_claim" => {
+            let pool = id("pool_id")?;
+            if client.pool(pool).await?.spec.template.profile == "local-firecracker" {
+                return Err("use desktop_claim for a desktop pool".into());
+            }
+            json!(client.claim_pool(pool, key()?).await?)
+        }
+        "sandbox_list" => json!(client.list(None, 50).await?),
+        "sandbox_get" => json!(client.sandbox(sid()?).await?),
+        "sandbox_diagnostics" => json!(client.diagnostics(sid()?).await?),
+        "sandbox_pause" => json!(client.pause(sid()?, key()?).await?),
+        "sandbox_resume" => json!(client.resume(sid()?, key()?).await?),
+        "operation_get" => json!(client.operation(id("operation_id")?).await?),
+        "execution_get" => json!(client.execution(id("execution_id")?).await?),
+        "execution_cancel" => json!(client.cancel(id("execution_id")?).await?),
+        "file_list" => json!(client.list_files(sid()?, string("path")?).await?),
+        "session_open" => json!(
+            client
+                .create_session(sid()?, &SessionSpec::shell(), key()?)
+                .await?
+        ),
+        "session_get" => json!(client.session(id("session_id")?).await?),
+        "desktop_list" => json!(client.desktops(None).await?),
+        "desktop_state" => json!(client.workspace_desktop_state(id("workspace_id")?).await?),
+        "desktop_claim" => json!(
+            client
+                .claim_workspace_desktop(id("pool_id")?, key()?)
+                .await?
+        ),
+        "pool_list" => json!(client.pools(None, 50).await?),
+        "snapshot_list" => json!(client.list_snapshots(None, None, 50).await?),
+        "snapshot_get" => json!(client.snapshot(id("snapshot_id")?).await?),
+        "snapshot_create" => json!(
+            client
+                .create_snapshot(
+                    sid()?,
+                    &CreateSnapshot {
+                        kind: SnapshotKind::Rootfs
+                    },
+                    key()?
+                )
+                .await?
+        ),
+        "snapshot_fork" => json!(
+            client
+                .fork(id("snapshot_id")?, serde_json::from_value(spec())?, key()?)
+                .await?
+        ),
+        "template_list" => json!(client.list_templates(None, 50).await?),
+        "template_allocate" => json!(
+            client
+                .allocate_template_version(
+                    id("template_id")?,
+                    &serde_json::from_value(spec())?,
+                    key()?
+                )
+                .await?
+        ),
+        "template_publish" => json!(
+            client
+                .publish_template_version(
+                    id("template_id")?,
+                    &serde_json::from_value(spec())?,
+                    key()?
+                )
+                .await?
+        ),
+        "batch_create" => json!(
+            client
+                .create_batch(&serde_json::from_value(spec())?, key()?)
+                .await?
+        ),
+        "batch_get" => json!(client.batch(id("batch_id")?).await?),
+        "batch_terminate" => json!(client.terminate_batch(id("batch_id")?, key()?).await?),
+        "artifact_list" => json!(client.list_artifacts(Some(sid()?), None, 50).await?),
+        "artifact_create" => json!(
+            client
+                .create_artifact(sid()?, &serde_json::from_value(spec())?, key()?)
+                .await?
+        ),
+        "volume_create" => json!(
+            client
+                .create_volume(&serde_json::from_value(spec())?, key()?)
+                .await?
+        ),
+        "volume_list" => json!(client.volumes(None, 50).await?),
+        "volume_get" => json!(client.volume(id("volume_id")?).await?),
+        "context_create" => json!(
+            client
+                .create_code_context(sid()?, &serde_json::from_value(spec())?, key()?)
+                .await?
+        ),
+        "context_run" => json!(
+            client
+                .start_code(id("context_id")?, &serde_json::from_value(spec())?, key()?)
+                .await?
+        ),
+        "context_get" => json!(client.code_context(id("context_id")?).await?),
+        "context_close" => json!(client.close_code_context(id("context_id")?, key()?).await?),
+        "code_status" => json!(client.code_run(id("run_id")?).await?),
+        "nodes" => json!(client.nodes().await?),
+        "quota" => json!(client.quota_summary().await?),
+        _ => return Ok(None),
+    };
+    Ok(Some(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_names_are_unique_and_transfers_need_separate_client_consent() {
+        let mut report = AgentCapabilities::new(Uuid::new_v4(), None, "test");
+        report.add(&serde_json::from_value(json!({"id":"kubernetes-gvisor","placement":"kubernetes","isolation":"gvisor","availability":"available",
+         "capabilities":["files","commands","warm_pool"],"max_resources":{"pids":256,"cpu_millis":1000,"memory_bytes":1073741824},"max_ttl_seconds":1200,"reason":null})).unwrap(),None,&["python".into()]);
+        let report = report.finish(false);
+        assert!(enabled("environment_create", &report, false));
+        assert!(!enabled("desktop_create", &report, true));
+        assert!(!enabled("file_upload", &report, false));
+        assert!(enabled("file_upload", &report, true));
+        let tools = tools();
+        let mut names = std::collections::HashSet::new();
+        for item in &tools {
+            assert!(names.insert(item["name"].as_str().unwrap()));
+            assert!(!item.to_string().contains("API_TOKEN"));
+        }
+        for path in [
+            "",
+            "../private",
+            "/absolute",
+            "C:/private",
+            "a/../secret",
+            "invalid:stream",
+        ] {
+            assert!(transfer_path(path).is_err());
+        }
+        assert!(transfer_path("reports/charts.xlsx").is_ok());
+    }
+}

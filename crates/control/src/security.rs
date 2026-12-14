@@ -141,7 +141,7 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 fn permission(pattern: &str, method: &Method) -> Option<KeyPermission> {
     if matches!(
         pattern,
-        "/healthz" | "/readyz" | "/metrics" | "/v1/profiles"
+        "/healthz" | "/readyz" | "/metrics" | "/v1/profiles" | "/v1/capabilities"
     ) {
         return Some(KeyPermission::Read);
     }
@@ -340,7 +340,7 @@ async fn authorize(
     }
     if matches!(
         pattern,
-        "/healthz" | "/readyz" | "/metrics" | "/v1/profiles"
+        "/healthz" | "/readyz" | "/metrics" | "/v1/profiles" | "/v1/capabilities"
     ) {
         return Ok((None, None));
     }

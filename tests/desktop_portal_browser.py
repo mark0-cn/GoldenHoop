@@ -46,6 +46,12 @@ def panel_navigation(page, server_url, token):
                 "instances":[dict(kind="cluster",installation_id=member,port=17893,
                                   profiles=["kubernetes-gvisor"],catalog={"python":image},
                                   images={"kubernetes-gvisor":"registry.test/base@sha256:"+"a"*64})]})
+        if path=="/v1/capabilities":
+            return route.fulfill(json=dict(installation_id=deployment,schema_version=1,
+              runtimes=[dict(ready=True,profile="kubernetes-gvisor")],
+              environments=[dict(name="python",profile="kubernetes-gvisor")],
+              actions=[dict(id=a,ready=True,authorized=True) for a in ("environment_create","sandbox_exec")]+
+                      [dict(id="file_write",ready=False,authorized=False,reason="permission_denied")]))
         if path=="/v1/profiles":
             return route.fulfill(json=[dict(id="kubernetes-gvisor",availability="available",
                 capabilities=["commands"],max_ttl_seconds=3600,
@@ -240,7 +246,10 @@ def inventory_flows(page, server_url, token):
     expect(main).not_to_contain_text("查看哪套服务的记录")
     page.evaluate("location.hash='skill'")
     expect(main).to_contain_text("复制安装提示")
-    expect(main.locator(".skill-items")).to_contain_text("Python")
+    expect(main.locator(".skill-items").first).to_contain_text("Python")
+    expect(main.locator(".skill-item .good")).to_have_count(1)
+    expect(main.locator(".skill-items").last).to_contain_text("权限不足")
+    expect(main.get_by_text("下载完整技能包")).to_have_attribute("href",server_url+"console/skills/goldenhoop/bundle.tar")
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     page.evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(text)=>window.copied=text}})")
     main.get_by_text("复制安装提示",exact=True).click()

@@ -1,8 +1,10 @@
 //! A stdio MCP adapter. Only sandbox data crosses the tool boundary.
 //! API credentials stay in the client and never enter tool schemas or results.
 use super::*;
+mod workflows;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+pub(super) use workflows::allowed;
 
 const LIMIT: u64 = 1024 * 1024;
 const VERSION: &str = "2025-11-25";
@@ -10,6 +12,252 @@ const VERSION: &str = "2025-11-25";
 pub(super) fn tools() -> Vec<Value> {
     let specs = [
         ("profiles", "Inspect installed runtime profiles", ""),
+        (
+            "capabilities",
+            "Check the effective grant, available actions and registered environment names. No sandbox is created.",
+            "",
+        ),
+        (
+            "environment_create",
+            "Create and wait for a named environment. Reuse the same key after uncertainty.",
+            "environment key",
+        ),
+        ("sandbox_list", "List recent authorized sandboxes.", ""),
+        (
+            "sandbox_get",
+            "Inspect this sandbox, expiration and cleanup.",
+            "sandbox_id",
+        ),
+        (
+            "sandbox_diagnostics",
+            "Inspect runtime observations and failure reasons.",
+            "sandbox_id",
+        ),
+        (
+            "sandbox_pause",
+            "Pause a running sandbox.",
+            "sandbox_id key",
+        ),
+        (
+            "sandbox_resume",
+            "Resume a paused sandbox.",
+            "sandbox_id key",
+        ),
+        (
+            "operation_get",
+            "Check a previously submitted operation.",
+            "operation_id",
+        ),
+        (
+            "execution_get",
+            "Read the status, exit code and cleanup of a command.",
+            "execution_id",
+        ),
+        (
+            "execution_cancel",
+            "Cancel this execution only.",
+            "execution_id",
+        ),
+        (
+            "file_list",
+            "List files at a relative workspace path.",
+            "sandbox_id path",
+        ),
+        (
+            "file_upload",
+            "Upload a binary file from the configured transfer directory, using a stable upload UUID.",
+            "sandbox_id local_path path upload_id",
+        ),
+        (
+            "file_download",
+            "Verify a binary workspace file and save it under a new relative name in the configured transfer directory.",
+            "sandbox_id path local_path",
+        ),
+        (
+            "session_open",
+            "Start a persistent shell in the sandbox. Reuse the key on retry.",
+            "sandbox_id key",
+        ),
+        (
+            "session_get",
+            "Reconnect by session ID and inspect its current execution.",
+            "session_id",
+        ),
+        (
+            "session_write",
+            "Send literal input including newline if desired. Use consecutive sequence numbers starting at one.",
+            "session_id sequence text",
+        ),
+        (
+            "session_read",
+            "Read new events from a session. Use after=0 initially, then the returned cursor.",
+            "session_id after",
+        ),
+        (
+            "session_close",
+            "Close shell input and observe the final execution.",
+            "session_id sequence",
+        ),
+        (
+            "desktop_list",
+            "Find existing desktops and their stable workspace IDs.",
+            "",
+        ),
+        (
+            "desktop_state",
+            "Check the current sandbox, generation and phase before controlling a desktop.",
+            "workspace_id",
+        ),
+        (
+            "desktop_launch",
+            "Launch an approved application on a desktop.",
+            "workspace_id app",
+        ),
+        (
+            "desktop_scroll",
+            "Scroll the focused window by signed steps.",
+            "workspace_id steps",
+        ),
+        (
+            "desktop_drag",
+            "Drag between two pixels.",
+            "workspace_id x y end_x end_y",
+        ),
+        (
+            "desktop_double_click",
+            "Double click a pixel.",
+            "workspace_id x y",
+        ),
+        (
+            "browser_text",
+            "Read the text of a matching Chromium element.",
+            "workspace_id selector",
+        ),
+        (
+            "browser_screenshot",
+            "Capture the active browser page.",
+            "workspace_id",
+        ),
+        ("pool_list", "List prewarmed pools and availability.", ""),
+        (
+            "pool_claim",
+            "Claim an available command sandbox. Returns the original receipt on replay.",
+            "pool_id key",
+        ),
+        (
+            "desktop_claim",
+            "Claim and enroll a prewarmed desktop from a specified pool.",
+            "pool_id key",
+        ),
+        (
+            "snapshot_list",
+            "Read saved snapshots. Use desktop_state to check whether a desktop can resume.",
+            "",
+        ),
+        (
+            "snapshot_create",
+            "Capture a root filesystem snapshot of a specified sandbox.",
+            "sandbox_id key",
+        ),
+        (
+            "snapshot_get",
+            "Inspect an existing snapshot.",
+            "snapshot_id",
+        ),
+        (
+            "snapshot_fork",
+            "Clone a ready root filesystem into the supplied CreateSandbox target.",
+            "snapshot_id spec key",
+        ),
+        ("template_list", "List authorized templates.", ""),
+        (
+            "template_allocate",
+            "Allocate a published template version using AllocateTemplateVersion.",
+            "template_id spec key",
+        ),
+        (
+            "template_publish",
+            "Publish an authorized template version using PublishTemplateVersion.",
+            "template_id spec key",
+        ),
+        (
+            "environment_batch",
+            "Create 1 to 16 instances from a registered environment; inspect each member.",
+            "environment replicas key",
+        ),
+        (
+            "environment_pool",
+            "Reserve 1 to 8 idle instances for a named environment when requested.",
+            "environment replicas key",
+        ),
+        (
+            "pool_retire",
+            "Stop refilling this pool and collect unclaimed instances after explicit confirmation.",
+            "pool_id key",
+        ),
+        (
+            "batch_create",
+            "Provision a CreateSandboxBatch with template and replicas. Verify each member.",
+            "spec key",
+        ),
+        (
+            "batch_get",
+            "Read individual batch members and their outcomes.",
+            "batch_id",
+        ),
+        (
+            "batch_terminate",
+            "Request cleanup for the specified batch.",
+            "batch_id key",
+        ),
+        (
+            "artifact_list",
+            "List retained outputs of this sandbox.",
+            "sandbox_id",
+        ),
+        (
+            "artifact_create",
+            "Retain a file with a CreateArtifact request.",
+            "sandbox_id spec key",
+        ),
+        ("volume_list", "List managed persistent volumes.", ""),
+        (
+            "volume_create",
+            "Provision persistent storage with CreateVolume.",
+            "spec key",
+        ),
+        (
+            "volume_get",
+            "Check a volume before mounting it.",
+            "volume_id",
+        ),
+        (
+            "context_create",
+            "Create a reusable language kernel with CodeContextSpec.",
+            "sandbox_id spec key",
+        ),
+        (
+            "context_run",
+            "Submit CodeRunSpec to a kernel. Check the returned run ID.",
+            "context_id spec key",
+        ),
+        ("context_get", "Inspect the language kernel.", "context_id"),
+        ("code_status", "Observe one kernel run.", "run_id"),
+        (
+            "context_close",
+            "Request closure of a language kernel.",
+            "context_id key",
+        ),
+        (
+            "quota",
+            "Read this service's quota and current reservations.",
+            "",
+        ),
+        (
+            "nodes",
+            "Inspect observed Kubernetes nodes, health and allocatable resources.",
+            "",
+        ),
         (
             "sandbox_create",
             "Create a sandbox. Use a unique key and keep it for retries.",
@@ -98,9 +346,19 @@ pub(super) fn tools() -> Vec<Value> {
             let mut properties = json!({});
             for &arg in &required {
                 properties[arg] = match arg {
-                    "x" | "y" => json!({"type":"integer","minimum":0,"maximum":1599}),
+                    "replicas"=>json!({"type":"integer","minimum":1,"maximum":if name=="environment_pool"{8}else{16}}),
+                    "sequence" => json!({"type":"integer","minimum":1}),
+                    "after" => json!({"type":"integer","minimum":0}),
+                    "steps" => json!({"type":"integer","minimum":-100,"maximum":100}),
+                    "app" => {
+                        json!({"type":"string","enum":["xterm","mousepad","firefox","chromium"]})
+                    }
+                    "spec" => json!({"type":"object"}),
+                    "x" | "y" | "end_x" | "end_y" => {
+                        json!({"type":"integer","minimum":0,"maximum":1599})
+                    }
                     "argv" => json!({"type":"array","minItems":1,"items":{"type":"string"}}),
-                    "sandbox_id" | "workspace_id" => json!({"type":"string","format":"uuid"}),
+                    field if field.ends_with("_id") => json!({"type":"string","format":"uuid"}),
                     _ => json!({"type":"string"}),
                 };
             }
@@ -121,6 +379,9 @@ pub(super) async fn call(client: &Client, name: &str, args: &Value) -> CliResult
         Ok(args[k].as_u64().ok_or("missing coordinate")?.try_into()?)
     };
     let wait = Duration::from_secs(180);
+    if let Some(value) = Box::pin(workflows::call(client, name, args, wait)).await? {
+        return Ok(content(value));
+    }
     let result = match name {
         "profiles" => json!(client.profiles().await?),
         "sandbox_create" => {
@@ -182,6 +443,40 @@ pub(super) async fn call(client: &Client, name: &str, args: &Value) -> CliResult
                     let data = STANDARD.encode(desktop.screenshot().await?);
                     return Ok(
                         json!({"content":[{"type":"image","mimeType":"image/png","data":data}]}),
+                    );
+                }
+                "desktop_launch" => desktop.launch(string("app")?).await?,
+                "desktop_scroll" => {
+                    desktop
+                        .scroll(
+                            args["steps"]
+                                .as_i64()
+                                .ok_or("invalid scroll amount")?
+                                .try_into()?,
+                        )
+                        .await?
+                }
+                "desktop_drag" => {
+                    desktop
+                        .drag(
+                            (coordinate("x")?, coordinate("y")?),
+                            (coordinate("end_x")?, coordinate("end_y")?),
+                        )
+                        .await?
+                }
+                "desktop_double_click" => {
+                    desktop
+                        .double_click(coordinate("x")?, coordinate("y")?)
+                        .await?
+                }
+                "browser_text" => {
+                    return Ok(content(json!(
+                        desktop.browser().text(string("selector")?).await?
+                    )));
+                }
+                "browser_screenshot" => {
+                    return Ok(
+                        json!({"content":[{"type":"image","mimeType":"image/png","data":STANDARD.encode(desktop.browser().screenshot().await?)}]}),
                     );
                 }
                 "desktop_click" => desktop.click(coordinate("x")?, coordinate("y")?).await?,
@@ -269,19 +564,32 @@ pub(super) async fn serve(client: &Client) -> CliResult<()> {
     let mut reader = BufReader::new(tokio::io::stdin());
     let mut _registration = None;
     let mut initialized = false;
+    let mut listed: Option<Vec<Value>> = None;
+    let mut interval = tokio::time::interval(Duration::from_secs(30));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+    let mut line = Vec::new();
     loop {
-        let mut line = Vec::new();
-        let n = (&mut reader)
-            .take(LIMIT + 1)
-            .read_until(b'\n', &mut line)
-            .await?;
+        let mut bounded = (&mut reader).take(LIMIT + 1 - line.len() as u64);
+        let n = tokio::select! {
+            result=bounded.read_until(b'\n',&mut line)=>result?,
+            _=interval.tick(),if listed.is_some()=>{
+                let next=workflows::discover(client).await;
+                if listed.as_ref()!=Some(&next) {
+                    listed=Some(next);
+                    println!("{}",json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}));
+                    std::io::stdout().flush()?;
+                }
+                continue;
+            }
+        };
         if n == 0 {
             return Ok(());
         }
-        if n as u64 > LIMIT {
+        if line.len() as u64 > LIMIT {
             return Err("MCP input exceeds 1 MiB".into());
         }
-        let Ok(msg) = serde_json::from_slice::<Value>(&line) else {
+        let Ok(msg) = serde_json::from_slice::<Value>(&std::mem::take(&mut line)) else {
             println!("{}", error(Value::Null, -32700, "Parse error"));
             continue;
         };
@@ -302,7 +610,7 @@ pub(super) async fn serve(client: &Client) -> CliResult<()> {
                     Some(v @ ("2025-06-18" | "2025-03-26" | "2024-11-05")) => v,
                     _ => VERSION,
                 };
-                json!({"protocolVersion":version,"capabilities":{"tools":{}},
+                json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":true}},
                     "serverInfo":{"name":"goldenhoop","version":env!("CARGO_PKG_VERSION")}})
             }
             "ping" => json!({}),
@@ -310,14 +618,17 @@ pub(super) async fn serve(client: &Client) -> CliResult<()> {
                 println!("{}", error(id, -32600, "Initialize first"));
                 continue;
             }
-            "tools/list" => json!({"tools":tools()}),
+            "tools/list" => {
+                listed = Some(workflows::discover(client).await);
+                json!({"tools":listed})
+            }
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or_default();
                 let args = params
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                let list = tools();
+                let list = workflows::discover(client).await;
                 if !list.iter().any(|t| {
                     t["name"] == name
                         && args.as_object().is_some_and(|values| {

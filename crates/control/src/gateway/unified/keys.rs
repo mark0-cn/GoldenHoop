@@ -130,6 +130,7 @@ impl Unified {
         }
         let mut scoped = self.clone();
         scoped.members.clear();
+        scoped.caller = Some(key.clone());
         for b in bindings {
             let mut m = self
                 .members

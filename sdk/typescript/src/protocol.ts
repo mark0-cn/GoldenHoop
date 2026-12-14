@@ -7,13 +7,28 @@ export const DESKTOP_SERVICE_SECONDS = 1140;
 export const DESKTOP_SNAPSHOT_RESERVE_SECONDS = 60;
 export const DESKTOP_TTL_SECONDS = 1200;
 
+export type AgentAction = {
+  authorized: boolean;
+  id: string;
+  profiles: Array<string>;
+  ready: boolean;
+  reason?: string | null;
+};
+
+export type AgentEnvironment = {
+  name: string;
+  profile: string;
+};
+
+export type KeyPermission = "read" | "write" | "execute" | "network" | "templates" | "template_use";
+
+export type Capability = "commands" | "files" | "shell_sessions" | "pty" | "code_contexts" | "isolated_sessions" | "pause" | "rootfs_snapshot" | "managed_volumes" | "volume_snapshot" | "memory_snapshot" | "network_isolation" | "network_policy" | "secret_injection" | "gpu" | "artifacts" | "diagnostics" | "template_startup" | "warm_pool";
+
 export type AllocateTemplateVersion = {
   version_id: string;
 };
 
 export type ErrorCode = "invalid_request" | "unauthorized" | "forbidden" | "not_found" | "conflict" | "invalid_state" | "unsupported_capability" | "backend_unavailable" | "quota_exceeded" | "deadline_exceeded" | "internal";
-
-export type KeyPermission = "read" | "write" | "execute" | "network" | "templates" | "template_use";
 
 export type KeyResources = "all" | {
   sandboxes: Array<string>;
@@ -46,8 +61,6 @@ export type Injection = {
 };
 
 export type Scheme = "http" | "https";
-
-export type Capability = "commands" | "files" | "shell_sessions" | "pty" | "code_contexts" | "isolated_sessions" | "pause" | "rootfs_snapshot" | "managed_volumes" | "volume_snapshot" | "memory_snapshot" | "network_isolation" | "network_policy" | "secret_injection" | "gpu" | "artifacts" | "diagnostics" | "template_startup" | "warm_pool";
 
 export type CapacityEstimate = {
   cpu_millis: number;
@@ -268,6 +281,13 @@ export type VolumeState = "pending" | "provisioning" | "ready" | "unknown" | "de
 export type WriteFile = {
   data_base64: string;
   path: string;
+};
+
+export type AgentRuntime = {
+  available_slots?: number | null;
+  capabilities: Array<Capability>;
+  profile: string;
+  ready: boolean;
 };
 
 export type ApiError = {
@@ -519,6 +539,18 @@ export type Volume = {
   id: string;
   profile: string;
   state: VolumeState;
+};
+
+export type AgentCapabilities = {
+  actions: Array<AgentAction>;
+  administrator: boolean;
+  environments: Array<AgentEnvironment>;
+  global_access: boolean;
+  installation_id: string;
+  permissions: Array<KeyPermission>;
+  runtimes: Array<AgentRuntime>;
+  schema_version: number;
+  server_version: string;
 };
 
 export type Artifact = {

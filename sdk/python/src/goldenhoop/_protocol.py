@@ -325,6 +325,9 @@ def key_headers(key: str | None) -> dict[str, str]:
 
 
 def decode_json(status: int, raw: bytes) -> Any:
+    if not raw and status in (401, 403, 404, 503):
+        code = {401: "unauthorized", 403: "forbidden", 404: "not_found", 503: "backend_unavailable"}[status]
+        raise ApiError(status, {"code": code, "message": code.replace("_", " "), "retryable": status == 503})
     try:
         value = json.loads(raw) if raw else None
     except (ValueError, UnicodeDecodeError):

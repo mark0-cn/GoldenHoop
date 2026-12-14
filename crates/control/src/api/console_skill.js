@@ -1,11 +1,6 @@
-// Skill files are generic. Only the page knows the user's public endpoint.
+// The endpoint and grant belong to the current connection. No credentials,
+// workspace identifiers or private URL parameters go into the public skill.
 import {element,group} from "./ui.js";
-
-function capability(title,description,sample,enabled) {
-  return group("skill-item",group("section-title",element("h3",title),
-    element("span",enabled?"支持":"暂不可用","badge "+(enabled?"good":""))),
-    element("p",description),element("small","试着说"),element("span",sample,"example"));
-}
 
 export function skillLink() {
   const link=element("a","让 Agent 使用 GoldenHoop →","skill-link");
@@ -13,50 +8,93 @@ export function skillLink() {
   return link;
 }
 
+const reasons={permission_denied:"权限不足",unsupported:"未启用",quota_full:"名额已满",
+  runtime_unavailable:"运行环境不可用",service_unavailable:"服务暂不可用",unverified:"待核实"};
+
 export async function skillView({health,profiles,request,copyButton,environmentNames}) {
-  // Never copy search parameters, fragments, URL credentials or session state.
   const entry=new URL("skills/goldenhoop/SKILL.md",location.origin+location.pathname);
-  const prompt="请帮我安装并启用 GoldenHoop Skill，地址是 "+entry.href+" 。安装后请连接这个地址对应的 GoldenHoop 服务，检查当前可用的能力并告诉我结果。";
+  const prompt="请帮我安装并启用 GoldenHoop Skill（"+entry.href+"），按清单核对完整技能包，连接对应的已有服务。先做只读自检，告诉我可用的任务和限制。";
   const copy=copyButton("复制安装提示",prompt);
   copy.className="primary";
-  const link=element("a","查看 SKILL.md","skill-link");
-  link.href=entry.href;
-  link.target="_blank";
-  link.rel="noopener noreferrer";
-  const promptText=element("p",prompt,"skill-prompt");
+  function link(title,file) {
+    const a=element("a",title,"skill-link");
+    a.href=new URL(file,entry).href;
+    a.target="_blank";a.rel="noopener noreferrer";
+    return a;
+  }
   const intro=group("box skill-intro",group("section-title",element("h2","让 Agent 使用 GoldenHoop"),copy),
-    element("p","把下面这句话发给支持 Skill 的 Agent，它就知道如何使用当前服务。"),
-    promptText,group("actions",copyButton("复制 Skill 地址",entry.href),link),
-    element("small","提示不含登录令牌。Agent 需要能访问此地址，并通过自己的凭据获得授权。"));
-  const enabled=profiles.filter(p=>health.worker_ready && p.availability==="available");
-  const has=(p,c)=>p?.capabilities?.includes(c);
-  const shell=enabled.filter(p=>has(p,"commands") && p.id!=="local-firecracker");
-  const files=enabled.some(p=>has(p,"files"));
-  const member=health.instances?.find(i=>shell.some(p=>i.profiles?.includes(p.id)));
-  const names=Object.keys(environmentNames).filter(id=>id!=="base" && member?.catalog?.[id]);
-  const desktop=enabled.find(p=>p.id==="local-firecracker" && has(p,"memory_snapshot"));
-  const defaults=desktop?await request("desktop/defaults.json").catch(error=>{
+    element("p","把下面这句话发给支持 Skill 的 Agent。安装只需要读取公开文件，不会创建沙箱。"),
+    element("p",prompt,"skill-prompt"),group("actions",copyButton("复制 Skill 地址",entry.href),
+      link("下载完整技能包","bundle.tar"),link("查看 SKILL.md","SKILL.md"),link("校验清单","manifest.json")),
+    element("small","授权时请通过 Agent 的私密配置提供 API 密钥。复制内容不含令牌。"));
+  const report=await request("v1/capabilities").catch(error=>{
     if (error.status===401 || error.name==="AbortError") throw error;
     return null;
-  }):null;
-  const graphical=Boolean(desktop && /^sha256:[a-f0-9]{64}$/.test(defaults?.image));
-  const caps=[
-    capability("执行命令与代码",names.length?"可选环境包括 "+names.map(id=>environmentNames[id]).join("、"):"在可用的命令沙箱中运行脚本。",
-      names.includes("python")?"用 Python 运行这段代码，解释输出。":"帮我在临时沙箱里测试这个脚本。",shell.length>0),
-    capability("读写文件","在授权沙箱和当前工作区之间传输文件。","取回这次任务生成的报告。",files),
-    capability("办公与数据分析",["office","data-analysis"].filter(k=>names.includes(k)).map(k=>environmentNames[k]).join("、") || "需要办公或数据分析环境。",
-      names.includes("data-analysis")?"按月汇总表格数据，检查合计。":"将文档转换为 PDF。",names.some(k=>["office","data-analysis"].includes(k))),
-    capability("浏览器自动化","使用浏览器环境中的 Chromium 和 Playwright，遵循沙箱网络限制。","检查这个本地网页的表单。",names.includes("browser")),
-    capability("使用云电脑","连接图形桌面，按任务要求操作窗口。","在新云电脑里打开文本编辑器。",graphical),
-    capability("休眠与恢复","保存窗口和文件，恢复后继续工作。","恢复我上次休眠的云电脑。",graphical),
-    capability("交互终端","在同一个会话中连续执行命令。","打开终端，进入项目目录后运行测试。",enabled.some(p=>has(p,"shell_sessions"))),
-    capability("领取预热实例","查看预热池，按需领取已就绪的环境。","检查有没有可以直接领取的沙箱。",enabled.some(p=>has(p,"warm_pool")))
-  ];
-  const count=caps.filter(c=>c.querySelector(".good")).length;
+  });
+  const connect=element("details","","workspace-history");
+  const keys=element("a","管理 API 密钥","skill-link");
+  keys.href="#keys";
+  connect.append(element("summary","接入方式与自检"),group("box skill-intro",
+    element("p","按任务选择 MCP、命令行或 SDK。浏览器无法读取另一台设备的 Agent 配置。首次接入请让 Agent 运行只读自检。"),
+    group("actions",link("Python","references/python-sdk.md"),link("Rust","references/rust-sdk.md"),
+      link("TypeScript","references/typescript-sdk.md"),link("MCP 与 CLI","references/mcp.md"),link("HTTP","references/http.md")),
+    group("row",element("code","goldenhoop mcp --check"),copyButton("复制自检命令","goldenhoop mcp --check")),
+    element("small","还没有 CLI 时，可在技能目录中运行 python scripts/doctor.py。二进制文件工具需要在客户端设置专用交换目录 GOLDENHOOP_TRANSFER_DIR。"),keys));
+  if (!report || report.schema_version!==1 || report.installation_id!==health.installation_id) {
+    const info=group("box skill-intro",element("h2","能力清单暂不可用"),
+      element("p","暂时无法核对服务版本和权限，请检查连接或升级服务。页面会自动重试。"));
+    info.dataset.live="true";
+    return [intro,connect,info];
+  }
+  const actions=new Map(report.actions.map(a=>[a.id,a]));
+  const runtime=new Map(report.runtimes.map(r=>[r.profile,r]));
+  const fresh=new Set(profiles.filter(p=>p.availability==="available").map(p=>p.id));
+  const names=report.environments.filter(e=>runtime.get(e.profile)?.ready && fresh.has(e.profile)).map(e=>e.name);
+  const friendly=names.map(k=>Object.hasOwn(environmentNames,k)?environmentNames[k]:k);
+  const have=(...ids)=>ids.some(k=>names.includes(k));
+  const cards=[],missing=[];
+  function add(title,description,sample,required,available=true) {
+    const checks=required.map(k=>actions.get(k));
+    const failed=checks.find(a=>!a?.ready);
+    const reason=checks.some(a=>a?.authorized===false)?"permission_denied":
+      !health.worker_ready || !fresh.size?"service_unavailable":
+      checks.includes(undefined)?"unverified":failed?.reason || (!available?"unsupported":"");
+    const card=group("skill-item",group("section-title",element("h3",title),
+        element("span",reason?(reasons[reason]||"暂不可用"):"支持","badge "+(reason?"":"good"))),
+      element("p",description));
+    if(!reason) card.append(element("small","试着说"),element("span",sample,"example"));
+    (reason?missing:cards).push(card);
+  }
+  add("运行代码",friendly.length?"已登记环境包括 "+friendly.join("、"):"需要有权使用的命令环境。",
+    have("python")?"用 Python 运行这段代码并解释输出。":"在沙箱里运行这个脚本。",["environment_create","sandbox_exec"],names.length>0);
+  add("读写文件","传输文本、工作簿和图片，可校验二进制文件。","上传文件并下载处理后的报告。",["file_read","file_write"]);
+  add("办公与数据分析","处理表格、生成图表或转换文档。",have("data-analysis")?"按月汇总销售数据并核对金额。":"把文档转成 PDF。",
+    ["environment_create","sandbox_exec","file_write","file_read"],have("office","data-analysis"));
+  add("浏览器自动化","使用浏览器环境中的 Chromium 和 Playwright。访问范围取决于网络策略。","检查本地网页的表单。",
+    ["environment_create","sandbox_exec"],have("browser"));
+  add("使用云电脑","创建桌面，启动应用，查看屏幕并操作窗口。","在新桌面上打开文本编辑器。",["desktop_create","desktop_control"]);
+  add("休眠与恢复","保存窗口和文件，恢复后继续工作。","恢复我上次休眠的云电脑。",["desktop_hibernate","desktop_resume"]);
+  add("交互终端","连续执行命令，保留工作目录和环境变量。","打开终端，进入项目目录后运行测试。",["session"]);
+  add("领取预热实例","查看预热池并领取已就绪的环境。","看看有没有已经启动的实例。",["pool_list","pool_claim"]);
+  add("并行任务","批量启动沙箱，逐项检查结果和清理。","分别测试两个版本，比较运行结果。",["batch","sandbox_exec"]);
+  add("保存制品","保留运行结果，之后可以独立取回。","把本次构建报告保存为制品。",["artifacts"]);
+  add("代码上下文","在同一内核执行多段代码。","把上一步的变量用于下一段计算。",["code_context"]);
+  add("磁盘快照","保存可复用的系统磁盘。","把我的沙箱保存为快照。",["snapshot"]);
+  add("模板复用","从已发布的版本分配环境。","基于我指定的模板创建一个副本。",["template_use"]);
+  add("持久卷","管理可在沙箱之间复用的存储。","列出可挂载的卷。",["volume"]);
   const summary=group("section-title",element("h2","安装后，Agent 能做什么？"),
-    element("small","当前支持 "+count+" 项 · "+new Date().toLocaleTimeString("zh-CN",{hour12:false})+" 更新"));
-  const area=group("catalog-section",summary,element("small","根据当前服务、镜像和运行环境自动更新。实际操作还取决于 Agent 的权限与剩余配额。"),
-    group("skill-items",...caps));
+    element("small","当前支持 "+cards.length+" 项 · "+new Date().toLocaleTimeString("zh-CN",{hour12:false})+" 更新"));
+  const capacity=report.runtimes.filter(r=>r.ready && Number.isInteger(r.available_slots)).map(r=>
+    (r.profile==="local-firecracker"?"云电脑":"命令沙箱")+"配额剩余 "+r.available_slots);
+  const area=group("catalog-section",summary,element("small","依据本次登录的权限和运行状态。Agent 使用自己的密钥时，以它的自检结果为准。"),
+    capacity.length?element("small",capacity.join(" · ")+" · 实际创建还需满足节点资源限制。"):null,
+    group("skill-items",...cards));
+  if(missing.length) {
+    const other=element("details","","workspace-history");
+    other.open=!cards.length;
+    other.append(element("summary","暂不可用 · "+missing.length),group("skill-items",...missing));
+    area.append(other);
+  }
   area.dataset.live="true";
-  return [intro,area];
+  return [intro,connect,area];
 }

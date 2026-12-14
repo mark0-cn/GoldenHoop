@@ -114,10 +114,7 @@ pub fn routes() -> Router {
             "/console/skill.js",
             get(move || async move { asset(javascript, include_str!("console_skill.js")) }),
         )
-        .route(
-            "/console/skills/goldenhoop/SKILL.md",
-            get(|| async { asset("text/markdown; charset=utf-8", include_str!("skills/goldenhoop/SKILL.md")) }),
-        )
+        .merge(super::skill::routes())
         .route(
             "/console/panels.js",
             get(move || async move { asset(javascript, include_str!("console_panels.js")) }),

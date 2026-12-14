@@ -27,6 +27,8 @@ pub(super) struct Unified {
     kubernetes_only: bool,
     #[serde(skip)]
     pub(super) routing: Option<goldenhoop_store::Store>,
+    #[serde(skip)]
+    caller: Option<goldenhoop_protocol::ApiKey>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -157,6 +159,12 @@ impl Member {
         .map_err(|_| UNAVAILABLE)?;
         serde_json::from_slice(&body).map_err(|_| OFFLINE)
     }
+}
+
+fn url_has_sandbox(query: &str) -> bool {
+    // Decode escaped parameter names using the same form semantics as Axum.
+    reqwest::Url::parse(&format!("http://localhost/?{query}"))
+        .is_ok_and(|u| u.query_pairs().any(|(k, _)| k == "sandbox_id"))
 }
 
 fn merged_page(pages: Vec<Value>, limit: usize) -> Result<Value, StatusCode> {
@@ -310,6 +318,58 @@ impl Unified {
         )
     }
 
+    async fn capabilities(&self, config: &Config) -> Result<Response, StatusCode> {
+        use goldenhoop_protocol::{AgentCapabilities, InstallationQuotaStatus, RuntimeProfile};
+        let mut report =
+            AgentCapabilities::new(self.id, self.caller.as_ref(), env!("CARGO_PKG_VERSION"));
+        let global = report.global_access;
+        let rows = futures_util::future::join_all(self.members.iter().map(async |m| {
+            let (profiles, quota) = tokio::join!(
+                m.exchange::<Vec<RuntimeProfile>>(Method::GET, "/v1/profiles", None),
+                async {
+                    if !global {
+                        return None;
+                    }
+                    m.exchange::<InstallationQuotaStatus>(Method::GET, "/v1/quota", None)
+                        .await
+                        .ok()
+                        .filter(|q| q.installation_id == m.installation)
+                }
+            );
+            (m, profiles, quota)
+        }))
+        .await;
+        for (member, profiles, quota) in rows {
+            let profiles = match profiles {
+                Ok(p) => p,
+                Err(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => return Err(FORBIDDEN),
+                Err(_) => continue,
+            };
+            for p in profiles {
+                if self.pick(&p.id) != Ok(member.port) {
+                    continue;
+                }
+                let mut names = Vec::new();
+                if p.id == self.catalog_profile() {
+                    names.extend(member.catalog.keys().cloned());
+                    if member.images.contains_key(&p.id) {
+                        names.push("base".into());
+                    }
+                }
+                report.add(&p, quota.as_ref().map(|q| &q.available), &names);
+            }
+        }
+        let desktop = config
+            .instances
+            .iter()
+            .any(|i| i.kind == Kind::Desktop && self.member(i.port).is_some());
+        Ok((
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(report.finish(desktop)),
+        )
+            .into_response())
+    }
+
     pub(super) async fn route(
         &self,
         config: &Config,
@@ -397,13 +457,37 @@ impl Unified {
             self.read_all("/readyz").await?;
             return Ok(StatusCode::NO_CONTENT.into_response());
         }
-        if self.kubernetes_only {
-            if let ["v1", "environments", name, "sandboxes"] = parts.as_slice()
-                && req.method() == Method::POST
-            {
-                let create = self.environment(name, req).await?;
+        if get && path == "/v1/capabilities" {
+            return self.capabilities(config).await;
+        }
+        if let [
+            "v1",
+            "environments",
+            name,
+            resource @ ("sandboxes" | "sandbox-batches" | "sandbox-pools"),
+        ] = parts.as_slice()
+            && req.method() == Method::POST
+        {
+            let create = self.environment(name, resource, req).await?;
+            if *resource == "sandboxes" {
                 return self.create(config, create, limit).await;
             }
+            let port = self.pick(self.catalog_profile())?;
+            let server = config
+                .instances
+                .iter()
+                .find(|i| i.port == port)
+                .ok_or(OFFLINE)?;
+            return forward(
+                create,
+                server,
+                limit,
+                Some(self.member(port).ok_or(OFFLINE)?),
+                false,
+            )
+            .await;
+        }
+        if self.kubernetes_only {
             if path == "/v1/sandboxes" && req.method() == Method::POST {
                 return self.create(config, req, limit).await;
             }
@@ -441,11 +525,21 @@ impl Unified {
             }
             return Ok(Json(values).into_response());
         }
+        let filtered = req.uri().query().is_some_and(|q| url_has_sandbox(q));
         if get
-            && matches!(
-                path.as_str(),
-                "/v1/sandboxes" | "/v1/sandbox-pools" | "/v1/templates" | "/v1/snapshots"
-            )
+            && ((!filtered
+                && matches!(
+                    path.as_str(),
+                    "/v1/artifacts" | "/v1/code-contexts" | "/v1/snapshots"
+                ))
+                || matches!(
+                    path.as_str(),
+                    "/v1/sandboxes"
+                        | "/v1/sandbox-pools"
+                        | "/v1/templates"
+                        | "/v1/sandbox-batches"
+                        | "/v1/volumes"
+                ))
         {
             let axum::extract::Query(query) =
                 axum::extract::Query::<Cursor>::try_from_uri(req.uri())
@@ -464,7 +558,12 @@ impl Unified {
             let pages = self.read_all(&full).await?;
             return Ok(Json(merged_page(pages, count)?).into_response());
         }
-        if get && path == "/v1/sessions" {
+        if get
+            && matches!(
+                path.as_str(),
+                "/v1/sessions" | "/v1/code-contexts" | "/v1/artifacts" | "/v1/snapshots"
+            )
+        {
             #[derive(Deserialize)]
             struct Sessions {
                 sandbox_id: Uuid,
@@ -502,14 +601,17 @@ impl Unified {
                     })?
                     .port
             }
-            ["v1", "sandboxes" | "sandbox-pools"] if req.method() == Method::POST => {
+            [
+                "v1",
+                "sandboxes" | "sandbox-pools" | "sandbox-batches" | "volumes",
+            ] if req.method() == Method::POST => {
                 let (head, body) = req.into_parts();
                 let bytes = axum::body::to_bytes(body, 1024 * 1024)
                     .await
                     .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
                 let payload: Value =
                     serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
-                let profile = if path == "/v1/sandboxes" {
+                let profile = if matches!(path.as_str(), "/v1/sandboxes" | "/v1/volumes") {
                     &payload["profile"]
                 } else {
                     &payload["template"]["profile"]
@@ -521,7 +623,8 @@ impl Unified {
             [
                 "v1",
                 kind @ ("sandboxes" | "operations" | "executions" | "sessions" | "snapshots"
-                | "templates" | "sandbox-pools" | "artifacts"),
+                | "templates" | "sandbox-pools" | "artifacts" | "sandbox-batches"
+                | "volumes" | "code-contexts" | "code-runs"),
                 id,
                 ..,
             ] => self.owner(kind, id).await?,

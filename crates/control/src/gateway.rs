@@ -435,6 +435,36 @@ where
     }
 }
 
+fn gateway_error(status: StatusCode) -> Response {
+    use goldenhoop_protocol::{ApiError, ErrorCode};
+    let (code, detail) = match status {
+        StatusCode::UNAUTHORIZED => (
+            ErrorCode::Unauthorized,
+            "Missing, expired or revoked API credential",
+        ),
+        StatusCode::FORBIDDEN => (
+            ErrorCode::Forbidden,
+            "Permission or resource scope does not allow this operation",
+        ),
+        StatusCode::NOT_FOUND => (ErrorCode::NotFound, "No matching resource or route"),
+        StatusCode::CONFLICT => (
+            ErrorCode::Conflict,
+            "Conflicting request or resource ownership",
+        ),
+        StatusCode::TOO_MANY_REQUESTS => (ErrorCode::QuotaExceeded, "Request capacity exhausted"),
+        StatusCode::GATEWAY_TIMEOUT => (ErrorCode::DeadlineExceeded, "Upstream request timed out"),
+        s if s.is_server_error() => (
+            ErrorCode::BackendUnavailable,
+            "Execution service unavailable",
+        ),
+        _ => (
+            ErrorCode::InvalidRequest,
+            "Invalid request or unavailable environment",
+        ),
+    };
+    goldenhoop_control::http::HttpError(ApiError::new(code, detail), Some(status)).into_response()
+}
+
 fn tls(cert: &Path, key: &Path) -> Result<TlsAcceptor, Error> {
     let chain = CertificateDer::pem_file_iter(cert)?.collect::<Result<Vec<_>, _>>()?;
     let key = PrivateKeyDer::from_pem_file(key)?;
@@ -498,7 +528,7 @@ pub(super) async fn run(
                     let reply = config
                         .route(req, ui, limit)
                         .await
-                        .unwrap_or_else(IntoResponse::into_response);
+                        .unwrap_or_else(gateway_error);
                     Ok::<_, Infallible>(reply)
                 }
             });
