@@ -290,17 +290,25 @@ export type AuditEvent = {
 };
 
 export type Node = {
+  architecture?: string | null;
   capacity_tier?: string | null;
+  container_runtime?: string | null;
+  control_plane?: boolean;
   cordoned: boolean;
   cpu?: string | null;
+  desktop_pool?: boolean;
   estimate?: null | CapacityEstimate;
   gpus?: string | null;
   handlers: Array<string>;
+  kubelet_version?: string | null;
   kvm?: string | null;
   memory?: string | null;
   name: string;
+  os_image?: string | null;
+  pod_limit?: string | null;
   pressure: Array<string>;
   ready: boolean;
+  requires_toleration?: boolean;
 };
 
 export type CodeContextEvent = {
@@ -559,8 +567,12 @@ export type AuditRecord = {
 };
 
 export type NodeList = {
+  cluster_uid?: string | null;
   enabled: boolean;
   items: Array<Node>;
+  namespace?: string | null;
+  observed_at?: string | null;
+  server_version?: string | null;
 };
 
 export type CodeContext = {

@@ -1185,6 +1185,32 @@ def service_credentials(kube, state, owner, namespace, account):
     return p
 
 
+def install_node_observer(kube, state, owner, namespace, installation):
+    """Issue a separate, read-only node identity for the managed API."""
+    folder = state / "node-observer"
+    private_root(folder)
+    name = "goldenhoop-observer-" + UUID(installation).hex
+    api = "rbac.authorization.k8s.io"
+    create(kube, resource("v1", "ServiceAccount", name, owner, namespace,
+                          automountServiceAccountToken=False))
+    rules = [{"apiGroups": [""], "resources": ["nodes"], "verbs": ["list"]}]
+    role = create(kube, resource(api+"/v1", "ClusterRole", name, owner, rules=rules))
+    require(not role.get("aggregationRule") and role["rules"] == rules,
+            "The node observer must only list Nodes")
+    subjects = [{"kind":"ServiceAccount", "name":name, "namespace":namespace}]
+    create(kube, resource(api+"/v1", "ClusterRoleBinding", name, owner,
+                          roleRef={"kind":"ClusterRole", "name":name, "apiGroup":api}, subjects=subjects))
+    credentials = service_credentials(kube, folder, owner, namespace, name)
+    identity = read(credentials)
+    scoped = Kube(kube.base[0], credentials, "goldenhoop")
+    # This is the observer's identity, never the cluster-admin kubeconfig.
+    scoped.cmd("get", "--raw", "/api/v1/nodes?limit=1")
+    cluster = identity["clusters"][0]["cluster"]
+    keep(folder/"ca.crt", base64.b64decode(cluster["certificate-authority-data"], validate=True))
+    keep(folder/"token", (identity["users"][0]["user"]["token"]+"\n").encode())
+    return {"nodeObserverDir":str(folder), "clusterUid":str(UUID(kube.identity()["cluster_uid"]))}
+
+
 def stage_assets(source, dest):
     if not dest.exists():
         with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".bundle-") as temp:
@@ -1496,6 +1522,8 @@ def install_service(kube, config, plan, state, source, assets, owner, dependenci
     service = state / "service.json"
     port = plan["ports"]["api"]
     private = {k: v for k, v in spec.items() if k != "journalUrlFile"}
+    if plan["mode"] == "k3s" and (not service.exists() or "nodeObserverDir" in read(service)):
+        private.update(install_node_observer(kube, state, owner, n, instance))
     keep(service, serial({**private, "bind": f"127.0.0.1:{port}", "tokenFile": str(token),
                           "workerConfig": str(worker)}) + b"\n")
     # Ensure the node is answering with the actual controller certificate before

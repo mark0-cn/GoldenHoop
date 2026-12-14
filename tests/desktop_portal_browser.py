@@ -117,6 +117,91 @@ def panel_navigation(page, server_url, token):
     assert len(saved)==2
 
 
+def inventory_flows(page, server_url, token):
+    """Use a previous restore receipt and a live sleeping workspace on the same page."""
+    from urllib.parse import urlsplit
+
+    source,target,current,used,sleeping=(str(uuid4()) for _ in range(5))
+    phase='hibernating'
+    def snapshot(snapshot_id,sandbox):
+        return dict(id=snapshot_id,source_sandbox_id=sandbox,kind="memory_and_disk",state="ready",
+                    cleanup="pending",created_at="2026-01-01T00:00:00Z")
+    observed={"enabled":True,"server_version":"v1.36.7+k3s1","namespace":"workloads",
+              "items":[dict(name="worker-a",ready=True,cordoned=False,cpu="1500m",memory="1048576Ki",
+                            pod_limit="110",pressure=[],desktop_pool=True,handlers=["runsc-loopback"])]}
+    def serve(route):
+        req=route.request
+        path=urlsplit(req.url).path
+        if not path.startswith(("/v1/", "/i/")):
+            return route.fallback()
+        assert req.url.startswith(server_url) and req.headers.get("authorization")=="Bearer "+token
+        assert req.method=="GET"
+        if path=="/v1/snapshots":
+            return route.fulfill(json={"items":[snapshot(used,source),snapshot(sleeping,current)]})
+        if path=="/v1/workspaces":
+            return route.fulfill(json={"items":[
+                dict(workspace_id=source,sandbox_id=target,generation=2,phase="unavailable"),
+                dict(workspace_id=current,sandbox_id=current,generation=1,phase=phase)]})
+        if path==f"/v1/sandboxes/{target}/restoration":
+            return route.fulfill(json={"snapshot_id":used,"operation":{"state":"succeeded"},
+                                       "sandbox":{"id":target,"cleanup":"complete"}})
+        if path=="/v1/nodes":
+            return route.fulfill(json=observed)
+        if path=="/v1/sandbox-pools":
+            return route.fulfill(json={"items":[]})
+        if path=="/i/17893/v1/quota":
+            return route.fulfill(json={"available":dict(cpu_millis=2000,memory_bytes=2**31,pids=512,sandboxes=2)})
+        return route.fallback()
+
+    page.route("**/*",serve)
+    page.evaluate("location.hash='snapshots'")
+    main=page.locator("#content")
+    indicator=main.locator(".badge.in-progress")
+    expect(indicator).to_have_text("保存中")
+    for mode in ("no-preference","reduce"):
+        page.emulate_media(reduced_motion=mode)
+        # Check the rendered pseudo-element, including overrides from the OS motion preference.
+        assert indicator.evaluate("""async el => {
+            const before = () => getComputedStyle(el, '::before').transform;
+            const initial = before();
+            for (let i=0; i<5; ++i) {
+                await new Promise(resolve => setTimeout(resolve, 80));
+                if (before() !== initial) return true;
+            }
+            return false;
+        }"""), mode
+    page.emulate_media(reduced_motion="no-preference")
+    phase="hibernated"
+    # A pending operation refreshes without a manual click.
+    expect(main.get_by_text("可恢复",exact=True)).to_be_visible(timeout=9000)
+    expect(indicator).to_have_count(0)
+    expect(main.get_by_role("button",name="恢复云电脑")).to_have_count(1)
+    main.locator("details.workspace-history summary").click()
+    restored=main.locator("details.workspace-history")
+    expect(restored).to_contain_text("已恢复")
+    expect(restored.get_by_role("button",name="恢复云电脑")).to_have_count(0)
+    expect(main).not_to_contain_text("memory_and_disk")
+    current_row=main.locator("tr").filter(has_text=current[:8])
+    current_row.get_by_text("删除",exact=True).click()
+    page.keyboard.press("Escape")
+    expect(page.locator(".confirmation")).to_have_count(0)
+    expect(current_row.get_by_text("恢复云电脑",exact=True)).to_be_visible()
+    page.evaluate("location.hash='cluster'")
+    expect(main).to_contain_text("v1.36.7+k3s1")
+    expect(main).to_contain_text("1.5 核")
+    expect(main).to_contain_text("1.0 GiB")
+    expect(main).to_contain_text("worker-a")
+    main.get_by_text("查看节点",exact=True).click()
+    expect(page.locator("#dialogTitle")).to_contain_text("worker-a")
+    page.keyboard.press("Escape")
+    expect(page.locator("#panel")).to_be_hidden()
+    observed.update(enabled=False,items=[])
+    page.locator("#refresh").click()
+    expect(main).to_contain_text("尚未接入节点信息")
+    expect(main).not_to_contain_text("worker-a")
+    expect(main).to_contain_text("工作负载")
+
+
 def console_states(browser, assets, server_url, token):
     """Exercise the same Cloud desktops route on cluster, starting and ready instances."""
     from playwright.sync_api import expect
@@ -124,7 +209,7 @@ def console_states(browser, assets, server_url, token):
 
     page = browser.new_page()
     files = {"": "console.html", "app.js": "console.js", "app.css": "console.css", "xterm.css":"vendor/xterm/xterm.css",
-             "ui.js": "console_ui.js", "panels.js": "console_panels.js", "evaluation.js": "console_evaluation.js",
+             "ui.js": "console_ui.js", "panels.js": "console_panels.js", "inventory.js": "console_inventory.js", "evaluation.js": "console_evaluation.js",
              "quota.js": "console_quota.js", "choices.js": "console_choices.js",
              "provision.js": "desktop_provision.js"}
     unexpected = []
@@ -238,6 +323,7 @@ def console_states(browser, assets, server_url, token):
         expect(page.locator("#panel")).to_be_hidden()
         page.locator("#logout").click()
         panel_navigation(page,server_url,token)
+        inventory_flows(page,server_url,token)
         assert not unexpected
     finally:
         page.close()

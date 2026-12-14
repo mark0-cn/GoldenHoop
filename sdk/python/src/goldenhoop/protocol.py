@@ -330,17 +330,25 @@ class AuditEvent(TypedDict):
 
 
 class Node(TypedDict):
+    architecture: NotRequired[str | None]
     capacity_tier: NotRequired[str | None]
+    container_runtime: NotRequired[str | None]
+    control_plane: NotRequired[bool]
     cordoned: bool
     cpu: NotRequired[str | None]
+    desktop_pool: NotRequired[bool]
     estimate: NotRequired[None | CapacityEstimate]
     gpus: NotRequired[str | None]
     handlers: list[str]
+    kubelet_version: NotRequired[str | None]
     kvm: NotRequired[str | None]
     memory: NotRequired[str | None]
     name: str
+    os_image: NotRequired[str | None]
+    pod_limit: NotRequired[str | None]
     pressure: list[str]
     ready: bool
+    requires_toleration: NotRequired[bool]
 
 
 class CodeContextEvent(TypedDict):
@@ -605,8 +613,12 @@ class AuditRecord(TypedDict):
 
 
 class NodeList(TypedDict):
+    cluster_uid: NotRequired[str | None]
     enabled: bool
     items: list[Node]
+    namespace: NotRequired[str | None]
+    observed_at: NotRequired[str | None]
+    server_version: NotRequired[str | None]
 
 
 class CodeContext(TypedDict):

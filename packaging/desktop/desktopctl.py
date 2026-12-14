@@ -682,16 +682,17 @@ def desktop_smoke(sid, path, fields):
     binding = poll(enroll, 115, "Xfce and loopback RFB")
     need(binding["workspace_id"] == sid and binding["sandbox_id"] == sid and binding["generation"] == 1,
          "desktop enrollment returned a different sandbox")
-    cmd = execute(["observe"])
+    # Verify the display without opening or requiring an editor window.
+    cmd = execute(["screenshot", "--region", "0", "0", "16", "16"])
     def completed():
         e = http("/v1/executions/"+cmd)
         fields["state"] = known(e["state"], "queued running pending succeeded failed cancelled timed_out")
         if e["state"] in ("queued","running","pending"):
             return None
         need(e["state"] == "succeeded" and e["exit_code"] == 0 and e["cleanup"] == "complete",
-             "desktop observe command failed")
+             "desktop capture command failed")
         return True
-    poll(completed, 75, "guest window observation")
+    poll(completed, 75, "guest display observation")
     return {"desktop":"enrolled","observed":True}
 
 

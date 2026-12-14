@@ -7170,11 +7170,27 @@
           "handlers"
         ],
         "properties": {
+          "architecture": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "capacity_tier": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "container_runtime": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "control_plane": {
+            "type": "boolean",
+            "description": "True only when the Node has a control-plane or legacy master role label."
           },
           "cordoned": {
             "type": "boolean"
@@ -7184,6 +7200,10 @@
               "string",
               "null"
             ]
+          },
+          "desktop_pool": {
+            "type": "boolean",
+            "description": "A registered pool label, independent of KubeVirt device counts."
           },
           "estimate": {
             "oneOf": [
@@ -7207,6 +7227,12 @@
               "type": "string"
             }
           },
+          "kubelet_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "kvm": {
             "type": [
               "string",
@@ -7222,6 +7248,18 @@
           "name": {
             "type": "string"
           },
+          "os_image": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pod_limit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "pressure": {
             "type": "array",
             "items": {
@@ -7230,6 +7268,10 @@
           },
           "ready": {
             "type": "boolean"
+          },
+          "requires_toleration": {
+            "type": "boolean",
+            "description": "A taint restricting new Pods that lack a matching toleration."
           }
         }
       },
@@ -7240,6 +7282,13 @@
           "items"
         ],
         "properties": {
+          "cluster_uid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -7248,6 +7297,26 @@
             "items": {
               "$ref": "#/components/schemas/Node"
             }
+          },
+          "namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "observed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "server_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Reported by the API server. A missing discovery response does not invalidate the nodes."
           }
         }
       },

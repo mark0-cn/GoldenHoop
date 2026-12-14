@@ -223,10 +223,28 @@ def postgres(c, meta, journal, plan, api_bind):
     return binding,tables
 
 
+def observer_environment(c, spec, plan):
+    """Only forward an explicitly configured, private observer to the API."""
+    if "nodeObserverDir" not in spec:
+        return {}
+    folder = Path(spec["nodeObserverDir"])
+    for item in ("token", "ca.crt"):
+        c.protected_file(str(folder/item), private=True)
+    endpoint = urlsplit(plan["server"])
+    c.require(endpoint.scheme == "https" and endpoint.hostname and endpoint.path in ("", "/")
+              and not (endpoint.username or endpoint.password or endpoint.query or endpoint.fragment),
+              "Expected the reviewed Kubernetes API server")
+    return {"GOLDENHOOP_NODE_OBSERVER_DIR":str(folder),
+            "GOLDENHOOP_NODE_OBSERVER_URL":plan["server"],
+            "GOLDENHOOP_NODE_OBSERVER_CLUSTER_UID":str(UUID(spec["clusterUid"])),
+            "GOLDENHOOP_NODE_OBSERVER_NAMESPACE":plan["namespace"]}
+
+
 def inspect(c, path, scope, plan, *, port_check=True):
     spec = json.loads(Path(c.protected_file(str(path),private=True)).read_bytes())
-    c.require(isinstance(spec,dict) and set(spec) == FIELDS and all(isinstance(s,str) and s.isprintable() for s in spec.values()),
+    c.require(isinstance(spec,dict) and set(spec) in (FIELDS,FIELDS | {"nodeObserverDir","clusterUid"}) and all(isinstance(s,str) and s.isprintable() for s in spec.values()),
               "Service JSON requires precisely: " + ", ".join(sorted(FIELDS)))
+    observer_environment(c, spec, plan)
     addr = address(c,spec["bind"],local=True)
     if port_check:
         reserve_port(c, addr)
@@ -345,7 +363,7 @@ def run(c, folder, plan, scope, path, *, check=False):
         raise KeyboardInterrupt()
     signals={s:signal.signal(s,stop) for s in (signal.SIGINT,signal.SIGTERM)}
     try:
-        start(api,base)
+        start(api,{**base, **observer_environment(c, spec, plan)})
         health=await_state(lambda: fetch(addr,token,"/healthz",children[0].pid),30,"Owned API did not report its identity")
         c.require(health["installation_id"]==plan["installation_id"] and health["worker_ready"] is False,
                   "Metadata identity changed or another worker is already registered")

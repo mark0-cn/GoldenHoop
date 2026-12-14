@@ -181,10 +181,6 @@ dialog.terminal-panel.expanded { width: 98vw; height: 98vh; max-height: 98vh; }
 button { transition: background-color .12s, border-color .12s; }
 button:active:not(:disabled) { transform:translateY(1px); }
 button[aria-busy=true] { opacity:1; position:relative; cursor:progress; }
-button[aria-busy=true]::after, .activity.working::before {
-  content:""; display:inline-block; width:.85em; height:.85em; flex-shrink:0; border:2px solid currentColor;
-  border-right-color:transparent; border-radius:50%; vertical-align:middle; animation:spin .75s linear infinite;
-}
 button[aria-busy=true]::after { margin-inline-start:7px; }
 @keyframes spin { to { transform:rotate(360deg); } }
 #content[aria-busy=true] { opacity:.66; }
@@ -265,8 +261,57 @@ button[aria-busy=true]::after { margin-inline-start:7px; }
   .image-search label { flex-basis:100%; }
   .image-search small { margin-inline-start:auto; }
 }
+/* Keep the activity indicator independent of the animated section transition. */
+.activity.working::before, button[aria-busy=true]::after, .badge.in-progress::before {
+  content:""; display:inline-block; width:1em; height:1em; box-sizing:border-box;
+  border:2px solid currentColor; border-left-color:transparent; border-bottom-color:transparent;
+  border-radius:50%; flex:0 0 auto; vertical-align:middle; transform-origin:center;
+  animation:spin .85s linear infinite;
+}
+.activity.working::before { width:18px; height:18px; border-bottom-color:#ffca54; }
+.elapsed { font-variant-numeric:tabular-nums; white-space:nowrap; border-left:1px solid #ffffff60; padding-left:12px; color:#ffdf8a; }
+.badge.in-progress { display:inline-flex; gap:6px; align-items:center; }
+.badge.in-progress::before { border-bottom-color:#e2ad35; }
+.cluster-profile, .observer-message { display:grid; gap:16px; }
+.cluster-profile .section-title { justify-content:flex-start; }
+.cluster-profile .section-title small { margin-left:auto; }
+.cluster-profile h2 { margin:0; }
+.cluster-metrics,.facts { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:18px; }
+.cluster-metrics { border-top:1px solid var(--border); padding-top:16px; }
+.cluster-metrics strong { font-size:19px; font-weight:630; font-variant-numeric:tabular-nums; }
+.facts { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.fact { display:grid; align-content:start; gap:5px; min-width:0; overflow-wrap:anywhere; }
+.fact code { word-break:break-all; }
+.observer-message button { justify-self:start; }
+.snapshot-help { display:flex; justify-content:space-between; gap:18px; align-items:center; flex-wrap:wrap; }
+.snapshot-help > div:first-child { flex:1 1 390px; }
+.snapshot-help p,.snapshot-empty p { font-size:14px; color:var(--muted); line-height:1.8; }
+.snapshot-help h2 { margin-bottom:6px; }
+.snapshot-link { display:inline-flex; align-items:center; justify-content:center; padding:8px 16px; font-weight:600; color:#2e240d; text-decoration:none; border:1px solid #efb939; border-radius:7px; }
+.snapshot-empty strong { font-size:16px; color:#243d3c; }
+.snapshot-title,.snapshot-state { display:grid; align-content:center; justify-items:start; gap:5px; }
+.snapshot-state small { max-width:34ch; }
+.snapshot-title strong { font-size:14px; }
+@container (max-width:920px) {
+  .cluster-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .cluster-metrics strong { font-size:16px; }
+  .cluster-profile .section-title small { order:3; width:100%; margin-left:0; }
+}
+@media(max-width:560px) {
+  .facts { grid-template-columns:1fr; gap:12px; }
+  .snapshot-help .actions { width:100%; }
+  .snapshot-help .actions > * { flex:1; }
+  .cluster-profile .section-title { justify-content:space-between; }
+  .cluster-profile .section-title .actions { gap:5px; }
+  .cluster-profile .section-title button { padding:6px 9px; }
+  .cluster-metrics { gap:16px 10px; }
+}
 @media (prefers-reduced-motion:reduce) {
-  *, *::before, *::after { animation:none!important; transition:none!important; }
+  button, .button { transition:none; }
+  #content[aria-busy=true]::before { animation:none; width:100%; }
+  .activity.working::before, button[aria-busy=true]::after, .badge.in-progress::before {
+    animation-duration:1.75s;
+  }
 }
 .resource-fields, .sandbox-search { display:grid; gap:14px; align-items:start; }
 .resource-fields { grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr)); }

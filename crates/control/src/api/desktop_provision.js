@@ -21,6 +21,40 @@ async function until(observe, timeoutMs = 120000) {
 }
 const statePath = id => "v1/workspaces/" + id + "/desktop-state";
 function state(request, id) { return request(statePath(id)).then(value => binding(value, id)); }
+// This immutable guest shipped a probe editor as part of its start sequence.
+// Only during first enrollment, minimize its pristine window before offering a
+// viewer. Never close a window, type into it, or touch a resumed desktop.
+const legacyImage="sha256:8b08ed14c67b290f2dc83d4c1a24affa61feb9815cf3bb6269874cbb468cb6b3";
+const minimizeProbe=`import os, pathlib, subprocess, time
+session=pathlib.Path("/tmp/goldenhoop-desktop")
+os.environ.update(DISPLAY=":1",XAUTHORITY=str(session/"Xauthority"))
+for _ in range(250):
+    if (session/"applications.sock").is_socket(): break
+    time.sleep(.1)
+else: raise RuntimeError("desktop service not ready")
+def x(*args):
+    return subprocess.run(["xdotool",*args],text=True,capture_output=True,timeout=4)
+windows=x("search","--onlyvisible","--class","^Mousepad$").stdout.splitlines()
+if len(windows)==1:
+    wid=windows[0]
+    name=x("getwindowname",wid).stdout.strip()
+    if name=="Untitled 1 - Mousepad":
+        x("windowminimize","--sync",wid).check_returncode()
+`;
+async function prepareFirstView(request,id) {
+  const job=await request("v1/sandboxes/"+id+"/commands",{method:"POST",key:"desktop-first-view-"+id,
+    body:{argv:["/usr/bin/python3","-c",minimizeProbe],timeout_seconds:38,max_output_bytes:1024}});
+  const eid=uuid(job.id);
+  check(job.sandbox_id===id,"启动任务与云电脑不匹配。");
+  await until(async ()=>{
+    const e=await request("v1/executions/"+eid);
+    check(e.id===eid && e.sandbox_id===id,"启动任务身份已变化。");
+    if (["pending","queued","running"].includes(e.state)) return false;
+    check(e.state==="succeeded" && e.exit_code===0,"桌面初始化未完成，请重试。");
+    return true;
+  },45000);
+}
+
 async function provision(request, { keyName, remember, progress, size = "1024x768", metadata = {}, poolId, retryFailed = true }) {
   check(["1024x768","1280x720","1600x900"].includes(size), "不支持所选分辨率。");
   const args = ["/usr/local/bin/goldenhoop-desktop", "serve"];
@@ -68,7 +102,7 @@ async function provision(request, { keyName, remember, progress, size = "1024x76
   const id = uuid(created.sandbox.id), op = uuid(created.operation.id);
   check(created.operation.resource_id === id && created.sandbox.profile === "local-firecracker" && created.sandbox.image === image,
         "新建沙箱的身份或镜像不匹配。"); remember(id);
-  progress("正在启动工作区 " + id);
+  progress("正在启动云电脑 " + id.slice(0,8));
   const result = await until(async () => {
     const o = await request("v1/operations/" + op);
     check(o.id === op && o.resource_id === id, "创建操作身份不匹配。");
@@ -100,14 +134,16 @@ async function provision(request, { keyName, remember, progress, size = "1024x76
     forget();
     return s;
   } catch (error) { if (error.status !== 404 || error.code !== "not_found") throw error; }
+  progress("正在准备图形桌面 "+id.slice(0,8));
   const execution = await request("v1/sandboxes/" + id + "/commands", {method:"POST", key:"desktop-start-" + id,
     body:{argv:args,timeout_seconds:timeout,max_output_bytes:16384}});
   const eid = uuid(execution.id); check(execution.sandbox_id === id,"桌面服务与沙箱不匹配。");
+  if (image===legacyImage) await prepareFirstView(request,id);
   await until(async () => {
     const e = await request("v1/executions/" + eid);
     check(e.id === eid && e.sandbox_id === id, "桌面进程身份不匹配。");
-    check(["pending","running"].includes(e.state), "桌面服务已停止；请检查沙箱执行记录。");
-    if (e.state === "pending") return false;
+    check(["pending","queued","running"].includes(e.state), "桌面服务已停止，请检查沙箱执行记录。");
+    if (e.state !== "running") return false;
     try {
       const b = binding(await request("v1/sandboxes/" + id + "/desktop", {method:"POST"}), id);
       check(b.generation === 1 && b.transport === "novnc", "初次桌面绑定无效。"); return b;

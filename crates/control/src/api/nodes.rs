@@ -5,10 +5,19 @@ use crate::security::Principal;
 use axum::Extension;
 use serde_json::Value;
 
-#[derive(serde::Serialize, utoipa::ToSchema)]
+#[derive(Default, serde::Serialize, utoipa::ToSchema)]
 pub(crate) struct NodeList {
     enabled: bool,
     items: Vec<Node>,
+    /// Reported by the API server. A missing discovery response does not invalidate the nodes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observed_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    namespace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cluster_uid: Option<uuid::Uuid>,
 }
 
 impl NodeList {
@@ -48,11 +57,11 @@ impl NodeList {
 /// database lease while contacting the cluster. If configured but stale or
 /// unreachable, withhold speculative growth, preserving the pool minimum.
 pub(crate) async fn warm_inventory() -> NodeList {
-    match tokio::time::timeout(Duration::from_secs(1), inventory()).await {
+    match tokio::time::timeout(Duration::from_secs(1), inventory(false)).await {
         Ok(Ok(Json(nodes))) => nodes,
         _ => NodeList {
             enabled: true,
-            items: Vec::new(),
+            ..Default::default()
         },
     }
 }
@@ -74,6 +83,25 @@ struct Node {
     gpus: Option<String>,
     kvm: Option<String>,
     handlers: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kubelet_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    os_image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    architecture: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    container_runtime: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pod_limit: Option<String>,
+    /// True only when the Node has a control-plane or legacy master role label.
+    #[schema(required = false)]
+    control_plane: bool,
+    /// A registered pool label, independent of KubeVirt device counts.
+    #[schema(required = false)]
+    desktop_pool: bool,
+    /// A taint restricting new Pods that lack a matching toleration.
+    #[schema(required = false)]
+    requires_toleration: bool,
 }
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
@@ -117,6 +145,19 @@ fn unavailable() -> ApiError {
 fn observation(entry: &Value) -> Result<Node, ApiError> {
     let status = &entry["status"];
     let capacity = |key: &str| status["allocatable"][key].as_str().map(str::to_owned);
+    let labels = entry["metadata"]["labels"].as_object();
+    let has_label = |key: &str| labels.is_some_and(|map| map.contains_key(key));
+    let info = |key: &str| {
+        status["nodeInfo"][key]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let requires_toleration = entry["spec"]["taints"].as_array().is_some_and(|taints| {
+        taints
+            .iter()
+            .any(|t| matches!(t["effect"].as_str(), Some("NoSchedule" | "NoExecute")))
+    });
     let ready = status["conditions"].as_array().is_some_and(|rows| {
         rows.iter()
             .any(|c| c["type"] == "Ready" && c["status"] == "True")
@@ -130,11 +171,7 @@ fn observation(entry: &Value) -> Result<Node, ApiError> {
                 rows.iter()
                     .any(|c| c["type"] == *name && c["status"] == "False")
             })
-    }) && !entry["spec"]["taints"].as_array().is_some_and(|taints| {
-        taints
-            .iter()
-            .any(|taint| matches!(taint["effect"].as_str(), Some("NoSchedule" | "NoExecute")))
-    });
+    }) && !requires_toleration;
     let handlers = status["runtimeHandlers"]
         .as_array()
         .into_iter()
@@ -198,6 +235,15 @@ fn observation(entry: &Value) -> Result<Node, ApiError> {
         gpus: capacity("nvidia.com/gpu"),
         kvm: capacity("devices.kubevirt.io/kvm"),
         handlers,
+        kubelet_version: info("kubeletVersion"),
+        os_image: info("osImage"),
+        architecture: info("architecture"),
+        container_runtime: info("containerRuntimeVersion"),
+        pod_limit: capacity("pods"),
+        control_plane: has_label("node-role.kubernetes.io/control-plane")
+            || has_label("node-role.kubernetes.io/master"),
+        desktop_pool: has_label("goldenhoop.io.node-restriction.kubernetes.io/firecracker-pool"),
+        requires_toleration,
     })
 }
 
@@ -215,7 +261,7 @@ pub(super) async fn list(
     {
         return Err(ApiError::new(ErrorCode::Forbidden, "global read access required").into());
     }
-    inventory().await
+    inventory(true).await
 }
 
 #[derive(Clone, Copy, Default)]
@@ -228,7 +274,7 @@ pub(super) struct Usage {
 }
 
 pub(super) async fn usage() -> Result<Option<Usage>, HttpError> {
-    let inventory = inventory().await?.0;
+    let inventory = inventory(false).await?.0;
     let mut totals = Usage::default();
     for sample in inventory.items.iter().filter_map(|node| node.usage) {
         totals.count += 1;
@@ -240,12 +286,34 @@ pub(super) async fn usage() -> Result<Option<Usage>, HttpError> {
     Ok(inventory.enabled.then_some(totals))
 }
 
-async fn inventory() -> Result<Json<NodeList>, HttpError> {
+async fn version(client: &reqwest::Client, base: &reqwest::Url, token: &str) -> Option<String> {
+    // The same verified origin and bounded credential are used for discovery.
+    let mut response = client
+        .get(base.join("version").ok()?)
+        .bearer_auth(token)
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > 65536 {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    value["gitVersion"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+        .map(str::to_owned)
+}
+
+async fn inventory(details: bool) -> Result<Json<NodeList>, HttpError> {
     let Some(dir) = std::env::var_os("GOLDENHOOP_NODE_OBSERVER_DIR") else {
-        return Ok(Json(NodeList {
-            enabled: false,
-            items: vec![],
-        }));
+        return Ok(Json(NodeList::default()));
     };
     let dir = std::path::PathBuf::from(dir);
     let endpoint = std::env::var("GOLDENHOOP_NODE_OBSERVER_URL")
@@ -306,10 +374,20 @@ async fn inventory() -> Result<Json<NodeList>, HttpError> {
         }
         let next = page["metadata"]["continue"].as_str().unwrap_or("");
         if next.is_empty() {
-            return Ok(Json(NodeList {
+            let mut report = NodeList {
                 enabled: true,
                 items,
-            }));
+                ..Default::default()
+            };
+            if details {
+                report.observed_at = Some(chrono::Utc::now());
+                report.server_version = version(&client, &base, token.trim()).await;
+                report.namespace = std::env::var("GOLDENHOOP_NODE_OBSERVER_NAMESPACE").ok();
+                report.cluster_uid = std::env::var("GOLDENHOOP_NODE_OBSERVER_CLUSTER_UID")
+                    .ok()
+                    .and_then(|s| s.parse().ok());
+            }
+            return Ok(Json(report));
         }
         if cursor == next {
             break;
@@ -344,6 +422,7 @@ mod tests {
             NodeList {
                 enabled: true,
                 items: vec![observation(entry).unwrap()],
+                ..Default::default()
             }
             .warm_burst_slots(&limits)
         };
@@ -365,7 +444,8 @@ mod tests {
         assert_eq!(
             NodeList {
                 enabled: true,
-                items: vec![aged]
+                items: vec![aged],
+                ..Default::default()
             }
             .warm_burst_slots(&limits),
             Some(0)
@@ -376,28 +456,27 @@ mod tests {
         entry["metadata"]["labels"]["goldenhoop.dev.node-restriction.kubernetes.io/capacity-sample"] =
             format!("{}.1000.1024.99", chrono::Utc::now().timestamp() + 600).into();
         assert_eq!(slots(&entry), Some(0));
-        assert_eq!(
-            NodeList {
-                enabled: false,
-                items: vec![]
-            }
-            .warm_burst_slots(&limits),
-            None
-        );
+        assert_eq!(NodeList::default().warm_burst_slots(&limits), None);
     }
 
     #[test]
     fn inventory_omits_host_identifiers_and_never_guesses_support() {
         let node = observation(&serde_json::json!({
-            "metadata":{"name":"worker-1","annotations":{"secret":"PRIVATE"}},
+            "metadata":{"name":"worker-1","annotations":{"secret":"PRIVATE"},"labels":{
+              "node-role.kubernetes.io/control-plane":"true",
+              "goldenhoop.io.node-restriction.kubernetes.io/firecracker-pool":"PRIVATE"}},
+            "spec":{"taints":[{"effect":"NoSchedule","key":"PRIVATE"}]},
             "status":{"allocatable":{"cpu":"4","nvidia.com/gpu":"1"},
                 "conditions":[{"type":"Ready","status":"True"}],
-                "runtimeHandlers":[{"name":"runsc-loopback"}],"nodeInfo":{"machineID":"PRIVATE"}}
+                "runtimeHandlers":[{"name":"runsc-loopback"}],"nodeInfo":{"machineID":"PRIVATE","kubeletVersion":"v1.36.1","osImage":"Ubuntu","architecture":"amd64","containerRuntimeVersion":"containerd://2.3"}}
         }))
         .unwrap();
         assert!(node.ready);
         assert_eq!(node.handlers, ["runsc-loopback"]);
         assert!(node.kvm.is_none());
+        assert!(node.control_plane && node.desktop_pool && node.requires_toleration);
+        assert_eq!(node.kubelet_version.as_deref(), Some("v1.36.1"));
+        assert_eq!(node.os_image.as_deref(), Some("Ubuntu"));
         assert!(!serde_json::to_string(&node).unwrap().contains("PRIVATE"));
     }
 }
