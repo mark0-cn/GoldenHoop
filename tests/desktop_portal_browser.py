@@ -20,7 +20,8 @@ def console_states(browser, assets, server_url, token):
     page = browser.new_page()
     files = {"": "console.html", "app.js": "console.js", "app.css": "console.css",
              "ui.js": "console_ui.js", "evaluation.js": "console_evaluation.js",
-             "quota.js": "console_quota.js", "provision.js": "desktop_provision.js"}
+             "quota.js": "console_quota.js", "choices.js": "console_choices.js",
+             "provision.js": "desktop_provision.js"}
     unexpected = []
     requests = []
     native = {"id": "local-firecracker", "availability": "available", "capabilities": ["memory_snapshot"]}
@@ -44,7 +45,7 @@ def console_states(browser, assets, server_url, token):
             return route.fulfill(json={"version":"test", "installation_id":instance, "worker_ready":ready})
         if url.path == "/v1/profiles":
             return route.fulfill(json=profiles)
-        if url.path == "/v1/workspaces":
+        if url.path in ("/v1/workspaces", "/v1/sandboxes"):
             return route.fulfill(json={"items":[]})
         if url.path == "/desktop/defaults.json":
             return route.fulfill(json={"image":"sha256:" + "a" * 64})

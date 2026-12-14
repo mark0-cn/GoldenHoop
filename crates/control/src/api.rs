@@ -20,6 +20,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 
 mod batches;
 mod console;
+pub use console::routes as console_routes;
 mod contexts;
 mod credentials;
 pub(crate) mod desktop;

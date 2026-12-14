@@ -21,7 +21,7 @@ async function until(observe, timeoutMs = 120000) {
 }
 const statePath = id => "v1/workspaces/" + id + "/desktop-state";
 function state(request, id) { return request(statePath(id)).then(value => binding(value, id)); }
-async function provision(request, { keyName, remember, progress, size = "1024x768", metadata = {}, poolId }) {
+async function provision(request, { keyName, remember, progress, size = "1024x768", metadata = {}, poolId, retryFailed = true }) {
   check(["1024x768","1280x720","1600x900"].includes(size), "不支持所选分辨率。");
   const args = ["/usr/local/bin/goldenhoop-desktop", "serve"];
   if (size !== "1024x768") {
@@ -29,8 +29,12 @@ async function provision(request, { keyName, remember, progress, size = "1024x76
     metadata["desktop.size"] = size;
   }
   // A lost create response must not allocate a second VM on the next click.
-  const key = sessionStorage.getItem(keyName) || crypto.randomUUID();
+  const prior = sessionStorage.getItem(keyName);
+  const key = prior || crypto.randomUUID();
   sessionStorage.setItem(keyName, key);
+  function forget() {
+    if (sessionStorage.getItem(keyName) === key) sessionStorage.removeItem(keyName);
+  }
   const {image, ttl_seconds = 1200, service_seconds = 1140, max_idle_seconds = 1080} = await request("desktop/defaults.json");
   if (metadata["desktop.idle_seconds"] !== undefined) {
     const idle = Number(metadata["desktop.idle_seconds"]);
@@ -65,17 +69,35 @@ async function provision(request, { keyName, remember, progress, size = "1024x76
   check(created.operation.resource_id === id && created.sandbox.profile === "local-firecracker" && created.sandbox.image === image,
         "新建沙箱的身份或镜像不匹配。"); remember(id);
   progress("正在启动工作区 " + id);
-  await until(async () => {
+  const result = await until(async () => {
     const o = await request("v1/operations/" + op);
     check(o.id === op && o.resource_id === id, "创建操作身份不匹配。");
-    if (o.state === "succeeded") return true;
-    check(["running","pending"].includes(o.state), "创建操作未成功；请保留工作区 ID 检查实例。");
-  });
+    return ["running","pending"].includes(o.state) ? null : o;
+  },180000);
+  if (result.state !== "succeeded") {
+    // A lost response still owns its key. Release only after the backend
+    // confirms that both this operation and its exact sandbox have finished.
+    const failed = await request("v1/sandboxes/" + id);
+    const released = ["failed","cancelled"].includes(result.state) && failed.id === id &&
+      ["failed","terminated"].includes(failed.state) && failed.cleanup === "complete";
+    if (released) {
+      forget();
+      if (prior && retryFailed && !poolId) {
+        return provision(request,{keyName,remember,progress,size,metadata,retryFailed:false});
+      }
+    }
+    const reason = failed.reason || result.error?.message || "请检查执行服务的状态。";
+    progress(released ? "本次启动未成功，申请的资源已回收。" : "工作区 " + id + " 正在等待回收。");
+    if (reason.includes("capacity is reserved") || result.error?.code === "quota_exceeded") {
+      throw new Error("桌面资源已占用。请检查运行中的 Firecracker 沙箱和预热池。休眠已有桌面或等待资源释放后重试。");
+    }
+    throw new Error("启动云电脑失败。" + reason);
+  }
   // If enrollment succeeded just before the previous response was lost, use its
   // current generation (including a hibernated one) without starting the guest again.
   try {
     const s = await state(request, id);
-    sessionStorage.removeItem(keyName);
+    forget();
     return s;
   } catch (error) { if (error.status !== 404 || error.code !== "not_found") throw error; }
   const execution = await request("v1/sandboxes/" + id + "/commands", {method:"POST", key:"desktop-start-" + id,
@@ -92,7 +114,7 @@ async function provision(request, { keyName, remember, progress, size = "1024x76
     } catch (error) { if (error.status !== 503 || error.code !== "backend_unavailable" || !error.retryable) throw error; }
   });
   const current = await state(request,id);
-  sessionStorage.removeItem(keyName);
+  forget();
   return current;
 }
 

@@ -1,8 +1,30 @@
+//! Readiness measurements for the common agent session protocol.
 use super::*;
+use std::time::Duration;
+
+fn unavailable(message: &str) -> ApiError {
+    ApiError::new(ErrorCode::BackendUnavailable, message)
+}
+
+/// Test persistent input and optional PTY semantics in a disposable, owned canary.
+/// The caller still has to collect the sandbox, including on a probe failure.
+///
+/// # Errors
+/// Returns an error when the canary session cannot be confirmed collected.
+pub async fn probe_sessions(
+    agent: &dyn AgentTransport,
+    handle: &RuntimeHandle,
+) -> Result<(bool, bool), ApiError> {
+    let canary = Probe(agent);
+    let shell = canary.probe_session(handle, false).await?;
+    let pty = shell && canary.probe_session(handle, true).await?;
+    Ok((shell, pty))
+}
+struct Probe<'a>(&'a dyn AgentTransport);
 use base64::{Engine, engine::general_purpose::STANDARD};
 
-impl DockerDriver {
-    pub(super) async fn probe_session(
+impl Probe<'_> {
+    async fn probe_session(
         &self,
         handle: &RuntimeHandle,
         terminal: bool,
@@ -19,7 +41,8 @@ impl DockerDriver {
                 session.command.argv=vec!["python3".into(),"-c".into(),"import os,sys,termios,tty; assert all(os.isatty(fd) for fd in (0,1,2)); assert os.getsid(0)==os.getpid(); open('/dev/tty').close(); tty.setraw(0); print('READY',flush=True); data=sys.stdin.buffer.readline(); assert data==b'probe\\n'; assert termios.tcgetwinsize(0)==(40,100); print('PTY_OK',flush=True)".into()];
             }
             if !matches!(
-                self.bridge(handle, &AgentRequest::StartSession { id, session })
+                self.0
+                    .rpc(handle, &AgentRequest::StartSession { id, session })
                     .await?,
                 AgentResponse::Execution(_)
             ) {
@@ -95,12 +118,12 @@ impl DockerDriver {
             Ok(Ok(()))
         );
         // Optional capability failure still requires confirmed collection before reuse.
-        match self.bridge(handle, &AgentRequest::Inspect { id }).await {
+        match self.0.rpc(handle, &AgentRequest::Inspect { id }).await {
             Ok(AgentResponse::Execution(record))
                 if record.state.is_terminal() && record.cleanup == CleanupState::Complete => {}
             Err(error) if error.code == ErrorCode::NotFound => {}
             _ => {
-                self.bridge(handle, &AgentRequest::Cancel { id }).await?;
+                self.0.rpc(handle, &AgentRequest::Cancel { id }).await?;
                 self.wait_session_finished(handle, id).await?;
             }
         }
@@ -117,12 +140,12 @@ impl DockerDriver {
             id,
             control: SessionControl { sequence, action },
         };
-        let AgentResponse::SessionControl(first) = self.bridge(handle, &request).await? else {
+        let AgentResponse::SessionControl(first) = self.0.rpc(handle, &request).await? else {
             return Err(unavailable(
                 "session control probe returned an unexpected response",
             ));
         };
-        let AgentResponse::SessionControl(replay) = self.bridge(handle, &request).await? else {
+        let AgentResponse::SessionControl(replay) = self.0.rpc(handle, &request).await? else {
             return Err(unavailable(
                 "session control replay returned an unexpected response",
             ));
@@ -138,7 +161,8 @@ impl DockerDriver {
     }
     async fn session_output(&self, handle: &RuntimeHandle, id: Uuid) -> Result<Vec<u8>, ApiError> {
         let AgentResponse::Events(events) = self
-            .bridge(handle, &AgentRequest::Events { id, after: 0 })
+            .0
+            .rpc(handle, &AgentRequest::Events { id, after: 0 })
             .await?
         else {
             return Err(unavailable("session events probe failed"));
@@ -182,7 +206,7 @@ impl DockerDriver {
     async fn wait_session_running(&self, handle: &RuntimeHandle, id: Uuid) -> Result<(), ApiError> {
         for _ in 0..50 {
             if let AgentResponse::Execution(record) =
-                self.bridge(handle, &AgentRequest::Inspect { id }).await?
+                self.0.rpc(handle, &AgentRequest::Inspect { id }).await?
             {
                 if record.state == ExecutionState::Running {
                     return Ok(());
@@ -202,7 +226,7 @@ impl DockerDriver {
     ) -> Result<Execution, ApiError> {
         for _ in 0..50 {
             if let AgentResponse::Execution(record) =
-                self.bridge(handle, &AgentRequest::Inspect { id }).await?
+                self.0.rpc(handle, &AgentRequest::Inspect { id }).await?
                 && record.state.is_terminal()
                 && record.cleanup == CleanupState::Complete
             {

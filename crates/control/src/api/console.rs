@@ -86,7 +86,8 @@ pub(super) async fn resources(
     }))
 }
 
-pub(super) fn routes() -> Router {
+/// Static console assets shared by the loopback API and the TLS entry point.
+pub fn routes() -> Router {
     let javascript = "application/javascript; charset=utf-8";
     Router::new()
         .route(
@@ -108,6 +109,10 @@ pub(super) fn routes() -> Router {
         .route(
             "/console/ui.js",
             get(move || async move { asset(javascript, include_str!("console_ui.js")) }),
+        )
+        .route(
+            "/console/choices.js",
+            get(move || async move { asset(javascript, include_str!("console_choices.js")) }),
         )
         .route(
             "/console/quota.js",
