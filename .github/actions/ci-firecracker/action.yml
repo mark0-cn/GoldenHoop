@@ -113,7 +113,7 @@ runs:
       if: inputs.variant == 'firecracker-desktop'
       shell: bash
       run: |
-        cargo build --locked --release -p goldenhoop-control -p goldenhoop-cli -p goldenhoop-firecracker
+        cargo build --locked --release -p goldenhoop-control -p goldenhoop-cli -p goldenhoop-firecracker --features goldenhoop-control/kubernetes
         docker build --build-arg VALIDATE_WORKSPACE=0 --target microvm-desktop \
           --label dev.goldenhoop.task=m4-guest --label dev.goldenhoop.run="$M4_OWNER" \
           --tag "$M4_IMAGE" --file images/agent/Dockerfile .

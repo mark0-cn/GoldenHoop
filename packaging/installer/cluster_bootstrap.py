@@ -1748,6 +1748,12 @@ def prepare_desktop_node():
 
 
 def main():
+    if len(sys.argv)==4 and sys.argv[1]=="--stage-environments":
+        archive=installed_private_file(Path(sys.argv[2])/"environments.tar")
+        path=Path(sys.argv[3])/"environments.tar"
+        with archive.open("rb") as src, path.open("xb") as dest:
+            shutil.copyfileobj(src,dest,1024*1024)
+        return
     if sys.argv[1:] == ["--prepare-desktop-node"]:
         with lock("cluster-bootstrap.lock"):
             return prepare_desktop_node()

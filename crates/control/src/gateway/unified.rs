@@ -1,6 +1,7 @@
 //! A single administrative view over independently authorized local services.
 //! Route creates by pinned runtime, and existing resources by their actual
 //! owner. A missing or ambiguous lookup must never trigger a second write.
+mod scheduling;
 use super::*;
 use goldenhoop_control::http::BearerAuth;
 use serde_json::{Value, json};
@@ -20,6 +21,10 @@ pub(super) struct Unified {
     #[serde(deserialize_with = "login")]
     auth: BearerAuth,
     members: Vec<Member>,
+    #[serde(default)]
+    kubernetes_only: bool,
+    #[serde(skip)]
+    pub(super) routing: Option<goldenhoop_store::Store>,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +37,8 @@ pub(super) struct Member {
     images: BTreeMap<String, String>,
     #[serde(default)]
     catalog: BTreeMap<String, String>,
+    #[serde(default)]
+    scheduled: bool,
     #[serde(deserialize_with = "credential")]
     authorization: HeaderValue,
 }
@@ -190,7 +197,8 @@ fn quota_total(reports: Vec<Value>) -> Result<Value, StatusCode> {
 impl Unified {
     pub(super) fn validate(&self, config: &Config) -> Result<(), Error> {
         let mut ids = HashSet::from([self.id]);
-        if self.id.is_nil()
+        if !self.validate_cluster(config)
+            || self.id.is_nil()
             || self.members.len() != config.instances.len()
             || !self.members.iter().all(|m| {
                 let mut h = HeaderMap::new();
@@ -200,23 +208,7 @@ impl Unified {
                     && ids.insert(m.installation)
                     && !m.profiles.is_empty()
                     && m.profiles.len() <= 64
-                    && (m.catalog.is_empty()
-                        || (m.profiles.iter().any(|p| p == "local-gvisor")
-                            && m.catalog.iter().all(|(name, reference)| {
-                                matches!(
-                                    name.as_str(),
-                                    "python"
-                                        | "nodejs"
-                                        | "rust"
-                                        | "browser"
-                                        | "office"
-                                        | "ai-coding"
-                                        | "data-analysis"
-                                        | "vscode"
-                                ) && reference.strip_prefix("sha256:").is_some_and(|v| {
-                                    v.len() == 64 && v.bytes().all(|c| c.is_ascii_hexdigit())
-                                })
-                            })))
+                    && scheduling::valid_catalog(m)
                     && m.images.iter().all(|(p, reference)| {
                         m.profiles.contains(p)
                             && reference.len() <= 1024
@@ -252,33 +244,32 @@ impl Unified {
 
     async fn owner(&self, resource: &str, id: &str) -> Result<u16, StatusCode> {
         let id = Uuid::parse_str(id).map_err(|_| StatusCode::BAD_REQUEST)?;
-        let path = format!("/v1/{resource}/{id}");
-        let mut found = None;
-        for m in &self.members {
-            match m.get(&path).await {
-                Ok(_) if found.is_some() => return Err(StatusCode::CONFLICT),
-                Ok(_) => found = Some(m.port),
-                Err(StatusCode::NOT_FOUND) => (),
-                Err(_) => return Err(UNAVAILABLE),
-            }
-        }
-        found.ok_or(StatusCode::NOT_FOUND)
+        self.resolve(resource, id).await
     }
 
     async fn read_all(&self, path: &str) -> Result<Vec<Value>, StatusCode> {
-        let mut out = Vec::new();
-        for m in &self.members {
-            out.push(m.get(path).await.map_err(|_| UNAVAILABLE)?);
-        }
-        Ok(out)
+        futures_util::future::try_join_all(self.members.iter().map(|m| m.get(path)))
+            .await
+            .map_err(|_| UNAVAILABLE)
+    }
+
+    pub(super) fn scheduled(&self) -> bool {
+        self.kubernetes_only
     }
 
     async fn inventory(&self, config: &Config) -> Result<Value, StatusCode> {
         let mut ready = false;
         let mut list = Vec::new();
-        for instance in &config.instances {
+        let health = futures_util::future::join_all(
+            config
+                .instances
+                .iter()
+                .map(async |i| self.member(i.port).ok_or(OFFLINE)?.get("/healthz").await),
+        )
+        .await;
+        for (instance, report) in config.instances.iter().zip(health) {
             let member = self.member(instance.port).ok_or(OFFLINE)?;
-            let data = member.get("/healthz").await.ok();
+            let data = report.ok();
             let live = data.is_some();
             let worker = data.is_some_and(|h| h["worker_ready"] == true);
             ready |= worker;
@@ -287,7 +278,7 @@ impl Unified {
         }
         Ok(
             json!({"installation_id":self.id,"version":env!("CARGO_PKG_VERSION"),
-                  "worker_ready":ready,"instances":list}),
+                  "worker_ready":ready,"instances":list,"kubernetes_only":self.kubernetes_only}),
         )
     }
 
@@ -347,6 +338,30 @@ impl Unified {
         if get && path == "/readyz" {
             self.read_all("/readyz").await?;
             return Ok(StatusCode::NO_CONTENT.into_response());
+        }
+        if self.kubernetes_only {
+            if let ["v1", "environments", name, "sandboxes"] = parts.as_slice()
+                && req.method() == Method::POST
+            {
+                let create = self.environment(name, req).await?;
+                return self.create(config, create, limit).await;
+            }
+            if path == "/v1/sandboxes" && req.method() == Method::POST {
+                return self.create(config, req, limit).await;
+            }
+            if path == "/v1/quota" && req.method() == Method::PUT {
+                return self.quota_update(config, req, limit).await;
+            }
+            if get && path == "/v1/overview" {
+                let (quotas, host) = tokio::try_join!(
+                    self.read_all("/v1/quota"),
+                    self.read_all("/v1/host-resources")
+                )?;
+                let quota = quota_total(quotas.clone())?;
+                return Ok(
+                    Json(json!({"quota":quota,"pools":quotas,"observations":host})).into_response(),
+                );
+            }
         }
         if get && path == "/v1/quota" {
             return Ok(Json(quota_total(self.read_all(&path).await?)?).into_response());

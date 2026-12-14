@@ -208,10 +208,14 @@ choose_cluster() {
     local -a items=('1 在这台服务器上安装 K3s 和 GoldenHoop'
         '2 用多台服务器新建 K3s，先设置控制节点'
         '3 部署到已有 Kubernetes 集群，选择节点和存储')
-    if [[ $mode == none ]]; then items+=('4 将当前服务器加入已有的专用 K3s'); fi
+    if [[ $mode == none ]]; then
+        items+=('4 将当前服务器加入已有的专用 K3s' '5 Kubernetes 统一调度沙箱和可休眠云电脑')
+    fi
     choose '你有 Kubernetes 集群吗？' "${items[@]}" '0 返回'
     case $REPLY in
         1) cluster_online k3s "$mode";;
+        5) [[ $mode == none ]] || fail '未知安装操作。'
+           cluster_online k3s scheduled;;
         2) say '控制节点生成加入文件 → 工作节点加入 → 控制节点核验 → 验证调度'
            cluster_multinode "$mode";;
         3) say '准备好可信的 kubeconfig、运行 runsc-loopback 的本机节点和存储。'

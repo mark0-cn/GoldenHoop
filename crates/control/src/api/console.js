@@ -74,6 +74,7 @@ function accountScope() {
 }
 
 function memberLabel(i) {
+  if (health.kubernetes_only) return i.kind==="desktop"?"云电脑":"命令与开发沙箱";
   const repeated = health.instances.filter(v => v.kind === i.kind).length > 1;
   return instanceLabels[i.kind] + (repeated ? " · " + i.port : "");
 }
@@ -312,7 +313,7 @@ async function imageSources(cached = {}) {
     cached.pools ?? (poolProfiles().length ? optional(() => collection("v1/sandbox-pools"),[]) : []),
     profile("local-firecracker") ? optional(() => request("desktop/defaults.json"),null) : null
   ]);
-  return {boxes,pools,desktop,prepared:ownerFor("local-gvisor")?.catalog||{},
+  return {boxes,pools,desktop,prepared:ownerFor(commandProfile())?.catalog||{},
     approved:health.instances?.flatMap(m => Object.entries(m.images || {})) || []};
 }
 
@@ -322,7 +323,68 @@ function runtimeSelect(enabled, current) {
   return runtime;
 }
 
+function commandProfile() {
+  return health?.kubernetes_only?"kubernetes-gvisor":"local-gvisor";
+}
+function environmentLabel(id) {
+  if (!health?.kubernetes_only) return runtimeName(id);
+  return id==="local-firecracker"?"云电脑":"命令沙箱";
+}
+
+function chooseEnvironment(defaults) {
+  const runtime=profile(commandProfile());
+  const member=ownerFor(commandProfile());
+  const options=[];
+  const base=member?.images?.[runtime?.id];
+  if (runtime?.availability==="available" && base) {
+    options.push({id:"base",label:"基础命令环境",image:base,tools:"Shell · 文件管理"});
+    for (const [id,tools] of catalog) {
+      const image=member.catalog?.[id];
+      if (image) options.push({id,label:environmentNames[id],tools,image});
+    }
+  }
+  const desktop=profile("local-firecracker");
+  if (desktop?.availability==="available" && desktop.capabilities.includes("memory_snapshot")) {
+    options.push({id:"desktop",label:"云电脑 · XFCE",tools:"图形界面、浏览器和可休眠工作区"});
+  }
+  check(options.length,"暂时没有就绪的环境。请在运行概览检查服务状态。");
+  const initial=defaults?.profile==="local-firecracker"?options.find(o=>o.id==="desktop"):
+    options.find(o=>o.image===defaults?.image);
+  check(!defaults || initial,"这个镜像已不在当前环境目录中，请刷新后重新选择。");
+  const env=select("使用环境",options.map(o=>[o.id,o.label]));
+  env.input.value=(initial||options[0]).id;
+  const target=()=>options.find(o=>o.id===env.input.value);
+  const description=element("small");
+  const cpu=quantity("CPU","毫核",[250,500,1000,2000,4000,8000].map(v=>[v,v/1000+" 核"]),1000);
+  const memory=quantity("内存","MiB",[256,512,1024,2048,4096,8192].map(v=>[v,bytes(v*2**20)]),1024);
+  const ttl=quantity("有效期","秒",ttlChoices,1200);
+  const limits=group("resource-fields",cpu.label,memory.label,ttl.label);
+  if (runtime) {
+    cpu.limits(runtime.max_resources.cpu_millis,50);
+    memory.limits(Math.floor(runtime.max_resources.memory_bytes/2**20),32);
+    ttl.limits(runtime.max_ttl_seconds);
+  }
+  const note=element("small","系统自动安排运行节点。沙箱就绪后会打开终端，到期时自动回收。");
+  const create=form([env,description,limits,note],"启动并打开终端",async ()=>{
+    const item=target();
+    if (item.id==="desktop") return newDesktop();
+    await startEnvironment(item.id,item.image,runtime,submit,
+      {cpu_millis:cpu.value(),memory_bytes:memory.value()*2**20,ttl_seconds:ttl.value()});
+  });
+  const submit=create.querySelector(".primary");
+  env.input.onchange=()=>{
+    const selected=target();
+    description.textContent=selected.tools;
+    note.hidden=limits.hidden=selected.id==="desktop";
+    for(const input of limits.querySelectorAll("input,select")) input.disabled=!!input.closest("[hidden]");
+    submit.textContent=limits.hidden?"下一步 · 设置云电脑":"启动并打开终端";
+  };
+  env.input.onchange();
+  openPanel("创建沙箱",create);
+}
+
 async function createSandbox(defaults) {
+  if (health.kubernetes_only) return chooseEnvironment(defaults);
   const session = lifetime.signal;
   const enabled = profiles.filter(p => p.availability === "available");
   check(enabled.length, "暂时无法创建沙箱。请在运行概览检查执行服务。");
@@ -578,10 +640,10 @@ function sandboxTable(boxes, empty = "暂无沙箱。选择「创建沙箱」开
       status.append(reason);
     }
     const allocated=box.resources ? element("small",box.resources.cpu_millis/1000+" 核 · "+bytes(box.resources.memory_bytes)) : null;
-    return [group("box-name", id, image),group("box-name",runtimeName(box.profile),allocated),status,
+    return [group("box-name", id, image),group("box-name",environmentLabel(box.profile),allocated),status,
       date(box.expires_at), sandboxActions(box)];
   });
-  const list = table(["沙箱 / 镜像", "运行时", "状态", "到期时间", "快捷操作"], rows, empty);
+  const list = table(["沙箱 / 镜像", health.kubernetes_only?"任务类型":"运行时", "状态", "到期时间", "快捷操作"], rows, empty);
   list.classList.add("sandbox-table");
   return list;
 }
@@ -634,7 +696,30 @@ function recentSandboxes(boxes) {
 }
 
 let overviewPort="";
+async function scheduledOverview() {
+  const [boxes,summary]=await Promise.all([visibleSandboxes(),request("v1/overview")]);
+  const settings={button,form,openPanel,request,complete};
+  const allocations=()=>openPanel("管理配额",element("small","各类任务分别执行资源上限。回收完成后会自动释放配额。"),
+    ...summary.pools.map(status=>{
+      const member=health.instances.find(i=>i.installation_id===status.installation_id);
+      return quotaPanel(status,{...settings,title:member?memberLabel(member):"执行服务"});
+    }));
+  const capacity=quotaPanel(summary.quota,{...settings,title:"已分配 / 总配额",manage:allocations});
+  const observed=summary.observations[0];
+  const host=group("box host-resources",element("h2","控制节点可用资源"),
+    ...[["逻辑 CPU",String(observed.logical_cpus??"—")],["可用内存",bytes(observed.available_memory_bytes)],
+      ["磁盘可用空间",bytes(observed.available_disk_bytes)]].map(([name,value])=>group("row",name,element("strong",value))));
+  const timings=summary.observations.flatMap(r=>r.startup_samples||[]);
+  const details=element("details","","workspace-history");
+  details.append(element("summary","调度与运行环境详情"),runtimeTable());
+  return [recentSandboxes(boxes),group("resources",capacity,host),
+    group("report-section",element("h2","启动与恢复耗时"),table(["类型","操作","样本","P50","P95"],timings.map(s=>[
+      environmentLabel(s.profile),s.operation==="create"?"创建":"快照恢复",String(s.count),s.p50_ms+" ms",s.p95_ms+" ms"
+    ]),"尚无已完成的启动样本。")),details];
+}
+
 async function overview() {
+  if (health.kubernetes_only) return scheduledOverview();
   const targets = health.instances || [];
   const selected = targets.find(i => String(i.port) === overviewPort);
   const sources = selected ? [selected] : targets.length ? targets : [null];
@@ -771,7 +856,7 @@ async function terminal(box,recipe) {
   const {openTerminal} = await import("./terminal.js");
   login.throwIfAborted();
   const target = ownerFor(box.profile);
-  const api = (path,options) => request(scoped(path,target),options);
+  const api = (path,options) => request(health.kubernetes_only?path:scoped(path,target),options);
   const send = (path,data,replay=key()) => api(path,{method:"POST",body:data,key:replay});
   const environment=recipe || Object.entries(target?.catalog||{}).find(([,image])=>image===box.image)?.[0];
   await openTerminal(box,{recipe:environment,button,openPanel,streamEvents:(...args)=>streamEvents(...args,api),
@@ -1051,7 +1136,7 @@ async function snapshots() {
 }
 
 const environmentNames = {
-  python:"Python", nodejs:"Node.js", rust:"Rust", browser:"浏览器自动化",
+  base:"基础命令环境", python:"Python", nodejs:"Node.js", rust:"Rust", browser:"浏览器自动化",
   office:"办公文档", "ai-coding":"AI 编程", "data-analysis":"数据分析", vscode:"VS Code"
 };
 const starterCommands = {
@@ -1066,15 +1151,17 @@ const launching = new Set();
 
 // Retain the idempotency key while delivery is ambiguous. Only the same
 // identity, recipe and immutable image may reuse it after a reload.
-async function startEnvironment(name, image, runtime, control) {
+async function startEnvironment(name, image, runtime, control, custom) {
   const session=lifetime.signal;
   const title=environmentNames[name];
   const owner=ownerFor(runtime.id);
   const scope=owner?.installation_id || health.installation_id;
-  const pending="goldenhoop.console.recipe."+scope+"."+name+"."+image;
+  const original=control.textContent;
+  const pending="goldenhoop.console.recipe."+scope+"."+name+"."+image+"."+JSON.stringify(custom||{});
   if (launching.has(pending)) return notice(title+" 正在启动，可在「沙箱」查看进度。");
-  check(runtime.id==="local-gvisor" && runtime.availability==="available" &&
-    (!owner || owner.catalog?.[name]===image),"当前服务未准备此开发环境，请刷新核对。");
+  const expected=name==="base"?owner?.images?.[runtime.id]:owner?.catalog?.[name];
+  check(runtime.id===commandProfile() && runtime.availability==="available" &&
+    (!owner || expected===image),"当前服务未准备此开发环境，请刷新核对。");
   const max=runtime.max_resources;
   const payload={profile:runtime.id,image,ttl_seconds:Math.min(1200,runtime.max_ttl_seconds),
     resources:{cpu_millis:Math.min(1000,max.cpu_millis),memory_bytes:Math.min(1073741824,max.memory_bytes),
@@ -1087,7 +1174,9 @@ async function startEnvironment(name, image, runtime, control) {
   const view=activeView;
   try {
     notice("正在创建 "+title+" 沙箱…",false,true);
-    const result=await post(scoped("v1/sandboxes",owner),payload,replay);
+    const result=health.kubernetes_only ?
+      await post("v1/environments/"+name+"/sandboxes",custom||{},replay) :
+      await post(scoped("v1/sandboxes",owner),payload,replay);
     session.throwIfAborted();
     const id=uuid(result.sandbox.id);
     check(result.operation.resource_id===id && result.sandbox.image===image &&
@@ -1096,7 +1185,7 @@ async function startEnvironment(name, image, runtime, control) {
     try {await operation(result.operation);}
     catch (error) {
       session.throwIfAborted();
-      const last=await request(scoped(boxPath(id),owner));
+      const last=await request(health.kubernetes_only?boxPath(id):scoped(boxPath(id),owner));
       if (last.id===id && last.cleanup==="complete") {
         clear();
         throw new Error(title+" 启动失败，已回收资源。"+(last.reason || userMessage(error)));
@@ -1104,7 +1193,7 @@ async function startEnvironment(name, image, runtime, control) {
       throw error;
     }
     session.throwIfAborted();
-    const box=await request(scoped(boxPath(id),owner));
+    const box=await request(health.kubernetes_only?boxPath(id):scoped(boxPath(id),owner));
     session.throwIfAborted();
     check(box.id===id && box.image===image && box.profile===runtime.id,"沙箱身份已变化，已停止连接。");
     if (box.cleanup==="complete") clear();
@@ -1114,21 +1203,23 @@ async function startEnvironment(name, image, runtime, control) {
     overviewPort="";
     overviewFilter="active";
     notice(title+" 已就绪 · "+short(id)+"，可在「沙箱」中管理");
-    if (view===activeView && !dialog.open) {
+    if (view===activeView && (!dialog.open || dialog.contains(control))) {
       await terminal(box,name);
+      if (custom && view===activeView) await refresh();
     }
   } finally {
     launching.delete(pending);
-    control.textContent=owner?"一键启动":"启动本地镜像";
+    control.textContent=original;
   }
 }
 
 function environmentCatalog(sources, available) {
-  const local=available.find(p=>p.id==="local-gvisor");
-  const prepared=ownerFor("local-gvisor")?.catalog || {};
+  const local=available.find(p=>p.id===commandProfile());
+  const prepared=ownerFor(commandProfile())?.catalog || {};
   const developerImages=new Set(Object.values(prepared));
   const choices=available.flatMap(p=>imageChoices(p,sources)
-    .filter(row=>p.id!=="local-gvisor" || !developerImages.has(row.value))
+    .filter(row=>p.id!==commandProfile() || !developerImages.has(row.value))
+    .filter(row=>!health.kubernetes_only || row.value===sources.desktop?.image || row.value===ownerFor(p.id)?.images?.[p.id])
     .map(row=>({...row,profile:p.id})));
   const search=field("搜索镜像与模板",catalogQuery,"search",{required:false,placeholder:"搜索名称、工具、运行环境或镜像摘要"});
   const images=group("box image-list"), recipes=group("recipe-grid");
@@ -1164,7 +1255,7 @@ function environmentCatalog(sources, available) {
         button("创建沙箱",()=>createSandbox({profile:id,image:value}),"primary");
       const digest=value.match(/sha256:([a-f0-9]{12})/);
       return group("image-row",group("image-title",element("h3",title),
-        group("actions",element("small",runtimeName(id)),digest?element("code",digest[1]):null)),
+        group("actions",element("small",environmentLabel(id)),digest?element("code",digest[1]):null)),
         element("span",origin,"badge "+(origin==="曾使用"?"":"good")),group("actions",detail,target));
     }));
     if (!found.length) images.append(group("empty",q?"没有匹配的镜像。":"暂无可选择的镜像。"));
@@ -1173,7 +1264,7 @@ function environmentCatalog(sources, available) {
       const title=environmentNames[name];
       const command="goldenhoop catalog build "+name;
       const info=button("详情",()=>{
-        if (ref && local) return imageDetails(title,ref,"本机 gVisor · "+description,
+        if (ref && local) return imageDetails(title,ref,environmentLabel(local.id)+" · "+description,
           group("reference-block",element("strong","进入终端后可以试试"),element("code",starterCommands[name]),
           copyButton("复制示例",starterCommands[name])),button("自定义资源",()=>createSandbox({profile:local.id,image:ref})));
         openPanel(title,element("p",description),element("p",local?
@@ -1507,7 +1598,7 @@ async function sandboxes() {
   const status = select("状态",[["current","当前沙箱"],["running","运行中"],["attention","需关注"],["past","已回收"],["all","全部记录"]]);
   status.input.value = sandboxFilter.state;
   const names = [...new Set(boxes.map(b => b.profile))];
-  const runtime = select("运行环境",[["","全部环境"],...names.map(id => [id,runtimeName(id)])]);
+  const runtime = select(health.kubernetes_only?"任务类型":"运行环境",[["","全部环境"],...names.map(id => [id,environmentLabel(id)])]);
   runtime.label.hidden = names.length < 2;
   if (names.length > 1 && names.includes(sandboxFilter.profile)) runtime.input.value = sandboxFilter.profile;
   const area = group("");

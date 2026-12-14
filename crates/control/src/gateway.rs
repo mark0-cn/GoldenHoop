@@ -438,14 +438,25 @@ fn tls(cert: &Path, key: &Path) -> Result<TlsAcceptor, Error> {
     Ok(TlsAcceptor::from(Arc::new(cfg)))
 }
 
-pub(super) async fn run(path: &Path, cert: &Path, key: &Path, check: bool) -> Result<(), Error> {
+pub(super) async fn run(
+    path: &Path,
+    cert: &Path,
+    key: &Path,
+    check: bool,
+    metadata: &crate::Metadata,
+) -> Result<(), Error> {
     let config_bytes = zeroize::Zeroizing::new(std::fs::read(path)?);
-    let config: Config = serde_json::from_slice(&config_bytes)
+    let mut config: Config = serde_json::from_slice(&config_bytes)
         .map_err(|_| "invalid protected gateway configuration")?;
     config.validate()?;
     let acceptor = tls(cert, key)?;
     if check {
         return Ok(());
+    }
+    if let Some(group) = config.unified.as_mut()
+        && group.scheduled()
+    {
+        group.routing = Some(metadata.open_api().await?);
     }
     let listener = TcpListener::bind(config.bind).await?;
     let ui =

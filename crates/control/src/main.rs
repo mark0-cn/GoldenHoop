@@ -236,7 +236,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             key_file,
             check,
         } => {
-            gateway::run(&config, &certificate, &key_file, check).await?;
+            gateway::run(&config, &certificate, &key_file, check, &metadata).await?;
         }
         #[cfg(target_os = "linux")]
         Role::PrepareSqliteUpgrade {

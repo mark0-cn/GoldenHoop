@@ -68,6 +68,22 @@ class Access(unittest.TestCase):
         with patch.object(access.subprocess,"run",side_effect=inspect):
             self.assertEqual(access.catalog_images(),{"python":image})
 
+    def test_kubernetes_node_and_identity_must_match(self):
+        cluster=dict(installation_id=str(uuid4()),worker_ready=True,node="kvm1",
+                     public_workload_probe={"cleanup":"complete"},runtime_handler="runsc-loopback",
+                     agent="registry.test/base@sha256:"+"b"*64,
+                     environments={"python":"registry.test/python@sha256:"+"a"*64})
+        desktop=dict(node="kvm1",scope=dict(installation=str(uuid4()),eligibleNodes={"kvm1":str(uuid4())}))
+        group=dict(members=[dict(installation=cluster["installation_id"],profiles=["kubernetes-gvisor"]),
+                            dict(installation=desktop["scope"]["installation"],profiles=["local-firecracker"])])
+        inventory=dict(cluster=cluster,desktop=desktop)
+        access.cluster_mode(group,inventory)
+        self.assertTrue(group["kubernetes_only"] and group["members"][1]["scheduled"])
+        self.assertEqual(group["members"][0]["catalog"],cluster["environments"])
+        desktop["node"]="foreign"
+        with self.assertRaises(ValueError):
+            access.cluster_mode(group,inventory)
+
     def test_extract_only_the_gateway(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

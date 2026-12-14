@@ -143,6 +143,58 @@ impl Store {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn desktop_submission_and_pod_survive_reopening_without_rebinding() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("placement.db");
+        let first = Store::open(&path).await.unwrap();
+        let sandbox = Uuid::new_v4();
+        let nonce = Uuid::new_v4();
+        let original = Uuid::new_v4();
+        assert_eq!(
+            first
+                .vm_schedule_id(sandbox, false, "scope", Some(nonce))
+                .await
+                .unwrap(),
+            Some(nonce)
+        );
+        assert_eq!(
+            first
+                .vm_schedule_id(sandbox, true, "binding", None)
+                .await
+                .unwrap(),
+            None
+        );
+        first
+            .vm_schedule_id(sandbox, true, "binding", Some(original))
+            .await
+            .unwrap();
+        first.close().await;
+        let second = Store::open(&path).await.unwrap();
+        assert_eq!(
+            second
+                .vm_schedule_id(sandbox, true, "binding", Some(Uuid::new_v4()))
+                .await
+                .unwrap(),
+            Some(original)
+        );
+        assert_eq!(
+            second
+                .vm_schedule_id(sandbox, false, "scope", None)
+                .await
+                .unwrap(),
+            Some(nonce)
+        );
+        assert!(
+            second
+                .vm_schedule_id(sandbox, true, "wrong", None)
+                .await
+                .is_err()
+        );
+        second.close().await;
+    }
+
     #[tokio::test]
     async fn one_owner_survives_racing_gateways_and_reopening() {
         let temp = tempfile::tempdir().unwrap();
