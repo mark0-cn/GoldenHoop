@@ -24,12 +24,29 @@ def panel_navigation(page, server_url, token):
               "available":dict(sandboxes=8,cpu_millis=8000,memory_bytes=16*2**30,pids=2048),
               "revision":1, "installation_id":member}
     saved = []
+    created_jobs = []
+    job_sandbox = str(uuid4())
     def serve(route):
         req = route.request
         path = urlsplit(req.url).path
         if path.startswith("/console/") or path == "/favicon.ico":
             return route.fallback()
         assert req.url.startswith(server_url) and req.headers.get("authorization")=="Bearer "+token
+        if path==f"/v1/sandboxes/{job_sandbox}/jobs" and req.method=="POST":
+            spec=req.post_data_json
+            assert spec["command"]["argv"]==["/bin/sh","-lc","printf ready"]
+            assert spec["runs"]==2 and spec["interval_seconds"]==60 and spec["approval"]
+            assert req.headers.get("idempotency-key")
+            job=dict(spec, id=str(uuid4()), sandbox_id=job_sandbox,phase="awaiting_approval",revision=1,
+                completed=0,elapsed_ms=0,attempts=[],created_at="2026-12-01T00:00:00Z",updated_at="2026-12-01T00:00:00Z")
+            created_jobs.append(job)
+            return route.fulfill(status=202,json=job)
+        if path=="/v1/jobs":
+            return route.fulfill(json={"items":created_jobs, "next_cursor":None})
+        if path=="/v1/sandbox-overview":
+            return route.fulfill(json={"items":[dict(id=job_sandbox,profile="kubernetes-gvisor",state="running",expires_at="2099-12-01T00:00:00Z")]})
+        if path in ("/v1/projects","/v1/volumes","/v1/artifacts"):
+            return route.fulfill(json={"items":[],"next_cursor":None})
         if path=="/v1/quota" and req.method=="PUT":
             spec=req.post_data_json
             assert spec["installation_id"]==member and spec["expected_revision"]==status["revision"]
@@ -123,6 +140,29 @@ def panel_navigation(page, server_url, token):
     page.go_back()
     expect(page.locator("#heading")).to_have_text("运行概览")
     assert len(saved)==2
+    def navigate(tab):
+        link=page.locator(f'nav a[href="#{tab}"]')
+        if not link.is_visible():
+            page.locator("#navToggle").click()
+        link.click()
+    navigate("jobs")
+    page.get_by_text("＋ 新建任务",exact=True).click()
+    page.get_by_label("任务名称").fill("检查依赖")
+    page.get_by_label("执行命令",exact=True).fill("printf ready")
+    page.get_by_label("重复间隔").select_option("60")
+    page.get_by_label("开始条件").select_option("review")
+    page.get_by_text("提交任务",exact=True).click()
+    expect(page.locator(".job-results")).to_contain_text("检查依赖")
+    expect(page.locator(".job-results")).to_contain_text("等待审批")
+    page.get_by_text("查看任务",exact=True).click()
+    expect(heading).to_contain_text("检查依赖")
+    page.keyboard.press("Escape")
+    expect(page.locator("#panel")).to_be_hidden()
+    navigate("projects")
+    expect(page.locator("#content")).to_contain_text("持久卷环境")
+    navigate("files")
+    expect(page.locator("#content")).to_contain_text("浏览文件")
+    assert len(created_jobs)==1
 
 
 def inventory_flows(page, server_url, token):
@@ -272,7 +312,7 @@ def console_states(browser, assets, server_url, token):
 
     page = browser.new_page()
     files = {"": "console.html", "app.js": "console.js", "app.css": "console.css", "xterm.css":"vendor/xterm/xterm.css",
-             "ui.js": "console_ui.js", "panels.js": "console_panels.js", "inventory.js": "console_inventory.js", "skill.js": "console_skill.js", "evaluation.js": "console_evaluation.js",
+             "ui.js": "console_ui.js", "panels.js": "console_panels.js", "inventory.js": "console_inventory.js", "skill.js": "console_skill.js", "evaluation.js": "console_evaluation.js","jobs.js":"console_jobs.js","projects.js":"console_projects.js",
              "quota.js": "console_quota.js", "choices.js": "console_choices.js",
              "provision.js": "desktop_provision.js"}
     unexpected = []

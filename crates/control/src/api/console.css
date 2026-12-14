@@ -475,3 +475,10 @@ button[aria-busy=true]::after { margin-inline-start:7px; }
   .image-picker, dialog { padding: 14px; }
   .box-state .failure-reason { font-size: 12px; }
 }
+
+.job-filter,.job-summary { display:grid; grid-template-columns:minmax(0,2fr) minmax(150px,1fr); gap:16px; }
+.job-summary { grid-template-columns:repeat(4,minmax(0,1fr)); }
+.job-summary .fact { display:grid; gap:4px; }
+.job-summary .fact strong { font-size:21px; }
+.job-results .box-name { overflow-wrap:anywhere; }
+@media(max-width:800px){.job-filter{grid-template-columns:1fr}.job-summary{grid-template-columns:repeat(2,minmax(0,1fr));}}

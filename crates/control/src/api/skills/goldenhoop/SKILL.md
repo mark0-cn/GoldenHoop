@@ -29,6 +29,13 @@ MCP 已接入时先用 tools/list。需要多步逻辑、流式传输或编写�
 | 保存或复制环境 | [快照与模板](workflows/snapshots.md) | [能力与权限](references/capabilities.md) |
 | 并发任务、持久卷、预热 | [并行任务](workflows/parallel-tasks.md) | [HTTP 指南](references/http.md) |
 
+## 任务、协作与项目
+
+- 使用 job_list 获取沙箱的任务状态。通过 job_submit 提交定时任务时用原请求键，核实最后一次计划启动早于沙箱到期。审批必须由管理员在控制台核对命令并完成。遇到人工接管，暂停新的操作，等用户明确交还。
+- 已有持久项目通过 project_list 查找。若 active_sandbox 已存在，先确认它仍在运行。否则用 project_open 打开，所有长期数据写入 /workspace/volumes/project。不得删除或更换原始数据盘。
+- 使用 preview_link 前先确认用户希望共享的端口。只读首页链接相当于临时凭据，不能发布到日志、工单或公开网页。结束后按需 preview_revoke。
+- 参考[并行任务、Git 与评测](workflows/parallel-tasks.md)和[MCP 与命令行](references/mcp.md)。任何格式的评测结果都要核对真实终态和清理结果。
+
 ## 完成标准
 
 1. 用户指定已有 ID 时先检查状态，避免重复创建。新命令环境按登记名称选择，例如 `environment_create` 的 environment 为 python。每次新操作使用一个唯一的幂等键。超时后先查原操作，重试保持原键和请求体。不要向用户索要仓库摘要或内部节点名。

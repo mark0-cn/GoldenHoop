@@ -6,6 +6,75 @@
 
 请按服务版本选择 CLI 和 SDK。下文的“客户端”指运行应用的电脑，可以是 Windows。构建镜像和调整桌面联网权限要在服务器上操作。
 
+<a name="project-work"></a>
+
+## 从一个项目开始
+
+本节对应开发分支。先确认服务和客户端都包含任务接口，再在控制台选择 **持久项目 → 新建项目**。如果没有可选环境，请先核实运行时已启用受管卷。Kubernetes 上的 gVisor 需要[准备 CSI 存储](kubernetes-managed-volumes.zh-CN.md)。
+
+1. 选择已登记的镜像和数据盘。新建盘会占用持久存储，关闭计算不会删除它。
+2. 点击 **启动工作区**，项目终端默认进入 `/workspace/volumes/project`。把长期文件保存在这里。工作区其他目录、进程和临时文件不随项目盘恢复。
+3. **更多 → 邀请成员** 可签发本次沙箱的限时密钥。执行权限允许程序修改文件。成员权限不会自动转移给下一次启动的沙箱。
+4. 在 **文件中心** 浏览结果或复制到另一工作区。关闭计算前等待复制校验结束。同一项目盘必须先解除原挂载再重新打开。
+
+同事可在 **镜像与模板** 下载或导入环境配方。配方只包含已登记的环境、镜像摘要和资源设置。目标实例须准备相同镜像，导入时会再次检查。团队名称和执行者标签用于统计，不承担访问控制。需要组织隔离时，给每个组织配置独立命名空间、安装身份、数据库和对象前缀。运行 `goldenhoop workspace tenant-plan --help` 查看 gVisor 命名空间、资源配额和只读观察组的清单参数。先审查输出，再由管理员应用。估算预留费用可运行 `goldenhoop workspace usage --core-hour 0.15 --gib-hour 0.02`，单价由你提供，结果不含存储费和普通沙箱。
+
+## 提交任务与人工接管
+
+控制台 **任务中心 → 新建任务** 可以选沙箱、填写命令、设置时间、次数、优先级和审批条件。页面命令使用沙箱内的 `/bin/sh`。提交前核对命令，不要粘贴令牌或密码。需要审批时，管理员在 **查看任务 → 查看命令** 核对原始参数后批准。优先级只影响任务中心的调度。默认不会打断正在运行的任务。允许让出资源时，同一提交者在同一沙箱内的更高优先级任务可以请求取消当前任务，确认终态后才开始下一项。
+
+任务保存在服务器。关闭页面后会继续运行。每次成功结束后才开始下一次间隔计时，最短 60 秒，最多 100 次。沙箱到期、权限失效、任务失败时不会自动无限重试。任务详情可查看各次的排队、运行时间和执行输出，或导出不含命令正文的时间轴。
+
+保存以下内容为 `job.yaml`，用实际沙箱 ID 设置 `SANDBOX`。服务端要求沙箱已在运行。网络中断时保留原请求键。
+
+```yaml
+title: 检查解释器
+project: reports
+agent: assistant
+command:
+  argv: ["python", "--version"]
+  timeout_seconds: 60
+runs: 1
+```
+
+```bash
+goldenhoop workspace submit "$SANDBOX" job.yaml --key reports-check-1
+goldenhoop workspace jobs --sandbox "$SANDBOX"
+```
+
+每天运行的任务可用 `goldenhoop workspace schedule-plan --help` 生成 Kubernetes CronJob。它引用已有的 ConfigMap（键 `job.yaml`）和 Secret（键 `GOLDENHOOP_ENDPOINT`、`GOLDENHOOP_API_TOKEN`）。使用包含同版 CLI 的固定摘要镜像。受信任的提交程序每次运行 `goldenhoop workspace run-once python job.yaml`，申请新环境，观察结果并确认回收。命令不得依赖上一次的临时目录。
+
+云电脑运行时选择 **人工接管**，由管理员连接桌面。接管会暂停新的自动化命令、终端输入和定时派发，并使成员密钥的桌面连接退出。已启动的程序仍会运行。完成后点击 **交还 Agent**，或等保留时间结束。休眠恢复后的新沙箱需要重新确认接管状态。
+
+## Git、文件和事件
+
+在线导入需要沙箱中有 Git 且网络允许访问目标仓库。只使用不含令牌的 HTTPS 地址。私有仓库也可在可信客户端先检出，再导入已提交的 HEAD 文件树。先确认树中没有不应传入的文件。本地凭据和 Git 配置留在客户端。沙箱需要 Git、tar、shell、`sha256sum` 等基础工具，目标目录不得已存在。
+
+```bash
+goldenhoop workspace import "$SANDBOX" . --destination repo
+goldenhoop workspace diff "$SANDBOX" changes.patch --directory repo
+goldenhoop workspace upload "$SANDBOX" input.zip input.zip
+goldenhoop workspace download "$SANDBOX" output.zip ./output.zip
+```
+
+持久盘的目录可换成 `volumes/project/repo`。导出的二进制补丁只包含已跟踪文件的变更。先检查补丁，再在可信客户端决定是否发布。普通接口单文件上限仍为 16 MiB。上述 CLI 大文件命令按 8 MiB 分块，最多 1 GiB。重试须保持沙箱、源文件和目标路径不变，完成时核对 SHA-256。分块占用额外磁盘并消耗命令次数。下载不会覆盖已存在的目标文件。
+
+用 Python SDK 的 `python -m goldenhoop.job_events --checkpoint ./deliveries.db` 转发任务状态。先在客户端私下设置 HTTPS 地址 `GOLDENHOOP_WEBHOOK_URL` 和独立的至少 32 字节签名密钥 `GOLDENHOOP_WEBHOOK_SECRET`。接收方对时间戳、英文句点和原始正文连成的字节计算 HMAC-SHA256，校验 `X-GoldenHoop-Signature`，限制 `X-GoldenHoop-Time` 的时间偏差并按 `Idempotency-Key` 去重。收到 2xx 后才记录进度。转发器轮询最新状态，短时间内多次变化可能合并。不会转发命令、输出或 API 密钥。
+
+Python 兼容入口为 `from goldenhoop.compat import Sandbox, Daytona`。支持常见的创建、命令、文件和删除调用，使用本服务的配置和权限。仅支持工作区文件路径。完整能力请用原生 SDK。
+
+## Windows 桌面与离线归档
+
+有 KubeVirt 的管理员可以在独立命名空间准备已授权、可从 SATA 启动的 Windows 系统盘，使用已绑定的 Filesystem PVC。运行 `goldenhoop windows --help`。以下命令只输出清单。
+
+```bash
+goldenhoop windows --context "$CONTEXT" --namespace "$NAMESPACE" manifest --id "$VM_ID" --pvc "$WINDOWS_PVC" --uefi
+```
+
+`VM_ID` 是本次分配的唯一 UUID。将 `manifest` 换成 `start` 才会提交。保留返回的 Kubernetes UID，用相同上下文和命名空间执行 `status "$VM_ID"`、`connect "$VM_ID" --uid "$UID_FROM_KUBERNETES"` 或 `stop "$VM_ID" --uid "$UID_FROM_KUBERNETES"`。请先在 Windows 内保存数据。该模式使用 [KubeVirt 临时写时复制磁盘](https://kubevirt.io/user-guide/storage/disks_and_volumes/#ephemeral)，关闭后丢弃更改，默认不挂 Pod 网卡。连接使用本机 virtctl。VMI 进入 Running 仍需在查看器内确认 Windows 就绪。此路径不提供 Linux 沙箱 API 或 Firecracker 休眠。
+
+对已停止写入的镜像或快照文件，可在受保护的私有目录执行 `goldenhoop backup archive --store "$COLD" pack "$SOURCE"`。保留返回的归档 ID。后续归档复用相同的 4 MiB 压缩块。用 `restore "$ARCHIVE_ID" "$NEW_PATH"` 恢复到新文件，或用 `extract "$ARCHIVE_ID" "$NEW_PATH" --offset 0 --length 4096` 按需读取一段。归档须与运行中目录隔离，需单独加密和备份。恢复文件不会移交运行实例的所有权。内存快照仍遵循[单次恢复规则](public-snapshot-restoration.zh-CN.md)。
+
 <a name="scheduled-images"></a>
 
 ## Kubernetes 开发镜像
@@ -88,7 +157,7 @@ Rust 的 `desktop.browser()` 和 TypeScript 的 `desktop.browser()` 提供相同
 
 ## 在自己的电脑上预览沙箱里的网页
 
-先在本机 Docker 沙箱里启动网页服务。打开控制台的 **更多 → 服务预览**，或在自己的电脑上运行 `goldenhoop preview "$SANDBOX"`。将 `SANDBOX` 设为对应的沙箱 ID，命令会列出沙箱用户正在监听的端口。
+在本机容器或支持预览的 Kubernetes gVisor、Kata 沙箱里启动 HTTP 服务。可以直接在「服务预览」里打开只读首页或复制最长十分钟的临时链接。链接仅加载根路径的 UTF-8 文本或 HTML，上限 2 MiB，禁用页面脚本与外部资源。不要公开链接，用完后撤销。需要交互时使用下方命令。打开控制台的 **更多 → 服务预览**，或在自己的电脑上运行 `goldenhoop preview "$SANDBOX"`。将 `SANDBOX` 设为对应的沙箱 ID，命令会列出沙箱用户正在监听的端口。
 
 假设服务在 5173 端口运行，执行 `goldenhoop preview "$SANDBOX" --port 5173 --seconds 600`。在同一台电脑上，用 Edge 或 Chrome 打开命令返回的临时地址。预览支持 HTTP 和 WebSocket。按 Ctrl+C 可提前结束。沙箱终止、权限失效或链接到期时，预览也会结束。
 

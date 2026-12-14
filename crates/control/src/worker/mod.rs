@@ -692,12 +692,12 @@ async fn workload_io(
     if capability == Capability::Commands
         && !matches!(
             stored.sandbox.profile.as_str(),
-            "local-runc-dev" | "local-gvisor"
+            "local-runc-dev" | "local-gvisor" | "kubernetes-gvisor" | "kubernetes-kata"
         )
     {
         return Err(ApiError::new(
             ErrorCode::UnsupportedCapability,
-            "preview requires a local container profile",
+            "preview requires a supported container profile",
         )
         .into());
     }

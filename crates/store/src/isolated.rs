@@ -156,6 +156,19 @@ pub(super) async fn require_work(
     id: Uuid,
     capability: Capability,
 ) -> Result<(), ApiError> {
+    if matches!(
+        capability,
+        Capability::Commands
+            | Capability::ShellSessions
+            | Capability::Pty
+            | Capability::CodeContexts
+    ) && super::jobs::human_control(tx, id).await?.active
+    {
+        return Err(ApiError::new(
+            ErrorCode::InvalidState,
+            "human operator has paused agent input",
+        ));
+    }
     require_feature_limit(tx, id, capability).await?;
     require_running_tree(tx, id).await?;
     super::templates::require_startup_activation(tx, id).await

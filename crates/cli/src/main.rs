@@ -12,6 +12,8 @@ use uuid::Uuid;
 
 mod backup;
 mod code;
+mod windows;
+mod workspace;
 use code::CodeCommand;
 mod sessions;
 use sessions::SessionsCommand;
@@ -105,6 +107,13 @@ impl ScopeArgs {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Operate a KubeVirt Windows guest with a prepared disk and independent Kubernetes credentials.
+    Windows(windows::Options),
+    /// Reopen projects, move files, import Git and manage server-side tasks.
+    Workspace {
+        #[command(subcommand)]
+        command: workspace::Action,
+    },
     Profiles,
     /// Check the service, effective permissions, catalog and quota without creating a sandbox.
     Capabilities,
@@ -236,6 +245,14 @@ fn key(key: Option<String>) -> String {
 }
 
 async fn run(args: Args) -> CliResult<u8> {
+    if let Command::Workspace { command } = &args.command
+        && workspace::offline(command)?
+    {
+        return Ok(0);
+    }
+    if let Command::Windows(options) = args.command {
+        return windows::run(options);
+    }
     if let Command::Backup(options) = args.command {
         return backup::run(options).await;
     }
@@ -258,7 +275,11 @@ async fn run(args: Args) -> CliResult<u8> {
         .map_err(|_| "set GOLDENHOOP_API_TOKEN in the environment")?;
     let client = Client::new(&args.endpoint, &token)?;
     match args.command {
-        Command::Catalog { .. } | Command::Capacity(_) | Command::Backup(_) => unreachable!(),
+        Command::Windows(_)
+        | Command::Catalog { .. }
+        | Command::Capacity(_)
+        | Command::Backup(_) => unreachable!(),
+        Command::Workspace { command } => return workspace::run(&client, command).await,
         Command::Profiles => print_json(&client.profiles().await?)?,
         Command::Capabilities => print_json(&client.capabilities().await?)?,
         Command::Environment {

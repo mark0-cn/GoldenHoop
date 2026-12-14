@@ -96,6 +96,51 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
         return cls(os.environ["GOLDENHOOP_ENDPOINT"], os.environ["GOLDENHOOP_API_TOKEN"],
                    ca_file=os.environ.get("GOLDENHOOP_CA_FILE"))
 
+    async def jobs(self, sandbox_id: str | None = None, *, after: str | None = None) -> wire.JobPage:
+        """Read a page of persistent jobs and execution receipts."""
+        path = f"v1/sandboxes/{identity(sandbox_id)}/jobs" if sandbox_id is not None else "v1/jobs"
+        return await self._request("GET", path, params={"limit": 50, **({"after": identity(after)} if after else {})})
+
+    async def submit_job(self, sandbox_id: str, spec: wire.JobSpec, key: str) -> wire.Job:
+        """Submit a server-side job. Reuse the same key after an ambiguous result."""
+        value = await self._request("POST", f"v1/sandboxes/{identity(sandbox_id)}/jobs", spec, key=key)
+        if value["sandbox_id"] != sandbox_id:
+            raise ProtocolError("job sandbox mismatch")
+        identity(value["id"])
+        return value
+
+    async def job_command(self, sandbox_id: str, job_id: str) -> wire.CommandSpec:
+        return await self._request("GET", f"v1/sandboxes/{identity(sandbox_id)}/jobs/{identity(job_id)}")
+
+    async def control_job(self, sandbox_id: str, job_id: str, change: wire.JobControl, key: str) -> wire.Job:
+        value = await self._request("POST", f"v1/sandboxes/{identity(sandbox_id)}/jobs/{identity(job_id)}", change, key=key)
+        if value["sandbox_id"] != sandbox_id or value["id"] != job_id:
+            raise ProtocolError("job control receipt mismatch")
+        return value
+
+    async def preview_link(self, sandbox_id: str, port: int, ttl_seconds: int = 600) -> wire.PreviewLink:
+        """Return a short-lived secret URL relative to the service root."""
+        return await self._request("POST", f"v1/sandboxes/{identity(sandbox_id)}/preview-links", {"port":port, "ttl_seconds":ttl_seconds})
+
+    async def revoke_preview(self, sandbox_id: str, link_id: str) -> None:
+        await self._request("DELETE", f"v1/sandboxes/{identity(sandbox_id)}/preview-links/{identity(link_id)}")
+
+    async def projects(self, *, after: str | None = None) -> wire.ProjectPage:
+        return await self._request("GET", "v1/projects", params={"limit":50, **({"after":identity(after)} if after else {})})
+
+    async def register_project(self, volume_id: str, spec: wire.ProjectSpec) -> wire.Project:
+        record = await self._request("POST", f"v1/volumes/{identity(volume_id)}/project", spec)
+        if record["id"] != volume_id:
+            raise ProtocolError("project volume mismatch")
+        return record
+
+    async def open_project(self, volume_id: str, key: str) -> wire.SandboxCreated:
+        result = await self._request("POST", f"v1/volumes/{identity(volume_id)}/open", key=key)
+        if (result["sandbox"]["metadata"].get("goldenhoop.project") != volume_id or
+                result["operation"]["resource_id"] != result["sandbox"]["id"]):
+            raise ProtocolError("project receipt mismatch")
+        return result
+
     async def capabilities(self) -> wire.AgentCapabilities:
         return _discovery.capabilities(await self._request("GET", "v1/capabilities"))
 

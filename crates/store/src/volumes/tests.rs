@@ -1287,3 +1287,50 @@ async fn forward_migration_from_schema26_preserves_installation_sandbox_and_exac
         if let Err(error)=result { std::panic::resume_unwind(error); }
     }).await;
 }
+
+#[tokio::test]
+async fn project_replays_the_volume_definition_and_rejects_a_second_mount() {
+    checked(|db, path| async move {
+        let volume = ready(&db, "project").await.request.volume;
+        let spec = ProjectSpec {
+            organization: "team".into(),
+            name: "example".into(),
+            image: "fixture".into(),
+            ttl_seconds: 120,
+            cpu_millis: 1000,
+            memory_mib: 512,
+        };
+        assert_eq!(db.register_project(volume, &spec).await.unwrap().id, volume);
+        assert!(
+            db.register_project(
+                volume,
+                &ProjectSpec {
+                    name: "other".into(),
+                    ..spec.clone()
+                }
+            )
+            .await
+            .is_err()
+        );
+        let mut req = CreateSandbox::new(profile().id, "fixture");
+        req.volumes.push(VolumeMount {
+            volume_id: volume,
+            mount_name: "project".into(),
+            read_only: false,
+        });
+        req.ttl_seconds = 120;
+        let first = db.create_sandbox(&profile(), &req, "open").await.unwrap();
+        assert!(
+            db.create_sandbox(&profile(), &req, "duplicate")
+                .await
+                .is_err()
+        );
+        let reopened = Store::open(&path).await.unwrap();
+        let page = reopened.projects(None, 50).await.unwrap();
+        assert_eq!(page.items[0].active_sandbox, Some(first.sandbox.id));
+        assert_eq!(page.items[0].sessions, 1);
+        assert_eq!(page.items[0].spec, spec);
+        reopened.close().await;
+    })
+    .await;
+}

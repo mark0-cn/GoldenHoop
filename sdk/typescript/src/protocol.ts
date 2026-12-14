@@ -68,6 +68,11 @@ export type CapacityEstimate = {
   slots: number;
 };
 
+export type ChangeHandoff = {
+  expected_revision: number;
+  seconds: number;
+};
+
 export type CodeContextDesiredState = "open" | "closed";
 
 export type CodeContextState = "starting" | "ready" | "closing" | "closed" | "failed" | "unknown";
@@ -101,6 +106,11 @@ export type ResourceLimits = {
   cpu_millis: number;
   memory_bytes: number;
   pids: number;
+};
+
+export type CreatePreviewLink = {
+  port: number;
+  ttl_seconds: number;
 };
 
 export type VolumeMount = {
@@ -142,6 +152,13 @@ export type FileData = {
 
 export type FileKind = "file" | "directory" | "symlink" | "other";
 
+export type Handoff = {
+  active: boolean;
+  revision: number;
+  sandbox_id: string;
+  until?: string | null;
+};
+
 export type HealthStatus = {
   installation_id: string;
   version: string;
@@ -172,6 +189,10 @@ export type QuotaResources = {
 
 export type Isolation = "oci" | "gvisor" | "kata" | "firecracker";
 
+export type JobPhase = "awaiting_approval" | "scheduled" | "running" | "cancelling" | "cancelled" | "succeeded" | "failed" | "expired" | "revoked";
+
+export type JobAction = "approve" | "cancel" | "retry";
+
 export type NetworkAction = "deny" | "allow";
 
 export type NodeMetrics = {
@@ -191,6 +212,19 @@ export type NodeMetrics = {
 export type OperationState = "pending" | "running" | "succeeded" | "failed" | "cancelled";
 
 export type Placement = "local" | "kubernetes";
+
+export type PreviewAccess = {
+  expires_at: string;
+  id: string;
+  port: number;
+};
+
+export type PreviewLink = {
+  expires_at: string;
+  id: string;
+  installation_id: string;
+  relative_url: string;
+};
 
 export type PreviewRequest = {
   action: "ports";
@@ -220,6 +254,15 @@ export type PreviewResponse = {
   sequence: number;
 } | {
   kind: "closed";
+};
+
+export type ProjectSpec = {
+  cpu_millis: number;
+  image: string;
+  memory_mib: number;
+  name: string;
+  organization: string;
+  ttl_seconds: number;
 };
 
 export type PublicCredentialCa = {
@@ -350,6 +393,19 @@ export type CodeRun = {
   state: CodeRunState;
 };
 
+export type JobSpec = {
+  agent: string;
+  approval?: boolean;
+  command: CommandSpec;
+  interval_seconds?: number | null;
+  preemptible?: boolean;
+  priority?: number;
+  project: string;
+  runs: number;
+  start_at?: string | null;
+  title: string;
+};
+
 export type SandboxScope = {
   allocated_to_children: ResourceLimits;
   child_budget?: null | ResourceLimits;
@@ -414,6 +470,15 @@ export type Execution = {
   state: ExecutionState;
 };
 
+export type JobAttempt = {
+  execution_id: string;
+  exit_code?: number | null;
+  finished_at?: string | null;
+  started_at?: string | null;
+  state: ExecutionState;
+  submitted_at: string;
+};
+
 export type FileInfo = {
   kind: FileKind;
   path: string;
@@ -441,6 +506,11 @@ export type InstallationQuotaStatus = {
   limits: InstallationQuota;
   revision: number;
   used: QuotaResources;
+};
+
+export type JobControl = {
+  action: JobAction;
+  expected_revision: number;
 };
 
 export type NetworkRule = {
@@ -657,6 +727,29 @@ export type RestoredExecution = {
   source_execution_id: string;
 };
 
+export type Job = {
+  agent: string;
+  approval: boolean;
+  attempts: Array<JobAttempt>;
+  command_sha256: string;
+  completed: number;
+  created_at: string;
+  elapsed_ms: number;
+  id: string;
+  interval_seconds?: number | null;
+  next_at?: string | null;
+  phase: JobPhase;
+  preemptible?: boolean;
+  priority: number;
+  project: string;
+  reason?: string | null;
+  revision: number;
+  runs: number;
+  sandbox_id: string;
+  title: string;
+  updated_at: string;
+};
+
 export type NetworkPolicy = {
   default_action: NetworkAction;
   rules?: Array<NetworkRule>;
@@ -716,6 +809,16 @@ export type BindingSpec = {
 export type TemplatePage = {
   items: Array<Template>;
   next_cursor?: string | null;
+};
+
+export type Project = {
+  active_sandbox?: string | null;
+  cpu_millis_seconds: number;
+  id: string;
+  memory_mib_seconds: number;
+  sessions: number;
+  spec: ProjectSpec;
+  volume: Volume;
 };
 
 export type VolumePage = {
@@ -796,6 +899,11 @@ export type SnapshotRestored = {
   sandbox: Sandbox;
   snapshot_id: string;
   volumes?: Array<VolumeMount>;
+};
+
+export type JobPage = {
+  items: Array<Job>;
+  next_cursor?: string | null;
 };
 
 export type CreateIsolatedSession = {
@@ -879,6 +987,11 @@ export type WriteCredential = {
   binding: BindingSpec;
   expected_revision: number;
   secret: SecretSource;
+};
+
+export type ProjectPage = {
+  items: Array<Project>;
+  next_cursor?: string | null;
 };
 
 export type SandboxBatch = {

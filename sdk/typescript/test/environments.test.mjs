@@ -48,3 +48,21 @@ test("withEnvironment cleans up its own accepted receipt even when polling fails
   await assert.rejects(client.withEnvironment("python",()=>assert.fail()),err=>err.sandboxId===sid&&err.operationId===op);
   assert.deepEqual(calls,["POST","GET","DELETE","GET","GET"]);
 });
+
+test("project and job receipts cannot silently switch sandboxes",async t=>{
+  const sid=randomUUID(), job=randomUUID(), volume=randomUUID();
+  const server=createServer((req,res)=>{
+    if(req.url==="/v1/volumes/"+volume+"/open")return res.end(JSON.stringify({
+      operation:{resource_id:sid},sandbox:{id:sid,metadata:{"goldenhoop.project":volume}}
+    }));
+    if(req.url==="/v1/sandboxes/"+sid+"/jobs")return res.end(JSON.stringify({id:job,sandbox_id:sid}));
+    if(req.url==="/v1/sandboxes/"+sid+"/jobs/"+job)return res.end(JSON.stringify({id:job,sandbox_id:randomUUID()}));
+    res.writeHead(404);res.end();
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>server.close());
+  const client=new Client("http://127.0.0.1:"+server.address().port,"test");
+  assert.equal((await client.openProject(volume,"open")).sandbox.id,sid);
+  assert.equal((await client.submitJob(sid,{title:"test"},"run")).id,job);
+  await assert.rejects(client.controlJob(sid,job,{action:"cancel",expected_revision:1},"stop"),ProtocolError);
+});

@@ -116,6 +116,13 @@ impl AgentCapabilities {
                 .iter()
                 .filter(|r| {
                     let supported = match id {
+                        "preview_link" => matches!(
+                            r.profile.as_str(),
+                            "local-gvisor"
+                                | "local-runc-dev"
+                                | "kubernetes-gvisor"
+                                | "kubernetes-kata"
+                        ),
                         "environment_create" => {
                             self.environments.iter().any(|e| e.profile == r.profile)
                         }
@@ -167,6 +174,10 @@ impl AgentCapabilities {
             true,
         );
         action("sandbox_exec", &[Commands], &[Read, Execute], false, false);
+        action("job_list", &[Commands], &[Read], false, false);
+        action("job_submit", &[Commands], &[Read, Execute], false, false);
+        action("job_control", &[Commands], &[Read, Execute], false, false);
+        action("preview_link", &[Commands], &[Read, Execute], false, false);
         action("sandbox_terminate", &[], &[Read, Write], false, false);
         action("file_read", &[Files], &[Read], false, false);
         action("file_write", &[Files], &[Read, Write], false, false);
@@ -199,6 +210,14 @@ impl AgentCapabilities {
             false,
         );
         action("volume", &[ManagedVolumes], &[Read, Write], true, false);
+        action("project_list", &[ManagedVolumes], &[Read], true, false);
+        action(
+            "project_open",
+            &[ManagedVolumes, Commands],
+            &[Read, Write],
+            true,
+            true,
+        );
         action(
             "desktop_create",
             &[Commands, Files, MemorySnapshot],

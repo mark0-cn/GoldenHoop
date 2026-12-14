@@ -79,6 +79,11 @@ class CapacityEstimate(TypedDict):
     memory_mib: int
     slots: int
 
+
+class ChangeHandoff(TypedDict):
+    expected_revision: int
+    seconds: int
+
 CodeContextDesiredState: TypeAlias = Literal["open", "closed"]
 
 CodeContextState: TypeAlias = Literal["starting", "ready", "closing", "closed", "failed", "unknown"]
@@ -113,6 +118,11 @@ class ResourceLimits(TypedDict):
     cpu_millis: int
     memory_bytes: int
     pids: int
+
+
+class CreatePreviewLink(TypedDict):
+    port: int
+    ttl_seconds: int
 
 
 class VolumeMount(TypedDict):
@@ -154,6 +164,13 @@ class FileData(TypedDict):
 FileKind: TypeAlias = Literal["file", "directory", "symlink", "other"]
 
 
+class Handoff(TypedDict):
+    active: bool
+    revision: int
+    sandbox_id: str
+    until: NotRequired[str | None]
+
+
 class HealthStatus(TypedDict):
     installation_id: str
     version: str
@@ -183,6 +200,10 @@ class QuotaResources(TypedDict):
 
 Isolation: TypeAlias = Literal["oci", "gvisor", "kata", "firecracker"]
 
+JobPhase: TypeAlias = Literal["awaiting_approval", "scheduled", "running", "cancelling", "cancelled", "succeeded", "failed", "expired", "revoked"]
+
+JobAction: TypeAlias = Literal["approve", "cancel", "retry"]
+
 NetworkAction: TypeAlias = Literal["deny", "allow"]
 
 
@@ -202,6 +223,19 @@ class NodeMetrics(TypedDict):
 OperationState: TypeAlias = Literal["pending", "running", "succeeded", "failed", "cancelled"]
 
 Placement: TypeAlias = Literal["local", "kubernetes"]
+
+
+class PreviewAccess(TypedDict):
+    expires_at: str
+    id: str
+    port: int
+
+
+class PreviewLink(TypedDict):
+    expires_at: str
+    id: str
+    installation_id: str
+    relative_url: str
 
 
 class _PreviewRequestVariant0(TypedDict):
@@ -248,6 +282,15 @@ class _PreviewResponseVariant3(TypedDict):
     kind: Literal["closed"]
 
 PreviewResponse: TypeAlias = _PreviewResponseVariant0 | _PreviewResponseVariant1 | _PreviewResponseVariant2 | _PreviewResponseVariant3
+
+
+class ProjectSpec(TypedDict):
+    cpu_millis: int
+    image: str
+    memory_mib: int
+    name: str
+    organization: str
+    ttl_seconds: int
 
 
 class PublicCredentialCa(TypedDict):
@@ -390,6 +433,19 @@ class CodeRun(TypedDict):
     state: CodeRunState
 
 
+class JobSpec(TypedDict):
+    agent: str
+    approval: NotRequired[bool]
+    command: CommandSpec
+    interval_seconds: NotRequired[int | None]
+    preemptible: NotRequired[bool]
+    priority: NotRequired[int]
+    project: str
+    runs: int
+    start_at: NotRequired[str | None]
+    title: str
+
+
 class SandboxScope(TypedDict):
     allocated_to_children: ResourceLimits
     child_budget: NotRequired[None | ResourceLimits]
@@ -454,6 +510,15 @@ class Execution(TypedDict):
     state: ExecutionState
 
 
+class JobAttempt(TypedDict):
+    execution_id: str
+    exit_code: NotRequired[int | None]
+    finished_at: NotRequired[str | None]
+    started_at: NotRequired[str | None]
+    state: ExecutionState
+    submitted_at: str
+
+
 class FileInfo(TypedDict):
     kind: FileKind
     path: str
@@ -481,6 +546,11 @@ class InstallationQuotaStatus(TypedDict):
     limits: InstallationQuota
     revision: int
     used: QuotaResources
+
+
+class JobControl(TypedDict):
+    action: JobAction
+    expected_revision: int
 
 
 class NetworkRule(TypedDict):
@@ -703,6 +773,29 @@ class RestoredExecution(TypedDict):
     source_execution_id: str
 
 
+class Job(TypedDict):
+    agent: str
+    approval: bool
+    attempts: list[JobAttempt]
+    command_sha256: str
+    completed: int
+    created_at: str
+    elapsed_ms: int
+    id: str
+    interval_seconds: NotRequired[int | None]
+    next_at: NotRequired[str | None]
+    phase: JobPhase
+    preemptible: NotRequired[bool]
+    priority: int
+    project: str
+    reason: NotRequired[str | None]
+    revision: int
+    runs: int
+    sandbox_id: str
+    title: str
+    updated_at: str
+
+
 class NetworkPolicy(TypedDict):
     default_action: NetworkAction
     rules: NotRequired[list[NetworkRule]]
@@ -762,6 +855,16 @@ class BindingSpec(TypedDict):
 class TemplatePage(TypedDict):
     items: list[Template]
     next_cursor: NotRequired[str | None]
+
+
+class Project(TypedDict):
+    active_sandbox: NotRequired[str | None]
+    cpu_millis_seconds: int
+    id: str
+    memory_mib_seconds: int
+    sessions: int
+    spec: ProjectSpec
+    volume: Volume
 
 
 class VolumePage(TypedDict):
@@ -842,6 +945,11 @@ class SnapshotRestored(TypedDict):
     sandbox: Sandbox
     snapshot_id: str
     volumes: NotRequired[list[VolumeMount]]
+
+
+class JobPage(TypedDict):
+    items: list[Job]
+    next_cursor: NotRequired[str | None]
 
 
 class CreateIsolatedSession(TypedDict):
@@ -935,6 +1043,11 @@ class WriteCredential(TypedDict):
     binding: BindingSpec
     expected_revision: int
     secret: SecretSource
+
+
+class ProjectPage(TypedDict):
+    items: list[Project]
+    next_cursor: NotRequired[str | None]
 
 
 class SandboxBatch(TypedDict):

@@ -167,7 +167,9 @@ fn permission(pattern: &str, method: &Method) -> Option<KeyPermission> {
         return Some(KeyPermission::Network);
     }
     if pattern.contains("/commands")
+        || pattern.contains("/jobs")
         || pattern.ends_with("/preview")
+        || pattern.contains("/preview-links")
         || pattern.contains("/executions/")
         || pattern.contains("/sessions")
         || pattern.contains("/code-contexts")
@@ -264,6 +266,12 @@ async fn authorize(
     }
     if pattern == "/v1/sandbox-overview"
         || pattern == "/v1/sandbox-batches"
+        || pattern == "/v1/jobs"
+        || (pattern == "/v1/volumes/{id}" && method == Method::GET)
+        || matches!(
+            pattern,
+            "/v1/projects" | "/v1/volumes/{id}/project" | "/v1/volumes/{id}/open"
+        )
         || pattern == "/v1/sandbox-batches/{id}"
         || pattern == "/v1/sandbox-pools"
         || pattern.starts_with("/v1/sandbox-pools/{id}")
