@@ -10,9 +10,13 @@ The desktop runs on a Linux server. From Windows, you can edit a document, run p
 
 ## Connect from Windows
 
-**Running both a cluster and a desktop?** Open **Connection details** in the installer. Each instance has its own address and token. Forward the desktop port and sign in to the [desktop console](http://127.0.0.1:17892/console/#workspaces) with the desktop token.
+Open the [private HTTPS console](interactive-installation.md#lan-access) in your browser. With unified login, one administrator token covers the selected desktop and sandbox services. Select **Cloud desktops → Create desktop**, choose a resolution and an idle policy, then start the desktop. Use **Connect** when the status shows **Running**. You can also resume a saved workspace here.
 
-Open the HTTPS desktop link if your administrator provided one. By default the service listens on the server's loopback interface. To reach it from Windows, forward the port over SSH.
+The default policy allows up to two local VMs, shared with Firecracker command sandboxes and prebooted VMs. Check the status and expiry of other sandboxes on this page if capacity is occupied. Each running desktop supports up to four viewers. In one browser profile, the newest tab takes input and the others become view-only. Close all viewers before hibernating.
+
+### If you need an SSH tunnel
+
+For a loopback-only installation, forward the desktop port from Windows and sign in with the desktop instance token. A cluster instance token stays scoped to its cluster.
 
 In **Windows PowerShell**, replace `user@linux-host` with your Linux SSH login and hostname. Keep the terminal open once connected.
 

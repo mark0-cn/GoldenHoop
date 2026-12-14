@@ -28,6 +28,10 @@ pub(super) struct Member {
     port: u16,
     installation: Uuid,
     profiles: Vec<String>,
+    #[serde(default)]
+    images: BTreeMap<String, String>,
+    #[serde(default)]
+    catalog: BTreeMap<String, String>,
     #[serde(deserialize_with = "credential")]
     authorization: HeaderValue,
 }
@@ -160,6 +164,29 @@ struct Cursor {
     limit: Option<usize>,
 }
 
+fn quota_total(reports: Vec<Value>) -> Result<Value, StatusCode> {
+    let mut out = json!({"aggregate":true,"limits":{},"available":{},"used":{}});
+    for row in reports {
+        for group in ["limits", "used", "available"] {
+            let names = if group == "limits" {
+                ["max_sandboxes", "cpu_cores", "memory_gib", "max_pids"]
+            } else {
+                ["sandboxes", "cpu_millis", "memory_bytes", "pids"]
+            };
+            for field in names {
+                let value = row[group][field].as_u64().ok_or(OFFLINE)?;
+                let total = out[group][field]
+                    .as_u64()
+                    .unwrap_or(0)
+                    .checked_add(value)
+                    .ok_or(OFFLINE)?;
+                out[group][field] = json!(total);
+            }
+        }
+    }
+    Ok(out)
+}
+
 impl Unified {
     pub(super) fn validate(&self, config: &Config) -> Result<(), Error> {
         let mut ids = HashSet::from([self.id]);
@@ -173,6 +200,28 @@ impl Unified {
                     && ids.insert(m.installation)
                     && !m.profiles.is_empty()
                     && m.profiles.len() <= 64
+                    && (m.catalog.is_empty()
+                        || (m.profiles.iter().any(|p| p == "local-gvisor")
+                            && m.catalog.iter().all(|(name, reference)| {
+                                matches!(
+                                    name.as_str(),
+                                    "python"
+                                        | "nodejs"
+                                        | "rust"
+                                        | "browser"
+                                        | "office"
+                                        | "ai-coding"
+                                        | "data-analysis"
+                                        | "vscode"
+                                ) && reference.strip_prefix("sha256:").is_some_and(|v| {
+                                    v.len() == 64 && v.bytes().all(|c| c.is_ascii_hexdigit())
+                                })
+                            })))
+                    && m.images.iter().all(|(p, reference)| {
+                        m.profiles.contains(p)
+                            && reference.len() <= 1024
+                            && reference.bytes().all(|c| c.is_ascii_graphic())
+                    })
             })
             || config
                 .instances
@@ -234,7 +283,7 @@ impl Unified {
             let worker = data.is_some_and(|h| h["worker_ready"] == true);
             ready |= worker;
             list.push(json!({"installation_id":member.installation,"port":instance.port,
-                "kind":instance.kind,"profiles":member.profiles,"online":live,"worker_ready":worker}));
+                "kind":instance.kind,"profiles":member.profiles,"images":member.images,"catalog":member.catalog,"online":live,"worker_ready":worker}));
         }
         Ok(
             json!({"installation_id":self.id,"version":env!("CARGO_PKG_VERSION"),
@@ -299,10 +348,17 @@ impl Unified {
             self.read_all("/readyz").await?;
             return Ok(StatusCode::NO_CONTENT.into_response());
         }
+        if get && path == "/v1/quota" {
+            return Ok(Json(quota_total(self.read_all(&path).await?)?).into_response());
+        }
         if get && path == "/v1/profiles" {
             let mut values = Vec::new();
             for m in &self.members {
-                let data = m.get(&path).await?;
+                let data = match m.get(&path).await {
+                    Ok(r) => r,
+                    Err(StatusCode::SERVICE_UNAVAILABLE) => continue,
+                    Err(e) => return Err(e),
+                };
                 for row in data.as_array().ok_or(OFFLINE)? {
                     let name = row["id"].as_str().ok_or(OFFLINE)?;
                     if m.profiles.iter().any(|p| p == name) && self.pick(name).is_ok() {
@@ -321,16 +377,44 @@ impl Unified {
             let axum::extract::Query(query) =
                 axum::extract::Query::<Cursor>::try_from_uri(req.uri())
                     .map_err(|_| StatusCode::BAD_REQUEST)?;
-            let count = query.limit.unwrap_or(100);
+            let count = query.limit.unwrap_or(50);
             if !(1..=100).contains(&count) {
                 return Err(StatusCode::BAD_REQUEST);
             }
+            // All backends support pages of 50. Never advance past an item
+            // that might still be on the next page of a smaller upstream.
+            let count = count.min(50);
             let mut full = format!("{path}?limit={count}");
             if let Some(id) = query.after {
                 full.push_str(&format!("&after={id}"));
             }
             let pages = self.read_all(&full).await?;
             return Ok(Json(merged_page(pages, count)?).into_response());
+        }
+        if get && path == "/v1/sessions" {
+            #[derive(Deserialize)]
+            struct Sessions {
+                sandbox_id: Uuid,
+            }
+            let axum::extract::Query(query) =
+                axum::extract::Query::<Sessions>::try_from_uri(req.uri())
+                    .map_err(|_| StatusCode::BAD_REQUEST)?;
+            let port = self
+                .owner("sandboxes", &query.sandbox_id.to_string())
+                .await?;
+            let server = config
+                .instances
+                .iter()
+                .find(|i| i.port == port)
+                .ok_or(OFFLINE)?;
+            return forward(
+                req,
+                server,
+                limit,
+                Some(self.member(port).ok_or(OFFLINE)?),
+                false,
+            )
+            .await;
         }
         let port = match parts.as_slice() {
             ["v1", "workspaces", ..] | ["desktop", "defaults.json"] => desktop()?.port,
@@ -386,6 +470,19 @@ impl Unified {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quota_counts_every_member_and_never_invents_headroom() {
+        let quota = |used: u64| {
+            json!({"limits":{"max_sandboxes":16,"cpu_cores":16,"memory_gib":32,"max_pids":4096},
+          "used":{"sandboxes":used,"cpu_millis":used*1000,"memory_bytes":used*536870912,"pids":used*256},
+          "available":{"sandboxes":16-used,"cpu_millis":16000-used*1000,"memory_bytes":34359738368u64-used*536870912,"pids":4096-used*256}})
+        };
+        let total = quota_total(vec![quota(0), quota(1)]).unwrap();
+        assert_eq!(total["used"]["sandboxes"], 1);
+        assert_eq!(total["used"]["memory_bytes"], 536870912);
+        assert_eq!(total["available"]["sandboxes"], 31);
+        assert!(quota_total(vec![quota(1), Value::Null]).is_err());
+    }
     #[test]
     fn stable_merge_retains_boundaries_and_rejects_ambiguous_owners() {
         let a = Uuid::from_u128(1);

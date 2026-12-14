@@ -29,7 +29,9 @@ For a cluster or an offline network, [choose another installation path](interact
 
 ## 2. Open the console on your computer
 
-On the server itself, use the URL from the installation summary. If your administrator gave you an HTTPS service URL, append `/console/` to its root.
+Open the [LAN HTTPS address](interactive-installation.md#lan-access) shown by the installer or supplied by your administrator. Use the dedicated administrator token at the unified entry. For a single installation, sign in with its own token. Once you see the overview, skip to [Create a sandbox](#first-sandbox).
+
+### If you only have a loopback address
 
 A server address starting with `127.0.0.1` points back to the server itself. To reach it from Windows, start a tunnel in **PowerShell on Windows**. Replace `user@linux-host` with your SSH login and hostname.
 
@@ -47,20 +49,15 @@ The overview shows your running sandboxes and resources. In the Chinese console,
 
 ## 3. Create a sandbox
 
-An image determines which programs are available in your sandbox. A new single-host installation has already run a test with a known image.
+For a ready-to-use development environment, open **Images and templates**. Select **Start** on a prepared Python, Node.js or other environment. The terminal opens when the new sandbox is running. An unprepared environment needs [administrator setup](interactive-installation.md#lan-access).
 
-Choose either of these paths.
+To customize resources, choose **Create sandbox**, select a runtime and pick an image from the list. Choose the lifetime, CPU and memory, then wait for readiness. A previously used image may have been removed. For a graphical desktop, select **Cloud desktops** or choose the graphical option on the Firecracker desktop image.
 
-- In **Images and templates**, find **Previously used images**. Select **Reuse** for the `local-gvisor` image used during installation.
-- On a shared service, you can instead select **Create sandbox**. Choose the runtime and enter the image name or full `sha256:…` supplied by your administrator.
-
-Review the lifetime. A value of `600` allows up to ten minutes. Keep CPU and memory within the displayed limits, then select **Create and wait for readiness**.
-
-Open **Sandboxes**, wait for **Running** and note the sandbox ID. For an empty list or a creation error, [check the image and runtime](troubleshooting.md#runtime).
+Open **Sandboxes** to find a running sandbox. For a creation error, [check the image and runtime](troubleshooting.md#runtime).
 
 ## 4. Run a command and download a file
 
-Select **Terminal** for the new sandbox. Paste this line and select **Run**. The image needs `/bin/sh` and `cat`.
+Select **Terminal** for the new sandbox. Paste this line and press Enter. The image needs `/bin/sh` and `cat`.
 
 ```sh
 echo ready > /workspace/hello.txt && cat /workspace/hello.txt
@@ -70,6 +67,6 @@ Look for a line containing just `ready`. Close the terminal, select **Files** an
 
 ## 5. Release the sandbox
 
-Once the file is on your computer, choose **More → Terminate** and confirm. Open **Sandboxes**, refresh the list and select the sandbox ID for details. Look for `state` set to `terminated` and `cleanup` set to `complete`. Closing the browser disconnects you. The sandbox keeps running until you terminate it or it expires.
+Once the file is on your computer, choose **More → Terminate** and confirm. Wait for confirmation that resources were released. To check later, filter **Sandboxes** by collected instances and open the details. Look for `state` set to `terminated` and `cleanup` set to `complete`. Closing the browser disconnects you. The sandbox keeps running until you terminate it or it expires.
 
 Next, [retain a result on the server](artifacts.md) or [run the same task from a program](clients.md).

@@ -174,7 +174,7 @@ impl Config {
                 )
                     .into_response());
             }
-            if path.starts_with("/console/") {
+            if path.starts_with("/console/") || viewer_asset(&path) {
                 return Ok(ui
                     .oneshot(req.map(Body::new))
                     .await
@@ -219,7 +219,7 @@ impl Config {
         *req.uri_mut() = format!("/{rest}{query}")
             .parse::<Uri>()
             .map_err(|_| StatusCode::BAD_REQUEST)?;
-        if rest.starts_with("console/") {
+        if rest.starts_with("console/") || viewer_asset(req.uri().path()) {
             let response = ui
                 .oneshot(req.map(Body::new))
                 .await
@@ -242,6 +242,14 @@ impl Config {
             .transpose()?;
         forward(req.map(Body::new), instance, limit, member, true).await
     }
+}
+
+fn viewer_asset(path: &str) -> bool {
+    matches!(
+        path.rsplit('/').next(),
+        Some("viewer" | "viewer.js" | "viewer.css" | "recorder.js")
+    ) && path.starts_with("/v1/workspaces/")
+        && path.contains("/desktop/")
 }
 
 fn sanitize(headers: &mut HeaderMap, websocket: bool) {
@@ -306,6 +314,7 @@ async fn open(port: u16) -> Result<hyper::client::conn::http1::SendRequest<Body>
         .await
         .map_err(|_| OFFLINE)?
         .map_err(|_| OFFLINE)?;
+    stream.set_nodelay(true).map_err(|_| OFFLINE)?;
     let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .map_err(|_| OFFLINE)?;
@@ -439,7 +448,8 @@ pub(super) async fn run(path: &Path, cert: &Path, key: &Path, check: bool) -> Re
         return Ok(());
     }
     let listener = TcpListener::bind(config.bind).await?;
-    let ui = goldenhoop_control::api::console_routes();
+    let ui =
+        goldenhoop_control::api::console_routes().merge(goldenhoop_control::api::viewer_routes());
     let config = Arc::new(config);
     let limit = Arc::new(Semaphore::new(256));
     loop {
@@ -457,6 +467,9 @@ pub(super) async fn run(path: &Path, cert: &Path, key: &Path, check: bool) -> Re
             (acceptor.clone(), config.clone(), ui.clone(), limit.clone());
         tokio::spawn(async move {
             let _permit = permit;
+            if tcp.set_nodelay(true).is_err() {
+                return;
+            }
             let Ok(Ok(stream)) = timeout(START, acceptor.accept(tcp)).await else {
                 return;
             };

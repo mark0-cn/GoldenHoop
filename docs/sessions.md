@@ -6,6 +6,12 @@ SessionSpec describes an actual long-lived process with literal argv and an opti
 
 Normal execution IDs, output events, bounded buffering, timeout, cancellation and descendant cleanup apply to sessions. Raw input does not produce a per-statement success result. Only actual process exit and confirmed descendant cleanup permit a terminal execution result. Disconnecting an observer does not terminate the process. Overall command and sandbox deadlines continue to apply.
 
+## Use the console
+
+Choose **Terminal** on a running sandbox. A verified PTY supports Tab, Ctrl+C, command history and resizing when the guest shell provides them. The console keeps the working directory and environment in a single shell. A runtime without persistent sessions shows independent command mode. Closing the terminal requests session cancellation. Closing a terminal does not terminate its sandbox.
+
+The browser coalesces queued keystrokes in order, follows numbered delivery receipts and renders the remote output. It stops on uncertain delivery. Check the result before sending another command.
+
 ## Input control
 
 Each session accepts contiguous sequence numbers starting at 1. A repeated sequence with identical action returns its original receipt; different content or a sequence gap conflicts. Receipts identify the execution and control sequence. Applied acknowledges input delivery or resize, not successful shell/code execution. The limits are 1024 controls, 64 KiB per input and 1 MiB total decoded input per session.

@@ -37,6 +37,7 @@ export function quotaPanel(status, {button, form, openPanel, request, complete})
     return group("quota-item", group("quota-label", element("span", title),
       element("strong", reserved + " / " + limit)), meter, element("small", "剩余 " + format(available[key])));
   });
-  return group("box capacity", group("section-title", element("h2", "资源配额"), button("调整配额", edit)),
+  return group("box capacity", group("section-title", element("h2", status.aggregate ? "全部服务 · 已分配 / 总配额" : "资源配额"),
+    status.aggregate ? element("small","选择单个服务可调整配额") : button("调整配额", edit)),
     group("quota-grid", ...rows));
 }

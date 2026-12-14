@@ -76,7 +76,7 @@ export function usableImage(p, value, pool = false) {
   return !(pool || p.id === "local-firecracker") || /^sha256:[0-9a-f]{64}$/.test(value);
 }
 
-export function imageChoices(p, {boxes, pools, desktop, preferred, pool = false, includeCatalog = false}) {
+export function imageChoices(p, {boxes, pools, desktop, preferred, pool = false, includeCatalog = false, approved = [], prepared = {}}) {
   const seen = new Map();
   function add(value, source, note) {
     if (!usableImage(p,value,pool) || seen.has(value)) return;
@@ -85,6 +85,17 @@ export function imageChoices(p, {boxes, pools, desktop, preferred, pool = false,
   }
   if (p.id === "local-firecracker") add(desktop?.image,"实例默认","实例已配置此镜像，图形桌面和命令环境共用资源。");
   if (pool && p.id === "local-firecracker") return [...seen.values()];
+  for (const [id,value] of approved) {
+    if (p.id === id) add(value,"安装已验证","来自本实例验收过的镜像记录，提交时会校验完整摘要。");
+  }
+  if (p.id==="local-gvisor") {
+    for (const [name,description] of catalog) {
+      const value=prepared[name];
+      if (usableImage(p,value,pool) && !seen.has(value)) {
+        seen.set(value,{value,label:description+" · 已准备",note:"启动时将核对这套开发环境的固定镜像 ID。"});
+      }
+    }
+  }
   if (preferred?.profile === p.id) add(preferred.image,"所选镜像","请确认该运行时仍可使用此镜像。");
   for (const record of pools) {
     const t = record.spec?.template;
@@ -99,7 +110,7 @@ export function imageChoices(p, {boxes, pools, desktop, preferred, pool = false,
   }
   if (!pool && includeCatalog && p.id === "local-gvisor") {
     for (const [name,description] of catalog) {
-      add("goldenhoop-env/"+name+":1","需在本机准备",description+"。请先在执行主机运行 goldenhoop catalog build "+name+"。");
+      if (!prepared[name]) add("goldenhoop-env/"+name+":1","需在本机准备",description+"。请先在执行主机运行 goldenhoop catalog build "+name+"。");
     }
   }
   return [...seen.values()];

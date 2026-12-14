@@ -114,6 +114,11 @@ pub fn routes() -> Router {
             "/console/choices.js",
             get(move || async move { asset(javascript, include_str!("console_choices.js")) }),
         )
+        .route("/console/terminal.js",get(move || async move {asset(javascript,include_str!("console_terminal.js"))}))
+        .route("/console/xterm.mjs",get(move || async move {asset(javascript,include_str!("vendor/xterm/xterm.mjs"))}))
+        .route("/console/addon-fit.mjs",get(move || async move {asset(javascript,include_str!("vendor/xterm/addon-fit.mjs"))}))
+        .route("/console/xterm.css",get(|| async {asset("text/css; charset=utf-8",include_str!("vendor/xterm/xterm.css"))}))
+        .route("/console/xterm-license.txt",get(|| async {asset("text/plain; charset=utf-8",concat!(include_str!("vendor/xterm/LICENSE"),"\n",include_str!("vendor/xterm/LICENSE-fit")))}))
         .route(
             "/console/quota.js",
             get(move || async move { asset(javascript, include_str!("console_quota.js")) }),

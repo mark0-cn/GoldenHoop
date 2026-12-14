@@ -7,7 +7,8 @@ use axum::{
 
 // These assets contain no user data. All three authenticated requests are handled
 // by the ordinary API router; embedding the viewer does not confer sandbox access.
-pub(super) fn routes() -> Router {
+/// Serve the credential-free viewer without granting a connection.
+pub fn routes() -> Router {
     Router::new()
         .route(
             "/v1/workspaces/{id}/desktop/{generation}/viewer",
@@ -184,6 +185,8 @@ const HTML: &str = r#"<!doctype html>
 <title>Desktop · GoldenHoop</title><link rel="stylesheet" href="viewer.css">
 <script type="module" src="viewer.js"></script></head><body>
 <header><strong>GoldenHoop Desktop</strong><span role="status" id="status">Connecting…</span>
+<button id="inputMode" disabled>等待连接</button><button id="reconnect" hidden>重新连接</button>
+<a href="../../../../../console/#workspaces" target="_blank" rel="noopener noreferrer">返回云电脑</a>
 <button id="record" disabled>开始录像</button><button id="privacy" hidden>遮挡画面</button>
 <button id="replay" hidden>回放</button><small id="recordStatus"></small></header>
 <dialog id="movie"><video controls playsinline></video><div id="timeline"></div>
@@ -194,14 +197,40 @@ const HTML: &str = r#"<!doctype html>
 
 const CSS: &str = r#"*{box-sizing:border-box}body{margin:0;height:100dvh;display:flex;flex-direction:column;background:#172a25;color:#f5f4ed;font:16px system-ui,sans-serif}
 button{border:0;border-radius:6px;padding:.45rem .8rem;cursor:pointer}button:disabled{cursor:default}dialog{width:min(95vw,1100px);border:0;border-radius:10px}video{display:block;width:100%;max-height:65vh;background:#111}#timeline{max-height:12vh;overflow:auto;margin-block:.7rem}dialog button{margin:.2rem}dialog::backdrop{background:#0009}
-header{padding:.65rem 1rem;display:flex;flex-wrap:wrap;align-items:center;gap:1rem;background:#203830}#status{font-size:.875rem}#screen{flex:1;min-height:0;overflow:hidden}"#;
+header{padding:.65rem 1rem;display:flex;flex-wrap:wrap;align-items:center;gap:1rem;background:#203830}header a{color:#def3ee}#status{font-size:.875rem}#screen{flex:1;min-height:0;overflow:hidden}"#;
 
 const JS: &str = r#"const status = document.getElementById('status');
 const fragment = location.hash;
 history.replaceState(null, '', location.pathname);
 async function attach() {
-    const match = /^#ticket=([0-9a-f]{64})$/.exec(fragment);
-    if (!match) throw new Error('Open a new desktop link from your SDK.');
+    const match = /^#ticket=([0-9a-f]{64})(?:&reply=([0-9a-f-]{36}))?$/.exec(fragment);
+    if (!match) throw new Error('请从云电脑列表重新连接。');
+    const reconnect=document.getElementById('reconnect');
+    const input=document.getElementById('inputMode');
+    if (match[2] && typeof BroadcastChannel !== 'undefined') {
+        const reply=new BroadcastChannel('goldenhoop-login-'+match[2]);
+        let retryTimer;
+        reply.onmessage=({data})=>{
+            if (data==='inactive' || data==='retry') {
+                clearTimeout(retryTimer);
+                reconnect.disabled=false;
+                reconnect.hidden=data==='inactive';
+                status.textContent=data==='inactive'?'原桌面已停止或更换，请返回控制台的「云电脑」查看。':'重连失败，请稍后重试。';
+                return;
+            }
+            if (!/^[0-9a-f]{64}$/.test(data)) return;
+            location.hash='ticket='+data+'&reply='+match[2];
+            location.reload();
+        };
+        reconnect.onclick=()=>{
+            reconnect.disabled=true;
+            reply.postMessage('reconnect');
+            status.textContent='正在重新连接…';
+            retryTimer=setTimeout(()=>{reconnect.disabled=false;status.textContent='请返回已登录的控制台重新连接。';},8000);
+        };
+        reconnect.hidden=false;
+        window.addEventListener('pagehide',()=>reply.close(),{once:true});
+    }
     // Load assets before consuming the one-time ticket. Never send it to an asset URL.
     const {default: RFB} = await import('../../../../../desktop-assets/novnc/core/rfb.js');
     const response = await fetch(new URL('exchange', location.href), {
@@ -211,15 +240,32 @@ async function attach() {
     if (response.status !== 204) throw new Error('This desktop link was rejected. Open a new one from your SDK.');
     const socket = new URL('socket', location.href);
     socket.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const rfb = new RFB(document.getElementById('screen'), socket.href);
+    const rfb = new RFB(document.getElementById('screen'), socket.href, {shared:true});
+    const peers=typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('goldenhoop-focus-'+location.pathname);
+    function control(active) {
+        rfb.viewOnly=!active;
+        input.textContent=active ? '切换为只读' : '接管操作';
+        input.setAttribute('aria-pressed',String(active));
+        if (active) {peers?.postMessage('focus');rfb.focus();}
+    }
+    if (peers) peers.onmessage=({data})=>{if (data==='focus') control(false);};
+    input.onclick=()=>control(rfb.viewOnly);
     rfb.scaleViewport = true;
     rfb.addEventListener('connect', async () => {
         status.textContent = 'Connected';
+        reconnect.hidden=true;
+        input.disabled=false;
+        control(true);
         try { (await import('./recorder.js')).setup(rfb); }
         catch { document.getElementById('recordStatus').textContent = '录像功能不可用'; }
     });
-    rfb.addEventListener('disconnect', () => { status.textContent = 'Disconnected. Open a new desktop link to reconnect.'; });
+    rfb.addEventListener('disconnect', () => {
+        status.textContent = 'Disconnected · 连接已断开，请重新连接或返回云电脑列表。';
+        input.disabled=true;
+        if (match[2] && typeof BroadcastChannel !== 'undefined') reconnect.hidden=false;
+        peers?.close();
+    });
     rfb.addEventListener('securityfailure', () => { status.textContent = 'The desktop rejected the connection.'; });
-    window.addEventListener('pagehide', () => rfb.disconnect(), {once:true});
+    window.addEventListener('pagehide', () => {peers?.close();rfb.disconnect();}, {once:true});
 }
 attach().catch(e => { status.textContent = e instanceof TypeError ? 'Desktop assets or gateway unavailable.' : e.message; });"#;

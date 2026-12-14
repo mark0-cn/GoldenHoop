@@ -101,10 +101,61 @@ function ownerFor(profileId) {
 let activeView = 0;
 let lifetime = new AbortController();
 let closePanel;
-function notice(message, error = false) {
-  const target = dialog.open ? byId("dialogError") : byId("notice");
-  target.classList.toggle("error", error);
-  target.textContent = message;
+// Keep transient acknowledgements in the active top layer. A refresh may
+// replace the entire list while an operation is still in flight.
+const activity = element("div",null,"activity");
+activity.setAttribute("role","status");
+activity.setAttribute("aria-live","polite");
+activity.setAttribute("aria-atomic","true");
+document.body.append(activity);
+let noticeTimer, revision=0;
+function notice(message, error=false, pending=false) {
+  ++revision;
+  clearTimeout(noticeTimer);
+  (dialog.open ? dialog : document.body).append(activity);
+  activity.className="activity "+(error?"failure":pending?"working":"success");
+  activity.textContent=message;
+  if (message && !pending) noticeTimer=setTimeout(()=>activity.replaceChildren(),error?8500:4600);
+}
+
+function userMessage(error) {
+  if (error.status===401) return "登录已失效，请重新连接控制台。";
+  if (error.status===403) return "当前令牌没有此操作的权限。请核对授权范围。";
+  if (error.status===409 && /desktop sandbox|workspace generation/.test(error.message)) {
+    return "原桌面已停止或发生变化，请到「云电脑」查看最新状态。";
+  }
+  if (error.name==="TimeoutError") return "服务响应超时。请刷新查看进度，已提交的操作可能仍在执行。";
+  if (error instanceof TypeError && /fetch/i.test(error.message)) return "连接中断。请检查网络，刷新核对操作结果。";
+  return error.message || "操作未完成，请刷新检查服务状态。";
+}
+
+async function confirmAction(message, accept="确认") {
+  const session=lifetime.signal;
+  const modal=element("dialog",null,"confirmation");
+  const cancel=element("button","取消");
+  cancel.autofocus=true;
+  const yes=element("button",accept,"confirm-action");
+  const title=element("h2","确认"+accept);
+  title.id="confirmTitle";
+  modal.setAttribute("aria-labelledby",title.id);
+  modal.append(title,element("p",message),group("actions",cancel,yes));
+  document.body.append(modal);
+  const result=await new Promise(resolve=>{
+    const close=()=>modal.close();
+    cancel.onclick=close;
+    yes.onclick=()=>modal.close("confirmed");
+    session.addEventListener("abort",close,{once:true});
+    modal.onclose=()=>{
+      session.removeEventListener("abort",close);
+      resolve(modal.returnValue==="confirmed");
+      modal.remove();
+    };
+    modal.showModal();
+  });
+  session.throwIfAborted();
+  if (!result) notice("已取消"+accept);
+  else notice("正在"+accept+"…",false,true);
+  return result;
 }
 
 // Pending polls must never resume with the next operator's credentials.
@@ -118,14 +169,30 @@ function until(observe, timeoutMs) {
 
 async function perform(button, callback) {
   if (button.disabled) return;
-  button.disabled = true;
-  notice("");
+  const session=lifetime.signal;
+  const label=button.textContent.trim().replace(/^＋\s*/,"");
+  const started=revision;
+  const delay=setTimeout(()=>{
+    if (started===revision && !session.aborted && !document.querySelector(".confirmation[open]")) {
+      notice("正在处理「"+label+"」…",false,true);
+    }
+  },350);
+  button.disabled=true;
+  button.setAttribute("aria-busy","true");
+  byId("dialogError").textContent="";
   try {
     await callback();
   } catch (error) {
-    if (error.name !== "AbortError" && token) notice(error.message, true);
+    if (error.name!=="AbortError" && !session.aborted && token) {
+      const message=userMessage(error);
+      if (dialog.open && dialog.contains(button)) byId("dialogError").textContent=message;
+      notice(message,true);
+    }
   } finally {
-    button.disabled = false;
+    clearTimeout(delay);
+    button.removeAttribute("aria-busy");
+    button.disabled=false;
+    if (!session.aborted && revision===started+1 && activity.classList.contains("working")) notice("");
   }
 }
 
@@ -141,6 +208,8 @@ function openPanel(title, ...nodes) {
   body.replaceChildren(...nodes);
   byId("dialogError").textContent = "";
   if (!dialog.open) dialog.showModal();
+  dialog.append(activity);
+  dialog.scrollTop=0;
 }
 
 function form(fields, title, callback) {
@@ -225,9 +294,9 @@ async function operation(op) {
 }
 
 async function complete(message) {
-  dialog.close();
-  await refresh();
+  if (dialog.open) dialog.close();
   notice(message);
+  await refresh();
 }
 
 async function imageSources(cached = {}) {
@@ -243,7 +312,8 @@ async function imageSources(cached = {}) {
     cached.pools ?? (poolProfiles().length ? optional(() => collection("v1/sandbox-pools"),[]) : []),
     profile("local-firecracker") ? optional(() => request("desktop/defaults.json"),null) : null
   ]);
-  return {boxes,pools,desktop};
+  return {boxes,pools,desktop,prepared:ownerFor("local-gvisor")?.catalog||{},
+    approved:health.instances?.flatMap(m => Object.entries(m.images || {})) || []};
 }
 
 function runtimeSelect(enabled, current) {
@@ -257,7 +327,7 @@ async function createSandbox(defaults) {
   const enabled = profiles.filter(p => p.availability === "available");
   check(enabled.length, "暂时无法创建沙箱。请在运行概览检查执行服务。");
   check(!defaults || enabled.some(p => p.id === defaults.profile), "该镜像原先使用的运行环境当前不可用。");
-  const runtime = runtimeSelect(enabled,defaults?.profile || "local-gvisor");
+  const runtime = runtimeSelect(enabled,defaults?.profile || (ownerFor("kubernetes-gvisor")?"kubernetes-gvisor":"local-gvisor"));
   const sources = await imageSources();
   session.throwIfAborted();
   const image = imagePicker(sources,{preferred:defaults});
@@ -301,12 +371,13 @@ async function createSandbox(defaults) {
     const created = await post("v1/sandboxes",payload,replay);
     session.throwIfAborted();
     check(created.sandbox.profile === p.id && created.sandbox.image === ref, "服务返回的镜像或运行环境与请求不符。");
-    notice("正在启动沙箱 " + short(created.sandbox.id) + "。完成后可从列表打开终端。");
+    notice("正在启动沙箱 " + short(created.sandbox.id) + "…",false,true);
     await operation(created.operation);
     session.throwIfAborted();
     const box = await request(boxPath(created.sandbox.id));
     session.throwIfAborted();
     check(box.state === "running" && box.profile === p.id, "沙箱尚未进入运行状态。");
+    overviewPort = "";
     overviewFilter = "active";
     sandboxFilter = {query:"",state:"current",profile:""};
     await complete("沙箱已就绪 · " + short(box.id));
@@ -329,14 +400,15 @@ async function createSandbox(defaults) {
 
 async function changeBox(box, action) {
   const path = boxPath(box.id);
-  if (action === "terminate" && !confirm("终止沙箱 " + box.id + " 并回收其临时数据？")) return;
+  if (action === "terminate" && !await confirmAction("沙箱 " + short(box.id) + " 将停止运行，临时数据会被删除。此操作无法撤销。","终止沙箱")) return;
   const op = action === "terminate" ? await remove(path) : await post(path + "/" + action);
   await operation(op);
   const current = await request(path);
   if (action === "terminate") {
     check(current.state === "terminated" && current.cleanup === "complete", "还无法确认资源是否已释放，请稍后刷新。沙箱 ID " + box.id);
   }
-  await complete((labels[current.state] || current.state) + " · " + box.id);
+  else check(current.state===(action==="pause"?"paused":"running"),"状态尚未确认，请刷新沙箱列表。");
+  await complete("沙箱 "+short(box.id)+(action==="terminate" ? " 已终止，资源已释放" : " · "+labels[current.state]));
 }
 
 function sandboxActions(box) {
@@ -344,12 +416,16 @@ function sandboxActions(box) {
   const more = group("sandbox-options", detail("详情", box));
   const logs = button("执行日志", () => executionLog(box));
   if (box.state === "running") {
-    quick.append(button("终端", () => terminal(box), "terminal-action"), button("文件", () => files(box)));
+    if (box.desktop?.phase === "active") {
+      quick.append(button("打开桌面",() => desktopAction(box.desktop,"connect"),"terminal-action"));
+      more.append(button("休眠",() => {dialog.close();return desktopAction(box.desktop,"hibernate");}));
+    }
+    quick.append(button("终端", () => terminal(box), box.desktop ? "" : "terminal-action"), button("文件", () => files(box)));
     if (["local-gvisor","local-runc-dev"].includes(box.profile) && capable(box, "commands")) {
       more.append(button("服务预览", () => previewServices(box)));
     }
     if (capable(box, "rootfs_snapshot")) more.append(button("拍快照", () => capture(box)));
-    if (capable(box, "pause")) more.append(button("暂停", () => changeBox(box, "pause")));
+    if (!box.desktop && capable(box, "pause")) more.append(button("暂停", () => changeBox(box, "pause")));
   }
   if (box.state === "paused") quick.append(button("继续", () => changeBox(box, "resume")));
   if (box.state === "failed") quick.append(logs);
@@ -435,7 +511,8 @@ async function recentAudit(member) {
 
 async function executionLog(box, known) {
   const session = lifetime.signal;
-  const rows = await recentAudit(ownerFor(box.profile));
+  const member=ownerFor(box.profile);
+  const rows = await recentAudit(member);
   session.throwIfAborted();
   const ids = new Map();
   if (known) ids.set(known,"所选执行");
@@ -445,7 +522,8 @@ async function executionLog(box, known) {
       ids.set(e.target_id,date(e.timestamp));
     }
   }
-  const id = optionList("执行记录",[...ids].map(([value,when]) => ({value,label:when+" · "+short(value),note:value})),
+  const options=()=>[...ids].map(([value,when]) => ({value,label:when+" · "+short(value),note:value}));
+  const id = optionList("执行记录",options(),
     {manual:"输入其他执行 ID",search:"搜索执行记录",hint:"仅可读取属于这个沙箱的执行记录。"});
   const output = element("pre", "", "terminal");
   const stop = new AbortController();
@@ -456,7 +534,27 @@ async function executionLog(box, known) {
     output.replaceChildren();
     await streamEvents(execution.id, output, stop.signal);
   });
-  openPanel("执行日志 · " + short(box.id), read, output);
+  const earlier=button("查找更早的执行",async () => {
+    let after=0,through;
+    do {
+      session.throwIfAborted();
+      stop.signal.throwIfAborted();
+      const params = new URLSearchParams({after,limit:500});
+      if (through!=null) params.set("through",through);
+      const page=await request(scoped("v1/audit?"+params,member));
+      through??=page.through_sequence;
+      check(page.through_sequence===through && (page.next_after==null || page.next_after>after),"审计记录范围已改变。");
+      for (const e of page.items) {
+        if (e.action==="execution" && e.sandbox_id===box.id && e.target_id && !ids.has(e.target_id)) {
+          ids.set(e.target_id,date(e.timestamp));
+        }
+      }
+      after=page.next_after;
+    } while (after!=null);
+    id.reset(options());
+    earlier.textContent=ids.size ? "已找到 "+ids.size+" 条执行" : "未找到执行记录";
+  });
+  openPanel("执行日志 · " + short(box.id),read,earlier,output);
   closePanel = () => stop.abort();
   if (known) read.requestSubmit();
 }
@@ -469,7 +567,8 @@ function sandboxTable(boxes, empty = "暂无沙箱。选择「创建沙箱」开
     id.title = box.id;
     id.className = "sandbox-id";
     id.setAttribute("aria-label", "沙箱详情 · " + box.id);
-    const image = element("small", imageName(box.image), "image-name");
+    const env=Object.entries(ownerFor(box.profile)?.catalog||{}).find(([,ref])=>ref===box.image);
+    const image=element("small",box.desktop?"云电脑 · "+short(box.desktop.workspace_id):environmentNames[env?.[0]]||imageName(box.image),"image-name");
     image.title = box.image;
     const status = group("box-state", badge(box.state));
     if (box.reason && ["failed", "unknown"].includes(box.state)) {
@@ -478,12 +577,24 @@ function sandboxTable(boxes, empty = "暂无沙箱。选择「创建沙箱」开
       reason.title = box.reason;
       status.append(reason);
     }
-    return [group("box-name", id, image), element("code", box.profile), status,
+    const allocated=box.resources ? element("small",box.resources.cpu_millis/1000+" 核 · "+bytes(box.resources.memory_bytes)) : null;
+    return [group("box-name", id, image),group("box-name",runtimeName(box.profile),allocated),status,
       date(box.expires_at), sandboxActions(box)];
   });
   const list = table(["沙箱 / 镜像", "运行时", "状态", "到期时间", "快捷操作"], rows, empty);
   list.classList.add("sandbox-table");
   return list;
+}
+
+async function visibleSandboxes() {
+  const boxes=await collection("v1/sandboxes");
+  if (!boxes.some(box => box.profile==="local-firecracker" && box.cleanup!=="complete")) return boxes;
+  const items=await collection("v1/workspaces").catch(error=>{
+    if ([403,404].includes(error.status)) return [];
+    throw error;
+  });
+  const bySandbox=new Map(items.map(item=>[item.sandbox_id,item]));
+  return boxes.map(box=>bySandbox.has(box.id) ? {...box,desktop:bySandbox.get(box.id)} : box);
 }
 
 let overviewFilter = "active";
@@ -493,7 +604,7 @@ function recentSandboxes(boxes) {
   const choices = [
     ["active", "当前沙箱", live, "暂无活动沙箱。选择「创建沙箱」开始运行任务。"],
     ["running", "运行中", live.filter(box => box.state === "running"), "暂无运行中的沙箱。"],
-    ["attention", "需关注", boxes.filter(box => ["failed", "unknown"].includes(box.state)), "暂无失败或状态未知的沙箱。"]
+    ["attention", "需关注", live.filter(box => ["failed", "unknown"].includes(box.state)), "暂无失败或状态未知的沙箱。"]
   ];
   const list = group("sandbox-list");
   const filters = group("filters");
@@ -522,28 +633,37 @@ function recentSandboxes(boxes) {
   return group("box sandbox-section", group("section-title", filters, all), list);
 }
 
+let overviewPort="";
 async function overview() {
-  const member = accountScope();
-  const [boxes, resources, quota] = await Promise.all([
-    collection("v1/sandboxes"), request(scoped("v1/host-resources",member)), request(scoped("v1/quota",member))
+  const targets = health.instances || [];
+  const selected = targets.find(i => String(i.port) === overviewPort);
+  const sources = selected ? [selected] : targets.length ? targets : [null];
+  const [boxes, hosts, quota] = await Promise.all([
+    visibleSandboxes(),
+    Promise.all(sources.map(i => request(i ? scoped("v1/host-resources",i) : "v1/host-resources"))),
+    request(selected ? scoped("v1/quota",selected) : "v1/quota")
   ]);
-  const host = group("box host-resources",
-    element("h2", "API 主机资源"),
-    group("row", "逻辑 CPU", element("strong", resources.logical_cpus ?? "—")),
-    group("row", "可用内存", element("strong", bytes(resources.available_memory_bytes))),
-    group("row", "根分区可用空间", element("strong", bytes(resources.available_disk_bytes))));
+  const active = boxes.filter(b => !selected || selected.profiles.includes(b.profile));
   const capacity = quotaPanel(quota, {button, form, openPanel,
-    request:(path,opts) => request(scoped(path,member),opts), complete});
-  const timings = table(["运行时","操作","成功样本","P50","P95"], (resources.startup_samples || []).map(s =>
-    [s.profile,s.operation === "create" ? "创建" : "快照恢复",String(s.count),s.p50_ms+" ms",s.p95_ms+" ms"]),
+    request:(path,opts) => request(selected ? scoped(path,selected) : path,opts), complete});
+  const host = group("box host-resources",element("h2","主机可用资源"),
+    ...hosts.map((r,i) => group("row",element("strong",sources[i] ? memberLabel(sources[i]) : "本机"),
+      group("host-values",element("span",(r.logical_cpus ?? "—")+" 逻辑 CPU"),
+        element("span","内存 "+bytes(r.available_memory_bytes)),element("span","磁盘 "+bytes(r.available_disk_bytes))))));
+  const timings = table(["运行环境","操作","样本","P50","P95"], hosts.flatMap(r => r.startup_samples || []).map(s =>
+    [runtimeName(s.profile),s.operation === "create" ? "创建" : "快照恢复",String(s.count),s.p50_ms+" ms",s.p95_ms+" ms"]),
     "尚无已完成的启动样本。");
-  return [
-    recentSandboxes(boxes),
-    ...(member ? [group("section-title",element("h2","资源与配额"),scopePicker("查看服务"))] : []),
-    group("resources", capacity, host),
-    group("report-section", element("h2", "运行时"), runtimeTable()),
-    group("report-section", element("h2", "启动与恢复耗时"), timings)
-  ];
+  const result=[];
+  if (targets.length) {
+    const filter=select("查看范围",[["","全部服务"],...targets.map(i=>[String(i.port),memberLabel(i)])]);
+    filter.input.value=selected ? String(selected.port) : "";
+    filter.input.onchange=()=>{overviewPort=filter.input.value;refresh();};
+    result.push(group("scope-bar",filter.label,element("small","列表与配额按同一范围统计。配额显示申请量，实际可启动数量还受运行环境容量限制。")));
+  }
+  result.push(recentSandboxes(active),group("resources", capacity, host),
+    group("report-section", element("h2", "运行环境"), runtimeTable()),
+    group("report-section", element("h2", "启动与恢复耗时"), timings));
+  return result;
 }
 
 function runtimeTable() {
@@ -568,10 +688,11 @@ async function files(box, path = ".") {
   const uploadForm = form([upload], "上传", async () => {
     const file = upload.input.files[0];
     check(file && file.size <= 16 * 1024 ** 2, "文件不能超过 16 MiB。");
-    if (entries.some(e => e.path.split("/").pop() === file.name) && !confirm("覆盖同名文件？")) return;
+    if (entries.some(e => e.path.split("/").pop() === file.name) && !await confirmAction("覆盖同名文件 "+file.name+"？","覆盖文件")) return;
     await request(endpoint + "/files", {method:"PUT",body:{path:path === "." ? file.name : path + "/" + file.name,
       data_base64:base64(new Uint8Array(await file.arrayBuffer()))}});
     await files(box, path);
+    notice("已上传 "+file.name);
   });
   const actions = group("actions",element("code", path));
   if (path !== ".") actions.append(button("上一级", () => files(box, path.includes("/") ? path.slice(0,path.lastIndexOf("/")) : ".")));
@@ -590,24 +711,26 @@ async function files(box, path = ".") {
         link.href = url;
         link.download = name;
         link.click();
+        notice("已请求浏览器下载 "+name);
         setTimeout(() => URL.revokeObjectURL(url), 30000);
       }),button("删除", async () => {
-        if (confirm("删除 " + target + "？")) {
+        if (await confirmAction("删除文件 " + target + "？","删除文件")) {
           await remove(query);
           await files(box,path);
+          notice("已删除 "+name);
         }
       },"danger"));
     }
-    return [name,entry.kind,entry.size + " B",tools];
+    return [name,({file:"文件",directory:"目录"})[entry.kind]||entry.kind,entry.kind==="directory"?"—":entry.size + " B",tools];
   });
   openPanel("工作区文件 · " + short(box.id), actions,table(["名称","类型","大小","操作"],rows),uploadForm);
 }
 
-async function streamEvents(id, output, signal) {
+async function streamEvents(id, output, signal, read=request) {
   const decoder = new TextDecoder();
   let after = 0;
   for (let attempt = 0; attempt < 4; attempt++) {
-    const response = await request("v1/executions/" + uuid(id) + "/events?after=" + after, {stream:true,signal});
+    const response = await read("v1/executions/" + uuid(id) + "/events?after=" + after, {stream:true,signal});
     let buffer = "";
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     try {
@@ -643,64 +766,18 @@ async function streamEvents(id, output, signal) {
   throw new Error("输出流中断，尚未确认执行结果。执行 ID " + id);
 }
 
-async function terminal(box) {
-  const path = boxPath(box.id);
-  const output = element("pre", "", "terminal");
-  const line = field("命令", "");
-  const session = capable(box, "shell_sessions");
-  const stop = new AbortController();
-  let sid, sequence = 1, done = false, pending;
-  const submit = form([line], "执行", async () => {
-    const text = line.input.value;
-    if (!session) {
-      output.append("$ " + text + "\n");
-      const cmd = await post(path + "/commands", {argv:["/bin/sh","-c",text]});
-      check(cmd.sandbox_id === box.id, "执行记录与沙箱不匹配。");
-      sessionExecutions.set(uuid(cmd.id),box.id);
-      line.input.value = "";
-      await streamEvents(cmd.id, output, stop.signal);
-    } else {
-      check(sid && !done, "当前会话已结束。");
-      check(pending == null || pending === text, "上一条输入的送达状态尚未确认，请先重试原输入。");
-      pending = text;
-      const endpoint = "v1/sessions/" + sid + "/controls";
-      const action = {kind:"write", data_base64:base64(new TextEncoder().encode(text + "\n"))};
-      const receipt = await post(endpoint,{sequence, action});
-      const settled = await until(async () => {
-        const result = receipt.state === "pending" ? await request(endpoint + "/" + sequence) : receipt;
-        check(result.execution_id === sid && result.sequence === sequence, "返回结果与本次命令不符，请在执行日志中核对命令状态。");
-        return result.state === "pending" ? null : result;
-      });
-      check(settled.state === "applied", "命令送达状态为 " + settled.state + "。请检查会话。");
-      sequence++;
-      pending = null;
-      line.input.value = "";
-    }
-    line.input.focus();
-  });
-  openPanel("在线终端 · " + short(box.id),element("small",session ? "持久 Shell 会话，关闭窗口将请求结束会话。" :
-    "当前运行时按行启动独立命令。"), output, submit);
-  closePanel = async () => {
-    stop.abort();
-    if (sid && !done) await post("v1/sessions/" + sid + "/cancel");
-  };
-  if (!session) return;
-  line.input.disabled = true;
-  const spec = {command:{argv:["/bin/sh"],timeout_seconds:600,env:{TERM:"dumb"}}};
-  if (capable(box,"pty")) spec.terminal = {rows:30,columns:100};
-  const result = await post(path + "/sessions", spec);
-  check(result.execution.sandbox_id === box.id, "会话与沙箱不匹配。");
-  sid = uuid(result.execution.id);
-  sessionExecutions.set(sid,box.id);
-  if (stop.signal.aborted) return post("v1/sessions/" + sid + "/cancel");
-  line.input.disabled = false;
-  line.input.focus();
-  streamEvents(sid,output,stop.signal).then(() => {
-    done = true;
-    line.input.disabled = true;
-  }).catch(error => {
-    if (!stop.signal.aborted) notice(error.message, true);
-  });
+async function terminal(box,recipe) {
+  const login=lifetime.signal;
+  const {openTerminal} = await import("./terminal.js");
+  login.throwIfAborted();
+  const target = ownerFor(box.profile);
+  const api = (path,options) => request(scoped(path,target),options);
+  const send = (path,data,replay=key()) => api(path,{method:"POST",body:data,key:replay});
+  const environment=recipe || Object.entries(target?.catalog||{}).find(([,image])=>image===box.image)?.[0];
+  await openTerminal(box,{recipe:environment,button,openPanel,streamEvents:(...args)=>streamEvents(...args,api),
+    post:send,request:api,until,capable,notice,login,
+    encode:base64,remember:(id,sandbox) => sessionExecutions.set(id,sandbox),
+    onClose:action => { closePanel = action; }});
 }
 
 function newDesktop() {
@@ -720,33 +797,75 @@ function newDesktop() {
     if (+idle.input.value) metadata["desktop.idle_seconds"] = idle.input.value;
     if (+retention.input.value) metadata["desktop.retention_seconds"] = retention.input.value;
     const result = await provision(send, {keyName:pending, size:size.input.value, metadata,
-      remember: id => { info.textContent = "工作区 " + id; }, progress: message => { info.textContent = message; }});
+      remember:id => {
+        sessionStorage.setItem(pending+".sandbox",id);
+        info.textContent = "工作区 " + short(id);
+      },progress:message => {
+        info.textContent=message;
+        notice(message,false,true);
+      }});
+    sessionStorage.removeItem(pending+".sandbox");
+    overviewPort = "";
     if (location.hash !== "#workspaces") location.hash = "workspaces";
-    await complete("工作区已创建 · " + result.workspace_id);
+    await complete("云电脑 "+short(result.workspace_id)+" 已就绪，可点击「连接」进入桌面");
   }));
 }
 
 async function desktopAction(before, action) {
   const id = uuid(before.workspace_id);
   const path = "v1/workspaces/" + id + "/desktop/" + before.generation;
-  if (action === "discard" && !confirm("永久删除工作区 " + id + " 的休眠快照？")) return;
+  if (action === "discard" && !await confirmAction("永久删除工作区 " + short(id) + " 的休眠快照？","删除快照")) return;
   if (action === "connect") {
+    const current=await state(request,id);
+    if (current.phase!=="active" || current.generation!==before.generation || current.sandbox_id!==before.sandbox_id) {
+      await refresh();
+      throw new Error("云电脑 "+short(id)+" 的状态已更新，请按最新状态操作。");
+    }
     const binding = await request("v1/workspaces/" + id + "/desktop");
     check(binding.sandbox_id === before.sandbox_id && binding.generation === before.generation &&
       binding.transport === "novnc", "桌面已变化，请刷新后连接。");
     const {ticket} = await post(path + "/tickets");
     check(/^[0-9a-f]{64}$/.test(ticket) && ticket !== token, "无效的连接票据。");
     const link = element("a","打开桌面");
-    link.href = new URL(path + "/viewer#ticket=" + ticket,root).href;
+    const reply = crypto.randomUUID();
+    const back = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("goldenhoop-login-"+reply) : null;
+    const session = lifetime.signal;
+    if (back) {
+      let busy=false;
+      back.onmessage=async ({data}) => {
+        if (data!=="reconnect" || busy || session.aborted) return;
+        busy=true;
+        try {
+          const fresh = await post(path+"/tickets");
+          session.throwIfAborted();
+          if (/^[0-9a-f]{64}$/.test(fresh.ticket) && fresh.ticket!==token) back.postMessage(fresh.ticket);
+        } catch (error) {
+          // A stale viewer belongs to this desktop, not the current console page.
+          if (!session.aborted) back.postMessage(error.status===409 || error.status===404 ? "inactive" : "retry");
+        }
+        finally {busy=false;}
+      };
+      const close=()=>back.close();
+      session.addEventListener("abort",close,{once:true});
+      setTimeout(close,20*60*1000);
+    }
+    link.href = new URL(path + "/viewer#ticket=" + ticket + (back?"&reply="+reply:""),root).href;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
     link.onclick = () => setTimeout(() => dialog.close(), 0);
-    openPanel("接管桌面",link,element("small","连接票据在 60 秒内有效，仅可使用一次。"));
+    const popup=window.open("about:blank","_blank");
+    if (popup) {
+      popup.opener=null;
+      popup.location.replace(link.href);
+      notice("已在新窗口打开云电脑 "+short(id));
+    } else {
+      openPanel("连接云电脑",link,element("small","浏览器拦截了新窗口，请在 60 秒内点上方链接。"));
+    }
     return;
   }
   await post(path + "/" + action);
   const progress = {hibernate:"正在保存内存和磁盘",resume:"正在校验快照并恢复云电脑",discard:"正在回收快照"};
-  notice(progress[action] + "。工作区 " + short(id) + " 的操作可能需要几分钟。");
+  notice(progress[action] + " · " + short(id) + "，可能需要几分钟。",false,true);
   const goal = {hibernate:"hibernated",resume:"active",discard:"discarded"}[action];
   const result = await until(async () => {
     const item = await state(request,id);
@@ -831,32 +950,50 @@ async function desktops() {
   if (!items.length && byId("create").hidden) return [desktopHelp()];
   const controls = {active:[["连接","connect"],["休眠","hibernate"]],
     hibernated:[["恢复","resume"],["删除快照","discard"]]};
-  const list = rows => table(["工作区","沙箱","代次","状态","操作"],rows.map(d => [
-    identifier(d.workspace_id),identifier(d.sandbox_id),"第 "+d.generation+" 代",badge(d.phase),
-    group("actions",...(controls[d.phase] || []).map(([name,action]) =>
-      button(name,() => desktopAction(d,action),action === "discard" ? "danger" : action === "connect" ? "terminal-action" : "")),
-      copyButton("复制 ID",d.workspace_id),button("任务时间轴",() => timeline(d.sandbox_id)),detail("详情",d))
-  ]),"还没有云电脑。点右上角的「创建云电脑」，选择分辨率和空闲休眠时间。");
+  const boxes=byId("create").hidden ? [] : (await collection("v1/sandboxes")).filter(b=>b.profile==="local-firecracker");
+  const lookup=new Map(boxes.map(b=>[b.id,b]));
+  const list = rows => table(["云电脑","状态","沙箱","到期时间","操作"],rows.map(d => {
+    const box=lookup.get(d.sandbox_id);
+    const tools=group("actions",copyButton("复制工作区 ID",d.workspace_id),button("任务时间轴",()=>timeline(d.sandbox_id)),detail("详情",d));
+    const actions=group("actions");
+    for (const [name,action] of controls[d.phase]||[]) {
+      const primary=action==="connect" || action==="resume";
+      (action==="discard"?tools:actions).append(button(name,()=>desktopAction(d,action),
+        action==="discard"?"danger":primary?"terminal-action":""));
+    }
+    if (box && d.phase==="active" && box.cleanup!=="complete") {
+      tools.append(button("终止",()=>changeBox(box,"terminate"),"danger"));
+    }
+    actions.append(button("更多",()=>openPanel("云电脑 · "+short(d.workspace_id),tools)));
+    return [group("box-name",identifier(d.workspace_id),element("small","第 "+d.generation+" 代")),
+      badge(d.phase==="active"?"running":d.phase==="unavailable" && box?.cleanup==="complete"?"complete":d.phase),
+      identifier(d.sandbox_id),d.phase==="active"&&box?date(box.expires_at):"—",actions];
+  }),"还没有云电脑。点击右上角的「创建云电脑」开始使用。");
   const current = items.filter(d => !["discarded","unavailable"].includes(d.phase));
   const archived = items.filter(d => ["discarded","unavailable"].includes(d.phase));
   const nodes = [];
   if (byId("create").hidden) nodes.push(desktopHelp());
   else {
     const assigned = new Set(items.map(d => d.sandbox_id));
-    const native = (await collection("v1/sandboxes")).filter(b => b.profile==="local-firecracker" &&
-      b.cleanup!=="complete" && !assigned.has(b.id));
+    const native=boxes.filter(b=>b.cleanup!=="complete" && !assigned.has(b.id));
+    const pending="goldenhoop.console.create."+health.installation_id;
+    const starting=sessionStorage.getItem(pending) && sessionStorage.getItem(pending+".sandbox");
     if (native.length) {
-      const details = group("box",element("h2","有 "+native.length+" 个沙箱正在占用桌面主机资源"),
-        element("p","已启动的命令沙箱与云电脑共享容量。可以等待到期，或确认任务完成后在「沙箱」里终止。"));
-      for (const box of native) details.append(group("row",element("code",short(box.id)),
-        element("span","到期时间 "+date(box.expires_at)),button("查看沙箱",() => {
-          sandboxFilter = {query:box.id,state:"current",profile:box.profile};
-          location.hash="sandboxes";
-        })));
-      nodes.push(details);
+      const occupied=group("catalog-section",element("h2","正在使用桌面主机的沙箱"),
+        element("small","以下沙箱与云电脑共用容量。命令沙箱没有图形桌面。"),
+        table(["沙箱","用途","状态","分配资源","到期时间","操作"],native.map(box=>[
+          identifier(box.id),box.id===starting?"云电脑":"命令沙箱",
+          box.id===starting && box.state==="running" ? element("span","正在准备桌面","badge waiting") : badge(box.state),
+          box.resources ? box.resources.cpu_millis/1000+" 核 · "+bytes(box.resources.memory_bytes):"—",
+          date(box.expires_at),button("查看沙箱",()=>{
+            sandboxFilter = {query:box.id,state:"current",profile:box.profile};
+            location.hash="sandboxes";
+          })
+        ])));
+      nodes.push(occupied);
     }
   }
-  if (current.length || !byId("create").hidden) nodes.push(list(current));
+  if (current.length || !byId("create").hidden) nodes.unshift(list(current));
   if (archived.length) {
     const history = element("details","","workspace-history");
     history.append(element("summary","已回收或暂不可用 · " + archived.length),list(archived));
@@ -905,12 +1042,167 @@ async function snapshots() {
     if (s.state === "ready" && s.kind === "rootfs") actions.append(button("克隆沙箱",() => clone(s)),
       button("并行分叉",() => branches(s)));
     if (s.state === "ready") actions.append(button("删除",async () => {
-      if (!confirm("删除快照 " + s.id + "？")) return;
+      if (!await confirmAction("删除快照 " + short(s.id) + "？","删除快照")) return;
       await operation(await remove("v1/snapshots/" + uuid(s.id)));
       await complete("快照已回收");
     },"danger"));
-    return [identifier(s.id),identifier(s.source_sandbox_id),s.kind,badge(s.state),actions];
+    return [identifier(s.id),identifier(s.source_sandbox_id),({rootfs:"根磁盘",memory:"休眠快照"})[s.kind]||s.kind,badge(s.state),actions];
   }))];
+}
+
+const environmentNames = {
+  python:"Python", nodejs:"Node.js", rust:"Rust", browser:"浏览器自动化",
+  office:"办公文档", "ai-coding":"AI 编程", "data-analysis":"数据分析", vscode:"VS Code"
+};
+const starterCommands = {
+  python:"python3 --version && uv --version",nodejs:"node -v && pnpm -v",
+  rust:"rustc --version && cargo --version",browser:"chromium --version",
+  office:"libreoffice -env:UserInstallation=file:///tmp/lo-profile --headless --convert-to pdf 文档.docx","ai-coding":"git --version && gcc --version",
+  "data-analysis":'python3 -c "import pandas, numpy; print(pandas.__version__)"',
+  vscode:"code-server --version"
+};
+let catalogQuery="";
+const launching = new Set();
+
+// Retain the idempotency key while delivery is ambiguous. Only the same
+// identity, recipe and immutable image may reuse it after a reload.
+async function startEnvironment(name, image, runtime, control) {
+  const session=lifetime.signal;
+  const title=environmentNames[name];
+  const owner=ownerFor(runtime.id);
+  const scope=owner?.installation_id || health.installation_id;
+  const pending="goldenhoop.console.recipe."+scope+"."+name+"."+image;
+  if (launching.has(pending)) return notice(title+" 正在启动，可在「沙箱」查看进度。");
+  check(runtime.id==="local-gvisor" && runtime.availability==="available" &&
+    (!owner || owner.catalog?.[name]===image),"当前服务未准备此开发环境，请刷新核对。");
+  const max=runtime.max_resources;
+  const payload={profile:runtime.id,image,ttl_seconds:Math.min(1200,runtime.max_ttl_seconds),
+    resources:{cpu_millis:Math.min(1000,max.cpu_millis),memory_bytes:Math.min(1073741824,max.memory_bytes),
+      pids:Math.min(256,max.pids)}};
+  const replay=sessionStorage.getItem(pending)||key();
+  const clear=()=>{ if (sessionStorage.getItem(pending)===replay) sessionStorage.removeItem(pending); };
+  sessionStorage.setItem(pending,replay);
+  launching.add(pending);
+  control.textContent="正在启动";
+  const view=activeView;
+  try {
+    notice("正在创建 "+title+" 沙箱…",false,true);
+    const result=await post(scoped("v1/sandboxes",owner),payload,replay);
+    session.throwIfAborted();
+    const id=uuid(result.sandbox.id);
+    check(result.operation.resource_id===id && result.sandbox.image===image &&
+      result.sandbox.profile===runtime.id,"服务返回的开发环境不匹配。");
+    notice("正在启动 "+title+" · "+short(id)+"，就绪后自动打开终端",false,true);
+    try {await operation(result.operation);}
+    catch (error) {
+      session.throwIfAborted();
+      const last=await request(scoped(boxPath(id),owner));
+      if (last.id===id && last.cleanup==="complete") {
+        clear();
+        throw new Error(title+" 启动失败，已回收资源。"+(last.reason || userMessage(error)));
+      }
+      throw error;
+    }
+    session.throwIfAborted();
+    const box=await request(scoped(boxPath(id),owner));
+    session.throwIfAborted();
+    check(box.id===id && box.image===image && box.profile===runtime.id,"沙箱身份已变化，已停止连接。");
+    if (box.cleanup==="complete") clear();
+    check(box.state==="running","沙箱 "+short(id)+" 当前"+(labels[box.state]||"不可用")+"。请查看沙箱列表。");
+    clear();
+    sandboxFilter={query:"",state:"current",profile:""};
+    overviewPort="";
+    overviewFilter="active";
+    notice(title+" 已就绪 · "+short(id)+"，可在「沙箱」中管理");
+    if (view===activeView && !dialog.open) {
+      await terminal(box,name);
+    }
+  } finally {
+    launching.delete(pending);
+    control.textContent=owner?"一键启动":"启动本地镜像";
+  }
+}
+
+function environmentCatalog(sources, available) {
+  const local=available.find(p=>p.id==="local-gvisor");
+  const prepared=ownerFor("local-gvisor")?.catalog || {};
+  const developerImages=new Set(Object.values(prepared));
+  const choices=available.flatMap(p=>imageChoices(p,sources)
+    .filter(row=>p.id!=="local-gvisor" || !developerImages.has(row.value))
+    .map(row=>({...row,profile:p.id})));
+  const search=field("搜索镜像与模板",catalogQuery,"search",{required:false,placeholder:"搜索名称、工具、运行环境或镜像摘要"});
+  const images=group("box image-list"), recipes=group("recipe-grid");
+  const count=element("small");
+  count.setAttribute("role","status");
+  const reset=button("清空",()=>{search.input.value="";render();search.input.focus();});
+  const ready=catalog.filter(([name])=>local && prepared[name]).length;
+  const subtitle=ready ? "一键创建沙箱并打开终端。默认 "+Math.min(1000,local.max_resources.cpu_millis)/1000+" 核、"+
+    bytes(Math.min(1073741824,local.max_resources.memory_bytes))+" 内存，有效期 "+Math.min(1200,local.max_ttl_seconds)/60+" 分钟。" :
+    local?"使用本机 gVisor 运行开发环境。首次使用前需由管理员准备镜像。" :
+    "当前没有可用的本机 gVisor 服务。下列模板仅供查看，可在安装向导中接入开发环境。";
+  const intro=group("section-title",element("h2","开发环境"),element("small",ready+" / "+catalog.length+" 已准备"));
+  function imageDetails(title,ref,description,...extra) {
+    openPanel(title,element("small",description),group("reference-block",element("strong","完整镜像引用"),
+      element("code",ref),copyButton("复制引用",ref)),...extra);
+  }
+  function render() {
+    catalogQuery=search.input.value;
+    const q=catalogQuery.trim().toLowerCase();
+    const matches=(...values)=>values.join(" ").toLowerCase().includes(q);
+    const found=choices.filter(item=>matches(item.value,item.label,item.profile,runtimeName(item.profile),
+      item.profile==="local-firecracker"?"云电脑 XFCE 桌面":"沙箱"));
+    const options=catalog.filter(([name,description])=>matches(name,environmentNames[name],description,prepared[name]));
+    reset.hidden=!q;
+    count.textContent=found.length+" 个镜像 · "+options.length+" 个开发环境";
+    images.replaceChildren(...found.map(({value,profile:id,label,note})=>{
+      const desktop=id==="local-firecracker" && value===sources.desktop?.image && profile(id)?.capabilities.includes("memory_snapshot");
+      const title=desktop?"云电脑 · XFCE":imageName(value).split(" · ")[0];
+      const origin=label.split("  ·  ").at(-1);
+      const detail=button("详情",()=>imageDetails(title,value,note));
+      detail.setAttribute("aria-label",title+" 镜像详情");
+      const target=desktop?button("创建云电脑",newDesktop,"primary"):
+        button("创建沙箱",()=>createSandbox({profile:id,image:value}),"primary");
+      const digest=value.match(/sha256:([a-f0-9]{12})/);
+      return group("image-row",group("image-title",element("h3",title),
+        group("actions",element("small",runtimeName(id)),digest?element("code",digest[1]):null)),
+        element("span",origin,"badge "+(origin==="曾使用"?"":"good")),group("actions",detail,target));
+    }));
+    if (!found.length) images.append(group("empty",q?"没有匹配的镜像。":"暂无可选择的镜像。"));
+    recipes.replaceChildren(...options.map(([name,description])=>{
+      const ref=prepared[name];
+      const title=environmentNames[name];
+      const command="goldenhoop catalog build "+name;
+      const info=button("详情",()=>{
+        if (ref && local) return imageDetails(title,ref,"本机 gVisor · "+description,
+          group("reference-block",element("strong","进入终端后可以试试"),element("code",starterCommands[name]),
+          copyButton("复制示例",starterCommands[name])),button("自定义资源",()=>createSandbox({profile:local.id,image:ref})));
+        openPanel(title,element("p",description),element("p",local?
+          "此服务尚未登记这套环境。管理员可以在安装向导中批量准备镜像。":
+          "需要本机 Docker 和 gVisor。管理员可在安装向导中安装普通沙箱，再接入统一控制台。"),
+          group("reference-block",element("strong","管理员也可在执行主机单独构建"),element("code",command),
+            copyButton("复制构建命令",command)));
+      });
+      info.setAttribute("aria-label",title+" 环境详情");
+      let start;
+      if (local && ref) {
+        start=button("一键启动",()=>startEnvironment(name,ref,local,start),"terminal-action");
+        start.setAttribute("aria-label","一键启动 "+title);
+      } else if (local && !health.instances) {
+        start=button("启动本地镜像",()=>startEnvironment(name,"goldenhoop-env/"+name+":1",local,start));
+      }
+      const card=group("box recipe-card",group("section-title",element("h3",title),
+        element("span",ref&&local?"已准备":local?"未登记":"未接入","badge "+(ref&&local?"good":""))),
+        element("small",description),group("actions",info,start));
+      card.dataset.recipe=name;
+      return card;
+    }));
+    if (!options.length) recipes.append(group("box empty","没有匹配的开发环境。"));
+  }
+  search.input.oninput=render;
+  render();
+  return [group("image-search",search.label,reset,count),
+    group("catalog-section",element("h2","运行镜像"),images),
+    group("catalog-section",intro,element("small",subtitle),recipes)];
 }
 
 async function templates() {
@@ -939,7 +1231,7 @@ async function templates() {
         await complete("模板版本已发布 · " + release.version.id);
       }));
     }),button("停用模板",async () => {
-      if (!confirm("停用模板 " + t.name + "？停用后将无法用它创建新沙箱。")) return;
+      if (!await confirmAction("停用后将无法用 "+t.name+" 创建新沙箱。","停用模板")) return;
       await operation(await remove(path));
       await complete("模板已停用");
     },"danger"));
@@ -956,31 +1248,11 @@ async function templates() {
   });
   const sources = await imageSources();
   const available = profiles.filter(p => p.availability === "available");
-  const choices = available.flatMap(p => imageChoices(p,sources).map(row => ({...row,profile:p.id})));
-  const result = [
-    group("section-title",element("h2","可选镜像"),available.length ? button("创建沙箱",() => createSandbox(),"primary") : null),
-    table(["镜像","运行环境","完整引用","操作"],choices.map(({value,profile:id,label}) => [
-      label,runtimeName(id),group("image-ref",element("code",value),copyButton("复制",value)),
-      button("使用镜像",() => createSandbox({profile:id,image:value}))
-    ]),"没有匹配当前运行环境的镜像记录。请先在执行主机准备镜像。")
-  ];
-  if (available.some(p => p.id === "local-gvisor")) {
-    const instructions = element("details","","box catalog");
-    instructions.append(element("summary","准备本机开发环境"),
-      element("p","先在执行主机运行构建命令。只有已准备的镜像才能创建沙箱。"),
-      table(["模板","环境","准备方式","操作"],catalog.map(([name,description]) => {
-        const command = "goldenhoop catalog build " + name;
-        return [name,description,element("code",command),group("actions",
-          copyButton("复制命令",command),button("已构建，使用",() =>
-            createSandbox({profile:"local-gvisor",image:"goldenhoop-env/"+name+":1"})))];
-      })));
-    result.push(instructions);
+  const result=environmentCatalog(sources,available);
+  if (items.length || available.some(p=>p.capabilities.includes("rootfs_snapshot"))) {
+    result.push(group("section-title",element("h2","我的模板"),start),
+      table(["模板","当前版本","状态","操作"],rows,"暂无模板。可用就绪的根文件系统快照发布模板版本。"));
   }
-  if (sources.desktop && profile("local-firecracker")?.capabilities.includes("memory_snapshot")) {
-    result.push(group("box row",element("strong","云电脑 · XFCE 桌面"),button("前往云电脑",() => {location.hash="workspaces";})));
-  }
-  result.push(group("section-title",element("h2","我的模板"),start),
-    table(["模板","当前版本","状态","操作"],rows,"暂无模板。可用就绪的根文件系统快照发布模板版本。"));
   return result;
 }
 
@@ -1088,7 +1360,7 @@ async function cluster() {
     }
     if (!pool.retired_at) {
       actions.append(button("停用预热池",async () => {
-        if (confirm("停止补充该池并回收空闲实例？")) {
+        if (await confirmAction("停止补充该池并回收空闲实例？","停用预热池")) {
           await remove(path);
           await complete("已停止补充沙箱。请刷新查看空闲沙箱的清理进度。");
         }
@@ -1148,7 +1420,7 @@ async function keys() {
   const create = form([grant,target,hours],"签发密钥", async () => {
     const scope = target.value();
     const resources = scope === "all" && target.input.value === "all" ? "all" : {sandboxes:[uuid(scope)]};
-    if (resources === "all" && !confirm("确认对整个实例授权？该权限将覆盖所有沙箱。")) return;
+    if (resources === "all" && !await confirmAction("该权限将覆盖当前和将来创建的所有沙箱。","授权整个实例")) return;
     const expires_at = new Date(Date.now() + hours.value() * 3600000).toISOString();
     const issued = await request(scoped("v1/api-keys",member),{method:"POST",body:{
       permissions:grant.input.value.split(","),resources,expires_at}});
@@ -1168,7 +1440,7 @@ async function keys() {
     check(data.id === keyId,"密钥记录与所选 ID 不一致。");
     const actions = group("actions",copyButton("复制 ID",keyId));
     if (!data.revoked_at) actions.append(button("撤销密钥",async () => {
-      if (confirm("撤销 " + data.id + "？使用它的连接将失去访问权限。")) {
+      if (await confirmAction("使用密钥 "+short(data.id)+" 的连接将失去访问权限。","撤销密钥")) {
         const record = await remove(path);
         session.throwIfAborted();
         check(record.revoked_at, "服务尚未确认撤销。");
@@ -1179,7 +1451,7 @@ async function keys() {
     openPanel("密钥权限",element("pre",JSON.stringify(data,null,2)),actions);
   });
   return [...(member ? [group("section-title",scopePicker("管理哪套服务的密钥"),element("small","新密钥只授权所选服务。"))] : []),
-    group("box",element("h2","签发访问密钥"),create), group("box",element("h2","查询与撤销"),inspect)];
+    group("settings-group",group("box",element("h2","签发访问密钥"),create),group("box",element("h2","查询与撤销"),inspect))];
 }
 
 async function audit() {
@@ -1210,20 +1482,27 @@ function settings() {
   seconds.input.onchange = () => {
     intervalSeconds = Number(seconds.input.value);
     schedule();
+    notice(intervalSeconds?"已设置每 "+intervalSeconds+" 秒刷新":"已关闭自动刷新");
   };
-  return [group("box",element("h2","当前连接"),
-    ...[["API",root.href],["安装 ID",health.installation_id],["服务版本",health.version],
-      ["Worker",health.worker_ready ? "就绪" : "等待注册"]].map(([label,value]) => group("row",label,element("code",value)))),
-    group("box",element("h2","本次会话"),seconds.label),
-    group("box",element("h2","MCP 客户端"),
-      element("small","在客户端设置 GOLDENHOOP_API_TOKEN。可在 API 密钥中限定权限和有效期。"),
-      element("pre",JSON.stringify({mcpServers:{goldenhoop:{command:"goldenhoop",args:["--endpoint",root.href,"mcp"]}}},null,2)),
-      element("code","goldenhoop mcp --check  ·  goldenhoop mcp --clients"))];
+  const config=JSON.stringify({mcpServers:{goldenhoop:{command:"goldenhoop",args:["--endpoint",root.href,"mcp"]}}},null,2);
+  const info=group("box",element("h2","当前连接"),group("row","服务地址",element("code",root.href)),
+    group("row","服务版本",element("code",health.version)),group("row","执行服务",badge(health.worker_ready?"ready":"pending")),
+    group("actions",copyButton("复制地址",root.href),copyButton("复制安装 ID",health.installation_id)));
+  const prefs=group("box",element("h2","本次会话"),seconds.label,
+    element("small","仅刷新运行概览、云电脑和集群页。打开弹窗或切到其他标签页时会暂停。"));
+  const client=group("box",group("section-title",element("h2","MCP 客户端"),copyButton("复制配置",config)),
+    element("p","客户端通过 GOLDENHOOP_API_TOKEN 登录。配置文件不含令牌。"),element("pre",config));
+  const result=[group("settings-group",info,prefs)];
+  if (health.instances) result.push(table(["已接入服务","执行服务","运行环境","操作"],
+    health.instances.map(i=>[memberLabel(i),badge(!i.online?"unavailable":i.worker_ready?"ready":"pending"),
+      i.profiles.filter(id=>profile(id)?.availability==="available").map(runtimeName).join("，")||"—",
+      copyButton("复制安装 ID",i.installation_id)])));
+  return [...result,client];
 }
 
 let sandboxFilter = {query:"",state:"current",profile:""};
 async function sandboxes() {
-  const boxes = await collection("v1/sandboxes");
+  const boxes = await visibleSandboxes();
   const search = field("搜索",sandboxFilter.query,"search",{required:false,placeholder:"沙箱 ID、镜像或运行环境"});
   const status = select("状态",[["current","当前沙箱"],["running","运行中"],["attention","需关注"],["past","已回收"],["all","全部记录"]]);
   status.input.value = sandboxFilter.state;
@@ -1251,6 +1530,7 @@ async function sandboxes() {
     search.input.value = runtime.input.value = "";
     status.input.value = "all";
     draw();
+    notice("已清空筛选条件");
   });
   search.input.oninput = status.input.onchange = runtime.input.onchange = draw;
   draw();
@@ -1285,9 +1565,9 @@ async function refresh() {
   const create = byId("create");
   create.textContent = name === "workspaces" ? "＋ 创建云电脑" : "＋ 创建沙箱";
   create.onclick = () => perform(create,() => name === "workspaces" ? newDesktop() : createSandbox());
-  create.hidden = !["overview","sandboxes"].includes(name);
+  create.hidden = true;
   content.setAttribute("aria-busy","true");
-  notice("");
+  byId("notice").textContent="";
   try {
     const [identity, runtimes] = await Promise.all([request("healthz"),request("v1/profiles").catch(error => {
       if (error.status === 503) return [];
@@ -1298,6 +1578,7 @@ async function refresh() {
     health = identity;
     profiles = runtimes;
     updateSwitch();
+    create.hidden = !["overview","sandboxes"].includes(name) || !runtimes.some(p => p.availability==="available");
     if (name === "workspaces" && health.worker_ready) {
       const vm = profile("local-firecracker");
       if (vm?.availability === "available" && vm.capabilities.includes("memory_snapshot")) {
@@ -1315,11 +1596,15 @@ async function refresh() {
     byId("identity").textContent = placement + " · " + location.host + " · " + (health.worker_ready ? "已连接" : "等待执行服务");
     byId("identity").classList.toggle("online", health.worker_ready);
     const nodes = await views[name]();
-    if (view === activeView) content.replaceChildren(...nodes);
+    if (view === activeView) {
+      content.replaceChildren(...nodes);
+      return true;
+    }
   } catch (error) {
     if (view === activeView) {
       content.replaceChildren();
-      notice(error.message,true);
+      byId("notice").textContent=userMessage(error);
+      byId("notice").classList.add("error");
     }
   } finally {
     if (view === activeView) {
@@ -1333,8 +1618,12 @@ function disconnect() {
   if (dialog.open) dialog.close();
   sessionExecutions.clear();
   sessionKeys.clear();
+  catalogQuery="";
+  launching.clear();
   managedPort = "";
+  overviewPort = "";
   lifetime.abort();
+  notice("");
   lifetime = new AbortController();
   activeView++;
   clearTimeout(timer);
@@ -1357,6 +1646,8 @@ byId("authenticate").onsubmit = async event => {
   event.preventDefault();
   const submit = event.currentTarget.querySelector("button");
   submit.disabled = true;
+  submit.setAttribute("aria-busy","true");
+  submit.textContent="正在连接…";
   token = byId("secret").value.trim();
   byId("secret").value = "";
   try {
@@ -1368,8 +1659,8 @@ byId("authenticate").onsubmit = async event => {
     await refresh();
   } catch (error) {
     disconnect();
-    byId("loginError").textContent = error.message;
-  } finally { submit.disabled = false; }
+    byId("loginError").textContent = error.status===401?"令牌不匹配，请核对当前登录入口和令牌。":userMessage(error);
+  } finally { submit.disabled = false;submit.removeAttribute("aria-busy");submit.textContent="连接控制台"; }
 };
 byId("endpoint").textContent = root.href;
 byId("authenticate").querySelector("button").disabled = false;
@@ -1388,13 +1679,17 @@ if (gateway.length) {
 }
 byId("close").onclick = () => dialog.close();
 dialog.onclose = () => {
+  if (dialog.open) return;
+  document.body.append(activity);
   body.replaceChildren();
   const cleanup = closePanel;
   closePanel = undefined;
   if (cleanup) Promise.resolve(cleanup()).catch(error => { if (token) notice(error.message, true); });
 };
 byId("logout").onclick = disconnect;
-byId("refresh").onclick = refresh;
+byId("refresh").onclick = event => perform(event.currentTarget,async ()=>{
+  if (await refresh()) notice(byId("heading").textContent+"已刷新");
+});
 window.addEventListener("hashchange", () => {
   if (dialog.open) dialog.close();
   refresh();

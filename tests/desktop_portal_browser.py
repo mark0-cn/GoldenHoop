@@ -18,7 +18,7 @@ def console_states(browser, assets, server_url, token):
     from urllib.parse import urlsplit
 
     page = browser.new_page()
-    files = {"": "console.html", "app.js": "console.js", "app.css": "console.css",
+    files = {"": "console.html", "app.js": "console.js", "app.css": "console.css", "xterm.css":"vendor/xterm/xterm.css",
              "ui.js": "console_ui.js", "evaluation.js": "console_evaluation.js",
              "quota.js": "console_quota.js", "choices.js": "console_choices.js",
              "provision.js": "desktop_provision.js"}
@@ -26,10 +26,19 @@ def console_states(browser, assets, server_url, token):
     requests = []
     native = {"id": "local-firecracker", "availability": "available", "capabilities": ["memory_snapshot"]}
     instance = str(uuid4())
+    selecting = False
+    box_id, op = str(uuid4()), str(uuid4())
+    digest = "sha256:"+"b"*64
+    submissions = []
 
     def reply(route):
         req = route.request
         url = urlsplit(req.url)
+        if selecting and url.path=="/i/17891/v1/sandboxes" and req.method=="POST":
+            assert req.headers.get("authorization") == "Bearer " + token
+            submissions.append(req.post_data_json)
+            return route.fulfill(json={"sandbox":dict(req.post_data_json,id=box_id),
+                                       "operation":{"id":op,"resource_id":box_id}})
         if not req.url.startswith(server_url) or req.method != "GET":
             unexpected.append((url.path, req.method))
             return route.abort()
@@ -42,9 +51,23 @@ def console_states(browser, assets, server_url, token):
         assert req.headers.get("authorization") == "Bearer " + token
         requests.append(url.path)
         if url.path == "/healthz":
-            return route.fulfill(json={"version":"test", "installation_id":instance, "worker_ready":ready})
+            info={"version":"test", "installation_id":instance, "worker_ready":ready}
+            if selecting:
+                info["instances"]=[{"kind":"sandbox","port":17891,"installation_id":instance,
+                                    "profiles":["local-gvisor"],"catalog":{"python":digest}}]
+            return route.fulfill(json=info)
         if url.path == "/v1/profiles":
             return route.fulfill(json=profiles)
+        if selecting:
+            if url.path == "/v1/templates":
+                return route.fulfill(json={"items":[]})
+            if url.path == "/v1/operations/"+op:
+                return route.fulfill(json={"id":op,"resource_id":box_id,"state":"failed"})
+            if url.path == "/i/17891/v1/sandboxes/"+box_id:
+                return route.fulfill(json={"id":box_id,"state":"failed","cleanup":"complete"})
+            if url.path == "/v1/sandboxes":
+                return route.fulfill(json={"items":[dict(id=box_id, image="sha256:"+"c"*64,
+                    profile="local-gvisor",state="running",cleanup="pending")]})
         if url.path in ("/v1/workspaces", "/v1/sandboxes"):
             return route.fulfill(json={"items":[]})
         if url.path == "/desktop/defaults.json":
@@ -71,6 +94,35 @@ def console_states(browser, assets, server_url, token):
             assert token not in page.locator("body").inner_text()
             assert not unexpected
             page.locator("#logout").click()
+
+        selecting = True
+        profiles = [dict(id="local-gvisor", availability="available", capabilities=["commands"],
+                         max_resources=dict(cpu_millis=2000,memory_bytes=2**31,pids=512),max_ttl_seconds=3600)]
+        page.goto(server_url+"console/#templates")
+        page.locator("#secret").fill(token)
+        page.locator("#authenticate button").click()
+        expect(page.locator(".recipe-card")).to_have_count(8)
+        expect(page.locator(".recipe-card .terminal-action")).to_have_count(1)
+        for width in (2125,1110,390,320):
+            page.set_viewport_size({"width":width,"height":960})
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            row=page.locator(".image-row")
+            height=row.bounding_box()["height"]
+            row.locator("button").first.click()
+            expect(page.locator("#dialogBody code")).to_contain_text("sha256:")
+            assert row.bounding_box()["height"]==height
+            page.keyboard.press("Escape")
+        page.locator(".recipe-card .terminal-action").dblclick()
+        expect(page.locator(".activity")).to_contain_text("已回收资源")
+        assert len(submissions)==1
+        assert submissions[0]["image"]==digest and submissions[0]["profile"]=="local-gvisor"
+        page.evaluate("location.hash='sandboxes'")
+        page.locator(".sandbox-actions [aria-haspopup]").click()
+        page.locator("#dialogBody .danger").click()
+        page.keyboard.press("Escape")
+        expect(page.locator(".activity")).to_contain_text("已取消")
+        expect(page.locator("#panel")).to_be_visible()
+        assert not unexpected
     finally:
         page.close()
 
