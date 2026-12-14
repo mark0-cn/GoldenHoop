@@ -2,6 +2,7 @@
 use super::*;
 use serde_json::json;
 mod automation;
+mod review;
 mod transfer;
 mod usage;
 
@@ -39,6 +40,8 @@ pub(super) enum Action {
         #[arg(long, default_value = "repo")]
         directory: String,
     },
+    /// Validate a patch in a private Git index. Publish only with --publish and the reviewed digest.
+    ReviewPatch(review::Options),
     /// Estimate charges from reserved compute time and group jobs by their declared project and agent.
     Usage {
         #[arg(long, default_value_t = 0.0)]
@@ -95,6 +98,7 @@ pub(super) enum Action {
 
 pub(super) fn offline(action: &Action) -> CliResult<bool> {
     match action {
+        Action::ReviewPatch(options) => review::run(options)?,
         Action::TenantPlan(t) => print_json(&automation::tenant(t)?)?,
         Action::SchedulePlan(s) => print_json(&automation::schedule(s)?)?,
         _ => return Ok(false),
@@ -103,7 +107,7 @@ pub(super) fn offline(action: &Action) -> CliResult<bool> {
 }
 pub(super) async fn run(client: &Client, action: Action) -> CliResult<u8> {
     match action {
-        Action::TenantPlan(_) | Action::SchedulePlan(_) => {
+        Action::ReviewPatch(_) | Action::TenantPlan(_) | Action::SchedulePlan(_) => {
             return Err("use offline plan rendering".into());
         }
         Action::RunOnce { environment, spec } => {

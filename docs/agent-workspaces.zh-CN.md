@@ -57,7 +57,15 @@ goldenhoop workspace upload "$SANDBOX" input.zip input.zip
 goldenhoop workspace download "$SANDBOX" output.zip ./output.zip
 ```
 
-持久盘的目录可换成 `volumes/project/repo`。导出的二进制补丁只包含已跟踪文件的变更。先检查补丁，再在可信客户端决定是否发布。普通接口单文件上限仍为 16 MiB。上述 CLI 大文件命令按 8 MiB 分块，最多 1 GiB。重试须保持沙箱、源文件和目标路径不变，完成时核对 SHA-256。分块占用额外磁盘并消耗命令次数。下载不会覆盖已存在的目标文件。
+持久盘的目录可换成 `volumes/project/repo`。导出的二进制补丁只包含已跟踪文件的变更。可用下方命令在可信客户端的独立 Git 索引中检查补丁。把 `SOURCE_COMMIT` 设为导入时返回的提交，`REPO` 为 GitHub 的 `所有者/仓库名`。默认不发布。
+
+```bash
+goldenhoop workspace review-patch . changes.patch --repo "$REPO" --base-commit "$SOURCE_COMMIT"
+```
+
+先查看补丁正文和变动文件清单，确认内容和目标仓库都符合预期。只有显式追加 `--publish --approved-sha256 "$REVIEWED_SHA256"` 才会推送新分支并通过本机 GitHub CLI 建立草稿 PR。基线已变、分支已存在、涉及受保护路径时会停止。若分支已推送而 PR 创建失败，先到仓库检查该分支。
+
+普通接口单文件上限仍为 16 MiB。上述 CLI 大文件命令按 8 MiB 分块，最多 1 GiB。重试须保持沙箱、源文件和目标路径不变，完成时核对 SHA-256。分块占用额外磁盘并消耗命令次数。下载不会覆盖已存在的目标文件。
 
 用 Python SDK 的 `python -m goldenhoop.job_events --checkpoint ./deliveries.db` 转发任务状态。先在客户端私下设置 HTTPS 地址 `GOLDENHOOP_WEBHOOK_URL` 和独立的至少 32 字节签名密钥 `GOLDENHOOP_WEBHOOK_SECRET`。接收方对时间戳、英文句点和原始正文连成的字节计算 HMAC-SHA256，校验 `X-GoldenHoop-Signature`，限制 `X-GoldenHoop-Time` 的时间偏差并按 `Idempotency-Key` 去重。收到 2xx 后才记录进度。转发器轮询最新状态，短时间内多次变化可能合并。不会转发命令、输出或 API 密钥。
 

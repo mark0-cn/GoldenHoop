@@ -57,7 +57,15 @@ goldenhoop workspace upload "$SANDBOX" input.zip input.zip
 goldenhoop workspace download "$SANDBOX" output.zip ./output.zip
 ```
 
-Use `volumes/project/repo` for a persistent project. Exported binary patches contain tracked changes. Review the patch on a trusted client before publishing. Single file API calls retain the 16 MiB limit. The CLI transfers up to 1 GiB in 8 MiB parts and verifies SHA-256. Keep the original sandbox, source and destination unchanged for a retry. Transfers use temporary disk space and command history. Downloads refuse existing destinations.
+Use `volumes/project/repo` for a persistent project. Exported binary patches contain tracked changes. Check the patch in a private Git index on a trusted client. Set `SOURCE_COMMIT` to the imported revision and `REPO` to the GitHub owner and repository in `owner/name` form.
+
+```bash
+goldenhoop workspace review-patch . changes.patch --repo "$REPO" --base-commit "$SOURCE_COMMIT"
+```
+
+Inspect the patch content and listed paths before approving. Publication requires both `--publish --approved-sha256 "$REVIEWED_SHA256"`. This creates a fresh branch and opens a draft PR via your local GitHub CLI. A changed base, an existing branch or protected paths block publication. If pushing succeeds but PR creation fails, inspect the branch in GitHub before retrying.
+
+ Single file API calls retain the 16 MiB limit. The CLI transfers up to 1 GiB in 8 MiB parts and verifies SHA-256. Keep the original sandbox, source and destination unchanged for a retry. Transfers use temporary disk space and command history. Downloads refuse existing destinations.
 
 Run `python -m goldenhoop.job_events --checkpoint ./deliveries.db` on a trusted client with the Python SDK. Set `GOLDENHOOP_WEBHOOK_URL` to an HTTPS endpoint and `GOLDENHOOP_WEBHOOK_SECRET` to an independent signing secret of at least 32 bytes. Verify `X-GoldenHoop-Signature` using HMAC-SHA256 over the timestamp, a literal period and the original body. Enforce freshness of `X-GoldenHoop-Time` and deduplicate by `Idempotency-Key`. Only 2xx replies advance the checkpoint. Polling reports the latest state, so fast transitions can coalesce. Commands, output and API credentials are excluded.
 
