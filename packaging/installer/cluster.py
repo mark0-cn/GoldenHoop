@@ -239,6 +239,13 @@ class Wizard:
         expected = {"namespace", "namespaceUid", "installationId", "runtimeClasses", self.section}
         if self.backend == "gvisor":
             expected.add("agentImage")
+            if "environments" in s:
+                expected.add("environments")
+                allowed = {"python", "nodejs", "rust", "browser", "office", "ai-coding", "data-analysis", "vscode"}
+                require(type(s["environments"]) is dict and set(s["environments"]) <= allowed,
+                        "Unrecognized supervised environment")
+                for value in s["environments"].values():
+                    image(value)
         require(set(s) == expected, "Select a single supervised backend; mixed or advanced scopes require the operator guide")
         spec = s[self.section]
         name = dns(spec["runtimeClass"], "RuntimeClass", dotted=True)

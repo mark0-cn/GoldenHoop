@@ -182,8 +182,7 @@ impl ControlReservations {
         let (runtime_class, guard_image, guest_task_limit) = match isolation {
             Isolation::Gvisor => {
                 let guard = scope.gvisor_loopback.as_ref().ok_or(ControlError::Intent)?;
-                if request.supervised_agent && scope.agent_image.as_deref() != Some(&request.image)
-                {
+                if request.supervised_agent && !scope.supervised_image(&request.image) {
                     return Err(ControlError::Intent);
                 }
                 (&guard.runtime_class, &guard.guard_image, None)

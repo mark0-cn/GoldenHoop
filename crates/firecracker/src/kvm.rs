@@ -33,7 +33,7 @@ pub fn probe_kvm() -> KvmObservation {
     #[cfg(target_os = "linux")]
     {
         let mut observation = observation;
-        probe_linux(&mut observation);
+        probe_linux(&mut observation, true);
         observation
     }
     #[cfg(not(target_os = "linux"))]
@@ -55,7 +55,20 @@ fn initial_observation() -> KvmObservation {
 }
 
 #[cfg(target_os = "linux")]
-fn probe_linux(observation: &mut KvmObservation) {
+/// Check access and the kernel API without creating a VM or changing the host.
+/// An accessible API alone does not establish workload admission or isolation.
+pub fn device_available() -> Option<bool> {
+    let mut result = initial_observation();
+    probe_linux(&mut result, false);
+    match result.state {
+        KvmState::Ready => Some(true),
+        KvmState::MissingDevice | KvmState::InvalidDevice | KvmState::UnsupportedApi => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn probe_linux(observation: &mut KvmObservation, create: bool) {
     use std::fs::OpenOptions;
     use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 
@@ -83,11 +96,11 @@ fn probe_linux(observation: &mut KvmObservation) {
         observation.state = KvmState::InvalidDevice;
         return;
     }
-    probe_device(observation, &device);
+    probe_device(observation, &device, create);
 }
 
 #[cfg(target_os = "linux")]
-fn probe_device(observation: &mut KvmObservation, device: &std::fs::File) {
+fn probe_device(observation: &mut KvmObservation, device: &std::fs::File, create: bool) {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     // SAFETY: GET_API_VERSION takes a zero value, not a pointer. Supply that
@@ -101,6 +114,10 @@ fn probe_device(observation: &mut KvmObservation, device: &std::fs::File) {
     }
     if version != 12 {
         observation.state = KvmState::UnsupportedApi;
+        return;
+    }
+    if !create {
+        observation.state = KvmState::Ready;
         return;
     }
     // SAFETY: CREATE_VM takes the architecture's default machine type (0), not
@@ -128,7 +145,7 @@ mod tests {
             .open("/dev/null")
             .unwrap();
         let mut observation = initial_observation();
-        probe_device(&mut observation, &device);
+        probe_device(&mut observation, &device, false);
         assert_eq!(observation.state, KvmState::DeviceQueryFailed);
         assert_eq!(observation.api_version, None);
         assert_eq!(observation.error_errno, Some(libc::ENOTTY));

@@ -209,6 +209,17 @@ impl Worker {
             return Ok(());
         }
         stored.handle = self.recovered_handle(&stored, driver).await?;
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+        if stored.handle.is_some() && !self.verify_placement(&stored.sandbox).await? {
+            return self
+                .stop(
+                    stored,
+                    driver,
+                    "Kubernetes desktop reservation was withdrawn",
+                    ExecutionState::Failed,
+                )
+                .await;
+        }
         let observation = if let Some(handle) = &stored.handle {
             match driver.inspect(handle).await {
                 Ok(observed) => Some(observed),
@@ -397,6 +408,8 @@ impl Worker {
             self.metrics
                 .dispatch("create_dispatch", stored.sandbox.created_at);
         }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+        self.require_placement(&stored.sandbox).await?;
         let placement = self.start_workload(&stored, driver, mounts).await;
         if stored.sandbox.profile.starts_with("kubernetes-") {
             self.metrics
@@ -538,6 +551,8 @@ impl Worker {
         } else {
             driver.fence_unopened_runtime(id).await?;
         }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+        self.release_placement(&stored.sandbox).await?;
         self.close_workload_mounts(&stored, driver).await?;
         stored.handle = None;
         if self
@@ -740,6 +755,8 @@ impl Worker {
             } else {
                 driver.fence_unopened_runtime(id).await?;
             }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+            self.release_placement(&stored.sandbox).await?;
             self.close_workload_mounts(&stored, driver).await?;
             stored.handle = None;
             self.save(
@@ -946,6 +963,8 @@ mod tests {
                 network_options: None,
                 credentials: None,
                 network_tasks: Mutex::new(HashMap::new()),
+                #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+                desktop_placement: None,
                 desktop_streams: Default::default(),
             };
             assert_eq!(

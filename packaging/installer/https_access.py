@@ -114,7 +114,12 @@ def ports(addr, current):
     raise ValueError("HTTPS ports 443, 8443 and 9443 are occupied")
 
 
-def unit(folder):
+def unit(folder, *, legacy=False):
+    state=""
+    group = read_config(folder).get("unified") if (folder/"access.json").is_file() else None
+    if group and (not legacy or group.get("kubernetes_only")):
+        state=("StateDirectory=goldenhoop-console\nStateDirectoryMode=0700\n"
+               "Environment=GOLDENHOOP_DATABASE=/var/lib/goldenhoop-console/routing.db\n")
     return f"""[Unit]
 Description=GoldenHoop HTTPS console
 After=network-online.target
@@ -123,7 +128,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 DynamicUser=yes
-LoadCredential=tls.key:{folder}/key.pem
+{state}LoadCredential=tls.key:{folder}/key.pem
 LoadCredential=tls.crt:{folder}/cert.pem
 LoadCredential=access.json:{folder}/access.json
 ExecStart={folder}/goldenhoopd console-gateway --config ${{CREDENTIALS_DIRECTORY}}/access.json --certificate ${{CREDENTIALS_DIRECTORY}}/tls.crt --key-file ${{CREDENTIALS_DIRECTORY}}/tls.key
@@ -160,7 +165,7 @@ def state():
     folder = ROOT / saved["active"]
     protected(folder, folder=True)
     protected(UNIT)
-    need(UNIT.read_bytes() == unit(folder), "The installed unit differs from the managed unit")
+    need(UNIT.read_bytes() in (unit(folder),unit(folder,legacy=True)), "The installed unit differs from the managed unit")
     for file in ("access.json", "cert.pem", "key.pem", "goldenhoopd"):
         protected(folder / file)
         need(sha(folder / file) == saved["files"][file], f"Managed gateway file changed: {file}")
@@ -314,6 +319,33 @@ def unified(endpoints, services, tokens, previous, *, retain_admin=False):
     return dict(id=str(uuid.uuid4()),auth=secrets.token_hex(32),members=members)
 
 
+def cluster_mode(group, inventory):
+    """Require a verified cluster API and, when selected, a bound KVM worker."""
+    if isinstance(inventory, Path):
+        protected(inventory)
+        need(inventory.stat().st_mode & 0o077 == 0 and inventory.stat().st_size < 1024*1024,
+             "Expected a private Kubernetes inventory")
+        snapshot=json.loads(inventory.read_bytes())
+    else:
+        snapshot=inventory
+    cluster=snapshot["cluster"]
+    need(cluster["worker_ready"] and cluster["runtime_handler"]=="runsc-loopback" and
+         cluster["public_workload_probe"]["cleanup"]=="complete", "Unverified Kubernetes sandbox service")
+    for member in group["members"]:
+        if member["installation"]==cluster["installation_id"]:
+            need(member["profiles"]==["kubernetes-gvisor"], "Unverified Kubernetes profile")
+            member["catalog"]=cluster.get("environments",{})
+            member["images"]={"kubernetes-gvisor":cluster["agent"]}
+        else:
+            placement=snapshot["desktop"]
+            need(member["profiles"]==["local-firecracker"] and
+                 placement["scope"]["installation"]==member["installation"] and
+                 placement["scope"]["eligibleNodes"].get(placement["node"]) and
+                 placement["node"]==cluster["node"], "Desktop scheduling scope does not match the node")
+            member["scheduled"]=True
+    group["kubernetes_only"]=True
+
+
 def verify(folder):
     c = read_config(folder)
     addr, port = c["bind"].split(":")
@@ -381,6 +413,21 @@ def configure(args):
             config=dict(bind=f"{addr}:{args.port}", clients=sorted({client,addr+"/32"}), instances=endpoints)
             if args.tokens:
                 config["unified"]=unified(endpoints,args.services,args.tokens,previous,retain_admin=args.retain_admin)
+            if args.tokens and not args.kubernetes_inventory and len(args.tokens)==2:
+                # A managed same-host cluster can enroll directly from its
+                # checked installation receipts. Forwarded hosts supply theirs explicitly.
+                services={s.split(":")[0]:Path(p) for s,p in zip(args.services,args.tokens)}
+                if set(services)=={"cluster","desktop"} and services["desktop"]==Path("/etc/goldenhoop-desktop/token"):
+                    placement=services["desktop"].with_name("kubernetes.json")
+                    if placement.exists():
+                        protected(placement)
+                        source=services["cluster"].with_name("installed.json")
+                        protected(source)
+                        cluster_mode(config["unified"],dict(cluster=json.loads(source.read_bytes()),
+                            desktop=json.loads(placement.read_bytes())))
+            if args.kubernetes_inventory:
+                need(args.tokens, "Kubernetes mode requires unified authentication")
+                cluster_mode(config["unified"],args.kubernetes_inventory)
             atomic(target/"access.json",json.dumps(config).encode(),0o600)
             tool=binary(args.source,target)
             call(tool,"console-gateway","--config",target/"access.json","--certificate",target/"cert.pem",
@@ -459,6 +506,7 @@ def main():
     parser.add_argument("--services",nargs="+")
     parser.add_argument("--tokens",nargs="+")
     parser.add_argument("--retain-admin",action="store_true")
+    parser.add_argument("--kubernetes-inventory",type=Path)
     args=parser.parse_args()
     if args.action=="addresses":
         for ip,name,net in addresses():

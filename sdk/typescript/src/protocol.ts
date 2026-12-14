@@ -161,6 +161,20 @@ export type Isolation = "oci" | "gvisor" | "kata" | "firecracker";
 
 export type NetworkAction = "deny" | "allow";
 
+export type NodeMetrics = {
+  cpu_millis: number;
+  cpu_total_millis: number;
+  desktop_installation_id?: string | null;
+  desktop_limit?: number | null;
+  disk_total_bytes?: number | null;
+  disk_used_bytes?: number | null;
+  kvm_available?: boolean | null;
+  memory_total_bytes: number;
+  memory_used_bytes: number;
+  sampled_at: string;
+  source: string;
+};
+
 export type OperationState = "pending" | "running" | "succeeded" | "failed" | "cancelled";
 
 export type Placement = "local" | "kubernetes";
@@ -289,20 +303,6 @@ export type AuditEvent = {
   target_id?: string | null;
 };
 
-export type Node = {
-  capacity_tier?: string | null;
-  cordoned: boolean;
-  cpu?: string | null;
-  estimate?: null | CapacityEstimate;
-  gpus?: string | null;
-  handlers: Array<string>;
-  kvm?: string | null;
-  memory?: string | null;
-  name: string;
-  pressure: Array<string>;
-  ready: boolean;
-};
-
 export type CodeContextEvent = {
   context_id: string;
   data: unknown;
@@ -427,6 +427,31 @@ export type NetworkRule = {
   action: NetworkAction;
   destination: string;
   ports: Array<number>;
+};
+
+export type Node = {
+  architecture?: string | null;
+  capacity_tier?: string | null;
+  container_runtime?: string | null;
+  control_plane?: boolean;
+  cordoned: boolean;
+  cpu?: string | null;
+  desktop_pool?: boolean;
+  estimate?: null | CapacityEstimate;
+  gpus?: string | null;
+  handlers: Array<string>;
+  kubelet_version?: string | null;
+  kvm?: string | null;
+  memory?: string | null;
+  metrics?: null | NodeMetrics;
+  monitor_state?: string;
+  name: string;
+  os_image?: string | null;
+  pod_limit?: string | null;
+  pressure: Array<string>;
+  pressure_known?: boolean;
+  ready: boolean;
+  requires_toleration?: boolean;
 };
 
 export type RuntimeProfile = {
@@ -558,11 +583,6 @@ export type AuditRecord = {
   timestamp: string;
 };
 
-export type NodeList = {
-  enabled: boolean;
-  items: Array<Node>;
-};
-
 export type CodeContext = {
   cleanup: CleanupState;
   created_at: string;
@@ -607,6 +627,15 @@ export type RestoredExecution = {
 export type NetworkPolicy = {
   default_action: NetworkAction;
   rules?: Array<NetworkRule>;
+};
+
+export type NodeList = {
+  cluster_uid?: string | null;
+  enabled: boolean;
+  items: Array<Node>;
+  namespace?: string | null;
+  observed_at?: string | null;
+  server_version?: string | null;
 };
 
 export type SandboxPage = {

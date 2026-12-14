@@ -382,6 +382,8 @@ fn worker(
         network_options: None,
         credentials: None,
         network_tasks: Mutex::new(HashMap::new()),
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+        desktop_placement: None,
         desktop_streams: Default::default(),
     })
 }

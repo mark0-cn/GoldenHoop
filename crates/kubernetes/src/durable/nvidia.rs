@@ -158,6 +158,7 @@ mod tests {
             }),
             gvisor_nvidia: Some(GvisorNvidia { max_devices: 2 }),
             kata_detached: None,
+            environments: Default::default(),
             agent_image: Some(image.clone()),
             managed_volumes: None,
         };

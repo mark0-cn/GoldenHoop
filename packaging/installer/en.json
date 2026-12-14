@@ -1,4 +1,12 @@
 {
+  "5 Kubernetes 统一调度沙箱和可休眠云电脑": "5 Use Kubernetes to schedule sandboxes and resumable desktops",
+  "Kubernetes 将调度每个沙箱、云电脑启动和恢复。此服务器需要 KVM、systemd 254+ 和 cgroup v2。": "Kubernetes schedules each sandbox, desktop launch and resume. This server requires KVM, systemd 254+ and cgroup v2.",
+  "选择开发环境": "Select developer environments",
+  "1 基础命令环境和云电脑": "1 Base shell and cloud desktops",
+  "2 同时加载受信任的开发环境归档": "2 Also load a trusted developer environment archive",
+  "包含 environments.json 和 environments.tar 的本地目录：": "Local directory containing environments.json and environments.tar: ",
+  "缺少开发环境镜像归档。": "Developer environment archive missing.",
+  "登记 Kubernetes 桌面节点并验证休眠能力": "Register the Kubernetes desktop node and verify hibernation",
   "请输入编号或按键，再按回车：": "Enter a number or key and press Enter:",
   "无效选项。可选按键：$keys": "Invalid choice. Available keys: $keys",
   "请从当前菜单中选择。": "Choose an item from this menu.",

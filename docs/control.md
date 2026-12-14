@@ -209,9 +209,13 @@ work with files and shells, manage desktop generations, and inspect audit events
 Use `GET /v1/workspaces?limit=30` to page through enrolled workspaces (including
 sleeping desktops), `GET /v1/host-resources` for capacity visible to the API
 and `GET /v1/nodes` for the optional cluster observer. These collections require
-installation-wide read access. Missing counters are null. The observer returns
-only reported capacity and handlers. Use the effective profile to decide whether
-a runtime is available. See the [Helm deployment guide](helm.md).
+installation-wide read access. Missing counters are null. Fresh managed K3s installs use a
+separate, read-only account to list nodes. An unconfigured observer returns
+`enabled: false`. When available, the response includes `server_version`,
+`cluster_uid`, `namespace` and `observed_at` alongside node health, roles,
+runtime details and Pod limits. Allocatable CPU and memory include resources
+already assigned to Pods. Use the effective profile to decide whether a
+runtime is available. See the [Helm deployment guide](helm.md).
 
 Create with `Desktop.create(key=key, size="1280x720", idle_seconds=300)`
 in Python, or pass `DesktopOptions` to `Desktop::create_with_options` in Rust.

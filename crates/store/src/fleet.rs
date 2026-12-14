@@ -104,9 +104,96 @@ impl Store {
     }
 }
 
+// The local Firecracker manager and Kubernetes do not share a transaction.
+// Persist the submission nonce before creating a Pod and bind its UID before
+// dispatch. A different API object cannot take over a live VM reservation.
+#[cfg(target_os = "linux")]
+impl Store {
+    /// Read or record one immutable scheduling identifier. Identical retries
+    /// receive the committed value, even across worker restarts.
+    pub async fn vm_schedule_id(
+        &self,
+        sandbox: Uuid,
+        pod: bool,
+        digest: &str,
+        candidate: Option<Uuid>,
+    ) -> Result<Option<Uuid>, ApiError> {
+        let scope = if pod {
+            "desktop:kube:pod:v1"
+        } else {
+            "desktop:kube:submission:v1"
+        };
+        let key = sandbox.to_string();
+        let Some(id) = candidate else {
+            return self.idempotent_resource(scope, &key, digest).await;
+        };
+        if sandbox.is_nil() || id.is_nil() {
+            return Err(internal());
+        }
+        let mut tx = self.begin_write().await?;
+        let writer = reserve(&mut tx, scope, &key, digest, id)
+            .await?
+            .unwrap_or(id);
+        tx.commit().await.map_err(db)?;
+        Ok(Some(writer))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn desktop_submission_and_pod_survive_reopening_without_rebinding() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("placement.db");
+        let first = Store::open(&path).await.unwrap();
+        let sandbox = Uuid::new_v4();
+        let nonce = Uuid::new_v4();
+        let original = Uuid::new_v4();
+        assert_eq!(
+            first
+                .vm_schedule_id(sandbox, false, "scope", Some(nonce))
+                .await
+                .unwrap(),
+            Some(nonce)
+        );
+        assert_eq!(
+            first
+                .vm_schedule_id(sandbox, true, "binding", None)
+                .await
+                .unwrap(),
+            None
+        );
+        first
+            .vm_schedule_id(sandbox, true, "binding", Some(original))
+            .await
+            .unwrap();
+        first.close().await;
+        let second = Store::open(&path).await.unwrap();
+        assert_eq!(
+            second
+                .vm_schedule_id(sandbox, true, "binding", Some(Uuid::new_v4()))
+                .await
+                .unwrap(),
+            Some(original)
+        );
+        assert_eq!(
+            second
+                .vm_schedule_id(sandbox, false, "scope", None)
+                .await
+                .unwrap(),
+            Some(nonce)
+        );
+        assert!(
+            second
+                .vm_schedule_id(sandbox, true, "wrong", None)
+                .await
+                .is_err()
+        );
+        second.close().await;
+    }
 
     #[tokio::test]
     async fn one_owner_survives_racing_gateways_and_reopening() {

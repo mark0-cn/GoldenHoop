@@ -33,6 +33,8 @@
       <span class="nav-group">运行环境</span>
       <a href="#templates">镜像与模板</a>
       <a href="#cluster">集群与节点</a>
+      <a href="#pools">预热池</a>
+      <a href="#skill">Agent Skill</a>
       <a href="#evaluation">Agent 评测</a>
       <span class="nav-group">管理</span>
       <a href="#keys">API 密钥</a>
@@ -50,7 +52,11 @@
   </main>
 </div>
 <dialog id="panel" aria-labelledby="dialogTitle">
-  <header><h2 id="dialogTitle"></h2><button id="close" aria-label="关闭">×</button></header>
+  <header>
+    <button id="panelBack" type="button" hidden><span aria-hidden="true">←</span> 返回</button>
+    <h2 id="dialogTitle" tabindex="-1"></h2>
+    <button type="button" id="close" aria-label="关闭">×</button>
+  </header>
   <div id="dialogBody"></div>
   <p id="dialogError" role="alert"></p>
 </dialog>

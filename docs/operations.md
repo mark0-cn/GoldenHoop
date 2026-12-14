@@ -26,11 +26,19 @@ After a cluster interruption, select **1 Repair and resume** or press **M** to m
 
 ## Issue a key to a user or application
 
-As administrator, [open the console](getting-started.md#console) with the installation's bootstrap token and choose **API keys** (API keys).
+As administrator, [open the console](getting-started.md#console) and choose **API keys**.
 
-1. Choose read-only, read and execute, or read, write and execute. For one existing sandbox, enter its ID. Applications creating their own sandboxes need the corresponding installation-wide permissions.
+1. Choose read-only, read and execute, or read, write and execute. One unified key covers sandboxes and cloud desktops according to its grant. Select a specific resource for a single task. Creating new tasks requires a global write grant.
 2. Set the lifetime and select **Issue key**. The token appears once. Deliver it securely and keep the key ID for later.
-3. When rotating, verify an authorized action with the new token. Enter the old ID under **Inspect and revoke**, check its scope with **Inspect key**, then select **Revoke key**.
+3. Verify an authorized operation with the replacement key before revoking the old key. Use **Manage** in the issued keys list. Existing single-service keys retain their original scope and can be looked up by ID.
+
+## Use an Agent Skill
+
+Select **Agent Skill** and copy the installation prompt into a compatible agent. The link uses the current console address. The agent must be able to reach that endpoint and verify its certificate. Supply `GOLDENHOOP_ENDPOINT` and `GOLDENHOOP_API_TOKEN` through the agent's private configuration. The console refreshes its capability list from registered environments and runtime status. The agent's own key determines access.
+
+## Check node usage and capacity
+
+**Cluster and nodes** shows health, sample time and usage. Managed K3s samples CPU, memory, root disk and KVM access on the verified local node. Remote nodes can supply [capacity samples](agent-workspaces.md#cluster-capacity). Sandbox and desktop estimates share node resources. Prewarmed instances and pending cleanup count against reservations.
 
 <a name="quota"></a>
 

@@ -83,6 +83,12 @@ Rust 调用 `client.upload_resumable(id, "input.txt", &data, upload_id).await?`�
 
 Python 用 `upload_file` 和 `download_file`。续传时把已保存的字节传给 `prefix`，把原始摘要传给 `sha256`。Rust 用 `upload_file`、`download_file` 和 `resume_download`。TypeScript 用 `uploadFile` 和 `downloadFile`，第四个参数可传 `{prefix, sha256}`。三种客户端都需要读完返回的内容，才能确认校验通过。
 
+## 查看集群和节点
+
+在控制台打开 **集群与节点**，点 **查看节点** 可检查操作系统、运行时和节点状态。可分配 CPU 和内存表示 Kubernetes 能分给所有 Pod 的总量。要估算还能启动多少任务，还需核对已分配的资源和沙箱配额。
+
+拥有整个实例读取权限的客户端可以调用 `GET /v1/nodes`。新安装的专用 K3s 会配置一个只读账号来列出节点。若返回 `enabled: false`，说明尚未配置节点观察。集群标识、版本、命名空间和观测时间都是可选字段，缺少版本信息时仍可查看节点。
+
 <a name="desktop-workspace-bindings"></a>
 
 ## 连接和恢复云桌面

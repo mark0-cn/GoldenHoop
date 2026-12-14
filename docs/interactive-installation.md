@@ -74,7 +74,16 @@ Choose **LAN HTTPS** at the end of installation or press **H** in the wizard for
 
 When adding services, explicitly keeping the token gives every holder administrative access to those services too. Removing or replacing installations requires a new token.
 
-### Prepare one-click developer environments
+### Schedule both sandboxes and desktops with Kubernetes
+
+On a fresh host, open the cluster menu and choose **Use Kubernetes to schedule sandboxes and resumable desktops**. This creates a dedicated K3s installation. It requires Linux x86-64, KVM, cgroup v2 and systemd 254 or later. For an existing cluster, see the [installation guide](kubernetes-installation.md).
+
+- Choose the base shell and desktop or add a trusted archive. The archive directory must contain administrator-verified, root-private `environments.json` and `environments.tar` files. See [supervised images](agent-workspaces.md#scheduled-images).
+- Choose unified HTTPS login. Users select an environment. The cluster schedules development workloads as supervised gVisor Pods using approved image digests.
+- Every desktop boot or resume needs a fresh reservation Pod. The worker checks the scheduler assignment, running holder, Node UID and local boot identity before starting Firecracker. Hibernation releases the reservation. A scheduling failure stops the launch. Resuming requires access to the original snapshot on the designated node.
+- The overview combines allocation counts. Use **Manage quota** to set the separate command and desktop limits. Both are also subject to actual node capacity.
+
+### Single-host Docker environments
 
 When connecting a managed single-host Docker sandbox, choose to prepare all eight environments. The initial build downloads dependencies and may use several GiB of storage. Existing tags are preserved. The unified entry records immutable IDs of owner-labelled Linux amd64 catalog images. Unavailable environments are listed separately. After building or importing images, update the selected services under **H** to refresh that inventory.
 

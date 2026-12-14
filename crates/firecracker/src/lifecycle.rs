@@ -119,6 +119,29 @@ pub struct VolumeSnapshotConfig {
 }
 
 impl DriverConfig {
+    /// Upper bound for identical fresh guests using native memory and CPU
+    /// reservations. Admission still checks existing reservations and disk.
+    pub fn guest_limit(&self, cpu_millis: u32, memory_bytes: u64) -> u32 {
+        if cpu_millis == 0
+            || memory_bytes == 0
+            || cpu_millis > self.max_resources.cpu_millis
+            || memory_bytes > self.max_resources.memory_bytes
+        {
+            return 0;
+        }
+        let overhead = u64::from(VM_HOST_MEMORY_OVERHEAD_MIB) * MIB;
+        let bytes = self
+            .capacity
+            .memory_bytes
+            .saturating_sub(manager::memory_budget(self))
+            .saturating_sub(self.prepared_images.as_ref().map_or(0, |p| p.staging_bytes));
+        let count = self
+            .capacity
+            .max_vms
+            .min(self.capacity.cpu_millis / cpu_millis);
+        u64::from(count).min(bytes / (memory_bytes + overhead)) as u32
+    }
+
     pub fn read(path: &Path) -> Result<Self> {
         let cfg: Self = read_json(path)?;
         cfg.validate()?;

@@ -42,6 +42,8 @@ impl Worker {
                 None,
             )
             .await?;
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+            self.require_placement(&stored.sandbox).await?;
             let observed = driver
                 .operations()
                 .rootfs_restore()?

@@ -16,7 +16,9 @@ export async function openTerminal(box, {recipe, button, openPanel, streamEvents
     persistent ? "同一 Shell 保留工作目录和变量。用上、下键查找历史命令。" :
     "此服务没有提供持续会话，每条命令单独执行。用上、下键查找历史命令。");
   if (recipe==="office") description.textContent="转换文档可使用 libreoffice -env:UserInstallation=file:///tmp/lo-profile --headless --convert-to pdf 文件名";
-  if (recipe==="rust") description.textContent="Cargo 的构建目录已设为 /tmp/cargo-target。可用 cargo run --offline 编译并运行。";
+  if (recipe==="rust") description.textContent=box.profile==="local-gvisor"?
+    "Cargo 的构建目录为 /tmp/cargo-target，可用 cargo run --offline 编译并运行。":
+    "在工作目录中使用 cargo run --offline 编译并运行 Rust 项目。";
   const terminal = new Terminal({fontFamily:'Consolas, "Cascadia Mono", monospace',fontSize:15,lineHeight:1.18,
     scrollback:4000,cursorBlink:true,allowProposedApi:false,allowTransparency:false,
     theme:{background:"#10201f",foreground:"#e5f1ea",cursor:"#ffca54"},convertEol:!pty});
