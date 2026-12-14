@@ -247,17 +247,22 @@ fn worker(
             profiles: vec![profile()],
         },
         locks: Mutex::new(HashMap::new()),
-        concurrency: Arc::new(Semaphore::new(4)),
+        wake: tokio::sync::Notify::new(),
+        execution_offsets: Mutex::new(HashMap::new()),
         cancellations: Mutex::new(HashMap::new()),
         context_closures: Mutex::new(HashMap::new()),
         artifacts,
         artifact_concurrency: Arc::new(Semaphore::new(2)),
+        metrics: Default::default(),
         snapshot_concurrency: Arc::new(Semaphore::new(1)),
         template_concurrency: Arc::new(Semaphore::new(2)),
         network_controller_image: None,
         network_options: None,
         credentials: None,
         network_tasks: Mutex::new(HashMap::new()),
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+        desktop_placement: None,
+        desktop_streams: Default::default(),
     })
 }
 type Pools = Arc<StdMutex<Vec<Store>>>;
@@ -806,7 +811,7 @@ async fn scheduler_bounds_pin_work_and_rotates_uncertain_versions_without_starvi
             .unwrap();
         wait_verifications(&backend, 2).await;
         assert_eq!(w.template_concurrency.available_permits(), 0);
-        assert_eq!(w.concurrency.available_permits(), 2);
+        assert_eq!(w.snapshot_concurrency.available_permits(), 1);
         assert_eq!(tasks.len(), 2);
         w.schedule_template_work(&mut tasks, &mut offset)
             .await
@@ -841,7 +846,7 @@ async fn scheduler_bounds_pin_work_and_rotates_uncertain_versions_without_starvi
                 .unwrap();
             w.reconcile_template(value.pin.version).await.unwrap();
         }
-        assert_eq!(w.concurrency.available_permits(), 4);
+        assert_eq!(w.snapshot_concurrency.available_permits(), 1);
         assert_eq!(w.template_concurrency.available_permits(), 2);
     })
     .await;

@@ -4,7 +4,17 @@
 
 [简体中文](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/kubernetes-installation.zh-CN.md)
 
-Use this guide if you administer the cluster that will run the sandboxes. By the end you will have run a command inside one sandbox, checked its output, and confirmed that the worker collected it. If someone has already given you an endpoint and token, start with the [client guide](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/clients.md) instead.
+Choose the step that matches your cluster. With an existing URL and token, [connect a client](clients.md).
+
+| Current situation | Next step |
+| --- | --- |
+| No Kubernetes cluster | [Install K3s on one or more servers](interactive-installation.md#cluster) |
+| Existing cluster needing the full gVisor service | [Choose a cluster, node and storage](interactive-installation.md#existing-cluster) |
+| Add another machine to a K3s cluster | [Join a worker](interactive-installation.md#join-node) |
+| Use Kata, Firecracker or individual components | [Review cluster roles](interactive-installation.md#roles), then configure the components below |
+| Already installed | [Verify a real workload](#verify-the-installation) · [Troubleshoot](#troubleshoot) · [Back up and recover](#recovery) · [Remove](#remove) |
+
+The following steps are for administrators configuring a cluster manually. Decide which nodes will run sandboxes and which services will create and clean them up. After a complete wizard installation, skip manual setup and [connect with the supplied endpoint and token](clients.md).
 
 ## Prerequisites
 
@@ -25,11 +35,11 @@ The instructions below use Bash, `gh` with `attestation verify`, `jq`, `curl`, G
 
 ## Download the released installation bundle
 
-Use the [Kubernetes archive from the release](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.1). The example pins `v0.1.0-beta.1`, a prerelease; if deploying another version, select its tag deliberately. In the shell below, `install` is a fresh directory. Verify the signed manifest before extracting and check that the binaries and schemas belong to its tested source commit.
+Use the [Kubernetes archive from the release](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.5). The example pins `v0.1.0-beta.5`, a prerelease; if deploying another version, select its tag deliberately. In the shell below, `install` is a fresh directory. Verify the signed manifest before extracting and check that the binaries and schemas belong to its tested source commit.
 
 ```bash
 set -euo pipefail
-tag=v0.1.0-beta.1
+tag=v0.1.0-beta.5
 repo=mark0-cn/GoldenHoop
 archive=goldenhoop-kubernetes-linux-amd64.tar.gz
 work=$(mktemp -d)
@@ -165,9 +175,54 @@ If the cluster changes between these commands, render again before applying. Kee
 
 <a name="configure-and-start-the-services"></a>
 
+### Run the API and worker together using the signed installer
+
+On a trusted Linux amd64 service host, the bundle's `bin/goldenhoop-cluster.py` can supervise both processes for **one** supervised backend. Use its `--role scope` plan and confirmation in place of manual `kubectl apply` above: it records ownership and the instance binding, and refuses to adopt unmarked resources. Start the selected node services and, for gVisor/Kata, the scoped Pod operator. The installer does not provision PostgreSQL, S3, the CNI or a node runtime.
+
+Use the installation UUID obtained above and stop your bootstrap API before choosing the same loopback endpoint. Keep the original metadata database. Prepare the worker JSON described below with an explicit `isolation` of `gvisor`, `kata` or `firecracker`. In the private service file, use absolute paths to credentials owned by the service account with mode `0600`. A service file looks like this:
+
+```json
+{
+  "bind": "127.0.0.1:8080",
+  "metadataUrlFile": "/etc/goldenhoop/metadata-url",
+  "tokenFile": "/etc/goldenhoop/api-token",
+  "workerConfig": "/etc/goldenhoop/worker.json",
+  "s3Endpoint": "https://artifacts.example.internal",
+  "s3Bucket": "goldenhoop-a",
+  "s3Region": "us-east-1",
+  "s3AccessKeyFile": "/etc/goldenhoop/s3-access-key",
+  "s3SecretKeyFile": "/etc/goldenhoop/s3-secret-key"
+}
+```
+
+Install Python 3, `kubectl` and `psql` on the service host. Use a dedicated API bearer of at least 32 characters. The S3 credentials must allow signed `HeadBucket` on the selected bucket as well as the worker's artifact operations. Supply distinct, restricted worker and reader ServiceAccount kubeconfigs, verified private node routes and client certificates. PostgreSQL URLs off loopback must use `sslmode=verify-full`. Control and placement may share one database if the expected schemas and privileges are available; **separate GoldenHoop installations** each need independent metadata, API endpoint and credentials.
+
+```bash
+wizard="$install/bin/goldenhoop-cluster.py"
+service=/etc/goldenhoop/cluster-service.json
+review="$work/service-plan"
+args=(--backend "$backend" --role service --scope "$scope" --kubeconfig "$config"
+      --context "$context" --namespace "$ns" --output "$review" --service-files "$service")
+python3 -I "$wizard" "${args[@]}" --plan-only
+# Inspect the complete plan and enter its displayed SHA-256 yourself.
+read -r -p 'Approved service plan SHA-256: ' approved
+python3 -I "$wizard" "${args[@]}" --confirm-plan "$approved"
+python3 -I "$wizard" --serve-from "$review" --service-files "$service" --check-service
+# Run the following foreground command under your Linux service supervisor.
+python3 -I "$wizard" --serve-from "$review" --service-files "$service"
+```
+
+In the [interactive installer](interactive-installation.md), cluster role `4` also installs and starts the systemd unit `goldenhoop-cluster-<installation UUID>.service`. The lower-level commands above show the plan, confirmation and service start separately.
+
+The service role checks the complete existing scope. Confirming stages the signed binary and claims one immutable backend, namespace UID and loopback endpoint in this installation's metadata. No service starts at confirmation. On startup the supervisor rechecks these dependencies, starts its API and worker, and writes a dated `service-observation-*.json` only upon observing the original API UUID, worker heartbeat and single available Kubernetes profile. Use the public create/file/exec/delete check below to verify the caller's workload and cleanup. The observation records the time it was true; use authenticated health and profiles for current service status. Storage expansion, GPU and multi-backend configurations require their dedicated guides. The desktop viewer is local-only.
+
 ### Connect the worker to the nodes
 
-Install the schema in the intended placement database as its administrator **before starting journal writers**. For gVisor/Kata use `sql/allocation-journal-v1.sql`; for Firecracker use `sql/node-vm-journal-v1.sql`. For managed volumes install both `sql/volume-journal-v1.sql` and `sql/volume-leases-v1.sql` in their configured databases. Grant the service roles the [journal permissions](kubernetes-reservation.md#postgresql-dispatch-journal) for their path. The worker's `journalUrlFile` is the placement connection; `metadata_url_file` still selects the public database used by the API.
+Stop journal writers before installing the schema. As the database administrator, run the packaged scripts in the placement database in this order.
+
+1. For gVisor or Kata, run `sql/allocation-journal-v1.sql`. For Firecracker, run `sql/node-vm-journal-v1.sql`.
+2. For gVisor with [managed volumes](kubernetes-managed-volumes.md), run `sql/volume-journal-v1.sql`, then `sql/volume-leases-v1.sql` in **the same placement database**. The lease triggers refer to both the allocation and volume tables.
+3. Grant the service roles the [journal permissions](kubernetes-reservation.md#postgresql-dispatch-journal) for their path. Before resuming writes, check that the worker's `journalUrlFile` selects the placement database and `metadata_url_file` selects the API database.
 
 For gVisor/Kata, start the operator with its scoped identity and the [node routing service](kubernetes-reservation.md#private-node-routing) on eligible nodes. For Firecracker, start the [registered node listener](kubernetes-firecracker.md). Give the worker separate writer and reader kubeconfigs for the same cluster, as specified by its profile. Issue short-lived TokenRequest credentials for the generated Kubernetes service accounts used outside the cluster, with the cluster CA and renewal before expiry. Do not put kubeconfigs, database credentials or node TLS keys in a workload.
 
@@ -219,11 +274,17 @@ The file contains this sandbox's UUID. Comparing its bytes checks the file API, 
 | The API answers but the profile is unavailable | Read `reason` from `"$cli" profiles`. Check the worker's database and private node routes; then check the gVisor guard/handler, Kata CNI/guard, or the registered Firecracker node's KVM and pinned assets. GoldenHoop does not select a weaker profile. |
 | A sandbox still has pending or unknown cleanup | Use `"$cli" get "$id"` for the sandbox and `"$cli" operation "$operation_id"` for the delete operation, if you have its ID. Keep the worker, journal and node available. Inspect the original allocation or VM receipt before changing anything. Removing a finalizer, deleting the namespace or dropping the journal would destroy information the worker needs to confirm collection. |
 
+<a name="recovery"></a>
+
 ## Back up and recover an installation
+
+For one backup of databases, object storage and disks, first review [full backup and drills](operations.md#full-backup). Also check these cluster-specific resources.
 
 Stop admitting writes, wait for in-flight operations to settle and record unresolved IDs before stopping the API and worker. A database dump does not freeze a live guest. If you need one recovery point across the journals, S3 objects and guest disks, quiesce their writers too before copying the data. Save the public database (`pg_dump --format=custom`), the S3 objects it references with keys and checksums, and the placement journals. Keep the original scope, node identities, PVCs or guest disks and service configuration, including the vault key if used.
 
 Restore PostgreSQL into an empty database with `pg_restore --exit-on-error`. Restore objects behind the original S3 endpoint and bucket; the worker rejects a different artifact namespace. Start one worker against the restored metadata and original runtime state. Check the installation UUID, profile and any outstanding IDs before reopening traffic. The [storage recovery test](https://github.com/mark0-cn/GoldenHoop/blob/main/docs/development/verification.md#what-acceptance-covers) replaces PostgreSQL and S3 with a real Docker sandbox; rehearse the Kubernetes journals, PVCs and node disks separately.
+
+<a name="remove"></a>
 
 ## Retire the installation
 

@@ -2,16 +2,29 @@
 
 [简体中文](clients.zh-CN.md)
 
-To run a command from your application, you need the **API URL**, a **bearer token** allowed to create sandboxes and execute commands, and a **profile and workload image** your operator supports. Docker and the Linux x86-64 server run on the execution host. Your Rust or Python client can run on Windows, macOS or Linux, including ARM64, without Docker or a copy of the GoldenHoop repository. If you need to start the service yourself, use the [local quickstart](quickstart.md#start-local-service).
+Connect from Windows, macOS or Linux. The server runs Docker or virtual machines. For a browser walkthrough, [open the console](getting-started.md#console).
+
+| Goal | Start here |
+| --- | --- |
+| Run commands from an application | [Python](#python) · [Rust](#rust) · [TypeScript](agent-workspaces.md#typescript) |
+| Write scripts or use another language | [CLI](#cli) · [HTTP](#http) · [API index](api-reference.md) |
+| Connect an AI assistant | [Configure MCP](agent-workspaces.md#connect-an-mcp-client) |
+| Automate a desktop or recover a disconnected task | [Desktop SDK](#desktop-sdk) · [Retries and results](#outcomes-retries-and-observation) |
+
+Ask for the **API root URL, token, runtime profile and image**. The examples need permission to create and delete sandboxes, run commands and read and write files. For your own installer-managed Docker service, [read the four values on the host](quickstart.md#managed-service). If you need a service, [install one](interactive-installation.md#start-installer).
+
+<a name="connect"></a>
 
 ## Check the connection and choose a profile
 
-Put the API base URL and token in your client environment. Use the public API address, without `/v1`, so the SDK can append its routes. Keep the token out of sandbox commands and files. In Bash:
+Set four variables in the terminal that will run your application. For example, if the console is at `http://127.0.0.1:18080/console/`, enter `http://127.0.0.1:18080` as the API root. SDKs add `/v1` for you. Keep the token on the client. For Bash, run these commands.
 
 ```bash
 read -rp 'GoldenHoop API URL: ' GOLDENHOOP_ENDPOINT
 read -rsp 'API token: ' GOLDENHOOP_API_TOKEN; printf '\n'
-export GOLDENHOOP_ENDPOINT GOLDENHOOP_API_TOKEN
+read -rp 'Profile: ' GOLDENHOOP_PROFILE
+read -rp 'Image: ' GOLDENHOOP_IMAGE
+export GOLDENHOOP_ENDPOINT GOLDENHOOP_API_TOKEN GOLDENHOOP_PROFILE GOLDENHOOP_IMAGE
 ```
 
 In PowerShell:
@@ -20,9 +33,11 @@ In PowerShell:
 $env:GOLDENHOOP_ENDPOINT = Read-Host 'GoldenHoop API URL'
 $secret = Read-Host 'API token' -AsSecureString
 $env:GOLDENHOOP_API_TOKEN = [System.Net.NetworkCredential]::new('', $secret).Password
+$env:GOLDENHOOP_PROFILE = Read-Host 'Profile'
+$env:GOLDENHOOP_IMAGE = Read-Host 'Image'
 ```
 
-Use HTTPS for a remote endpoint. If the API only listens on the server's loopback interface, run `ssh -N -L 127.0.0.1:18080:127.0.0.1:18080 user@server` in a second terminal, replacing `user@server` with your SSH login. Keep it open and use `http://127.0.0.1:18080` as the endpoint. The SDKs accept plain HTTP only on loopback; they reject embedded URL credentials and do not follow redirects or pick up environment proxies.
+Use HTTPS for a remote endpoint. If the API only listens on the server's loopback interface, run `ssh -N -L 127.0.0.1:18080:127.0.0.1:18080 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 user@server` in a second terminal, replacing `user@server` with your SSH login. Keep it open and use `http://127.0.0.1:18080` as the endpoint. The SDKs accept plain HTTP only on loopback; they reject embedded URL credentials and do not follow redirects or pick up environment proxies.
 
 The first request is read-only. Run `goldenhoop profiles` if you have the CLI, or use curl from Bash:
 
@@ -34,16 +49,16 @@ printf 'Authorization: Bearer %s\n' "$GOLDENHOOP_API_TOKEN" |
 
 Find the `id` of the profile you intend to use. Receiving the profile list means the API accepted the token for this request. **Look for `availability: "available"` on that particular profile** before trying to create a sandbox. If it is unavailable, read its `reason`; GoldenHoop will not substitute a different runtime. A `401` points to the token, a `403` to the permissions of the credential. Listing profiles does not grant permission to create a sandbox.
 
-The examples below run `/bin/echo ready` on `local-gvisor` with `debian:bookworm-slim` already cached on its Docker host. Substitute the profile and image you were given. For the [trusted local demo](quickstart.md), use `local-runc-dev`. Choose [Rust](#rust) or [Python](#python) for application code, the [CLI](#cli) for a terminal or script, or [HTTP](#http) for another language.
+The Python, Rust and CLI examples run `/bin/echo ready`. Choose an image containing `/bin/echo`. Enter the runtime name as `GOLDENHOOP_PROFILE`, usually `local-gvisor` for the installer-managed Docker service. Use the image name or digest supplied by the operator. For a cluster with specific process limits or other resource constraints, follow the [cluster example](kubernetes-installation.md#verify-the-installation).
 
 ## Rust
 
-For a service running `v0.1.0-beta.1`, install the [matching crate](https://crates.io/crates/goldenhoop-client/0.1.0-beta.1) with Rust 1.99 or newer. For another release, take its SDK version from the release notes.
+For a service running `v0.1.0-beta.5`, install the [matching crate](https://crates.io/crates/goldenhoop-client/0.1.0-beta.5) with Rust 1.99 or newer. For another release, take its SDK version from the release notes.
 
 ```bash
 cargo new --bin sandbox-probe
 cd sandbox-probe
-cargo add 'goldenhoop-client@=0.1.0-beta.1'
+cargo add 'goldenhoop-client@=0.1.0-beta.5'
 cargo add tokio@1.54 --features macros,rt
 ```
 
@@ -59,7 +74,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let endpoint = env::var("GOLDENHOOP_ENDPOINT")?;
     let token = env::var("GOLDENHOOP_API_TOKEN")?;
     let client = Client::new(&endpoint, &token)?;
-    let mut request = CreateSandbox::new("local-gvisor", "debian:bookworm-slim");
+    let profile = env::var("GOLDENHOOP_PROFILE")?;
+    let image = env::var("GOLDENHOOP_IMAGE")?;
+    let mut request = CreateSandbox::new(profile, image);
     request.ttl_seconds = 300;
     let mut lease = client.lease(&request).await?;
     let id = lease.id();
@@ -78,43 +95,134 @@ async fn main() -> Result<(), Box<dyn Error>> {
 }
 ```
 
-You should see `ready`. The check happens **after** `lease.close().await` so that even a failed command goes through sandbox cleanup. Dropping a lease only schedules a best-effort termination if a Tokio runtime is still alive. The [Rust quickstart](quickstart-rust.md#create-and-use-a-sandbox) adds a file round trip; the [crate reference](https://docs.rs/goldenhoop-client/0.1.0-beta.1/goldenhoop_client/) lists the methods.
+You should see `ready`. The check happens **after** `lease.close().await` so that even a failed command goes through sandbox cleanup. Dropping a lease only schedules a best-effort termination if a Tokio runtime is still alive. The [Rust quickstart](quickstart-rust.md#create-and-use-a-sandbox) adds a file round trip; the [crate reference](https://docs.rs/goldenhoop-client/0.1.0-beta.5/goldenhoop_client/) lists the methods.
 
 ## Python
 
-Use Python 3.11 or newer. Install the [PyPI package](https://pypi.org/project/goldenhoop/0.1.0b1/) in a virtual environment. PyPI spells the server's `0.1.0-beta.1` release `0.1.0b1`.
+Use Python 3.11 or newer. Install the [PyPI package](https://pypi.org/project/goldenhoop/0.1.0b5/) in a virtual environment. PyPI spells the server's `0.1.0-beta.5` release `0.1.0b5`.
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install 'goldenhoop==0.1.0b1'
+.venv/bin/python -m pip install 'goldenhoop==0.1.0b5'
 ```
 
 On Windows PowerShell:
 
 ```powershell
 py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install 'goldenhoop==0.1.0b1'
+.\.venv\Scripts\python.exe -m pip install 'goldenhoop==0.1.0b5'
 ```
 
-Save this as `probe.py` and run `.venv/bin/python probe.py` (Windows: `.\.venv\Scripts\python.exe probe.py`) from the shell with the two connection variables set:
+Save this as `probe.py` and run `.venv/bin/python probe.py` (Windows: `.\.venv\Scripts\python.exe probe.py`) from the shell with the four variables set:
 
+<!-- snippet:source python-probe -->
 ```python
 import os
-
 from goldenhoop import Client, Command, CreateSandbox
 
 with Client(os.environ["GOLDENHOOP_ENDPOINT"], os.environ["GOLDENHOOP_API_TOKEN"]) as client:
-    spec = CreateSandbox("local-gvisor", "debian:bookworm-slim", ttl_seconds=300)
+    spec = CreateSandbox(os.environ["GOLDENHOOP_PROFILE"], os.environ["GOLDENHOOP_IMAGE"], ttl_seconds=300)
     with client.lease(spec) as sandbox:
         result = client.run(sandbox.id, Command(["/bin/echo", "ready"]))
         if result.execution["state"] != "succeeded" or result.stdout != b"ready\n":
             raise RuntimeError(f"command failed in {sandbox.id}: {result.execution}")
     print(result.stdout.decode("ascii"), end="")
 ```
+<!-- /snippet -->
 
 The SDK returns the execution record as a dictionary and stdout/stderr as bytes. The example prints `ready` only after the command succeeded and the lease confirmed collection. Leaving the inner `with` also cleans up after an exception. If that raises `CleanupError`, keep its `sandbox_id` and look it up before assuming the workspace has gone. Closing the HTTP client on its own does not delete a sandbox you created manually.
 
 For asyncio, use `async with AsyncClient(...) as client`, `async with client.lease(spec) as sandbox` and `await client.run(...)`. For an example that writes and reads back a file, see the [Python quickstart](quickstart.md#3-create-and-use-a-sandbox).
+
+<a name="desktop-sdk"></a>
+
+## Open a workspace desktop
+
+To connect manually, use the [browser desktop guide](desktop.md).
+
+This requires a server and SDK built with the workspace desktop feature and an explicitly provisioned `local-firecracker` desktop. Ordinary sandboxes and the published beta.2 SDK do not provide this entry point.
+
+Use the workspace ID your operator supplied. The SDK resolves it to a sandbox and generation, checks that binding again, and asks for a single-use ticket. Your key needs **Read** and **Execute** on both the workspace's original sandbox and its current sandbox. With a configured viewer, give the resulting link directly to the browser:
+
+```python
+import webbrowser
+
+desktop = client.workspace_desktop(workspace_id)
+link = client.desktop_viewer_link(desktop)
+webbrowser.open_new_tab(link.url)
+```
+
+With Python's `AsyncClient`, await both client calls. In Rust:
+
+```rust
+let desktop = client.workspace_desktop(workspace_id).await?;
+let link = client.desktop_viewer_link(&desktop).await?;
+// Give link.as_str() to your application's browser launcher.
+```
+
+The URL keeps your configured API origin and path prefix. Its `#ticket=…` fragment contains a short-lived credential; do not log or share the link. After a restore, read the workspace again and obtain a new link. A ticket only authorizes a connection attempt: it does not prove the guest's display is reachable.
+
+### Start the display and use it from code
+
+For a fresh sandbox, create it with the operator's configured desktop image on `local-firecracker` and wait for its create operation. Start the display once, using a key you can reuse if the reply gets lost:
+
+```python
+service = client.start_desktop_service(sandbox_id, timeout_seconds=540, key="start-display")
+```
+
+The returned execution is long-running. When its stdout reports `{"ready": true}`, call `client.enroll_workspace_desktop(sandbox_id)` to get the first binding. Enrollment requires installation-wide **Write** and **Execute**. The worker verifies the image and the live guest display; a successful command submission alone does not enroll the sandbox.
+
+The following commands run in the current guest, with the permissions of its workload user. Each action takes a separate idempotency key. The frame is a 1024×768 PNG; its bytes are also retained in command stdout.
+
+```python
+from pathlib import Path
+
+desktop = client.workspace_desktop(workspace_id)
+client.desktop_launch(desktop, "mousepad", key="open-editor")
+client.desktop_type(desktop, "notes for tomorrow", key="write-notes")
+client.desktop_key(desktop, "Return", key="newline")
+Path("workspace.png").write_bytes(client.desktop_screenshot(desktop, key="frame-1"))
+# Coordinates count from the top left; button 1 is a left click.
+client.desktop_click(desktop, 320, 240, 1, key="select-window")
+```
+
+In Rust the methods have the same names and take `&desktop`:
+
+```rust
+client.desktop_type(&desktop, "notes for tomorrow", "write-notes").await?;
+let frame = client.desktop_screenshot(&desktop, "frame-1").await?;
+std::fs::write("workspace.png", frame)?;
+```
+
+### Put the workspace away and return to it
+
+Keep the **workspace ID and generation** and poll `workspace_desktop_state`. While the phase is `hibernating`, the worker is still processing the original capture: it may need to check the snapshot again if its metadata is busy. Keep polling the same workspace. Wait for `hibernated` before resuming: only then has GoldenHoop verified the memory-and-disk snapshot and confirmed collection of the source VM. Neither request needs a viewer ticket.
+
+```python
+state = client.hibernate_workspace(workspace_id, desktop["generation"])
+# Later, after workspace_desktop_state(workspace_id)["phase"] reports "hibernated":
+state = client.resume_workspace(workspace_id, desktop["generation"])
+```
+
+Resume requires installation-wide **Write** because it creates a new sandbox. Poll with a deadline. For `failed` or `unavailable`, inspect the workspace before taking another action. When the workspace is `active` in the next generation, read a fresh binding and request a fresh viewer link. Do not start the desktop service again: the restored guest already contains that process. If either request lost its response, retry it with the **original generation**.
+
+```rust
+let state = client.workspace_desktop_state(workspace_id).await?;
+let sleeping = client.hibernate_workspace(workspace_id, state.generation).await?;
+// Once the phase is Hibernated:
+let waking = client.resume_workspace(workspace_id, sleeping.generation).await?;
+```
+
+If you no longer want the workspace, wait for `hibernated` and call
+`client.discard_workspace(workspace_id, generation)` instead of resuming.
+Rust takes the same arguments and uses `.await?`. This permanently removes the
+saved memory and disk without starting another VM. The Write grant must cover
+the workspace and its bound sandbox. Poll `workspace_desktop_state` until
+`discarded`: `discarding` means collection is still outstanding. After a
+lost response, retry the same generation. If resume has already started, discard
+is rejected. This collects the current generation's checkpoint. To remove older
+snapshots, list them by their source sandbox and delete them after their restore
+targets have been collected.
 
 ## CLI
 
@@ -123,7 +231,7 @@ The Linux x86-64 [host archive](quickstart.md#download-release) includes `bin/go
 With the CLI available in your shell, run the same command and keep the sandbox ID. These Bash commands use `jq`:
 
 ```bash
-id=$(goldenhoop create --profile local-gvisor --image debian:bookworm-slim --ttl 300 |
+id=$(goldenhoop create --profile "$GOLDENHOOP_PROFILE" --image "$GOLDENHOOP_IMAGE" --ttl 300 |
   jq -er '.sandbox.id')
 goldenhoop exec "$id" -- /bin/echo ready
 ```

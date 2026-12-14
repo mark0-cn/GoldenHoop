@@ -141,6 +141,9 @@ mod linux {
                 if reply.message_type() == "shutdown_reply"
                     && reply.parent_id() == Some(parent.as_str())
                 {
+                    if reply.content()["status"] != "ok" || reply.content()["restart"] != false {
+                        return Err("kernel refused shutdown or requested restart".into());
+                    }
                     return Ok(());
                 }
             }
@@ -232,16 +235,28 @@ mod linux {
                 return Err("actual interpreter state/result/error contract failed".into());
             }
             phase("authenticated shutdown reply", peer.shutdown().await)?;
-            drop(peer);
-            let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+            // ipykernel acknowledges on control before completing its IOPub and
+            // event-loop teardown. Keep all three sockets open until the original
+            // child exits. The whole experiment still shares its 40-second deadline.
+            let shutdown_started = Instant::now();
+            let status = tokio::time::timeout(Duration::from_secs(15), child.wait())
                 .await
                 .map_err(|_| "original kernel process did not exit after its shutdown reply")??;
+            let shutdown_elapsed_ms = shutdown_started.elapsed().as_millis();
+            drop(peer);
             if !status.success() {
                 return Err("kernel did not exit successfully after shutdown".into());
             }
-            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(
-                json!({"suite":"jupyter-ipc-interoperability","transport":"goldenhoop_bounded_zmtp30","result":"passed","kernel_info":info,"runs":[first,second,third],"kernel_exit_code":status.code()}),
-            )
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(json!({
+                "suite": "jupyter-ipc-interoperability",
+                "transport": "goldenhoop_bounded_zmtp30",
+                "result": "passed",
+                "kernel_info": info,
+                "runs": [first, second, third],
+                "shutdown_acknowledged": true,
+                "shutdown_elapsed_ms": shutdown_elapsed_ms,
+                "kernel_exit_code": status.code(),
+            }))
         };
         let result = tokio::time::timeout(Duration::from_secs(40), operation).await;
         if child.try_wait()?.is_none() {

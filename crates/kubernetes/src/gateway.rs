@@ -35,7 +35,7 @@ use crate::{
     ReservationKey, ReservationRequest, RouteError,
 };
 
-mod config;
+pub(crate) mod config;
 #[cfg(all(target_arch = "x86_64", feature = "node-firecracker"))]
 mod firecracker;
 #[cfg(target_arch = "x86_64")]
@@ -112,6 +112,30 @@ pub struct KubernetesDriver {
     advertised: OnceCell<RuntimeProfile>,
     ready: Mutex<HashMap<Uuid, (ActiveAgent, Instant)>>,
     expiry_cursor: AtomicUsize,
+}
+
+// A probe is never resolved using a public allocation key. Every operation
+// rechecks the original canary reservation, pod UID and native binding.
+struct Canary<'a>(&'a KubernetesDriver, ReservationKey);
+#[async_trait]
+impl AgentTransport for Canary<'_> {
+    async fn rpc(
+        &self,
+        handle: &RuntimeHandle,
+        request: &AgentRequest,
+    ) -> Result<AgentResponse, ApiError> {
+        let d = self.0;
+        let row = d
+            .journal
+            .get(self.1)
+            .await
+            .map_err(journal_error)?
+            .ok_or_else(unavailable)?;
+        if self.1.generation != PROBE_GENERATION || d.handle(&row)? != *handle {
+            return Err(unavailable());
+        }
+        d.rpc_bound(row, request).await?.into_result()
+    }
 }
 
 impl KubernetesDriver {
@@ -268,7 +292,11 @@ impl KubernetesDriver {
                 ));
             }
         }
-        if request.image != self.image
+        let approved = request.image == self.image
+            || (self.isolation == AllocationIsolation::Gvisor
+                && request.gpu_count.is_none()
+                && self.journal.scope().supervised_image(&request.image));
+        if !approved
             || request.resources.pids != self.pid_limit
             || request.resources.cpu_millis < 50
             || request.resources.memory_bytes < 32 * MIB
@@ -551,7 +579,7 @@ impl KubernetesDriver {
         .map_err(|_| unavailable())?
     }
 
-    async fn run_probe(&self) -> Result<(), ApiError> {
+    async fn run_probe(&self) -> Result<(bool, bool), ApiError> {
         let pending = self
             .journal
             .pending_supervised(PROBE_GENERATION, false, self.isolation)
@@ -589,7 +617,14 @@ impl KubernetesDriver {
                     row = Box::pin(self.advance_start(row)).await?;
                 }
                 match Box::pin(self.observe_row(&row)).await?.state {
-                    ObservedState::Running => return Ok(()),
+                    ObservedState::Running => {
+                        let handle = self.handle(&row)?;
+                        return Box::pin(goldenhoop_runtime::probe_sessions(
+                            &Canary(self, key),
+                            &handle,
+                        ))
+                        .await;
+                    }
                     ObservedState::Exited => return Err(unavailable()),
                     _ => sleep(POLL).await,
                 }
@@ -598,8 +633,9 @@ impl KubernetesDriver {
         .await
         .map_err(|_| unavailable());
         let closed = Box::pin(self.collect_probe(key)).await;
-        start??;
-        closed
+        let support = start??;
+        closed?;
+        Ok(support)
     }
 
     async fn launch(
@@ -684,7 +720,8 @@ impl RuntimeDriver for KubernetesDriver {
     async fn probe(&self) -> RuntimeProfile {
         self.advertised
             .get_or_init(|| async {
-                let available = Box::pin(self.run_probe()).await.is_ok();
+                let sessions = Box::pin(self.run_probe()).await;
+                let available = sessions.is_ok();
                 let volumes_ready = available
                     && self.volumes.is_some()
                     && Box::pin(self.run_volume_probe()).await.is_ok();
@@ -698,7 +735,14 @@ impl RuntimeDriver for KubernetesDriver {
                 };
                 #[cfg(not(target_arch = "x86_64"))]
                 let gpu_ready = false;
-                self.profile(available, volumes_ready, gpu_ready)
+                let mut profile = self.profile(available, volumes_ready, gpu_ready);
+                if let Ok((true, pty)) = sessions {
+                    profile.capabilities.insert(Capability::ShellSessions);
+                    if pty {
+                        profile.capabilities.insert(Capability::Pty);
+                    }
+                }
+                profile
             })
             .await
             .clone()
@@ -762,6 +806,16 @@ impl AgentTransport for KubernetesDriver {
         request: &AgentRequest,
     ) -> Result<AgentReply, ApiError> {
         let row = self.require_handle(handle).await?;
+        self.rpc_bound(row, request).await
+    }
+}
+
+impl KubernetesDriver {
+    async fn rpc_bound(
+        &self,
+        row: DurableReservation,
+        request: &AgentRequest,
+    ) -> Result<AgentReply, ApiError> {
         if row.phase != DurablePhase::Bound || row.stop_requested || row.expires_at() <= Utc::now()
         {
             return Err(unavailable());

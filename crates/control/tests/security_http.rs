@@ -17,6 +17,51 @@ use uuid::Uuid;
 
 const ADMIN: &str = "security-http-bootstrap-token-0123456789abcdef";
 
+#[tokio::test]
+async fn accepted_delete_wakes_the_registered_worker_after_commit() {
+    let store = Store::memory().await.unwrap();
+    let id = source(&store, "wakeup").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let token = "worker-wakeup-private-token-023456789abcdef";
+    store
+        .register_worker(&WorkerRegistration {
+            id: Uuid::new_v4(),
+            endpoint: format!("http://{}/", listener.local_addr().unwrap()),
+            token: token.into(),
+            heartbeat: Utc::now(),
+            profiles: vec![],
+        })
+        .await
+        .unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let worker = store.clone();
+    let private = Router::new().route(
+        "/internal/wake",
+        axum::routing::post(move |headers: axum::http::HeaderMap| {
+            let worker = worker.clone();
+            let tx = tx.clone();
+            async move {
+                assert_eq!(headers["authorization"], format!("Bearer {token}"));
+                let desired = worker.sandbox(id).await.unwrap().sandbox.desired_state;
+                tx.send(desired).await.unwrap();
+                axum::Json(())
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, private).await.unwrap() });
+    let app = api::router(store.clone(), ADMIN).unwrap();
+    let url = format!("/v1/sandboxes/{id}");
+    assert_eq!(
+        call(&app, ADMIN, "DELETE", &url, None).await.status(),
+        StatusCode::ACCEPTED
+    );
+    let received = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await;
+    server.abort();
+    let _ = server.await;
+    assert_eq!(received.unwrap(), Some(DesiredState::Terminated));
+    store.close().await;
+}
+
 async fn call(
     app: &Router,
     token: &str,
@@ -70,6 +115,51 @@ async fn issue(
         )
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn quota_changes_require_bootstrap_and_an_observed_revision() {
+    let store = Store::memory().await.unwrap();
+    let app = api::router(store.clone(), ADMIN).unwrap();
+    let status = store.installation_quota().await.unwrap();
+    let global = issue(
+        &store,
+        KeyResources::All,
+        [KeyPermission::Read, KeyPermission::Write],
+    )
+    .await;
+    let scoped = issue(
+        &store,
+        KeyResources::Sandboxes([source(&store, "quota-reader").await].into()),
+        [KeyPermission::Read],
+    )
+    .await;
+    let path = "/v1/quota";
+    assert_eq!(
+        call(&app, &scoped.token, "GET", path, None).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&app, &global.token, "GET", path, None).await.status(),
+        StatusCode::OK
+    );
+    let body = json!({"installation_id":status.installation_id,"expected_revision":0,
+        "limits":{"max_sandboxes":500,"cpu_cores":256,"memory_gib":1024,"max_pids":131072}});
+    assert_eq!(
+        call(&app, &global.token, "PUT", path, Some(body.clone()))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&app, ADMIN, "PUT", path, Some(body)).await.status(),
+        StatusCode::OK
+    );
+    let now = store.installation_quota().await.unwrap();
+    assert_eq!(now.revision, 1);
+    assert_eq!(now.available.sandboxes, 499);
+    assert_eq!(now.available.cpu_millis + now.used.cpu_millis, 256000);
+    store.close().await;
 }
 
 #[tokio::test]
@@ -156,7 +246,7 @@ async fn liveness_readiness_and_metrics_keep_their_access_and_observation_bounda
     let response = call(&app, &operator.token, "GET", "/metrics", None).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["cache-control"], "no-store");
-    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
     let metrics = std::str::from_utf8(&bytes).unwrap();
     for sample in [
         "goldenhoop_worker_ready 1",
@@ -165,6 +255,12 @@ async fn liveness_readiness_and_metrics_keep_their_access_and_observation_bounda
         "goldenhoop_termination_observation_stale 1",
         "goldenhoop_termination_observation_missing 1",
         "goldenhoop_create_request_duration_seconds_count 1",
+        "goldenhoop_executions_pending 0",
+        "goldenhoop_execution_stream_connections 0",
+        "goldenhoop_execution_stream_executions 0",
+        "goldenhoop_execution_stream_refreshes_total 0",
+        "goldenhoop_execution_stream_cache_hits_total 0",
+        "goldenhoop_file_transfers_active 0",
     ] {
         assert!(
             metrics.lines().any(|line| line == sample),
@@ -182,7 +278,9 @@ async fn liveness_readiness_and_metrics_keep_their_access_and_observation_bounda
         StatusCode::SERVICE_UNAVAILABLE
     );
     let stale_metrics = call(&app, ADMIN, "GET", "/metrics", None).await;
-    let bytes = to_bytes(stale_metrics.into_body(), 4096).await.unwrap();
+    let bytes = to_bytes(stale_metrics.into_body(), 64 * 1024)
+        .await
+        .unwrap();
     assert!(
         std::str::from_utf8(&bytes)
             .unwrap()

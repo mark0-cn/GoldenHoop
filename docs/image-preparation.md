@@ -1,5 +1,7 @@
 # Offline image preparation
 
+[简体中文](image-preparation.zh-CN.md)
+
 The Rust `goldenhoop-image-builder` component converts an untrusted, uncompressed
 OCI rootfs export into an offline ext4 disk. It overlays the administrator's
 pinned static agent/init assets and writes a versioned content manifest. This
@@ -519,7 +521,10 @@ Source recovery can adopt a positively observed, owned, never-started carrier.
 An absent unacknowledged create remains Unknown: the original request might
 still take effect, so the reconciler never reissues that create. An interrupted
 source upload reuses its original large-object reference and confirms every
-existing immutable object by size/hash. A complete archive and absence of both
+existing immutable object by size/hash. Archive and disk recovery read the
+original source stream from the beginning, compare the contiguous stored
+prefix in 4 MiB chunks, then resume writes at the first missing chunk. The
+full digest must still match before publication. A complete archive and absence of both
 the recorded carrier ID and its name are required before Ready.
 
 Disk recovery accepts only acknowledged `output_verified` and subsequent disk,

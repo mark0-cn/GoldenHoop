@@ -1,6 +1,13 @@
 use super::*;
 use goldenhoop_store::POOL_CREATE_SCOPE;
 
+#[utoipa::path(
+    post, path = "/v1/sandbox-pools", operation_id = "poolsCreate", tag = "optional",
+    request_body = CreateSandboxPool,
+    params(("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = SandboxPool),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn create(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -24,6 +31,12 @@ pub(super) async fn create(
     ))
 }
 
+#[utoipa::path(
+    get, path = "/v1/sandbox-pools/{id}", operation_id = "poolsInspect", tag = "optional",
+    params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Current result", body = SandboxPool),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn inspect(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -31,6 +44,12 @@ pub(super) async fn inspect(
     Ok(Json(app.store.sandbox_pool(id).await?))
 }
 
+#[utoipa::path(
+    get, path = "/v1/sandbox-pools", operation_id = "poolsList", tag = "optional",
+    params(("after" = Option<Uuid>, Query), ("limit" = Option<u32>, Query)),
+    responses((status = 200, description = "Current result", body = SandboxPoolPage),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn list(
     State(app): State<AppState>,
     ApiQuery(page): ApiQuery<PageQuery>,
@@ -42,6 +61,12 @@ pub(super) async fn list(
     ))
 }
 
+#[utoipa::path(
+    post, path = "/v1/sandbox-pools/{id}/claims", operation_id = "poolsClaim", tag = "optional",
+    params(("id" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 200, description = "Current result", body = SandboxPoolClaim),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn claim(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -54,6 +79,12 @@ pub(super) async fn claim(
     ))
 }
 
+#[utoipa::path(
+    delete, path = "/v1/sandbox-pools/{id}", operation_id = "poolsRetire", tag = "optional",
+    params(("id" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = SandboxPool),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn retire(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,

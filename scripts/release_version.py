@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import tomllib
 
@@ -73,6 +72,11 @@ def check(eligible=False):
             "Python and workspace versions differ")
     require(json.loads(read("spec/domain.openapi.json"))["info"]["version"] == version,
             "OpenAPI and workspace versions differ")
+    if (ROOT / "sdk/typescript/package.json").is_file():
+        node_lock = json.loads(read("sdk/typescript/package-lock.json"))
+        require(json.loads(read("sdk/typescript/package.json"))["version"] == version
+                and node_lock["version"] == version and node_lock["packages"][""]["version"] == version,
+                "TypeScript and workspace versions differ")
     require(all(dep["version"] == "=" + version for dep in workspace["dependencies"].values()
                 if isinstance(dep, dict) and "path" in dep and "version" in dep),
             "an internal dependency does not pin the workspace version")
@@ -116,7 +120,7 @@ def record_latest_release(catalog, target):
         run("gh", "release", "download", tag, "--repo", REPO, "--pattern", manifest.name, "--output", str(manifest))
         raw = manifest.read_bytes()
         identity = json.loads(raw)
-        require(identity["format"] in (2, 3)
+        require(identity["format"] in (2, 3, 4, 5, 6, 7)
                 and (identity["repository"], identity["version"], identity["tag"], identity["source_commit"])
                 == (REPO, version, tag, revision), "SDK baseline identity differs")
         base = identity.get("base_commit", revision)
@@ -131,6 +135,9 @@ def record_latest_release(catalog, target):
             run("git", "merge-base", "--is-ancestor", base, approval)
         run("git", "merge-base", "--is-ancestor", base, "HEAD")
         record = {"version": version, "source_commit": revision, "manifest_sha256": hashlib.sha256(raw).hexdigest()}
+        if identity["format"] >= 6:
+            require(f"goldenhoop-client-{version}.tgz" in identity["files"], "missing prior Node package")
+            record["typescript"] = True
     existing = [row for row in catalog["published"] if row["version"] == version]
     require(not existing or existing == [record], "published SDK baseline changed")
     if not existing:
@@ -144,8 +151,17 @@ def replace_once(content, before, after):
 
 
 def release_notes(version, since):
+    from sync_docs import DOWNLOAD, parse as parse_snippets
+
+    # Keep the downloadable command identical to the one exercised by the
+    # documentation tests. Only the release tag changes during promotion.
+    guide = Path(__file__).resolve().parents[1] / DOWNLOAD
+    _, snippets = parse_snippets(DOWNLOAD, guide.read_text(encoding="utf-8"))
+    install, count = re.subn(r"^release_tag=v[0-9][a-z0-9.-]*$", f"release_tag=v{version}",
+                             snippets["install-release"].fenced, flags=re.MULTILINE)
+    require(count == 1, "the download guide must pin exactly one installer release")
     # First-parent history has one entry per merge and excludes the feature branch's commits.
-    history = capture("git", "log", "--first-parent", "-n", "25", "-z",
+    history = capture("git", "log", "--first-parent", "-z",
                       "--format=%P%n%s%n%b", f"{since}..HEAD")
     changes = []
     for record in history.split("\0"):
@@ -159,9 +175,20 @@ def release_notes(version, since):
             subject = title if title.endswith(reference) else f"{title} {reference}"
         changes.append("- " + subject.replace("<", "&lt;").replace(">", "&gt;"))
     docs = f"https://github.com/{REPO}/blob/v{version}/docs"
+    download = f"https://github.com/{REPO}/releases/download/v{version}"
+    comparison = f"https://github.com/{REPO}/compare/{since}...v{version}"
+    # Bound the rendered notes without silently truncating the history.
+    if sum(len(line.encode("utf-8")) + 1 for line in changes) > 55_000:
+        changes = changes[:25] + [f"- [Full change log]({comparison})"]
     return (f"# GoldenHoop {version}\n\n"
             f"[Quickstart]({docs}/quickstart.md) · [Tested configurations]({docs}/runtime-capabilities.md)\n"
-            f"\n## Start with Docker\n\nOn a Linux x86-64 Docker host, "
+            f"\n## Install on Linux x86-64\n\n"
+            f"[Downloads]({docs}/download.md#assets) · "
+            f"[Installation guide]({docs}/interactive-installation.md) · "
+            f"[中文安装手册]({docs}/interactive-installation.zh-CN.md) · "
+            f"[Files and checksums](https://github.com/{REPO}/releases/download/v{version}/SHA256SUMS)\n\n"
+            f"{install}\n"
+            f"## Docker Compose\n\nOn a Linux x86-64 Docker host, "
             f"register gVisor (`runsc`) with Docker and run this in a new empty directory. "
             f"For the trusted local demo with plain Docker, append `--trusted-local` to the last command.\n\n"
             f"```bash\nexport GOLDENHOOP_VERSION=v{version}\n"
@@ -171,11 +198,44 @@ def release_notes(version, since):
             f"[Compose file](https://github.com/{REPO}/releases/download/v{version}/goldenhoop-compose.yaml). "
             f"The service image tag is `server-v{version}`; `v{version}` is the sandbox agent.\n\n"
             f"Already have a service? Install its SDK with `python -m pip install goldenhoop=={parse(version)[1]}` "
-            f"or `cargo add goldenhoop-client@={version}`.\n"
+            f"or `cargo add goldenhoop-client@={version}`.\n\n"
+            f"[TypeScript SDK]({download}/goldenhoop-client-{version}.tgz) · "
+            f"[Helm chart]({download}/goldenhoop-{version}.tgz) · "
+            f"[Compare all merged changes]({comparison})\n"
             + ("\n## Changes\n\n" + "\n".join(changes) + "\n" if changes else ""))
 
 
-def edits(current, version, names, catalog):
+def guide_edits(version):
+    """Pin the user-facing examples in the release tree, including both translations."""
+    source = ROOT / "docs/quickstart-rust.md"
+    if not source.exists():
+        return {}
+    match = re.search(r'^goldenhoop-client = "=([^"]+)"$', read(source), re.MULTILINE)
+    require(match, "the Rust quickstart must pin a release")
+    previous = match[1]
+    old_python, new_python = parse(previous)[1], parse(version)[1]
+    updates = {}
+    guides = ["README", "docs/quickstart", "docs/quickstart-rust", "docs/clients", "docs/kubernetes-installation"]
+    if (ROOT / "docs/download.md").is_file():
+        guides.append("docs/download")
+    for stem in guides:
+        for language in ("", ".zh-CN"):
+            path = Path(f"{stem}{language}.md")
+            original = read(path)
+            require(previous in original or old_python in original, f"{path} uses a different SDK baseline")
+            # Tagged trees predate the explicit marker for historical comparisons.
+            historical = ("<!-- historical-release -->", "predates the server image", "尚未提供服务镜像")
+            updates[path] = "".join(
+                line if any(phrase in line for phrase in historical) else
+                re.sub(rf"(?<!\d)({re.escape(previous)}|{re.escape(old_python)})(?![0-9.]*\d)",
+                       lambda m: version if m[1] == previous else new_python, line)
+                for line in original.splitlines(keepends=True)
+            )
+    return updates
+
+
+def version_edits(current, version, names):
+    """Render version metadata independently of release records and notes."""
     rust = read("Cargo.toml")
     new_rust = replace_once(rust, f'\nversion = "{current}"\n', f'\nversion = "{version}"\n')
     new_rust = new_rust.replace(f'version = "={current}", path = "crates/', f'version = "={version}", path = "crates/')
@@ -193,8 +253,26 @@ def edits(current, version, names, catalog):
             python, f'\nversion = "{parse(current)[1]}"\n', f'\nversion = "{parse(version)[1]}"\n'
         ),
         Path("spec/domain.openapi.json"): replace_once(spec, f'"version": "{current}"', f'"version": "{version}"'),
-        CATALOG: json.dumps(catalog, indent=2) + "\n",
     }
+    # Historical source trees predate the Node package. When present, its
+    # manifest and both root lock entries must advance together.
+    if (ROOT / "sdk/typescript/package.json").is_file():
+        for filename in ("package.json", "package-lock.json"):
+            path = Path("sdk/typescript") / filename
+            original = read(path)
+            updated = original.replace(f'"version": "{current}"', f'"version": "{version}"',
+                                       2 if filename == "package-lock.json" else 1)
+            expected = json.loads(original)
+            expected["version"] = version
+            if filename == "package-lock.json":
+                expected["packages"][""]["version"] = version
+            require(json.loads(updated) == expected, "unexpected TypeScript version edit")
+            updates[path] = updated
+    return updates
+
+
+def edits(current, version, names, catalog):
+    updates = version_edits(current, version, names) | guide_edits(version) | {CATALOG: json.dumps(catalog, indent=2) + "\n"}
     notes = Path("docs/releases") / f"{version}.md"
     if not (ROOT / notes).exists():
         prior = max(catalog["published"] + catalog["retired"], key=lambda row: parse(row["version"])[0])

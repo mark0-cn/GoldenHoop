@@ -4,7 +4,17 @@
 
 [English](kubernetes-installation.md)
 
-这份指南写给负责运行沙箱的集群管理员。安装是否成功，要看客户端能不能创建一个沙箱、在里面读到刚写入的文件，以及删除后能不能确认它已回收。如果你已经拿到了服务地址和令牌，直接看[客户端接入](clients.zh-CN.md)即可。
+先看你要完成哪一步。刚开始部署时，向导会帮你检查主机和集群。已经拿到地址和令牌，可以直接[从客户端连接](clients.zh-CN.md)。
+
+| 你现在的情况 | 下一步 |
+| --- | --- |
+| 还没有 Kubernetes | [在一台或多台服务器上安装 K3s](interactive-installation.zh-CN.md#cluster) |
+| 已有 Kubernetes，需要部署整套 gVisor 服务 | [选择现有集群、节点和存储](interactive-installation.zh-CN.md#existing-cluster) |
+| 给已有 K3s 增加机器 | [加入工作节点](interactive-installation.zh-CN.md#join-node) |
+| 选择 Kata、Firecracker，或单独安装某个组件 | [核对组件分工](interactive-installation.zh-CN.md#roles)，然后按下面的步骤手动配置 |
+| 已完成部署 | [运行一次真实任务](#verify-the-installation) · [排错](#排错) · [备份和恢复](#recovery) · [卸载](#remove) |
+
+下文面向手动部署的集群管理员。先确定沙箱在哪些节点运行，再决定哪些程序负责创建和清理它们。如果向导已经完成整套安装，可以跳过手动配置，使用安装结果中的地址和令牌[连接服务](clients.zh-CN.md)。
 
 <a name="prerequisites"></a>
 
@@ -26,11 +36,11 @@
 
 ## 下载并校验发行包
 
-从[发布页](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.1)选择 Kubernetes 压缩包。下面固定到预发布版本 `v0.1.0-beta.1`；部署其他版本时，换成你选定的 tag。命令会新建下载和解包目录，先验发布清单的签名，再核对归档、包内文件和对应的源码提交。
+从[发布页](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.5)选择 Kubernetes 压缩包。下面固定到预发布版本 `v0.1.0-beta.5`；部署其他版本时，换成你选定的 tag。命令会新建下载和解包目录，先验发布清单的签名，再核对归档、包内文件和对应的源码提交。
 
 ```bash
 set -euo pipefail
-tag=v0.1.0-beta.1
+tag=v0.1.0-beta.5
 repo=mark0-cn/GoldenHoop
 archive=goldenhoop-kubernetes-linux-amd64.tar.gz
 work=$(mktemp -d)
@@ -58,7 +68,7 @@ test "$(cat "$install/SOURCE_REVISION")" = "$(jq -er .source_commit GOLDENHOOP-R
 
 ### 取得安装 UUID，核对命名空间
 
-在可信的控制主机上准备 [PostgreSQL 元数据库](control.md#postgresql-metadata)。`metadata_url_file` 指向存放连接 URL 的文件，`token_file` 指向 API 初始令牌文件。两者都应归 API 进程账号所有，权限设为 `0600`；远程数据库连接须验证证书。用下面的命令启动 API，交给服务管理器监护：
+在可信的控制主机上准备 [PostgreSQL 元数据库](control.zh-CN.md#postgresql-metadata)。`metadata_url_file` 指向存放连接 URL 的文件，`token_file` 指向 API 初始令牌文件。两者都应归 API 进程账号所有，权限设为 `0600`；远程数据库连接须验证证书。用下面的命令启动 API，交给服务管理器监护：
 
 ```bash
 "$install/bin/goldenhoopd" --postgres-url-file "$metadata_url_file" api \
@@ -106,7 +116,7 @@ k -n "$ns" get networkpolicies
 
 ### gVisor 和 Kata：先准备 RuntimeClass
 
-把 `class` 设为批准使用的 RuntimeClass 名称，在**每个可能接收任务的节点**配置相应 handler。gVisor 的 loopback handler 要设 `network = "none"`、`gvisor-marker-file = "true"`。Kata 要给每个节点分配互不重叠的子网，给它的 handler 单独配置 detached CNI，并在 Kata 中设 `internetworking_model = "none"`。两个 handler 和 guard 的配置见 [Pod 预留指南（英文）](kubernetes-reservation.md)。先注册 PodAllocation CRD，再给写入方授权：
+把 `class` 设为批准使用的 RuntimeClass 名称，在**每个可能接收任务的节点**配置相应 handler。gVisor 的 loopback handler 要设 `network = "none"`、`gvisor-marker-file = "true"`。Kata 要给每个节点分配互不重叠的子网，给它的 handler 单独配置 detached CNI，并在 Kata 中设 `internetworking_model = "none"`。两个 handler 和 guard 的配置见 [Pod 预留指南](kubernetes-reservation.zh-CN.md)。先注册 PodAllocation CRD，再给写入方授权：
 
 ```bash
 "$install/bin/goldenhoop-kube-operator" crd | k apply --server-side -f -
@@ -114,7 +124,7 @@ k wait --for=condition=Established crd/podallocations.goldenhoop.io --timeout=60
 k get runtimeclass "$class" -o json | jq '{uid: .metadata.uid, handler}'
 ```
 
-设置 `installer_profile=pod`，准备一个 JSON scope 文件，并让 `scope` 指向它的绝对路径。两种 profile 都需要 `namespace`、`namespaceUid`、`installationId`（刚从 API 读到的 UUID）和 `runtimeClasses`（类名到实测 UID 的映射）。[gVisor](kubernetes-reservation.md#public-gvisor-profile) 另填 `gvisorLoopback.runtimeClass`、`gvisorLoopback.guardImage` 和 `agentImage`；[Kata](kubernetes-reservation.md#public-kata-profile) 另填 `kataDetached.runtimeClass`、`kataDetached.guardImage`，以及 `kataDetached.agent` 中的 `image` 和 `guestTaskLimit`。镜像使用可信的摘要。生成清单时会检查这个类的身份，不会替你在节点上安装运行时。要启用[托管卷（英文）](kubernetes-managed-volumes.md)，还需固定 StorageClass、CSI 驱动的 UID，并使用回收策略为 `Delete` 的 StorageClass。
+设置 `installer_profile=pod`，准备一个 JSON scope 文件，并让 `scope` 指向它的绝对路径。两种 profile 都需要 `namespace`、`namespaceUid`、`installationId`（刚从 API 读到的 UUID）和 `runtimeClasses`（类名到实测 UID 的映射）。[gVisor](kubernetes-reservation.zh-CN.md#public-gvisor-profile) 另填 `gvisorLoopback.runtimeClass`、`gvisorLoopback.guardImage` 和 `agentImage`；[Kata](kubernetes-reservation.zh-CN.md#public-kata-profile) 另填 `kataDetached.runtimeClass`、`kataDetached.guardImage`，以及 `kataDetached.agent` 中的 `image` 和 `guestTaskLimit`。镜像使用可信的摘要。生成清单时会检查这个类的身份，不会替你在节点上安装运行时。要启用[托管卷](kubernetes-managed-volumes.zh-CN.md)，还需固定 StorageClass、CSI 驱动的 UID，并使用回收策略为 `Delete` 的 StorageClass。
 
 例如，下面生成的是不带托管卷的 gVisor scope。将 `guard_image` 和 `agent_image` 分别设为两份获准镜像的摘要引用，再从目标集群直接读取对象 UID：
 
@@ -138,9 +148,11 @@ pool_label=goldenhoop.io.node-restriction.kubernetes.io/firecracker-pool
 k get nodes -l "$pool_label=$pool" -o custom-columns='NODE:.metadata.name,UID:.metadata.uid'
 ```
 
-设置 `installer_profile=firecracker`，让 `scope` 指向 JSON 文件。`installation` 填 API 的 UUID，`namespace`、`namespaceUid` 填专用命名空间，`pool` 填节点池，`reservationImage` 填占位镜像摘要，`eligibleNodes` 填上面读到的节点名与 UID 的映射。客户端创建沙箱时使用的是 **guest 根磁盘摘要**，不是占位镜像。按 [Firecracker 节点配置（英文）](kubernetes-firecracker.md#public-worker) 注册每个节点的双向 TLS 路由，并配置专用日志库。
+设置 `installer_profile=firecracker`，让 `scope` 指向 JSON 文件。`installation` 填 API 的 UUID，`namespace`、`namespaceUid` 填专用命名空间，`pool` 填节点池，`reservationImage` 填占位镜像摘要，`eligibleNodes` 填上面读到的节点名与 UID 的映射。客户端创建沙箱时使用的是 **guest 根磁盘摘要**，不是占位镜像。按 [Firecracker 节点配置](kubernetes-firecracker.zh-CN.md#public-worker) 注册每个节点的双向 TLS 路由，并配置专用日志库。
 
-### 应用选定的 scope
+<a name="应用选定的-scope"></a>
+
+### 应用这套服务的权限和网络策略
 
 如果从发行包构建工作镜像，`target` 对 gVisor 使用 `packaged-agent`，对 Firecracker 的 guest 根文件系统使用 `packaged-microvm-rootfs`；`trusted_image` 填构建时使用的标签。Kata 使用包内静态 agent 和 guard 构建相应的可信镜像。把最终的镜像或磁盘摘要固定在对应配置中。
 
@@ -164,13 +176,43 @@ k apply --server-side -f "$manifest"
 
 如果核对后集群对象有变，先重新生成清单。保存实际应用的清单和 scope，以后可以据此查出这套安装创建了哪些服务账号、授权和策略。
 
+<a name="installer-service-role"></a>
+
+### 用向导启动集群 API 和 worker
+
+完整的管理范围（角色 1）必须已经应用。同一实例的执行节点要先运行对应的节点服务，gVisor 和 Kata 还要运行 Pod Operator。Firecracker 直接使用已注册的节点监听进程，不部署 Pod Operator。组件菜单中的角色 4 会启动 API 和 worker；角色 2、3 仅准备所选程序和权限。
+
+在可信的 Linux x86-64 服务机上安装 `kubectl`、`psql`、Python 3 和 systemd。为这个实例选一个独占的回环端口，准备管理员已建好表的 PostgreSQL 元数据库和分配日志库、可通过签名 `HeadBucket` 检查的 S3 桶、权限分开的 worker 与 reader kubeconfig，以及节点 mTLS 路由。非回环的 PostgreSQL 连接使用 `sslmode=verify-full`。不要拿另一个实例的元数据库或令牌来填这一项。
+
+向导会要求输入服务配置 JSON 的绝对路径。文件应由 root 所有、权限为 `0600`；密钥写入配置指向的私有文件，不要把密钥本身填在路径字段中。示例：
+
+```json
+{
+  "bind": "127.0.0.1:8080",
+  "metadataUrlFile": "/etc/goldenhoop/metadata-url",
+  "tokenFile": "/etc/goldenhoop/api-token",
+  "workerConfig": "/etc/goldenhoop/worker.json",
+  "s3Endpoint": "https://artifacts.example.internal",
+  "s3Bucket": "goldenhoop-a",
+  "s3Region": "us-east-1",
+  "s3AccessKeyFile": "/etc/goldenhoop/s3-access-key",
+  "s3SecretKeyFile": "/etc/goldenhoop/s3-secret-key"
+}
+```
+
+其中 `workerConfig` 只配置本实例选定的后端，`tokenFile` 保存至少 32 个字符的专用 API 令牌。向导确认计划后会启动 `goldenhoop-cluster-<安装 UUID>.service`；若未就绪，保留原计划，查看这项 systemd 服务的日志。计划目录中的 `service-observation-*.json` 记录了检查时的实例 ID、worker 心跳和运行时配置。下一步按[验证安装](#verify-the-installation)实测一次。
+
 ### 接通 worker 和节点服务
 
-在**启动写分配记录的进程之前**，由数据库管理员在对应的分配库执行包内 SQL：gVisor/Kata 用 `sql/allocation-journal-v1.sql`，Firecracker 用 `sql/node-vm-journal-v1.sql`。托管卷还需把 `sql/volume-journal-v1.sql`、`sql/volume-leases-v1.sql` 装到各自配置的数据库。给服务账号分配[所需的日志表权限（英文）](kubernetes-reservation.md#postgresql-dispatch-journal)。worker 的 `journalUrlFile` 指向分配库；`metadata_url_file` 仍指向 API 的元数据库。
+先暂停写入分配记录的进程。请数据库管理员在分配日志库中按顺序执行包内脚本。
 
-gVisor/Kata 要以安装专用的身份启动 operator，并在执行节点运行[节点路由服务（英文）](kubernetes-reservation.md#private-node-routing)；Firecracker 则启动[注册节点的监听进程（英文）](kubernetes-firecracker.md)。按所选 profile 为 worker 配置同一集群的两份 kubeconfig：一份有权写入预留记录，另一份只读。集群外的进程要使用 Kubernetes 身份时，用集群 CA 和为对应服务账号签发的短效 TokenRequest 凭据，并在到期前续期。不要把 kubeconfig、数据库凭据或节点 TLS 密钥挂到工作负载里。
+1. gVisor 和 Kata 使用 `sql/allocation-journal-v1.sql`。Firecracker 使用 `sql/node-vm-journal-v1.sql`。
+2. 如果 gVisor 使用[托管卷](kubernetes-managed-volumes.zh-CN.md)，再在**同一个分配日志库**中依次执行 `sql/volume-journal-v1.sql` 和 `sql/volume-leases-v1.sql`。最后一个脚本需要同时访问分配记录表和数据卷表。
+3. 给服务账号分配[所需的日志表权限](kubernetes-reservation.zh-CN.md#postgresql-dispatch-journal)。检查后台服务的 `journalUrlFile` 指向分配日志库，`metadata_url_file` 指向 API 元数据库，然后恢复写入。
 
-把 `worker_config` 设为 [gVisor](kubernetes-reservation.md#public-gvisor-profile)、[Kata](kubernetes-reservation.md#public-kata-profile) 或 [Firecracker](kubernetes-firecracker.md#public-worker) worker 配置的绝对路径。给 worker 配好 [S3 端点、桶和凭据](artifacts.zh-CN.md#configuration)，并设 `GOLDENHOOP_ARTIFACT_BACKEND=s3`。用服务管理器启动以下进程，让它能通过同一回环网络访问 API 的内部接口：
+gVisor/Kata 要以安装专用的身份启动 operator，并在执行节点运行[节点路由服务](kubernetes-reservation.zh-CN.md#private-node-routing)；Firecracker 则启动[注册节点的监听进程](kubernetes-firecracker.zh-CN.md)。按所选 profile 为 worker 配置同一集群的两份 kubeconfig：一份有权写入预留记录，另一份只读。集群外的进程要使用 Kubernetes 身份时，用集群 CA 和为对应服务账号签发的短效 TokenRequest 凭据，并在到期前续期。不要把 kubeconfig、数据库凭据或节点 TLS 密钥挂到工作负载里。
+
+把 `worker_config` 设为 [gVisor](kubernetes-reservation.zh-CN.md#public-gvisor-profile)、[Kata](kubernetes-reservation.zh-CN.md#public-kata-profile) 或 [Firecracker](kubernetes-firecracker.zh-CN.md#public-worker) worker 配置的绝对路径。给 worker 配好 [S3 端点、桶和凭据](artifacts.zh-CN.md#configuration)，并设 `GOLDENHOOP_ARTIFACT_BACKEND=s3`。用服务管理器启动以下进程，让它能通过同一回环网络访问 API 的内部接口：
 
 将 `worker_metadata_url_file` 指向连接**同一元数据库**的文件。API 和 worker 若以同一 Unix 用户运行，可以沿用 `metadata_url_file`；若账户不同，要为 worker 单独准备归它所有、权限为 `0600` 的文件。把 API 文件改成组可读仍会被拒绝。
 
@@ -178,6 +220,8 @@ gVisor/Kata 要以安装专用的身份启动 operator，并在执行节点运�
 "$install/bin/goldenhoopd" --postgres-url-file "$worker_metadata_url_file" worker \
   --runtime kubernetes --kubernetes-config "$worker_config"
 ```
+
+<a name="verify-the-installation"></a>
 
 ## 验证安装
 
@@ -208,7 +252,7 @@ fi
 test "$passed" = true
 ```
 
-写入的内容是刚创建的沙箱 UUID。逐字节比较，就能同时核实文件已写进这个沙箱、命令在 guest 内读到了它、客户端收到了正确输出。最后检查**同一个 ID** 的 `state: terminated`、`cleanup: complete`。如果创建超时，保留幂等键和 stderr 中已打印的沙箱、操作 ID，先查询原请求；无法确认是否受理时，仅使用原键重发相同请求。
+检查输出里的沙箱 ID 是否与刚创建的 ID 一致。这样能核实文件确实写到了这个沙箱，命令也能把内容读出来。最后确认**同一个沙箱**的 `state` 是 `terminated`、`cleanup` 是 `complete`。如果创建超时，记下终端里已经显示的沙箱 ID、操作 ID 和请求键。先查询原请求，确实没收到操作编号时再用同一个键重发相同请求。
 
 ## 排错
 
@@ -216,18 +260,27 @@ test "$passed" = true
 | --- | --- |
 | 无法生成 scope 清单，提示命名空间、类或池不符 | 将实际 UID、Pod Security 标签、handler 或池标签与 scope 对照。若对象已被重建，先核对原工作负载；把新 UID 填进旧记录不能恢复它。 |
 | API 能访问，profile 却不可用 | 查看 `"$cli" profiles` 中的 `reason`。先查 worker 的数据库和私有节点路由，再查 gVisor 的 guard 和 handler、Kata 的 CNI 和 guard，或 Firecracker 节点的 KVM 和固定 guest 文件。系统不会自动降级到其他运行时。 |
-| 删除后仍显示待回收或回收状态未知 | 用 `"$cli" get "$id"` 查沙箱，知道删除操作 ID 时再用 `"$cli" operation "$operation_id"` 查该操作。保留原 worker、分配库和节点，核对原始预留记录或 VM 回执。不要为了消掉状态而移除 finalizer、删命名空间或清空分配库，否则 worker 可能再也确认不了原资源是否已回收。 |
+| 删除后资源一直没有释放 | 用 `"$cli" get "$id"` 查沙箱，知道删除操作 ID 时再用 `"$cli" operation "$operation_id"` 查该操作。保留原 worker、分配库和节点，核对原始预留记录或 VM 回执。不要为了消掉状态而移除 finalizer、删命名空间或清空分配库，否则 worker 可能再也确认不了原资源是否已回收。 |
+
+<a name="recovery"></a>
 
 ## 备份和恢复
 
-先停止受理写请求，等待在途操作结束，记下仍未解决的 ID，再停 API 和 worker。数据库备份不会冻结仍在运行的 guest。如果需要让日志、S3 对象和磁盘恢复到同一时刻，还得先让相关写入方停止写入。用 `pg_dump --format=custom` 备份元数据库，同时保存它引用的 S3 对象、原键名和校验和，以及分配库。scope、节点身份、PVC 或 guest 磁盘和服务配置也要一并保存，使用了 vault 时还需要原密钥。
+需要统一备份数据库、对象存储和磁盘时，请先看[整体备份和恢复演练](operations.zh-CN.md#full-backup)。以下是集群额外要核对的内容。
 
-用 `pg_restore --exit-on-error` 恢复到空数据库，将对象恢复到原 S3 端点和桶；worker 会拒绝已改变的存储命名空间。先用恢复出的元数据和原运行时状态启动一个 worker，在重新接入流量前核对安装 UUID、profile 和未完成的 ID。[存储恢复测试（英文）](development/verification.md#what-acceptance-covers)在真实 Docker 沙箱上替换过 PostgreSQL 和 S3；你所在集群的分配库、PVC 和节点磁盘仍需单独做恢复演练。
+先暂停新任务，等正在处理的操作结束。记下仍未解决的 ID，再停止 API 和 worker。要让数据库、S3 对象和磁盘副本对应同一时刻，先停止写入这些数据的虚拟机和其他程序。
 
-## 退役这套安装
+用 `pg_dump --format=custom` 备份元数据库和分配记录数据库。另行保存 S3 对象及其原始名称和校验值、授权范围配置、节点身份、持久卷或虚拟机磁盘、服务配置。如果使用了密钥库，还需要原密钥。
+
+用 `pg_restore --exit-on-error` 恢复到空数据库，将对象恢复到原 S3 端点和桶；worker 会拒绝已改变的存储命名空间。先用恢复出的元数据和原运行时状态启动一个 worker，在重新接入流量前核对安装 UUID、profile 和未完成的 ID。[存储恢复测试](development/verification.zh-CN.md#what-acceptance-covers)在真实 Docker 沙箱上替换过 PostgreSQL 和 S3；你所在集群的分配库、PVC 和节点磁盘仍需单独做恢复演练。
+
+<a name="remove"></a>
+<a name="退役这套安装"></a>
+
+## 从集群卸载 GoldenHoop
 
 先停止接收新任务，保留 worker 和节点服务，直到本次安装的沙箱都已确认回收。再决定保留或导出哪些持久产物和卷：删除沙箱不等于同意丢弃这些数据。停服务后，照保存的清单核实当前归属，再移除该安装的授权和策略。不要连带删除共享 CRD、RuntimeClass、StorageClass 或其他安装的资源。只有在 UID 仍等于最初创建的专用命名空间、里面也没有要保留的东西时，才删除该命名空间。
 
 ## 已验证的配置
 
-[发布验收（英文）](development/release.md#what-release-acceptance-verifies)在全新的 kind 集群中检查安装对象和授权，另行测试发行包的 gVisor、Kata、Firecracker 路径。只应用清单还没有在你的集群里跑过 guest，也没有验证卷或灾难恢复。
+[发布验收](development/release.zh-CN.md#what-release-acceptance-verifies)在全新的 kind 集群中检查安装对象和授权，另行测试发行包的 gVisor、Kata、Firecracker 路径。只应用清单还没有在你的集群里跑过 guest，也没有验证卷或灾难恢复。

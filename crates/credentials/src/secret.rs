@@ -25,12 +25,13 @@ impl<'de> Deserialize<'de> for Secret {
 }
 
 /// How the trusted broker obtains the value for one credential binding.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SecretSource {
     /// Use a private value supplied when writing the binding.
     Literal {
         /// Plaintext input, encrypted by the credential store for persistence.
+        #[schema(value_type = String, write_only = true)]
         value: Secret,
     },
     /// Ask a registered operator-controlled resolver for a value at request time.
@@ -41,7 +42,7 @@ pub enum SecretSource {
 }
 
 /// Private input for creating or rotating a binding with optimistic concurrency.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WriteCredential {
     /// Set to zero for creation or to the current binding revision for rotation.
@@ -51,7 +52,7 @@ pub struct WriteCredential {
 }
 
 /// Control-plane observation of a binding's installation or revocation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialState {
     /// The desired binding revision is awaiting confirmation.
@@ -66,7 +67,7 @@ pub enum CredentialState {
 }
 
 /// Public credential metadata returned by the control plane, with no secret value.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CredentialBinding {
     pub id: Uuid,
     pub sandbox_id: Uuid,

@@ -1,5 +1,7 @@
 # Release GoldenHoop
 
+[简体中文](release.zh-CN.md)
+
 ## Choose a version
 
 GoldenHoop uses `MAJOR.MINOR.PATCH` for its release number. Under
@@ -34,7 +36,7 @@ once, without `v`. Leave `stage_run` and `nvidia_evidence` empty and leave
 `validate_only` unchecked.
 
 1. **Release prepares a candidate.** It commits the synchronized Cargo,
-   Python and OpenAPI versions and release notes on a candidate branch, then
+   Python, TypeScript and OpenAPI versions and release notes on a candidate branch, then
    starts the candidate run titled **Acceptance: release**. Follow the link
    in the run summary. A green request means the candidate was submitted,
    not published.
@@ -50,6 +52,11 @@ once, without `v`. Leave `stage_run` and `nvidia_evidence` empty and leave
    to confirm GitHub publication; each registry reports its own result.
    Stable versions from `1.0.0` onward also require the
    [signed NVIDIA hardware report](../kubernetes-gpu.md#signed-evidence-for-release).
+
+The published tag supplies the default English and Chinese documentation.
+The site verifies its release manifest, builds the tagged guides with their
+matching SDK versions, and offers the current main branch at `/GoldenHoop/dev/`.
+The release notes link to the installer, checksums and runtime matrix for that tag.
 
 ## Resume or rehearse without starting another Acceptance
 
@@ -79,13 +86,21 @@ this hardware gate.
 | --- | --- | --- |
 | Docker Hub | `DOCKERHUB_PUBLISH=true` | `DOCKERHUB_NAMESPACE`, `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` |
 | PyPI | `PYPI_PUBLISH=true` | Trusted publishing for `mark0-cn/GoldenHoop`, `publish-python.yml`, environment `pypi` |
-| crates.io | `CRATES_IO_PUBLISH=true` | `CARGO_REGISTRY_TOKEN` scoped to the four SDK crates; first publication needs permission to create them |
+| crates.io | `CRATES_IO_PUBLISH=true` | `CARGO_REGISTRY_TOKEN` scoped to the four SDK crates. First publication needs permission to create them. |
+| npm | `NPM_PUBLISH=true` | Configure the [trusted publisher](https://docs.npmjs.com/trusted-publishers/) for `@goldenhoop/client` with this repository, workflow `release-linux.yml`, GitHub environment `npm` and permission to publish. |
 
 Set only the repository variables for the registries you intend to use.
 Each publisher checks the tag, signed release manifest and exact artifact
 before uploading. Docker Hub and crates.io appear as separate jobs in
 **Release**. After GitHub publishes the release, **Start PyPI trusted publishing**
 dispatches **Publish the accepted Python SDK** on `main`.
+
+The npm job downloads the signed release tarball, checks its name and version,
+and publishes the verified bytes using OIDC. It uses `next` for prereleases
+and `latest` for stable versions. It then compares the public registry's SHA-512
+integrity with that exact tarball. A matching existing version is safe to retry.
+A conflicting version fails the job. Rerun the failed npm job after fixing
+publisher configuration.
 
 For releases that ship `goldenhoop-docker.sh` and `goldenhoop-compose.yaml`, Docker Hub has two tags in
 the same repository: `server-vX.Y.Z` contains the host programs and `vX.Y.Z`
@@ -123,8 +138,24 @@ API authentication, executes a sandbox task and verifies cleanup. The
 server image is built from the accepted host archive without recompilation.
 
 Distribution includes the Linux bundles, both Docker image archives, the
-launcher and Compose file, Python wheel, four Cargo packages, SPDX inventories
-and a signed release manifest.
+launcher and Compose file, SDK packages, SPDX inventories and a signed release manifest.
+Format 6 also ships the single-file Linux wizard `goldenhoop-install-linux-amd64`,
+the TypeScript SDK `goldenhoop-client-VERSION.tgz` and the Helm chart
+`goldenhoop-VERSION.tgz`. The wizard contains the exact tested shell installer.
+The chart and application versions match the release. Generated notes include the
+first-parent change log and a link to the complete comparison.
+
+| SDK | Candidate service | Previous client against candidate |
+| --- | --- | --- |
+| Python | Install the wheel in a clean venv and execute a sandbox task | Previous verified wheel or retained source |
+| Rust | Install four packaged crates and execute a sandbox task | Previous verified crates or retained source |
+| TypeScript | Install the tarball offline on Node 22 and verify files, SSE, replay, cancellation and cleanup | Previous verified tarball when that release shipped one |
+
+The signed report records the clients exercised and the original baseline commit.
+Four online and seven disconnected VM receipts must pass before the final report is
+uploaded. The verifier checks the run, attempt, workload and cleanup against each
+artifact. The online K3s case binds the deployed chart digest and the results of the
+failover and rollback drill. The manifest carries all eleven receipt identities. Both online cluster jobs verify storage installation with Docker Hub unavailable. Ubuntu 22.04 also reproduces and resumes the interrupted beta.4 deployment.
 Verify the manifest and check the downloaded files against its digests:
 
 ```sh

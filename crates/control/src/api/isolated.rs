@@ -1,5 +1,12 @@
 use super::*;
 
+#[utoipa::path(
+    post, path = "/v1/sandboxes/{id}/isolated-sessions", operation_id = "isolatedCreate", tag = "optional",
+    request_body = CreateIsolatedSession,
+    params(("id" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = IsolatedSessionCreated),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn create(
     State(app): State<AppState>,
     axum::Extension(principal): axum::Extension<crate::security::Principal>,
@@ -46,6 +53,12 @@ pub(super) async fn create(
     ))
 }
 
+#[utoipa::path(
+    get, path = "/v1/sandboxes/{id}/isolated-sessions", operation_id = "isolatedList", tag = "optional",
+    params(("id" = Uuid, Path), ("after" = Option<Uuid>, Query), ("limit" = Option<u32>, Query)),
+    responses((status = 200, description = "Current result", body = SandboxPage),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn list(
     State(app): State<AppState>,
     ApiPath(parent): ApiPath<Uuid>,
@@ -58,6 +71,12 @@ pub(super) async fn list(
     ))
 }
 
+#[utoipa::path(
+    get, path = "/v1/sandboxes/{id}/scope", operation_id = "isolatedScope", tag = "optional",
+    params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Current result", body = SandboxScope),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn scope(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,

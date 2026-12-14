@@ -1,5 +1,6 @@
 use super::*;
 use subtle::ConstantTimeEq;
+type ConsoleSeal<'a> = dyn Fn(&ApiKeyIssued) -> Result<String, ApiError> + Sync + 'a;
 
 async fn audit(tx: &mut crate::MetadataTx<'_>, event: &AuditEvent) -> Result<(), ApiError> {
     sqlx::query("INSERT INTO audit(event) VALUES($1)")
@@ -35,6 +36,27 @@ impl Store {
         spec: &CreateApiKey,
         request_id: Uuid,
     ) -> Result<ApiKeyIssued, ApiError> {
+        self.issue_key(spec, request_id, None).await
+    }
+
+    /// Commit one gateway key and the encrypted member credentials in the
+    /// same transaction. Only use after all owning APIs have validated their
+    /// respective subsets of the grant. Their sandbox IDs are not local rows.
+    pub async fn issue_console_key(
+        &self,
+        spec: &CreateApiKey,
+        request_id: Uuid,
+        sealed: &ConsoleSeal<'_>,
+    ) -> Result<ApiKeyIssued, ApiError> {
+        self.issue_key(spec, request_id, Some(sealed)).await
+    }
+
+    async fn issue_key(
+        &self,
+        spec: &CreateApiKey,
+        request_id: Uuid,
+        sealed: Option<&ConsoleSeal<'_>>,
+    ) -> Result<ApiKeyIssued, ApiError> {
         let now = Utc::now();
         if spec.permissions.is_empty()
             || spec.expires_at <= now
@@ -64,7 +86,9 @@ impl Store {
         );
         let verifier = Sha256::digest(token.as_bytes());
         let mut tx = self.begin_write().await?;
-        if let KeyResources::Sandboxes(ids) = &key.resources {
+        if sealed.is_none()
+            && let KeyResources::Sandboxes(ids) = &key.resources
+        {
             for id in ids {
                 let crate::DbFlag(exists) = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sandboxes s WHERE s.id=$1 AND NOT EXISTS(SELECT 1 FROM sandbox_pool_slots p WHERE p.sandbox_id=s.id AND p.claimed_at IS NULL))")
                         .bind(id.to_string())
@@ -84,8 +108,53 @@ impl Store {
             .await
             .map_err(db)?;
         audit(&mut tx, &key_event(key.id, request_id, AuditPhase::Created)).await?;
+        let issued = ApiKeyIssued { key, token };
+        if let Some(seal) = sealed {
+            let payload = seal(&issued)?;
+            sqlx::query("INSERT INTO meta(key,value) VALUES($1,$2)")
+                .bind(format!("console-key-v1.{}", issued.key.id))
+                .bind(payload)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
         tx.commit().await.map_err(db)?;
-        Ok(ApiKeyIssued { key, token })
+        Ok(issued)
+    }
+
+    /// Return only the authenticated ciphertext associated with a console key.
+    pub async fn console_bindings(&self, id: Uuid) -> Result<Option<String>, ApiError> {
+        sqlx::query_scalar("SELECT value FROM meta WHERE key=$1")
+            .bind(format!("console-key-v1.{id}"))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)
+    }
+
+    /// Return per-installation encrypted bindings to the local gateway so
+    /// audit entries can identify the logical key without exposing its tokens.
+    pub async fn console_key_aliases(&self) -> Result<Vec<(Uuid, String)>, ApiError> {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT key,value FROM meta WHERE key LIKE 'console-key-v1.%'")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db)?;
+        rows.into_iter()
+            .map(|(k, v)| {
+                Ok((
+                    Uuid::parse_str(k.trim_start_matches("console-key-v1."))
+                        .map_err(|_| internal())?,
+                    v,
+                ))
+            })
+            .collect()
+    }
+
+    /// Recent unified key metadata for the administrator, never verifier bytes.
+    pub async fn console_keys(&self) -> Result<Vec<ApiKey>, ApiError> {
+        let keys:Vec<String>=sqlx::query_scalar("SELECT payload FROM api_keys WHERE EXISTS(SELECT 1 FROM meta WHERE key='console-key-v1.' || api_keys.id) ORDER BY id")
+            .fetch_all(&self.pool).await.map_err(db)?;
+        keys.iter().map(|s| decode(s)).collect()
     }
 
     pub async fn api_key(&self, id: Uuid) -> Result<ApiKey, ApiError> {

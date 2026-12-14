@@ -1,0 +1,78 @@
+# Install GoldenHoop
+
+[简体中文](interactive-installation.zh-CN.md) · [Download v0.1.0-beta.3](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.3)
+
+Already have a URL and token? [Connect your client](clients.md). Install the service on a **Linux x86-64 server**. Your browser can run on Windows.
+
+<a name="start-installer"></a>
+
+## Download and start the wizard
+
+Paste this block into Bash from an empty directory on the server. It verifies the installer before opening the menu. Choose **5** to inspect the host.
+
+```bash
+{{install}}
+```
+
+<a name="requirements"></a>
+<a name="single-host"></a>
+
+## Choose where to run tasks
+
+| Task | Choice | What you need |
+| --- | --- | --- |
+| Run commands and work with files | **2** on one server | Docker Engine, Compose v2 and registered gVisor (runsc). The API uses port 18080. |
+| Use a desktop you can hibernate and resume | **1** on a KVM host | KVM, cgroup v2 and systemd 254 or newer. The desktop uses port 17892. |
+| Deploy to a cluster | **6** on Kubernetes | Prepare Kubernetes first. This version installs GoldenHoop on an existing cluster. |
+| Run a service on the host and another in the cluster | **7** | Prepare both sets of requirements. |
+
+Check the host, ports and directories and enter `1` to confirm. Save the URL and token location. For a standard sandbox, [run a test command](getting-started.md#2-run-a-command).
+
+<a name="offline"></a>
+
+## Install offline
+
+Bring `goldenhoop-install.sh`, `SHA256SUMS` and `goldenhoop-offline-linux-amd64-0.1.0-beta.3.tar.gz` from this release. Verify the files, run `sudo bash goldenhoop-install.sh`, choose **4** and enter the archive path. Pick the deployment from the main menu. Prepare the prerequisites in the table beforehand, including database and storage for a cluster.
+
+## Restart an existing installation
+
+Reopen the same wizard and choose **3 → 4**. For Docker select diagnostics and restart. For the desktop first run `sudo /usr/local/bin/goldenhoop-desktop doctor`. If the service is stopped, run `sudo /usr/local/bin/goldenhoop-desktop repair`.
+
+Before upgrading, save the configuration, credentials, artifacts and volumes. Follow the [single-host upgrade guide](single-host-upgrade.md) to check a database copy first.
+
+<a name="desktop-legacy"></a>
+<a name="windows"></a>
+
+## Connect to the desktop
+
+On the server, open `http://127.0.0.1:17892/desktop/`. On a Windows client, first run the following in PowerShell with your SSH user and server address.
+
+```powershell
+ssh -N -L 127.0.0.1:17892:127.0.0.1:17892 user@linux-host
+```
+
+Keep the window open, visit the same address and enter the token from your administrator. The administrator can find it at `/etc/goldenhoop-desktop/token` on the server.
+
+Save the **workspace ID**. Wait for `hibernated` before leaving. Enter the same workspace ID next time, resume it and reconnect once it is `active`. The previous viewer link expires.
+
+<a name="both"></a>
+
+## Install on a host and a cluster
+
+Choose **7**, then select the local service before configuring the cluster. Each uses its own URL, token and storage. Assign separate ports if they share a host. If cluster installation fails, the local service stays running. Review the plan in `/var/lib/goldenhoop-installer/cluster-plans/` before retrying.
+
+<a name="connect-an-existing-cluster"></a>
+<a name="existing-cluster"></a>
+
+## Choose the cluster backend and role
+
+Choose **6** and a runtime. Prepare the matching RuntimeClass for gVisor or Kata, or register KVM nodes for Firecracker. For a hibernating desktop, install the desktop on a separate host.
+
+Follow the [cluster guide](kubernetes-installation.md) to prepare storage, database access, permissions and network policy. Choose one role at a time.
+
+1. **Scope**. Select the cluster and namespace, then set permissions and network policy.
+2. **Pod operator**. Prepare and start the operator for gVisor or Kata. Skip this step for Firecracker.
+3. **Node service**. Run on every server that will host sandboxes.
+4. **API and worker**. Supply the private service configuration to start both processes.
+
+[Run a test task](kubernetes-installation.md#verify-the-installation) with each service's URL and token. Check file access, command execution and cleanup after deletion.

@@ -91,17 +91,22 @@ runs:
           done
         fi
     - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-      if: ${{ inputs.variant == 'kubernetes-gvisor-stage' && (fromJSON(inputs.params).installation_bundle) }}
+      if: ${{ inputs.variant == 'kubernetes-gvisor-stage' && fromJSON(inputs.params).installation_bundle && !fromJSON(inputs.params).combined_installer }}
       with:
         name: goldenhoop-kubernetes-linux-amd64-candidate
         path: ${{ steps.kubernetes-gvisor-stage-assets.outputs.path }}/candidate
     - name: Unpack the exact same-run installation
       if: ${{ inputs.variant == 'kubernetes-gvisor-stage' && (fromJSON(inputs.params).installation_bundle) }}
       shell: bash
+      env:
+        COMBINED: ${{ fromJSON(inputs.params).combined_installer || false }}
       run: |
         set -euo pipefail
         root="$GH_GVISOR_ASSETS"
         name=goldenhoop-kubernetes-linux-amd64.tar.gz
+        if [[ "$COMBINED" == true ]]; then
+          ln -s -- "$CI_EVIDENCE_DIR/receipts/goldenhoop-kubernetes-linux-amd64-candidate" "$root/candidate"
+        fi
         (cd "$root/candidate"; sha256sum --strict --check "$name.sha256")
         mkdir "$root/verified"
         tar --no-same-owner -xzf "$root/candidate/$name" -C "$root/verified"
@@ -135,6 +140,8 @@ runs:
       if: ${{ inputs.variant == 'kubernetes-gvisor-stage' }}
       id: kubernetes-gvisor-stage-actual
       shell: bash
+      env:
+        COMBINED: ${{ fromJSON(inputs.params).combined_installer || false }}
       run: |
         set -euo pipefail
         csi=()
@@ -145,6 +152,11 @@ runs:
           bin="$GH_GVISOR_ASSETS/verified/bin"
           package=(--bundle-archive "$GH_GVISOR_ASSETS/candidate/goldenhoop-kubernetes-linux-amd64.tar.gz"
             --guard-staged-binary "$GH_GVISOR_ASSETS/guard/goldenhoop-kube-guard")
+        fi
+        if [[ "$COMBINED" == true ]]; then
+          export INSTALLER_ENTRY="$CI_EVIDENCE_DIR/receipts/goldenhoop-installers-candidate/goldenhoop-install.sh"
+          export INSTALLER_OBSERVATION="$CI_EVIDENCE_DIR/installer-local.json"
+          package+=(--installer-menu-driver "$PWD/tests/installer_combined_menu.py")
         fi
         python3 -B tests/kubernetes_gvisor_stage.py --kind "$GH_GVISOR_ASSETS/kind" \
           --gvisor "$GH_GVISOR_ASSETS/gvisor.tar.bz2" --work-dir "$GH_GVISOR_ASSETS" \
@@ -171,7 +183,7 @@ runs:
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       if: ${{ inputs.variant == 'kubernetes-gvisor-stage' && (always() && steps.kubernetes-gvisor-stage-actual.outcome != 'skipped') }}
       with:
-        name: ${{ fromJSON(inputs.params).installation_bundle && 'kubernetes-installed-gvisor' || 'kubernetes-gvisor' }}-${{ fromJSON(inputs.options).cases
+        name: ${{ fromJSON(inputs.params).combined_installer && 'installer-combined-gvisor' || fromJSON(inputs.params).installation_bundle && 'kubernetes-installed-gvisor' || 'kubernetes-gvisor' }}-${{ fromJSON(inputs.options).cases
           }}
         path: evidence/gvisor-${{ fromJSON(inputs.options).cases }}.json
         if-no-files-found: error

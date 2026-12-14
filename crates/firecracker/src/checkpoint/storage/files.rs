@@ -907,7 +907,7 @@ impl Root {
         }
         Ok(())
     }
-    fn owned(&self, r: &ObjectReceipt) -> Result<Option<File>> {
+    pub(super) fn owned(&self, r: &ObjectReceipt) -> Result<Option<File>> {
         self.current()?;
         let name = object_name(r.capture, &r.role);
         let Some(f) = child(&self.directory, &name, false)? else {

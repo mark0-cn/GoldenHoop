@@ -1,0 +1,9 @@
+[Unit]
+Description=Rehearse the newest GoldenHoop recovery set
+After=local-fs.target
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/local/bin/goldenhoop backup drill --config /etc/goldenhoop/recovery.yaml
+TimeoutStartSec=infinity

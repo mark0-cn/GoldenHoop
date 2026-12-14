@@ -1,6 +1,13 @@
 //! Catalog management uses global authority; allocation has its own module/grant.
 use super::*;
 
+#[utoipa::path(
+    post, path = "/v1/templates", operation_id = "templatesCreate", tag = "optional",
+    request_body = CreateTemplate,
+    params(("idempotency-key" = String, Header)),
+    responses((status = 201, description = "Created", body = TemplateCreated),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn create(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -15,6 +22,12 @@ pub(super) async fn create(
         Json(app.store.template_created_view(value.id).await?),
     ))
 }
+#[utoipa::path(
+    get, path = "/v1/templates", operation_id = "templatesList", tag = "optional",
+    params(("after" = Option<Uuid>, Query), ("limit" = Option<u32>, Query)),
+    responses((status = 200, description = "Current result", body = TemplatePage),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn list(
     State(app): State<AppState>,
     ApiQuery(query): ApiQuery<PageQuery>,
@@ -25,12 +38,24 @@ pub(super) async fn list(
             .await?,
     ))
 }
+#[utoipa::path(
+    get, path = "/v1/templates/{id}", operation_id = "templatesInspect", tag = "optional",
+    params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Current result", body = Template),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn inspect(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> Result<Json<Template>, HttpError> {
     Ok(Json(app.store.template_view(id).await?))
 }
+#[utoipa::path(
+    delete, path = "/v1/templates/{id}", operation_id = "templatesRetire", tag = "optional",
+    params(("id" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = Operation),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn retire(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -45,6 +70,13 @@ pub(super) async fn retire(
         Json(app.store.public_operation(op.id).await?),
     ))
 }
+#[utoipa::path(
+    post, path = "/v1/templates/{id}/versions", operation_id = "templatesPublish", tag = "optional",
+    request_body = PublishTemplateVersion,
+    params(("id" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = TemplateVersionCreated),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn publish(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -99,6 +131,12 @@ pub(super) async fn publish(
         ),
     ))
 }
+#[utoipa::path(
+    get, path = "/v1/templates/{id}/versions", operation_id = "templatesVersions", tag = "optional",
+    params(("id" = Uuid, Path), ("after" = Option<Uuid>, Query), ("limit" = Option<u32>, Query)),
+    responses((status = 200, description = "Current result", body = TemplateVersionPage),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn versions(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -110,12 +148,24 @@ pub(super) async fn versions(
             .await?,
     ))
 }
+#[utoipa::path(
+    get, path = "/v1/templates/{id}/versions/{version}", operation_id = "templatesVersion", tag = "optional",
+    params(("id" = Uuid, Path), ("version" = Uuid, Path)),
+    responses((status = 200, description = "Current result", body = TemplateVersion),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn version(
     State(app): State<AppState>,
     ApiPath((id, version)): ApiPath<(Uuid, Uuid)>,
 ) -> Result<Json<TemplateVersion>, HttpError> {
     Ok(Json(app.store.template_version_view(id, version).await?))
 }
+#[utoipa::path(
+    delete, path = "/v1/templates/{id}/versions/{version}", operation_id = "templatesRetireVersion", tag = "optional",
+    params(("id" = Uuid, Path), ("version" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = Operation),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn retire_version(
     State(app): State<AppState>,
     ApiPath((id, version)): ApiPath<(Uuid, Uuid)>,

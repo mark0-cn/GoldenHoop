@@ -234,6 +234,7 @@ mod nvidia_tests {
             gvisor_loopback: None,
             gvisor_nvidia: None,
             kata_detached: None,
+            environments: Default::default(),
             agent_image: None,
             managed_volumes: None,
         };
@@ -289,7 +290,7 @@ pub(super) async fn connect_journal(path: &Path) -> Result<PgPool, ApiError> {
     .map_err(|_| journal_unavailable())
 }
 
-pub(super) async fn kubeconfig(path: &Path) -> Result<Config, ApiError> {
+pub(crate) async fn kubeconfig(path: &Path) -> Result<Config, ApiError> {
     if !path.is_absolute()
         || std::fs::metadata(path).map_err(|_| config_error())?.len() > CONFIG_BYTES as u64
     {
@@ -309,7 +310,7 @@ pub(super) async fn kubeconfig(path: &Path) -> Result<Config, ApiError> {
     Ok(config)
 }
 
-pub(super) fn json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ApiError> {
+pub(crate) fn json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ApiError> {
     serde_json::from_slice(&bounded(path, CONFIG_BYTES)?).map_err(|_| config_error())
 }
 

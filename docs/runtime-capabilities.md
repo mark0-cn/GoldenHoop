@@ -1,5 +1,7 @@
 # Runtime capabilities and tested platforms
 
+[简体中文](runtime-capabilities.zh-CN.md)
+
 Start with [runtime selection](choose-runtime.md) if you need to decide
 what to install. This reference describes the tested Linux x86-64
 configurations. Check the actual [profile API](control.md#rest-surface)
@@ -41,7 +43,7 @@ must not interpret either Base or Opt as a successful live probe.
 | `Artifacts` | Opt | Opt | Opt | Opt | Opt | Configured storage must pass its probe. The [storage contract](artifacts.md) covers retained content and deletion. The cluster profile gates include PostgreSQL and an approved S3-compatible backend. |
 | `Diagnostics` | Opt | — | — | — | — | [Actual host CPU, memory and process identity observation](diagnostics.md) for the Docker profile. |
 | `TemplateStartup` | — | Opt | — | — | — | [Native independent boot or continuation probe](development/storage.md#template-publication-and-startup), with original inputs and confirmed collection. |
-| `WarmPool` | — | — | Base | — | — | [Accepted gVisor cluster pool](development/verification.md#retained-acceptance-by-milestone), including original reservation recovery and independent cleanup; resource and placement limits still apply. |
+| `WarmPool` | Base | Opt | Base | — | — | [Fresh boot and one-time claim](sandbox-pools.md). Local Firecracker requires the verified desktop image and memory snapshots. [Accepted gVisor cluster pool](development/verification.md#retained-acceptance-by-milestone), including original reservation recovery and independent cleanup; resource and placement limits still apply. |
 
 The accepted cluster stage also includes bounded batches on the gVisor
 profile, independent TTL expiry and PostgreSQL worker recovery. Windows

@@ -27,8 +27,7 @@ runs:
     - name: Check the static guest ABI and exercise musl descriptor contracts
       if: ${{ inputs.variant == 'ci-rust' && (runner.os == 'Linux') }}
       run: |
-        sudo -n apt-get update
-        sudo -n apt-get install -y --no-install-recommends musl-tools
+        bash scripts/ci_ubuntu_packages.sh musl-tools
         cargo clippy --locked --target x86_64-unknown-linux-musl -p goldenhoop-firecracker -p goldenhoop-agent -p goldenhoop-egress -p goldenhoop-init -p goldenhoop-image-builder --all-targets -- -D warnings
         cargo test --locked --target x86_64-unknown-linux-musl -p goldenhoop-agent --lib
         cargo test --locked --target x86_64-unknown-linux-musl -p goldenhoop-firecracker --lib lifecycle::descriptor::tests::
@@ -39,6 +38,15 @@ runs:
       if: ${{ inputs.variant == 'ci-python' }}
       run: python -m pip install ./sdk/python
       shell: bash
+    - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+      if: inputs.variant == 'ci-python' && github.event_name != 'pull_request'
+      with:
+        node-version: '22'
+        package-manager-cache: false
+    - name: Verify the TypeScript package in scheduled and release acceptance
+      if: inputs.variant == 'ci-python' && github.event_name != 'pull_request'
+      shell: bash
+      run: python -B scripts/check.py typescript
     - name: Test the Python SDK and, for shared changes, the stage verifiers
       if: ${{ inputs.variant == 'ci-python' }}
       env:

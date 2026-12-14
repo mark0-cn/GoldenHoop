@@ -1,13 +1,19 @@
 # Prepare an offline SQLite upgrade
 
+[简体中文](single-host-upgrade.zh-CN.md) · [Backups and recovery](operations.md#backup)
+
+This procedure is for a native service on Linux. For installer-managed Docker, [upgrade or roll back the Docker installation](operations.md#upgrade).
+
 Use the candidate `goldenhoopd` to prepare and verify a migration before
 installing it or changing the original database. This Linux command reads
 an offline SQLite database and runs the included migrator on a private
 copy. It never switches the installed binary, changes the live database,
 or moves blobs or volume backings.
 
+For a guided check, choose **7 Upgrade → 2 Offline SQLite migration check** in the management menu. Supply the verified target executable and its digest, the original installation ID and schema, the database path and a fresh private output directory.
+
 The offline upgrade check starts at schema 29
-(revision `40cf9eb7b18b48330749566cff857c152911ba46`). The current target is schema 32.
+(revision `40cf9eb7b18b48330749566cff857c152911ba46`). The current target is schema 33.
 This is a metadata preparation check, not a promise of compatibility
 between released packages. The full [release gate](development/release.md)
 also requires a populated installed-runtime upgrade with actual artifact
@@ -34,7 +40,7 @@ and volume readback and fencing checks.
    sudo install -d -o root -g root -m 0700 /var/lib/goldenhoop-upgrade
    sudo /path/to/verified/goldenhoopd --database /var/lib/goldenhoop-api/control.db \
      prepare-sqlite-upgrade --installation <original-uuid> --from-schema 29 \
-     --output /var/lib/goldenhoop-upgrade/verify-29-to-32
+     --output /var/lib/goldenhoop-upgrade/verify-29-to-33
    ```
 
 The complete result contains `backup.sqlite3` (byte-identical to the

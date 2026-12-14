@@ -1,5 +1,7 @@
 # Project status
 
+[简体中文](progress.zh-CN.md)
+
 Use the [quickstart](quickstart.md) to build from source, or check the
 [runtime matrix](runtime-capabilities.md) before deploying on Linux x86-64.
 The old Alpha downloads have been withdrawn. Future releases start in
@@ -7,7 +9,7 @@ The old Alpha downloads have been withdrawn. Future releases start in
 and run acceptance on the exact candidate before tagging.
 
 [CI](development/verification.md) selects affected checks automatically for
-PRs. A weekly run covers the deeper runtime and Kubernetes matrix.
+PRs. A daily audit covers the runtime, Kubernetes, packaging and installation matrix.
 
 | Area | Historical acceptance result |
 | --- | --- |

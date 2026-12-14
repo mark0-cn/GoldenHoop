@@ -142,8 +142,25 @@ def exercise(handle, initial, runtime, cfg, manager, call, rpc, record, report,
     capture = str(uuid.uuid4())
     call(dict(operation='rootfs_capture', handle=handle, capture=capture))
     deadline = time.monotonic()+80
+    # Dispatch only once. Inspection can race publication by the asynchronous
+    # producer. A missing observation cannot prove that capture succeeded.
+    observations = seen['capture_observation_gaps'] = []
     while True:
-        status = call(dict(operation='rootfs_inspect', handle=handle, capture=capture))
+        answer = call(dict(operation='rootfs_inspect', handle=handle, capture=capture), expect=None)
+        if not answer['ok']:
+            code = answer['error']['code']
+            assert code == 'backend_unavailable' and time.monotonic() < deadline, answer
+            actual = record(handle['sandbox_id'])
+            assert actual['owner'] == initial['owner'] and actual['process'] == initial['process']
+            assert actual['supervisor'] == initial['supervisor']
+            observed = meta(capture)
+            assert observed['intent']['source']['capture'] == capture
+            assert observed['phase'] in ('reserved', 'capturing', 'publishing', 'captured')
+            observations.append(dict(code=code, phase=observed['phase']))
+            time.sleep(.1)
+            continue
+        status = answer['data']
+        assert status['capture'] == capture
         assert status['phase'] != 'failed', status
         if status['phase'] == 'captured' and status['source_resumed'] and status['producer_settled']: break
         assert time.monotonic() < deadline, status

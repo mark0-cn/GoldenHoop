@@ -14,7 +14,9 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
+import tomllib
 import time
 import urllib.error
 import urllib.parse
@@ -123,10 +125,14 @@ def main():
     parser.add_argument('--owner', required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--source-commit', required=True)
+    parser.add_argument('--desktop-package-dir', type=Path,
+                        help='Package the same binaries, disk, kernel and viewer only after the desktop contract passes')
     parser.add_argument('--driver-contract', action='store_true')
     parser.add_argument('--public-contract', action='store_true')
     parser.add_argument('--agent-task-contract', action='store_true')
     parser.add_argument('--memory-public-contract', action='store_true')
+    parser.add_argument('--desktop-contract', action='store_true',
+                        help='Verify unsaved desktop state and an independent execution across a real restore')
     parser.add_argument('--rootfs-public-contract', action='store_true')
     parser.add_argument('--rootfs-prepared-contract', action='store_true')
     parser.add_argument('--memory-prepared-contract', action='store_true')
@@ -161,6 +167,8 @@ def main():
     parser.add_argument('--kind', type=Path)
     parser.add_argument('--shared-upstream', type=Path, help='Read the pinned VMM and kernel from this directory offline')
     args = parser.parse_args()
+    if args.desktop_package_dir and not args.desktop_contract:
+        parser.error('--desktop-package-dir requires the desktop KVM contract')
     kubernetes_firecracker = args.kubernetes_node_worker_test or args.kubernetes_public_node
     if (bool(kubernetes_firecracker) != bool(args.kind)
             or (args.kubernetes_node_worker_test and args.kubernetes_public_node)
@@ -175,7 +183,13 @@ def main():
         parser.error('Rust inspector parent requires the original Rust producer contract')
     if args.rootfs_coldboot_contract and not args.rootfs_inspector_parent_contract:
         parser.error('Rootfs cold boot requires the Rust inspector parent contract')
-    if args.public_contract and (not (args.driver_contract or args.agent_task_contract or args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract or args.template_startup_contract) or not args.control or not args.cli):
+    if args.desktop_contract:
+        other = [name for name, value in vars(args).items() if value and name.endswith('_contract')
+                 and name not in ('public_contract', 'desktop_contract')]
+        if (not args.public_contract or other or any((args.cgroup_test_manifest, args.prepared_image_placement,
+                args.images_binary, args.builder_image, args.builder_owner))):
+            parser.error('the desktop needs its dedicated public KVM case and desktop guest')
+    if args.public_contract and (not (args.desktop_contract or args.driver_contract or args.agent_task_contract or args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract or args.template_startup_contract) or not args.control or not args.cli):
         parser.error('public contract requires a driver or snapshot-public contract, --control and --cli')
     if args.agent_task_contract:
         other = [name for name, value in vars(args).items() if name.endswith('_contract')
@@ -297,6 +311,10 @@ def main():
                     root/'.github/actions/ci-firecracker/action.yml']
     if args.memory_public_contract:
         sources += [root / 'tests/firecracker_memory_public_contract.py', root / '.github/actions/ci-firecracker/action.yml']
+    if args.desktop_contract:
+        sources += sorted((root / 'tests').glob('firecracker_desktop*.py'))
+        sources += [root / '.github/actions/ci-firecracker/action.yml',
+                    root / 'scripts/install_desktop_viewer.py', root / 'images/microvm/desktop/desktop.py']
     if args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract or args.template_startup_contract:
         sources += [root/'tests'/name for name in [
             'firecracker_rootfs_public_contract.py', 'firecracker_rootfs_producer_contract.py',
@@ -361,6 +379,7 @@ def main():
     if args.managed_restore_cut_contract:
         sources += [root/'tests/firecracker_driver_contract.py',root/'tests/firecracker_manager_fixture.py',root/'tests/firecracker_restore_cut_contract.py',root/'.github/actions/ci-firecracker/action.yml']
     sources += sorted((root / 'images/microvm').glob('*.json'))
+    desktop_timings = []
     report = {
         'suite': 'actual jailed Firecracker guest bootstrap',
         'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -403,6 +422,8 @@ def main():
         assert image['Config']['Labels'].get('dev.goldenhoop.run') == args.owner
         assert image['Config']['Labels'].get('dev.goldenhoop.task') == 'm4-guest'
         assert image['Config']['Labels'].get('dev.goldenhoop.microvm') == 'rootfs'
+        if args.desktop_contract:
+            assert image['Config']['Labels'].get('dev.goldenhoop.desktop') == 'xfce', 'expected the desktop guest target'
         image_id = image['Id']
         report['image'] = {'id': image_id, 'owner': args.owner, 'guest_container_started': False}
         container = run(['docker', 'create', '--network', 'none', '--label', 'dev.goldenhoop.task=m4-guest-export',
@@ -423,7 +444,8 @@ def main():
             assert report['bundle']['guest_config_sha256'] == bundle.file_hashes['config/microvm-guest.json']
         disk = fixture / 'rootfs.ext4'
         # Offline ext4 construction: no filesystem is mounted on the host.
-        run(['mkfs.ext4', '-q', '-F', '-b', '4096', '-d', str(contents), str(disk), '262144'], timeout=120)
+        blocks = 524288 if args.desktop_contract else 262144
+        run(['mkfs.ext4', '-q', '-F', '-b', '4096', '-d', str(contents), str(disk), str(blocks)], timeout=120)
         disk.chmod(0o400)
         binary = fixture / 'goldenhoop-firecracker'
         shutil.copyfile(args.binary.resolve(strict=True), binary)
@@ -577,14 +599,23 @@ def main():
                 public = public_suite(*tools, binary, boot, fixture, manager_recovery=args.manager_recovery_contract,
                                       memory_contract=args.memory_public_contract, rootfs_contract=args.rootfs_public_contract,
                                       inspector_image=args.builder_image, inspector_owner=args.builder_owner,
-                                      task_contract=args.agent_task_contract)
+                                      task_contract=args.agent_task_contract, desktop_contract=args.desktop_contract,
+                                      desktop_timings=desktop_timings)
             report['public'] = public
             guest_collected = public['cleanup'] == 'complete'
             report['cases'] += ['public:' + case for case in public['cases']]
             report['scope'] = 'actual basic native public API/SDK/CLI lifecycle; snapshots/templates and full M4 remain unaccepted'
-            if args.agent_task_contract or args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract or args.template_startup_contract:
+            if args.desktop_contract or args.agent_task_contract or args.memory_public_contract or args.rootfs_public_contract or args.rootfs_prepared_contract or args.memory_prepared_contract or args.template_pins_contract or args.template_catalog_contract or args.template_allocation_contract or args.template_startup_contract:
                 report['scope'] = public['scope']
             assert public['result'] == 'passed' and guest_collected, public.get('error', 'native public collection unconfirmed')
+            if args.desktop_package_dir:
+                version = tomllib.loads(Path('Cargo.toml').read_text(encoding='utf-8'))['workspace']['package']['version']
+                subprocess.run([sys.executable, '-B', 'scripts/build_desktop_bundle.py', '--version', version,
+                                '--revision', args.source_commit, '--output-dir', str(args.desktop_package_dir),
+                                '--control', str(args.control), '--cli', str(args.cli), '--supervisor', str(binary),
+                                '--firecracker', boot['firecracker']['path'], '--jailer', boot['jailer']['path'],
+                                '--kernel', boot['kernel']['path'], '--rootfs', boot['rootfs']['path'],
+                                '--viewer', os.environ['GH_DESKTOP_ASSETS']], check=True, timeout=900)
             report['runtime_capabilities_verified'] = True
             if args.manager_recovery_contract:
                 report['scope'] = 'actual basic native public lifecycle and same-boot manager crash recovery; earlier unacknowledged allocation, snapshots/templates and full M4 remain unaccepted'
@@ -675,6 +706,9 @@ def main():
             report['result'] = 'failed'
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8', newline='\n')
+    if args.desktop_contract and report['result'] == 'passed':
+        from acceptance_metrics import publish
+        publish('desktop', desktop_timings, args.output)
     print(json.dumps({key: report[key] for key in ['result', 'cleanup', 'guest_started', 'runtime_capabilities_verified']}))
     return 0 if report['result'] == 'passed' else 1
 

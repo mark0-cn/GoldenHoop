@@ -38,9 +38,11 @@ impl BridgeDiagnostics {
             AgentRequest::CodeRunGet { .. } => "code_run_get",
             AgentRequest::CodeRunCancel { .. } => "code_run_cancel",
             AgentRequest::WriteFile { .. } => "write_file",
+            AgentRequest::Transfer { .. } => "file_transfer",
             AgentRequest::ReadFile { .. } => "read_file",
             AgentRequest::ListFiles { .. } => "list_files",
             AgentRequest::RemoveFile { .. } => "remove_file",
+            AgentRequest::Preview { .. } => "preview",
         };
         Self {
             phase: "create_exec",

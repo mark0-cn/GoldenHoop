@@ -25,6 +25,7 @@ mod node_vm;
 mod operator;
 mod rbac;
 mod reservation;
+mod scheduling;
 mod supervisor;
 mod volume;
 
@@ -76,6 +77,13 @@ pub use node_route::KataNodeConfiguration;
 pub use node_route::{FirecrackerNodeRouter, FirecrackerNodeServer};
 #[cfg(target_os = "linux")]
 pub use node_route::{NodeInventory, NodeRoute, NodeRouter, NodeWorker, RouteError};
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    feature = "runtime",
+    feature = "node-firecracker"
+))]
+pub use node_vm::native::desktop::DesktopPlacement;
 #[cfg(all(
     target_os = "linux",
     target_arch = "x86_64",

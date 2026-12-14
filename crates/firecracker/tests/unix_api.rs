@@ -21,6 +21,7 @@ enum Reply {
     Rejected,
     Eof,
     IdentityEof,
+    Malformed,
     IdentityStall,
     MutationStall,
     WrongIdentity,
@@ -132,6 +133,13 @@ async fn serve(
         if (identity && matches!(reply, Reply::IdentityEof))
             || (!identity && matches!(reply, Reply::Eof))
         {
+            return Ok(());
+        }
+        if !identity && matches!(reply, Reply::Malformed) {
+            stream
+                .get_mut()
+                .write_all(b"not HTTP private-host-secret\r\n\r\n")
+                .await?;
             return Ok(());
         }
         if (identity && matches!(reply, Reply::IdentityStall))
@@ -388,4 +396,51 @@ async fn one_deadline_preserves_whether_the_actual_mutation_was_dispatched() {
         assert!(started.elapsed() < Duration::from_secs(2));
         fixture.finish().await;
     }
+}
+
+#[tokio::test]
+async fn transport_failure_identifies_fixed_operation_without_private_values() {
+    let fixture = Fixture::new(Reply::IdentityEof).await;
+    let error = fixture.client().pause().await.unwrap_err();
+    assert_eq!(error.dispatch, DispatchState::NotSent);
+    assert!(error.error.message.contains("operation=identity"));
+    assert!(error.error.message.contains("transport=incomplete_message"));
+    assert_eq!(fixture.records.lock().await.len(), 1);
+    fixture.finish().await;
+
+    for (snapshot, operation) in [(false, "pause"), (true, "create_snapshot")] {
+        let fixture = Fixture::new(Reply::Eof).await;
+        let client = fixture.client();
+        let error = if snapshot {
+            client
+                .create_snapshot(
+                    &SnapshotCreate::full("/private/state".into(), "/private/memory".into())
+                        .unwrap(),
+                )
+                .await
+                .unwrap_err()
+        } else {
+            client.pause().await.unwrap_err()
+        };
+        assert_eq!(error.dispatch, DispatchState::Uncertain);
+        assert!(!error.error.retryable);
+        assert!(
+            error
+                .error
+                .message
+                .contains(&format!("operation={operation}"))
+        );
+        assert!(error.error.message.contains("transport=incomplete_message"));
+        assert!(!error.to_string().contains("/private/"));
+        assert_eq!(fixture.records.lock().await.len(), 2);
+        fixture.finish().await;
+    }
+
+    let fixture = Fixture::new(Reply::Malformed).await;
+    let error = fixture.client().pause().await.unwrap_err();
+    assert_eq!(error.dispatch, DispatchState::Uncertain);
+    assert!(error.error.message.contains("operation=pause"));
+    assert!(error.error.message.contains("transport=parse"));
+    assert!(!error.to_string().contains("private-host-secret"));
+    fixture.finish().await;
 }

@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import socket
@@ -56,6 +57,46 @@ def guest_exchange(record, runtime, request, generation=None, bind=True):
         return guest_reply(source)
 
 
+def read_synced_file(disk, uid, name, missing, observations):
+    """Read the same owned disk throughout a bounded metadata observation."""
+    assert re.fullmatch(r'[a-z0-9-]+', name)
+    path = '/workspace/' + name
+    deadline = time.monotonic() + 30
+    with os.fdopen(os.open(disk, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as pinned:
+        fd = pinned.fileno()
+        metadata = os.fstat(fd)
+        assert stat.S_ISREG(metadata.st_mode) and metadata.st_uid == uid
+        for delay in (0, .05, .2, .5, 1, 2, 3):
+            if delay:
+                time.sleep(delay)
+                observations['bitmap_read_retries'] = observations.get('bitmap_read_retries', 0) + 1
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, 'timed out reading the quiesced guest disk'
+            result = subprocess.run(['debugfs', '-R', 'cat ' + path, f'/proc/self/fd/{fd}'],
+                                    pass_fds=(fd,), capture_output=True, timeout=remaining,
+                                    check=True, env={**os.environ, 'LC_ALL': 'C'})
+            current = disk.lstat()
+            assert os.path.samestat(metadata, current) and current.st_uid == uid
+            errors = result.stderr.decode(errors='replace').strip().splitlines()
+            if errors and errors[0].startswith('debugfs '):
+                errors = errors[1:]
+            # A synced ext4 transaction can still be checkpointing metadata
+            # from its journal. debugfs exits zero even if opening it failed.
+            bitmap_busy = (
+                not result.stdout and len(errors) == 2
+                and errors[0].endswith('bitmap checksum does not match bitmap while reading allocation bitmaps')
+                and errors[1] == 'cat: Filesystem not open'
+            )
+            if not bitmap_busy:
+                break
+        if missing:
+            assert not result.stdout and errors == [path + ': File not found by ext2_lookup'], errors
+        else:
+            assert not errors, errors
+        assert len(result.stdout) <= 4*1024**2
+        return result.stdout
+
+
 def exercise(handle, record, runtime, call, rpc, command, report):
     generation = record['owner']['generation']
     jail = runtime/'j/firecracker'/generation/'root'
@@ -74,18 +115,7 @@ def exercise(handle, record, runtime, call, rpc, command, report):
         raise AssertionError('invalid barrier authority received an acknowledgement')
 
     def disk_read(name, missing=False):
-        assert re.fullmatch(r'[a-z0-9-]+', name)
-        metadata = disk.lstat()
-        assert stat.S_ISREG(metadata.st_mode) and metadata.st_uid == record['process']['uid']
-        result = subprocess.run(['debugfs', '-R', 'cat /workspace/'+name, str(disk)],
-                                capture_output=True, timeout=30, check=True)
-        error = result.stderr.decode(errors='replace')
-        if missing:
-            assert not result.stdout and 'File not found' in error, error
-        else:
-            assert 'File not found' not in error, error
-        assert len(result.stdout) <= 4*1024**2
-        return result.stdout
+        return read_synced_file(disk, record['process']['uid'], name, missing, observations)
 
     group_probe = uuid.uuid4()
     group = json.loads(command(handle,

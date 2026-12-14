@@ -1,0 +1,63 @@
+# 一次申请多个沙箱
+
+[English](sandbox-batches.md) · [配置命令行](clients.zh-CN.md#cli) · [手册首页](README.zh-CN.md)
+
+一次批量请求能创建 1 到 16 个沙箱。它们用同一套配置、同一到期时间，各自有独立的 ID 和文件。创建完成后，你可以分别提交不同的命令。
+
+在有 `goldenhoop` 主机程序和 `jq` 的 Bash 终端上操作。申请和管理批次需要整个实例的 `write` 和 `read` 权限。让某个成员执行命令还需要 `execute` 权限。
+
+<a name="create"></a>
+
+## 创建两个测试沙箱
+
+用 `goldenhoop profiles` 查看可用的运行环境。下例使用普通单机沙箱的默认资源配置。请向管理员获取运行环境名称和已缓存在服务器上的镜像标识，确保该镜像含 `/bin/echo`。
+
+```bash
+read -rp 'Profile: ' profile
+read -rp 'Workload image: ' image
+jq -n --arg p "$profile" --arg image "$image" '{
+  replicas:2,
+  template:{profile:$p, image:$image, ttl_seconds:300,
+            required_capabilities:["commands","files"]}
+}' > batch.json
+batch=$(goldenhoop batch create --request batch.json | jq -er '.id')
+printf 'Batch ID: %s\n' "$batch"
+```
+
+名额或资源不够时，整批申请都会被拒绝。若请求中断，带原来的 `--idempotency-key` 和同一份 `batch.json` 重试，已受理的请求会返回原成员。已有批次可以用 `goldenhoop batch list --limit 20` 查找。
+
+<a name="members"></a>
+
+## 逐个检查，再执行命令
+
+```bash
+goldenhoop batch get "$batch" | jq '.members[] | {
+  id:.sandbox.id, create:.create_operation.state, state:.sandbox.state,
+  expires_at:.sandbox.expires_at
+}'
+```
+
+批次受理后，各沙箱分别启动。选择一个 `create=succeeded`、`state=running` 的沙箱，输入它的 ID。
+
+```bash
+read -rp 'Running sandbox ID: ' sandbox
+goldenhoop exec "$sandbox" -- /bin/echo ready
+```
+
+确认输出 `ready` 且退出码为 0。某个成员启动失败时，查看相应的 `create_operation.error`。其他已就绪的成员仍可以工作。需要为集群指定资源规格时，参考[批量请求正文（英文）](sandbox-batches.md)。
+
+<a name="cleanup"></a>
+
+## 回收一个成员或整个批次
+
+保存结果后，单独释放一个沙箱可以用 `goldenhoop delete "$sandbox"`。要结束整个批次，执行以下命令。
+
+```bash
+goldenhoop batch terminate "$batch"
+goldenhoop batch get "$batch" | jq '.members[] | {
+  id:.sandbox.id, stop:.termination_operation.state,
+  state:.sandbox.state, cleanup:.sandbox.cleanup
+}'
+```
+
+停止请求返回时清理可能还在进行。重复查询，检查每个成员的停止操作，确认沙箱为 `terminated` 或 `failed`，且 `cleanup=complete`。如果一直没有完成，保留该成员的沙箱 ID 和停止操作 ID，让管理员检查原运行环境。

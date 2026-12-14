@@ -55,8 +55,28 @@ impl Store {
         id: Uuid,
         after: u64,
     ) -> Result<Vec<ExecutionEvent>, ApiError> {
-        let mut values = self.events(id, after).await?;
-        if self.is_template_startup_execution(id).await? {
+        self.public_event_page(id, after, 256).await
+    }
+
+    /// Read a bounded, redacted batch for a streaming response. The client can
+    /// always resume at the last delivered sequence without buffering a backlog.
+    pub async fn stream_execution_events(
+        &self,
+        id: Uuid,
+        after: u64,
+    ) -> Result<Vec<ExecutionEvent>, ApiError> {
+        self.public_event_page(id, after, 32).await
+    }
+
+    async fn public_event_page(
+        &self,
+        id: Uuid,
+        after: u64,
+        limit: i64,
+    ) -> Result<Vec<ExecutionEvent>, ApiError> {
+        let mut values = self.event_page(id, after, limit).await?;
+        // An idle event stream has no data to redact until a later poll returns a page.
+        if !values.is_empty() && self.is_template_startup_execution(id).await? {
             for event in &mut values {
                 match event.kind {
                     EventKind::Completed => {

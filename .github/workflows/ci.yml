@@ -1,8 +1,8 @@
 name: Checks and documentation
-run-name: ${{ github.event_name == 'workflow_dispatch' && format('Sandbox benchmark / {0} / {1}', inputs.mode, inputs.profile) || github.event_name == 'repository_dispatch' && 'Verify and deploy dependency update to Pages' || github.event.pull_request.title || github.event.head_commit.message }}
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Sandbox benchmark / {0} / {1}', inputs.mode, inputs.profile) || github.event_name == 'repository_dispatch' && 'Verify and deploy documentation' || github.event.pull_request.title || github.event.head_commit.message }}
 on:
   repository_dispatch:
-    types: [dependency-pages]
+    types: [dependency-pages, release-pages]
   workflow_dispatch:
     inputs:
       mode:
@@ -15,6 +15,14 @@ on:
         type: choice
         default: 'off'
         options: ['off', burst, steady, agent]
+      matrix:
+        description: Also measure API, command streams, transfers and standby claims
+        type: boolean
+        default: false
+      soak_seconds:
+        description: Additional matrix soak in seconds (0 to 3600)
+        type: number
+        default: 0
   pull_request:
     branches: [main]
   push:
@@ -25,6 +33,9 @@ on:
       - 'README.zh-CN.md'
       - 'spec/domain.openapi.json'
       - 'scripts/build_pages.py'
+      - 'scripts/pages_navigation.py'
+      - 'scripts/pages_editions.py'
+      - 'scripts/pages_search.py'
       - 'scripts/build_checked_pages.sh'
       - 'scripts/benchmark_report.py'
       - 'scripts/benchmark_history.py'
@@ -68,6 +79,16 @@ jobs:
           variant: single-host-install-installed
           manual-mode: ${{ inputs.mode }}
           manual-profile: ${{ inputs.profile }}
+          manual-matrix: ${{ inputs.matrix }}
+          manual-soak-seconds: ${{ inputs.soak_seconds }}
+      - name: Keep the optional performance matrix
+        if: ${{ !cancelled() && hashFiles('evidence/manual-benchmark/matrix.json') != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: performance-matrix-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/manual-benchmark/matrix.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Write the measured results to the Actions summary
         if: ${{ !cancelled() && (success() || hashFiles('evidence/manual-benchmark/report.json') != '') }}
         run: python3 -B scripts/benchmark_report.py summary --input evidence/manual-benchmark/report.json --output "$GITHUB_STEP_SUMMARY"
@@ -110,6 +131,24 @@ jobs:
       - name: Test deployment gate decisions
         if: github.event_name == 'pull_request' && steps.scope.outputs.pages == 'true'
         run: python3 -B tests/test_pages_gate.py
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        if: steps.scope.outputs.typescript == 'true'
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Compile and test the TypeScript SDK
+        if: steps.scope.outputs.typescript == 'true'
+        run: python3 -B scripts/check.py typescript
+      - name: Check test routing and SDK examples before starting the runtime matrix
+        if: steps.scope.outputs.checks_required == 'true'
+        run: |
+          python3 -B tests/test_ci_plan.py
+          python3 -B scripts/sync_docs.py --check
+      - name: Preflight the upgrade projection before scheduling VM jobs
+        if: steps.scope.outputs.profile == 'audit'
+        run: |
+          python3 -B tests/installer_upgrade_inputs.py project "$GITHUB_SHA" "$RUNNER_TEMP/upgrade-projection"
+          python3 -B tests/test_release_pipeline.py
       - name: Build and check the proposed site
         if: steps.scope.outputs.pages == 'true'
         run: bash scripts/build_checked_pages.sh
@@ -128,7 +167,7 @@ jobs:
           chmod +x "$lint"
           "$lint" -shellcheck= -pyflakes=
       - name: Review changed dependencies
-        if: github.event_name == 'pull_request' && steps.scope.outputs.suite != 'docs'
+        if: github.event_name == 'pull_request' && (steps.scope.outputs.suite != 'docs' || steps.scope.outputs.typescript == 'true')
         uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4
         with:
           fail-on-severity: high
@@ -157,6 +196,15 @@ jobs:
       pull-requests: read
       actions: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: github.event_name == 'pull_request' && (needs.docs.result != 'success' || needs.checks.result == 'failure')
+        with:
+          persist-credentials: false
+      - name: Identify failed jobs and steps in this attempt
+        if: github.event_name == 'pull_request' && (needs.docs.result != 'success' || needs.checks.result == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/ci_failure_summary.py --jobs
       - name: 'Require every applicable check for PR #${{ github.event.pull_request.number }}'
         if: github.event_name == 'pull_request'
         env:
@@ -189,10 +237,13 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      PAGES_ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
     permissions:
       contents: read
       actions: read
       pull-requests: read
+      attestations: read
       pages: write
       id-token: write
     environment:
@@ -217,12 +268,44 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B scripts/benchmark_history.py "$RUNNER_TEMP/benchmark-history"
-      - name: Build and check the site with benchmark history
-        run: bash scripts/build_checked_pages.sh --benchmark-history "$RUNNER_TEMP/benchmark-history"
+      - name: Build the verified public edition and the development guides
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/build_checked_pages.sh --published --benchmark-history "$RUNNER_TEMP/benchmark-history"
       - name: Upload the checked site
+        id: upload_site
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
+          name: ${{ env.PAGES_ARTIFACT_NAME }}
           path: _site
+      - name: Check the Pages artifact ID
+        env:
+          ARTIFACT_ID: ${{ steps.upload_site.outputs.artifact_id }}
+        run: |
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo '::error::Pages upload did not return a valid artifact ID'
+            exit 1
+          fi
+      # Download by ID uses the same artifact listing as deploy-pages. The REST
+      # listing can show the upload sooner (actions/deploy-pages#451).
+      - name: Read the uploaded Pages artifact
+        id: read_site
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ steps.upload_site.outputs.artifact_id }}
+          path: ${{ runner.temp }}/pages-artifact
+      - name: Wait for the Pages artifact to become visible
+        if: steps.read_site.outcome == 'failure'
+        run: sleep 60
+      - name: Read the uploaded Pages artifact again
+        if: steps.read_site.outcome == 'failure'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ steps.upload_site.outputs.artifact_id }}
+          path: ${{ runner.temp }}/pages-artifact-retry
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT_NAME }}

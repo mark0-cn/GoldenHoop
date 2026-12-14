@@ -19,7 +19,7 @@ pub(super) fn options() -> (&'static str, &'static str) {
     }
 }
 
-pub(super) async fn stop_session(node: &FixtureNode<'_>, executable: &str, expected_pid: &str) {
+async fn owned_database(node: &FixtureNode<'_>) -> String {
     let cluster = node.node.strip_suffix("-control-plane").unwrap();
     assert!(cluster.starts_with("gh-m5-res-pg-"));
     assert!(
@@ -40,6 +40,42 @@ pub(super) async fn stop_session(node: &FixtureNode<'_>, executable: &str, expec
         .unwrap();
     assert!(postgres.status.success());
     assert_eq!(String::from_utf8_lossy(&postgres.stdout).trim(), name);
+    name
+}
+
+// The worker keeps the two-integer session lock throughout this fault. Its
+// one-integer transaction lock, shared with audit writers, must be available.
+pub(super) async fn paused_between_writes(node: &FixtureNode<'_>) -> bool {
+    let name = owned_database(node).await;
+    let check = tokio::process::Command::new("docker")
+        .args([
+            "exec", &name, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+            "-U", "gh_control", "-d", "gh_control", "-c",
+            "SELECT CASE WHEN count(*) = 1
+                AND bool_and(a.state='idle' AND a.xact_start IS NULL)
+                THEN pg_catalog.pg_try_advisory_xact_lock(5136429404453076993::bigint)
+                ELSE false END
+             FROM pg_catalog.pg_locks l JOIN pg_catalog.pg_stat_activity a USING (pid)
+             WHERE l.locktype='advisory' AND l.classid=1195923275::oid AND l.objid=1
+               AND l.objsubid=2 AND l.mode='ExclusiveLock' AND l.granted
+               AND l.database=(SELECT oid FROM pg_catalog.pg_database WHERE datname=current_database())",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "could not inspect the original PostgreSQL worker"
+    );
+    match check.stdout.as_slice() {
+        b"t\n" => true,
+        b"f\n" => false,
+        _ => panic!("unexpected PostgreSQL advisory lock observation"),
+    }
+}
+
+pub(super) async fn stop_session(node: &FixtureNode<'_>, executable: &str, expected_pid: &str) {
+    let name = owned_database(node).await;
     let pid_file = format!("{ROOT}/gateway-worker.pid");
     node.run(
         &[

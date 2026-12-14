@@ -6,18 +6,27 @@ mod contexts;
 pub use contexts::ContextEventError;
 mod controllers;
 pub use controllers::{ControllerAbsence, ControllerPhase, NetworkController};
+mod desktop;
+pub use desktop::lifecycle::{DesktopHibernatePlan, DesktopResumePlan};
+pub use desktop::policy::DesktopPolicy;
 mod executions;
 pub use executions::ExecutionOutputAck;
+mod fleet;
+pub use fleet::FleetResource;
 mod image_jobs;
 mod isolated;
 pub use image_jobs::ImageJob;
 mod lifecycle;
+mod operational_metrics;
+pub use lifecycle::{PendingLifecycleOperations, WorkClass};
+pub use operational_metrics::{LATENCY_MILLIS, LifecycleBucket, OperationalMetrics};
 mod network_dispatch;
 mod network_policy;
 mod network_policy_public;
 mod pools;
 #[cfg(feature = "postgres")]
 pub mod postgres;
+mod quota;
 pub use network_dispatch::{NetworkCreateDispatch, NetworkCreateKind};
 pub use network_policy_public::{NetworkOperatorPolicy, NetworkPolicyInputs, NetworkPolicySource};
 pub use pools::POOL_CREATE_SCOPE;
@@ -273,7 +282,7 @@ async fn reserve(
 }
 
 /// Latest SQLite metadata format written by this build.
-pub const SQLITE_SCHEMA_VERSION: u32 = 32;
+pub const SQLITE_SCHEMA_VERSION: u32 = 33;
 
 impl Store {
     pub async fn open(path: &Path) -> Result<Self, ApiError> {
@@ -407,10 +416,36 @@ impl Store {
 
     #[cfg(feature = "postgres")]
     async fn open_postgres_as(url: &str, worker: bool) -> Result<Self, ApiError> {
-        use std::sync::{Arc, OnceLock};
-
         let installation_id = postgres::prepare_shared(url).await?;
         sqlx::any::install_default_drivers();
+        let backend = if worker {
+            let owner = Self::postgres_pool(url, installation_id, true).await?;
+            MetadataBackend::PostgresWorker(postgres::WorkerObserver::open(owner, url).await?)
+        } else {
+            MetadataBackend::Postgres
+        };
+        // Reads and disjoint event writes can overlap. Only the pinned owner
+        // may register this worker or change installation-wide state.
+        let store = Self {
+            pool: Self::postgres_pool(url, installation_id, false).await?,
+            installation_id,
+            backend,
+        };
+        if let Err(error) = store.claim_shared_postgres().await {
+            store.close().await;
+            return Err(error);
+        }
+        Ok(store)
+    }
+
+    #[cfg(feature = "postgres")]
+    async fn postgres_pool(
+        url: &str,
+        installation_id: Uuid,
+        worker: bool,
+    ) -> Result<MetadataPool, ApiError> {
+        use std::sync::{Arc, OnceLock};
+
         let original = Arc::new(OnceLock::new());
         let attempt = original.clone();
         let mut options = AnyPoolOptions::new()
@@ -430,6 +465,16 @@ impl Store {
                         "SET default_transaction_isolation TO 'repeatable read'",
                     ] {
                         sqlx::query(statement).execute(&mut *connection).await?;
+                    }
+                    let id: String = sqlx::query_scalar(
+                        "SELECT value FROM goldenhoop_control.meta WHERE key='installation_id'",
+                    )
+                    .fetch_one(&mut *connection)
+                    .await?;
+                    if id != installation_id.to_string() {
+                        return Err(sqlx::Error::Protocol(
+                            "metadata connection belongs to another installation".into(),
+                        ));
                     }
                     if worker {
                         let locked = postgres::acquire_worker_session(connection).await?;
@@ -452,43 +497,14 @@ impl Store {
         let pool = options.connect(url).await.map_err(db)?;
         if worker && original.get() != Some(&true) {
             pool.close().await;
-            return Err(ApiError::new(
+            let mut busy = ApiError::new(
                 ErrorCode::Conflict,
                 "another worker already owns this PostgreSQL installation",
-            ));
+            );
+            busy.retryable = true;
+            return Err(busy);
         }
-        let actual = sqlx::query_scalar::<_, String>(
-            "SELECT value FROM goldenhoop_control.meta WHERE key='installation_id'",
-        )
-        .fetch_one(&pool)
-        .await
-        .map_err(db)
-        .and_then(|id| Uuid::parse_str(&id).map_err(|_| internal()));
-        if actual.as_ref().ok() != Some(&installation_id) {
-            pool.close().await;
-            return Err(actual.err().unwrap_or_else(internal));
-        }
-        let backend = if worker {
-            match postgres::WorkerObserver::open(&pool, url).await {
-                Ok(observer) => MetadataBackend::PostgresWorker(observer),
-                Err(error) => {
-                    pool.close().await;
-                    return Err(error);
-                }
-            }
-        } else {
-            MetadataBackend::Postgres
-        };
-        let store = Self {
-            pool,
-            installation_id,
-            backend,
-        };
-        if let Err(error) = store.claim_shared_postgres().await {
-            store.close().await;
-            return Err(error);
-        }
-        Ok(store)
+        Ok(pool)
     }
 
     /// Check the original worker's session lock independently of its writer
@@ -601,6 +617,7 @@ impl Store {
             (30, include_str!("schema-v30.sql")),
             (31, include_str!("schema-v31.sql")),
             (32, include_str!("schema-v32.sql")),
+            (33, include_str!("schema-v33.sql")),
         ];
         for (target, migration) in migrations {
             if version < target {
@@ -610,6 +627,17 @@ impl Store {
                     .map_err(db)?;
             }
         }
+        sqlx::raw_sql(include_str!("scheduler-indexes.sql"))
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS desktop_policy_running ON sandboxes(id)
+                     WHERE state='running' AND desired='running' AND cleanup='pending'",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         sqlx::query(
             "INSERT INTO meta(key,value) VALUES('installation_id',$1) ON CONFLICT(key) DO NOTHING",
         )
@@ -630,6 +658,58 @@ impl Store {
     pub fn installation_id(&self) -> Uuid {
         self.installation_id
     }
+
+    /// Best effort post-commit wake. The database still holds every pending
+    /// action, and no resource identifier or credential is sent to listeners.
+    pub async fn signal_worker(&self) -> Result<bool, ApiError> {
+        #[cfg(feature = "postgres")]
+        if matches!(self.backend, MetadataBackend::Postgres) {
+            sqlx::query("SELECT pg_catalog.pg_notify($1,'') IS NULL")
+                .bind(self.work_channel())
+                .execute(&self.pool)
+                .await
+                .map_err(db)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    #[cfg(feature = "postgres")]
+    fn work_channel(&self) -> String {
+        format!("goldenhoop_{}", self.installation_id.simple())
+    }
+
+    /// Coalesce PostgreSQL notifications into the local scheduler. The caller
+    /// cancels this future when the worker shuts down. SQLite uses local RPC.
+    #[cfg(feature = "postgres")]
+    pub async fn watch_work(&self, wake: &tokio::sync::Notify) {
+        if let MetadataBackend::PostgresWorker(owner) = &self.backend {
+            let channel = self.work_channel();
+            let mut disconnected = false;
+            loop {
+                if let Ok(mut listener) = owner.listen(&channel).await {
+                    if disconnected {
+                        eprintln!("{{\"event\":\"worker_queue_listener_restored\"}}");
+                        disconnected = false;
+                    }
+                    // Cover commits that raced initial subscription or reconnect.
+                    wake.notify_one();
+                    while let Ok(Some(_)) = listener.try_recv().await {
+                        wake.notify_one();
+                    }
+                }
+                if !disconnected {
+                    // DB errors may contain the connection URL. Log only transitions.
+                    eprintln!(
+                        "{{\"event\":\"worker_queue_listener_unavailable\",\"fallback\":\"polling\"}}"
+                    );
+                    disconnected = true;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
+
     pub async fn close(&self) {
         #[cfg(feature = "postgres")]
         if let MetadataBackend::PostgresWorker(observer) = &self.backend {
@@ -639,12 +719,15 @@ impl Store {
     }
 
     async fn begin_write(&self) -> Result<crate::MetadataTx<'_>, ApiError> {
-        match self.backend {
+        match &self.backend {
             MetadataBackend::Sqlite => self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db),
             #[cfg(feature = "postgres")]
             MetadataBackend::Postgres | MetadataBackend::PostgresWorker(_) => {
-                let mut tx = self
-                    .pool
+                let pool = match &self.backend {
+                    MetadataBackend::PostgresWorker(observer) => observer.owner(),
+                    _ => &self.pool,
+                };
+                let mut tx = pool
                     .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
                     .await
                     .map_err(db)?;
@@ -659,6 +742,25 @@ impl Store {
                 Ok(tx)
             }
         }
+    }
+
+    /// Use only when all writes are confined to a single resource and its
+    /// dependent rows. Admission, ownership changes and cleanup take the
+    /// exclusive lock, so they cannot race or miss an in-flight event batch.
+    async fn begin_resource_write(&self, id: Uuid) -> Result<MetadataTx<'_>, ApiError> {
+        #[cfg(feature = "postgres")]
+        if let MetadataBackend::PostgresWorker(observer) = &self.backend {
+            let mut tx = self
+                .pool
+                .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+                .await
+                .map_err(db)?;
+            observer.lock_resource(&mut tx, id).await?;
+            return Ok(tx);
+        }
+        #[cfg(not(feature = "postgres"))]
+        let _ = id;
+        self.begin_write().await
     }
 
     pub async fn register_worker(&self, worker: &WorkerRegistration) -> Result<(), ApiError> {

@@ -104,6 +104,32 @@ def sync_contract():
             assert any(v["id"] == sid for v in client.list()["items"])
             client.write_file(sid, "python.bin", BINARY)
             assert client.read_file(sid, "python.bin") == BINARY
+            digest = client.upload_file(sid, "python-stream.bin", [BINARY, BINARY])
+            assert b"".join(client.download_file(sid, "python-stream.bin")) == BINARY * 2
+            assert b"".join(client.download_file(sid, "python-stream.bin", prefix=BINARY, sha256=digest)) == BINARY
+            client.write_file(sid, "python-stream.bin", BINARY + b"changed")
+            try:
+                list(client.download_file(sid, "python-stream.bin", prefix=BINARY, sha256=digest))
+            except ApiError as error:
+                assert (error.status, error.code) == (412, "conflict")
+            else:
+                raise AssertionError("resumed a different file")
+            upload_id = str(uuid4())
+            route = ENDPOINT.rstrip("/") + f"/v1/sandboxes/{sid}/files/upload"
+            params = {"path": "python-stream.bin", "upload_id": upload_id, "size": 2 * len(BINARY), "sha256": digest}
+            headers = {"authorization": "Bearer " + TOKEN, "content-type": "application/octet-stream"}
+            with httpx.Client(trust_env=False, timeout=30) as connection:
+                initial = connection.put(route, params=params, headers=headers, content=b"").raise_for_status().json()
+                first = {**params, "offset": 0, "prefix_sha256": initial["prefix_sha256"]}
+                accepted = connection.put(route, params=first, headers=headers, content=BINARY).raise_for_status().json()
+                assert accepted["offset"] == len(BINARY) and not accepted["complete"]
+                assert connection.put(route, params=first, headers=headers, content=BINARY).status_code == 409
+            assert client.read_file(sid, "python-stream.bin") == BINARY + b"changed"
+            assert client.upload_resumable(sid, "python-stream.bin", BINARY * 2, upload_id) == digest
+            assert client.upload_resumable(sid, "python-stream.bin", BINARY * 2, upload_id) == digest
+            client.cancel_upload(sid, "python-stream.bin", BINARY * 2, upload_id)
+            assert client.read_file(sid, "python-stream.bin") == BINARY * 2
+            client.remove_file(sid, "python-stream.bin")
             assert any(PurePosixPath(v["path"]).name == "python.bin" for v in client.list_files(sid))
             try:
                 client.read_file(sid, "../etc/passwd")
@@ -168,6 +194,14 @@ async def async_contract():
             assert (await client.diagnostics(sid))["runtime"]["usage"]["memory_bytes"] > 0
             await client.write_file(sid, "async.bin", BINARY)
             assert await client.read_file(sid, "async.bin") == BINARY
+            await client.upload_file(sid, "async-stream.bin", BINARY)
+            chunks = [part async for part in client.download_file(sid, "async-stream.bin")]
+            assert b"".join(chunks) == BINARY
+            upload_id = str(uuid4())
+            await client.upload_resumable(sid, "async-stream.bin", BINARY * 2, upload_id)
+            assert await client.read_file(sid, "async-stream.bin") == BINARY * 2
+            await client.cancel_upload(sid, "async-stream.bin", BINARY * 2, upload_id)
+            await client.remove_file(sid, "async-stream.bin")
             result = await client.run(sid, Command(["printf", "%s", "async literal"]))
             assert result.stdout == b"async literal" and result.execution["state"] == "succeeded"
             execution = await client.start(sid, Command(["python3", "-c", "import time;print('a',flush=True);time.sleep(0.5);print('b',flush=True)"]), str(uuid4()))

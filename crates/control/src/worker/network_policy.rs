@@ -353,16 +353,8 @@ impl Worker {
         if !self.sync_contexts(&handle, driver.as_ref()).await? {
             return Ok(());
         }
-        for execution in self.store.execution_work(id).await?.into_iter().take(16) {
-            self.require_network_dispatch(id).await?;
-            if !self
-                .sync_execution(&handle, driver.as_ref(), execution)
-                .await?
-            {
-                break;
-            }
-        }
-        Ok(())
+        self.sync_execution_batch(&handle, driver.as_ref(), true)
+            .await
     }
 }
 pub(super) async fn call(

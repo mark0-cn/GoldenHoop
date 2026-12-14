@@ -1,5 +1,7 @@
 # Roadmap and release gates
 
+[简体中文](roadmap.zh-CN.md)
+
 The objective is the complete platform described in [the design](design.md).
 New releases follow the [versioned release process](development/release.md).
 

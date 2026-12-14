@@ -131,7 +131,8 @@ async fn capture_ready(
     stored.snapshot.cleanup = CleanupState::Pending;
     stored.runtime_reference = Some(reference.clone());
     save(tx, stored).await?;
-    operation(tx, stored.create_operation, OperationState::Succeeded, None).await
+    operation(tx, stored.create_operation, OperationState::Succeeded, None).await?;
+    super::desktop::lifecycle::capture_ready(tx, stored).await
 }
 
 async fn record_capture_refusal(
@@ -358,6 +359,20 @@ impl Store {
         request: &CreateSnapshot,
         key: &str,
     ) -> Result<SnapshotCreated, ApiError> {
+        self.create_snapshot_if_idle(profile, source, request, key, None)
+            .await
+    }
+
+    /// For automatic hibernation, bind the last observed execution to the
+    /// same write transaction that fences the source against new commands.
+    pub async fn create_snapshot_if_idle(
+        &self,
+        profile: &RuntimeProfile,
+        source: Uuid,
+        request: &CreateSnapshot,
+        key: &str,
+        last_action: Option<Uuid>,
+    ) -> Result<SnapshotCreated, ApiError> {
         let id = Uuid::new_v4();
         let mut tx = self.begin_write().await?;
         if let Some(existing) = reserve(
@@ -385,6 +400,20 @@ impl Store {
             ));
         }
         super::isolated::require_work(&mut tx, source, capability).await?;
+        if let Some(expected) = last_action {
+            let current: Option<String> =
+                sqlx::query_scalar(crate::desktop::lifecycle::LAST_ACTION)
+                    .bind(source.to_string())
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(db)?;
+            if current != Some(expected.to_string()) {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "desktop activity changed before capture",
+                ));
+            }
+        }
         let original = super::isolated::source(&mut tx, source).await?;
         if original.sandbox.profile != profile.id || !original.ever_running {
             return Err(ApiError::new(
@@ -497,6 +526,7 @@ impl Store {
             sqlx::query("INSERT INTO snapshot_execution_candidates(snapshot_id,source_execution_id,payload,spec,cursor) SELECT $1,id,payload,spec,cursor FROM executions WHERE sandbox_id=$2 AND state='running'")
                 .bind(id.to_string()).bind(source.to_string()).execute(&mut *tx).await.map_err(db)?;
         }
+        super::desktop::lifecycle::admitted_capture(&mut tx, source, request.kind, key, id).await?;
         tx.commit().await.map_err(db)?;
         Ok(SnapshotCreated {
             snapshot,

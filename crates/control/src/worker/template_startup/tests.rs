@@ -369,17 +369,22 @@ fn worker(
             profiles: vec![profile()],
         },
         locks: Mutex::new(HashMap::new()),
-        concurrency: Arc::new(Semaphore::new(4)),
+        wake: tokio::sync::Notify::new(),
+        execution_offsets: Mutex::new(HashMap::new()),
         cancellations: Mutex::new(HashMap::new()),
         context_closures: Mutex::new(HashMap::new()),
         artifacts,
         artifact_concurrency: Arc::new(Semaphore::new(2)),
+        metrics: Default::default(),
         snapshot_concurrency: Arc::new(Semaphore::new(1)),
         template_concurrency: Arc::new(Semaphore::new(2)),
         network_controller_image: None,
         network_options: None,
         credentials: None,
         network_tasks: Mutex::new(HashMap::new()),
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+        desktop_placement: None,
+        desktop_streams: Default::default(),
     })
 }
 type Pools = Arc<StdMutex<Vec<Store>>>;
@@ -620,6 +625,29 @@ async fn lost_start_reply_reopens_same_execution_and_ordinary_command_finishes_b
                 .state,
             ExecutionState::Running
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn execution_batch_rotates_past_a_full_page_of_live_jobs_without_replay() {
+    checked(|w, backend, _, _| async move {
+        let (_, id, _, _) = target(&w, &backend).await;
+        w.reconcile(id).await.unwrap();
+        let spec = CommandSpec::new(["long"]);
+        for index in 0..36 {
+            w.store
+                .create_execution(id, &spec, &format!("long-{index}"))
+                .await
+                .unwrap();
+        }
+        // The resident startup stays running throughout. A repeated LIMIT 16
+        // at offset zero could otherwise starve all the remaining commands.
+        for expected_starts in [16, 32, 37, 37] {
+            w.reconcile(id).await.unwrap();
+            assert_eq!(backend.starts.load(Ordering::SeqCst), expected_starts);
+        }
+        assert_eq!(w.store.execution_work(id).await.unwrap().len(), 37);
     })
     .await;
 }

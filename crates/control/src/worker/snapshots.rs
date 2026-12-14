@@ -54,6 +54,17 @@ impl Worker {
         intent: &CreateSnapshot,
         key: &str,
     ) -> Result<SnapshotCreated, ApiError> {
+        self.admit_snapshot_after_activity(source, intent, key, None)
+            .await
+    }
+
+    pub(super) async fn admit_snapshot_after_activity(
+        &self,
+        source: Uuid,
+        intent: &CreateSnapshot,
+        key: &str,
+        idle: Option<(Uuid, Duration)>,
+    ) -> Result<SnapshotCreated, ApiError> {
         if let Some(previous) = self
             .store
             .prior_snapshot_request(source, intent, key)
@@ -62,6 +73,14 @@ impl Worker {
             return Ok(previous);
         }
         let _guard = self.lock(source).await.lock_owned().await;
+        if let Some((_, seconds)) = idle
+            && !self.desktop_streams.idle(source, seconds)
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "desktop has a recent viewer",
+            ));
+        }
         if let Some(previous) = self
             .store
             .prior_snapshot_request(source, intent, key)
@@ -121,6 +140,7 @@ impl Worker {
                         created_at: Utc::now(),
                     })?;
                 self.store.authorize_work(source, capability).await?;
+                self.desktop_streams.drain(source).await?;
                 while self
                     .flush_output_ack_batch(&handle, driver.as_ref())
                     .await?
@@ -129,7 +149,7 @@ impl Worker {
             SnapshotKind::Volumes => {}
         }
         self.store
-            .create_snapshot(profile, source, intent, key)
+            .create_snapshot_if_idle(profile, source, intent, key, idle.map(|(last, _)| last))
             .await
     }
 
@@ -176,20 +196,25 @@ impl Worker {
             let Ok(capture_permit) = self.snapshot_concurrency.clone().try_acquire_owned() else {
                 break;
             };
-            let Ok(permit) = self.concurrency.clone().try_acquire_owned() else {
-                break;
-            };
-            let Ok(guard) = self
-                .lock(stored.snapshot.source_sandbox_id)
-                .await
-                .try_lock_owned()
-            else {
-                continue;
-            };
+            let source = self.lock(stored.snapshot.source_sandbox_id).await;
             let worker = self.clone();
             let id = stored.snapshot.id;
             tasks.spawn(async move {
-                let (_guard, _permit, _capture_permit) = (guard, permit, capture_permit);
+                // A thawed source may run commands before the inspector has
+                // published Ready. Queue behind the current RPC so the next
+                // command cannot repeatedly steal every polling opportunity.
+                // Only the snapshot slot waits. On timeout rotate to the next
+                // capture without changing the original dispatch or its state.
+                let _capture_permit = capture_permit;
+                let Ok(_guard) =
+                    tokio::time::timeout(Duration::from_millis(500), source.lock_owned()).await
+                else {
+                    return;
+                };
+                if let Err(error) = worker.store.check_worker_ownership().await {
+                    report("snapshot_ownership_unverified", &error);
+                    return;
+                }
                 if let Err(error) = worker.reconcile_snapshot(id).await {
                     if let Err(persist) = worker.snapshot_error(id, &error).await {
                         report("snapshot_error_persist_failed", &persist);

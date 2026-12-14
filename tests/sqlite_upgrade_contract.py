@@ -168,7 +168,7 @@ def exercise(args, directory, report):
     assert after.returncode==0, (after.stdout, after.stderr)
     result = json.loads(after.stdout)
     assert result==json.loads((final/'upgrade.json').read_bytes())
-    assert result['installation']==installation and result['from_schema']==BASELINE_SCHEMA and result['to_schema']==32
+    assert result['installation']==installation and result['from_schema']==BASELINE_SCHEMA and result['to_schema']==33
     assert result['source_sha256']==result['backup_sha256']==sha(source)==sha(final/'backup.sqlite3')
     assert result['migrated_sha256']==sha(final/'migrated.sqlite3')!=result['backup_sha256']
     assert retained(source)==retained(final/'backup.sqlite3')==retained(final/'migrated.sqlite3')
@@ -178,8 +178,9 @@ def exercise(args, directory, report):
     with closing(sqlite3.connect((final/'migrated.sqlite3').as_uri()+'?immutable=1', uri=True)) as db:
         assert db.execute('SELECT COUNT(*) FROM sandbox_batches').fetchone()==(0,)
         assert db.execute('SELECT COUNT(*) FROM sandbox_pools').fetchone()==(0,)
+        assert db.execute('SELECT COUNT(*) FROM desktop_workspace_generations').fetchone()==(0,)
     assert not list(directory.glob('.goldenhoop-upgrade-*'))
-    report['cases'].append('offline_29_to_31_preserves_original_bytes_and_exact_retained_rows')
+    report['cases'].append('offline_upgrade_preserves_original_bytes_and_exact_retained_rows')
     if args.interruption_check:
         report['interrupted_publication']['same_destination_retry_succeeded'] = True
     report['upgrade_receipt'] = result

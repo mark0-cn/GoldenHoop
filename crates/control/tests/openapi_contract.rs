@@ -23,7 +23,12 @@ async fn every_documented_operation_is_mounted() {
     let app = goldenhoop_control::api::router(store, token).unwrap();
     let contract = serde_json::to_value(goldenhoop_control::api::openapi()).unwrap();
     for (path, operations) in contract["paths"].as_object().unwrap() {
-        let endpoint = path.replace("{id}", "9fbdb3dc-5eac-4ba2-84e7-539cbcc9a356");
+        let endpoint = path
+            .replace("{id}", "9fbdb3dc-5eac-4ba2-84e7-539cbcc9a356")
+            .replace("{version}", "557e8004-e66d-4419-91fa-995d28228641")
+            .replace("{binding}", "5444a477-8dfc-43f5-9628-3560ac3d6f80")
+            .replace("{sequence}", "1")
+            .replace("{generation}", "1");
         for verb in operations.as_object().unwrap().keys() {
             let response = app
                 .clone()

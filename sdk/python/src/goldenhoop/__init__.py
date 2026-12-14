@@ -8,14 +8,17 @@ from ._protocol import (
     CreateTemplate, TemplateSpec, PublishTemplateVersion, AllocateTemplateVersion,
 )
 from .client import Client, SandboxLease
+from .desktop import Desktop
 from .async_client import AsyncClient, AsyncSandboxLease
 from ._batches import CreateSandboxBatch
 from ._pools import CreateSandboxPool
+from ._desktop import DesktopLifecycleState, DesktopViewerLink, WorkspaceDesktop, desktop_socket_path
 
 __all__ = [
     "Client", "AsyncClient", "SandboxLease", "AsyncSandboxLease", "Command",
     "CreateSandbox", "CreateArtifact", "ArtifactError", "RunOutput", "Error", "ApiError", "ProtocolError",
     "CreateSandboxBatch", "CreateSandboxPool",
+    "Desktop", "DesktopLifecycleState", "DesktopViewerLink", "WorkspaceDesktop", "desktop_socket_path",
     "TransportError", "ObservationError", "UncertainRequest", "WaitTimeout", "CleanupError",
     "SessionSpec", "SessionControl", "SessionControlError",
     "CodeContextSpec", "CodeRunSpec", "CodeRunOutput", "CodeObservationError",

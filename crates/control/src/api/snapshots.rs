@@ -9,6 +9,13 @@ fn capability(kind: SnapshotKind) -> Capability {
     }
 }
 
+#[utoipa::path(
+    post, path = "/v1/snapshots/{id}/restore", operation_id = "snapshotsRestore", tag = "optional",
+    request_body = RestoreSnapshot,
+    params(("id" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = SnapshotRestored),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn restore(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -67,6 +74,12 @@ pub(super) async fn restore(
         Json(app.store.public_restoration(stored).await?),
     ))
 }
+#[utoipa::path(
+    get, path = "/v1/sandboxes/{id}/restoration", operation_id = "snapshotsRestoration", tag = "optional",
+    params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Current result", body = SnapshotRestored),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn restoration(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -78,6 +91,13 @@ pub(super) async fn restoration(
     ))
 }
 
+#[utoipa::path(
+    post, path = "/v1/sandboxes/{id}/snapshots", operation_id = "snapshotsCreate", tag = "optional",
+    request_body = CreateSnapshot,
+    params(("id" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = SnapshotCreated),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn create(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -140,6 +160,12 @@ pub(super) async fn create(
     }
     Ok((StatusCode::ACCEPTED, Json(stored)))
 }
+#[utoipa::path(
+    get, path = "/v1/snapshots/{id}", operation_id = "snapshotsInspect", tag = "optional",
+    params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Current result", body = Snapshot),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn inspect(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
@@ -153,6 +179,12 @@ pub(super) struct SnapshotQuery {
     after: Option<Uuid>,
     limit: Option<u32>,
 }
+#[utoipa::path(
+    get, path = "/v1/snapshots", operation_id = "snapshotsList", tag = "optional",
+    params(("sandbox_id" = Option<Uuid>, Query), ("after" = Option<Uuid>, Query), ("limit" = Option<u32>, Query)),
+    responses((status = 200, description = "Current result", body = SnapshotPage),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn list(
     State(app): State<AppState>,
     ApiQuery(query): ApiQuery<SnapshotQuery>,
@@ -163,6 +195,12 @@ pub(super) async fn list(
             .await?,
     ))
 }
+#[utoipa::path(
+    delete, path = "/v1/snapshots/{id}", operation_id = "snapshotsDelete", tag = "optional",
+    params(("id" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = Operation),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn delete(
     State(app): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,

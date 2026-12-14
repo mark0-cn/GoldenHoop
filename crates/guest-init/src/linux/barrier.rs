@@ -24,6 +24,7 @@ pub(super) struct Admission {
     open: AtomicBool,
     uncertain: AtomicBool,
     effects: RwLock<Option<Uuid>>,
+    desktop_fences: tokio::sync::watch::Sender<u64>,
 }
 pub(super) struct Effect<'a> {
     admission: &'a Admission,
@@ -54,6 +55,7 @@ impl Admission {
             open: AtomicBool::new(true),
             uncertain: AtomicBool::new(false),
             effects: RwLock::new(generation),
+            desktop_fences: tokio::sync::watch::channel(0).0,
         }
     }
     pub(super) async fn enter(&self, generation: Uuid) -> io::Result<Effect<'_>> {
@@ -73,8 +75,13 @@ impl Admission {
             confirmed: false,
         })
     }
+    pub(super) fn desktop_fences(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.desktop_fences.subscribe()
+    }
     fn close(&self) {
         self.open.store(false, Ordering::SeqCst);
+        self.desktop_fences
+            .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
     }
     async fn drain(&self) -> io::Result<RwLockWriteGuard<'_, Option<Uuid>>> {
         let guard = tokio::time::timeout(LIMIT, self.effects.write())

@@ -4,6 +4,13 @@ use super::*;
 use crate::checkpoint::CheckpointReference;
 use base64::{Engine, engine::general_purpose::STANDARD};
 
+// A full desktop image is read repeatedly during source boot, checkpoint
+// publication and independent restore verification. Keep the probe bounded
+// within the worker startup timeout and leave time for collection.
+const PROBE_TIMEOUT_SECS: u64 = 540;
+const CAPTURE_TIMEOUT_SECS: u64 = 240;
+const PROBE_TTL_SECS: u64 = PROBE_TIMEOUT_SECS + 60;
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ProbeStep {
@@ -326,7 +333,7 @@ impl NativeEngine {
             memory_bytes: cfg.max_resources.memory_bytes.min(256 * MIB),
             pids: cfg.max_resources.pids.min(32),
         };
-        request.ttl_seconds = cfg.max_ttl_seconds.min(300);
+        request.ttl_seconds = cfg.max_ttl_seconds.min(PROBE_TTL_SECS);
         let now = Utc::now();
         let source = Sandbox {
             gpu_count: None,
@@ -367,7 +374,7 @@ impl NativeEngine {
         probe.validate(cfg, probe.id)?;
         metadata::initial_json(&probe.path(cfg), &probe)?;
         let checked = tokio::time::timeout(
-            Duration::from_secs(210),
+            Duration::from_secs(PROBE_TIMEOUT_SECS),
             self.check_memory_probe(&mut probe),
         )
         .await;
@@ -480,7 +487,7 @@ impl NativeEngine {
         let job = Uuid::new_v4();
         let script = "import os,time\nfrom pathlib import Path\ntoken=os.urandom(32).hex()\nwith Path('/workspace/memory-probe-once').open('a') as f: f.write('once')\nprint(token,flush=True)\nwhile not Path('/workspace/memory-probe-release').exists(): time.sleep(.05)\nprint('resumed:'+token,flush=True)\n";
         let mut command = CommandSpec::new(["python3", "-c", script]);
-        command.timeout_seconds = 180;
+        command.timeout_seconds = PROBE_TIMEOUT_SECS.min(probe.request.ttl_seconds);
         command.max_output_bytes = 512;
         let AgentResponse::Execution(started) = self
             .rpc(&source, &AgentRequest::Start { id: job, command })
@@ -529,7 +536,7 @@ impl NativeEngine {
         probe.at(cfg, ProbeStep::CaptureSubmit)?;
         let mut status = self.checkpoint_capture(&source, probe.capture).await?;
         probe.at(cfg, ProbeStep::CapturePoll)?;
-        let until = tokio::time::Instant::now() + Duration::from_secs(120);
+        let until = tokio::time::Instant::now() + Duration::from_secs(CAPTURE_TIMEOUT_SECS);
         while status["phase"] != "ready" {
             if status["capture_outcome"] != "pending" || tokio::time::Instant::now() >= until {
                 return Err(invalid("memory probe capture is not ready").into());
@@ -655,6 +662,7 @@ mod tests {
             size,
         };
         let cfg = DriverConfig {
+            desktop_rootfs_sha256: None,
             native_volumes: None,
             volume_snapshots: None,
             installation_id: Uuid::new_v4(),

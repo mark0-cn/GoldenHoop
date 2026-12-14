@@ -3,13 +3,16 @@
 
 import argparse
 import re
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
 
 PYTHON = "docs/quickstart.md"
 RUST = "docs/quickstart-rust.md"
-SOURCES = {
+DOWNLOAD = "docs/download.md"
+CLIENTS = "docs/clients.md"
+LEGACY_SOURCES = {
     PYTHON: {
         "compose-start": "bash", "compose-client": "bash",
         "service-load": "bash", "service-start": "bash", "service-profiles": "bash",
@@ -21,11 +24,19 @@ SOURCES = {
         "rust-run": "bash", "expected-output": "text",
     },
 }
-README_IDS = {"python-example", "python-run", "rust-example", "rust-run", "expected-output"}
+SOURCES = {
+    **LEGACY_SOURCES,
+    PYTHON: {**LEGACY_SOURCES[PYTHON], "managed-client": "bash", "existing-client": "bash"},
+    DOWNLOAD: {"install-release": "bash", "install-offline": "bash", "install-candidate": "bash"},
+    CLIENTS: {"python-probe": "python"},
+}
+README_IDS = {"install-release", "python-probe"}
 INCLUDES = {
     PYTHON: {"expected-output"},
     "docs/quickstart.zh-CN.md": SOURCES[PYTHON].keys() | {"expected-output"},
     "docs/quickstart-rust.zh-CN.md": SOURCES[RUST].keys(),
+    "docs/download.zh-CN.md": SOURCES[DOWNLOAD].keys(),
+    "docs/clients.zh-CN.md": SOURCES[CLIENTS].keys(),
     "README.md": README_IDS,
     "README.zh-CN.md": README_IDS,
 }
@@ -45,9 +56,9 @@ class Region:
     fenced: str
 
 
-def parse(path, text):
+def parse(path, text, *, sources_by_path=SOURCES):
     lines = text.splitlines(keepends=True)
-    sources = SOURCES.get(path, {})
+    sources = sources_by_path.get(path, {})
     expected = {**dict.fromkeys(INCLUDES.get(path, ()), "include"), **dict.fromkeys(sources, "source")}
     regions = {}
     i = 0
@@ -89,20 +100,31 @@ def parse(path, text):
     return lines, regions
 
 
-def source_blocks_from_text(by_path: dict[str, str]) -> dict[str, str]:
+def source_blocks_from_text(by_path: dict[str, str], *, sources=SOURCES) -> dict[str, str]:
     """Read canonical blocks from a checkout or from Git blobs for CI comparison."""
     blocks = {}
-    for path, names in SOURCES.items():
+    for path, names in sources.items():
         if path not in by_path:
             raise ValueError(f"missing snippet source: {path}")
-        _, regions = parse(path, by_path[path])
+        _, regions = parse(path, by_path[path], sources_by_path=sources)
         blocks.update({name: regions[name].code for name in names})
     return blocks
 
 
 def source_blocks(root: Path) -> dict[str, str]:
     """Return the named examples from the English guides, without their fences."""
-    return source_blocks_from_text({path: (root / path).read_text(encoding="utf-8") for path in SOURCES})
+    sources = SOURCES
+    if not (root / DOWNLOAD).is_file():
+        # Pages builds archived tags using today's renderer. Only the three
+        # historical editions have a smaller set of required blocks.
+        version = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+        if version == "0.1.0-beta.1":
+            native = {name: lang for name, lang in LEGACY_SOURCES[PYTHON].items() if not name.startswith("compose-")}
+            sources = {**LEGACY_SOURCES, PYTHON: native}
+        elif version in {"0.1.0-beta.2", "0.1.0-beta.3"}:
+            sources = LEGACY_SOURCES
+    return source_blocks_from_text({path: (root / path).read_text(encoding="utf-8") for path in sources},
+                                   sources=sources)
 
 
 def sync(root: Path, write: bool = False):

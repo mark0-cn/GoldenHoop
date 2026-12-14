@@ -4,19 +4,19 @@
 
 任务把分数写进了 `/workspace/result.txt`。沙箱五分钟后过期，你明天还要这个文件。趁沙箱还在运行，把文件保存为产物（artifact）。等产物变为 `available`，就可以删除沙箱。以后下载用的是**产物 ID**，原来的工作区路径会随沙箱一起消失。
 
-一个产物保存一个文件，上限 **16 MiB**。如果下一次任务还要挂载并修改整块数据，用[托管卷（英文）](managed-volumes.md)；如果要接着运行原来的命令，见[从内存快照恢复](public-snapshot-restoration.zh-CN.md)。
+一个产物保存一个文件，上限 **16 MiB**。如果下一次任务还要挂载并修改整块数据，用[持久数据卷](managed-volumes.zh-CN.md)；如果要接着运行原来的命令，见[从内存快照恢复](public-snapshot-restoration.zh-CN.md)。
 
 <a name="public-contract-and-clients"></a>
 
 ## 保存结果，删除沙箱，再下载
 
-准备 Bash、jq 和 Linux 发布包中的 CLI。把 CLI 装在**接收下载文件的机器**上；如果用的是快速开始里的 `docker compose exec` 命令，文件会写进服务容器。先[配置服务地址和令牌](clients.zh-CN.md#cli)。下面使用 `local-gvisor` 和执行节点已缓存的 Debian 镜像，也可以换成管理员提供的 profile 和镜像。
+在**要保存下载文件的机器上**准备 Bash、jq 和 Linux 安装包中的 CLI，先[填写服务地址、令牌、运行时和镜像](clients.zh-CN.md#connect)。如果通过 `docker compose exec` 调用 CLI，文件会下载到服务容器中。下面的例子需要镜像内有 `/bin/sh`。
 
 先为这个例子创建一个沙箱，再写入结果。加上 `--require artifacts` 后，如果 worker 的产物存储不可用，创建时就会报错。
 
 ```bash
 set -o pipefail
-sandbox_id=$(goldenhoop create --profile local-gvisor --image debian:bookworm-slim \
+sandbox_id=$(goldenhoop create --profile "$GOLDENHOOP_PROFILE" --image "$GOLDENHOOP_IMAGE" \
   --require artifacts --ttl 300 | jq -er '.sandbox.id')
 goldenhoop exec "$sandbox_id" -- /bin/sh -c 'printf "score=42\n" > /workspace/result.txt'
 ```

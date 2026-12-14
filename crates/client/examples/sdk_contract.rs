@@ -197,6 +197,38 @@ async fn exercise(client: &Client, id: Uuid) -> Result<Uuid> {
     let binary = [0, 255, 128, b'\n', b'x'];
     client.write_file(id, "rust.bin", &binary).await?;
     assert_eq!(client.read_file(id, "rust.bin", 100).await?, binary);
+    let digest = client
+        .upload_file(id, "rust-stream.bin", std::io::Cursor::new(binary))
+        .await?;
+    let mut transferred = Vec::new();
+    assert_eq!(
+        client
+            .download_file(id, "rust-stream.bin", 100, &mut transferred)
+            .await?,
+        binary.len() as u64
+    );
+    assert_eq!(transferred, binary);
+    let mut tail = Vec::new();
+    client
+        .resume_download(id, "rust-stream.bin", 100, &binary[..2], &digest, &mut tail)
+        .await?;
+    assert_eq!(tail, binary[2..]);
+    let upload = Uuid::new_v4();
+    let published = client
+        .upload_resumable(id, "rust-stream.bin", &binary, upload)
+        .await?;
+    assert_eq!(published, digest);
+    assert_eq!(
+        client
+            .upload_resumable(id, "rust-stream.bin", &binary, upload)
+            .await?,
+        digest
+    );
+    client
+        .cancel_upload(id, "rust-stream.bin", &binary, upload)
+        .await?;
+    assert_eq!(client.read_file(id, "rust-stream.bin", 100).await?, binary);
+    client.remove_file(id, "rust-stream.bin").await?;
     assert!(client.list_files(id, ".").await?.iter().any(|v| {
         std::path::Path::new(&v.path).file_name() == Some(std::ffi::OsStr::new("rust.bin"))
     }));

@@ -1,57 +1,23 @@
-<section class="gh-hero" aria-labelledby="home-title">
+<section class="gh-hero">
   <div>
-    <p class="gh-kicker">GoldenHoop / 项目文档</p>
-    <h1 id="home-title">给 AI Agent 一个独立的 Linux 工作环境。</h1>
-    <p class="gh-intro">在自己的基础设施上运行沙箱，用 Rust 或 Python 为任务设置时限、执行命令、读写文件，并在结束后确认工作环境已回收。</p>
+    <h1>在自己的服务器上<br>运行 AI 沙箱</h1>
+    <p>给每个任务一个独立的 Linux 环境。让 AI 运行代码、处理文件，结束后释放资源。</p>
     <div class="gh-actions">
-      <a class="gh-button" href="{{root}}docs/quickstart-rust.zh-CN.html">Rust 快速开始 <span aria-hidden="true">→</span></a>
-      <a class="gh-button gh-secondary" href="{{root}}docs/quickstart.zh-CN.html">Python 快速开始</a>
+      <a class="gh-button" href="{{start}}">运行第一个沙箱 <span aria-hidden="true">→</span></a>
+      <a class="gh-button gh-secondary" href="{{download}}">下载安装包</a>
     </div>
   </div>
-  <figure class="gh-console">
-    <figcaption><span class="gh-light" aria-hidden="true"></span> 快速开始 · 示例输出</figcaption>
-    <div class="gh-grid" aria-hidden="true"><span class="gh-hoop"></span><span class="gh-profile">本机沙箱</span></div>
-    <pre><samp>{{expected_output}}</samp></pre>
-  </figure>
+  <nav class="gh-paths" aria-label="按使用场景选择">
+    <a href="{{install}}"><strong>首次安装</strong><span>准备好 Linux 服务器，选择沙箱、桌面或集群。</span></a>
+    <a href="{{connect}}"><strong>接入已有服务</strong><span>已有地址和令牌，用 SDK 或命令行连接。</span></a>
+    <a href="{{manage}}"><strong>管理与恢复</strong><span>查看运行状态、恢复数据或准备升级。</span></a>
+  </nav>
 </section>
-
-<section class="gh-section" aria-labelledby="guides-title">
-  <h2 id="guides-title">你想从哪里开始？</h2>
-  <div class="gh-paths">
-    <a class="gh-path" href="{{root}}docs/quickstart-rust.zh-CN.html">
-      <span class="gh-step" aria-hidden="true">01 / 本机试用</span>
-      <h3>运行第一个沙箱</h3>
-      <p>用 Docker Compose 启动预装好 API 和 worker 的服务镜像，运行一个任务并确认回收。</p>
-      <span class="gh-path-link">开始试用 <span aria-hidden="true">→</span></span>
-    </a>
-    <a class="gh-path" href="{{root}}docs/clients.zh-CN.html">
-      <span class="gh-step" aria-hidden="true">02 / 客户端</span>
-      <h3>接入已有服务</h3>
-      <p>已有服务地址和 API 令牌？用 Cargo 添加 Rust SDK，或用 pip 安装 Python SDK。</p>
-      <span class="gh-path-link">查看接入步骤 <span aria-hidden="true">→</span></span>
-    </a>
-    <a class="gh-path" href="{{root}}docs/choose-runtime.zh-CN.html">
-      <span class="gh-step" aria-hidden="true">03 / 部署</span>
-      <h3>选择隔离运行时</h3>
-      <p>比较不同运行时的隔离方式，选择适合自己主机或集群的安装指南。</p>
-      <span class="gh-path-link">比较运行时 <span aria-hidden="true">→</span></span>
-    </a>
-  </div>
-  <aside class="gh-developer" aria-labelledby="architecture-title">
-    <div>
-      <h3 id="architecture-title">了解 GoldenHoop 的实现</h3>
-      <p>跟踪一次请求如何跨进程执行，看看 worker 重启后从哪儿继续，以及销毁沙箱后磁盘归谁。</p>
-    </div>
-    <a href="{{root}}docs/design.zh-CN.html">阅读系统架构 <span aria-hidden="true">→</span></a>
-  </aside>
-</section>
-
-<section class="gh-section gh-examples" aria-labelledby="sdk-title">
-  <div class="gh-example-intro">
-    <p class="gh-kicker">SDK 示例</p>
-    <h2 id="sdk-title">在沙箱中读写文件</h2>
-    <p>写入一个文件，用命令读回内容，再确认沙箱已回收。</p>
-    <a href="{{root}}docs/examples.zh-CN.html">更多场景示例 <span aria-hidden="true">→</span></a>
-  </div>
+<div class="gh-section gh-guide-preview">{{questions}}{{preview}}</div>
+{{remote}}
+<section class="gh-section" id="examples">
+  <h2>用代码创建沙箱</h2>
+  <p>{{example_intro}} <a href="{{connect}}">设置连接参数</a></p>
   {{sdk_examples}}
+  <details class="expected"><summary>查看 SDK 示例的预期输出</summary><pre><samp>{{expected_output}}</samp></pre></details>
 </section>

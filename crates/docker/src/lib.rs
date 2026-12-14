@@ -30,7 +30,6 @@ mod guarded;
 mod isolated;
 mod networks;
 mod resolver;
-mod sessions;
 pub use controllers::{
     ControllerObservation, ControllerPlan, ControllerRemoval, ControllerSession,
     DockerControllerProvider,
@@ -447,6 +446,15 @@ impl DockerDriver {
             .inspect_image(&request.image)
             .await
             .map_err(backend)?;
+        if request.image.starts_with("sha256:")
+            && request.image.len() == 71
+            && image.id.as_deref() != Some(request.image.as_str())
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "Docker resolved a different local image ID",
+            ));
+        }
         if image.os.as_deref() != Some("linux") || image.architecture.as_deref() != Some("amd64") {
             return Err(ApiError::new(
                 ErrorCode::UnsupportedCapability,
@@ -866,8 +874,7 @@ for family,address in [(socket.AF_INET,('1.1.1.1',443)),(socket.AF_INET,('172.17
             if !completed { return Err(unavailable("runtime command smoke test did not finish")); }
             let diagnostic_support = self.diagnostics(&handle).await.ok().and_then(|sample|sample.usage)
                 .is_some_and(|usage| usage.cpu_time_ns.is_some() && usage.memory_bytes.is_some() && usage.host_tasks.is_some());
-            let shell=self.probe_session(&handle,false).await?;
-            let pty=if shell {self.probe_session(&handle,true).await?}else{false};
+            let (shell,pty)=goldenhoop_runtime::probe_sessions(self,&handle).await?;
             self.docker.pause_container(&handle.backend_ref).await.map_err(backend)?;
             if self.inspect(&handle).await?.state != ObservedState::Paused { return Err(unavailable("runtime pause was not observed")); }
             self.docker.unpause_container(&handle.backend_ref).await.map_err(backend)?;
@@ -1008,6 +1015,7 @@ impl RuntimeDriver for DockerDriver {
                     Capability::Files,
                     Capability::Pause,
                     Capability::NetworkIsolation,
+                    Capability::WarmPool,
                 ]
                 .into_iter()
                 .collect();

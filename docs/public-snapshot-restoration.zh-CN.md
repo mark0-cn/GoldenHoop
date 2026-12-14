@@ -1,14 +1,19 @@
 # 换一个沙箱，让原来的命令接着跑
 
-[English](public-snapshot-restoration.md)
+[English](public-snapshot-restoration.md) · [休眠整个桌面](desktop.zh-CN.md#resume) · [复制文件环境](public-snapshot-api.zh-CN.md)
 
-命令已经写了一半结果，这时重跑，会把前半段工作再做一遍。`memory_and_disk` 快照可以把正在运行的命令连同内存和磁盘一起交给一个新的 Firecracker 沙箱。拍完快照，原沙箱不再接受普通任务，同一份进程不会在两个地方同时运行。想从相同文件开两个独立工作区，应选[根文件系统快照](public-snapshot-api.zh-CN.md)。
+如果一个程序已经处理了一半数据，重新运行可能会把前半段再做一遍。用 `memory_and_disk` 快照，可以让进程带着当前内存和磁盘状态，在新的 Firecracker 沙箱里继续运行。
+
+**一份内存快照只能恢复一次。** 拍完以后，原沙箱会停止接收普通任务。先准备好恢复所需的配置，再删除原沙箱。恢复后用新的执行 ID 查询后续输出。
 
 仓库的[真实 KVM 用例](../tests/firecracker_memory_public_contract.py)给出了一个能区分“接着跑”和“重跑”的验证办法：进程在内存里生成随机值，把 `once` 追加进文件，打印随机值后等待。恢复以后，它打印 `resumed:` 和**同一个**随机值。文件里也只有一个 `once`。只验证文件还在，看不出进程是否重启过。
 
+<a name="requests-and-durable-identity"></a>
+<a name="clients"></a>
+
 ## 先拍快照，再回收源沙箱
 
-准备一个可以删除、正在运行的 `local-firecracker` 沙箱，不能挂载托管数据卷：原生后端暂时不能把内存和额外的数据卷一起拍下来。在 `goldenhoop profiles` 的结果里确认状态是 `available`，能力里有 `memory_snapshot`。当前主机只有[实际恢复过进程并回收过测试资源](development/firecracker.md#memory-restoration-and-collection)，才会公布这项能力。可以使用主机配置中的镜像，也可以使用[符合条件的已制备镜像](../tests/firecracker_memory_prepared_contract.py)；目标需要与源相同的镜像及兼容的主机、来宾和 VMM 配置。
+准备一个可以删除、正在运行的 `local-firecracker` 沙箱，不能挂载托管数据卷：原生后端暂时不能把内存和额外的数据卷一起拍下来。在 `goldenhoop profiles` 的结果里确认状态是 `available`，能力里有 `memory_snapshot`。当前主机只有[实际恢复过进程并回收过测试资源](development/firecracker.zh-CN.md#memory-restoration-and-collection)，才会公布这项能力。可以使用主机配置中的镜像，也可以使用[符合条件的已制备镜像](../tests/firecracker_memory_prepared_contract.py)；目标需要与源相同的镜像及兼容的主机、来宾和 VMM 配置。
 
 把沙箱 ID 放进 `SOURCE`；把当初创建它的 `CreateSandbox` JSON 文件路径放进 `SPEC`。要跟踪某条命令，再把它的执行 ID 放进 `OLD_EXEC`。用 `goldenhoop execution "$OLD_EXEC"` 确认命令是 `running`，而且已有 `started_at`。命令还在派发或取消时，先等操作结束。下面用到已配置的 CLI、`jq` 和能读写所有资源的令牌，在同一 shell 里运行。
 
@@ -48,6 +53,8 @@ goldenhoop snapshots restoration "$target" | jq '.executions[] | {
 
 恢复会创建一个新沙箱，所以仅授权源沙箱的令牌不能恢复，原请求重试也需要覆盖所有资源的 Write。拿到目标 ID 后，授权这个目标的令牌有 Read 就能查询状态和读取事件；要取消进程则需要目标的 Execute。旧沙箱的令牌不能越过这个边界。
 
+<a name="retained-execution-and-events"></a>
+
 ## 断开前后的输出，分别从哪里读？
 
 ```bash
@@ -59,9 +66,9 @@ printf 'Authorization: Bearer %s\n' "$GOLDENHOOP_API_TOKEN" |
     "${GOLDENHOOP_ENDPOINT%/}/v1/executions/$new_exec/events?after=0"
 ```
 
-**新执行 ID** 的事件从 `after=0` 开始读，第一条公开事件序号是 1；事件内容从拍快照时已记录的来宾游标往后接。已经在旧执行 ID 下落库的输出不会重复出现在新流里，客户端之前没读完，可以回到旧 ID 下补读。不要把旧流的 `Last-Event-ID` 传给新流。新流中途断开，用新 ID 和它自己的最后序号重连，不要重发命令。
+从 `after=0` 开始读取**新执行 ID** 的输出。第一条事件的序号是 1，内容接在快照前已保存的输出之后。想补看之前的输出，用旧执行 ID 查询。拉取新输出时，请使用新执行 ID 自己的序号。中途断线，用同一个 ID 和最后读到的序号继续读取。
 
-连接关闭不等于命令正常退出。确认收到 `completed` 事件，再看新执行的终态和退出码。恢复后 `started_at` 可能早于新沙箱的创建时间，因为这个进程确实是在原来的来宾里启动的。如果恢复时找不到应当保留的进程，恢复操作会失败，worker 不会偷偷启动一条替代命令。
+收到 `completed` 事件后，核对命令的最终状态和退出码。新记录的 `started_at` 可能早于新沙箱的创建时间，因为进程在原来的虚拟机里就已经启动了。如果恢复时找不到这个进程，系统会报告恢复失败。
 
 <a name="release-the-target-and-its-backing"></a>
 
@@ -79,4 +86,4 @@ rmdir -- "$move_dir"
 
 中途断线时，保留目标 ID、快照 ID 和幂等键。恢复失败或删除调用超时都不能说明资源已经回收。查看原资源和操作；如果 `cleanup` 仍是 `pending` 或 `unknown`，就不能认定虚拟机和快照内容都已删除。快照内容回收后，仍可能查到这次快照的记录。
 
-[存储架构](development/storage.zh-CN.md)解释 worker 怎样判断还有谁在使用快照；[验证指南（英文）](development/verification.md#retained-acceptance-by-milestone)列出了这些路径对应的 KVM 验收。部署时仍以你要使用的那台主机实际公布的能力为准。
+[存储架构](development/storage.zh-CN.md)解释 worker 怎样判断还有谁在使用快照；[验证指南](development/verification.zh-CN.md#retained-acceptance-by-milestone)列出了这些路径对应的 KVM 验收。部署时仍以你要使用的那台主机实际公布的能力为准。

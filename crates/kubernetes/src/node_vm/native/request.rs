@@ -25,7 +25,7 @@ pub struct NodeVmLaunchRequest {
 }
 
 impl NodeVmLaunchRequest {
-    fn intent(&self, submission: Uuid) -> Result<NodeVmIntent, NodeVmWorkerError> {
+    pub(super) fn intent(&self, submission: Uuid) -> Result<NodeVmIntent, NodeVmWorkerError> {
         let lifetime = (self.expires_at - self.created_at)
             .to_std()
             .map_err(|_| NodeVmWorkerError::Intent)?;

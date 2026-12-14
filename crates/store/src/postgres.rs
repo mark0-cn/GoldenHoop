@@ -17,13 +17,14 @@ use super::{
     ApiError, CreateSandbox, DateTime, Duration, ErrorCode, RuntimeProfile, SandboxCreated, Utc,
     Uuid, db, decode, encode, internal, not_found,
 };
-use crate::lifecycle::{enforce_quota, pending_sandbox, root_envelope};
+use crate::lifecycle::{pending_sandbox, root_envelope};
 
 const SCHEMA: &str = include_str!("postgres/schema.sql");
 const SCHEMA_LIFECYCLE: &str = include_str!("postgres/schema-v2.sql");
 const SCHEMA_RELATIONAL: &str = include_str!("postgres/schema-v3.sql");
 const SCHEMA_OUTPUT_ACKS: &str = include_str!("postgres/schema-v4.sql");
-const SCHEMA_VERSION: i16 = 4;
+const SCHEMA_DESKTOP: &str = include_str!("postgres/schema-v5.sql");
+const SCHEMA_VERSION: i16 = 5;
 pub(super) const CONTROL_WRITE_LOCK: i64 = 0x4748_4354_524c_0001;
 pub(super) const SHARED_MODE: &str = "shared-v1";
 const ROOT_CREATE: &str = "sandboxes:create";
@@ -97,6 +98,7 @@ impl PostgresControl {
             (2, SCHEMA_LIFECYCLE),
             (3, SCHEMA_RELATIONAL),
             (4, SCHEMA_OUTPUT_ACKS),
+            (5, SCHEMA_DESKTOP),
         ] {
             if version >= target {
                 continue;
@@ -111,6 +113,20 @@ impl PostgresControl {
                 .await
                 .map_err(db)?;
         }
+        sqlx::raw_sql(concat!(
+            "SET LOCAL search_path TO goldenhoop_control, pg_catalog, pg_temp;\n",
+            include_str!("scheduler-indexes.sql")
+        ))
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS desktop_policy_running ON goldenhoop_control.sandboxes(id)
+                     WHERE state='running' AND desired='running' AND cleanup='pending'",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         let shared_id: String = sqlx::query_scalar(
             "SELECT value FROM goldenhoop_control.meta WHERE key='installation_id'",
         )
@@ -170,7 +186,13 @@ impl PostgresControl {
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
-        enforce_quota(used, &envelope, 1)?;
+        let policy: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM goldenhoop_control.meta WHERE key='installation_quota_v1'",
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        crate::quota::admit_postgres(policy.as_deref(), used, &envelope)?;
         let now = database_time(&mut tx).await?;
         let created = pending_sandbox(
             id,

@@ -1,6 +1,22 @@
 use super::*;
 use goldenhoop_store::VolumeRestorationPhase as VolumeRestorePhase;
 
+fn recent_live_observation(
+    stored: &StoredSandbox,
+    observed: SandboxState,
+    now: chrono::DateTime<Utc>,
+) -> bool {
+    stored.ever_running
+        && stored.sandbox.state == observed
+        && stored.sandbox.cleanup == CleanupState::Pending
+        && stored.sandbox.reason.is_none()
+        && stored.sandbox.observed_at.is_some_and(|previous| {
+            (now - previous)
+                .to_std()
+                .is_ok_and(|age| age < Duration::from_secs(2))
+        })
+}
+
 impl Worker {
     pub(super) fn runtime_request(
         &self,
@@ -42,21 +58,28 @@ impl Worker {
                     "worker has no matching runtime driver",
                 )
             })?;
-        if let Some(restoration) = self.store.rootfs_restoration(id).await?
+        let rootfs = self.store.rootfs_restoration(id).await?;
+        let mut ordinary =
+            rootfs.is_none() && stored.handle.is_some() && stored.request.volumes.is_empty();
+        if let Some(restoration) = rootfs
             && !restoration.active
         {
             return self
                 .reconcile_rootfs_restoration(stored, restoration, driver.as_ref())
                 .await;
         }
-        if let Some(restoration) = self.store.restoration(id).await?
+        let memory = self.store.restoration(id).await?;
+        ordinary &= memory.is_none();
+        if let Some(restoration) = memory
             && !restoration.active
         {
             return self
                 .reconcile_restoration(stored, restoration, driver.as_ref())
                 .await;
         }
-        if let Some(restoration) = self.store.volume_restoration(id).await?
+        let volumes = self.store.volume_restoration(id).await?;
+        ordinary &= volumes.is_none();
+        if let Some(restoration) = volumes
             && !matches!(
                 restoration.phase,
                 VolumeRestorePhase::Materialized | VolumeRestorePhase::Active
@@ -67,6 +90,7 @@ impl Worker {
                 .await;
         }
         if let Some(startup) = self.store.template_startup(id).await? {
+            ordinary = false;
             let execution = self.store.execution(startup.execution).await?.execution;
             if execution.state.is_terminal() && execution.state != ExecutionState::Succeeded {
                 return self
@@ -185,6 +209,17 @@ impl Worker {
             return Ok(());
         }
         stored.handle = self.recovered_handle(&stored, driver).await?;
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+        if stored.handle.is_some() && !self.verify_placement(&stored.sandbox).await? {
+            return self
+                .stop(
+                    stored,
+                    driver,
+                    "Kubernetes desktop reservation was withdrawn",
+                    ExecutionState::Failed,
+                )
+                .await;
+        }
         let observation = if let Some(handle) = &stored.handle {
             match driver.inspect(handle).await {
                 Ok(observed) => Some(observed),
@@ -251,26 +286,35 @@ impl Worker {
                 self.save(stored,SandboxState::Unknown,CleanupState::Unknown,Some("runtime observation is uncertain; an existing workload will not be recreated".into())).await?;
                 return Ok(());
             }
-            Some(ObservedState::Running) => {
+            Some(observed @ (ObservedState::Running | ObservedState::Paused)) => {
                 self.verify_workload_mounts(&stored, driver).await?;
-                stored = self
-                    .save(stored, SandboxState::Running, CleanupState::Pending, None)
-                    .await?;
-            }
-            Some(ObservedState::Paused) => {
-                self.verify_workload_mounts(&stored, driver).await?;
-                stored = self
-                    .save(stored, SandboxState::Paused, CleanupState::Pending, None)
-                    .await?;
+                let state = if observed == ObservedState::Running {
+                    SandboxState::Running
+                } else {
+                    SandboxState::Paused
+                };
+                stored = if ordinary && recent_live_observation(&stored, state, Utc::now()) {
+                    // A command poll need not rewrite the same observation.
+                    // Always reread intent, including a concurrent delete.
+                    self.store.sandbox(id).await?
+                } else {
+                    self.save(stored, state, CleanupState::Pending, None)
+                        .await?
+                };
             }
         }
-        if stored.ever_running {
+        let (pending, standby) = self.store.pending_lifecycle_with_warm_slot(id).await?;
+        // A sandbox first observed paused may still need its initial create
+        // confirmed after resume. Otherwise confirm it here only once.
+        let create_after_resume = pending.create && !stored.ever_running;
+        if pending.create && stored.ever_running {
             self.store
                 .finish_operations(id, "create", OperationState::Succeeded, None)
                 .await?;
         }
-        if let Some(observed) =
-            observation.filter(|observation| observation.state == ObservedState::Running)
+        if standby
+            && let Some(observed) =
+                observation.filter(|observation| observation.state == ObservedState::Running)
             && self.registration.profiles.iter().any(|profile| {
                 profile.id == stored.sandbox.profile
                     && profile.capabilities.contains(&Capability::WarmPool)
@@ -304,7 +348,7 @@ impl Worker {
                 self.save(stored, SandboxState::Paused, CleanupState::Pending, None)
                     .await?;
             }
-            if self.store.subtree_settled(id).await? {
+            if pending.pause && self.store.subtree_settled(id).await? {
                 self.store
                     .finish_operations(id, "pause", OperationState::Succeeded, None)
                     .await?;
@@ -319,10 +363,12 @@ impl Worker {
             self.save(stored, SandboxState::Running, CleanupState::Pending, None)
                 .await?;
         }
-        self.store
-            .finish_operations(id, "create", OperationState::Succeeded, None)
-            .await?;
-        if self.store.subtree_settled(id).await? {
+        if create_after_resume {
+            self.store
+                .finish_operations(id, "create", OperationState::Succeeded, None)
+                .await?;
+        }
+        if pending.resume && self.store.subtree_settled(id).await? {
             self.store
                 .finish_operations(id, "resume", OperationState::Succeeded, None)
                 .await?;
@@ -331,15 +377,7 @@ impl Worker {
         if !self.sync_contexts(&handle, driver).await? {
             return Ok(());
         }
-        for execution in self.store.execution_work(id).await?.into_iter().take(16) {
-            if self.store.effective_desired(id).await? != DesiredState::Running {
-                break;
-            }
-            if !self.sync_execution(&handle, driver, execution).await? {
-                break;
-            }
-        }
-        Ok(())
+        self.sync_execution_batch(&handle, driver, false).await
     }
 
     async fn reconcile_initial_start(
@@ -355,6 +393,7 @@ impl Worker {
             return Ok(());
         }
         let mounts = self.start_volume_bindings(&stored).await?;
+        let first_dispatch = stored.sandbox.state == SandboxState::Pending;
         if !starting {
             stored.handle = None;
         }
@@ -364,7 +403,19 @@ impl Worker {
         self.store
             .finish_operations(id, "create", OperationState::Running, None)
             .await?;
-        match self.start_workload(&stored, driver, mounts).await {
+        let started = Instant::now();
+        if first_dispatch {
+            self.metrics
+                .dispatch("create_dispatch", stored.sandbox.created_at);
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+        self.require_placement(&stored.sandbox).await?;
+        let placement = self.start_workload(&stored, driver, mounts).await;
+        if stored.sandbox.profile.starts_with("kubernetes-") {
+            self.metrics
+                .observe("placement", started.elapsed(), placement.is_ok());
+        }
+        match placement {
             Ok(handle) => stored.handle = Some(handle),
             Err(error) => {
                 return if self.finish_closed_initial_boot(&stored, driver).await? {
@@ -451,6 +502,7 @@ impl Worker {
         execution_state: ExecutionState,
     ) -> Result<(), ApiError> {
         let id = stored.sandbox.id;
+        self.execution_offsets.lock().await.remove(&id);
         // Expiry or ancestor closure can become effective after reconcile's
         // first intent check. Persist it before collection: observations retain
         // desired state, and a completely collected node can leave the work scan.
@@ -499,6 +551,8 @@ impl Worker {
         } else {
             driver.fence_unopened_runtime(id).await?;
         }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+        self.release_placement(&stored.sandbox).await?;
         self.close_workload_mounts(&stored, driver).await?;
         stored.handle = None;
         if self
@@ -701,6 +755,8 @@ impl Worker {
             } else {
                 driver.fence_unopened_runtime(id).await?;
             }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+            self.release_placement(&stored.sandbox).await?;
             self.close_workload_mounts(&stored, driver).await?;
             stored.handle = None;
             self.save(
@@ -894,17 +950,22 @@ mod tests {
                     profiles: vec![profile],
                 },
                 locks: Mutex::new(HashMap::new()),
-                concurrency: Arc::new(Semaphore::new(1)),
+                wake: tokio::sync::Notify::new(),
+                execution_offsets: Mutex::new(HashMap::new()),
                 cancellations: Mutex::new(HashMap::new()),
                 context_closures: Mutex::new(HashMap::new()),
                 artifacts,
                 artifact_concurrency: Arc::new(Semaphore::new(1)),
+                metrics: Default::default(),
                 snapshot_concurrency: Arc::new(Semaphore::new(1)),
                 template_concurrency: Arc::new(Semaphore::new(1)),
                 network_controller_image: None,
                 network_options: None,
                 credentials: None,
                 network_tasks: Mutex::new(HashMap::new()),
+                #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+                desktop_placement: None,
+                desktop_streams: Default::default(),
             };
             assert_eq!(
                 worker.reconcile(id).await.unwrap_err().code,
@@ -918,6 +979,9 @@ mod tests {
             fixture.close().unwrap();
 
             assert!(driver.inspected.load(Ordering::SeqCst));
+            if crosses_deadline {
+                assert!(expired(&collected.sandbox, Utc::now()));
+            }
             assert_eq!(driver.collections.load(Ordering::SeqCst), 2);
             assert_eq!(pending.sandbox.cleanup, CleanupState::Pending);
             assert_eq!(collected.sandbox.cleanup, CleanupState::Complete);

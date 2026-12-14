@@ -308,7 +308,9 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as handle:
                   if entry.is_file() and not entry.is_symlink() and entry.stat().st_size == len(payload)
                   and digest(entry) == checksum]
 
-        text("systemctl", "kill", "--kill-whom=main", "--signal=SIGKILL", WORKER)
+        # Jammy systemd 249 calls the main-process selector --kill-who.
+        selector = "--kill-whom" if "--kill-whom=" in text("systemctl", "--help") else "--kill-who"
+        text("systemctl", "kill", selector + "=main", "--signal=SIGKILL", WORKER)
         replacement = self.ready(WORKER, "worker", previous=worker)
         assert not Path(f"/proc/{worker}").exists() and self.runtime(sid) == original
         text("systemctl", "restart", API, timeout=55)
@@ -404,9 +406,12 @@ def main():
     parser.add_argument("--manual-mode", choices=("quick", "baseline"))
     parser.add_argument("--manual-profile", choices=("off", "burst", "steady", "agent"), default="off")
     parser.add_argument("--manual-output", type=Path)
+    parser.add_argument("--matrix-seconds", type=int)
     parser.add_argument("--runner-image")
     parser.add_argument("--runner-image-version")
     args = parser.parse_args()
+    if args.matrix_seconds is not None and (not args.manual_mode or not 0 <= args.matrix_seconds <= 3600):
+        parser.error("the optional matrix requires manual measurement and 0 to 3600 seconds")
     if (bool(args.manual_mode) != bool(args.manual_output) or
             (not args.manual_mode and args.manual_profile != "off") or
             (args.manual_mode and (args.benchmark_output or args.output == args.manual_output / "report.json"))):
@@ -454,6 +459,9 @@ def main():
                 benchmark_report["error"] = f"{type(error).__name__}: {error}".replace(fixture.token, "[redacted]")
         if manual_report is not None:
             manual.exercise(fixture, args, manual_report)
+            if args.matrix_seconds is not None:
+                import performance_matrix
+                performance_matrix.installed(fixture, args)
     except Exception as error:
         report["error"] = f"{type(error).__name__}: {error}".replace(fixture.token, "[redacted]")
         report["failure_site"] = [dict(file=Path(frame.filename).name, line=frame.lineno, function=frame.name)

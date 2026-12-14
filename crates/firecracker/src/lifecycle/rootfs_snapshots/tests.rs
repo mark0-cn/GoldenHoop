@@ -289,6 +289,7 @@ pub(in crate::lifecycle) fn fixture() -> (DriverConfig, RootfsCaptureRequest, se
         panic!("configured fixture required")
     };
     let cfg = DriverConfig {
+        desktop_rootfs_sha256: None,
         native_volumes: None,
         volume_snapshots: None,
         installation_id: manifest.intent.source.installation,

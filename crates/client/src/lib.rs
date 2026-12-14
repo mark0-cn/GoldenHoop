@@ -70,11 +70,15 @@ mod artifacts;
 mod batches;
 mod contexts;
 mod credentials;
+mod desktop;
 mod events;
+mod files;
 mod isolated;
 mod pools;
+mod quota;
 mod security;
 pub use credentials::CredentialCa;
+pub use desktop::{Browser, Desktop, DesktopOptions, DesktopSize, DesktopViewerLink};
 pub use goldenhoop_credentials::{
     BindingSpec, CredentialBinding, CredentialState, Injection, Scheme, Secret, SecretSource,
     SubstituteAt, Substitution, WriteCredential,
@@ -102,6 +106,28 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Build a local gVisor request for an operator-prepared catalog image.
+/// Use Desktop::create for the installation's native desktop template.
+pub fn environment(name: &str) -> Result<CreateSandbox> {
+    if !matches!(
+        name,
+        "python"
+            | "nodejs"
+            | "rust"
+            | "browser"
+            | "office"
+            | "ai-coding"
+            | "data-analysis"
+            | "vscode"
+    ) {
+        return Err(Error::Protocol("unknown Docker catalog template"));
+    }
+    Ok(CreateSandbox::new(
+        "local-gvisor",
+        format!("goldenhoop-env/{name}:1"),
+    ))
+}
 /// Failures reported by the service or while sending, validating, or observing a request.
 #[derive(Debug)]
 pub enum Error {
@@ -330,6 +356,43 @@ impl Client {
     pub async fn profiles(&self) -> Result<Vec<RuntimeProfile>> {
         self.get("v1/profiles").await
     }
+
+    /// Exchange one authorized frame with a sandbox-local service. Do not
+    /// replay an ambiguous write. Close the connection and reconnect instead.
+    pub async fn preview(
+        &self,
+        sandbox: Uuid,
+        request: &PreviewRequest,
+    ) -> Result<PreviewResponse> {
+        let body = serde_json::to_value(request)
+            .map_err(|_| Error::Protocol("invalid preview request"))?;
+        Self::json(
+            self.send(
+                Method::POST,
+                &format!("v1/sandboxes/{sandbox}/preview"),
+                Some(body),
+                None,
+            )
+            .await?,
+        )
+        .await
+    }
+
+    /// Read the sandbox and generation currently bound to a workspace desktop.
+    /// Query again after a restore. This call does not start a desktop or open a socket.
+    pub async fn workspace_desktop(&self, workspace_id: Uuid) -> Result<WorkspaceDesktop> {
+        if workspace_id.is_nil() {
+            return Err(Error::Protocol("workspace ID is nil"));
+        }
+        let desktop: WorkspaceDesktop = self
+            .get(&format!("v1/workspaces/{workspace_id}/desktop"))
+            .await?;
+        if desktop.workspace_id != workspace_id || desktop.sandbox_id.is_nil() {
+            return Err(Error::Protocol("workspace desktop identity mismatch"));
+        }
+        Ok(desktop)
+    }
+
     /// Submit a sandbox request and return its record and creation operation.
     ///
     /// Keep `key` for retries. Wait for [`Client::wait_operation`] and check [`Client::sandbox`]
@@ -501,26 +564,35 @@ impl Client {
         self.change(id, "resume", key).await
     }
     /// Submit an argv command and return its execution record. Use [`Client::events`] to follow
-    /// output or [`Client::wait_execution`] to poll its state.
+    /// output or [`Client::wait_execution`] to poll its state. An uncertain submission
+    /// returns [`Error::UncertainRequest`] with the original key.
     pub async fn start(
         &self,
         sandbox: Uuid,
         command: &CommandSpec,
         key: &str,
     ) -> Result<Execution> {
-        let value: Execution = Self::json(
-            self.send(
+        let body = serde_json::to_value(command).map_err(|_| Error::Protocol("invalid command"))?;
+        let result = self
+            .send(
                 Method::POST,
                 &format!("v1/sandboxes/{sandbox}/commands"),
-                Some(
-                    serde_json::to_value(command)
-                        .map_err(|_| Error::Protocol("invalid command"))?,
-                ),
+                Some(body),
                 Some(key),
             )
-            .await?,
-        )
-        .await?;
+            .await;
+        let value: Execution = match result {
+            Ok(response) => Self::json(response).await,
+            Err(error) => Err(error),
+        }
+        .map_err(|error| match error {
+            Error::Transport
+            | Error::Api(ApiError {
+                code: ErrorCode::BackendUnavailable,
+                ..
+            }) => Error::UncertainRequest(key.into()),
+            other => other,
+        })?;
         if value.sandbox_id != sandbox || value.id.is_nil() {
             return Err(Error::Protocol("execution identity mismatch"));
         }

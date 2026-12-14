@@ -2,6 +2,13 @@
 use super::*;
 use goldenhoop_store::template_public_error;
 
+#[utoipa::path(
+    post, path = "/v1/templates/{id}/allocations", operation_id = "templateAllocationsCreate", tag = "optional",
+    request_body = AllocateTemplateVersion,
+    params(("id" = Uuid, Path), ("idempotency-key" = String, Header)),
+    responses((status = 202, description = "Accepted for processing", body = TemplateAllocation),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn create(
     State(app): State<AppState>,
     ApiPath(template): ApiPath<Uuid>,
@@ -80,6 +87,12 @@ pub(super) async fn create(
     ))
 }
 
+#[utoipa::path(
+    get, path = "/v1/sandboxes/{id}/template-allocation", operation_id = "templateAllocationsInspect", tag = "optional",
+    params(("id" = Uuid, Path)),
+    responses((status = 200, description = "Current result", body = TemplateAllocation),
+        (status = "default", description = "Rejected or unavailable", body = ApiError))
+)]
 pub(super) async fn inspect(
     State(app): State<AppState>,
     ApiPath(target): ApiPath<Uuid>,

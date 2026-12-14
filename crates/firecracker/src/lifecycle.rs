@@ -92,6 +92,9 @@ pub struct DriverConfig {
     pub artifacts: BootInput,
     pub supervisor: Artifact,
     pub image: String,
+    /// Opt in only the configured fixed rootfs, by its exact SHA-256, for desktop access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_rootfs_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared_images: Option<PreparedImagePolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,6 +119,29 @@ pub struct VolumeSnapshotConfig {
 }
 
 impl DriverConfig {
+    /// Upper bound for identical fresh guests using native memory and CPU
+    /// reservations. Admission still checks existing reservations and disk.
+    pub fn guest_limit(&self, cpu_millis: u32, memory_bytes: u64) -> u32 {
+        if cpu_millis == 0
+            || memory_bytes == 0
+            || cpu_millis > self.max_resources.cpu_millis
+            || memory_bytes > self.max_resources.memory_bytes
+        {
+            return 0;
+        }
+        let overhead = u64::from(VM_HOST_MEMORY_OVERHEAD_MIB) * MIB;
+        let bytes = self
+            .capacity
+            .memory_bytes
+            .saturating_sub(manager::memory_budget(self))
+            .saturating_sub(self.prepared_images.as_ref().map_or(0, |p| p.staging_bytes));
+        let count = self
+            .capacity
+            .max_vms
+            .min(self.capacity.cpu_millis / cpu_millis);
+        u64::from(count).min(bytes / (memory_bytes + overhead)) as u32
+    }
+
     pub fn read(path: &Path) -> Result<Self> {
         let cfg: Self = read_json(path)?;
         cfg.validate()?;
@@ -132,6 +158,9 @@ impl DriverConfig {
                 )
             })
             || self.image != format!("sha256:{}", self.artifacts.rootfs.sha256)
+            || self.desktop_rootfs_sha256.as_ref().is_some_and(|sha| {
+                sha != &self.artifacts.rootfs.sha256 || self.checkpoints.is_none()
+            })
             || self.max_resources.cpu_millis == 0
             || self.max_resources.cpu_millis > 8000
             || self.max_resources.memory_bytes < 128 * MIB

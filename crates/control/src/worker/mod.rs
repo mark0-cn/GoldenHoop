@@ -2,11 +2,19 @@ mod artifacts;
 mod contexts;
 mod credential_probe;
 mod credentials;
+mod desktop;
+mod desktop_network;
+mod desktop_policy;
 mod driver;
 mod executions;
+mod file_stream;
 mod lifecycle;
+pub(crate) mod metrics;
 mod network_bootstrap;
 mod network_probe;
+mod notifications;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+mod placement;
 mod pools;
 pub use credentials::{CredentialOptions, CredentialProbe, CredentialSetup};
 pub use driver::RuntimeSetup;
@@ -16,6 +24,7 @@ mod network_policy;
 mod networks;
 mod restorations;
 mod rootfs_restorations;
+mod scheduler;
 mod sessions;
 mod snapshots;
 mod template_allocations;
@@ -56,17 +65,22 @@ pub struct Worker {
     drivers: HashMap<String, Arc<dyn WorkerDriver>>,
     registration: WorkerRegistration,
     locks: Mutex<HashMap<Uuid, Weak<Mutex<()>>>>,
-    concurrency: Arc<Semaphore>,
+    wake: tokio::sync::Notify,
+    execution_offsets: Mutex<HashMap<Uuid, usize>>,
     cancellations: Mutex<HashMap<Uuid, Instant>>,
     context_closures: Mutex<HashMap<Uuid, Instant>>,
     artifacts: goldenhoop_artifacts::BlobStore,
     artifact_concurrency: Arc<Semaphore>,
+    metrics: metrics::WorkerMetrics,
     snapshot_concurrency: Arc<Semaphore>,
     template_concurrency: Arc<Semaphore>,
     network_controller_image: Option<String>,
     network_options: Option<NetworkOptions>,
     credentials: Option<Arc<CredentialSetup>>,
     network_tasks: Mutex<HashMap<Uuid, network_policy::NetworkTask>>,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+    desktop_placement: Option<goldenhoop_kubernetes::DesktopPlacement>,
+    desktop_streams: desktop::DesktopStreams,
 }
 
 impl Worker {
@@ -187,6 +201,34 @@ impl Worker {
                 drivers.insert(profile.id().into(), driver);
             }
         }
+        let metrics = metrics::WorkerMetrics::default();
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+        let desktop_placement = if let Some(path) = std::env::var_os("GOLDENHOOP_DESKTOP_PLACEMENT")
+        {
+            if firecracker_config.is_none() || agent_image.is_some() || kubernetes_config.is_some()
+            {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidRequest,
+                    "desktop scheduling requires a dedicated Firecracker worker",
+                ));
+            }
+            Some(
+                goldenhoop_kubernetes::DesktopPlacement::connect(
+                    std::path::Path::new(&path),
+                    store.installation_id(),
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes")))]
+        if std::env::var_os("GOLDENHOOP_DESKTOP_PLACEMENT").is_some() {
+            return Err(ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "desktop scheduling requires a Kubernetes-enabled Linux build",
+            ));
+        }
         #[cfg(target_os = "linux")]
         if let Some(path) = firecracker_config {
             use goldenhoop_firecracker::lifecycle::{DriverConfig, FirecrackerDriver};
@@ -197,6 +239,9 @@ impl Worker {
                 )
             };
             let cfg = DriverConfig::read(&path).map_err(|_| unavailable())?;
+            if let Some(policy) = &cfg.checkpoints {
+                metrics.set_checkpoint_storage(cfg.data_root.clone(), policy.max_bytes);
+            }
             if cfg.installation_id != store.installation_id() {
                 return Err(ApiError::new(
                     ErrorCode::InvalidRequest,
@@ -298,17 +343,22 @@ impl Worker {
             drivers,
             registration,
             locks: Mutex::new(HashMap::new()),
-            concurrency: Arc::new(Semaphore::new(4)),
+            wake: tokio::sync::Notify::new(),
+            execution_offsets: Mutex::new(HashMap::new()),
             cancellations: Mutex::new(HashMap::new()),
             context_closures: Mutex::new(HashMap::new()),
             artifacts,
             artifact_concurrency: Arc::new(Semaphore::new(2)),
+            metrics,
             snapshot_concurrency: Arc::new(Semaphore::new(1)),
             template_concurrency: Arc::new(Semaphore::new(2)),
             network_controller_image,
             network_options,
             credentials,
             network_tasks: Mutex::new(HashMap::new()),
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+            desktop_placement,
+            desktop_streams: Default::default(),
         });
         if worker.network_options.is_some() {
             let agent_image = agent_image.ok_or_else(|| {
@@ -351,10 +401,66 @@ impl Worker {
         Ok(worker)
     }
 
+    /// Open a standby's real configuration and journal before it waits for ownership.
+    /// Only an elected worker may run workload probes or dispatch operations.
+    pub async fn verify_standby(
+        path: &std::path::Path,
+        installation: Uuid,
+    ) -> Result<(), ApiError> {
+        #[cfg(all(target_os = "linux", feature = "kubernetes"))]
+        {
+            if goldenhoop_kubernetes::kubernetes_config_uses_firecracker(path)? {
+                #[cfg(target_arch = "x86_64")]
+                {
+                    Box::pin(goldenhoop_kubernetes::KubernetesFirecrackerDriver::connect(
+                        path,
+                        installation,
+                    ))
+                    .await?;
+                    return Ok(());
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                return Err(ApiError::new(
+                    ErrorCode::UnsupportedCapability,
+                    "Kubernetes Firecracker requires Linux x86-64",
+                ));
+            }
+            goldenhoop_kubernetes::KubernetesDriver::connect(path, installation).await?;
+            Ok(())
+        }
+        #[cfg(not(all(target_os = "linux", feature = "kubernetes")))]
+        {
+            let _ = (path, installation);
+            Err(ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "standby requires the Kubernetes runtime build",
+            ))
+        }
+    }
+
+    /// Identify this process incarnation to its co-located API. The worker token
+    /// and private endpoint must stay in the registration store.
+    pub fn registration_id(&self) -> Uuid {
+        self.registration.id
+    }
+
     pub fn router(self: &Arc<Self>) -> Result<Router, ApiError> {
         let auth = BearerAuth::new(&self.registration.token)?;
         Ok(Router::new()
+            .route(desktop::PATH, axum::routing::get(desktop::connect))
+            .route(
+                "/internal/desktop-enroll/{sandbox}/{worker}",
+                post(desktop::enroll).layer(DefaultBodyLimit::max(16)),
+            )
             .route("/internal/files", post(files))
+            .route(
+                "/internal/file-chunks/{sandbox}/{id}/{offset}",
+                axum::routing::put(file_stream::write)
+                    .get(file_stream::read)
+                    .layer(DefaultBodyLimit::max(FILE_CHUNK_BYTES)),
+            )
+            .route("/internal/execution-updates", post(notifications::stream))
+            .route("/internal/preview", post(preview))
             .route(
                 "/internal/snapshots",
                 post(snapshots::create).layer(DefaultBodyLimit::max(8192)),
@@ -372,8 +478,14 @@ impl Worker {
                 post(template_allocations::create).layer(DefaultBodyLimit::max(8192)),
             )
             .route("/internal/diagnostics", post(diagnostics))
+            .route("/internal/metrics", post(metrics::read))
+            .route("/internal/wake", post(scheduler::wake))
             .route("/internal/artifact-content", post(artifacts::content))
             .fallback(not_found)
+            .layer(middleware::from_fn_with_state(
+                crate::telemetry::Exporter::new("goldenhoop-worker")?,
+                crate::telemetry::record,
+            ))
             .layer(DefaultBodyLimit::max(24 * 1024 * 1024))
             .layer(ConcurrencyLimitLayer::new(16))
             .layer(middleware::from_fn_with_state(
@@ -393,151 +505,6 @@ impl Worker {
         let lock = Arc::new(Mutex::new(()));
         locks.insert(id, Arc::downgrade(&lock));
         lock
-    }
-
-    pub async fn run(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
-        let mut tasks = JoinSet::new();
-        let mut offset = 0_usize;
-        let mut artifact_offset = 0_usize;
-        let mut snapshot_offset = 0_usize;
-        let mut template_offset = 0_usize;
-        let volume_slots = Arc::new(Semaphore::new(1));
-        let mut volume_cursor = None;
-        let mut volume_scan = Instant::now();
-        let mut pool_scan = Instant::now();
-        loop {
-            if *shutdown.borrow() {
-                break;
-            }
-            if let Err(error) = self.store.check_worker_ownership().await {
-                if error.code == ErrorCode::BackendUnavailable {
-                    report("worker_ownership_unverified", &error);
-                    tokio::select! {
-                        result = shutdown.changed() => { if result.is_err() { break; } }
-                        _ = tokio::time::sleep(Duration::from_millis(200)) => {}
-                    }
-                    continue;
-                }
-                report("worker_ownership_lost", &error);
-                tasks.shutdown().await;
-                return;
-            }
-            if Instant::now() >= pool_scan {
-                pool_scan = Instant::now() + Duration::from_secs(1);
-                if let Err(error) = self.refill_warm_pools().await {
-                    report("sandbox_pool_refill_failed", &error);
-                }
-            }
-            if let Err(error) = self
-                .schedule_snapshot_work(&mut tasks, &mut snapshot_offset)
-                .await
-            {
-                report("snapshot_work_scan_failed", &error);
-            }
-            if let Err(error) = self
-                .schedule_template_work(&mut tasks, &mut template_offset)
-                .await
-            {
-                report("template_work_scan_failed", &error);
-            }
-            if Instant::now() >= volume_scan {
-                volume_scan = Instant::now() + Duration::from_secs(1);
-                if let Err(error) = self
-                    .schedule_volume_work(&mut tasks, &volume_slots, &mut volume_cursor)
-                    .await
-                {
-                    report("volume_work_scan_failed", &error);
-                }
-            }
-            match self.store.work().await {
-                Ok(mut work) => {
-                    if !work.is_empty() {
-                        let start = offset % work.len();
-                        work.rotate_left(start);
-                        offset = offset.wrapping_add(4);
-                    }
-                    for stored in work {
-                        let Ok(permit) = self.concurrency.clone().try_acquire_owned() else {
-                            break;
-                        };
-                        let Ok(guard) = self.lock(stored.sandbox.id).await.try_lock_owned() else {
-                            continue;
-                        };
-                        let worker = self.clone();
-                        let id = stored.sandbox.id;
-                        tasks.spawn(async move {
-                            let _guard = guard;
-                            let _permit = permit;
-                            if let Err(error) = worker.reconcile(id).await {
-                                if let Err(persist) = worker.record_error(id, &error).await {
-                                    report("observation_persist_failed", &persist);
-                                }
-                                report("reconciliation_failed", &error);
-                            }
-                        });
-                    }
-                }
-                Err(error) => report("work_scan_failed", &error),
-            }
-            while let Some(result) = tasks.try_join_next() {
-                if result.is_err() {
-                    eprintln!("{{\"event\":\"reconciliation_task_failed\"}}");
-                }
-            }
-            if let Err(error) = self.store.settle_network_policy_changes().await {
-                report("network_policy_change_settlement_failed", &error);
-            }
-            match self.store.artifact_work().await {
-                Ok(mut work) => {
-                    if !work.is_empty() {
-                        let start = artifact_offset % work.len();
-                        work.rotate_left(start);
-                        artifact_offset = artifact_offset.wrapping_add(2);
-                    }
-                    for stored in work {
-                        let Ok(permit) = self.artifact_concurrency.clone().try_acquire_owned()
-                        else {
-                            break;
-                        };
-                        let id = stored.artifact.id;
-                        let Ok(guard) = self.lock(id).await.try_lock_owned() else {
-                            continue;
-                        };
-                        let worker = self.clone();
-                        tasks.spawn(async move {
-                            let _permit = permit;
-                            let _guard = guard;
-                            if let Err(error) = worker.reconcile_artifact(id).await {
-                                worker.artifact_error(id, &error).await;
-                                report("artifact_reconciliation_failed", &error);
-                            }
-                        });
-                    }
-                }
-                Err(error) => report("artifact_work_scan_failed", &error),
-            }
-            tokio::select! {result = shutdown.changed()=>{if result.is_err(){break;}},_ = tokio::time::sleep(Duration::from_millis(200))=>{}}
-        }
-        // Allow in-flight operations to finish. Crash recovery still uses owned labels.
-        let drain = async { while tasks.join_next().await.is_some() {} };
-        if tokio::time::timeout(Duration::from_secs(30), drain)
-            .await
-            .is_err()
-        {
-            tasks.shutdown().await;
-        }
-        let ids = self
-            .network_tasks
-            .lock()
-            .await
-            .keys()
-            .copied()
-            .collect::<Vec<_>>();
-        for id in ids {
-            if let Err(error) = self.stop_network_task(id).await {
-                report("network_session_shutdown_unconfirmed", &error);
-            }
-        }
     }
 
     pub async fn heartbeat(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
@@ -680,6 +647,16 @@ async fn diagnostics(
     }))
 }
 
+async fn preview(
+    State(worker): State<Arc<Worker>>,
+    ApiJson(call): ApiJson<InternalFileCall>,
+) -> Result<Json<AgentResponse>, HttpError> {
+    if !matches!(call.request, AgentRequest::Preview { .. }) {
+        return Err(ApiError::new(ErrorCode::Forbidden, "invalid preview operation").into());
+    }
+    workload_io(worker, call, Capability::Commands).await
+}
+
 async fn files(
     State(worker): State<Arc<Worker>>,
     ApiJson(call): ApiJson<InternalFileCall>,
@@ -687,6 +664,7 @@ async fn files(
     if !matches!(
         call.request,
         AgentRequest::WriteFile { .. }
+            | AgentRequest::Transfer { .. }
             | AgentRequest::ReadFile { .. }
             | AgentRequest::ListFiles { .. }
             | AgentRequest::RemoveFile { .. }
@@ -697,12 +675,32 @@ async fn files(
         )
         .into());
     }
+    workload_io(worker, call, Capability::Files).await
+}
+
+async fn workload_io(
+    worker: Arc<Worker>,
+    call: InternalFileCall,
+    capability: Capability,
+) -> Result<Json<AgentResponse>, HttpError> {
     let _guard = worker.lock(call.sandbox_id).await.lock_owned().await;
     let stored = worker.store.sandbox(call.sandbox_id).await?;
     worker
         .store
-        .authorize_work(call.sandbox_id, Capability::Files)
+        .authorize_work(call.sandbox_id, capability)
         .await?;
+    if capability == Capability::Commands
+        && !matches!(
+            stored.sandbox.profile.as_str(),
+            "local-runc-dev" | "local-gvisor"
+        )
+    {
+        return Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "preview requires a local container profile",
+        )
+        .into());
+    }
     let profile = worker
         .registration
         .profiles
@@ -714,7 +712,7 @@ async fn files(
                 "sandbox profile is unavailable",
             )
         })?;
-    require_capability(profile, Capability::Files)?;
+    require_capability(profile, capability)?;
     let driver = worker
         .drivers
         .get(&stored.sandbox.profile)

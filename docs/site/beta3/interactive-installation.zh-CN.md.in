@@ -1,0 +1,78 @@
+# 安装 GoldenHoop
+
+[English](interactive-installation.md) · [v0.1.0-beta.3 下载页](https://github.com/mark0-cn/GoldenHoop/releases/tag/v0.1.0-beta.3)
+
+有服务地址和令牌？直接[连接已有服务](clients.zh-CN.md)。下面的操作在 **Linux x86-64 服务器** 上完成。你可以在 Windows 上连接装好的桌面。
+
+<a name="start-installer"></a>
+
+## 下载并启动向导
+
+在服务器上打开一个空目录，把下面的命令一起复制到 Bash。文件校验通过后，向导会自动打开。先选 **5 只检查环境**，再决定安装哪一项。
+
+```bash
+{{install}}
+```
+
+<a name="requirements"></a>
+<a name="single-host"></a>
+
+## 我该选哪一项？
+
+| 你要做什么 | 选项 | 提前准备 |
+| --- | --- | --- |
+| 让 AI 运行命令和处理文件 | **2 普通沙箱** | Docker Engine、Compose v2 和已注册的 gVisor（runsc）。服务使用端口 18080。 |
+| 通过浏览器使用 Linux 桌面，休眠后继续工作 | **1 可休眠桌面** | 服务器支持 KVM、cgroup v2 和 systemd 254 以上版本。桌面使用端口 17892。 |
+| 在已有集群运行任务 | **6 部署到已有 Kubernetes 集群** | 先准备 Kubernetes 集群。这个版本的向导只负责安装 GoldenHoop。 |
+| 同时用本机和已有集群 | **7 单机 + Kubernetes 集群** | 准备两套服务各自需要的资源。 |
+
+选择后，核对目标主机、端口和文件目录。输入 `1` 确认。装好后记下服务地址和令牌文件的位置。选择普通沙箱的用户可以直接[运行一条测试命令](getting-started.zh-CN.md#2-运行一条命令)。
+
+<a name="offline"></a>
+
+## 离线安装
+
+从上面的下载页把 `goldenhoop-install.sh`、`SHA256SUMS` 和 `goldenhoop-offline-linux-amd64-0.1.0-beta.3.tar.gz` 带到服务器。核对文件后运行 `sudo bash goldenhoop-install.sh`。选 **4 离线包**，输入压缩包路径，回到主菜单再选安装方式。提前装好上表列出的依赖，集群还需要数据库和存储。
+
+## 重启已有实例
+
+用原来的向导选 **3 高级部署 → 4 管理已有实例**。如果安装的是 Docker 服务，选择「诊断并重新启动」。如果安装的是桌面，先运行 `sudo /usr/local/bin/goldenhoop-desktop doctor`。服务已停止时，运行 `sudo /usr/local/bin/goldenhoop-desktop repair`。
+
+升级前请备份配置、令牌、任务文件和数据卷。按[单机升级指南](single-host-upgrade.zh-CN.md)先在数据库副本上验证升级。
+
+<a name="desktop-legacy"></a>
+<a name="windows"></a>
+
+## 进入本机桌面
+
+在服务器上打开 `http://127.0.0.1:17892/desktop/`。如果你用的是 Windows 电脑，请先在 PowerShell 里运行下面的命令，把 `user` 和 `linux-host` 换成你的 SSH 用户名和服务器地址。
+
+```powershell
+ssh -N -L 127.0.0.1:17892:127.0.0.1:17892 user@linux-host
+```
+
+保持窗口打开，用浏览器访问上面的地址。输入管理员提供的桌面令牌。管理员可在服务器的 `/etc/goldenhoop-desktop/token` 中找到它。
+
+创建桌面后记下**工作区 ID**。休眠时等到状态变为 `hibernated`。下次输入同一个工作区 ID，恢复到 `active` 后重新连接。旧的观看链接会失效。
+
+<a name="both"></a>
+
+## 同时安装本机和集群服务
+
+选 **7**，先选本机服务，再设置集群。两套服务各有自己的地址、令牌和数据。它们在同一台服务器上时，请使用不同端口。向导先安装本机服务，如果集群安装失败，本机服务仍会运行。请检查 `/var/lib/goldenhoop-installer/cluster-plans/` 中保存的安装记录后再重试。
+
+<a name="已有集群要准备什么"></a>
+<a name="existing-cluster"></a>
+
+## 选择集群后端和角色
+
+选择 **6** 后，先选一种运行环境。使用 gVisor 或 Kata 时，先在节点上配置对应的 RuntimeClass。使用 Firecracker 时，请准备支持 KVM 的节点。这个版本的集群提供命令沙箱，可休眠桌面需要单独在主机上安装。
+
+按[集群安装指南](kubernetes-installation.zh-CN.md)准备数据库、存储、网络策略和访问权限。向导每次安装一个组件。
+
+1. **管理范围**。选择集群和命名空间，配置访问权限与网络策略。
+2. **Pod Operator**。使用 gVisor 或 Kata 时安装，准备好配置后启动它。Firecracker 跳过这一步。
+3. **节点服务**。在每台需要运行沙箱的服务器上操作。
+4. **API 和 worker**。提供管理员专用的配置文件，启动服务。
+
+最后分别用每套服务的地址和令牌[运行一个测试任务](kubernetes-installation.zh-CN.md#verify-the-installation)，确认文件可读写、命令能执行、删除后资源已释放。

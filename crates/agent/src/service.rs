@@ -25,6 +25,7 @@ use crate::{
 
 mod contexts;
 mod interactive;
+mod preview;
 mod process;
 mod tasks;
 mod terminal;
@@ -44,6 +45,7 @@ struct Job {
     input: Option<Mutex<SessionInput>>,
 }
 struct Agent {
+    preview: preview::Streams,
     workspace: Workspace,
     jobs: Mutex<HashMap<Uuid, Arc<Job>>>,
     // Legacy container commands serialize for UID-scoped collection. The guest
@@ -127,6 +129,7 @@ impl Agent {
                     | AgentRequest::Events { .. }
                     | AgentRequest::Cancel { .. }
                     | AgentRequest::WriteFile { .. }
+                    | AgentRequest::Transfer { .. }
                     | AgentRequest::ReadFile { .. }
                     | AgentRequest::ListFiles { .. }
                     | AgentRequest::RemoveFile { .. }
@@ -138,6 +141,11 @@ impl Agent {
             ));
         }
         match request {
+            AgentRequest::Preview { request } => self
+                .preview
+                .handle(request)
+                .await
+                .map(AgentResponse::Preview),
             AgentRequest::Ping => Ok(AgentResponse::Pong {
                 version: AGENT_WIRE_ID.into(),
             }),
@@ -208,6 +216,12 @@ impl Agent {
                     self.close_context(context_id, "code cancellation closes the entire context and discards interpreter state").await?;
                 }
                 Ok(AgentResponse::CodeRun(job.record.lock().await.clone()))
+            }
+            AgentRequest::Transfer { id, request } => {
+                let agent = self.clone();
+                tokio::task::spawn_blocking(move || agent.workspace.transfer(id, request))
+                    .await
+                    .map_err(internal)?
             }
             AgentRequest::WriteFile { path, data_base64 } => {
                 self.workspace.write(&path, &data_base64)?;
@@ -628,6 +642,7 @@ pub async fn serve_with_limits(
     let listener = UnixListener::bind(socket)?;
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
     let agent = Arc::new(Agent {
+        preview: preview::Streams::default(),
         workspace: Workspace::open(workspace, Some((WORKLOAD_UID, WORKLOAD_UID)))?,
         jobs: Mutex::new(HashMap::new()),
         commands: Arc::new(Semaphore::new(command_limit)),
@@ -636,6 +651,17 @@ pub async fn serve_with_limits(
         buffered: AtomicUsize::new(0),
         first_read_budget: FirstReadBudget::default(),
         contexts: contexts::Contexts::new()?,
+    });
+    let cleanup = Arc::downgrade(&agent);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let Some(agent) = cleanup.upgrade() else {
+                break;
+            };
+            agent.preview.reap().await;
+            let _ = tokio::task::spawn_blocking(move || agent.workspace.reap_transfers()).await;
+        }
     });
     loop {
         let (mut stream, _) = listener.accept().await?;

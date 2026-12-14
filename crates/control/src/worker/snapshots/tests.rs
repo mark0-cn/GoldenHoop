@@ -22,6 +22,8 @@ const READY: usize = 1;
 const FAILED: usize = 2;
 const REFUSED: usize = 3;
 mod collection;
+mod desktop;
+mod lifecycle_ack;
 mod volumes;
 
 fn profile() -> RuntimeProfile {
@@ -60,6 +62,8 @@ fn failure() -> ApiError {
 
 #[derive(Default)]
 struct Backend {
+    desktop_handle: StdMutex<Option<RuntimeHandle>>,
+    wrong_desktop_banner: AtomicBool,
     volumes: volumes::Fixture,
     captures: AtomicUsize,
     inspections: AtomicUsize,
@@ -311,6 +315,13 @@ impl AgentTransport for Backend {
 }
 #[async_trait]
 impl WorkerDriver for Backend {
+    fn desktop_backend(&self) -> Option<&dyn crate::worker::driver::DesktopBackend> {
+        self.desktop_handle
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|_| self as _)
+    }
     async fn observe_initial_boot_closure(
         &self,
         sandbox: &Sandbox,
@@ -415,17 +426,22 @@ fn worker(
             profiles: vec![profile()],
         },
         locks: Mutex::new(HashMap::new()),
-        concurrency: Arc::new(Semaphore::new(4)),
+        wake: tokio::sync::Notify::new(),
+        execution_offsets: Mutex::new(HashMap::new()),
         cancellations: Mutex::new(HashMap::new()),
         context_closures: Mutex::new(HashMap::new()),
         artifacts,
         artifact_concurrency: Arc::new(Semaphore::new(2)),
+        metrics: Default::default(),
         snapshot_concurrency: Arc::new(Semaphore::new(1)),
         template_concurrency: Arc::new(Semaphore::new(2)),
         network_controller_image: None,
         network_options: None,
         credentials: None,
         network_tasks: Mutex::new(HashMap::new()),
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+        desktop_placement: None,
+        desktop_streams: Default::default(),
     })
 }
 async fn checked<F, Fut>(test: F)

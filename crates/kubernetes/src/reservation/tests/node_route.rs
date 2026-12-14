@@ -484,6 +484,7 @@ fn leaf(issuer: &Issuer<'_, KeyPair>, name: &str, role: ExtendedKeyUsagePurpose)
     let key = KeyPair::generate().unwrap();
     let mut params = CertificateParams::new(vec![name.to_owned()]).unwrap();
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.use_authority_key_identifier_extension = true;
     params.extended_key_usages = vec![role];
     let certificate = params.signed_by(&key, issuer).unwrap();
     Leaf {

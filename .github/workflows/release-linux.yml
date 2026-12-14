@@ -135,7 +135,7 @@ jobs:
     needs: route
     if: needs.route.outputs.ready == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     permissions:
       actions: read
       contents: read
@@ -216,6 +216,10 @@ jobs:
           predicate-path: ${{ steps.directory.outputs.path }}/verified/GOLDENHOOP-RELEASE.json
           subject-path: |
             ${{ steps.directory.outputs.path }}/verified/goldenhoop-*.tar.gz
+            ${{ steps.directory.outputs.path }}/verified/goldenhoop-*.tgz
+            ${{ steps.directory.outputs.path }}/verified/goldenhoop-*.oci.tar
+            ${{ steps.directory.outputs.path }}/verified/goldenhoop-install-linux-amd64
+            ${{ steps.directory.outputs.path }}/verified/release-acceptance-report.json
             ${{ steps.directory.outputs.path }}/verified/*.whl
             ${{ steps.directory.outputs.path }}/verified/*.crate
             ${{ steps.directory.outputs.path }}/verified/*.spdx.json
@@ -226,6 +230,7 @@ jobs:
         with:
           name: goldenhoop-linux-release-verified
           path: ${{ steps.directory.outputs.path }}/verified/*
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
       - name: Remove the owned verification directory
@@ -243,7 +248,7 @@ jobs:
     needs: [route, verify]
     if: '!inputs.validate_only'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     concurrency:
       group: goldenhoop-release-publication
       cancel-in-progress: false
@@ -313,6 +318,34 @@ jobs:
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
           gh workflow run publish-python.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$RELEASE_TAG"
+
+  npm:
+    name: Publish the accepted TypeScript SDK
+    needs: publish
+    if: needs.publish.result == 'success' && vars.NPM_PUBLISH == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: npm
+    concurrency:
+      group: goldenhoop-npm-${{ needs.publish.outputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      attestations: read
+      id-token: write
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify the attested tarball and publish missing versions via OIDC
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.publish.outputs.tag }}
+        run: bash scripts/ci_publish_npm.sh
 
   dockerhub:
     name: Publish accepted images to Docker Hub
@@ -438,6 +471,19 @@ jobs:
             CARGO_REGISTRY_TOKEN="$upload_token" cargo publish --registry crates-io --locked --no-verify -p "$name"
             test "$(sha256sum "$file")" = "$before"
           done
+
+  publish_guides:
+    needs: publish
+    if: needs.publish.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Refresh the default documentation from the published tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/dispatches" -f event_type=release-pages
 
   cleanup:
     needs: [route, verify, publish]

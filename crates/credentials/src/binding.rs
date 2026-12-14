@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, net::IpAddr};
 
 /// Upstream transport required by a credential binding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Scheme {
     /// Cleartext HTTP. An injected secret travels unencrypted on this connection.
@@ -24,7 +24,7 @@ impl Scheme {
 }
 
 /// How the broker presents the resolved credential to the selected upstream.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Injection {
     /// Replace `Authorization` with a Bearer token.
@@ -44,7 +44,7 @@ pub enum Injection {
 }
 
 /// The part of a request in which a placeholder may be replaced.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SubstituteAt {
     /// Replace text in the path using a percent-encoded secret.
@@ -64,7 +64,7 @@ pub enum SubstituteAt {
 }
 
 /// A literal marker and the single request location in which to replace it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Substitution {
     /// Nonempty printable ASCII marker of at most 256 bytes, matched literally.
@@ -75,7 +75,7 @@ pub struct Substitution {
 /// Public matching and injection rules for one credential.
 ///
 /// Call [`Self::canonicalize`] on user input before persisting or using it for matching.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BindingSpec {
     pub scheme: Scheme,

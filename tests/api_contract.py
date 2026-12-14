@@ -246,6 +246,61 @@ class Contract(ContextCases, IsolatedCases):
                              "seconds": round(time.monotonic() - started, 3)})
         print(f"passed: {name}", flush=True)
 
+    def warm_pool_uses_a_new_private_container_on_each_claim(self):
+        profile = "local-gvisor" if self.args.runtime == "runsc" else "local-runc-dev"
+        image = docker("image", "inspect", "--format", "{{.Id}}", self.args.image)
+        assert image.startswith("sha256:") and len(image) == 71
+        definition = {"idle_replicas":1, "min_remaining_seconds":60, "template":{
+            "profile":profile, "image":image, "ttl_seconds":180,
+            "resources":{"cpu_millis":500, "memory_bytes":268435456, "pids":128}}}
+        pool = self.request("POST", "/v1/sandbox-pools", definition, str(uuid.uuid4()))
+        path = "/v1/sandbox-pools/" + pool["id"]
+        original_ids = []
+        try:
+            for attempt in range(2):
+                deadline = time.monotonic() + self.operation_wait_seconds
+                while not self.request("GET",path)["ready"]:
+                    if time.monotonic() >= deadline:
+                        raise AssertionError(self.request("GET",path))
+                    time.sleep(.1)
+                with closing(sqlite3.connect(self.database.as_uri()+"?mode=ro", uri=True)) as connection:
+                    idle = connection.execute(
+                        "SELECT sandbox_id FROM sandbox_pool_slots WHERE pool_id=? AND claimed_at IS NULL AND ready_at_ms IS NOT NULL",
+                        (pool["id"],)).fetchall()
+                assert len(idle) == 1, idle
+                standby = idle[0][0]
+                assert standby not in original_ids
+                original_ids.append(standby)
+                native = self.container(standby)
+                self.reject("GET", f"/v1/sandboxes/{standby}", 404, "not_found")
+                key = str(uuid.uuid4())
+                claim = self.request("POST", path + "/claims", key=key)
+                sandbox = claim["allocation"]["sandbox"]
+                assert sandbox["id"] == standby and sandbox["image"] == image
+                assert self.container(standby) == native
+                replay = self.request("POST", path + "/claims", key=key)
+                assert replay["allocation"]["sandbox"]["expires_at"] == sandbox["expires_at"]
+                assert replay["allocation"]["sandbox"]["id"] == standby
+                endpoint = f"/v1/sandboxes/{standby}"
+                script = "test ! -e /workspace/previous && echo fresh && touch /workspace/previous"
+                run = self.request("POST", endpoint + "/commands", {"argv":["/bin/sh","-c",script]}, str(uuid.uuid4()))
+                done = self.wait_execution(run["id"])
+                assert done["state"] == "succeeded" and done["exit_code"] == 0, (attempt,done)
+                assert self.output(self.events(run["id"])) == b"fresh\n"
+                self.wait_operation(self.request("DELETE",endpoint,key=str(uuid.uuid4()))["id"])
+                assert self.request("GET",endpoint)["cleanup"] == "complete"
+                assert not self.container_ids(standby)
+        finally:
+            self.request("DELETE",path,key=str(uuid.uuid4()))
+        deadline = time.monotonic() + self.operation_wait_seconds
+        while True:
+            retired = self.request("GET",path)
+            if retired["retired_at"] and not any(retired[k] for k in ("ready","starting","collecting")):
+                break
+            if time.monotonic() >= deadline:
+                raise AssertionError(retired)
+            time.sleep(.1)
+
     def authentication_and_profile_refusal(self):
         self.reject("GET", "/v1/profiles", 401, "unauthorized", authenticated=False)
         profiles = self.request("GET", "/v1/profiles")
@@ -280,6 +335,27 @@ class Contract(ContextCases, IsolatedCases):
         assert self.output(events) == bytes([0, 255, 10]) and self.output(events, "stderr") == b"err"
         assert sum(value["kind"] == "completed" for _, value in events) == 1
         self.completed = command["id"]
+
+    def preview_running_service(self):
+        # No second command slot is available while the server is listening.
+        service = self.execute(["python3", "-u", "-c",
+            "import socket; s=socket.socket(); s.bind(('127.0.0.1', 7111)); s.listen(); "
+            "print('listening'); c,_=s.accept(); assert c.recv(32)==b'preview'; c.sendall(b'OK'); c.close()"],
+            timeout=30)
+        self.events(service["id"], first_output=True)
+        url = f"/v1/sandboxes/{self.primary}/preview"
+        assert 7111 in self.request("POST", url, {"action":"ports"})["ports"]
+        stream = self.request("POST", url, {"action":"open","port":7111})["stream"]
+        received = b""
+        for seq in range(1, 12):
+            packet = self.request("POST", url, {"action":"exchange","stream":stream,"sequence":seq,
+                "data_base64":base64.b64encode(b"preview" if seq==1 else b"").decode()})
+            assert packet["sequence"] == seq
+            received += base64.b64decode(packet["data_base64"], validate=True)
+            if packet["eof"]:
+                break
+        assert received == b"OK" and packet["eof"]
+        assert self.wait_execution(service["id"])["exit_code"] == 0
 
     def observer_disconnect_and_resume(self):
         command = self.execute(["python3", "-c", "import time; print('first',flush=True); time.sleep(1); print('last',flush=True)"])
@@ -840,8 +916,13 @@ time.sleep(30)
             # A runtime crash under its host task quota is a failure, never a
             # successful command cancellation. Require observed exit + removal.
             self.pid_pressure["outcome"] = "runtime_failed_and_removed"
-            assert "runtime exited" in (record.get("reason") or ""), self.pid_pressure
-            assert any(event.get("Action") == "die" for event in self.pid_pressure["runtime_events"]), self.pid_pressure
+            # The execution lookup can observe the same exit before the lifecycle
+            # poll. Neither observation alone proves that this container died.
+            reason = record.get("reason") or ""
+            assert (reason.startswith("runtime exited before a terminal result was collected;") or
+                    reason == "runtime was lost while locating an execution"), self.pid_pressure
+            assert any(event.get("Action") == "die" and event["Actor"]["ID"] == container
+                       for event in self.pid_pressure["runtime_events"]), self.pid_pressure
             observation = self.pid_pressure["sandbox_collection_observations"] = {}
             record = self.wait_failed_sandbox_cleanup(identity, wait_started, wait_deadline, observation, initial=record)
             self.pid_pressure["terminal_sandbox"] = record
@@ -941,6 +1022,7 @@ assert not alive,alive
             self.launch("api")
             self.launch("worker")
             cases = ("authentication_and_profile_refusal", "lifecycle_commands_files_and_events",
+                         "preview_running_service",
                          "observer_disconnect_and_resume", "command_failure_timeout_cancel_and_idempotency",
                          "worker_restart_retains_runtime_and_executes_once",
                          "api_restart_keeps_results_and_private_worker_route_is_restricted",
@@ -953,7 +1035,8 @@ assert not alive,alive
                          "pty_public_controls_resize_binary_input_and_half_close_refusal",
                          "lost_runtime_never_replays_queued_session_input",
                          "paused_interactive_session_expires_while_api_is_down",
-                         "completed_commands_release_output_budget")
+                         "completed_commands_release_output_budget",
+                         "warm_pool_uses_a_new_private_container_on_each_claim")
             for name in (() if self.args.clients_only or self.args.contexts_only or self.args.isolated_only else cases):
                 self.check(name, getattr(self, name))
             if self.args.kernel_image and not self.args.clients_only and not self.args.isolated_only:

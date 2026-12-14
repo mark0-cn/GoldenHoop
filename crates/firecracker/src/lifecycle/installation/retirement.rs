@@ -14,6 +14,10 @@ pub(super) struct ServiceOwner {
 }
 
 impl ServiceOwner {
+    pub(super) fn same_unit(&self, old: &Self) -> bool {
+        self.unit_cgroup == old.unit_cgroup
+    }
+
     pub(super) fn valid(&self) -> bool {
         self.pid_namespace.inode != 0
             && self.manager_start_ticks != 0

@@ -22,7 +22,7 @@ impl Worker {
                 // Probes finish before this task starts. Their separate namespace
                 // contains only temporary data owned by this active controller.
                 self.artifacts.clear_probe_residue().await?;
-                for id in self.artifacts.ids().await? {
+                for id in self.measure_blob("s3_list", self.artifacts.ids()).await? {
                     let Ok(_guard) = self.lock(id).await.try_lock_owned() else {
                         continue;
                     };
@@ -38,7 +38,9 @@ impl Worker {
                         continue;
                     }
                     self.store.note_artifact_residue(id).await?;
-                    self.artifacts.delete(id).await?;
+                    self.metrics.residue();
+                    self.measure_blob("s3_delete", self.artifacts.delete(id))
+                        .await?;
                     let error = if stored.artifact.desired_state == ArtifactDesiredState::Deleted {
                         None
                     } else {
@@ -71,7 +73,8 @@ impl Worker {
         if artifact.desired_state == ArtifactDesiredState::Deleted
             || artifact.state == ArtifactState::Failed
         {
-            self.artifacts.delete(id).await?;
+            self.measure_blob("s3_delete", self.artifacts.delete(id))
+                .await?;
             self.store
                 .observe_artifact(
                     id,
@@ -91,7 +94,10 @@ impl Worker {
             return Ok(());
         }
         if let Some(reference) = reference(artifact) {
-            match self.artifacts.read(&reference).await {
+            match self
+                .measure_blob("s3_read", self.artifacts.read(&reference))
+                .await
+            {
                 Ok(_) => {
                     self.store
                         .observe_artifact(id, ArtifactState::Available, CleanupState::Pending, None)
@@ -165,7 +171,10 @@ impl Worker {
         if prepared.artifact.desired_state == ArtifactDesiredState::Deleted {
             return Ok(());
         }
-        match self.artifacts.put(id, &bytes).await {
+        match self
+            .measure_blob("s3_write", self.artifacts.put(id, &bytes))
+            .await
+        {
             Ok(_) => {}
             Err(error) if error.code == ErrorCode::Conflict => {
                 return self.fail_artifact(id, error).await;
@@ -256,7 +265,8 @@ impl Worker {
                 Some(error.clone()),
             )
             .await?;
-        self.artifacts.delete(id).await?;
+        self.measure_blob("s3_delete", self.artifacts.delete(id))
+            .await?;
         self.store
             .observe_artifact(
                 id,
@@ -310,6 +320,10 @@ pub(super) async fn content(
     let reference = reference(&artifact)
         .ok_or_else(|| ApiError::new(ErrorCode::Internal, "artifact content metadata is absent"))?;
     Ok(Json(FileData {
-        data_base64: STANDARD.encode(worker.artifacts.read(&reference).await?),
+        data_base64: STANDARD.encode(
+            worker
+                .measure_blob("s3_read", worker.artifacts.read(&reference))
+                .await?,
+        ),
     }))
 }

@@ -7,6 +7,8 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+mod capture;
+
 const ATTRIBUTE: &std::ffi::CStr = c"user.goldenhoop.vmroot.v1";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -363,23 +365,7 @@ impl Root {
         {
             return Err(invalid("volume VM owner differs from original root").into());
         }
-        let mut directory = self.directory.try_clone()?;
-        for name in ["j", "firecracker", &owner.generation.to_string()] {
-            directory = child(
-                &directory,
-                OsStr::new(name),
-                libc::O_RDONLY | libc::O_DIRECTORY,
-            )?;
-            let metadata = directory.metadata()?;
-            if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
-                return Err(invalid("volume jail ancestry is untrusted").into());
-            }
-        }
-        let jail = child(
-            &directory,
-            OsStr::new("root"),
-            libc::O_RDONLY | libc::O_DIRECTORY,
-        )?;
+        let jail = self.open_jail()?;
         if prepare {
             if self.receipt.producer != process_identity(std::process::id())?
                 || owner.host_boot_id != boot_id()?
@@ -546,6 +532,26 @@ impl Root {
         };
         root.verify()?;
         Ok(Some(root))
+    }
+
+    fn open_jail(&self) -> Result<File> {
+        let mut directory = self.directory.try_clone()?;
+        for name in ["j", "firecracker", &self.receipt.generation.to_string()] {
+            directory = child(
+                &directory,
+                OsStr::new(name),
+                libc::O_RDONLY | libc::O_DIRECTORY,
+            )?;
+            let metadata = directory.metadata()?;
+            if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
+                return Err(invalid("VM jail ancestry is untrusted").into());
+            }
+        }
+        child(
+            &directory,
+            OsStr::new("root"),
+            libc::O_RDONLY | libc::O_DIRECTORY,
+        )
     }
 
     pub(crate) fn receipt(&self) -> Receipt {

@@ -38,6 +38,7 @@ const CGROUP: &str = "/sys/fs/cgroup/goldenhoop";
 const WORKLOAD_GROUP: &str = "/sys/fs/cgroup/goldenhoop/workloads";
 
 mod barrier;
+mod desktop;
 mod volumes;
 
 fn invalid(message: &'static str) -> io::Error {
@@ -190,11 +191,37 @@ fn configure_filesystems() -> io::Result<()> {
         libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
         "",
     )?;
-    if Path::new("/proc/sys/user/max_user_namespaces").exists() {
-        std::fs::write("/proc/sys/user/max_user_namespaces", b"0")?;
-        if std::fs::read_to_string("/proc/sys/user/max_user_namespaces")?.trim() != "0" {
-            return Err(invalid("guest user namespace restriction was not applied"));
-        }
+    Ok(())
+}
+
+fn set_guest_limit(path: &Path, value: &str) -> io::Result<()> {
+    std::fs::write(path, value)?;
+    if std::fs::read_to_string(path)?.trim() != value {
+        return Err(invalid("guest kernel did not apply the requested limit"));
+    }
+    Ok(())
+}
+
+fn configure_browser_limits(cmdline: &str, identity: &GuestBootIdentity) -> io::Result<()> {
+    // Chromium's zygote creates unprivileged user namespaces. The budget
+    // applies to this desktop VM only. PID cgroups and no_new_privs stay in force.
+    let browser = cmdline
+        .split_ascii_whitespace()
+        .any(|arg| arg == goldenhoop_firecracker::control::DESKTOP_BROWSER_ARG);
+    if browser
+        && (identity.generation.is_none() || identity.volumes.is_some() || !desktop::installed()?)
+    {
+        return Err(invalid("unverified browser guest"));
+    }
+    let path = Path::new("/proc/sys/user/max_user_namespaces");
+    if browser {
+        set_guest_limit(path, "32")?;
+        // V8 reserves a sparse code range larger than the usable RAM of a
+        // 512 MiB VM. Allow virtual reservations inside the guest. Firecracker
+        // and the host cgroup still enforce the original physical allocation.
+        set_guest_limit(Path::new("/proc/sys/vm/overcommit_memory"), "1")?;
+    } else if path.exists() {
+        set_guest_limit(path, "0")?;
     }
     Ok(())
 }
@@ -521,6 +548,7 @@ pub async fn run() -> io::Result<()> {
         .take(4097)
         .read_to_string(&mut cmdline)?;
     let identity = GuestBootIdentity::from_cmdline(&cmdline, config.pids).map_err(invalid)?;
+    configure_browser_limits(&cmdline, &identity)?;
     config.pids = identity.pids;
     // SAFETY: the requested process-local setting has integer arguments only.
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
@@ -543,6 +571,7 @@ pub async fn run() -> io::Result<()> {
     let pid = child.id();
     let barrier = Arc::new(barrier::Barrier::new(identity.generation, pid)?);
     let listener = GuestControlListener::bind(config.control_port)?;
+    let _desktop = desktop::start_if_installed(barrier.clone())?;
     let permits = Arc::new(Semaphore::new(8));
     let mut reap = tokio::time::interval(Duration::from_millis(100));
     println!(

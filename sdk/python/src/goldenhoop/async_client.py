@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator
 from contextlib import aclosing
 from uuid import uuid4
 
@@ -18,12 +18,16 @@ from ._protocol import (
 from ._protocol import ArtifactError, CreateArtifact, check_artifact_bytes, check_artifact_created
 from ._protocol import SessionSpec, SessionControl, SessionControlError, check_session, check_session_receipt
 from ._code_async import AsyncCodeClientMixin
+from ._files import FileDigest, ResumableUpload
 from ._template_clients import AsyncTemplateClientMixin
 from ._protocol import CreateIsolatedSession
 from ._isolated import check_scope, check_isolated_created
 from ._network import policy_state, policy_request, policy_change
-from . import _credentials, _snapshots
+from . import protocol as wire
+from . import _credentials, _desktop, _snapshots
+from . import _desktop_actions as _actions
 from ._protocol import CreateSnapshot, RestoreSnapshot
+from ._protocol import preview_ports as _protocol_ports
 from . import _batches, _pools
 from ._batches import CreateSandboxBatch
 from ._pools import CreateSandboxPool
@@ -81,12 +85,167 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
     async def audit(self, after: int = 0, limit: int = 100, through: int | None = None) -> Json:
         return await self._request("GET", "v1/audit", params={"after": after, "limit": limit, **({"through": through} if through is not None else {})})
 
-    async def profiles(self) -> list[Json]:
+    async def profiles(self) -> list[wire.RuntimeProfile]:
         return await self._request("GET", "v1/profiles")
+
+    async def desktops(self, after: str | None = None) -> Json:
+        """List workspace states for an installation-wide reader."""
+        return await self._request("GET", "v1/workspaces", params={"after": identity(after)} if after else None)
+
+    async def create_workspace_desktop(self, key: str, *, size: str = "1024x768", pool_id: str | None = None,
+                                 idle_seconds: int | None = None, retention_seconds: int | None = None) -> _desktop.DesktopLifecycleState:
+        """Create and enroll the installed desktop image. Retain key across retries.
+
+        A timeout leaves the sandbox and any running helper intact. Retrying the
+        same key returns the existing workspace, including after hibernation.
+        """
+        _actions.display_args(size)
+        request = _desktop.sandbox_request(await self._request("GET", "desktop/defaults.json"), size,
+                                           idle_seconds, retention_seconds)
+        service_seconds = wire.DESKTOP_SERVICE_SECONDS
+        if pool_id is None:
+            created = await self.create(request, key)
+        else:
+            _desktop.check_standby(await self.pool(pool_id), request)
+            claim = await self.claim_pool(pool_id, key)
+            created = claim["allocation"]
+            service_seconds = _desktop.standby_seconds(claim, request)
+        sid = _desktop.resource_id(created["sandbox"]["id"])
+        op = await self.wait_operation(created["operation"]["id"], timeout=90)
+        if op.get("resource_id") != sid:
+            raise ProtocolError("desktop create operation identity mismatch")
+        try:
+            return await self.workspace_desktop_state(sid)
+        except ApiError as exc:
+            if exc.status != 404 or exc.code != "not_found":
+                raise
+        service = await self.start_desktop_service(sid, service_seconds, "desktop-start-" + sid, size=size)
+        deadline = asyncio.get_running_loop().time() + 90
+        while asyncio.get_running_loop().time() < deadline:
+            proc = await self.execution(service["id"])
+            if proc.get("sandbox_id") != sid or proc.get("state") not in ("pending", "running"):
+                raise ProtocolError(f"desktop helper is not live for sandbox {sid}")
+            if proc["state"] == "running":
+                try:
+                    await self.enroll_workspace_desktop(sid)
+                except ApiError as exc:
+                    if not (exc.status == 503 and exc.code == "backend_unavailable" and exc.retryable):
+                        raise
+                else:
+                    return await self.workspace_desktop_state(sid)
+            await asyncio.sleep(0.5)
+        raise WaitTimeout(sid)
+
+    async def workspace_desktop(self, workspace_id: str) -> _desktop.WorkspaceDesktop:
+        """Look up the current desktop binding after a restore, without opening a connection."""
+        wid = _desktop.resource_id(workspace_id)
+        return _desktop.record(await self._request("GET", f"v1/workspaces/{wid}/desktop"), wid)
+
+    async def workspace_desktop_state(self, workspace_id: str) -> _desktop.DesktopLifecycleState:
+        """Inspect a workspace while it is active, hibernating, hibernated or restoring."""
+        wid = _desktop.resource_id(workspace_id)
+        return _desktop.lifecycle(await self._request("GET", f"v1/workspaces/{wid}/desktop-state"), wid)
+
+    async def hibernate_workspace(self, workspace_id: str, generation: int) -> _desktop.DesktopLifecycleState:
+        """Capture this generation. Poll workspace_desktop_state until hibernated."""
+        wid = _desktop.resource_id(workspace_id)
+        path = _desktop.lifecycle_path(wid, generation, "hibernate")
+        return _desktop.lifecycle(await self._request("POST", path), wid, generation)
+
+    async def resume_workspace(self, workspace_id: str, generation: int) -> _desktop.DesktopLifecycleState:
+        """Resume the same target across retries; requires an installation-wide Write grant."""
+        wid = _desktop.resource_id(workspace_id)
+        path = _desktop.lifecycle_path(wid, generation, "resume")
+        return _desktop.lifecycle(await self._request("POST", path), wid, generation, resume=True)
+
+    async def discard_workspace(self, workspace_id: str, generation: int) -> _desktop.DesktopLifecycleState:
+        """Permanently discard a hibernated generation. Poll until discarded to confirm cleanup."""
+        wid = _desktop.resource_id(workspace_id)
+        path = _desktop.lifecycle_path(wid, generation, "discard")
+        return _desktop.discard_result(await self._request("POST", path), wid, generation)
+
+    async def start_desktop_service(self, sandbox_id: str, timeout_seconds: int, key: str, *, size: str = "1024x768") -> Json:
+        """Start the guest desktop helper. Keep the key; admission alone does not mean ready."""
+        sid = _desktop.resource_id(sandbox_id)
+        sandbox = await self.sandbox(sid)
+        return await self.start(sid, _actions.service(sandbox, timeout_seconds, size), key)
+
+    async def enroll_workspace_desktop(self, sandbox_id: str) -> _desktop.WorkspaceDesktop:
+        """Register the original workspace after the worker verifies its image and live display."""
+        sid = _desktop.resource_id(sandbox_id)
+        result = _desktop.record(await self._request("POST", f"v1/sandboxes/{sid}/desktop"), sid)
+        if result["sandbox_id"] != sid or result["generation"] != 1:
+            raise ProtocolError("desktop enrollment identity mismatch")
+        return result
+
+    async def _desktop_action(self, desktop: _desktop.WorkspaceDesktop, args: list[str], key: str, limit: int = 4096) -> bytes:
+        expected = _desktop.expected_binding(desktop)
+        if expected != await self.workspace_desktop(expected["workspace_id"]):
+            raise ProtocolError("desktop binding is no longer current")
+        result = await self.run(expected["sandbox_id"], _actions.command(args, limit=limit), key)
+        return _actions.output(result)
+
+    async def desktop_screenshot(self, desktop: _desktop.WorkspaceDesktop, key: str, *,
+                                 region: tuple[int, int, int, int] | None = None) -> bytes:
+        """Return a PNG of this desktop; the bytes are retained as command stdout."""
+        frame = await self._desktop_action(desktop, _actions.frame_args(region), key, _actions.FRAME_LIMIT)
+        return _actions.png(frame, region)
+
+    async def desktop_key(self, desktop: _desktop.WorkspaceDesktop, chord: str, key: str) -> None:
+        """Press a key or chord, for example ctrl+End. Reuse key on retry."""
+        await self._desktop_action(desktop, _actions.key_args(chord), key)
+
+    async def desktop_type(self, desktop: _desktop.WorkspaceDesktop, text: str, key: str) -> None:
+        """Type a single line in the focused guest window without interpreting it as a command."""
+        await self._desktop_action(desktop, _actions.type_args(text), key)
+
+    async def desktop_click(self, desktop: _desktop.WorkspaceDesktop, x: int, y: int, button: int, key: str) -> None:
+        """Click a pixel of the 1024×768 guest display with button 1, 2 or 3."""
+        await self._desktop_action(desktop, _actions.click_args(x, y, button), key)
+
+    async def desktop_write(self, desktop: _desktop.WorkspaceDesktop, text: str, key: str) -> None:
+        """Type literal text including newlines and tabs into the focused window."""
+        await self._desktop_action(desktop, _actions.type_args(text, multiline=True), key)
+
+    async def desktop_scroll(self, desktop: _desktop.WorkspaceDesktop, steps: int, key: str) -> None:
+        """Scroll at the pointer. Positive steps scroll up."""
+        await self._desktop_action(desktop, _actions.scroll_args(steps), key)
+
+    async def desktop_pointer(self, desktop: _desktop.WorkspaceDesktop, action: str, x: int, y: int,
+                              *extra: int, key: str) -> None:
+        """Move, click or drag within the active guest display. Reuse key on retry."""
+        await self._desktop_action(desktop, _actions.pointer_args(action, x, y, *extra), key)
+
+    async def desktop_launch(self, desktop: _desktop.WorkspaceDesktop, app: str, key: str) -> None:
+        """Launch a bundled editor, terminal, Chromium or Firefox."""
+        await self._desktop_action(desktop, _actions.app_args(app), key)
+
+    async def desktop_viewer_link(self, desktop: _desktop.WorkspaceDesktop) -> _desktop.DesktopViewerLink:
+        """Request a one-time browser link after verifying the sandbox and generation.
+
+        Requires Read and Execute on both IDs. Pass the result's .url to the browser.
+        """
+        expected = _desktop.expected_binding(desktop)
+        path = _desktop.ticket_path(expected, await self.workspace_desktop(expected["workspace_id"]))
+        value = await self._request("POST", path + "/tickets")
+        return _desktop.viewer_link(self._http.base_url, path, value, self._http.headers["authorization"])
 
     async def create_snapshot(self, sandbox_id: str, request: CreateSnapshot | Json, key: str) -> Json:
         sid, request = identity(sandbox_id), _snapshots.request(request)
         return _snapshots.created(await self._request("POST", f"v1/sandboxes/{sid}/snapshots", request, key=key), sid, request["kind"])
+
+    async def fork(self, snapshot_id: str, target: CreateSandbox, key: str, *, timeout: float = 180) -> Json:
+        """Boot an independent branch. Reuse its key to recover an interrupted wait."""
+        source = await self.snapshot(snapshot_id)
+        if (source["kind"], source["state"]) != ("rootfs", "ready"):
+            raise ProtocolError("fork requires a ready rootfs snapshot")
+        result = await self.restore_snapshot(snapshot_id, RestoreSnapshot(target), key)
+        operation = await self.wait_operation(result["operation"]["id"], timeout)
+        branch = await self.sandbox(result["sandbox"]["id"])
+        if (operation["resource_id"] != branch["id"] or branch["id"] == source["source_sandbox_id"]
+                or (branch["state"], branch["desired_state"]) != ("running", "running")):
+            raise ProtocolError("fork did not produce an independent running sandbox")
+        return branch
 
     async def restore_snapshot(self, snapshot_id: str, request: RestoreSnapshot | Json, key: str) -> Json:
         sid, request = identity(snapshot_id), _snapshots.restore_request(request)
@@ -128,11 +287,11 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
         sid = identity(sandbox_id)
         return _credentials.ca(await self._request("GET", f"v1/sandboxes/{sid}/credential-ca"), sid)
 
-    async def create(self, request: CreateSandbox | Json, key: str) -> Json:
+    async def create(self, request: CreateSandbox | Json, key: str) -> wire.SandboxCreated:
         request = body(request)
         return check_created(await self._request("POST", "v1/sandboxes", request, key=key), request)
 
-    async def sandbox(self, sandbox_id: str) -> Json:
+    async def sandbox(self, sandbox_id: str) -> wire.Sandbox:
         sid = identity(sandbox_id)
         return check_record(await self._request("GET", f"v1/sandboxes/{sid}"), sid)
 
@@ -222,7 +381,7 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
             params["after"] = identity(after)
         return await self._request("GET", "v1/sandboxes", params=params)
 
-    async def operation(self, operation_id: str) -> Json:
+    async def operation(self, operation_id: str) -> wire.Operation:
         oid = identity(operation_id)
         return check_record(await self._request("GET", f"v1/operations/{oid}"), oid)
 
@@ -261,17 +420,28 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
     async def wait_operation(self, operation_id: str, timeout: float = 60) -> Json:
         return await self._wait(operation_id, "operations", timeout)
 
-    async def start(self, sandbox_id: str, command: Command | Json, key: str) -> Json:
+    async def start(self, sandbox_id: str, command: Command | Json, key: str) -> wire.Execution:
         sid = identity(sandbox_id)
-        value = check_record(await self._request("POST", f"v1/sandboxes/{sid}/commands", body(command), key=key), sid, "sandbox_id")
+        try:
+            response = await self._request("POST", f"v1/sandboxes/{sid}/commands", body(command), key=key)
+        except asyncio.CancelledError as error:
+            error.add_note(f"command acceptance may be uncertain; retry the same request with idempotency key {key}")
+            raise
+        except TransportError:
+            raise UncertainRequest(key) from None
+        except ApiError as error:
+            if error.code == "backend_unavailable":
+                raise UncertainRequest(key) from error
+            raise
+        value = check_record(response, sid, "sandbox_id")
         identity(value.get("id"))
         return value
 
-    async def execution(self, execution_id: str) -> Json:
+    async def execution(self, execution_id: str) -> wire.Execution:
         eid = identity(execution_id)
         return check_record(await self._request("GET", f"v1/executions/{eid}"), eid)
 
-    async def cancel(self, execution_id: str) -> Json:
+    async def cancel(self, execution_id: str) -> wire.Execution:
         eid = identity(execution_id)
         return check_record(await self._request("POST", f"v1/executions/{eid}/cancel"), eid)
 
@@ -313,24 +483,89 @@ class AsyncClient(AsyncCodeClientMixin, AsyncTemplateClientMixin):
 
     async def run(self, sandbox_id: str, command: Command | Json, key: str | None = None) -> RunOutput:
         sid, command, key = identity(sandbox_id), body(command), key if key is not None else str(uuid4())
+        execution = await self.start(sid, command, key)
+        return await self.observe(sid, execution["id"], timeout=command.get("timeout_seconds", 300) + 60,
+                                  max_output_bytes=command.get("max_output_bytes", 4 * 1024 * 1024))
+
+    async def observe(self, sandbox_id: str, execution_id: str, *, timeout: float = 60,
+                      max_output_bytes: int = 4 * 1024 * 1024) -> RunOutput:
+        """Replay an accepted command by ID. Timeout only stops the local wait."""
+        sid, eid = identity(sandbox_id), identity(execution_id)
         try:
-            execution = await self.start(sid, command, key)
+            return await asyncio.wait_for(self._collect(sid, eid, max_output_bytes), timeout)
         except asyncio.CancelledError as error:
-            error.add_note(f"command acceptance may be uncertain; retry the same request with idempotency key {key}")
+            error.add_note(f"execution {eid} may still be running; observe it again or cancel it explicitly")
             raise
-        except TransportError:
-            raise UncertainRequest(key) from None
-        except ApiError as error:
-            if error.code == "backend_unavailable":
-                raise UncertainRequest(key) from error
-            raise
-        eid = execution["id"]
-        try:
-            return await asyncio.wait_for(self._collect(sid, eid, command.get("max_output_bytes", 4 * 1024 * 1024)), command.get("timeout_seconds", 300) + 60)
         except TimeoutError:
             raise WaitTimeout(eid) from None
         except Error as error:
             raise ObservationError(eid, error) from error
+
+    async def preview_ports(self, sandbox_id: str) -> list[int]:
+        """Discover listening workload ports on a local container."""
+        value = await self._request("POST", f"v1/sandboxes/{identity(sandbox_id)}/preview", {"action":"ports"})
+        return _protocol_ports(value)
+
+    async def upload_resumable(self, sandbox_id: str, path: str, data: bytes, upload_id: str) -> str:
+        """Resume with the original UUID and bytes. Return the committed SHA-256."""
+        upload = ResumableUpload(sandbox_id, path, data, upload_id)
+        try:
+            while True:
+                async with self._http.stream("PUT", upload.route, params=upload.params,
+                                             headers={"content-type": "application/octet-stream"},
+                                             content=upload.chunk) as reply:
+                    progress = decode_json(reply.status_code, await self._read(reply, maximum=4096))
+                if upload.advance(progress):
+                    return upload.sha256
+        except httpx.RequestError:
+            raise TransportError() from None
+
+    async def cancel_upload(self, sandbox_id: str, path: str, data: bytes, upload_id: str) -> None:
+        """Discard the incomplete transfer bound to this path, UUID and digest."""
+        upload = ResumableUpload(sandbox_id, path, data, upload_id)
+        await self._request("DELETE", upload.route, params=upload.params)
+
+    async def upload_file(self, sandbox_id: str, path: str, chunks: AsyncIterable[bytes] | bytes) -> str:
+        """Stream an atomic replacement once and verify the returned SHA-256."""
+        digest = FileDigest()
+
+        async def source():
+            if isinstance(chunks, bytes):
+                yield digest.consume(chunks)
+            else:
+                async for chunk in chunks:
+                    yield digest.consume(chunk)
+
+        route = f"v1/sandboxes/{identity(sandbox_id)}/files/content"
+        try:
+            async with self._http.stream("PUT", route, params={"path": path},
+                                         headers={"content-type": "application/octet-stream"},
+                                         content=source()) as reply:
+                if not reply.is_success:
+                    decode_json(reply.status_code, await self._read(reply))
+                return digest.verify(reply, upload=True)
+        except httpx.RequestError:
+            raise TransportError() from None
+
+    async def download_file(self, sandbox_id: str, path: str, max_bytes: int = MAX_FILE, *,
+                            prefix: bytes = b"", sha256: str | None = None) -> AsyncIterator[bytes]:
+        """Yield the missing suffix. Supply saved bytes and original SHA-256 to resume.
+
+        Finish async iteration to verify the combined file before using it.
+        """
+        digest = FileDigest(max_bytes)
+        headers = digest.resume(prefix, sha256)
+        route = f"v1/sandboxes/{identity(sandbox_id)}/files/content"
+        try:
+            async with self._http.stream("GET", route, params={"path": path, "max_bytes": max_bytes}, headers=headers) as reply:
+                if not reply.is_success:
+                    decode_json(reply.status_code, await self._read(reply))
+                digest.download_headers(reply)
+                async for chunk in reply.aiter_bytes():
+                    yield digest.consume(chunk)
+                digest.verify(reply)
+        except httpx.RequestError:
+            raise TransportError() from None
 
     async def write_file(self, sandbox_id: str, path: str, data: bytes):
         if len(data) > MAX_FILE:

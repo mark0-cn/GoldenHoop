@@ -8,14 +8,18 @@ use cap_std::{
     ambient_authority,
     fs::{Dir, OpenOptions},
 };
-use goldenhoop_protocol::{ApiError, ErrorCode, FileInfo, FileKind};
+use goldenhoop_protocol::{
+    ApiError, ErrorCode, FileInfo, FileKind, WORKSPACE_FILE_LIMIT as MAX_FILE_BYTES,
+};
 use uuid::Uuid;
 
-const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+mod transfers;
+use transfers::{PendingWrite, Transfers};
 
 pub struct Workspace {
     dir: Dir,
     owner: Option<(u32, u32)>,
+    transfers: Transfers,
 }
 
 fn io_error(error: std::io::Error) -> ApiError {
@@ -36,6 +40,7 @@ impl Workspace {
         Ok(Self {
             dir: Dir::open_ambient_dir(root, ambient_authority()).map_err(io_error)?,
             owner,
+            transfers: Transfers::default(),
         })
     }
 
@@ -124,6 +129,12 @@ impl Workspace {
                 "file exceeds 16 MiB transfer limit",
             ));
         }
+        let mut write = self.begin_write(path)?;
+        write.file.write_all(&data).map_err(io_error)?;
+        write.commit(self)
+    }
+
+    fn begin_write(&self, path: &str) -> Result<PendingWrite, ApiError> {
         let relative = Self::relative(path, false)?;
         let mut parent = self.dir.try_clone().map_err(io_error)?;
         if let Some(ancestors) = relative.parent() {
@@ -150,23 +161,10 @@ impl Workspace {
         let name = relative
             .file_name()
             .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest, "file name is required"))?;
-        let temporary = format!(".goldenhoop-{}", Uuid::new_v4());
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        let outcome = (|| {
-            let mut file = parent.open_with(&temporary, &options).map_err(io_error)?;
-            self.set_owner(&file)?;
-            file.write_all(&data).map_err(io_error)?;
-            file.sync_all().map_err(io_error)?;
-            parent.rename(&temporary, &parent, name).map_err(io_error)
-        })();
-        if outcome.is_err() {
-            let _ = parent.remove_file(&temporary);
-        }
-        outcome
+        PendingWrite::create(parent, name.to_owned())
     }
 
-    pub fn read(&self, path: &str, max_bytes: u64) -> Result<String, ApiError> {
+    fn open_read(&self, path: &str, max_bytes: u64) -> Result<std::fs::File, ApiError> {
         if max_bytes == 0 || max_bytes > MAX_FILE_BYTES {
             return Err(ApiError::new(
                 ErrorCode::InvalidRequest,
@@ -209,6 +207,11 @@ impl Workspace {
                 "file exceeds requested transfer limit",
             ));
         }
+        Ok(file)
+    }
+
+    pub fn read(&self, path: &str, max_bytes: u64) -> Result<String, ApiError> {
+        let file = self.open_read(path, max_bytes)?;
         let mut bytes = Vec::new();
         file.take(max_bytes + 1)
             .read_to_end(&mut bytes)

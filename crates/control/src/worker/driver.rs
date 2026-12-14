@@ -35,7 +35,46 @@ pub struct RuntimeSetup {
 }
 
 #[async_trait]
+pub(super) trait DesktopBackend: Send + Sync {
+    async fn connect_proxy(
+        &self,
+        _handle: &RuntimeHandle,
+    ) -> Result<Box<dyn crate::desktop_relay::DesktopIo>, ApiError> {
+        Err(ApiError::new(
+            ErrorCode::UnsupportedCapability,
+            "desktop proxy unavailable",
+        ))
+    }
+
+    async fn connect_desktop(
+        &self,
+        handle: &RuntimeHandle,
+    ) -> Result<Box<dyn crate::desktop_relay::DesktopIo>, ApiError>;
+}
+
+#[cfg(target_os = "linux")]
+#[async_trait]
+impl DesktopBackend for goldenhoop_firecracker::lifecycle::FirecrackerDriver {
+    async fn connect_proxy(
+        &self,
+        handle: &RuntimeHandle,
+    ) -> Result<Box<dyn crate::desktop_relay::DesktopIo>, ApiError> {
+        Ok(Box::new(self.open_desktop_proxy(handle).await?))
+    }
+
+    async fn connect_desktop(
+        &self,
+        handle: &RuntimeHandle,
+    ) -> Result<Box<dyn crate::desktop_relay::DesktopIo>, ApiError> {
+        Ok(Box::new(self.open_desktop(handle).await?))
+    }
+}
+
+#[async_trait]
 pub(super) trait WorkerDriver: SandboxRuntime {
+    fn desktop_backend(&self) -> Option<&dyn DesktopBackend> {
+        None
+    }
     fn validate_warm_template(&self, _request: &CreateSandbox) -> Result<(), ApiError> {
         Err(ApiError::new(
             ErrorCode::UnsupportedCapability,
@@ -141,6 +180,16 @@ pub(super) trait WorkerDriver: SandboxRuntime {
 
 #[async_trait]
 impl WorkerDriver for DockerDriver {
+    fn validate_warm_template(&self, request: &CreateSandbox) -> Result<(), ApiError> {
+        if request.resources.pids < 16 || request.resources.memory_bytes < 64 * 1024 * 1024 {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                "a Docker standby requires at least 64 MiB and 16 PIDs",
+            ));
+        }
+        Ok(())
+    }
+
     async fn profile_snapshot(&self) -> RuntimeProfile {
         DockerDriver::profile_snapshot(self).await
     }
@@ -218,6 +267,13 @@ impl WorkerDriver for goldenhoop_kubernetes::KubernetesFirecrackerDriver {
 #[cfg(target_os = "linux")]
 #[async_trait]
 impl WorkerDriver for goldenhoop_firecracker::lifecycle::FirecrackerDriver {
+    fn validate_warm_template(&self, request: &CreateSandbox) -> Result<(), ApiError> {
+        self.validate_desktop_standby(request)
+    }
+
+    fn desktop_backend(&self) -> Option<&dyn DesktopBackend> {
+        Some(self)
+    }
     async fn observe_initial_boot_closure(
         &self,
         sandbox: &Sandbox,

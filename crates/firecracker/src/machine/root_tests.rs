@@ -28,6 +28,7 @@ fn fixture() -> (tempfile::TempDir, DriverConfig, VmJournal) {
         pids: 32,
     };
     let cfg = DriverConfig {
+        desktop_rootfs_sha256: None,
         native_volumes: None,
         volume_snapshots: None,
         installation_id: Uuid::new_v4(),
@@ -275,4 +276,91 @@ fn volume_target_is_prepared_before_jailer_and_replaced_ancestry_is_refused() {
     let path = directory.path().to_owned();
     directory.close().unwrap();
     assert!(!path.exists());
+}
+
+#[test]
+fn restored_immutable_jail_allows_only_the_capture_directory_to_be_written() {
+    use std::os::unix::{fs::symlink, process::CommandExt};
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    let (fixture, cfg, seed) = fixture();
+    let paths = cfg.paths(seed.owner.generation).unwrap();
+    let root = Root::create(&paths.root, seed.owner.generation).unwrap();
+    std::fs::create_dir_all(&paths.jail).unwrap();
+    std::fs::set_permissions(&paths.jail, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let backing = paths.jail.join("restore-memory");
+    std::fs::write(&backing, b"immutable").unwrap();
+    std::fs::set_permissions(&backing, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let jail = File::open(&paths.jail).unwrap();
+    let fd = jail.as_raw_fd();
+    for _ in 0..2 {
+        let capture = Uuid::new_v4();
+        let output = root.capture_output(capture, VMM_UID).unwrap();
+        let (state, memory) = output.paths();
+        let mut child = std::process::Command::new("/bin/sh");
+        child
+            .arg("-ec")
+            .arg(
+                r#"
+            test ! -w .
+            test ! -w restore-memory
+            umask 077
+            printf vm-state > ".$1"
+            printf guest-ram > ".$2"
+        "#,
+            )
+            .arg("snapshot-writer")
+            .arg(&state)
+            .arg(&memory);
+        // SAFETY: forked child only; keep the parent's privileges/working
+        // directory unchanged. These calls and exec require no allocations.
+        unsafe {
+            child.pre_exec(move || {
+                if libc::fchdir(fd) == -1
+                    || libc::setgroups(0, std::ptr::null()) == -1
+                    || libc::setgid(VMM_UID) == -1
+                    || libc::setuid(VMM_UID) == -1
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        assert!(child.status().unwrap().success());
+        let (state_file, memory_file) = output.files().unwrap();
+        assert_eq!(state_file.metadata().unwrap().uid(), VMM_UID);
+        assert_eq!(io::read_to_string(state_file).unwrap(), "vm-state");
+        assert_eq!(io::read_to_string(memory_file).unwrap(), "guest-ram");
+        assert!(root.capture_output(capture, VMM_UID).is_err());
+        let file = paths.jail.join(state.trim_start_matches('/'));
+        std::fs::remove_file(&file).unwrap();
+        symlink(&backing, file).unwrap();
+        assert!(output.files().is_err());
+    }
+    let occupied = Uuid::new_v4();
+    symlink(
+        &backing,
+        paths.jail.join(format!("ghcp-{}", occupied.simple())),
+    )
+    .unwrap();
+    assert!(root.capture_output(occupied, VMM_UID).is_err());
+    let legacy = Uuid::new_v4();
+    std::fs::write(
+        paths.jail.join(format!("ghcp-{}-state", legacy.simple())),
+        b"prior",
+    )
+    .unwrap();
+    assert!(root.capture_output(legacy, VMM_UID).is_err());
+    assert_eq!(std::fs::read(backing).unwrap(), b"immutable");
+    assert_eq!(
+        (
+            jail.metadata().unwrap().uid(),
+            jail.metadata().unwrap().mode() & 0o7777
+        ),
+        (0, 0o755)
+    );
+    root.remove_all().unwrap();
+    assert!(!paths.root.exists());
+    fixture.close().unwrap();
 }

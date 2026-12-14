@@ -1,0 +1,597 @@
+{
+  "uid": "goldenhoop-operations",
+  "title": "GoldenHoop operations",
+  "schemaVersion": 39,
+  "version": 1,
+  "tags": [
+    "goldenhoop"
+  ],
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "templating": {
+    "list": [
+      {
+        "name": "DS_PROMETHEUS",
+        "label": "Prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "refresh": 1
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Create success rate",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "Succeeded",
+          "expr": "sum(rate(goldenhoop_lifecycle_seconds_count{operation=\"create\",outcome=\"succeeded\"}[5m])) / sum(rate(goldenhoop_lifecycle_seconds_count{operation=\"create\"}[5m]))"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Creation time",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "P50",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(goldenhoop_lifecycle_seconds_bucket{operation=\"create\",outcome=\"succeeded\"}[5m])))"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "P95",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(goldenhoop_lifecycle_seconds_bucket{operation=\"create\",outcome=\"succeeded\"}[5m])))"
+        },
+        {
+          "refId": "C",
+          "legendFormat": "P99",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(goldenhoop_lifecycle_seconds_bucket{operation=\"create\",outcome=\"succeeded\"}[5m])))"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Snapshot and recovery time · P95",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{operation}}",
+          "expr": "histogram_quantile(0.95, sum by (operation,le) (rate(goldenhoop_lifecycle_seconds_bucket{operation=~\"snapshot_capture|snapshot_restore\",outcome=\"succeeded\"}[5m])))"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Capture and restore failure rate",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{operation}}",
+          "expr": "sum by (operation) (rate(goldenhoop_lifecycle_seconds_count{operation=~\"snapshot_capture|snapshot_restore\",outcome=\"failed\"}[5m])) / sum by (operation) (rate(goldenhoop_lifecycle_seconds_count{operation=~\"snapshot_capture|snapshot_restore\"}[5m]))"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Heartbeat and cleanup age",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "Worker heartbeat",
+          "expr": "goldenhoop_worker_heartbeat_age_seconds"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "Oldest deletion",
+          "expr": "goldenhoop_oldest_cleanup_seconds"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Work in progress",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "Operations",
+          "expr": "goldenhoop_operations_pending"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "Executions",
+          "expr": "goldenhoop_executions_pending"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Worker actions · P95",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{action}}",
+          "expr": "histogram_quantile(0.95, sum by (le,action) (rate(goldenhoop_worker_action_seconds_bucket[5m])))"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Placement attempt failure rate",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "Placement",
+          "expr": "sum(rate(goldenhoop_worker_action_failures_total{action=\"placement\"}[5m])) / sum(rate(goldenhoop_worker_action_seconds_count{action=\"placement\"}[5m]))"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Observed node workload",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 32
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "Sampled nodes",
+          "expr": "goldenhoop_nodes_sampled"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "Cores used",
+          "expr": "goldenhoop_nodes_cpu_millis / 1000"
+        },
+        {
+          "refId": "C",
+          "legendFormat": "Memory used · GiB",
+          "expr": "goldenhoop_nodes_memory_bytes / 1073741824"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Available quota",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 32
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "Sandboxes",
+          "expr": "goldenhoop_quota_sandboxes_available"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "CPU cores",
+          "expr": "goldenhoop_quota_cpu_millis_available / 1000"
+        },
+        {
+          "refId": "C",
+          "legendFormat": "GiB",
+          "expr": "goldenhoop_quota_memory_bytes_available / 1073741824"
+        },
+        {
+          "refId": "D",
+          "legendFormat": "PIDs",
+          "expr": "goldenhoop_quota_pids_available"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Disk and snapshot capacity",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "Root used",
+          "expr": "goldenhoop_disk_used_bytes"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "Root free",
+          "expr": "goldenhoop_disk_available_bytes"
+        },
+        {
+          "refId": "C",
+          "legendFormat": "Checkpoint free",
+          "expr": "goldenhoop_checkpoint_disk_available_bytes"
+        },
+        {
+          "refId": "D",
+          "legendFormat": "Checkpoint limit",
+          "expr": "goldenhoop_checkpoint_limit_bytes"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "Disk growth",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "Root",
+          "expr": "deriv(goldenhoop_disk_used_bytes[1h])"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "Checkpoint filesystem",
+          "expr": "-deriv(goldenhoop_checkpoint_disk_available_bytes[1h])"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "title": "Cleanup exceptions",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 48
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "Unknown sandboxes",
+          "expr": "goldenhoop_cleanup_unknown"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "Outstanding snapshots",
+          "expr": "goldenhoop_snapshots_cleanup_unconfirmed"
+        },
+        {
+          "refId": "C",
+          "legendFormat": "Outstanding artifacts",
+          "expr": "goldenhoop_artifacts_cleanup_unconfirmed"
+        },
+        {
+          "refId": "D",
+          "legendFormat": "Failed attempts · 15m",
+          "expr": "increase(goldenhoop_cleanup_failures_total[15m])"
+        },
+        {
+          "refId": "E",
+          "legendFormat": "Residues · 15m",
+          "expr": "increase(goldenhoop_artifact_residues_total[15m])"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "Termination time · P95",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 48
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{operation}}",
+          "expr": "histogram_quantile(0.95, sum by (le,operation) (rate(goldenhoop_lifecycle_seconds_bucket{operation=~\"terminate|snapshot_collect\",outcome=\"succeeded\"}[5m])))"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "title": "Sampled node utilization",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 56
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "CPU",
+          "expr": "goldenhoop_nodes_cpu_utilization_ratio"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "Memory",
+          "expr": "goldenhoop_nodes_memory_utilization_ratio"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "API admission and waiting requests",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 56},
+      "targets": [
+        {"refId": "A", "legendFormat": "Active · {{instance}}", "expr": "goldenhoop_api_inflight"},
+        {"refId": "B", "legendFormat": "Queued · {{instance}}", "expr": "goldenhoop_api_queued"},
+        {"refId": "C", "legendFormat": "Capacity · {{instance}}", "expr": "goldenhoop_api_concurrency_limit"},
+        {"refId": "D", "legendFormat": "Reserved for cleanup in use · {{instance}}", "expr": "goldenhoop_api_cleanup_inflight"}
+      ]
+    },
+    {
+      "id": 17,
+      "title": "Worker tasks and dispatch limits",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 64},
+      "targets": [
+        {"refId": "A", "legendFormat": "{{class}} active · {{instance}}", "expr": "goldenhoop_scheduler_inflight"},
+        {"refId": "B", "legendFormat": "{{class}} buffered · {{instance}}", "expr": "goldenhoop_scheduler_queue_depth"},
+        {"refId": "C", "legendFormat": "{{class}} limit · {{instance}}", "expr": "goldenhoop_scheduler_concurrency_limit"}
+      ]
+    },
+    {
+      "id": 18,
+      "title": "Admission failures in the last five minutes",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 64},
+      "targets": [
+        {"refId": "A", "legendFormat": "All rejections · {{instance}}", "expr": "increase(goldenhoop_api_rejected_total[5m])"},
+        {"refId": "B", "legendFormat": "Queue timeout · {{instance}}", "expr": "increase(goldenhoop_api_queue_timeouts_total[5m])"},
+        {"refId": "C", "legendFormat": "Body timeout · {{instance}}", "expr": "increase(goldenhoop_api_body_timeouts_total[5m])"}
+      ]
+    },
+    {
+      "id": 19,
+      "title": "Event subscribers and binary file transfers",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 72},
+      "targets": [
+        {"refId": "A", "legendFormat": "Open event streams · {{instance}}", "expr": "goldenhoop_execution_stream_connections"},
+        {"refId": "B", "legendFormat": "Distinct executions · {{instance}}", "expr": "goldenhoop_execution_stream_executions"},
+        {"refId": "C", "legendFormat": "Binary transfers · {{instance}}", "expr": "goldenhoop_file_transfers_active"}
+      ]
+    },
+    {
+      "id": 20,
+      "title": "Event reads per second",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 72},
+      "targets": [
+        {"refId": "A", "legendFormat": "Shared page hits · {{instance}}", "expr": "rate(goldenhoop_execution_stream_cache_hits_total[5m])"},
+        {"refId": "B", "legendFormat": "Store refreshes · {{instance}}", "expr": "rate(goldenhoop_execution_stream_refreshes_total[5m])"}
+      ]
+    }
+  ]
+}

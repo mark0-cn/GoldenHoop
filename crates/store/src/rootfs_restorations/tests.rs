@@ -545,7 +545,7 @@ async fn schema21_upgrade_preserves_memory_claims_and_rootfs_intents_survive_rea
         let mut connection = sqlx::SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path).foreign_keys(true)).await.unwrap();
         // Remove schema22-24 additions, leaving the actual schema21
         // memory claim/candidate/binding rows untouched before a real upgrade.
-        let downgraded = sqlx::raw_sql("DROP TABLE execution_output_acks;DROP TABLE sandbox_pool_slots;DROP TABLE sandbox_pools;DROP TABLE sandbox_batch_members;DROP TABLE sandbox_batches;DROP TRIGGER volume_snapshot_restore_lease_fence;DROP TRIGGER volume_snapshot_restore_source_fence;DROP TABLE volume_snapshot_restore_slots;DROP TABLE volume_snapshot_restorations;DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;DROP TRIGGER sandbox_startup_execution_identity;DROP TRIGGER sandbox_startup_execution_started;DROP TABLE sandbox_startups;DROP TRIGGER template_allocation_retirement_fence;DROP TRIGGER template_target_immutable;DROP TRIGGER template_target_release_permanent;DROP TABLE template_allocations;DROP TRIGGER template_source_collection_fence;DROP TABLE template_versions;DROP TABLE templates;DROP TRIGGER memory_restorations_separate_target; DROP TABLE rootfs_snapshot_restorations; UPDATE meta SET value='21' WHERE key='schema_version';").execute(&mut connection).await;
+        let downgraded = sqlx::raw_sql("DROP TABLE desktop_workspace_generations;DROP TABLE execution_output_acks;DROP TABLE sandbox_pool_slots;DROP TABLE sandbox_pools;DROP TABLE sandbox_batch_members;DROP TABLE sandbox_batches;DROP TRIGGER volume_snapshot_restore_lease_fence;DROP TRIGGER volume_snapshot_restore_source_fence;DROP TABLE volume_snapshot_restore_slots;DROP TABLE volume_snapshot_restorations;DROP TRIGGER volume_snapshot_dispatch_required;DROP TABLE volume_snapshot_dispatches;DROP TABLE managed_volume_attachments;DROP TABLE managed_volumes;DROP TRIGGER sandbox_startup_execution_identity;DROP TRIGGER sandbox_startup_execution_started;DROP TABLE sandbox_startups;DROP TRIGGER template_allocation_retirement_fence;DROP TRIGGER template_target_immutable;DROP TRIGGER template_target_release_permanent;DROP TABLE template_allocations;DROP TRIGGER template_source_collection_fence;DROP TABLE template_versions;DROP TABLE templates;DROP TRIGGER memory_restorations_separate_target; DROP TABLE rootfs_snapshot_restorations; UPDATE meta SET value='21' WHERE key='schema_version';").execute(&mut connection).await;
         connection.close().await.unwrap(); downgraded.unwrap();
         let store = Store::open(&path).await.unwrap(); pools.push(store.clone());
         assert_eq!(store.installation_id(), installation);
@@ -578,7 +578,7 @@ async fn schema21_upgrade_preserves_memory_claims_and_rootfs_intents_survive_rea
         assert_eq!(store.restored_execution_binding(retained).await.unwrap().unwrap().source_execution_id, original_execution.id);
         assert_eq!(store.sandbox(src.id).await.unwrap().sandbox.state, SandboxState::Running);
         let version: String = sqlx::query_scalar("SELECT value FROM meta WHERE key='schema_version'").fetch_one(&store.pool).await.unwrap();
-        assert_eq!(version, "32");
+        assert_eq!(version, crate::SQLITE_SCHEMA_VERSION.to_string());
     }).catch_unwind().await;
     for store in pools {
         store.close().await;

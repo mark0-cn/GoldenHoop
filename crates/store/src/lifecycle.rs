@@ -1,6 +1,18 @@
 use super::*;
 use goldenhoop_core::{expired, request_fingerprint, transition, validate_create};
 
+mod scheduler;
+pub use scheduler::WorkClass;
+
+/// Operations awaiting a worker observation when the database was read.
+/// A later request is picked up on the next reconciliation.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PendingLifecycleOperations {
+    pub create: bool,
+    pub pause: bool,
+    pub resume: bool,
+}
+
 pub(super) async fn check_quota(
     tx: &mut crate::MetadataTx<'_>,
     extra: &ResourceLimits,
@@ -13,45 +25,8 @@ pub(super) async fn check_quota_many(
     extra: &ResourceLimits,
     replicas: u32,
 ) -> Result<(), ApiError> {
-    let used = sqlx::query_as(
-        "SELECT COUNT(*),CAST(COALESCE(SUM(cpu_millis),0) AS BIGINT),
-         CAST(COALESCE(SUM(memory_bytes),0) AS BIGINT),CAST(COALESCE(SUM(pids),0) AS BIGINT)
-         FROM sandboxes WHERE cleanup<>'complete'",
-    )
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
-    enforce_quota(used, extra, replicas)
+    super::quota::admit(tx, extra, replicas).await
 }
-
-pub(super) fn enforce_quota(
-    (live, cpu, memory, pids): (i64, i64, i64, i64),
-    extra: &ResourceLimits,
-    replicas: u32,
-) -> Result<(), ApiError> {
-    if !(1..=MAX_SANDBOX_BATCH_REPLICAS).contains(&replicas) {
-        return Err(internal());
-    }
-    let n = i64::from(replicas);
-    let within = |used: i64, extra: i64, max: i64| {
-        used >= 0 && used.checked_add(extra).is_some_and(|sum| sum <= max)
-    };
-    if !within(live, n, 16)
-        || !within(cpu, i64::from(extra.cpu_millis) * n, 16000)
-        || !i64::try_from(extra.memory_bytes)
-            .ok()
-            .and_then(|bytes| bytes.checked_mul(n))
-            .is_some_and(|bytes| within(memory, bytes, 32 * 1024 * 1024 * 1024))
-        || !within(pids, i64::from(extra.pids) * n, 4096)
-    {
-        return Err(ApiError::new(
-            ErrorCode::QuotaExceeded,
-            "installation resource or live-sandbox quota exceeded",
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn root_envelope(
     profile: &RuntimeProfile,
     request: &CreateSandbox,
@@ -135,6 +110,31 @@ pub(super) fn pending_sandbox(
 }
 
 impl Store {
+    /// Return bounded successful operation timings for the global console.
+    /// Exclude internal readiness probes. Durations end at the committed result.
+    pub async fn startup_samples(&self) -> Result<Vec<(String, String, u64)>, ApiError> {
+        let rows: Vec<(String,String,String)> = sqlx::query_as(
+            "SELECT b.payload,o.kind,o.payload FROM sandboxes b
+             JOIN operations o ON o.id=b.create_operation
+             JOIN sandbox_scopes s ON s.sandbox_id=b.id
+             WHERE o.state='succeeded' AND o.kind IN ('create','snapshot_restore')
+             AND NOT EXISTS (SELECT 1 FROM operations p WHERE p.resource_id=s.root_id AND p.kind='network_profile_probe')
+             ORDER BY json_extract(o.payload,'$.finished_at') DESC,b.id LIMIT 512"
+        ).fetch_all(&self.pool).await.map_err(db)?;
+        let mut samples = Vec::with_capacity(rows.len());
+        for (record, kind, payload) in rows {
+            let sandbox: Sandbox = decode(&record)?;
+            let operation: Operation = decode(&payload)?;
+            if let Some(end) = operation.finished_at
+                && operation.resource_id == sandbox.id
+                && let Ok(ms) = (end - operation.created_at).num_milliseconds().try_into()
+            {
+                samples.push((sandbox.profile, kind, ms));
+            }
+        }
+        Ok(samples)
+    }
+
     pub async fn sandbox(&self, id: Uuid) -> Result<StoredSandbox, ApiError> {
         let row = sqlx::query("SELECT * FROM sandboxes WHERE id=$1")
             .bind(id.to_string())
@@ -531,6 +531,51 @@ impl Store {
         .await
         .map_err(db)?;
         Ok(operation)
+    }
+
+    /// Reads the indexed operation ledger without taking its write lock.
+    /// A positive result is a hint; completion still validates the observation
+    /// and reads the live operations again inside the write transaction.
+    pub async fn pending_lifecycle_operations(
+        &self,
+        id: Uuid,
+    ) -> Result<PendingLifecycleOperations, ApiError> {
+        Ok(self.pending_lifecycle_with_warm_slot(id).await?.0)
+    }
+
+    /// Include the private standby marker in the same indexed read so a
+    /// normal running sandbox never needs a pool heartbeat write.
+    pub async fn pending_lifecycle_with_warm_slot(
+        &self,
+        id: Uuid,
+    ) -> Result<(PendingLifecycleOperations, bool), ApiError> {
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        #[cfg(feature = "postgres")]
+        if let MetadataBackend::PostgresWorker(observer) = &self.backend {
+            observer.verify_owner_on(&mut conn).await?;
+        }
+        let kinds = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT kind FROM operations WHERE resource_id=$1
+             AND kind IN ('create','pause','resume') AND state IN ('pending','running')
+             UNION ALL SELECT 'standby' FROM sandbox_pool_slots
+             WHERE sandbox_id=$1 AND claimed_at IS NULL",
+        )
+        .bind(id.to_string())
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db)?;
+        let mut pending = PendingLifecycleOperations::default();
+        let mut standby = false;
+        for kind in kinds {
+            match kind.as_str() {
+                "create" => pending.create = true,
+                "pause" => pending.pause = true,
+                "resume" => pending.resume = true,
+                "standby" => standby = true,
+                _ => return Err(internal()),
+            }
+        }
+        Ok((pending, standby))
     }
 
     pub async fn finish_operations(

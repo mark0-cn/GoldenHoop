@@ -1,0 +1,75 @@
+# 给一项任务单独开一个子沙箱
+
+[English](isolated-sessions.md) · [接入已有服务](clients.zh-CN.md) · [运行环境对照表](runtime-capabilities.zh-CN.md#capabilities)
+
+想试另一种方案，又不想让它改动主任务的文件，可以创建一个子沙箱。它有独立的工作目录、进程和临时文件。父任务结束后，可以连同下面的子任务一起释放。只需要让几段代码各自保留变量时，也可以选择[代码上下文](code-languages.zh-CN.md)。
+
+<a name="public-surface"></a>
+
+## 开始前准备什么？
+
+在装有 v0.1.0-beta.3 命令行工具和 `jq` 的电脑上打开 Bash，按[接入步骤](clients.zh-CN.md)设置服务地址和令牌。
+
+- **权限**。创建和列出子沙箱都需要访问范围覆盖整个实例的密钥，仅能访问父沙箱的密钥不能执行这两项操作。本例要创建、查询、执行命令和删除沙箱，请准备有 `read`、`write`、`execute` 权限的密钥。
+- **运行环境**。运行 `goldenhoop profiles`，找到状态是 `available` 且支持 `isolated_sessions` 的本机 Docker 环境。下面用 `local-gvisor` 演示。请管理员提供服务器已有、包含 `/bin/echo` 的镜像名称或 ID。
+
+<a name="allocation-and-inheritance"></a>
+
+## 1. 先给子任务留出资源
+
+在同一个终端中逐段运行。下面创建一个 10 分钟有效的测试沙箱，给它自己分配 1 核 CPU、1 GiB 内存和 256 个任务名额，再给子任务留出相同的资源。
+
+```bash
+set -o pipefail
+read -rp 'Image: ' image
+parent=$(goldenhoop create --profile local-gvisor --image "$image" --ttl 600 \
+  --cpu-millis 1000 --memory-bytes 1073741824 --pids 256 \
+  --child-cpu-millis 1000 --child-memory-bytes 1073741824 --child-pids 256 \
+  | jq -er '.sandbox | select(.state == "running") | .id')
+goldenhoop scope "$parent"
+```
+
+检查 `child_budget` 里的预留量。这个例子从一开始就占用 2 核、2 GiB、512 个任务名额。之后创建子沙箱，会从已预留的资源里分配。父子沙箱则各占一个沙箱名额。
+
+## 2. 创建子沙箱并运行命令
+
+```bash
+child=$(goldenhoop isolated-create "$parent" --ttl 300 --feature-limit commands,files \
+  | jq -er '.sandbox | select(.state == "running") | .id')
+goldenhoop isolated-list "$parent"
+goldenhoop scope "$child"
+goldenhoop exec "$child" -- /bin/echo ready
+```
+
+检查子沙箱的 `parent_id` 是否等于父沙箱 ID，`depth` 是否为 1。最后应看到 `ready`，且命令退出码为 0。
+
+子任务沿用父级的运行环境，默认使用相同的镜像。这里的 `--feature-limit commands,files` 只允许调用命令和文件功能。需要把文件交给子任务时，请显式传入。子任务不会自动继承父级工作区中的文件或平台凭据。
+
+<a name="lifetime-and-recovery"></a>
+
+## 3. 释放测试沙箱
+
+如果只想结束子任务，执行 `goldenhoop delete "$child"` 即可。以下示例会删除刚才创建的父沙箱，系统会一起结束它下面的子任务。需要保留的文件请先[保存到沙箱外](artifacts.zh-CN.md)。
+
+```bash
+goldenhoop delete "$parent"
+goldenhoop get "$child" | jq '{id, state, cleanup}'
+goldenhoop get "$parent" | jq '{id, state, cleanup}'
+```
+
+两条记录都显示 `state: terminated` 和 `cleanup: complete` 时，才说明两边的资源都已释放。即使创建子沙箱或执行命令失败，也请删除本次测试用的父沙箱。
+
+暂停父任务会暂停下面的任务。先前单独暂停的子任务需要单独恢复。暂停期间有效期照常计算，子沙箱最迟在父沙箱到期时结束。
+
+<a name="required-evidence"></a>
+
+## 创建失败或断线怎么办？
+
+| 现象 | 先检查 |
+| --- | --- |
+| 返回 `403` | 密钥是否覆盖整个实例，父级是否允许创建子沙箱，申请的功能是否超出了父级允许的范围。 |
+| 返回 `quota_exceeded` | 运行 `goldenhoop scope "$parent"`，对比 `child_budget` 与 `allocated_to_children`。父级未预留资源或剩余数量不足时无法创建。 |
+| 看不到 `isolated_sessions` | 后台服务需要实际启动两个沙箱，通过独立工作区、进程、网络和资源释放检查后，才会提供这项能力。请管理员查看服务日志。 |
+| 创建时断开连接 | 先用 `isolated-list` 和原操作 ID 查进度。需要重发时，保留相同参数并用 `--idempotency-key` 指定原请求键。 |
+
+v0.1.0-beta.3 每个实例上限为 16 个沙箱、16 核 CPU、32 GiB 内存和 4096 个任务名额。系统还没确认资源已释放的沙箱仍占用名额。根沙箱深度为 0，最多到深度 4。每个父沙箱在整个生命周期内最多创建 64 个直属子沙箱，已删除的也计入这 64 个。

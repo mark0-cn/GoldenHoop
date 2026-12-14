@@ -1,10 +1,10 @@
 name: Acceptance
 run-name: >-
-  ${{ github.event_name == 'schedule' && 'Weekly regression' || format('Acceptance: {0}', inputs.suite) }}
+  ${{ github.event_name == 'schedule' && 'Daily regression' || format('Acceptance: {0}', inputs.suite) }}
 on:
   schedule:
-    # Monday 02:19 in UTC+8, away from the busiest minute of the hour.
-    - cron: '19 18 * * 0'
+    # Daily at 02:19 UTC+8, away from the busiest minute of the hour.
+    - cron: '19 18 * * *'
   workflow_call:
     inputs:
       suite:
@@ -26,6 +26,9 @@ concurrency:
 jobs:
   plan:
     name: Select cases
+    permissions:
+      contents: read
+      actions: read
     if: >-
       github.event_name != 'workflow_dispatch' ||
       (github.repository == 'mark0-cn/GoldenHoop' && github.actor == 'github-actions[bot]' &&
@@ -46,14 +49,63 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Read scheduling estimates and summarize full audit trends
+        if: github.event_name == 'schedule' || inputs.suite != 'pr' || contains(inputs.cases, ',')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_TIMINGS: ${{ runner.temp }}/ci-duration-estimates.json
+        run: python3 -B scripts/ci_timing.py
       - name: Build the test matrix
         id: plan
         shell: bash
         env:
-          PROFILE: ${{ github.event_name == 'schedule' && 'weekly' || inputs.suite }}
+          CI_TIMINGS: ${{ runner.temp }}/ci-duration-estimates.json
+          PROFILE: ${{ github.event_name == 'schedule' && 'audit' || inputs.suite }}
           CASES: ${{ inputs.cases || '[]' }}
           SOFTWARE: ${{ inputs.software || 'all' }}
         run: python3 -B scripts/ci_plan.py matrix "$PROFILE" --cases "$CASES" --software "$SOFTWARE"
+      - uses: ./.github/actions/setup-helm
+        if: steps.plan.outputs.profile != 'pr' || contains(steps.plan.outputs.checks, '"host-release"')
+      - name: Validate the chart and rendered resources
+        if: steps.plan.outputs.profile != 'pr' || contains(steps.plan.outputs.checks, '"host-release"')
+        run: |
+          python3 -m pip install --user --break-system-packages PyYAML==6.0.3
+          python3 -B tests/helm_contract.py
+      - name: Check installer Python before building release packages
+        if: steps.plan.outputs.profile == 'audit' || steps.plan.outputs.profile == 'release'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -IB packaging/installer/cluster_bootstrap.py --help >/dev/null
+          python3 -IB tests/installer_bootstrap_contract.py --help >/dev/null
+          python3 -IB tests/installer_multinode_vm.py --help >/dev/null
+          python3 -B tests/installer_public_host_upgrade.py --help >/dev/null
+          python3 -B tests/installer_public_kube_upgrade.py --help >/dev/null
+          python3 -B tests/test_installer_public_kube_upgrade.py
+          python3 -B tests/test_installer_download.py
+          python3 -B tests/test_interactive_install.py K3sReadiness InstallerAssembly PackageProvisioning \
+            InstallerEntry.test_offline_mcp_template_before_install_does_not_default_live_operations
+          sudo -n /usr/bin/python3 -IB tests/test_installer_managed_data.py
+          sudo -n /usr/bin/python3 -EBs tests/test_installer_ci_parent.py
+          sudo -n /usr/bin/python3 -EBs tests/test_interactive_install.py \
+            InstallerEntry.test_deployment_file_roundtrip_requires_the_same_version_and_fixed_fields \
+            InstallerEntry.test_recovery_home_identifies_a_partial_cluster_and_rejects_changed_ownership
+          python3 -B tests/test_installer_multinode.py
+          archive=$(mktemp "$RUNNER_TEMP/ruff.XXXXXXXX")
+          lint=$(mktemp "$RUNNER_TEMP/ruff-run.XXXXXXXX")
+          trap 'rm -f -- "$archive" "$lint"' EXIT
+          curl --fail --silent --show-error --location --retry 3 --max-time 30 \
+            https://github.com/astral-sh/ruff/releases/download/0.17.0/ruff-x86_64-unknown-linux-gnu.tar.gz -o "$archive"
+          printf '%s  %s\n' c94fc1dc71f054d06d9f1149442dcb471516aa2b7d4b7e8124e05d082d4c91d3 "$archive" | sha256sum --check
+          tar -xOzf "$archive" ruff-x86_64-unknown-linux-gnu/ruff > "$lint"
+          chmod +x "$lint"
+          "$lint" check --isolated --no-cache --select F821,F823 packaging/installer \
+            tests/installer_bootstrap_contract.py tests/test_installer_download.py tests/release_installer.py tests/release_distribution.py \
+            tests/installer_external_recovery_contract.py tests/installer_external_recovery_fixture.py \
+            tests/installer_upgrade_inputs.py tests/installer_public_host_upgrade.py tests/installer_public_kube_upgrade.py \
+            tests/installer_multinode_contract.py tests/installer_multinode_vm.py tests/installer_multinode_vm_guest.py \
+            tests/installer_dependency_release.py tests/m6_release.py tests/m6_stage_report.py \
+            scripts/prepare_installer_offline.py scripts/ci_download_receipts.py
 
 
   checks:
@@ -237,20 +289,27 @@ jobs:
     steps: *gvisor-steps
 
   maven_seed:
-    name: Prepare shared Maven dependencies
+    name: Prepare shared Maven dependencies and agent
     needs: plan
     if: needs.plan.outputs.languages != '[]'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     outputs:
       artifact-id: ${{ steps.seed.outputs.artifact-id }}
       sha256: ${{ steps.seed.outputs.sha256 }}
+      agent-id: ${{ steps.agent.outputs.artifact-id }}
+      agent-sha256: ${{ steps.agent.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/ci-maven-seed
         id: seed
+      - uses: ./.github/actions/ci-shared-binaries
+        id: agent
+        with:
+          mode: build
+          family: languages
 
   languages:
     name: ${{ matrix.id }}
@@ -276,6 +335,8 @@ jobs:
           options: ${{ toJSON(matrix.options || fromJSON('{}')) }}
           maven-seed-id: ${{ needs.maven_seed.outputs.artifact-id }}
           maven-seed-sha256: ${{ needs.maven_seed.outputs.sha256 }}
+          agent-id: ${{ needs.maven_seed.outputs.agent-id }}
+          agent-sha256: ${{ needs.maven_seed.outputs.agent-sha256 }}
       - uses: ./.github/actions/ci-verdict
         if: ${{ !cancelled() && needs.plan.outputs.profile != 'pr' }}
         with:
@@ -314,7 +375,7 @@ jobs:
       actions: read
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 12
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.guest) }}
     env:
@@ -328,6 +389,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/ci-guest
         with:
+          recipe: ${{ matrix.action }}
+          variant: ${{ matrix.variant }}
           case: ${{ matrix.case }}
           artifact-id: ${{ needs.guest_assets.outputs.artifact-id }}
       - uses: ./.github/actions/ci-verdict
@@ -404,15 +467,107 @@ jobs:
           result: ${{ job.status }}
           profile: ${{ needs.plan.outputs.profile }}
 
+  offline_dependency_packs:
+    name: Prepare offline dependency pack / ${{ matrix.mode }} / ${{ matrix.ubuntu }}
+    needs: plan
+    if: needs.plan.outputs.profile == 'audit' || needs.plan.outputs.profile == 'release'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: docker
+            ubuntu: '22.04'
+          - mode: docker
+            ubuntu: '24.04'
+          - mode: k3s
+            ubuntu: '22.04'
+          - mode: both
+            ubuntu: '22.04'
+          - mode: k3s
+            ubuntu: '24.04'
+          - mode: both
+            ubuntu: '24.04'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the authenticated package and cloud image inputs
+        shell: bash
+        env:
+          GH_TEST_RUNNER: ${{ runner.environment }}
+          TEST_UBUNTU: ${{ matrix.ubuntu }}
+          TEST_MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          output=$(mktemp -d "$RUNNER_TEMP/gh-dependency-pack.XXXXXXXX")
+          printf 'GH_DEPENDENCY_OUTPUT=%s\n' "$output" >> "$GITHUB_ENV"
+          bash scripts/ci_ubuntu_packages.sh ubuntu-keyring libguestfs-tools skopeo
+          sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" RUNNER_TEMP="$RUNNER_TEMP" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
+            bash tests/installer_offline_vm_ci.sh prepare "$TEST_UBUNTU" "$TEST_MODE" "$output"
+          sudo -n chown "$(id -u):$(id -g)" "$output"/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: pack
+        with:
+          name: goldenhoop-offline-deps-${{ matrix.mode }}-${{ matrix.ubuntu }}
+          path: ${{ env.GH_DEPENDENCY_OUTPUT }}/*.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+      - name: Bind the dependency catalog to the uploaded bytes
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.pack.outputs.artifact-id }}
+          ARTIFACT_SHA: ${{ steps.pack.outputs.artifact-digest }}
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import re
+          out = Path(os.environ["GH_DEPENDENCY_OUTPUT"]) / "offline-deps-catalog.json"
+          item = json.loads(out.read_bytes())
+          item["artifact_id"] = int(os.environ["ARTIFACT_ID"])
+          item["artifact_sha256"] = os.environ["ARTIFACT_SHA"].removeprefix("sha256:")
+          assert item["artifact_id"] > 0 and re.fullmatch("[a-f0-9]{64}", item["artifact_sha256"])
+          out.write_text(json.dumps(item, sort_keys=True) + "\n")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: goldenhoop-offline-deps-${{ matrix.mode }}-${{ matrix.ubuntu }}-catalog
+          path: ${{ env.GH_DEPENDENCY_OUTPUT }}/offline-deps-catalog.json
+          if-no-files-found: error
+          overwrite: true
+      - name: Remove the temporary dependency inputs
+        if: always() && env.GH_DEPENDENCY_OUTPUT != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          output=$(realpath -- "$GH_DEPENDENCY_OUTPUT")
+          [[ "$output" == "$(realpath -- "$RUNNER_TEMP")"/gh-dependency-pack.???????? && ! -L "$GH_DEPENDENCY_OUTPUT" ]]
+          rm -rf -- "$output"
+          test ! -e "$output"
+
   evidence:
     name: Verify selected checks and acceptance reports
     permissions:
       contents: read
       actions: read
-    needs: [plan, checks, network_build, network, gvisor_build, gvisor, installed_gvisor, maven_seed, languages, guest_assets, guest, package, installed]
+    needs: [plan, checks, network_build, network, gvisor_build, gvisor, installed_gvisor, maven_seed, languages, guest_assets, guest, package, installed, offline_dependency_packs]
     if: ${{ always() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 28
+    timeout-minutes: 90
+    outputs:
+      preliminary: ${{ steps.preliminary.outputs.artifact-id }}
+      bootstrap_local: ${{ steps.bootstrap_local.outputs.artifact-id }}
+      bootstrap_cluster: ${{ steps.bootstrap_cluster.outputs.artifact-id }}
+      bootstrap_offline: ${{ steps.bootstrap_offline.outputs.artifact-id }}
     env:
       CI_PROFILE: ${{ needs.plan.outputs.profile }}
       CI_CASES: ${{ inputs.cases || '[]' }}
@@ -429,6 +584,18 @@ jobs:
           scratch=$(mktemp -d "$RUNNER_TEMP/gh-ci-evidence.XXXXXXXX")
           printf 'path=%s\n' "$scratch" >> "$GITHUB_OUTPUT"
           printf 'CI_EVIDENCE_DIR=%s\n' "$scratch" >> "$GITHUB_ENV"
+      - name: Preflight the combined installation before downloading the packages
+        id: installer_parents
+        if: >-
+          (env.CI_PROFILE == 'release' || env.CI_PROFILE == 'audit') &&
+          needs.checks.result == 'success' && needs.package.result == 'success' &&
+          needs.gvisor_build.result == 'success' &&
+          !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+        env:
+          GH_TEST_RUNNER: ${{ runner.environment }}
+        run: |
+          sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
+            /usr/bin/python3 -IB tests/installer_ci_parent.py
       - name: Identify jobs that actually ran in each attempt
         if: (env.CI_PROFILE == 'audit' || env.CI_PROFILE == 'weekly') && github.run_attempt > 1
         env:
@@ -452,12 +619,137 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_ARTIFACT_IDS: ${{ steps.index.outputs.artifact-ids }}
         run: python3 -B scripts/ci_download_receipts.py
+      # A matched artifact pattern can download successfully even when a failed
+      # producer never uploaded its package. Verify the case verdicts below in
+      # that situation; don't report the missing archive as a cold-install error.
+      - uses: ./.github/actions/setup-runsc
+        id: installer_runtime
+        if: >-
+          steps.installer_parents.outcome == 'success' &&
+          (steps.recovered.outcome == 'success' || steps.receipts.outcome == 'success')
+        with:
+          register-docker: 'true'
+      - name: Bind the installer to the immutable dependency artifacts
+        if: steps.installer_runtime.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 -B -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
+          python3 -B tests/installer_dependency_release.py "$version" "$CI_EVIDENCE_DIR/dependencies-index.json" --prepare
+      - uses: ./.github/actions/setup-rust
+        if: steps.installer_runtime.outcome == 'success'
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Assemble exact installer assets and cold install without a network route
+        id: installer
+        if: steps.installer_runtime.outcome == 'success'
+        env:
+          GH_TEST_RUNNER: ${{ runner.environment }}
+        run: |
+          sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
+            /usr/bin/python3 -IB tests/installer_ci_parent.py --check
+          python3 -B tests/release_installer.py build "$CI_EVIDENCE_DIR/receipts"
+      - uses: ./.github/actions/ci-shared-binaries
+        if: steps.installer.outcome == 'success'
+        with:
+          mode: restore
+          family: gvisor
+          artifact-id: ${{ needs.gvisor_build.outputs.artifact-id }}
+          sha256: ${{ needs.gvisor_build.outputs.sha256 }}
+          source-tools: ${{ needs.plan.outputs.gvisor != '[]' }}
+      - uses: ./.github/actions/ci-cluster
+        if: steps.installer.outcome == 'success'
+        with:
+          variant: kubernetes-gvisor-stage
+          params: '{"installation_bundle":true,"combined_installer":true}'
+          options: '{"cases":"lifecycle"}'
+      - name: Verify local service survived the cluster workload and collect its evidence
+        if: steps.installer.outcome == 'success'
+        run: python3 -B tests/release_installer.py finish "$CI_EVIDENCE_DIR/receipts"
+      - name: Collect the owned combined test service
+        if: always() && steps.installer.outcome == 'success'
+        run: |
+          set -euo pipefail
+          if [[ -f "$CI_EVIDENCE_DIR/installer-local.intent" ]] &&
+            sudo -n test -f /var/lib/goldenhoop-installer/docker/receipt; then
+            sudo -n bash -ec 'cd /var/lib/goldenhoop-installer/docker
+              jq -e ".kind == \"goldenhoop-managed-docker\"" receipt >/dev/null
+              docker compose -p goldenhoop-managed --env-file .env -f compose.yaml down --volumes'
+            test -z "$(docker ps -aq --filter label=com.docker.compose.project=goldenhoop-managed)"
+            test -z "$(docker volume ls -q --filter label=com.docker.compose.project=goldenhoop-managed)"
+          fi
       - name: Require every selected case and verify the scoped reports
         id: verify
+        if: ${{ !cancelled() && steps.directory.outcome == 'success' && (env.CI_PROFILE == 'pr' || steps.index.outcome == 'success') }}
         env:
           CI_DOWNLOAD_RESULT: ${{ steps.index.outputs.artifact-ids != '' && steps.recovered.outcome || steps.receipts.outcome }}
           CI_JOB_RESULTS: ${{ toJSON(needs) }}
         run: python3 -B scripts/ci_evidence.py verify
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.verify.outcome == 'success' && (env.CI_PROFILE == 'release' || env.CI_PROFILE == 'audit')
+        with:
+          name: goldenhoop-installers-candidate
+          path: ${{ steps.directory.outputs.path }}/receipts/goldenhoop-installers-candidate/*
+          compression-level: 0
+          if-no-files-found: error
+      - name: Prepare the same checked inputs for the online installer jobs
+        if: steps.verify.outcome == 'success' && steps.installer.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          r="$CI_EVIDENCE_DIR/receipts"
+          mkdir "$CI_EVIDENCE_DIR/bootstrap-local" "$CI_EVIDENCE_DIR/bootstrap-cluster"
+          for target in local cluster; do
+            install -m 0644 "$r/goldenhoop-installers-candidate/goldenhoop-install.sh" \
+              "$r/goldenhoop-distribution-candidate/GOLDENHOOP-DISTRIBUTION.json" \
+              "$r/goldenhoop-distribution-candidate/goldenhoop-agent-linux-amd64.tar.gz" "$CI_EVIDENCE_DIR/bootstrap-$target/"
+          done
+          install -m 0644 "$r/goldenhoop-distribution-candidate/"{goldenhoop-compose.yaml,goldenhoop-docker.sh,goldenhoop-server-linux-amd64.tar.gz} \
+            "$CI_EVIDENCE_DIR/bootstrap-local/"
+          version=$(jq -er .version "$r/goldenhoop-distribution-candidate/GOLDENHOOP-DISTRIBUTION.json")
+          install -m 0644 "$r/goldenhoop-installers-candidate/"*.oci.tar \
+            "$r/goldenhoop-distribution-candidate/goldenhoop-$version.tgz" \
+            "$r/goldenhoop-kubernetes-linux-amd64-candidate/goldenhoop-kubernetes-linux-amd64.tar.gz" \
+            "$CI_EVIDENCE_DIR/bootstrap-cluster/"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: bootstrap_local
+        if: steps.verify.outcome == 'success' && steps.installer.outcome == 'success'
+        with:
+          name: installer-bootstrap-local-${{ github.run_attempt }}
+          path: ${{ steps.directory.outputs.path }}/bootstrap-local/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: bootstrap_cluster
+        if: steps.verify.outcome == 'success' && steps.installer.outcome == 'success'
+        with:
+          name: installer-bootstrap-cluster-${{ github.run_attempt }}
+          path: ${{ steps.directory.outputs.path }}/bootstrap-cluster/*
+          compression-level: 0
+          if-no-files-found: error
+      - name: Stage the release inputs for the cold VM
+        if: steps.verify.outcome == 'success' && steps.installer.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          producer="$CI_EVIDENCE_DIR/receipts/goldenhoop-installers-candidate"
+          target="$CI_EVIDENCE_DIR/bootstrap-offline"
+          mkdir "$target"
+          archives=("$producer"/goldenhoop-offline-linux-amd64-*.tar.gz)
+          [[ "${#archives[@]}" == 1 && -f "${archives[0]}" ]]
+          install -m 0644 "$producer/goldenhoop-install.sh" "$target/goldenhoop-install.sh"
+          install -m 0644 "$CI_EVIDENCE_DIR/dependencies-index.json" "$target/dependencies-index.json"
+          ln "${archives[0]}" "$target/release.tar.gz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: bootstrap_offline
+        if: steps.verify.outcome == 'success' && steps.installer.outcome == 'success'
+        with:
+          name: installer-bootstrap-offline-${{ github.run_attempt }}
+          path: ${{ steps.directory.outputs.path }}/bootstrap-offline/*
+          compression-level: 0
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && steps.verify.outcome != 'skipped' && env.CI_PROFILE != 'pr'
         with:
@@ -472,8 +764,9 @@ jobs:
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && steps.verify.outcome != 'skipped' && (env.CI_PROFILE == 'audit' || env.CI_PROFILE == 'release')
+        id: preliminary
         with:
-          name: release-acceptance-report
+          name: release-preflight-${{ github.run_attempt }}
           path: ${{ steps.directory.outputs.path }}/reports/release-acceptance-report.json
           if-no-files-found: error
       - name: Remove the temporary evidence directory
@@ -485,3 +778,256 @@ jobs:
           [[ "$scratch" == "$(realpath -- "$RUNNER_TEMP")"/gh-ci-evidence.???????? && ! -L "$CI_EVIDENCE_DIR" ]]
           rm -rf -- "$scratch"
           test ! -e "$scratch"
+
+  installer_bootstrap:
+    name: Online installer / ${{ matrix.case }} / ${{ matrix.os }}
+    needs: [plan, evidence]
+    if: needs.plan.outputs.profile == 'audit' || needs.plan.outputs.profile == 'release'
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: docker
+            os: ubuntu-22.04
+          - case: docker
+            os: ubuntu-24.04
+          - case: cluster
+            os: ubuntu-22.04
+          - case: cluster
+            os: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.case == 'cluster' && 85 || 60 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - uses: ./.github/actions/setup-helm
+        if: matrix.case == 'cluster'
+      - name: Prepare the chart failover drill on the isolated K3s runner
+        if: matrix.case == 'cluster'
+        run: |
+          bash scripts/ci_ubuntu_packages.sh python3-yaml openssl
+          docker version
+      - name: Restore the checked installation files by producer ID
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ matrix.case == 'docker' && needs.evidence.outputs.bootstrap_local || needs.evidence.outputs.bootstrap_cluster }}
+        run: |
+          set -euo pipefail
+          input=$(mktemp -d "$RUNNER_TEMP/gh-installer-assets.XXXXXXXX")
+          printf 'GH_INSTALLER_INPUT=%s\n' "$input" >> "$GITHUB_ENV"
+          python3 -B scripts/ci_download_receipts.py --fixture "$ARTIFACT_ID" "$input"
+      - name: Install on the disposable VM, test a sandbox and confirm cleanup
+        shell: bash
+        env:
+          GH_TEST_RUNNER: ${{ runner.environment }}
+          BOOTSTRAP_CASE: ${{ matrix.case }}
+        run: |
+          set -euo pipefail
+          sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_SHA="$GITHUB_SHA" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
+            GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            GH_ACCEPTANCE_METRICS="$RUNNER_TEMP/performance-helm.json" \
+            /usr/bin/python3 -IB tests/installer_bootstrap_contract.py "$BOOTSTRAP_CASE" \
+            "$GH_INSTALLER_INPUT" "$RUNNER_TEMP/installer-bootstrap.json"
+      - name: Report online installation failure
+        if: failure()
+        run: python3 -B scripts/ci_failure_summary.py "$RUNNER_TEMP/installer-bootstrap.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: installer-bootstrap-${{ matrix.case }}-${{ matrix.os }}-receipt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/installer-bootstrap.json
+          if-no-files-found: error
+      - name: Retain verified failover and recovery timings
+        if: success() && matrix.case == 'cluster'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: performance-helm-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/performance-helm.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Remove the temporary installer inputs
+        if: always() && env.GH_INSTALLER_INPUT != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          input=$(realpath -- "$GH_INSTALLER_INPUT")
+          [[ "$input" == "$(realpath -- "$RUNNER_TEMP")"/gh-installer-assets.???????? && ! -L "$GH_INSTALLER_INPUT" ]]
+          rm -rf -- "$input"
+          test ! -e "$input"
+
+  installer_bootstrap_offline:
+    name: Offline installer / ${{ matrix.mode }} / ${{ matrix.ubuntu }}
+    # Both VM matrices consume evidence's immutable inputs independently.
+    needs: [plan, evidence]
+    if: needs.plan.outputs.profile == 'audit' || needs.plan.outputs.profile == 'release'
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: docker
+            ubuntu: '22.04'
+          - mode: docker
+            ubuntu: '24.04'
+          - mode: k3s
+            ubuntu: '22.04'
+          - mode: both
+            ubuntu: '22.04'
+          - mode: k3s
+            ubuntu: '24.04'
+          - mode: both
+            ubuntu: '24.04'
+          - mode: multinode
+            ubuntu: '24.04'
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.mode == 'multinode' && 110 || 85 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install VM fixture tools on the disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          bash scripts/ci_ubuntu_packages.sh \
+            ubuntu-keyring qemu-system-x86 qemu-utils ovmf cloud-image-utils genisoimage libguestfs-tools skopeo
+      - name: Load the checked installer files by producer ID
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.evidence.outputs.bootstrap_offline }}
+          TEST_UBUNTU: ${{ matrix.ubuntu }}
+          TEST_MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          input=$(mktemp -d "$RUNNER_TEMP/gh-offline-input.XXXXXXXX")
+          printf 'GH_OFFLINE_INPUT=%s\n' "$input" >> "$GITHUB_ENV"
+          python3 -B scripts/ci_download_receipts.py --fixture "$ARTIFACT_ID" "$input"
+          pack_mode=$TEST_MODE
+          if [[ $TEST_MODE == multinode ]]; then pack_mode=k3s; fi
+          version=$(python3 -B -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
+          name="goldenhoop-deps-ubuntu-$TEST_UBUNTU-amd64-$pack_mode-$version.tar.gz"
+          selected=$(jq -er --arg name "$name" '.[$name].artifact_id | numbers' "$input/dependencies-index.json")
+          mkdir "$input/pack"
+          python3 -B scripts/ci_download_receipts.py --fixture "$selected" "$input/pack"
+          if [[ $TEST_MODE == multinode ]]; then
+            digest=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" \
+              --jq '.digest | select(startswith("sha256:")) | ltrimstr("sha256:")')
+            [[ $digest =~ ^[0-9a-f]{64}$ ]]
+            printf 'GH_MULTINODE_ASSETS_ARTIFACT=%s\nGH_MULTINODE_PACK_ARTIFACT=%s\nGH_MULTINODE_ASSETS_ZIP_SHA256=%s\n' \
+              "$ARTIFACT_ID" "$selected" "$digest" >> "$GITHUB_ENV"
+          fi
+      - name: Build the exact dependency bundle and validate the disconnected guest
+        if: matrix.mode != 'multinode'
+        shell: bash
+        env:
+          GH_TEST_RUNNER: ${{ runner.environment }}
+          TEST_UBUNTU: ${{ matrix.ubuntu }}
+          TEST_MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
+            GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            bash tests/installer_offline_vm_ci.sh test "$TEST_UBUNTU" "$TEST_MODE" "$GH_OFFLINE_INPUT" \
+              "$RUNNER_TEMP/offline-vm.json" "$GH_OFFLINE_INPUT/pack"
+      - name: Exercise the installer on two private K3s guests and reclaim the fixture
+        if: matrix.mode == 'multinode'
+        shell: bash
+        env:
+          GH_TEST_RUNNER: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_TEMP="$RUNNER_TEMP" GH_TEST_RUNNER="$GH_TEST_RUNNER" \
+            GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            GH_MULTINODE_ASSETS_ARTIFACT="$GH_MULTINODE_ASSETS_ARTIFACT" \
+            GH_MULTINODE_PACK_ARTIFACT="$GH_MULTINODE_PACK_ARTIFACT" \
+            GH_MULTINODE_ASSETS_ZIP_SHA256="$GH_MULTINODE_ASSETS_ZIP_SHA256" \
+            GH_ACCEPTANCE_METRICS="$RUNNER_TEMP/performance-multinode.json" \
+            bash tests/installer_offline_vm_ci.sh test-multinode 24.04 k3s "$GH_OFFLINE_INPUT" \
+              "$RUNNER_TEMP/offline-vm.json" "$GH_OFFLINE_INPUT/pack"
+      - name: Finalize offline evidence access
+        if: always()
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/offline-vm.*)
+          if (( ${#files[@]} )); then sudo -n chown "$(id -u):$(id -g)" "${files[@]}"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && matrix.mode != 'multinode'
+        with:
+          name: installer-offline-${{ matrix.mode }}-${{ matrix.ubuntu }}-receipt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/offline-vm.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && matrix.mode == 'multinode'
+        with:
+          name: installer-offline-multinode-24.04-receipt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/offline-vm.json
+            ${{ runner.temp }}/offline-vm.seed.json
+            ${{ runner.temp }}/offline-vm.join.json
+            ${{ runner.temp }}/offline-vm.contract.json
+          if-no-files-found: error
+      - name: Retain verified two-node timings
+        if: success() && matrix.mode == 'multinode'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: performance-multinode-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/performance-multinode.json
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure() && matrix.mode != 'multinode'
+        with:
+          name: installer-offline-${{ matrix.mode }}-${{ matrix.ubuntu }}-console-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/offline-vm.console.txt
+            ${{ runner.temp }}/offline-vm.guest.txt
+          if-no-files-found: warn
+      - name: Report offline installation failure
+        if: failure()
+        run: python3 -B scripts/ci_failure_summary.py "$RUNNER_TEMP"/offline-vm*.json
+      - name: Remove the temporary fixture inputs
+        if: always() && env.GH_OFFLINE_INPUT != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          input=$(realpath -- "$GH_OFFLINE_INPUT")
+          [[ "$input" == "$(realpath -- "$RUNNER_TEMP")"/gh-offline-input.???????? && ! -L "$GH_OFFLINE_INPUT" ]]
+          rm -rf -- "$input"
+          test ! -e "$input"
+
+  installer_report:
+    name: Seal all installer receipts into the release report
+    needs: [plan, evidence, installer_bootstrap, installer_bootstrap_offline]
+    if: needs.plan.outputs.profile == 'audit' || needs.plan.outputs.profile == 'release'
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - *checkout-source
+      - name: Verify exact jobs, attempts, package digests, workload and cleanup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_PROFILE: ${{ needs.plan.outputs.profile }}
+          PREFLIGHT: ${{ needs.evidence.outputs.preliminary }}
+        run: python3 -B scripts/ci_installer_report.py "$PREFLIGHT" "$RUNNER_TEMP/release-acceptance-report.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-acceptance-report
+          path: ${{ runner.temp }}/release-acceptance-report.json
+          if-no-files-found: error
+          overwrite: true

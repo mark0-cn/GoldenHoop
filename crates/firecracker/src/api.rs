@@ -48,6 +48,29 @@ fn failure(dispatch: DispatchState, message: &'static str) -> CallError {
     CallError::new(dispatch, ErrorCode::BackendUnavailable, message)
 }
 
+// Only fixed labels leave this boundary; Hyper errors can contain private data.
+fn transport_failure(
+    dispatch: DispatchState,
+    operation: &'static str,
+    error: &hyper::Error,
+) -> CallError {
+    let kind = if error.is_incomplete_message() {
+        "incomplete_message"
+    } else if error.is_closed() {
+        "closed"
+    } else if error.is_parse() {
+        "parse"
+    } else if error.is_canceled() {
+        "canceled"
+    } else {
+        "other"
+    };
+    let mut result = failure(dispatch, "private VMM response is uncertain");
+    result.error.message =
+        format!("private VMM response is uncertain: operation={operation} transport={kind}");
+    result
+}
+
 pub(crate) async fn authenticated_socket(
     socket: &Path,
     peer: PeerIdentity,
@@ -112,27 +135,33 @@ impl ApiClient {
     }
 
     pub async fn configure_machine(&self, value: &MachineConfiguration) -> Result<(), CallError> {
-        self.mutate(Method::PUT, "/machine-config", value).await
+        self.mutate("configure_machine", Method::PUT, "/machine-config", value)
+            .await
     }
 
     pub async fn configure_boot(&self, value: &BootSource) -> Result<(), CallError> {
-        self.mutate(Method::PUT, "/boot-source", value).await
+        self.mutate("configure_boot", Method::PUT, "/boot-source", value)
+            .await
     }
 
     pub async fn configure_root(&self, value: &RootDrive) -> Result<(), CallError> {
-        self.mutate(Method::PUT, "/drives/rootfs", value).await
+        self.mutate("configure_root", Method::PUT, "/drives/rootfs", value)
+            .await
     }
     pub async fn configure_data(&self, value: &crate::models::DataDrive) -> Result<(), CallError> {
         let endpoint = format!("/drives/{}", value.id());
-        self.mutate(Method::PUT, &endpoint, value).await
+        self.mutate("configure_data", Method::PUT, &endpoint, value)
+            .await
     }
 
     pub async fn configure_vsock(&self, value: &Vsock) -> Result<(), CallError> {
-        self.mutate(Method::PUT, "/vsock", value).await
+        self.mutate("configure_vsock", Method::PUT, "/vsock", value)
+            .await
     }
 
     pub async fn start(&self) -> Result<(), CallError> {
         self.mutate(
+            "start",
             Method::PUT,
             "/actions",
             &serde_json::json!({"action_type":"InstanceStart"}),
@@ -141,12 +170,18 @@ impl ApiClient {
     }
 
     pub async fn pause(&self) -> Result<(), CallError> {
-        self.mutate(Method::PATCH, "/vm", &serde_json::json!({"state":"Paused"}))
-            .await
+        self.mutate(
+            "pause",
+            Method::PATCH,
+            "/vm",
+            &serde_json::json!({"state":"Paused"}),
+        )
+        .await
     }
 
     pub async fn resume(&self) -> Result<(), CallError> {
         self.mutate(
+            "resume",
             Method::PATCH,
             "/vm",
             &serde_json::json!({"state":"Resumed"}),
@@ -155,15 +190,18 @@ impl ApiClient {
     }
 
     pub async fn create_snapshot(&self, value: &SnapshotCreate) -> Result<(), CallError> {
-        self.mutate(Method::PUT, "/snapshot/create", value).await
+        self.mutate("create_snapshot", Method::PUT, "/snapshot/create", value)
+            .await
     }
 
     pub async fn load_snapshot(&self, value: &SnapshotLoad) -> Result<(), CallError> {
-        self.mutate(Method::PUT, "/snapshot/load", value).await
+        self.mutate("load_snapshot", Method::PUT, "/snapshot/load", value)
+            .await
     }
 
     async fn mutate<T: Serialize>(
         &self,
+        operation: &'static str,
         method: Method,
         path: &str,
         value: &T,
@@ -182,12 +220,14 @@ impl ApiClient {
                 "Firecracker API request exceeds limit",
             ));
         }
-        self.exchange(Some((method, path, body))).await.map(|_| ())
+        self.exchange(Some((operation, method, path, body)))
+            .await
+            .map(|_| ())
     }
 
     async fn exchange(
         &self,
-        mutation: Option<(Method, &str, Vec<u8>)>,
+        mutation: Option<(&'static str, Method, &str, Vec<u8>)>,
     ) -> Result<InstanceInfo, CallError> {
         let mut dispatched = false;
         let result = tokio::time::timeout(self.timeout, async {
@@ -216,6 +256,7 @@ impl ApiClient {
                 Vec::new(),
                 StatusCode::OK,
                 identity_dispatch,
+                "identity",
             )
             .await?;
             let info: InstanceInfo = serde_json::from_slice(&bytes)
@@ -229,7 +270,7 @@ impl ApiClient {
                     "VMM instance or version identity mismatch",
                 ));
             }
-            if let Some((method, path, body)) = mutation {
+            if let Some((operation, method, path, body)) = mutation {
                 dispatched = true;
                 send(
                     &mut sender,
@@ -238,6 +279,7 @@ impl ApiClient {
                     body,
                     StatusCode::NO_CONTENT,
                     DispatchState::Uncertain,
+                    operation,
                 )
                 .await?;
             }
@@ -265,6 +307,7 @@ async fn send(
     body: Vec<u8>,
     expected: StatusCode,
     dispatch: DispatchState,
+    operation: &'static str,
 ) -> Result<Vec<u8>, CallError> {
     let request = Request::builder()
         .method(method)
@@ -276,7 +319,7 @@ async fn send(
     let mut response = sender
         .send_request(request)
         .await
-        .map_err(|_| failure(dispatch, "private VMM response is uncertain"))?;
+        .map_err(|error| transport_failure(dispatch, operation, &error))?;
     let status = response.status();
     if response
         .headers()

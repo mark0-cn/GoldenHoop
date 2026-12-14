@@ -1263,12 +1263,21 @@ name = "goldenhoop-cli"
 version = "0.1.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
+ "bytes",
  "chrono",
  "clap",
  "futures-util",
+ "goldenhoop-artifacts",
  "goldenhoop-client",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.10.9",
+ "sqlx",
  "tempfile",
  "tokio",
  "uuid",
@@ -1317,6 +1326,9 @@ dependencies = [
  "goldenhoop-protocol",
  "goldenhoop-runtime",
  "goldenhoop-store",
+ "hyper",
+ "hyper-util",
+ "ipnet",
  "libc",
  "reqwest",
  "serde",
@@ -1326,10 +1338,12 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
  "tower",
  "utoipa",
  "uuid",
+ "webpki-roots 1.0.12",
  "zeroize",
 ]
 
@@ -1375,6 +1389,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+ "utoipa",
  "uuid",
  "x509-parser",
  "zeroize",
@@ -1440,10 +1455,12 @@ dependencies = [
  "goldenhoop-images",
  "goldenhoop-protocol",
  "goldenhoop-runtime",
+ "hex",
  "http-body-util",
  "hyper",
  "hyper-util",
  "libc",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1587,11 +1604,13 @@ name = "goldenhoop-runtime"
 version = "0.1.0-alpha.2"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "goldenhoop-protocol",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tokio",
  "uuid",
 ]
 
@@ -2082,6 +2101,9 @@ name = "ipnet"
 version = "2.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "is_terminal_polyfill"
@@ -3543,6 +3565,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_yaml_ng"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b4db627b98b36d4203a7b458cf3573730f2bb591b28871d916dfa9efabfd41f"
+dependencies = [
+ "indexmap",
+ "itoa",
+ "ryu",
+ "serde",
+ "unsafe-libyaml",
+]
+
+[[package]]
 name = "sha1"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4322,6 +4357,12 @@ dependencies = [
  "crypto-common 0.2.2",
  "ctutils",
 ]
+
+[[package]]
+name = "unsafe-libyaml"
+version = "0.2.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
 
 [[package]]
 name = "untrusted"

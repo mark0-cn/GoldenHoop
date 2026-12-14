@@ -91,6 +91,7 @@ class Contract:
         self.exec("mkdir", "-m", "700", PUBLIC)
         self.root_created = True
         self.pg.start()
+        self.check_service = bool(self.bundle and self.cases == "lifecycle")
         self.load_journal("allocation-journal-v1.sql", "crates/kubernetes/src/allocation-journal-v1.sql")
         self.s3.start(network_node=self.node)
         for basename, value in {
@@ -106,6 +107,18 @@ class Contract:
             self.install_binary(name)
         if self.cases == "lifecycle":
             self.install_binary("goldenhoop")
+        if self.check_service:
+            # The disposable kind image contains kubectl but not python/psql.
+            # Add runner dependencies only to this label-verified fixture node.
+            for packages in (["update"],["install","--no-install-recommends","python3","postgresql-client"]):
+                subprocess.run(["docker","exec","-e","DEBIAN_FRONTEND=noninteractive",self.node,
+                                "apt-get","-qy","-o","Acquire::Retries=2",*packages],
+                               stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,check=True,timeout=180)
+            for filename in ("goldenhoop-cluster.py","goldenhoop-cluster-service.py"):
+                self.install_binary(filename)
+            # kind's systemd may mount /run inside its own mount namespace;
+            # docker cp sees the image root, unlike docker exec and the service.
+            self.private_file("service-test.py",(SOURCE/"tests"/"cluster_installer_gateway.py").read_text(encoding="utf-8"))
         if self.cases == "volumes":
             for basename in ("journal-v1.sql", "leases-v1.sql"):
                 self.load_journal("volume-" + basename, f"crates/kubernetes/src/volume/{basename}")
@@ -151,13 +164,18 @@ class Contract:
             environment["GH_KIND_CSI_MOUNT"] = "1"
         if self.bundle:
             environment["GH_KIND_INSTALLATION_BUNDLE"] = "1"
+            if self.cases == "lifecycle":
+                environment["GH_KIND_GVISOR_WIZARD"] = str(self.bundle.file("bin/goldenhoop-cluster.py"))
+                if getattr(self.args, "installer_menu_driver", None):
+                    environment["GH_KIND_GVISOR_MENU_DRIVER"] = str(self.args.installer_menu_driver)
         command = [str(self.args.test_binary.resolve(strict=True))] if self.args.test_binary else [
             "cargo", "test", "--locked", "-p", "goldenhoop-kubernetes", "--features", "postgres", "--lib", "--",
         ]
         result = subprocess.run(
             [*command, TEST, "--ignored", "--exact", "--nocapture"],
             cwd=SOURCE, env=environment,
-            capture_output=True, encoding="utf-8", timeout=500, check=False,
+            capture_output=True, encoding="utf-8", timeout=(1200 if "GH_KIND_GVISOR_MENU_DRIVER" in environment else 750)
+            if self.check_service else 500, check=False,
         )
         output = self.redact(result.stdout + result.stderr)
         if result.returncode:
@@ -180,6 +198,16 @@ class Contract:
         if self.bundle:
             installation = receipt("installation")
             assert installation["operator_rendered_and_applied"] is True
+            if self.cases == "lifecycle":
+                assert installation["wizard_sha256"] == self.bundle.file_hashes["bin/goldenhoop-cluster.py"]
+                assert installation["combined_menu"] == bool(getattr(self.args, "installer_menu_driver", None))
+                service = receipt("installer-service")
+                assert service["installation_id"] == installation["installation_id"]
+                assert service["namespace_uid"] == installation["namespace_uid"]
+                assert service["daemon_sha256"] == self.binary_digests["goldenhoopd"]
+                assert service["available_profile"] == "kubernetes-gvisor" and service["command_output_exact"]
+                assert service["sandbox_cleanup"] == "complete" and UUID(service["sandbox_id"]).int
+                evidence["installer_service"] = service
             assert installation["applied_objects"] > 0 and re.fullmatch(r"[a-f0-9]{64}", installation["manifest_sha256"])
             assert UUID(installation["namespace_uid"]).int
             evidence["installed_bundle"] = {

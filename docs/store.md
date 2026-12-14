@@ -1,10 +1,12 @@
 # Persistent control state
 
-The SQLite store uses SQLx, WAL journaling, full synchronization and immediate write transactions. A stable installation UUID is initialized atomically and retained across restarts. Schema version 6 adds private network allocation identity, cleanup tokens and append-only revision history to sandbox hierarchy/resource reservations (version 5), code-context/run metadata (version 4), sessions/input controls (version 3) and artifact metadata/generic operation IDs (version 2). Versions 1-5 upgrade transactionally while preserving identities and operations. Unsupported versions are refused. PostgreSQL and cluster migrations remain part of M5.
+[简体中文](store.zh-CN.md)
+
+The SQLite store uses SQLx, WAL journaling, full synchronization and immediate write transactions. A stable installation UUID is initialized atomically and retained across restarts. SQLite and PostgreSQL track separate schema revisions. Supported upgrades preserve installation identities and operations. The stores refuse unsupported versions.
 
 The API commits desired state and idempotent requests before the worker acts. Observations update actual state without overwriting a concurrent desired-state change or extending the original absolute deadline. A terminated state requires confirmed cleanup. Failed resources with unconfirmed cleanup remain charged to the installation quota.
 
-The initial installation limits are 16 live sandboxes, 16 CPU equivalents, 32 GiB memory and 4096 PIDs in total, with at most a one-day TTL and 256 executions per sandbox. Profile limits may be stricter. Image metadata, argv and environment sizes are bounded before storage or execution.
+The initial installation limits are 16 live sandboxes, 16 CPU equivalents, 32 GiB memory and 4096 PIDs in total. [Adjust the budget](operations.md) online using the installation UUID and observed revision. Both stores serialize budget changes with new reservations. The maximum TTL is one day and the execution limit is 256 per sandbox. Profile limits may be stricter. Image metadata, argv and environment sizes are bounded before storage or execution.
 
 The [private network allocation journal](development/network.md#network-ownership-and-recovery) records root-network intent before provider dispatch and binds the installation, sandbox, generation, bridge and endpoint identities. Its provisioning token survives process restart. A retry reconciles the original request. Collection invalidates that token and requires fresh observations of resource absence and fenced provisioning. Late owned residue reopens cleanup and quota charging while preserving terminal operations. The store tests use synthetic provider observations. Actual allocation and policy recovery are covered by the [retained M3 stage](development/verification.md#retained-acceptance-by-milestone).
 

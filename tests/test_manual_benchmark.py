@@ -1,6 +1,7 @@
 """Exercise accounting and the offline agent task without starting a benchmark installation."""
 
 import base64
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -13,6 +14,156 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import manual_benchmark as bench
+import performance_matrix as matrix
+import acceptance_metrics as hardware
+from firecracker_desktop_browser import binary_bytes
+
+
+class PerformanceMatrixTests(unittest.TestCase):
+    def test_firecracker_pool_uses_the_installed_clean_desktop_without_mutating_cold_requests(self):
+        client = matrix.Client("http://127.0.0.1:18080", "private")
+        cold = dict(profile="local-firecracker", image="sha256:" + "a" * 64, resources=matrix.RESOURCES,
+                    ttl_seconds=matrix.TTL_SECONDS, metadata={"purpose": "cold"})
+        original = json.loads(json.dumps(cold))
+        defaults = {"image": "sha256:" + "b" * 64, "ttl_seconds": 1200}
+        pool_id = str(uuid4())
+        with (patch.object(client, "get", return_value=defaults) as get,
+              patch.object(client, "write", return_value={"id": pool_id}) as write,
+              patch.object(client, "wait"), patch.object(client, "sandbox") as sandbox,
+              patch.object(matrix, "command")):
+            sandbox.return_value.__enter__.return_value = ("/v1/sandboxes/" + str(uuid4()), 5)
+            result = matrix.measure_pool(client, cold, 1)
+        get.assert_called_once_with("/desktop/defaults.json")
+        request = write.call_args_list[0].args[2]
+        self.assertEqual(request["min_remaining_seconds"], 600)
+        self.assertEqual(request["template"], dict(profile="local-firecracker", **defaults,
+                         resources=dict(cpu_millis=1000, memory_bytes=536870912, pids=256),
+                         required_capabilities=["commands", "files", "memory_snapshot", "network_isolation"]))
+        sandbox.assert_called_once_with(request["template"], pool="/v1/sandbox-pools/" + pool_id)
+        self.assertEqual(result["resources"], request["template"]["resources"])
+        self.assertEqual(cold, original)
+        self.assertFalse(client.pending)
+        report = dict(suite="matrix", schema_version=1, conditions={}, result="passed",
+                      cleanup="complete", measurements={"pool": result})
+        baseline = json.loads(json.dumps(report))
+        baseline["measurements"]["pool"]["image_digest"] = "0" * 64
+        with self.assertRaisesRegex(RuntimeError, "incompatible standby"):
+            matrix.compare(report, baseline)
+
+        with (patch.object(client, "get", side_effect=matrix.UnexpectedResponse("GET", "/desktop/defaults.json", 404)),
+              patch.object(client, "write") as write):
+            self.assertEqual(matrix.measure_pool(client, cold, 1)["status"], "unmeasured")
+            write.assert_not_called()
+
+    def test_desktop_payload_bytes_and_three_generations(self):
+        for size in (0, 1, 2, 3, 4096, 65537):
+            encoded = base64.b64encode(bytes(size)).decode()
+            self.assertEqual(binary_bytes({"response": {"opcode": 2, "payloadData": encoded}}), size)
+        self.assertEqual(binary_bytes({"response": {"opcode": 1, "payloadData": "text"}}), 0)
+        screen = dict(first_frame_ms=200, input_to_update_ms=100, input_to_guest_ms=160,
+                      window_ms=500, sent_bytes=1024, received_bytes=50000)
+        cycle = dict(screen, hibernate_ms=1200, resume_ms=1062)
+        rows = hardware.checked_samples("desktop", [cycle, cycle, screen])
+        self.assertEqual([row["generation"] for row in rows], [1, 2, 3])
+        self.assertEqual(rows[0]["received_bytes_per_second"], 100000)
+        with self.assertRaises(ValueError):
+            hardware.checked_samples("desktop", [cycle, screen])
+        with self.assertRaises(ValueError):
+            hardware.checked_samples("desktop", [cycle, cycle, dict(screen, ticket="private")])
+
+    def test_failover_metrics_are_bound_to_the_verified_attempt_and_receipt(self):
+        values = dict.fromkeys(hardware.FIELDS["helm"], 12.5)
+        flags = dict.fromkeys(("namespace_removed", "primary_changed", "original_pod_preserved",
+                               "atomic_rollback", "node_route_recovered"), True)
+        proof = dict(source_commit="a" * 40, run_id="42", run_attempt=3, result="passed",
+                     helm=dict(flags, cleanup="complete"))
+        with TemporaryDirectory() as tmp:
+            receipt, output = Path(tmp) / "receipt.json", Path(tmp) / "metrics.json"
+            receipt.write_text(json.dumps(proof), encoding="utf-8")
+            with patch.dict("os.environ", GH_ACCEPTANCE_METRICS=str(output), GITHUB_SHA="a" * 40,
+                            GITHUB_RUN_ID="42", GITHUB_RUN_ATTEMPT="3"):
+                with self.assertRaises(ValueError):
+                    hardware.publish("helm", [dict(values, election_ms=14)], receipt)
+                self.assertFalse(output.exists())
+                with patch.dict("os.environ", GITHUB_RUN_ATTEMPT="4"), self.assertRaises(ValueError):
+                    hardware.publish("helm", [values], receipt)
+                hardware.publish("helm", [values], receipt)
+            summary = json.loads(output.read_bytes())
+            self.assertEqual(summary["acceptance_sha256"], hashlib.sha256(receipt.read_bytes()).hexdigest())
+            self.assertEqual(summary["samples"], [values])
+
+    def test_multinode_invalid_measurements_are_rejected(self):
+        values = dict.fromkeys(hardware.FIELDS["multinode"], 25)
+        self.assertEqual(hardware.checked_samples("multinode", [values]), [values])
+        for bad in (None, 0, float("nan"), True, "malformed"):
+            with self.assertRaises(ValueError):
+                hardware.checked_samples("multinode", [dict(values, peer_join_ms=bad)])
+
+    def test_node_measurements_require_distinct_ready_nodes_and_stable_pods(self):
+        import performance_matrix_backends as backends
+        nodes = [{"metadata": {"name": name, "uid": str(uuid4())},
+                  "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
+                 for name in ("left", "right")]
+        paths = {"/v1/sandboxes/" + str(uuid4()): 20 + i for i in range(2)}
+        pods = [{"metadata": {"uid": str(uuid4())}, "spec": {"nodeName": name}, "status": {"phase": "Running"}}
+                for name in ("left", "right")]
+
+        def listing(*items):
+            return json.dumps({"items": list(items)}).encode()
+
+        result = {"completed_ms": 8.3, "first_stdout_ms": 6.4}
+        with (patch.object(backends, "command", return_value=result),
+              patch.object(backends.subprocess, "check_output") as observed):
+            observed.side_effect = [listing(*nodes), listing(pods[0]), listing(pods[0])]
+            self.assertEqual(backends.placement(None, paths, "test", "work")["status"], "unmeasured")
+            observed.side_effect = [listing(*nodes), listing(pods[0]), listing(pods[1]),
+                                    listing(pods[0]), listing(pods[1]), listing(*nodes)]
+            sample = backends.placement(None, paths, "test", "work")
+            self.assertEqual(sample["used_nodes"], 2)
+            self.assertEqual(sample["per_node"][1]["ready_ms"]["p99"], 21)
+            observed.side_effect = [listing(*nodes), listing(pods[0]), listing(pods[1]), listing(pods[1])]
+            with self.assertRaisesRegex(RuntimeError, "pod changed"):
+                backends.placement(None, paths, "test", "work")
+
+    def test_small_sample_quantiles_and_matching_baselines(self):
+        values = matrix.distribution(range(1, 101))
+        self.assertEqual(values, {"p50": 50, "p95": 95, "p99": 99})
+        measured = {"status": "measured", "response_ms": values, "qps": 100}
+        report = dict(schema_version=1, suite="matrix", result="passed", cleanup="complete",
+                      conditions={"concurrency": 4}, measurements={"api": measured, "desktop": matrix.skipped("KVM")})
+        baseline = json.loads(json.dumps(report))
+        baseline["measurements"]["api"]["qps"] = 80
+        self.assertEqual(matrix.compare(report, baseline)["api.qps"], 25)
+        for invalid in ({"cleanup": "unconfirmed"}, {"conditions": {"concurrency": 1}}):
+            with self.assertRaisesRegex(RuntimeError, "incompatible"):
+                matrix.compare(report, {**baseline, **invalid})
+
+    def test_admission_retry_preserves_the_same_key_and_unresolved_failure(self):
+        client = matrix.Client("http://127.0.0.1:18080", "private")
+        with patch.object(client, "open", side_effect=TimeoutError) as send:
+            with self.assertRaises(TimeoutError):
+                client.write("POST", "/v1/sandboxes", {}, allocation=True)
+        keys = [request.args[-1]["Idempotency-Key"] for request in send.call_args_list]
+        self.assertEqual(len(keys), 2)
+        self.assertEqual([keys[0]], list(client.pending))
+        self.assertEqual(keys[0], keys[1])
+
+    def test_failed_workload_still_collects_the_owned_sandbox(self):
+        client = matrix.Client("http://127.0.0.1:18080", "private")
+        sid = str(uuid4())
+        receipt = dict(operation={"resource_id": sid}, sandbox={"id": sid})
+        with (patch.object(client, "write", return_value=receipt),
+              patch.object(client, "operation", side_effect=TimeoutError),
+              patch.object(client, "collect") as collect):
+            with self.assertRaises(TimeoutError):
+                with client.sandbox({}):
+                    self.fail("no readiness")
+        collect.assert_called_once_with("/v1/sandboxes/" + sid)
+
+    def test_new_transfer_does_not_follow_untrusted_origins(self):
+        for origin in ("http://example.org", "https://user@host", "https://host/redirect"):
+            with self.assertRaises(RuntimeError):
+                matrix.Client(origin, "private")
 
 
 def observation(ordinal, *, ok=True, clean=True, latency=1):
