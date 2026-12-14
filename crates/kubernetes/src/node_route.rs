@@ -613,6 +613,8 @@ impl Destination {
             let name = name.clone();
             async move {
                 let socket = TcpStream::connect(address).await?;
+                // A PTY exchanges small TLS and h2 frames in both directions.
+                socket.set_nodelay(true)?;
                 let stream = connector.connect(name, socket).await?;
                 let tls = stream.get_ref().1;
                 let leaf = tls.peer_certificates().and_then(|chain| chain.first());

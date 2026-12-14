@@ -33,6 +33,8 @@ TEMPLATE = "packaging/installer/goldenhoop-install.sh"
 ENGLISH = b"@GOLDENHOOP_INSTALLER_ENGLISH@"
 CATALOG = "packaging/installer/en.json"
 BOOTSTRAP_SOURCES = {
+    b"@GOLDENHOOP_INSTALLER_HTTPS_MENU@": "packaging/installer/https.sh",
+    b"@GOLDENHOOP_INSTALLER_HTTPS_ACCESS@": "packaging/installer/https_access.py",
     b"@GOLDENHOOP_INSTALLER_WIZARD@": "packaging/installer/wizard.sh",
     b"@GOLDENHOOP_INSTALLER_MANAGEMENT@": "packaging/installer/management.sh",
     b"@GOLDENHOOP_INSTALLER_AGENT_TOOLS@": "packaging/installer/agent_tools.sh",
@@ -141,7 +143,7 @@ def render(template, version, digests, bootstrap=None):
             require(template.count(marker) == 1 and not any(
                 line in (b"GOLDENHOOP_BOOTSTRAP", b"GOLDENHOOP_CLUSTER_BOOTSTRAP", b"GOLDENHOOP_CLUSTER_RUNTIME",
                          b"GOLDENHOOP_CLUSTER_STORAGE", b"GOLDENHOOP_CLUSTER_RECOVERY",
-                         b"GOLDENHOOP_OFFLINE_DEPS", b"GOLDENHOOP_MANAGED_DATA", b"GOLDENHOOP_INSTALLER_DOWNLOAD")
+                         b"GOLDENHOOP_OFFLINE_DEPS", b"GOLDENHOOP_MANAGED_DATA", b"GOLDENHOOP_INSTALLER_DOWNLOAD", b"GOLDENHOOP_HTTPS_ACCESS")
                 for line in body.splitlines()), "invalid embedded installer dependency helper")
             template = template.replace(marker, body.rstrip(b"\n"))
     if ENGLISH in template:

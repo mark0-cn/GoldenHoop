@@ -16,7 +16,7 @@ pub(super) const PATH: &str = "/internal/desktops/{workspace}/{generation}/{sand
 /// Per-worker rather than process-global: a worker cannot open or drain another owner's sessions.
 #[derive(Clone, Default)]
 pub(super) struct DesktopStreams(
-    Arc<std::sync::Mutex<HashMap<Uuid, watch::Sender<bool>>>>,
+    Arc<std::sync::Mutex<HashMap<Uuid, Vec<watch::Sender<bool>>>>>,
     Arc<std::sync::Mutex<HashMap<Uuid, Instant>>>,
 );
 
@@ -24,10 +24,17 @@ struct Lease {
     active: DesktopStreams,
     id: Uuid,
     cancel: watch::Receiver<bool>,
+    signal: watch::Sender<bool>,
 }
 impl Drop for Lease {
     fn drop(&mut self) {
         let mut streams = self.active.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(group) = streams.get_mut(&self.id) {
+            group.retain(|item| !item.same_channel(&self.signal));
+            if !group.is_empty() {
+                return;
+            }
+        }
         let now = Instant::now();
         let mut closed = self.active.1.lock().unwrap_or_else(|e| e.into_inner());
         closed.retain(|_, at| now.duration_since(*at) < Duration::from_secs(86400));
@@ -49,24 +56,33 @@ impl DesktopStreams {
 
     fn reserve(&self, id: Uuid) -> Result<Lease, ApiError> {
         let mut active = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if active.contains_key(&id) {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                "this workspace already has a desktop connection",
-            ));
+        if let Some(group) = active.get(&id) {
+            if group.iter().any(|signal| *signal.borrow()) {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "desktop streams are draining",
+                ));
+            }
+            if group.len() >= 4 {
+                return Err(ApiError::new(
+                    ErrorCode::QuotaExceeded,
+                    "desktop viewer limit reached",
+                ));
+            }
         }
-        if active.len() >= 16 {
+        if active.values().map(Vec::len).sum::<usize>() >= 16 {
             return Err(ApiError::new(
                 ErrorCode::QuotaExceeded,
                 "worker desktop connection limit reached",
             ));
         }
         let (tx, rx) = watch::channel(false);
-        active.insert(id, tx);
+        active.entry(id).or_default().push(tx.clone());
         Ok(Lease {
             active: self.clone(),
             id,
             cancel: rx,
+            signal: tx,
         })
     }
     pub(super) async fn drain(&self, id: Uuid) -> Result<(), ApiError> {
@@ -76,16 +92,22 @@ impl DesktopStreams {
             .unwrap_or_else(|e| e.into_inner())
             .get(&id)
             .cloned();
-        if let Some(signal) = current {
-            signal.send_replace(true);
-            tokio::time::timeout(OPEN_TIMEOUT, signal.closed())
-                .await
-                .map_err(|_| {
-                    ApiError::new(
-                        ErrorCode::BackendUnavailable,
-                        "desktop relay has not closed",
-                    )
-                })?;
+        if let Some(group) = current {
+            for signal in &group {
+                signal.send_replace(true);
+            }
+            tokio::time::timeout(OPEN_TIMEOUT, async {
+                for signal in group {
+                    signal.closed().await;
+                }
+            })
+            .await
+            .map_err(|_| {
+                ApiError::new(
+                    ErrorCode::BackendUnavailable,
+                    "desktop relay has not closed",
+                )
+            })?;
         }
         Ok(())
     }
@@ -283,17 +305,27 @@ pub(super) async fn connect(
 mod tests {
     use super::*;
     #[tokio::test]
-    async fn snapshot_waits_for_the_only_desktop_connection_to_release() {
+    async fn snapshot_waits_for_all_desktop_viewers_to_release() {
         let streams = DesktopStreams::default();
         let id = Uuid::new_v4();
         let mut lease = streams.reserve(id).unwrap();
         assert!(!streams.idle(id, Duration::ZERO));
+        let mut second = streams.reserve(id).unwrap();
+        let third = streams.reserve(id).unwrap();
+        let fourth = streams.reserve(id).unwrap();
         assert!(streams.reserve(id).is_err());
+        drop(third);
+        drop(fourth);
         let other = streams.clone();
         let drain = tokio::spawn(async move { other.drain(id).await });
         lease.cancel.changed().await.unwrap();
         assert!(!drain.is_finished());
         drop(lease);
+        second.cancel.changed().await.unwrap();
+        assert!(!drain.is_finished());
+        assert!(!streams.idle(id, Duration::ZERO));
+        assert!(streams.reserve(id).is_err());
+        drop(second);
         drain.await.unwrap().unwrap();
         assert!(!streams.idle(id, Duration::from_secs(30)));
         assert!(streams.reserve(id).is_ok());

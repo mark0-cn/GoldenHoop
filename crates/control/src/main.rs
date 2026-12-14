@@ -9,6 +9,8 @@ use goldenhoop_control::{
 };
 use std::io::Read;
 
+#[cfg(target_os = "linux")]
+mod gateway;
 mod metadata;
 mod service;
 #[cfg(target_os = "linux")]
@@ -113,6 +115,19 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Role {
+    /// Serve the browser console over HTTPS for explicitly selected local services.
+    #[cfg(target_os = "linux")]
+    ConsoleGateway {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        certificate: PathBuf,
+        #[arg(long)]
+        key_file: PathBuf,
+        /// Validate the configuration and certificate without opening a socket.
+        #[arg(long)]
+        check: bool,
+    },
     /// Route trusted, single-team SDK requests to independent worker installations.
     Fleet {
         #[arg(long, default_value = "127.0.0.1:8080")]
@@ -214,6 +229,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let metadata = args.metadata.select();
     match args.command {
+        #[cfg(target_os = "linux")]
+        Role::ConsoleGateway {
+            config,
+            certificate,
+            key_file,
+            check,
+        } => {
+            gateway::run(&config, &certificate, &key_file, check).await?;
+        }
         #[cfg(target_os = "linux")]
         Role::PrepareSqliteUpgrade {
             installation,

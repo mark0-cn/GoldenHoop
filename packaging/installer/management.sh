@@ -161,6 +161,7 @@ desktop_name() {
 
 connections() {
     local port token
+    if access_links; then say '以下为各实例本机地址和 SSH 备用方式。'; fi
     if [[ -n $systemd_port ]]; then connection "$systemd_port" /etc/goldenhoop/bootstrap-token systemd; fi
     if [[ $docker_ready == yes ]]; then connection 18080 "$docker_home/.env 中的 GOLDENHOOP_API_TOKEN" '单机沙箱'; fi
     if [[ $desktop_ready == yes ]]; then connection 17892 /etc/goldenhoop-desktop/token "$(desktop_name)"; fi
@@ -174,6 +175,15 @@ management_home() {
     local state key mode ns old port detail upgrade='7 升级版本'
     local -a actions=()
     say '管理中心     本机服务与集群'
+    if [[ -f /opt/goldenhoop-access/owner.json ]]; then
+        local existing
+        if existing=$(access_status 2>/dev/null); then
+            existing=$(head -1 <<<"$existing")
+            say "局域网 HTTPS  $existing"
+        else
+            say '局域网入口已配置，当前未就绪。按 H 检查。'
+        fi
+    fi
     if [[ -n $systemd_port ]]; then say "  单机 systemd   http://127.0.0.1:$systemd_port  已就绪"
     elif systemd_record; then say '  单机 systemd 服务    请在服务状态中核对自定义配置'; fi
     if docker_record; then
@@ -197,6 +207,9 @@ management_home() {
         esac
     done <<<"$cluster_rows"
     if ((${#ready_ports[@]})); then actions+=('1 查看连接'); fi
+    if ((${#ready_ports[@]})) || [[ -f /opt/goldenhoop-access/owner.json ]]; then
+        actions+=('H 局域网 HTTPS 与统一登录')
+    fi
     actions+=('2 服务状态与日志')
     if docker_record || desktop_record; then actions+=('3 启停与重启'); fi
     if ((${#ready_ports[@]})); then actions+=('4 资源配额'); fi
@@ -282,6 +295,7 @@ remove_local() {
 management_action() {
     case $1 in
         1) connections;;
+        H) https_setup manage;;
         2) discover_local
            if systemd_record; then say '单机服务日志  sudo journalctl -u goldenhoop-api -u goldenhoop-worker -n 80'; fi
            if docker_record; then say "Docker 日志  sudo docker compose -p goldenhoop-managed --project-directory $docker_home logs --tail 80"; fi

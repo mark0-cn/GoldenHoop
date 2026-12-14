@@ -48,6 +48,7 @@ impl RuntimeDriver for NativeEngine {
             metadata: Default::default(),
             reason: None,
         };
+        let mut sessions = (false, false);
         let check = async {
             let handle = self.create(&sandbox, &request).await?;
             let agent_request = AgentRequest::WriteFile {
@@ -119,6 +120,10 @@ impl RuntimeDriver for NativeEngine {
             if String::from_utf8(stdout)?.trim() != nonce {
                 return Err(invalid("native command stdout nonce mismatch").into());
             }
+            // Only the desktop bundle has a user-facing interactive terminal.
+            if self.inner.cfg.desktop_rootfs_sha256.is_some() {
+                sessions = Box::pin(goldenhoop_runtime::probe_sessions(self, &handle)).await?;
+            }
             self.pause(&handle).await?;
             if self.inspect(&handle).await?.state != ObservedState::Paused {
                 return Err(invalid("native pause not observed").into());
@@ -173,6 +178,12 @@ impl RuntimeDriver for NativeEngine {
                 Capability::Pause,
                 Capability::NetworkIsolation,
             ]);
+            if checked.is_ok() && sessions.0 {
+                result.capabilities.insert(Capability::ShellSessions);
+                if sessions.1 {
+                    result.capabilities.insert(Capability::Pty);
+                }
+            }
             if self.inner.cfg.checkpoints.is_some() && memory_recovered {
                 match self.probe_memory().await {
                     Ok(()) => {
