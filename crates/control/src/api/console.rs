@@ -107,6 +107,22 @@ pub fn routes() -> Router {
             get(move || async move { asset(javascript, include_str!("console.js")) }),
         )
         .route(
+            "/console/inventory.js",
+            get(move || async move { asset(javascript, include_str!("console_inventory.js")) }),
+        )
+        .route(
+            "/console/skill.js",
+            get(move || async move { asset(javascript, include_str!("console_skill.js")) }),
+        )
+        .route(
+            "/console/skills/goldenhoop/SKILL.md",
+            get(|| async { asset("text/markdown; charset=utf-8", include_str!("skills/goldenhoop/SKILL.md")) }),
+        )
+        .route(
+            "/console/panels.js",
+            get(move || async move { asset(javascript, include_str!("console_panels.js")) }),
+        )
+        .route(
             "/console/ui.js",
             get(move || async move { asset(javascript, include_str!("console_ui.js")) }),
         )

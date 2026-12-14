@@ -3,7 +3,8 @@ const bytes = size => size == null ? "—" : size >= 1024 ** 3
   ? (size / 1024 ** 3).toFixed(1) + " GiB" : (size / 1024 ** 2).toFixed(1) + " MiB";
 const short = id => String(id).slice(0, 8);
 export const labels = {
-  running:"运行中", pending:"等待中", starting:"启动中", stopping:"停止中", terminated:"已终止",
+  running:"运行中", queued:"排队中", pending:"等待中", starting:"启动中", stopping:"停止中", terminated:"已终止",
+  capturing:"保存中", collecting:"回收中", enrolling:"正在准备桌面",
   unavailable:"不可用", unknown:"未确认", failed:"失败", complete:"已回收", cancelled:"已取消",
   paused:"已暂停", pausing:"暂停中", active:"可用", hibernated:"已休眠", hibernating:"休眠中",
   resuming:"恢复中", discarding:"回收中", discarded:"已回收", succeeded:"成功", ready:"就绪",
@@ -26,7 +27,7 @@ function group(className, ...children) {
 function badge(value) {
   const tone = ["unknown","unavailable","failed","rejected"].includes(value) ? "bad"
     : ["running","available","active","complete","ready","succeeded"].includes(value) ? "good"
-    : ["pending","hibernating","resuming","stopping","starting"].includes(value) ? "waiting" : "";
+    : ["queued","pending","hibernating","resuming","stopping","starting","pausing","discarding","collecting","capturing","enrolling"].includes(value) ? "waiting in-progress" : "";
   return element("span", labels[value] || value || "—", "badge " + tone);
 }
 

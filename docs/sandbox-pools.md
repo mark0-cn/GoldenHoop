@@ -7,7 +7,7 @@ replenishes with a fresh sandbox; a claimed instance never returns to
 inventory. Terminate it through the ordinary sandbox API, or let its
 original deadline collect it.
 
-Run `goldenhoop profiles` and choose an available profile advertising `warm_pool`. Pools require installation-wide read and write access. Running commands and enrolling desktops also require execute permission. To configure a pool in the console, open **Cluster and nodes → New warm pool**.
+Run `goldenhoop profiles` and choose an available profile advertising `warm_pool`. Pools require installation-wide read and write access. Running commands and enrolling desktops also require execute permission. To configure a pool in the console, open **Warm pools → New warm pool**. Retired pools stay visible during cleanup, then move to history. The claim count includes past tasks.
 
 | Target | Profile | Image |
 | --- | --- | --- |

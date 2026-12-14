@@ -13,6 +13,8 @@ pub(crate) mod metrics;
 mod network_bootstrap;
 mod network_probe;
 mod notifications;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+mod placement;
 mod pools;
 pub use credentials::{CredentialOptions, CredentialProbe, CredentialSetup};
 pub use driver::RuntimeSetup;
@@ -76,6 +78,8 @@ pub struct Worker {
     network_options: Option<NetworkOptions>,
     credentials: Option<Arc<CredentialSetup>>,
     network_tasks: Mutex<HashMap<Uuid, network_policy::NetworkTask>>,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+    desktop_placement: Option<goldenhoop_kubernetes::DesktopPlacement>,
     desktop_streams: desktop::DesktopStreams,
 }
 
@@ -198,6 +202,33 @@ impl Worker {
             }
         }
         let metrics = metrics::WorkerMetrics::default();
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+        let desktop_placement = if let Some(path) = std::env::var_os("GOLDENHOOP_DESKTOP_PLACEMENT")
+        {
+            if firecracker_config.is_none() || agent_image.is_some() || kubernetes_config.is_some()
+            {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidRequest,
+                    "desktop scheduling requires a dedicated Firecracker worker",
+                ));
+            }
+            Some(
+                goldenhoop_kubernetes::DesktopPlacement::connect(
+                    std::path::Path::new(&path),
+                    store.installation_id(),
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes")))]
+        if std::env::var_os("GOLDENHOOP_DESKTOP_PLACEMENT").is_some() {
+            return Err(ApiError::new(
+                ErrorCode::UnsupportedCapability,
+                "desktop scheduling requires a Kubernetes-enabled Linux build",
+            ));
+        }
         #[cfg(target_os = "linux")]
         if let Some(path) = firecracker_config {
             use goldenhoop_firecracker::lifecycle::{DriverConfig, FirecrackerDriver};
@@ -325,6 +356,8 @@ impl Worker {
             network_options,
             credentials,
             network_tasks: Mutex::new(HashMap::new()),
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+            desktop_placement,
             desktop_streams: Default::default(),
         });
         if worker.network_options.is_some() {

@@ -156,7 +156,7 @@ select_cluster() {
 cluster_online() {
     cluster_applied=no
     phase '检查集群、网络和系统依赖'
-    local mode=$1 local_mode=$2 config='' context='' node runtime_class cri_socket ns storage_class spec plan
+    local catalog_dir="" mode=$1 local_mode=$2 config='' context='' node runtime_class cri_socket ns storage_class spec plan
     local -a args=()
     linux_host; need python3 '集群向导需要 Python 3.10+。'
     if [[ $local_mode == docker || $local_mode == both ]]; then autoselect_offline_dependencies both
@@ -205,6 +205,18 @@ cluster_online() {
       both) desktop_check; docker_preview
             say '本机：Docker/gVisor 与 Firecracker 共用 127.0.0.1:17892，独立于集群实例。';;
     esac
+    if [[ $local_mode == scheduled ]]; then
+        desktop_check
+        say 'Kubernetes 将调度每个沙箱、云电脑启动和恢复。此服务器需要 KVM、systemd 254+ 和 cgroup v2。'
+        choose '选择开发环境' '1 基础命令环境和云电脑' '2 同时加载受信任的开发环境归档' '0 返回'
+        [[ $REPLY != 0 ]] || return 0
+        if [[ $REPLY == 2 ]]; then
+            ask '包含 environments.json 和 environments.tar 的本地目录：'
+            catalog_dir=$REPLY
+            [[ -n $catalog_dir && -f "$catalog_dir/environments.tar" ]] || fail '缺少开发环境镜像归档。'
+            args+=(--environment-catalog "$catalog_dir/environments.json")
+        fi
+    fi
     plan="$(mktemp -d "$scratch/cluster-plan.XXXXXXXX")/plan.json"
     args+=(--namespace "$ns" --version "$version" --plan "$plan")
     [[ -z $dependency_cache ]] || args+=(--dependency-dir "$dependency_cache")
@@ -230,8 +242,17 @@ cluster_online() {
       docker) docker_install approved;; desktop) desktop_install no approved;;
       both) docker_apply; desktop_install yes approved;; commands) desktop_install commands approved;;
     esac
+    if [[ -n $catalog_dir ]]; then
+        python3 -IB "$scratch/cluster_bootstrap.py" --stage-environments "$catalog_dir" "$scratch"
+    fi
+    if [[ $local_mode == scheduled ]]; then fetch_assets "$desktop"; fi
     phase '部署集群服务并验证沙箱'
     python3 -IB "$scratch/cluster_bootstrap.py" "$mode" "${args[@]}" --apply --assets "$scratch" --bundle "$scratch/complete-kube"
+    if [[ $local_mode == scheduled ]]; then
+        phase '登记 Kubernetes 桌面节点并验证休眠能力'
+        python3 -IB "$scratch/cluster_bootstrap.py" --prepare-desktop-node
+        desktop_install scheduled approved
+    fi
     cluster_applied=yes
     if [[ $menu_version == 4 ]]; then
         phase '集群验证完成'

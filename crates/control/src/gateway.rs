@@ -174,7 +174,14 @@ impl Config {
                 )
                     .into_response());
             }
-            if path.starts_with("/console/") || viewer_asset(&path) {
+            // Both entry points must start new desktops with the same, current
+            // browser implementation while existing guest images stay pinned.
+            if path == "/desktop/provision.js"
+                && self.instances.iter().any(|i| i.kind == Kind::Desktop)
+            {
+                *req.uri_mut() = Uri::from_static("/console/provision.js");
+            }
+            if req.uri().path().starts_with("/console/") || viewer_asset(&path) {
                 return Ok(ui
                     .oneshot(req.map(Body::new))
                     .await
@@ -219,7 +226,10 @@ impl Config {
         *req.uri_mut() = format!("/{rest}{query}")
             .parse::<Uri>()
             .map_err(|_| StatusCode::BAD_REQUEST)?;
-        if rest.starts_with("console/") || viewer_asset(req.uri().path()) {
+        if instance.kind == Kind::Desktop && rest == "desktop/provision.js" {
+            *req.uri_mut() = Uri::from_static("/console/provision.js");
+        }
+        if req.uri().path().starts_with("/console/") || viewer_asset(req.uri().path()) {
             let response = ui
                 .oneshot(req.map(Body::new))
                 .await
@@ -438,14 +448,23 @@ fn tls(cert: &Path, key: &Path) -> Result<TlsAcceptor, Error> {
     Ok(TlsAcceptor::from(Arc::new(cfg)))
 }
 
-pub(super) async fn run(path: &Path, cert: &Path, key: &Path, check: bool) -> Result<(), Error> {
+pub(super) async fn run(
+    path: &Path,
+    cert: &Path,
+    key: &Path,
+    check: bool,
+    metadata: &crate::Metadata,
+) -> Result<(), Error> {
     let config_bytes = zeroize::Zeroizing::new(std::fs::read(path)?);
-    let config: Config = serde_json::from_slice(&config_bytes)
+    let mut config: Config = serde_json::from_slice(&config_bytes)
         .map_err(|_| "invalid protected gateway configuration")?;
     config.validate()?;
     let acceptor = tls(cert, key)?;
     if check {
         return Ok(());
+    }
+    if let Some(group) = config.unified.as_mut() {
+        group.routing = Some(metadata.open_api().await?);
     }
     let listener = TcpListener::bind(config.bind).await?;
     let ui =

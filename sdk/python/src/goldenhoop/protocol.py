@@ -172,6 +172,20 @@ Isolation: TypeAlias = Literal["oci", "gvisor", "kata", "firecracker"]
 
 NetworkAction: TypeAlias = Literal["deny", "allow"]
 
+
+class NodeMetrics(TypedDict):
+    cpu_millis: int
+    cpu_total_millis: int
+    desktop_installation_id: NotRequired[str | None]
+    desktop_limit: NotRequired[int | None]
+    disk_total_bytes: NotRequired[int | None]
+    disk_used_bytes: NotRequired[int | None]
+    kvm_available: NotRequired[bool | None]
+    memory_total_bytes: int
+    memory_used_bytes: int
+    sampled_at: str
+    source: str
+
 OperationState: TypeAlias = Literal["pending", "running", "succeeded", "failed", "cancelled"]
 
 Placement: TypeAlias = Literal["local", "kubernetes"]
@@ -329,20 +343,6 @@ class AuditEvent(TypedDict):
     target_id: NotRequired[str | None]
 
 
-class Node(TypedDict):
-    capacity_tier: NotRequired[str | None]
-    cordoned: bool
-    cpu: NotRequired[str | None]
-    estimate: NotRequired[None | CapacityEstimate]
-    gpus: NotRequired[str | None]
-    handlers: list[str]
-    kvm: NotRequired[str | None]
-    memory: NotRequired[str | None]
-    name: str
-    pressure: list[str]
-    ready: bool
-
-
 class CodeContextEvent(TypedDict):
     context_id: str
     data: Any
@@ -467,6 +467,31 @@ class NetworkRule(TypedDict):
     action: NetworkAction
     destination: str
     ports: list[int]
+
+
+class Node(TypedDict):
+    architecture: NotRequired[str | None]
+    capacity_tier: NotRequired[str | None]
+    container_runtime: NotRequired[str | None]
+    control_plane: NotRequired[bool]
+    cordoned: bool
+    cpu: NotRequired[str | None]
+    desktop_pool: NotRequired[bool]
+    estimate: NotRequired[None | CapacityEstimate]
+    gpus: NotRequired[str | None]
+    handlers: list[str]
+    kubelet_version: NotRequired[str | None]
+    kvm: NotRequired[str | None]
+    memory: NotRequired[str | None]
+    metrics: NotRequired[None | NodeMetrics]
+    monitor_state: NotRequired[str]
+    name: str
+    os_image: NotRequired[str | None]
+    pod_limit: NotRequired[str | None]
+    pressure: list[str]
+    pressure_known: NotRequired[bool]
+    ready: bool
+    requires_toleration: NotRequired[bool]
 
 
 class RuntimeProfile(TypedDict):
@@ -604,11 +629,6 @@ class AuditRecord(TypedDict):
     timestamp: str
 
 
-class NodeList(TypedDict):
-    enabled: bool
-    items: list[Node]
-
-
 class CodeContext(TypedDict):
     cleanup: CleanupState
     created_at: str
@@ -653,6 +673,15 @@ class RestoredExecution(TypedDict):
 class NetworkPolicy(TypedDict):
     default_action: NetworkAction
     rules: NotRequired[list[NetworkRule]]
+
+
+class NodeList(TypedDict):
+    cluster_uid: NotRequired[str | None]
+    enabled: bool
+    items: list[Node]
+    namespace: NotRequired[str | None]
+    observed_at: NotRequired[str | None]
+    server_version: NotRequired[str | None]
 
 
 class SandboxPage(TypedDict):

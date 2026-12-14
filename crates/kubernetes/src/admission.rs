@@ -172,8 +172,7 @@ fn reservation_admission(scope: &Scope, dedicated: bool) -> Result<Value, Reconc
     };
     let agent = agent_marker("object");
     let old_agent = agent_marker("oldObject");
-    let agent_shape = |image: &str, args: Value| {
-        let image = json!(image);
+    let agent_shape = |predicate: String, args: Value| {
         let caps = json!(AGENT_CAPS);
         format!("has(object.spec.securityContext) && has(object.spec.securityContext.runAsUser) &&
                       object.spec.securityContext.runAsUser == 0 &&
@@ -181,7 +180,7 @@ fn reservation_admission(scope: &Scope, dedicated: bool) -> Result<Value, Reconc
                       (!has(object.spec.hostPID) || !object.spec.hostPID) &&
                       (!has(object.spec.hostIPC) || !object.spec.hostIPC) &&
                       size(object.spec.containers) == 1 && object.spec.containers.all(c,
-                        c.name == 'workload' && c.image == {image} &&
+                        c.name == 'workload' && {predicate} &&
                         has(c.command) && c.command == ['{AGENT_BINARY}'] &&
                         has(c.args) && c.args == {args} &&
                         has(c.env) && size(c.env) == 1 &&
@@ -198,7 +197,17 @@ fn reservation_admission(scope: &Scope, dedicated: bool) -> Result<Value, Reconc
         |image| {
             format!(
                 "({marker}) && ({exit}) && ({held}) && ({required_guard}) && ({})",
-                agent_shape(image, json!(["serve"]))
+                agent_shape(
+                    if scope.environments.is_empty() {
+                        format!("c.image == {}", json!(image))
+                    } else {
+                        let pinned: Vec<_> = std::iter::once(image)
+                            .chain(scope.environments.values())
+                            .collect();
+                        format!("c.image in {}", json!(pinned))
+                    },
+                    json!(["serve"])
+                )
             )
         },
     );
@@ -221,7 +230,7 @@ fn reservation_admission(scope: &Scope, dedicated: bool) -> Result<Value, Reconc
               c.readinessProbe.exec.command == ['{AGENT_BINARY}', '{AGENT_READY}'] &&
               !has(c.livenessProbe) && !has(c.startupProbe) && !has(c.lifecycle))",
                     agent_shape(
-                        &agent.image,
+                        format!("c.image == {}", json!(&agent.image)),
                         json!(["serve", GUEST_TASK_FLAG, agent.guest_task_limit.to_string()])
                     ),
                     crate::reservation::USER,

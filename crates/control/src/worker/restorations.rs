@@ -246,6 +246,8 @@ impl Worker {
                 None,
             )
             .await?;
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "kubernetes"))]
+            self.require_placement(&stored.sandbox).await?;
             let request = self.restoration_request(&r).await?;
             let handle = match &r.handle {
                 Some(handle) => handle.clone(),

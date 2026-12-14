@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -23,6 +23,55 @@ core,service=module("cluster"),module("cluster_service")
 
 
 class ServiceChecks(unittest.TestCase):
+    def test_node_observer_is_scoped_to_the_reviewed_server(self):
+        self.assertEqual(service.observer_environment(core,{},{}),{})
+        spec={"clusterUid":str(uuid4()),"nodeObserverDir":"/private/node-observer"}
+        plan={"server":"https://10.3.2.1:6443","namespace":"test"}
+        with patch.object(core,"protected_file") as check:
+            env=service.observer_environment(core,spec,plan)
+            self.assertEqual(check.call_count,2)
+            self.assertEqual(env["GOLDENHOOP_NODE_OBSERVER_URL"],plan["server"])
+            self.assertEqual(env["GOLDENHOOP_NODE_OBSERVER_NAMESPACE"],"test")
+            self.assertNotIn("token",str(env))
+            for url in ("http://10.3.2.1","https://user@node","https://node/another","https://node/?x=1"):
+                with self.assertRaises(ValueError):
+                    service.observer_environment(core,spec,dict(plan,server=url))
+
+    @unittest.skipUnless(os.name=="posix","the managed K3s host installer requires POSIX")
+    def test_managed_observer_requires_original_boot_and_only_lists_nodes(self):
+        bootstrap=module("cluster_bootstrap")
+        machine=str(uuid4())
+        target={"name":"this-node","uid":str(uuid4())}
+        instance,cluster=str(uuid4()),str(uuid4())
+        kube=Mock(base=["kubectl"])
+        kube.identity.return_value={"cluster_uid":cluster}
+        view={"metadata":{"uid":target["uid"]},"status":{"nodeInfo":{"bootID":machine}}}
+        kube.get.return_value=view
+        identity={"clusters":[{"cluster":{"certificate-authority-data":"Y2E="}}],
+                  "users":[{"user":{"token":"scoped-observer"}}]}
+        files={}
+        folder=Path("/private/observer-test")
+        def record(path,data):
+            files[path.name]=data
+        def install():
+            return bootstrap.install_node_observer(kube,folder,"owner","work",instance,target)
+        with patch.object(bootstrap,"private_root"), patch.object(bootstrap,"service_credentials"), \
+             patch.object(bootstrap,"create",side_effect=lambda k,obj:obj) as create, \
+             patch.object(bootstrap,"Kube") as scoped, patch.object(bootstrap,"read",return_value=identity), \
+             patch.object(bootstrap,"keep",side_effect=record), patch.object(Path,"read_text",return_value=machine):
+            self.assertEqual(install(),{"nodeObserverDir":str(folder/"node-observer"),"clusterUid":cluster})
+            self.assertEqual(files["local-node-uid"].decode().strip(),target["uid"])
+            self.assertEqual(files["ca.crt"],b"ca")
+            self.assertEqual(files["token"],b"scoped-observer\n")
+            role=next(x.args[1] for x in create.call_args_list if x.args[1]["kind"]=="ClusterRole")
+            self.assertEqual(role["rules"],[{"apiGroups":[""],"resources":["nodes"],"verbs":["list"]}])
+            scoped.return_value.cmd.assert_called_once_with("get","--raw","/api/v1/nodes?limit=1")
+            files.clear()
+            view["status"]["nodeInfo"]["bootID"]=str(uuid4())
+            with self.assertRaises(bootstrap.Refused):
+                install()
+            self.assertFalse(files)
+
     def test_only_loopback_and_verified_stores(self):
         self.assertEqual(service.address(core,"127.0.0.1:8088",local=True),("127.0.0.1",8088))
         for value in ("0.0.0.0:8080","10.1.2.3:8080","239.0.0.1:8080","[::]:8080"):

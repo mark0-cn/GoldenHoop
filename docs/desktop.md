@@ -10,7 +10,7 @@ The desktop runs on a Linux server. From Windows, you can edit a document, run p
 
 ## Connect from Windows
 
-Open the [private HTTPS console](interactive-installation.md#lan-access) in your browser. With unified login, one administrator token covers the selected desktop and sandbox services. Select **Cloud desktops → Create desktop**, choose a resolution and an idle policy, then start the desktop. Use **Connect** when the status shows **Running**. You can also resume a saved workspace here.
+Open the [private HTTPS console](interactive-installation.md#lan-access) in your browser. With unified login, one administrator token covers the selected desktop and sandbox services. Select **Cloud desktops → Create desktop**, choose a resolution and an idle policy, then start the desktop. Use **Connect** when the status shows **Running**. New desktops open without an editor window. Resuming a desktop brings back the windows you left open.
 
 The default policy allows up to two local VMs, shared with Firecracker command sandboxes and prebooted VMs. Check the status and expiry of other sandboxes on this page if capacity is occupied. Each running desktop supports up to four viewers. In one browser profile, the newest tab takes input and the others become view-only. Close all viewers before hibernating.
 
@@ -43,6 +43,10 @@ Desktops start offline. Ask an administrator to [allow specific destinations](ag
 <a name="resume"></a>
 
 ## Hibernate and resume
+
+**In the unified console**, close the viewer tab, then choose **Snapshots → Hibernate and save**. Select your desktop and confirm. Wait for **Ready to resume** before leaving. When you return, choose **Resume desktop** on the same page and connect once it is running. Each hibernation snapshot works once. Used snapshots move to **History**. Hibernate again before your next break.
+
+**If you use SSH forwarding and the standalone desktop page**, follow these steps.
 
 1. Close the tab showing the remote screen. On the control page, select **Hibernate**. Wait for **Hibernated** before disconnecting SSH. Closing the viewer alone can leave the desktop running.
 2. Next time, reconnect SSH and open the desktop page. Enter your token and saved workspace ID. Choose **Check status**, then **Resume** if hibernated.

@@ -88,10 +88,11 @@ export function imageChoices(p, {boxes, pools, desktop, preferred, pool = false,
   for (const [id,value] of approved) {
     if (p.id === id) add(value,"安装已验证","来自本实例验收过的镜像记录，提交时会校验完整摘要。");
   }
-  if (p.id==="local-gvisor") {
+  if (p.id==="local-gvisor" || p.id==="kubernetes-gvisor") {
     for (const [name,description] of catalog) {
       const value=prepared[name];
-      if (usableImage(p,value,pool) && !seen.has(value)) {
+      if (usableImage(p,value,pool) && !seen.has(value) &&
+          (p.id!=="local-gvisor" || value.startsWith("sha256:"))) {
         seen.set(value,{value,label:description+" · 已准备",note:"启动时将核对这套开发环境的固定镜像 ID。"});
       }
     }

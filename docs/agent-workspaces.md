@@ -6,6 +6,14 @@
 
 Choose the CLI and SDK for your server version. The client can run on Windows. Build images and adjust desktop network access on the server.
 
+<a name="scheduled-images"></a>
+
+## Supervised Kubernetes images
+
+The trusted cluster installer accepts an administrator-prepared Linux amd64 OCI archive. Each image contains the release's verified static supervisor at `/usr/local/bin/goldenhoop-agent` and the workload tools. Validate the entire image and its provenance before approval. A plain local Docker export cannot substitute for this archive.
+
+The root-private JSON object maps each selected name (`python`, `nodejs`, `rust`, `browser`, `office`, `ai-coding`, `data-analysis`, `vscode`) to a complete repository reference pinned with `@sha256:` and the manifest digest. Set `io.containerd.image.name` on every descriptor in `index.json` to that same reference. The archive must contain precisely those descriptors. The installer checks CRI identity and config hashes. A node without an approved image cannot run that environment.
+
 ## Connect an MCP client
 
 In the installer, open **Management → 8 Configure agent tools**. You can generate a configuration, check the connection, issue a 24-hour key for one sandbox or list local clients. On a fresh host, open **5 Custom installation → 6 Agent tools**.

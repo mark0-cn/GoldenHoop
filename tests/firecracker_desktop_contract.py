@@ -212,7 +212,7 @@ def exercise(client, endpoint, token, cfg, complete, terminate, record, manager,
         output = client.run(sid, Command([DESKTOP, *args], timeout_seconds=60, max_output_bytes=16384))
         done = output.execution
         assert done['state'] == 'succeeded' and done['exit_code'] == 0 and done['cleanup'] == 'complete', (done, output.stderr)
-        if args != ('stop',):
+        if args[0] not in ('stop','launch'):
             return json.loads(output.stdout)
 
     def collect_vm(sid):
@@ -287,6 +287,21 @@ def exercise(client, endpoint, token, cfg, complete, terminate, record, manager,
                 'ram_nonce_sha256':hashlib.sha256(bytes.fromhex(value['token'])).hexdigest()}
     observed['resident_ready'] = resident_identity(ready)
 
+    # Start the editor only in the continuation test. An ordinary new desktop
+    # must be usable without a document window.
+    pristine = client.run(source, Command(['env','DISPLAY=:1',
+        'XAUTHORITY=/tmp/goldenhoop-desktop/Xauthority','xdotool','search','--onlyvisible',
+        '--class','^Mousepad$'], timeout_seconds=10))
+    assert pristine.execution['exit_code']==1 and not pristine.stdout.strip() and not pristine.stderr.strip()
+    desktop(source,'launch','mousepad')
+    deadline = time.monotonic()+15
+    while True:
+        editor = client.run(source, Command([DESKTOP,'observe'],timeout_seconds=10))
+        if editor.execution['exit_code']==0 and editor.execution['cleanup']=='complete':
+            break
+        if time.monotonic() >= deadline:
+            raise AssertionError('explicit editor launch did not become observable')
+        time.sleep(.3)
     text = 'unsaved-' + uuid.uuid4().hex
     before = observed['window_before_capture'] = desktop(source, 'seed', text)
     original_window = window(before, text)

@@ -376,6 +376,7 @@ desktop_install() {
     local both=$1 args=()
     phase '检查本机 Firecracker 环境'
     [[ $both != commands ]] || args=(--commands-only)
+    [[ $both != scheduled ]] || args=(--kubernetes-placement "$installer_root/desktop-scheduler/placement.json")
     linux_host
     desktop_check
     if [[ $both == commands ]]; then say '原生 Firecracker 命令实例：127.0.0.1:17892，不启用桌面。'

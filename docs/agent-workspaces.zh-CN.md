@@ -6,6 +6,14 @@
 
 请按服务版本选择 CLI 和 SDK。下文的“客户端”指运行应用的电脑，可以是 Windows。构建镜像和调整桌面联网权限要在服务器上操作。
 
+<a name="scheduled-images"></a>
+
+## Kubernetes 开发镜像
+
+管理员需要准备 Linux amd64 的 OCI 归档。每个镜像须包含对应的开发工具，并将同版已验证的静态 Agent 放到 `/usr/local/bin/goldenhoop-agent`。批准前应核对完整镜像及其来源。普通 Docker 开发镜像归档不能直接替代该归档。
+
+`environments.json` 使用 JSON 对象，把需要的名称（`python`、`nodejs`、`rust`、`browser`、`office`、`ai-coding`、`data-analysis`、`vscode`）映射为完整仓库名、`@sha256:` 和清单摘要组成的固定引用。归档内 `index.json` 中每个描述符的 `io.containerd.image.name` 都应与登记的固定引用一致，不得包含未登记镜像。向导核对 CRI 身份和镜像配置摘要。节点缺少已批准镜像时，该环境不能启动。
+
 ## 接入 MCP
 
 在安装向导的 **管理中心 → 配置 Agent 工具** 里，可以生成配置、测试连接、给指定沙箱发放 24 小时有效的密钥，或查看当前用户的 MCP 客户端。首次安装时也可以走 **自定义安装 → Agent 工具**。
