@@ -353,7 +353,39 @@ struct CommandRoute {
 }
 type CommandRoutes = std::collections::BTreeMap<String, CommandRoute>;
 
+/// The approved service plan binds the selector and all authenticated node routes together.
+fn reviewed_routes(bytes: &[u8]) -> Result<CommandRoutes, ApiError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Placement {
+        nodes: std::collections::BTreeMap<String, Uuid>,
+        selector: std::collections::BTreeMap<String, String>,
+    }
+    if bytes.len() >= 65536 {
+        return Err(unavailable());
+    }
+    let Placement { nodes, selector } = serde_json::from_slice(bytes).map_err(|_| unavailable())?;
+    if nodes.is_empty() || nodes.len() > 128 || nodes.values().any(Uuid::is_nil) {
+        return Err(unavailable());
+    }
+    Ok(nodes
+        .into_iter()
+        .map(|(name, uid)| {
+            (
+                name,
+                CommandRoute {
+                    uid,
+                    selector: selector.clone(),
+                },
+            )
+        })
+        .collect())
+}
+
 async fn command_routes(dir: &std::path::Path) -> Result<Option<CommandRoutes>, ApiError> {
+    if let Some(raw) = std::env::var_os("GOLDENHOOP_COMMAND_PLACEMENT") {
+        return reviewed_routes(raw.to_str().ok_or_else(unavailable)?.as_bytes()).map(Some);
+    }
     match tokio::fs::read(dir.join("command-routes.json")).await {
         Ok(bytes) => serde_json::from_slice::<CommandRoutes>(&bytes)
             .ok()
@@ -490,6 +522,25 @@ async fn inventory(details: bool) -> Result<Json<NodeList>, HttpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn prepared_multi_node_inventory_uses_only_pinned_routes_in_the_matching_pool() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let raw = serde_json::json!({"nodes":{"node-a":a,"node-b":b},"selector":{"pool":"dev"}});
+        let routes = reviewed_routes(&serde_json::to_vec(&raw).unwrap()).unwrap();
+        for (name, id, pool, expected) in [
+            ("node-a", a, "dev", true),
+            ("node-b", b, "dev", true),
+            ("node-b", b, "other", false),
+            ("node-c", b, "dev", false),
+            ("node-a", b, "dev", false),
+        ] {
+            let node =
+                serde_json::json!({"metadata":{"name":name,"uid":id,"labels":{"pool":pool}}});
+            assert_eq!(route_matches(&node, Some(&routes), None), Some(expected));
+        }
+    }
+
     #[test]
     fn capacity_is_bound_to_the_installed_route_and_selector() {
         let id = Uuid::new_v4();

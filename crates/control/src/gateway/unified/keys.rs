@@ -405,6 +405,104 @@ impl Unified {
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn disconnected_member_recovers_pending_revocation_without_reopening_the_gateway() {
+        use goldenhoop_store::Store;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let db = Store::memory().await.unwrap();
+        let mut config: Unified =
+            serde_json::from_value(json!({"id":Uuid::new_v4(),"auth":"a".repeat(42),"members":[]}))
+                .unwrap();
+        config.routing = Some(db.clone());
+        let offline = Arc::new(AtomicBool::new(false));
+        let mut servers = Vec::new();
+        let mut stores = Vec::new();
+        for (profile, secret) in [("kubernetes-gvisor", "b"), ("local-firecracker", "c")] {
+            let store = Store::memory().await.unwrap();
+            let token = secret.repeat(42);
+            let down = offline.clone();
+            let app = goldenhoop_control::api::router(store.clone(), &token)
+                .unwrap()
+                .layer(axum::middleware::from_fn(
+                    move |request: Request<Body>, next: axum::middleware::Next| {
+                        let reject = profile == "local-firecracker" && down.load(Ordering::Relaxed);
+                        async move {
+                            if reject {
+                                StatusCode::SERVICE_UNAVAILABLE.into_response()
+                            } else {
+                                next.run(request).await
+                            }
+                        }
+                    },
+                ));
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            config.members.push(serde_json::from_value(json!({"installation":store.installation_id(),"port":listener.local_addr().unwrap().port(),"profiles":[profile],"authorization":token})).unwrap());
+            servers.push(tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap()
+            }));
+            stores.push(store);
+        }
+        let grant = config
+            .issue(CreateApiKey {
+                permissions: BTreeSet::from([KeyPermission::Read]),
+                resources: KeyResources::All,
+                expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            })
+            .await
+            .unwrap();
+        let id = grant.key.id;
+        let children = config.bindings(id).await.unwrap().unwrap();
+        assert_eq!(children.len(), 2);
+        assert!(db.grant_queue().await.unwrap().is_empty());
+        offline.store(true, Ordering::Relaxed);
+        let summary = config.overview().await.unwrap();
+        let data: Value = serde_json::from_slice(
+            &axum::body::to_bytes(summary.into_body(), MAX_JSON)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(data["complete"], false);
+        assert!(data["quota"].is_null());
+        assert_eq!(data["pools"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            config.inspect_or_revoke(id, true).await.unwrap_err(),
+            UNAVAILABLE
+        );
+        assert!(db.authenticate_api_key(&grant.token).await.is_err());
+        assert!(
+            stores[0]
+                .api_key(children[0].id)
+                .await
+                .unwrap()
+                .revoked_at
+                .is_some()
+        );
+        assert!(
+            stores[1]
+                .api_key(children[1].id)
+                .await
+                .unwrap()
+                .revoked_at
+                .is_none()
+        );
+        assert_eq!(db.grant_queue().await.unwrap().len(), 1);
+        offline.store(false, Ordering::Relaxed);
+        config.drain_grants(None).await.unwrap();
+        assert!(db.grant_queue().await.unwrap().is_empty());
+        assert!(
+            stores[1]
+                .api_key(children[1].id)
+                .await
+                .unwrap()
+                .revoked_at
+                .is_some()
+        );
+        for handle in servers {
+            handle.abort();
+        }
+    }
+
+    #[tokio::test]
     async fn one_key_is_durable_and_cannot_inherit_another_service_or_admin_auth() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("registry.db");
